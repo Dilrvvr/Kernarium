@@ -81,6 +81,10 @@ public:
         std::uint32_t ringIndex,
         std::uint64_t cookie,
         Clock::time_point now);
+    /* The guest has been answered for every fence outstanding without the
+     * renderer (a closing request gate), so no retirement of them may ever be
+     * told here: each context that waited for one is quiet from `now`. */
+    void fencesAnswered(Clock::time_point now);
 
     /* A guest context was destroyed. What only it kept in the host driver,
      * its textures and the batches that used them, is released by the reports

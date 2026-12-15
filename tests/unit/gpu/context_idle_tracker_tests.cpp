@@ -473,6 +473,28 @@ void checkVulkanContexts()
     require(!tracker.takeVulkanIdle(origin + 400s) &&
             !tracker.nextDelay(origin + 400s).has_value(),
         "a removed Vulkan context was reported");
+
+    /* Two Vulkan contexts due together make one report, which takes both. */
+    tracker.addVulkan(first, origin + 500s);
+    tracker.addVulkan(second, origin + 500s);
+    require(tracker.takeVulkanIdle(origin + 502s),
+        "two quiet Vulkan contexts were not reported");
+    require(!tracker.takeVulkanIdle(origin + 502s) &&
+            !tracker.nextDelay(origin + 502s).has_value(),
+        "a report left a Vulkan context that was due with it");
+
+    /* A fence answered without the renderer is waited for no longer: its
+     * context is quiet from the answer, and no other context is touched. */
+    tracker.fenceCreated(first, 1, 1, origin + 600s);
+    tracker.fencesAnswered(origin + 700s);
+    require(!tracker.takeVulkanIdle(origin + 701999ms),
+        "a context was reported before its answered fence's quiet period");
+    require(tracker.takeVulkanIdle(origin + 702s),
+        "a context was not reported after its fence was answered");
+    tracker.fencesAnswered(origin + 800s);
+    require(!tracker.takeVulkanIdle(origin + 900s) &&
+            !tracker.nextDelay(origin + 900s).has_value(),
+        "an answer brought a report to a context that waited for no fence");
 }
 
 /* Runs the service loop's clock over a context that presents every `period`

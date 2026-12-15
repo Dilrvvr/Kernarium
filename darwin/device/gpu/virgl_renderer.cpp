@@ -1355,6 +1355,14 @@ void VirglRenderer::noteContextActivity(std::uint32_t contextId) noexcept
     }
 }
 
+void VirglRenderer::noteFencesAnswered() noexcept
+{
+    try {
+        idleContexts_.fencesAnswered(ContextIdleTracker::Clock::now());
+    } catch (...) {
+    }
+}
+
 void VirglRenderer::noteResourceReleased() noexcept
 {
     try {

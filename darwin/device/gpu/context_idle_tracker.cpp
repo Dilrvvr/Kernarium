@@ -139,6 +139,21 @@ void ContextIdleTracker::fenceRetired(
     found->second.followUpIn = 0;
 }
 
+void ContextIdleTracker::fencesAnswered(Clock::time_point now)
+{
+    std::lock_guard lock(mutex_);
+    for (auto& entry : contexts_) {
+        auto& context = entry.second;
+        if (!context.hasPendingFence())
+            continue;
+        for (auto& ring : context.rings)
+            ring.second.retired = ring.second.created;
+        context.lastActivity = std::max(context.lastActivity, now);
+        context.reports = 0;
+        context.followUpIn = 0;
+    }
+}
+
 std::vector<std::uint32_t> ContextIdleTracker::takeIdle(Clock::time_point now)
 {
     std::vector<std::uint32_t> idle;

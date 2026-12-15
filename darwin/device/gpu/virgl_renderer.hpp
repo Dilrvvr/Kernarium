@@ -264,6 +264,10 @@ public:
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept;
     void trimIdleContexts() noexcept;
+    /* Every fence the guest was owed has been answered without the renderer,
+     * so the idle trim stops waiting for them
+     * (ContextIdleTracker::fencesAnswered). Calls nothing of the host's GPU. */
+    void noteFencesAnswered() noexcept;
 
 private:
     static void* createGlContext(
