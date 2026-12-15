@@ -162,6 +162,25 @@ final class SpeechBridgeTests {
         #expect(renderer.selected.map(\.tag) == ["en-US", "en-US"])
     }
 
+    @Test func theSearchForTheVoiceWaitsForAGuestThatCanAskForSpeech() async throws {
+        let renderer = FakeSpeechRenderer()
+        let notifications = NotificationCenter()
+        let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        let synth = VoiceOverSynthesizer(chosen: "tingting")
+        let bridge = SpeechBridge(
+            opener: FakeSpeechGuest(), renderer: renderer, center: notifications, recording: { false },
+            voiceList: { [FakeSpeechVoices.english, tingting] },
+            follow: .init(makeSynthesizer: { synth }, voiceOverRunning: { true }, phoneLanguage: { "zh-CN" },
+                          sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        // An install whose guest never asks for the engine has no use for VoiceOver's voice.
+        notifications.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        notifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(synth.writes.isEmpty && synth.stops == 0)
+    }
+
     @Test func aBridgeWithoutStartupTagsRendersNothingBeforeTheGuest() async throws {
         let renderer = FakeSpeechRenderer()
         let bridge = SpeechBridge(opener: FakeSpeechGuest(), renderer: renderer, recording: { false },
