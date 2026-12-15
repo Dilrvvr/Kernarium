@@ -89,6 +89,9 @@ void check(bool passed, const char* name, const std::string& detail = {})
 // answers "no other app is playing" and succeeds every activation, so the
 // hooks stand in for the apps and the system that iOS interrupts a device with.
 std::atomic<bool> otherAudioPlaying {};
+// How often the session was asked whether another app plays: a round trip to
+// the system's audio daemon.
+std::atomic<std::uint64_t> hintQueries {};
 std::atomic<std::uint64_t> activations {};
 std::atomic<std::uint64_t> deactivations {};
 // Of the deactivations, those made while an engine still ran its I/O (the SDK
@@ -536,6 +539,7 @@ void installHooks()
     Method hint = class_getInstanceMethod([AVAudioSession class],
         @selector(secondaryAudioShouldBeSilencedHint));
     method_setImplementation(hint, imp_implementationWithBlock(^BOOL(id) {
+        ++hintQueries;
         return otherAudioPlaying.load();
     }));
 
@@ -3009,6 +3013,155 @@ void pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp()
     guest.pump(200ms);
 }
 
+/* Whether another app plays is a question to the system's audio daemon, a
+ * round trip on the device thread. Ordinary periods decide nothing by it, so
+ * they ask it nothing, in front and in the media mode, however many turns
+ * the device thread takes. */
+void ordinaryPeriodsAskTheSessionNothing()
+{
+    for (const auto mode : {BackgroundMode::front, BackgroundMode::media}) {
+        const std::string name =
+            mode == BackgroundMode::media ? "media mode" : "front";
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        background->setMode(mode);
+        Stream stream(background);
+        check(stream.open(), (name + ": the stream opens").c_str());
+        (void)stream.window(500ms, 500ms);
+        const auto mark = hintQueries.load();
+        const auto begun = std::chrono::steady_clock::now();
+        const auto seen = stream.window(0ms, 3000ms);
+        const auto queries = hintQueries.load() - mark;
+        const auto seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - begun).count();
+        char rate[32];
+        std::snprintf(rate, sizeof(rate), "%.1f", queries / seconds);
+        check(seen.playing() && queries == 0,
+            (name + ": ordinary periods ask the session nothing").c_str(),
+            std::to_string(queries) + " queries (" + rate + " a second) over " +
+                std::to_string(seen.completed) + " periods");
+        stream.close();
+        stream.settleRelease();
+        background->setMode(BackgroundMode::front);
+        stream.idle(200ms);
+    }
+}
+
+/* The question is asked where the plan decides on it: the media mode's edge
+ * with no good claim, once, and not while the mode stands, whether the claim
+ * was taken or refused. */
+void theSessionIsAskedAtTheEdgesThatDecideOnIt()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    stream.idle(300ms);
+    auto mark = hintQueries.load();
+    stream.idle(500ms);
+    check(hintQueries.load() == mark, "an output with no stream asks nothing",
+        std::to_string(hintQueries.load() - mark) + " queries");
+
+    // Front to media: the output takes the session, having asked once.
+    mark = hintQueries.load();
+    auto taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(400ms);
+    check(activations.load() == taken + 1 && hintQueries.load() == mark + 1,
+        "the media mode's edge asks once and takes the session",
+        std::to_string(hintQueries.load() - mark) + " queries, " +
+            std::to_string(activations.load() - taken) + " activations");
+    mark = hintQueries.load();
+    stream.idle(1500ms);
+    check(hintQueries.load() == mark,
+        "and nothing is asked while the mode stands",
+        std::to_string(hintQueries.load() - mark) + " queries");
+
+    // Media to front gives the session back and asks nothing.
+    mark = hintQueries.load();
+    auto gone = deactivations.load();
+    background->setMode(BackgroundMode::front);
+    stream.idle(400ms);
+    check(deactivations.load() == gone + 1 && hintQueries.load() == mark,
+        "leaving the media mode gives the session back and asks nothing",
+        std::to_string(hintQueries.load() - mark) + " queries");
+
+    // Another app plays: the edge asks once and takes nothing from it.
+    otherAudioPlaying = true;
+    mark = hintQueries.load();
+    taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(400ms);
+    check(activations.load() == taken && hintQueries.load() == mark + 1,
+        "the edge asks once and takes no session from the app that plays",
+        std::to_string(hintQueries.load() - mark) + " queries, " +
+            std::to_string(activations.load() - taken) + " activations");
+    // The refusal stands until the next edge: no turn asks again.
+    mark = hintQueries.load();
+    stream.idle(1500ms);
+    check(hintQueries.load() == mark && activations.load() == taken,
+        "and no turn asks again until the next edge",
+        std::to_string(hintQueries.load() - mark) + " queries");
+
+    // That app stops; the next edge takes the session, having asked once.
+    otherAudioPlaying = false;
+    background->setMode(BackgroundMode::front);
+    stream.idle(300ms);
+    mark = hintQueries.load();
+    taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(400ms);
+    check(activations.load() == taken + 1 && hintQueries.load() == mark + 1,
+        "the next edge takes the session, having asked once",
+        std::to_string(hintQueries.load() - mark) + " queries, " +
+            std::to_string(activations.load() - taken) + " activations");
+
+    // Paused gives the session back; leaving it for media asks once.
+    background->setMode(BackgroundMode::paused);
+    stream.idle(400ms);
+    mark = hintQueries.load();
+    taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(400ms);
+    check(activations.load() == taken + 1 && hintQueries.load() == mark + 1,
+        "paused to media asks once and takes the session",
+        std::to_string(hintQueries.load() - mark) + " queries, " +
+            std::to_string(activations.load() - taken) + " activations");
+    background->setMode(BackgroundMode::front);
+    stream.idle(300ms);
+}
+
+/* A mute's own poll, once a second, is the only asker while another app
+ * holds the session; the periods the mute completes ask nothing. */
+void aMuteAsksTheSessionOnlyAtItsPoll()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the stream opens");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays", seen.text());
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(400ms, 400ms);
+    check(seen.muted(), "an interruption mutes the stream", seen.text());
+    const auto mark = hintQueries.load();
+    seen = stream.window(0ms, 3200ms);
+    const auto queries = hintQueries.load() - mark;
+    check(seen.muted() && queries >= 2 && queries <= 5,
+        "a mute that another app holds is asked about at its poll, once a "
+        "second",
+        std::to_string(queries) + " queries over " +
+            std::to_string(seen.completed) + " muted periods");
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    seen = stream.window(400ms, 1500ms);
+    check(seen.playing() && stream.healthy(),
+        "and the stream plays when that app has let go", seen.text());
+    stream.close();
+}
+
 /* T5.1 An end of an interruption that waits in the output's queue when the
  * host pauses it is not acted on: the output takes nothing back, so no thread
  * starts for it. The same end without the pause starts one. */
@@ -5447,6 +5600,9 @@ int main(int argc, char** argv)
         {"aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted", aPauseAndAnInterruptionThatPassLeaveTheStartedOutputMuted},
         {"aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted", aPauseAndAnInterruptionThatPassLeaveTheFailedOutputMuted},
         {"aStopThatSettlesAStartDuringAnInterruptionLeavesTheEnginePaused", aStopThatSettlesAStartDuringAnInterruptionLeavesTheEnginePaused},
+        {"ordinaryPeriodsAskTheSessionNothing", ordinaryPeriodsAskTheSessionNothing},
+        {"theSessionIsAskedAtTheEdgesThatDecideOnIt", theSessionIsAskedAtTheEdgesThatDecideOnIt},
+        {"aMuteAsksTheSessionOnlyAtItsPoll", aMuteAsksTheSessionOnlyAtItsPoll},
         {"aChangeUnderAKeptQueueStartsNothing", aChangeUnderAKeptQueueStartsNothing},
         {"changesDuringEveryStartEndInAWaitForTheRoute", changesDuringEveryStartEndInAWaitForTheRoute},
         {"aStartThatFailsBehindASecondPauseKeepsTheQueue", aStartThatFailsBehindASecondPauseKeepsTheQueue},

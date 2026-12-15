@@ -191,9 +191,16 @@ public:
     {
         return looked;
     }
+    /* Whether another app plays audio that wants the session (the system's
+     * hint). The plan asks it only where the answer decides, and each ask is a
+     * round trip to the system's audio daemon, so a look that needs no answer
+     * must not make one. */
+    [[nodiscard]] virtual bool otherAudioPlaying() = 0;
 };
 
-/* What the plan decides from, all read before anything is done. */
+/* What the plan decides from, all read before anything is done. The one
+ * answer that costs a call to the system, whether another app plays, is not
+ * among them: the plan asks for it where it decides (PlanEffects). */
 struct PlanInput final {
     BackgroundMode effective {BackgroundMode::front};
     // The epoch read before the notifications were absorbed.
@@ -205,8 +212,6 @@ struct PlanInput final {
     bool running {};
     // The system has the session, and no end has come yet.
     bool interrupted {};
-    // Another app plays audio that wants the session.
-    bool otherAudioPlaying {};
     // An end that no later beginning overtook, and the system's advice.
     bool endPending {};
     bool resumeAdvised {};
@@ -223,7 +228,8 @@ struct PlanInput final {
  *   c  media to front with no stream: give the session back;
  *   d  media, at its edge, with no good claim, no interruption and no other
  *      app playing: take the session (a refusal is not asked again until the
- *      next edge);
+ *      next edge). Only this row asks whether another app plays, and only
+ *      once the conditions before it hold;
  *   f  a claim that is no longer good and no stream to serve: give it back,
  *      in every mode.
  */
@@ -265,7 +271,7 @@ public:
         bool superseded = false;
         if (now == BackgroundMode::media &&
             (edge || before != BackgroundMode::media) && !claim.good() &&
-            !interrupted && !in.otherAudioPlaying) {
+            !interrupted && !effects.otherAudioPlaying()) {
             superseded = claim.use(false, in.decided) ==
                 session::Acquired::superseded;
         }

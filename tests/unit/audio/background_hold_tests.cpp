@@ -434,10 +434,18 @@ public:
     {
         return endLeavesInterrupted.value_or(looked);
     }
+    bool otherAudioPlaying() override
+    {
+        ++hintQueries;
+        return otherPlays;
+    }
 
     // What the interruption is once an end has been acted on, when it is not
     // what the look read.
     std::optional<bool> endLeavesInterrupted;
+    // The system's hint, and how often the plan asked for it.
+    bool otherPlays {};
+    unsigned hintQueries {};
     std::vector<std::string> log;
 };
 
@@ -657,11 +665,13 @@ void theMediaPreClaimIsMadeAtAnEdgeAndNotInsideAnInterruption()
         input.interrupted = true;
         require(!rig.run(input));
         Rig other;
+        other.effects.otherPlays = true;
         auto second = other.in(BackgroundMode::media);
         second.modeSet = true;
-        second.otherAudioPlaying = true;
         require(!other.run(second));
         require(rig.port.attempts == 0 && other.port.attempts == 0);
+        require(other.effects.hintQueries == 1 && rig.effects.hintQueries == 0,
+            "an interruption in force needs no word of the other apps");
     }
     {
         // A refusal is not asked again until the next edge.
@@ -696,6 +706,180 @@ void aSupersededPreClaimIsDecidedAgain()
     input = rig.in(BackgroundMode::media);
     require(!rig.run(input));
     require(rig.port.activations == 1 && rig.claim.good());
+    // Each decision asked the other apps' hint afresh, and nothing else did.
+    require(rig.effects.hintQueries == 2);
+}
+
+/* Looks that act on nothing (the guest's periods, one device event after the
+ * other) ask the system nothing: a steady output has no row to decide. */
+void ordinaryLooksAskNothingOfTheSystem()
+{
+    constexpr unsigned looks = 2000;
+    for (const auto mode : {BackgroundMode::front, BackgroundMode::media,
+             BackgroundMode::paused}) {
+        for (int bits = 0; bits < 4; ++bits) {
+            Rig rig;
+            // The output at the mode, as its edge left it.
+            auto input = rig.in(mode);
+            input.modeSet = true;
+            input.streamLive = (bits & 1) != 0;
+            input.running = (bits & 2) != 0;
+            require(!rig.run(input));
+            const bool claimed = rig.port.attempts == 1;
+            // Only the media mode's edge asks (the output has no claim yet).
+            require(rig.effects.hintQueries == (claimed ? 1U : 0U));
+            rig.effects.hintQueries = 0;
+            input.modeSet = false;
+            for (unsigned look = 0; look < looks; ++look)
+                require(!rig.run(input));
+            require(rig.effects.hintQueries == 0,
+                "an ordinary look asked whether another app plays");
+        }
+    }
+    {
+        // A refusal stands until the next edge, and asks nothing meanwhile.
+        Rig rig;
+        rig.port.next = Acquired::refused;
+        auto input = rig.in(BackgroundMode::media);
+        input.modeSet = true;
+        require(!rig.run(input));
+        require(rig.effects.hintQueries == 1 && rig.port.attempts == 1);
+        input.modeSet = false;
+        for (unsigned look = 0; look < looks; ++look)
+            require(!rig.run(input));
+        require(rig.effects.hintQueries == 1 && rig.port.attempts == 1);
+    }
+    {
+        // Under an interruption the system's own word is enough.
+        Rig rig;
+        auto input = rig.in(BackgroundMode::media);
+        input.interrupted = true;
+        input.streamLive = true;
+        input.running = true;
+        input.modeSet = true;
+        require(!rig.run(input));
+        input.modeSet = false;
+        for (unsigned look = 0; look < looks; ++look)
+            require(!rig.run(input));
+        require(rig.effects.hintQueries == 0 && rig.port.attempts == 0);
+    }
+}
+
+/* One look of the plan, from what it last acted on (`before`) with the claim
+ * as `claimed` says, with the hint's answer `other`. */
+enum class Claimed : std::uint8_t { none, good, stale };
+
+struct Look final {
+    BackgroundMode before {};
+    BackgroundMode now {};
+    Claimed claimed {};
+    // What the look reads, one bit each.
+    int bits {};
+    // What an end leaves of the interruption: as looked, no, or yes.
+    int leaves {};
+
+    [[nodiscard]] bool modeSet() const { return (bits & 1) != 0; }
+    [[nodiscard]] bool interrupted() const { return (bits & 8) != 0; }
+    [[nodiscard]] bool endPending() const { return (bits & 16) != 0; }
+    // The interruption the plan's last row rests on.
+    [[nodiscard]] bool interruptedAfterEnd() const
+    {
+        if (!endPending() || leaves == 0)
+            return interrupted();
+        return leaves == 2;
+    }
+};
+
+struct Looked final {
+    unsigned queries {};
+    unsigned attempts {};
+    // What the plan did to the output, and the claim it left.
+    std::vector<std::string> effects;
+    std::string claim;
+};
+
+Looked lookAt(const Look& look, bool other)
+{
+    Rig rig;
+    rig.plan.forget(look.before);
+    if (look.claimed != Claimed::none) {
+        require(rig.claim.use(false, rig.epoch.load()) == Acquired::activated);
+        if (look.claimed == Claimed::stale)
+            ++rig.epoch;
+    }
+    rig.effects.otherPlays = other;
+    if (look.leaves != 0)
+        rig.effects.endLeavesInterrupted = look.leaves == 2;
+    auto input = rig.in(look.now);
+    input.modeSet = look.modeSet();
+    input.streamLive = (look.bits & 2) != 0;
+    input.running = (look.bits & 4) != 0;
+    input.interrupted = look.interrupted();
+    input.endPending = look.endPending();
+    input.resumeAdvised = (look.bits & 32) != 0;
+    const auto attempts = rig.port.attempts;
+    require(!rig.run(input));
+    Looked looked;
+    looked.queries = rig.effects.hintQueries;
+    looked.attempts = rig.port.attempts - attempts;
+    // The claim's own release is a decision the hint makes.
+    for (const auto& entry : rig.effects.log) {
+        if (entry != "release")
+            looked.effects.push_back(entry);
+    }
+    looked.claim = std::to_string(rig.claim.held()) +
+        std::to_string(rig.claim.good()) + std::to_string(rig.port.releases);
+    return looked;
+}
+
+/* Whether another app plays is asked once, and only where the answer decides:
+ * the media pre-claim, at its edge, with no good claim and no interruption in
+ * force once an end has been acted on. Over every combination of what the plan
+ * looks at, the decision is what it was when the answer came with the input:
+ * the same effects in the same order, and the claim asked for exactly when no
+ * other app plays. */
+void theHintIsAskedOnlyWhereItDecides()
+{
+    const BackgroundMode modes[] = {
+        BackgroundMode::front, BackgroundMode::media, BackgroundMode::paused};
+    unsigned cases = 0;
+    unsigned asked = 0;
+    for (const auto before : modes) {
+        for (const auto now : modes) {
+            for (const auto claimed :
+                {Claimed::none, Claimed::good, Claimed::stale}) {
+                for (int bits = 0; bits < 64; ++bits) {
+                    for (int leaves = 0; leaves < 3; ++leaves) {
+                        const Look look {before, now, claimed, bits, leaves};
+                        const auto quiet = lookAt(look, false);
+                        const auto busy = lookAt(look, true);
+                        const bool decides = now == BackgroundMode::media &&
+                            (look.modeSet() || before != BackgroundMode::media) &&
+                            claimed != Claimed::good && !look.interruptedAfterEnd();
+                        require(quiet.queries == (decides ? 1U : 0U) &&
+                                busy.queries == quiet.queries,
+                            "the hint was asked where it decides nothing, "
+                            "or not asked where it decides");
+                        require(quiet.attempts == (decides ? 1U : 0U) &&
+                                busy.attempts == 0U,
+                            "the claim was not asked for exactly when no "
+                            "other app plays");
+                        require(quiet.effects == busy.effects,
+                            "the effects depend on the hint");
+                        // The claim is what the answer decides, and nothing
+                        // else: where the plan does not ask, it is the same.
+                        require(decides || quiet.claim == busy.claim,
+                            "the claim depends on a hint that was not asked");
+                        asked += quiet.queries + busy.queries;
+                        cases += 2;
+                    }
+                }
+            }
+        }
+    }
+    // A sanity check of the grid: the hint is asked in some cases and not in
+    // most of them.
+    require(asked > 0 && asked < cases / 4);
 }
 
 /* Row f: a claim that is no longer good, with no stream to serve, goes back,
@@ -1249,6 +1433,8 @@ int main()
     leavingMediaGivesTheSessionBackOnlyWithNoStreamLeft();
     theMediaPreClaimIsMadeAtAnEdgeAndNotInsideAnInterruption();
     aSupersededPreClaimIsDecidedAgain();
+    ordinaryLooksAskNothingOfTheSystem();
+    theHintIsAskedOnlyWhereItDecides();
     aStaleClaimWithNoStreamIsGivenBackInEveryMode();
     thePreClaimAtTheEndOfAHoldRestsOnTheInterruptionAnEndLeft();
     aPreClaimThatSucceedsAfterTheEpochMovedIsGivenBackInTheSamePlan();

@@ -2952,7 +2952,6 @@ private:
             in.running = running_ && mayStart;
 #if TARGET_OS_IPHONE
             in.interrupted = interrupted_;
-            in.otherAudioPlaying = session::otherAudioPlaying();
             in.endPending = std::exchange(endPending_, false);
             in.resumeAdvised = endAdvice_;
 #endif
@@ -3012,6 +3011,14 @@ private:
             return sink.interrupted_;
 #else
             return looked;
+#endif
+        }
+        bool otherAudioPlaying() override
+        {
+#if TARGET_OS_IPHONE
+            return session::otherAudioPlaying();
+#else
+            return false;
 #endif
         }
 
