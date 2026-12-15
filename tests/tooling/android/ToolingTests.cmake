@@ -682,6 +682,41 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The fingerprint sensor's host-side codec without a guest: the shared vectors file
+# against what the codec produces, the guest's golden frames and C++ constants, and
+# the contract's rules for frames, streams and the order of a link.
+uml_add_tooling_test(
+    NAME android17-biometric-wire
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_wire.py
+    LABELS android
+    TIMEOUT 60
+)
+
+# The fingerprint proof's phone stand-in without a guest: the handshake, the tag a
+# match returns and an AUTH must carry, each scripted outcome and fault, a held
+# request and its CANCEL, the log (no nonce, tag or secret), the control socket and
+# the script as the runner starts it.
+uml_add_tooling_test(
+    NAME android17-biometric-responder
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_responder.py
+    LABELS android
+    TIMEOUT 120
+)
+
+# The fingerprint proof's runner without a guest: its parsers, the verdict rules, the
+# launcher command, the exit status, the guest object and the stages that need no
+# sensor on a scripted Android, and the commands it sends against the probe
+# application's source and manifest.
+uml_add_tooling_test(
+    NAME android17-biometric-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_runner.py
+    LABELS android
+    TIMEOUT 120
+)
+
 # The text-message runner without a guest: its frames and requests against the
 # golden file, the record file it writes, its readers of the guest's logs and
 # dumps, its judgements of a round of rows, its host and adb-server client

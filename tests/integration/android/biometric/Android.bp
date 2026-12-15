@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Foreground application for the candidate image's fingerprint-sensor checks: keystore keys, BiometricPrompt and the
+// callers of the two new Binder services.
+android_app {
+    name: "AndariumBiometricProbe",
+    manifest: "app/AndroidManifest.xml",
+    srcs: ["app/src/**/*.java"],
+    sdk_version: "current",
+    optimize: { enabled: false },
+}
