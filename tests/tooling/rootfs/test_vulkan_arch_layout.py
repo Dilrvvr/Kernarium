@@ -10,8 +10,6 @@ shape are checked unchanged.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import contextlib
 import hashlib
@@ -19,12 +17,14 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+__import__("sys").dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 VULKAN = ROOT / "tools/rootfs/vulkan"
@@ -67,8 +67,12 @@ def add_package(
     write(local / "ALPM_DB_VERSION", "9\n")
     entry = local / (directory or f"{name}-{version}")
     entry.mkdir(parents=True)
-    write(entry / "desc", desc if desc is not None else
-          f"%NAME%\n{name}\n\n%VERSION%\n{version}\n\n%ARCH%\nx86_64\n\n")
+    write(
+        entry / "desc",
+        desc
+        if desc is not None
+        else f"%NAME%\n{name}\n\n%VERSION%\n{version}\n\n%ARCH%\nx86_64\n\n",
+    )
     listing = "%FILES%\n" + "".join(f"{path}\n" for path in files) + "\n"
     if backup:
         listing += "%BACKUP%\n" + "".join(f"{path}\t{'0' * 32}\n" for path in backup) + "\n"
@@ -78,8 +82,14 @@ def add_package(
 
 def merged_usr_links(root: Path) -> None:
     """The links an Arch root has: /lib, /lib64, /bin and /sbin into usr."""
-    for link, target in (("lib", "usr/lib"), ("lib64", "usr/lib"), ("bin", "usr/bin"),
-                         ("sbin", "usr/bin"), ("usr/lib64", "lib"), ("usr/sbin", "bin")):
+    for link, target in (
+        ("lib", "usr/lib"),
+        ("lib64", "usr/lib"),
+        ("bin", "usr/bin"),
+        ("sbin", "usr/bin"),
+        ("usr/lib64", "lib"),
+        ("usr/sbin", "bin"),
+    ):
         (root / link).parent.mkdir(parents=True, exist_ok=True)
         (root / link).symlink_to(target)
 
@@ -95,10 +105,22 @@ def arch_root(root: Path) -> Path:
     write(root / "usr/lib/libzstd.so.1", "zstd")
     write(root / "usr/lib/libmystery.so.1", "no package owns this")
     write(root / "etc/os-release", 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\n')
-    add_package(root, "glibc", "2.42-1", [
-        "usr/", "usr/lib/", "usr/lib/ld-linux-x86-64.so.2", "usr/lib/libc.so.6",
-        "usr/lib/libm.so.6", "usr/lib64", "etc/", "etc/ld.so.conf"],
-        backup=("etc/ld.so.conf",))
+    add_package(
+        root,
+        "glibc",
+        "2.42-1",
+        [
+            "usr/",
+            "usr/lib/",
+            "usr/lib/ld-linux-x86-64.so.2",
+            "usr/lib/libc.so.6",
+            "usr/lib/libm.so.6",
+            "usr/lib64",
+            "etc/",
+            "etc/ld.so.conf",
+        ],
+        backup=("etc/ld.so.conf",),
+    )
     add_package(root, "zstd", "1.5.7-3", ["usr/", "usr/lib/", "usr/lib/libzstd.so.1"])
     add_package(root, "filesystem", "2025.05.03-1", ["usr/", "usr/lib/", "usr/bin/"])
     return root
@@ -109,21 +131,28 @@ def debian_root(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / f"usr/lib/{TRIPLET}").mkdir(parents=True)
     (root / "usr/bin").mkdir(parents=True)
-    for link, target in (("lib", "usr/lib"), ("lib64", "usr/lib64"),
-                         ("bin", "usr/bin"), ("sbin", "usr/bin")):
+    for link, target in (
+        ("lib", "usr/lib"),
+        ("lib64", "usr/lib64"),
+        ("bin", "usr/bin"),
+        ("sbin", "usr/bin"),
+    ):
         (root / link).symlink_to(target)
     for name in ("libc.so.6", "ld-linux-x86-64.so.2"):
         write(root / f"usr/lib/{TRIPLET}" / name, f"libc6 {name}")
     (root / "usr/lib64").mkdir()
-    (root / "usr/lib64/ld-linux-x86-64.so.2").symlink_to(
-        f"../lib/{TRIPLET}/ld-linux-x86-64.so.2")
+    (root / "usr/lib64/ld-linux-x86-64.so.2").symlink_to(f"../lib/{TRIPLET}/ld-linux-x86-64.so.2")
     write(root / "etc/os-release", 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
-    write(root / "var/lib/dpkg/status",
-          "Package: libc6\nStatus: install ok installed\nArchitecture: amd64\n"
-          "Version: 2.41-12\n\nPackage: other\nStatus: install ok installed\n"
-          "Architecture: amd64\nVersion: 1\n")
-    write(root / "var/lib/dpkg/info/libc6:amd64.list",
-          f"/.\n/usr/lib/{TRIPLET}/libc.so.6\n/usr/lib/{TRIPLET}/ld-linux-x86-64.so.2\n")
+    write(
+        root / "var/lib/dpkg/status",
+        "Package: libc6\nStatus: install ok installed\nArchitecture: amd64\n"
+        "Version: 2.41-12\n\nPackage: other\nStatus: install ok installed\n"
+        "Architecture: amd64\nVersion: 1\n",
+    )
+    write(
+        root / "var/lib/dpkg/info/libc6:amd64.list",
+        f"/.\n/usr/lib/{TRIPLET}/libc.so.6\n/usr/lib/{TRIPLET}/ld-linux-x86-64.so.2\n",
+    )
     return root
 
 
@@ -184,28 +213,29 @@ class ArchProfile(unittest.TestCase):
         self.assertEqual(profile["triplet"], TRIPLET)
         self.assertEqual(profile["libdir"], "lib")
         self.assertEqual(profile["guest_libraries"], "/usr/lib")
-        text = json.dumps({key: value for key, value in profile.items() if key != "triplet"},
-                          default=sorted)
+        text = json.dumps(
+            {key: value for key, value in profile.items() if key != "triplet"}, default=sorted
+        )
         self.assertNotIn(TRIPLET, text)
         for name in ("mesa_elf_stage_files", "loader_stage"):
             self.assertTrue(profile[name], name)
             self.assertTrue(all(path.startswith("usr/lib/") for path in profile[name]), name)
-        self.assertTrue(all(path.startswith(("usr/lib/", "usr/share/"))
-                            for path in profile["mesa_stage_files"]))
-        self.assertTrue(all(path.startswith("usr/lib/")
-                            for path in profile["mesa_stage_symlinks"]))
-        self.assertTrue(all(path.startswith("usr/lib/")
-                            for path in profile["mesa_guest_symlinks"]))
+        self.assertTrue(
+            all(path.startswith(("usr/lib/", "usr/share/")) for path in profile["mesa_stage_files"])
+        )
+        self.assertTrue(all(path.startswith("usr/lib/") for path in profile["mesa_stage_symlinks"]))
+        self.assertTrue(all(path.startswith("usr/lib/") for path in profile["mesa_guest_symlinks"]))
         self.assertTrue(all(path.startswith("/usr/lib/") for path in profile["loader_symlinks"]))
         self.assertTrue(profile["loader_runtime"].startswith("/usr/lib/"))
-        self.assertTrue(all(path.startswith("/usr/lib/")
-                            for path in profile["closure_consumers"]))
+        self.assertTrue(all(path.startswith("/usr/lib/") for path in profile["closure_consumers"]))
 
     def test_the_build_options_install_into_lib(self) -> None:
         profile = sealer.architecture_profile("amd64", "arch")
         self.assertIn("--libdir=lib", profile["mesa_options"])
-        self.assertEqual([option for option in profile["mesa_options"]
-                          if option.startswith("--libdir")], ["--libdir=lib"])
+        self.assertEqual(
+            [option for option in profile["mesa_options"] if option.startswith("--libdir")],
+            ["--libdir=lib"],
+        )
         self.assertEqual(profile["mesa_build_options"]["libdir"], "lib")
         self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", profile["loader_options"])
 
@@ -235,8 +265,10 @@ class ArchProfile(unittest.TestCase):
 
     def test_any_other_layout_fails(self) -> None:
         for layout in ("ubuntu", "", "Arch", None):
-            with self.subTest(layout=layout), self.assertRaisesRegex(
-                    sealer.SealError, "unknown guest library layout"):
+            with (
+                self.subTest(layout=layout),
+                self.assertRaisesRegex(sealer.SealError, "unknown guest library layout"),
+            ):
                 sealer.architecture_profile("amd64", layout)
 
     def test_the_debian_profile_is_the_multiarch_one(self) -> None:
@@ -259,34 +291,72 @@ class ArchProfile(unittest.TestCase):
         parsed = stage_runtime.parse_arguments(self.arguments("--layout", "arch"))
         self.assertEqual(parsed.layout, "arch")
         self.assertEqual(stage_runtime.parse_arguments(self.arguments()).layout, "debian")
-        parsed = runtime_build.parse_arguments(["--sources", "s", "--work-root", "w",
-                                                "--runtime-root", "r", "--receipt", "c",
-                                                "--closure-root", "z", "--layout", "arch"])
+        parsed = runtime_build.parse_arguments(
+            [
+                "--sources",
+                "s",
+                "--work-root",
+                "w",
+                "--runtime-root",
+                "r",
+                "--receipt",
+                "c",
+                "--closure-root",
+                "z",
+                "--layout",
+                "arch",
+            ]
+        )
         self.assertEqual(parsed.layout, "arch")
 
     @staticmethod
     def arguments(*extra: str) -> list[str]:
-        return ["--work-root", "w", "--runtime-root", "r", "--receipt", "c",
-                "--closure-root", "z", *extra]
+        return [
+            "--work-root",
+            "w",
+            "--runtime-root",
+            "r",
+            "--receipt",
+            "c",
+            "--closure-root",
+            "z",
+            *extra,
+        ]
 
     def test_the_command_lines_refuse_another_layout(self) -> None:
-        for parse in (lambda: stage_runtime.parse_arguments(self.arguments("--layout", "ubuntu")),
-                      lambda: runtime_build.parse_arguments(
-                          ["--sources", "s", "--work-root", "w", "--runtime-root", "r",
-                           "--receipt", "c", "--closure-root", "z", "--layout", "ubuntu"]),
-                      lambda: importer.parse_arguments(
-                          ["--source", "s", "--receipt", "r", "--root", "t",
-                           "--layout", "ubuntu"])):
-            with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(
-                    SystemExit):
+        for parse in (
+            lambda: stage_runtime.parse_arguments(self.arguments("--layout", "ubuntu")),
+            lambda: runtime_build.parse_arguments(
+                [
+                    "--sources",
+                    "s",
+                    "--work-root",
+                    "w",
+                    "--runtime-root",
+                    "r",
+                    "--receipt",
+                    "c",
+                    "--closure-root",
+                    "z",
+                    "--layout",
+                    "ubuntu",
+                ]
+            ),
+            lambda: importer.parse_arguments(
+                ["--source", "s", "--receipt", "r", "--root", "t", "--layout", "ubuntu"]
+            ),
+        ):
+            with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
                 parse()
             self.assertIn("invalid choice: 'ubuntu'", stderr.getvalue())
         for layout in sealer.LAYOUTS:
             parsed = importer.parse_arguments(
-                ["--source", "s", "--receipt", "r", "--root", "t", "--layout", layout])
+                ["--source", "s", "--receipt", "r", "--root", "t", "--layout", layout]
+            )
             self.assertEqual(parsed.layout, layout)
-        self.assertIsNone(importer.parse_arguments(
-            ["--source", "s", "--receipt", "r", "--root", "t"]).layout)
+        self.assertIsNone(
+            importer.parse_arguments(["--source", "s", "--receipt", "r", "--root", "t"]).layout
+        )
 
 
 class LoaderCache(unittest.TestCase):
@@ -295,14 +365,19 @@ class LoaderCache(unittest.TestCase):
     HEADERS = Path("/graphics/work/stage/vulkan-headers")
 
     def cache(self, libdir_entry: str) -> str:
-        return "\n".join((
-            "BUILD_TESTS:BOOL=OFF",
-            "CMAKE_BUILD_TYPE:STRING=Release",
-            libdir_entry,
-            "CMAKE_INSTALL_PREFIX:PATH=/usr",
-            "UPDATE_DEPS:BOOL=OFF",
-            f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={self.HEADERS}",
-        )) + "\n"
+        return (
+            "\n".join(
+                (
+                    "BUILD_TESTS:BOOL=OFF",
+                    "CMAKE_BUILD_TYPE:STRING=Release",
+                    libdir_entry,
+                    "CMAKE_INSTALL_PREFIX:PATH=/usr",
+                    "UPDATE_DEPS:BOOL=OFF",
+                    f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={self.HEADERS}",
+                )
+            )
+            + "\n"
+        )
 
     def missing(self, layout: str, libdir_entry: str) -> str | None:
         profile = sealer.architecture_profile("amd64", layout)
@@ -315,28 +390,37 @@ class LoaderCache(unittest.TestCase):
                     self.assertIsNone(self.missing(layout, f"CMAKE_INSTALL_LIBDIR:{kind}={libdir}"))
 
     def test_another_library_directory_is_refused(self) -> None:
-        self.assertEqual(self.missing("arch", f"CMAKE_INSTALL_LIBDIR:PATH=lib/{TRIPLET}"),
-                         "CMAKE_INSTALL_LIBDIR:PATH=lib")
-        self.assertEqual(self.missing("arch", "CMAKE_INSTALL_LIBDIR:PATH=lib64"),
-                         "CMAKE_INSTALL_LIBDIR:PATH=lib")
-        self.assertEqual(self.missing("debian", "CMAKE_INSTALL_LIBDIR:PATH=lib"),
-                         f"CMAKE_INSTALL_LIBDIR:PATH=lib/{TRIPLET}")
+        self.assertEqual(
+            self.missing("arch", f"CMAKE_INSTALL_LIBDIR:PATH=lib/{TRIPLET}"),
+            "CMAKE_INSTALL_LIBDIR:PATH=lib",
+        )
+        self.assertEqual(
+            self.missing("arch", "CMAKE_INSTALL_LIBDIR:PATH=lib64"), "CMAKE_INSTALL_LIBDIR:PATH=lib"
+        )
+        self.assertEqual(
+            self.missing("debian", "CMAKE_INSTALL_LIBDIR:PATH=lib"),
+            f"CMAKE_INSTALL_LIBDIR:PATH=lib/{TRIPLET}",
+        )
 
     def test_a_missing_option_is_named(self) -> None:
         profile = sealer.architecture_profile("amd64", "arch")
         cache = self.cache("CMAKE_INSTALL_LIBDIR:UNINITIALIZED=lib").replace(
-            "UPDATE_DEPS:BOOL=OFF\n", "")
-        self.assertEqual(sealer.loader_cache_missing(cache, profile, self.HEADERS),
-                         "UPDATE_DEPS:BOOL=OFF")
+            "UPDATE_DEPS:BOOL=OFF\n", ""
+        )
+        self.assertEqual(
+            sealer.loader_cache_missing(cache, profile, self.HEADERS), "UPDATE_DEPS:BOOL=OFF"
+        )
 
 
 class ToolchainRecord(unittest.TestCase):
     def record(self, layout: str | None, os_release: str) -> dict[str, str]:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         guest = GuestCommands(lambda consumer: "")
-        with (mock.patch.object(sealer, "OS_RELEASE", write(directory / "os-release", os_release)),
-              mock.patch.object(sealer, "run", guest.run),
-              mock.patch.object(sealer, "output", guest.output)):
+        with (
+            mock.patch.object(sealer, "OS_RELEASE", write(directory / "os-release", os_release)),
+            mock.patch.object(sealer, "run", guest.run),
+            mock.patch.object(sealer, "output", guest.output),
+        ):
             if layout is None:
                 return sealer.toolchain_record("amd64")
             return sealer.toolchain_record("amd64", layout)
@@ -368,7 +452,8 @@ class PacmanDatabase(unittest.TestCase):
         add_package(self.root, "zstd", "1.5.7-3", ["usr/lib/libzstd.so.1"])
         self.assertEqual(
             sealer.parse_pacman_local(self.root, {"glibc", "python-setuptools"}),
-            {"glibc": "2.42+r17+gdf6fbcc7-1", "python-setuptools": "1:80.9.0-2"})
+            {"glibc": "2.42+r17+gdf6fbcc7-1", "python-setuptools": "1:80.9.0-2"},
+        )
         self.assertEqual(sealer.parse_pacman_local(self.root, set()), {})
 
     def test_a_package_that_is_not_installed_is_an_incomplete_inventory(self) -> None:
@@ -377,21 +462,39 @@ class PacmanDatabase(unittest.TestCase):
             sealer.parse_pacman_local(self.root, {"glibc", "zstd"})
 
     def test_a_root_without_a_database_has_none_to_read(self) -> None:
-        for read in (lambda: sealer.parse_pacman_local(self.root, set()),
-                     lambda: stage_runtime.pacman_owners(self.root)):
+        for read in (
+            lambda: sealer.parse_pacman_local(self.root, set()),
+            lambda: stage_runtime.pacman_owners(self.root),
+        ):
             with self.assertRaisesRegex(sealer.SealError, "no pacman database"):
                 read()
 
     def test_each_file_is_owned_at_its_absolute_path(self) -> None:
-        add_package(self.root, "glibc", "2.42-1", [
-            "etc/", "etc/ld.so.conf", "usr/", "usr/lib/", "usr/lib/libc.so.6",
-            "usr/lib/libm.so.6"], backup=("etc/ld.so.conf",))
+        add_package(
+            self.root,
+            "glibc",
+            "2.42-1",
+            [
+                "etc/",
+                "etc/ld.so.conf",
+                "usr/",
+                "usr/lib/",
+                "usr/lib/libc.so.6",
+                "usr/lib/libm.so.6",
+            ],
+            backup=("etc/ld.so.conf",),
+        )
         add_package(self.root, "zstd", "1.5.7-3", ["usr/", "usr/lib/", "usr/lib/libzstd.so.1"])
         add_package(self.root, "base", "3-3", [])
         self.assertEqual(
             stage_runtime.pacman_owners(self.root),
-            {"/etc/ld.so.conf": "glibc", "/usr/lib/libc.so.6": "glibc",
-             "/usr/lib/libm.so.6": "glibc", "/usr/lib/libzstd.so.1": "zstd"})
+            {
+                "/etc/ld.so.conf": "glibc",
+                "/usr/lib/libc.so.6": "glibc",
+                "/usr/lib/libm.so.6": "glibc",
+                "/usr/lib/libzstd.so.1": "zstd",
+            },
+        )
 
     def test_a_file_two_packages_claim_is_a_corrupt_database(self) -> None:
         add_package(self.root, "one", "1-1", ["usr/lib/libshared.so"])
@@ -406,8 +509,12 @@ class PacmanDatabase(unittest.TestCase):
             sealer.parse_pacman_local(self.root, {"glibc"})
 
     def test_a_listed_path_must_be_relative_and_normalized(self) -> None:
-        for path in ("/usr/lib/libc.so.6", "usr/../etc/shadow", "usr//lib/libc.so.6",
-                     "./usr/lib/libc.so.6"):
+        for path in (
+            "/usr/lib/libc.so.6",
+            "usr/../etc/shadow",
+            "usr//lib/libc.so.6",
+            "./usr/lib/libc.so.6",
+        ):
             with self.subTest(path=path):
                 root = self.root / str(abs(hash(path)))
                 add_package(root, "glibc", "2.42-1", [path])
@@ -417,23 +524,28 @@ class PacmanDatabase(unittest.TestCase):
     def test_a_malformed_entry_is_refused(self) -> None:
         cases = {
             "a name that differs from its directory": dict(
-                directory="glibc-2.41-1",
-                desc="%NAME%\nglibc\n\n%VERSION%\n2.42-1\n\n"),
+                directory="glibc-2.41-1", desc="%NAME%\nglibc\n\n%VERSION%\n2.42-1\n\n"
+            ),
             "a name that is not a package name": dict(
-                directory="-x-1-1", desc="%NAME%\n-x\n\n%VERSION%\n1-1\n\n"),
+                directory="-x-1-1", desc="%NAME%\n-x\n\n%VERSION%\n1-1\n\n"
+            ),
             "a name with a path in it": dict(
-                directory="a-1-1", desc="%NAME%\n../a\n\n%VERSION%\n1-1\n\n"),
+                directory="a-1-1", desc="%NAME%\n../a\n\n%VERSION%\n1-1\n\n"
+            ),
             "a version without a release": dict(
-                directory="glibc-2.42", desc="%NAME%\nglibc\n\n%VERSION%\n2.42\n\n"),
+                directory="glibc-2.42", desc="%NAME%\nglibc\n\n%VERSION%\n2.42\n\n"
+            ),
             "no version": dict(directory="glibc-2.42-1", desc="%NAME%\nglibc\n\n"),
-            "two names": dict(directory="glibc-2.42-1",
-                              desc="%NAME%\nglibc\nother\n\n%VERSION%\n2.42-1\n\n"),
+            "two names": dict(
+                directory="glibc-2.42-1", desc="%NAME%\nglibc\nother\n\n%VERSION%\n2.42-1\n\n"
+            ),
             "a repeated section": dict(
                 directory="glibc-2.42-1",
-                desc="%NAME%\nglibc\n\n%VERSION%\n2.42-1\n\n%NAME%\nglibc\n\n"),
+                desc="%NAME%\nglibc\n\n%VERSION%\n2.42-1\n\n%NAME%\nglibc\n\n",
+            ),
             "a line outside a section": dict(
-                directory="glibc-2.42-1",
-                desc="stray\n%NAME%\nglibc\n\n%VERSION%\n2.42-1\n\n"),
+                directory="glibc-2.42-1", desc="stray\n%NAME%\nglibc\n\n%VERSION%\n2.42-1\n\n"
+            ),
         }
         for label, entry in cases.items():
             with self.subTest(label), tempfile.TemporaryDirectory() as temporary:
@@ -476,8 +588,10 @@ class PacmanDatabase(unittest.TestCase):
                 root = Path(temporary).resolve()
                 (root / relative).parent.mkdir(parents=True, exist_ok=True)
                 (root / relative).symlink_to(elsewhere / relative)
-                for read in (lambda: sealer.parse_pacman_local(root, {"glibc"}),
-                             lambda: stage_runtime.pacman_owners(root)):
+                for read in (
+                    lambda root=root: sealer.parse_pacman_local(root, {"glibc"}),
+                    lambda root=root: stage_runtime.pacman_owners(root),
+                ):
                     with self.assertRaisesRegex(sealer.SealError, "no pacman database"):
                         read()
 
@@ -498,21 +612,32 @@ class ArchClosure(unittest.TestCase):
 
     def closure(self, ldd: str) -> list[dict]:
         guest = GuestCommands(lambda consumer: ldd)
-        with (mock.patch.object(sealer, "run", guest.run),
-              mock.patch.object(sealer, "output", guest.output)):
+        with (
+            mock.patch.object(sealer, "run", guest.run),
+            mock.patch.object(sealer, "output", guest.output),
+        ):
             return sealer.dynamic_closure(self.root, ["/usr/lib/libvulkan_virtio.so"])
 
     def test_a_loader_reached_through_lib64_is_found_at_its_usr_lib_path(self) -> None:
         write(self.root / "usr/lib/libvulkan_virtio.so", "driver")
-        for ldd in (self.LDD,
-                    self.LDD.replace(
-                        "/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2",
-                        "/lib64/ld-linux-x86-64.so.2")):
+        for ldd in (
+            self.LDD,
+            self.LDD.replace(
+                "/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2",
+                "/lib64/ld-linux-x86-64.so.2",
+            ),
+        ):
             with self.subTest(ldd=ldd.splitlines()[-1]):
                 closure = self.closure(ldd)
                 resolved = {record["resolved_path"] for record in closure}
-                self.assertEqual(resolved, {"/usr/lib/libzstd.so.1", "/usr/lib/libc.so.6",
-                                            "/usr/lib/ld-linux-x86-64.so.2"})
+                self.assertEqual(
+                    resolved,
+                    {
+                        "/usr/lib/libzstd.so.1",
+                        "/usr/lib/libc.so.6",
+                        "/usr/lib/ld-linux-x86-64.so.2",
+                    },
+                )
                 external, packages = stage_runtime.closure_base(self.root, "arch", closure, set())
                 self.assertEqual(external, sorted(resolved))
                 self.assertEqual(packages, {"glibc": "2.42-1", "zstd": "1.5.7-3"})
@@ -520,27 +645,33 @@ class ArchClosure(unittest.TestCase):
     def test_a_runtime_library_is_no_base_requirement(self) -> None:
         closure = self.closure(self.LDD)
         external, packages = stage_runtime.closure_base(
-            self.root, "arch", closure, {"/usr/lib/libzstd.so.1"})
+            self.root, "arch", closure, {"/usr/lib/libzstd.so.1"}
+        )
         self.assertNotIn("/usr/lib/libzstd.so.1", external)
         self.assertEqual(packages, {"glibc": "2.42-1"})
 
     def test_a_library_no_package_owns_fails_the_closure(self) -> None:
         closure = self.closure(self.LDD + "\tlibmystery.so.1 => /usr/lib/libmystery.so.1 (0x1)\n")
         with self.assertRaisesRegex(
-                sealer.SealError, r"unpackaged base libraries: \['/usr/lib/libmystery.so.1'\]"):
+            sealer.SealError, r"unpackaged base libraries: \['/usr/lib/libmystery.so.1'\]"
+        ):
             stage_runtime.closure_base(self.root, "arch", closure, set())
 
     def test_the_debian_closure_still_reads_dpkg(self) -> None:
         root = debian_root(self.directory / "debian")
-        ldd = (f"\tlibc.so.6 => /lib/{TRIPLET}/libc.so.6 (0x1)\n"
-               "\t/lib64/ld-linux-x86-64.so.2 (0x2)\n")
+        ldd = (
+            f"\tlibc.so.6 => /lib/{TRIPLET}/libc.so.6 (0x1)\n\t/lib64/ld-linux-x86-64.so.2 (0x2)\n"
+        )
         guest = GuestCommands(lambda consumer: ldd)
-        with (mock.patch.object(sealer, "run", guest.run),
-              mock.patch.object(sealer, "output", guest.output)):
+        with (
+            mock.patch.object(sealer, "run", guest.run),
+            mock.patch.object(sealer, "output", guest.output),
+        ):
             closure = sealer.dynamic_closure(root, [f"/usr/lib/{TRIPLET}/libvulkan_virtio.so"])
         external, packages = stage_runtime.closure_base(root, "debian", closure, set())
-        self.assertEqual(external, [f"/usr/lib/{TRIPLET}/ld-linux-x86-64.so.2",
-                                    f"/usr/lib/{TRIPLET}/libc.so.6"])
+        self.assertEqual(
+            external, [f"/usr/lib/{TRIPLET}/ld-linux-x86-64.so.2", f"/usr/lib/{TRIPLET}/libc.so.6"]
+        )
         self.assertEqual(packages, {"libc6:amd64": "2.41-12"})
 
 
@@ -554,9 +685,16 @@ class Staging:
 
     def options(self, closure: Path, layout: str | None) -> argparse.Namespace:
         options = argparse.Namespace(
-            architecture="amd64", work_root=self.work, metadata_root=VULKAN, outer_root=ROOT,
-            mesa_build_root=None, mesa_stage_root=None, runtime_root=self.directory / "runtime",
-            receipt=self.directory / "receipt.json", closure_root=closure)
+            architecture="amd64",
+            work_root=self.work,
+            metadata_root=VULKAN,
+            outer_root=ROOT,
+            mesa_build_root=None,
+            mesa_stage_root=None,
+            runtime_root=self.directory / "runtime",
+            receipt=self.directory / "receipt.json",
+            closure_root=closure,
+        )
         if layout is not None:
             options.layout = layout
         return options
@@ -570,36 +708,50 @@ class Staging:
         loader_stage = self.work / "stage/vulkan-loader"
         loader_library = write(loader_stage / profile["loader_runtime"].lstrip("/"), "loader")
         stages = sealer.RuntimeStages(
-            self.work / "build/Vulkan-Headers", self.work / "stage/vulkan-headers",
-            self.work / "build/Vulkan-Loader", loader_stage, loader_library, "b" * 40)
+            self.work / "build/Vulkan-Headers",
+            self.work / "stage/vulkan-headers",
+            self.work / "build/Vulkan-Loader",
+            loader_stage,
+            loader_library,
+            "b" * 40,
+        )
         if layout == "arch":
             ldd = (
                 "\tlinux-vdso.so.1 (0x1)\n"
                 "\tlibc.so.6 => /usr/lib/libc.so.6 (0x2)\n"
                 "\tlibgallium-26.3.1.so => /usr/lib/libgallium-26.3.1.so (0x3)\n"
-                "\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x4)\n")
+                "\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x4)\n"
+            )
         else:
             ldd = (
                 f"\tlibc.so.6 => /lib/{TRIPLET}/libc.so.6 (0x2)\n"
                 f"\tlibgallium-26.3.1.so => /usr/lib/{TRIPLET}/libgallium-26.3.1.so (0x3)\n"
-                "\t/lib64/ld-linux-x86-64.so.2 (0x4)\n")
+                "\t/lib64/ld-linux-x86-64.so.2 (0x4)\n"
+            )
         guest = GuestCommands(lambda consumer: ldd)
-        source = ({"repository": "https://example.invalid/r", "base_commit": "c" * 40,
-                   "base_tree": "d" * 40}, self.work / "sources/tree")
+        source = (
+            {
+                "repository": "https://example.invalid/r",
+                "base_commit": "c" * 40,
+                "base_tree": "d" * 40,
+            },
+            self.work / "sources/tree",
+        )
         os_release = write(self.directory / "host-os-release", 'PRETTY_NAME="The Builder"\n')
         with contextlib.ExitStack() as stack:
             for replacement in (
-                    mock.patch.object(stage_runtime.os, "geteuid", return_value=0),
-                    mock.patch.object(sealer, "run", guest.run),
-                    mock.patch.object(sealer, "output", guest.output),
-                    mock.patch.object(sealer, "OS_RELEASE", os_release),
-                    mock.patch.object(sealer, "verify_source", return_value=source),
-                    mock.patch.object(sealer, "verify_bundled_vulkan"),
-                    mock.patch.object(
-                        sealer, "verify_protocol_build", return_value={"generator": "g"}),
-                    mock.patch.object(
-                        sealer, "verify_mesa_build_stage", return_value=["meson", "setup"]),
-                    mock.patch.object(sealer, "verify_runtime_stages", return_value=stages)):
+                mock.patch.object(stage_runtime.os, "geteuid", return_value=0),
+                mock.patch.object(sealer, "run", guest.run),
+                mock.patch.object(sealer, "output", guest.output),
+                mock.patch.object(sealer, "OS_RELEASE", os_release),
+                mock.patch.object(sealer, "verify_source", return_value=source),
+                mock.patch.object(sealer, "verify_bundled_vulkan"),
+                mock.patch.object(sealer, "verify_protocol_build", return_value={"generator": "g"}),
+                mock.patch.object(
+                    sealer, "verify_mesa_build_stage", return_value=["meson", "setup"]
+                ),
+                mock.patch.object(sealer, "verify_runtime_stages", return_value=stages),
+            ):
                 stack.enter_context(replacement)
             summary = stage_runtime.stage(self.options(root, layout))
         receipt = json.loads((self.directory / "receipt.json").read_text(encoding="utf-8"))
@@ -621,19 +773,24 @@ class StageRuntime(unittest.TestCase):
     def test_a_debian_stage_needs_the_dpkg_database(self) -> None:
         root = arch_root(self.directory / "root")
         for layout in ("debian", None):
-            with self.subTest(layout=layout), mock.patch.object(
-                    stage_runtime.os, "geteuid", return_value=0):
-                with self.assertRaisesRegex(
-                        sealer.SealError, "closure root is not a Debian root"):
+            with (
+                self.subTest(layout=layout),
+                mock.patch.object(stage_runtime.os, "geteuid", return_value=0),
+            ):
+                with self.assertRaisesRegex(sealer.SealError, "closure root is not a Debian root"):
                     stage_runtime.stage(self.staging.options(root, layout))
 
     def test_a_root_with_the_database_goes_on_to_verify_the_inputs(self) -> None:
         stop = RuntimeError("inputs are verified next")
-        for layout, root in (("arch", arch_root(self.directory / "arch")),
-                             ("debian", debian_root(self.directory / "debian"))):
-            with self.subTest(layout=layout), mock.patch.object(
-                    stage_runtime.os, "geteuid", return_value=0), mock.patch.object(
-                    sealer, "run", side_effect=stop):
+        for layout, root in (
+            ("arch", arch_root(self.directory / "arch")),
+            ("debian", debian_root(self.directory / "debian")),
+        ):
+            with (
+                self.subTest(layout=layout),
+                mock.patch.object(stage_runtime.os, "geteuid", return_value=0),
+                mock.patch.object(sealer, "run", side_effect=stop),
+            ):
                 with self.assertRaises(RuntimeError) as raised:
                     stage_runtime.stage(self.staging.options(root, layout))
                 self.assertIs(raised.exception, stop)
@@ -641,24 +798,36 @@ class StageRuntime(unittest.TestCase):
     def test_an_arch_stage_records_its_layout_and_its_pacman_base(self) -> None:
         root = arch_root(self.directory / "root")
         summary, receipt, guest = self.staging.stage("arch", root)
-        self.assertEqual(receipt["architecture"], {
-            "debian": "amd64", "triplet": TRIPLET, "library_directory": "/usr/lib",
-            "layout": "arch"})
-        self.assertEqual(receipt["closure_base"], {
-            "distribution": 'NAME="Arch Linux"',
-            "required_libraries": ["/usr/lib/ld-linux-x86-64.so.2", "/usr/lib/libc.so.6"],
-            "packages": {"glibc": "2.42-1"}})
+        self.assertEqual(
+            receipt["architecture"],
+            {
+                "debian": "amd64",
+                "triplet": TRIPLET,
+                "library_directory": "/usr/lib",
+                "layout": "arch",
+            },
+        )
+        self.assertEqual(
+            receipt["closure_base"],
+            {
+                "distribution": 'NAME="Arch Linux"',
+                "required_libraries": ["/usr/lib/ld-linux-x86-64.so.2", "/usr/lib/libc.so.6"],
+                "packages": {"glibc": "2.42-1"},
+            },
+        )
         self.assertEqual(summary["closure_packages"], ["glibc"])
         self.assertEqual(receipt["toolchain"]["container_or_vm"], "native-amd64-arch-none")
         self.assertNotIn("debian", json.dumps(receipt["toolchain"]).lower())
         self.assertEqual(json.dumps(receipt).count(TRIPLET), 1)
         paths = [record["path"] for record in receipt["mesa"]["files"]]
         self.assertIn("/usr/lib/libvulkan_virtio.so", paths)
-        self.assertEqual(receipt["vulkan_loader"]["runtime"]["path"],
-                         "/usr/lib/libvulkan.so.1.4.363")
+        self.assertEqual(
+            receipt["vulkan_loader"]["runtime"]["path"], "/usr/lib/libvulkan.so.1.4.363"
+        )
         self.assertEqual(receipt["symlinks"]["/usr/lib/libvulkan.so"], "libvulkan.so.1")
-        self.assertTrue(all(record["consumer"].startswith("/usr/lib/")
-                            for record in receipt["install_closure"]))
+        self.assertTrue(
+            all(record["consumer"].startswith("/usr/lib/") for record in receipt["install_closure"])
+        )
         for tree in (self.staging.directory / "runtime", root):
             self.assertTrue((tree / "usr/lib/libvulkan_virtio.so").is_file())
             self.assertTrue((tree / "usr/lib/libvulkan.so").is_symlink())
@@ -671,17 +840,29 @@ class StageRuntime(unittest.TestCase):
                 staging = Staging(self.directory / f"debian-{layout}")
                 root = debian_root(self.directory / f"root-{layout}")
                 summary, receipt, _ = staging.stage(layout, root)
-                self.assertEqual(receipt["architecture"], {
-                    "debian": "amd64", "triplet": TRIPLET,
-                    "library_directory": f"/usr/lib/{TRIPLET}"})
-                self.assertEqual(receipt["closure_base"], {
-                    "distribution": 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"',
-                    "required_libraries": [f"/usr/lib/{TRIPLET}/ld-linux-x86-64.so.2",
-                                           f"/usr/lib/{TRIPLET}/libc.so.6"],
-                    "packages": {"libc6:amd64": "2.41-12"}})
+                self.assertEqual(
+                    receipt["architecture"],
+                    {
+                        "debian": "amd64",
+                        "triplet": TRIPLET,
+                        "library_directory": f"/usr/lib/{TRIPLET}",
+                    },
+                )
+                self.assertEqual(
+                    receipt["closure_base"],
+                    {
+                        "distribution": 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"',
+                        "required_libraries": [
+                            f"/usr/lib/{TRIPLET}/ld-linux-x86-64.so.2",
+                            f"/usr/lib/{TRIPLET}/libc.so.6",
+                        ],
+                        "packages": {"libc6:amd64": "2.41-12"},
+                    },
+                )
                 self.assertEqual(summary["closure_packages"], ["libc6:amd64"])
-                self.assertEqual(receipt["toolchain"]["container_or_vm"],
-                                 "native-amd64-debian-none")
+                self.assertEqual(
+                    receipt["toolchain"]["container_or_vm"], "native-amd64-debian-none"
+                )
                 self.assertEqual(receipt["toolchain"]["os"], "The Builder")
                 paths = [record["path"] for record in receipt["mesa"]["files"]]
                 self.assertIn(f"/usr/lib/{TRIPLET}/libvulkan_virtio.so", paths)
@@ -709,22 +890,33 @@ class InstallRuntime(unittest.TestCase):
         for relative in (f"{libraries}/libvulkan_virtio.so", f"{libraries}/libvulkan.so.1.4.363"):
             content = f"payload {relative}".encode()
             write(self.source / relative.lstrip("/"), content)
-            files.append({"path": relative, "size": len(content),
-                          "sha256": hashlib.sha256(content).hexdigest()})
+            files.append(
+                {
+                    "path": relative,
+                    "size": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                }
+            )
         architecture = {"debian": "amd64", "triplet": TRIPLET, "library_directory": libraries}
         if layout is not None:
             architecture["layout"] = layout
         path = self.directory / "receipt.json"
-        path.write_text(json.dumps({
-            "schema_version": importer.SCHEMA_VERSION, "artifact": importer.ARTIFACT,
-            "architecture": architecture,
-            "mesa": {"portability_driver": False, "files": files[:1]},
-            "protocol": {"base_commit": "c" * 40},
-            "vulkan_headers": {"base_commit": "a" * 40, "base_tree": "b" * 40},
-            "vulkan_loader": {"runtime": files[1]},
-            "symlinks": {f"{libraries}/libvulkan.so.1": "libvulkan.so.1.4.363"},
-            "selected_icd_manifest": "/usr/share/vulkan/icd.d/virtio_icd.json",
-        }), encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": importer.SCHEMA_VERSION,
+                    "artifact": importer.ARTIFACT,
+                    "architecture": architecture,
+                    "mesa": {"portability_driver": False, "files": files[:1]},
+                    "protocol": {"base_commit": "c" * 40},
+                    "vulkan_headers": {"base_commit": "a" * 40, "base_tree": "b" * 40},
+                    "vulkan_loader": {"runtime": files[1]},
+                    "symlinks": {f"{libraries}/libvulkan.so.1": "libvulkan.so.1.4.363"},
+                    "selected_icd_manifest": "/usr/share/vulkan/icd.d/virtio_icd.json",
+                }
+            ),
+            encoding="utf-8",
+        )
         return path
 
     def install(self, receipt: Path, layout: str | None = None) -> dict:
@@ -740,30 +932,39 @@ class InstallRuntime(unittest.TestCase):
         for layout in (None, "arch"):
             with self.subTest(layout=layout):
                 self.install(receipt, layout)
-                self.assertEqual((self.target / "usr/lib/libvulkan_virtio.so").read_bytes(),
-                                 b"payload /usr/lib/libvulkan_virtio.so")
-                self.assertEqual(os.readlink(self.target / "usr/lib/libvulkan.so.1"),
-                                 "libvulkan.so.1.4.363")
+                self.assertEqual(
+                    (self.target / "usr/lib/libvulkan_virtio.so").read_bytes(),
+                    b"payload /usr/lib/libvulkan_virtio.so",
+                )
+                self.assertEqual(
+                    os.readlink(self.target / "usr/lib/libvulkan.so.1"), "libvulkan.so.1.4.363"
+                )
                 self.assertFalse((self.target / "usr/lib" / TRIPLET).exists())
         self.assertIn(["chroot", str(self.target), "ldconfig"], self.commands)
-        self.assertIn(["chroot", str(self.target), "ldd", "/usr/lib/libvulkan_virtio.so"],
-                      self.commands)
+        self.assertIn(
+            ["chroot", str(self.target), "ldd", "/usr/lib/libvulkan_virtio.so"], self.commands
+        )
         recorded = json.loads(
-            (self.target / importer.METADATA.lstrip("/")).read_text(encoding="utf-8"))
-        self.assertEqual(recorded["architecture"], json.loads(
-            receipt.read_text(encoding="utf-8"))["architecture"])
+            (self.target / importer.METADATA.lstrip("/")).read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            recorded["architecture"],
+            json.loads(receipt.read_text(encoding="utf-8"))["architecture"],
+        )
         self.assertEqual(recorded["architecture"]["layout"], "arch")
 
     def test_a_layout_other_than_the_receipts_fails_before_the_root_changes(self) -> None:
         arch = self.receipt("arch", "/usr/lib")
-        with self.assertRaisesRegex(importer.RuntimeImportError,
-                                    "describes the arch layout, not debian"):
+        with self.assertRaisesRegex(
+            importer.RuntimeImportError, "describes the arch layout, not debian"
+        ):
             self.install(arch, "debian")
         self.assertEqual(list(self.target.rglob("*")), [])
         self.assertEqual(self.commands, [])
         debian = self.receipt(None, f"/usr/lib/{TRIPLET}")
-        with self.assertRaisesRegex(importer.RuntimeImportError,
-                                    "describes the debian layout, not arch"):
+        with self.assertRaisesRegex(
+            importer.RuntimeImportError, "describes the debian layout, not arch"
+        ):
             self.install(debian, "arch")
         self.assertEqual(list(self.target.rglob("*")), [])
         self.install(debian, "debian")
@@ -772,15 +973,28 @@ class InstallRuntime(unittest.TestCase):
 
     def test_the_command_line_checks_the_layout_against_the_receipt(self) -> None:
         receipt = self.receipt("arch", "/usr/lib")
-        common = ["--source", str(self.source), "--receipt", str(receipt),
-                  "--root", str(self.target), "--architecture", "amd64"]
+        common = [
+            "--source",
+            str(self.source),
+            "--receipt",
+            str(receipt),
+            "--root",
+            str(self.target),
+            "--architecture",
+            "amd64",
+        ]
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.assertEqual(importer.main([*common, "--layout", "debian"]), 1)
         self.assertIn("describes the arch layout, not debian", stderr.getvalue())
         self.assertEqual(list(self.target.rglob("*")), [])
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
-                importer.subprocess, "run",
-                return_value=subprocess.CompletedProcess([], 0, stdout="")):
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            mock.patch.object(
+                importer.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=""),
+            ),
+        ):
             self.assertEqual(importer.main([*common, "--layout", "arch"]), 0)
             self.assertEqual(importer.main(common), 0)
         self.assertTrue((self.target / "usr/lib/libvulkan_virtio.so").is_file())
@@ -809,10 +1023,16 @@ class InstallRuntime(unittest.TestCase):
         _, receipt, _ = staging.stage("arch", root)
         image = self.directory / "image"
         image.mkdir()
-        with mock.patch.object(importer.subprocess, "run",
-                               return_value=subprocess.CompletedProcess([], 0, stdout="")):
-            result = importer.install(staging.directory / "runtime",
-                                      staging.directory / "receipt.json", image, "amd64", "arch")
+        with mock.patch.object(
+            importer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")
+        ):
+            result = importer.install(
+                staging.directory / "runtime",
+                staging.directory / "receipt.json",
+                image,
+                "amd64",
+                "arch",
+            )
         self.assertEqual(result["architecture"], "amd64")
         self.assertEqual(result["installed_files"], len(receipt["mesa"]["files"]) + 1)
         self.assertTrue((image / "usr/lib/libvulkan_virtio.so").is_file())

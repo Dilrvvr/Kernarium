@@ -181,7 +181,9 @@ class RuntimeBuild(unittest.TestCase):
     def test_the_debian_layout_is_the_default_and_reaches_the_stage_step(self) -> None:
         self.build()
         mesa = next(c for c in self.commands if c[:3] == ["meson", "setup", str(self.mesa_build())])
-        loader = next(c for c in self.commands if c[:2] == ["cmake", "-S"] and "-DUPDATE_DEPS=OFF" in c)
+        loader = next(
+            c for c in self.commands if c[:2] == ["cmake", "-S"] and "-DUPDATE_DEPS=OFF" in c
+        )
         self.assertIn("--libdir=lib/x86_64-linux-gnu", mesa)
         self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu", loader)
         stage = self.commands[-1]
@@ -191,7 +193,9 @@ class RuntimeBuild(unittest.TestCase):
         self.options.layout = "arch"
         self.build()
         mesa = next(c for c in self.commands if c[:3] == ["meson", "setup", str(self.mesa_build())])
-        loader = next(c for c in self.commands if c[:2] == ["cmake", "-S"] and "-DUPDATE_DEPS=OFF" in c)
+        loader = next(
+            c for c in self.commands if c[:2] == ["cmake", "-S"] and "-DUPDATE_DEPS=OFF" in c
+        )
         self.assertEqual([arg for arg in mesa if arg.startswith("--libdir")], ["--libdir=lib"])
         self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", loader)
         self.assertFalse([arg for arg in mesa + loader if "x86_64-linux-gnu" in arg])
@@ -200,10 +204,22 @@ class RuntimeBuild(unittest.TestCase):
         self.assertEqual(stage[stage.index("--architecture") + 1], "amd64")
 
     def test_a_layout_is_chosen_on_the_command_line(self) -> None:
-        required = ["--sources", "/s", "--work-root", "/w", "--runtime-root", "/r",
-                    "--receipt", "/c", "--closure-root", "/z"]
+        required = [
+            "--sources",
+            "/s",
+            "--work-root",
+            "/w",
+            "--runtime-root",
+            "/r",
+            "--receipt",
+            "/c",
+            "--closure-root",
+            "/z",
+        ]
         self.assertEqual(runtime_build.parse_arguments(required).layout, "debian")
-        self.assertEqual(runtime_build.parse_arguments([*required, "--layout", "arch"]).layout, "arch")
+        self.assertEqual(
+            runtime_build.parse_arguments([*required, "--layout", "arch"]).layout, "arch"
+        )
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             runtime_build.parse_arguments([*required, "--layout", "ubuntu"])
 
