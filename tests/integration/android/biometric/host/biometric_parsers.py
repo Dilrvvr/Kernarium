@@ -15,10 +15,8 @@ import xml.etree.ElementTree as xml_tree
 from dataclasses import dataclass
 
 SETTINGS_PACKAGE = "com.android.settings"
-SYSTEM_UI_PACKAGE = "com.android.systemui"
 SENSOR_SERVICE = "android.hardware.biometrics.fingerprint.IFingerprint/default"
 TOKENS_SERVICE = "kernarium.fingerprint.IFingerprintTokens/default"
-SENSOR_PROCESS = "android.hardware.biometrics.fingerprint-service.andarium"
 SENSOR_INIT_SERVICE = "vendor.fingerprint-andarium"
 
 #: The words a hardware fault, a kernel oops and a debuggerd tombstone use for an illegal instruction.
@@ -85,15 +83,6 @@ def parse_probe_state(text: str) -> dict:
         ) from problem
 
 
-def events_of(state: dict, kind: str, event_id: str | None = None, since: int = 0) -> list[dict]:
-    """The events of one kind after the first `since` of the app's list, only those of a command id when one is given."""
-    return [
-        event
-        for event in state["events"][since:]
-        if event.get("k") == kind and (event_id is None or event.get("id") == event_id)
-    ]
-
-
 def result_of(event: dict) -> dict:
     """The `result` object of an event (an empty one when the event has none)."""
     value = event.get("result")
@@ -123,10 +112,6 @@ def key_worked(result: dict) -> bool:
 
 
 # ---- The shell's own commands.
-
-
-def parse_pids(text: str) -> list[int]:
-    return [int(word) for word in text.split() if word.isdecimal()]
 
 
 def process_names(text: str) -> set[str]:
@@ -203,13 +188,6 @@ def start_refusal(output: str) -> str | None:
 def parse_props(text: str) -> dict[str, str]:
     """`getprop` output lines `[name]: [value]`."""
     return dict(re.findall(r"^\[([^\]]+)\]: \[([^\]]*)\]$", text, re.MULTILINE))
-
-
-def dumpsys_fingerprint_enrolled(text: str) -> int | None:
-    """The number of enrolled fingerprints `dumpsys fingerprint` reports for the user 0 sensor, from its
-    `Enrolled: N` / `enrolled=N` words, or None when it prints no count."""
-    found = re.findall(r"[Ee]nrolled(?: [Ff]ingerprints)?\s*[:=]\s*(\d+)", text)
-    return int(found[0]) if found else None
 
 
 # ---- uiautomator.
@@ -386,14 +364,20 @@ def lookup_blocked(app_service: dict, shell_service: dict) -> str:
     return "unreadable"
 
 
-def denied_everywhere(service: dict) -> bool:
-    """Whether the lookup found the service and every dispatched call returned EX_SECURITY (the dispatched caller
-    denial)."""
+#: The words of a call the policy refuses at the binder driver (before the service sees it): a failed transaction,
+#: which Java throws as DeadObjectException, or SecurityException for a permission error. EX_SECURITY from the service
+#: itself, which a call that got through gets, is `denied`.
+REFUSED_AT_BINDER = ("transport:DeadObjectException", "transport:SecurityException")
+DENIED_BY_SERVICE = ("denied",)
+
+
+def calls_all_in(service: dict, words: tuple[str, ...]) -> bool:
+    """Whether the lookup found the service and every dispatched call gave one of `words`."""
     calls = service.get("calls", {})
     return (
         service.get("lookup") == LOOKUP_FOUND
         and bool(calls)
-        and all(word == "denied" for word in calls.values())
+        and all(word in words for word in calls.values())
     )
 
 

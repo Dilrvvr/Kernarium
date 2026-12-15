@@ -9,10 +9,10 @@ part of a product image.
 
 | Piece | What it is |
 |-------|------------|
-| `host/biometric_wire.py` | The R16 frame codec: encode, decode, the order rules both ends keep, and the tag derivation. `biometric_wire_vectors.json` holds its vectors (`biometric_wire.py --write`, then `--check`), for the C++ unit test to read as well. |
-| `host/responder.py` | The phone stand-in. It connects to the forwarded port after boot, answers HELLO with READY, serves ENROL and AUTH under a scenario (match, miss, cancel, unavailable, timeout, hold, drop, wrong nonce, wrong number, junk, each with a delay), and logs every request without a nonce, tag or secret. A runner drives it over a Unix socket. |
-| `app/`, `Android.bp`, `build-apk.sh` | `AndariumBiometricProbe`, a foreground application that uses AndroidKeyStore and BiometricPrompt the way an application does, and probes the callers of the two new Binder services. |
-| `host/run_android_biometric.py` | The runner. Its modules are `biometric_guest.py` (adb, the launcher, the responder child), `biometric_stages.py` (the stages) and `biometric_parsers.py` (the readers of platform output). |
+| `host/biometric_wire.py` | The R16 frame codec: encode, decode, the order rules both ends keep, and the tag derivation. The golden frames in `tests/unit/andarium/fixtures/biometric-golden-frames.txt` are the one format check the C++ unit tests and the codec's test share. |
+| `host/responder.py` | The phone stand-in, on threads of the runner's process. It connects to the forwarded port after boot, answers HELLO with READY, serves ENROL and AUTH under a scenario (a queue of outcomes taken one per request, then a default: match, miss, cancel, unavailable, timeout, hold, drop), and logs every request without a nonce, tag or secret. The sensor asks again at once after a miss, so a scenario that must not be retried has the default `hold`. |
+| `app/`, `build-apk.sh` | `AndariumBiometricProbe`, a foreground application that uses AndroidKeyStore and BiometricPrompt the way an application does, and probes the callers of the two new Binder services. |
+| `host/run_android_biometric.py` | The runner. Its modules are `biometric_guest.py` (adb, the launcher, the responder handle), `biometric_stages.py` (the stages) and `biometric_parsers.py` (the readers of platform output). |
 
 ## The probe application
 
@@ -23,7 +23,11 @@ The package `org.example.andarium.biometricprobe` takes broadcasts to
 it finds in the file. It prints no key material: a key is named by its alias
 and a result is a flag, a count or an exception class. The `callers` command
 and the runner's shell lookups try the sensor and the private KeyMint
-interface as the shell and as an application, and expect a refusal of each.
+interface as the shell and as an application. The shell finds both services;
+its calls to the sensor are refused by policy at the binder (the call fails
+with `transport:DeadObjectException` or `transport:SecurityException`) and its
+calls to the KeyMint tokens service are refused by the service (`denied`). An
+application finds neither; one that did find a service must be refused too.
 Both callers reach the services through the Binder transaction codes of the
 overlay's AIDL files, written by hand with the Parcel API, and the hidden
 `ServiceManager.checkService`: when an application's lookup is unreachable the
@@ -85,14 +89,14 @@ three boot Android and are opt-in; `tests/integration/android/CMakeLists.txt`
 owns the variables.
 
 The `tooling` tests `android17-biometric-wire`, `android17-biometric-responder`
-and `android17-biometric-runner` run without a guest: the codec and its
-vectors, the responder over socket pairs and a real child process, and the
-runner's parsers, options, verdicts, the guest driver and the stages against a
-scripted Android.
+and `android17-biometric-runner` run without a guest: the codec against the
+golden frames and the contract's order rules, the responder over socket pairs
+and a loopback listener, and the runner's parsers, verdicts, caller reading,
+exit status, launcher command and commands against the probe's source.
 
 ## Licences
 
-The probe application, `Android.bp` and `build-apk.sh` are Apache-2.0, as code
-built in the Android tree. The Python under `host/` runs on the build host,
+The probe application and `build-apk.sh` are Apache-2.0, as code built in the
+Android tree. The Python under `host/` runs on the Mac,
 imports `tools/boot_android.py` and is GPL-2.0-or-later
 ([licence rule](../../../../LICENSES/README.md)).

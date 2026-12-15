@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
@@ -62,21 +61,20 @@ import javax.crypto.spec.GCMParameterSpec;
  *
  * <p>Commands (string extra "cmd"):
  * <ul>
- * <li>"reset": forget the events; "dump" (string "nonce"): write files/state.json, which carries the nonce.
+ * <li>"dump" (string "nonce"): write files/state.json, which carries the nonce.
  * <li>"availability": FingerprintManager (hardware detected, enrolled), BiometricManager.canAuthenticate for
  *     BIOMETRIC_STRONG, BIOMETRIC_STRONG|DEVICE_CREDENTIAL, BIOMETRIC_WEAK and DEVICE_CREDENTIAL, and the system
  *     features Settings checks (fingerprint, face, iris).
  * <li>"makekey" (strings "alias", "algo" of "aes" or "ec", "auth" of "none", "credential", "biometric" or "both",
- *     ints "seconds" (0: every use needs its own authentication), boolean "invalidate" (default false: the key
- *     survives a new enrolment)): create a key in AndroidKeyStore, never replacing one that exists. "aes" is
- *     AES-256-GCM, "ec" is a secp256r1 SHA-256 signing key. Examples: plain AES (auth none); PIN-bound timed AES and
+ *     ints "seconds" (0: every use needs its own authentication)): create a key in AndroidKeyStore, never replacing
+ *     one that exists; it survives a new enrolment. "aes" is AES-256-GCM, "ec" is a secp256r1 SHA-256 signing key. Examples: plain AES (auth none); PIN-bound timed AES and
  *     EC (credential, seconds 30); PIN-bound per-use AES (credential, seconds 0); scan-only per-use AES-GCM and
  *     EC (biometric, seconds 0); a timed scan-only key (biometric, seconds 30).
  * <li>"usekey" (strings "alias", "op" of "encrypt", "decrypt", "sign" or "verify", boolean "store"): use a key without
  *     a prompt and report where it failed ("init" or "final") and with which exception. "encrypt" and "sign" of the
  *     known plaintext keep their result with "store" true (files/vectors.json); "decrypt" and "verify" check the kept
  *     one and report whether it matches.
- * <li>"prompt" (strings "alias", "op" as above, "auth" of "biometric" (default), "credential" or "both", "title",
+ * <li>"prompt" (strings "alias", "op" as above, "auth" of "biometric" (default), "credential" or "both",
  *     "after" (aliases, comma separated, each encrypted with right after a success), boolean "nocrypto", "store",
  *     ints "delay_ms" (wait before using the crypto operation after the success), "cancel_ms" (cancel the prompt
  *     after this long)): BiometricPrompt.authenticate with a CryptoObject for the key (a per-use key), or without
@@ -85,7 +83,6 @@ import javax.crypto.spec.GCMParameterSpec;
  * <li>"cancelprompt": cancel the prompt that is up.
  * <li>"listkeys" (string "aliases", comma separated, default every alias): which aliases are present and what each
  *     key requires (KeyInfo).
- * <li>"resolve" (string "action"): which activities an intent action resolves to.
  * <li>"callers": the shell-side caller probe's lookups and calls of the two sensor services, from this uid.
  * </ul>
  */
@@ -147,22 +144,6 @@ public class BiometricActivity extends Activity {
         return SystemClock.elapsedRealtime();
     }
 
-    private static String hex(byte[] value) {
-        StringBuilder text = new StringBuilder(value.length * 2);
-        for (byte item : value) {
-            text.append(String.format("%02x", item & 0xff));
-        }
-        return text.toString();
-    }
-
-    private static byte[] unhex(String text) {
-        byte[] value = new byte[text.length() / 2];
-        for (int i = 0; i < value.length; i++) {
-            value[i] = (byte) Integer.parseInt(text.substring(2 * i, 2 * i + 2), 16);
-        }
-        return value;
-    }
-
     /** An event of kind `kind` with the given name and value pairs, the command's id and the time since boot. */
     private JSONObject record(String kind, Object... pairs) {
         JSONObject entry = new JSONObject();
@@ -214,10 +195,6 @@ public class BiometricActivity extends Activity {
         }
         activeId = intent.hasExtra("id") ? intent.getStringExtra("id") : "";
         switch (cmd) {
-            case "reset":
-                events.clear();
-                failure = "";
-                break;
             case "dump":
                 writeState(intent.getStringExtra("nonce"));
                 break;
@@ -242,9 +219,6 @@ public class BiometricActivity extends Activity {
                 break;
             case "listkeys":
                 listKeys(intent.getStringExtra("aliases"));
-                break;
-            case "resolve":
-                resolve(intent.getStringExtra("action"));
                 break;
             case "callers":
                 record("callers", "result", CallerProbe.run());
@@ -289,16 +263,6 @@ public class BiometricActivity extends Activity {
         record("availability", "result", out);
     }
 
-    private void resolve(String action) throws JSONException {
-        JSONArray found = new JSONArray();
-        List<ResolveInfo> infos = getPackageManager().queryIntentActivities(new Intent(action),
-                PackageManager.ResolveInfoFlags.of(0));
-        for (ResolveInfo info : infos) {
-            found.put(info.activityInfo.packageName + "/" + info.activityInfo.name);
-        }
-        record("resolve", "action", action, "components", found);
-    }
-
     // ---- Keys.
 
     private KeyStore keystore() throws GeneralSecurityException, IOException {
@@ -325,7 +289,6 @@ public class BiometricActivity extends Activity {
         String algo = intent.hasExtra("algo") ? intent.getStringExtra("algo") : "aes";
         String auth = intent.hasExtra("auth") ? intent.getStringExtra("auth") : "none";
         int seconds = intent.getIntExtra("seconds", 0);
-        boolean invalidate = intent.getBooleanExtra("invalidate", false);
         JSONObject out = new JSONObject();
         out.put("alias", alias).put("algo", algo).put("auth", auth).put("seconds", seconds);
         try {
@@ -351,7 +314,7 @@ public class BiometricActivity extends Activity {
                 spec.setUserAuthenticationRequired(true);
                 spec.setUserAuthenticationParameters(seconds, type);
                 if ((type & KeyProperties.AUTH_BIOMETRIC_STRONG) != 0) {
-                    spec.setInvalidatedByBiometricEnrollment(invalidate);
+                    spec.setInvalidatedByBiometricEnrollment(false);
                 }
             }
             if (ec) {
@@ -609,7 +572,6 @@ public class BiometricActivity extends Activity {
         String alias = intent.getStringExtra("alias");
         String op = intent.hasExtra("op") ? intent.getStringExtra("op") : "decrypt";
         String auth = intent.hasExtra("auth") ? intent.getStringExtra("auth") : "biometric";
-        String title = intent.hasExtra("title") ? intent.getStringExtra("title") : "Biometric probe";
         boolean store = intent.getBooleanExtra("store", false);
         int delay = intent.getIntExtra("delay_ms", 0);
         int cancelAfter = intent.getIntExtra("cancel_ms", 0);
@@ -628,7 +590,7 @@ public class BiometricActivity extends Activity {
             }
         }
         int allowed = authenticators(auth);
-        BiometricPrompt.Builder builder = new BiometricPrompt.Builder(this).setTitle(title)
+        BiometricPrompt.Builder builder = new BiometricPrompt.Builder(this).setTitle("Biometric probe")
                 .setConfirmationRequired(false).setAllowedAuthenticators(allowed);
         if ((allowed & BiometricManager.Authenticators.DEVICE_CREDENTIAL) == 0) {
             builder.setNegativeButton("Cancel", getMainExecutor(), (dialog, which) -> record("negativeButton"));
@@ -657,7 +619,7 @@ public class BiometricActivity extends Activity {
             }
         };
         record("promptStart", "alias", alias == null ? "" : alias, "op", op, "crypto", crypto != null,
-                "auth", auth, "title", title);
+                "auth", auth);
         if (crypto != null) {
             builder.build().authenticate(crypto, signal, getMainExecutor(), callback);
         } else {

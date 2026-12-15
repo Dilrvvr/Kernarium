@@ -41,8 +41,6 @@ ENROL_CANCEL = ("Cancel", "Stop", "Exit", "Stop setup")
 BIOMETRIC_SUCCESS = 0
 BIOMETRIC_ERROR_NONE_ENROLLED = 11
 BIOMETRIC_ERROR_NO_HARDWARE = 12
-#: BiometricPrompt's error codes.
-ERROR_CANCELED = 5
 SCAN_SECONDS = 90
 DRIVE_SECONDS = 240
 CANCEL_SECONDS = 20
@@ -255,10 +253,13 @@ def start_enrolment(session: guests.Session) -> None:
 
 
 def enrol_once(session: guests.Session, checks: Checks) -> None:
-    """One full enrolment through Settings against a responder that matches: the ENROL request, its tag, the done page."""
+    """One full enrolment through Settings against a responder that matches: the ENROL request, its tag, the done page.
+    Settings' find-sensor page starts an ENROL of its own and cancels it on the first progress, and the enrolling page
+    then starts the one that counts: the first is held until that cancel, so a match cannot commit the only template
+    before the real enrolment."""
     responder = session.r
     guest = session.g
-    responder.scenario(default="match")
+    responder.scenario(default="match", queue=["hold"])
     mark = responder.mark()
     start_enrolment(session)
     drive_settings(
@@ -563,15 +564,16 @@ def stage_enrol(session: guests.Session, checks: Checks) -> None:
         f"before the enrolment canAuthenticate is {before.get('canStrong')}",
         control=True,
     )
-    # Cancellation: the request is held, then Settings leaves the page.
-    responder.scenario(default="match", enrol="hold")
+    # Cancellation: every ENROL is held. Settings' find-sensor page cancels its own (the first) and the enrolling
+    # page's (the second) is held until Settings leaves the page.
+    responder.scenario(default="hold")
     mark = responder.mark()
     start_enrolment(session)
     drive_settings(
         session,
-        lambda: bool(responder.events(mark, "request", kind="enrol")),
+        lambda: len(responder.events(mark, "request", kind="enrol")) >= 2,
         DRIVE_SECONDS,
-        "the enrolment's host request",
+        "the enrolling page's host request (the second ENROL)",
     )
     request = responder.events(mark, "request", kind="enrol")[-1]
     way = leave_settings(session, lambda: bool(responder.events(mark, "cancel", n=request["n"])))
@@ -589,7 +591,6 @@ def stage_enrol(session: guests.Session, checks: Checks) -> None:
         "a template exists after the cancellation",
     )
     # Enrolment.
-    responder.scenario(default="match")
     mark = responder.mark()
     start = time.monotonic()
     enrol_once(session, checks)
@@ -776,8 +777,9 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
         f"prompt {fresh.outcome}, keys {[key_line(item) for item in fresh.after]}",
         control=True,
     )
-    # Two operations: one approved, the other rejected.
-    responder.scenario(default="match", queue=["match", "miss"])
+    # Two operations: one approved, the other rejected. The sensor asks again at once after a miss, so the queue
+    # gives the one answer each wants and everything after it is held.
+    responder.scenario(default="hold", queue=["match", "miss"])
     first = scan_prompt(session, "bio-peruse-aes", "encrypt")
     command_id = guest.prompt("bio-peruse-aes", "encrypt", "biometric", wait=False)
     assert isinstance(command_id, str)
@@ -808,10 +810,10 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
         f"the second scan was rejected ({second.failed_scans}), no key output",
         f"second prompt {second.outcome}, crypto {second.crypto}",
     )
-    responder.scenario(default="match")
-    # The keyguard opens by scan; a miss leaves it (the control).
+    # The keyguard opens by scan; a miss leaves it (the control). One miss, then the retry is held: a miss at every
+    # retry would reach the lock-out within milliseconds.
     mark = responder.mark()
-    responder.scenario(default="miss")
+    responder.scenario(default="hold", queue=["miss"])
     guest.lock()
     time.sleep(8)
     state = guest.keyguard()
@@ -864,7 +866,7 @@ def stage_hold(session: guests.Session, checks: Checks) -> None:
         "",
     )
     reauthenticate(session)
-    responder.scenario(default="match", auth="hold")
+    responder.scenario(default="hold")
     mark = responder.mark()
     command_id = guest.prompt("bio-peruse-aes", "encrypt", "biometric", wait=False)
     assert isinstance(command_id, str)
@@ -955,7 +957,7 @@ def stage_linkcut(session: guests.Session, checks: Checks) -> None:
         [("bio-peruse-aes", "aes", "biometric", 0), ("hold-plain", "aes", "none", 0)],
         "",
     )
-    responder.scenario(default="match", auth="hold")
+    responder.scenario(default="hold")
     mark = responder.mark()
     command_id = guest.prompt("bio-peruse-aes", "encrypt", "biometric", wait=False)
     assert isinstance(command_id, str)
@@ -966,7 +968,7 @@ def stage_linkcut(session: guests.Session, checks: Checks) -> None:
             raise parsers.Failure("the sensor sent no AUTH request to cut")
         time.sleep(0.5)
     cut = time.monotonic()
-    responder.call("drop")
+    responder.drop()
     ended = responder.events(mark, "closed")
     deadline = time.monotonic() + 15
     while not ended and time.monotonic() < deadline:
@@ -1058,24 +1060,27 @@ def stage_linkcut(session: guests.Session, checks: Checks) -> None:
 # ---- refusals
 
 
-def caller_reading(name: str, shell: dict, app: dict, checks: Checks) -> None:
-    """The four words of one service: the shell's lookup, the shell's dispatch, the application's lookup (blocked by
-    policy or not) and, if the application found it, its dispatch."""
-    shell_words = parsers.service_words(shell)
+def caller_reading(
+    name: str, shell: dict, app: dict, checks: Checks, shell_words: tuple[str, ...]
+) -> None:
+    """The four readings of one service: the shell's lookup, the shell's dispatch (`shell_words` are the words the
+    policy gives it), the application's lookup (blocked by policy or not) and, if the application found it, its
+    dispatch."""
+    shell_reading = parsers.service_words(shell)
     checks.expect(
         f"{name}-shell-lookup",
-        shell_words["lookup"] == parsers.LOOKUP_FOUND,
+        shell_reading["lookup"] == parsers.LOOKUP_FOUND,
         "the shell finds it",
-        f"the shell's lookup is {shell_words['lookup']}",
+        f"the shell's lookup is {shell_reading['lookup']}",
     )
-    if shell_words["lookup"] == parsers.LOOKUP_FOUND:
-        calls = shell_words["calls"]
-        bad = {method: word for method, word in calls.items() if word != "denied"}
+    if shell_reading["lookup"] == parsers.LOOKUP_FOUND:
+        calls = shell_reading["calls"]
+        bad = {method: word for method, word in calls.items() if word not in shell_words}
         checks.expect(
             f"{name}-shell-dispatch",
             not bad,
-            f"dispatch denied (EX_SECURITY) for {', '.join(calls)}",
-            f"not denied: {bad}",
+            f"{', '.join(calls)} refused as the policy gives ({' or '.join(shell_words)})",
+            f"not refused as the policy gives ({' or '.join(shell_words)}): {bad}",
         )
     verdict = parsers.lookup_blocked(app, shell)
     if verdict == "unreachable":
@@ -1093,8 +1098,8 @@ def caller_reading(name: str, shell: dict, app: dict, checks: Checks) -> None:
     if app.get("lookup") == parsers.LOOKUP_FOUND:
         checks.expect(
             f"{name}-app-dispatch",
-            parsers.denied_everywhere(app),
-            "dispatch denied",
+            parsers.calls_all_in(app, parsers.REFUSED_AT_BINDER + parsers.DENIED_BY_SERVICE),
+            "dispatch refused",
             f"application dispatch {app.get('calls')}",
         )
 
@@ -1115,10 +1120,18 @@ def stage_refusals(session: guests.Session, checks: Checks) -> None:
         f"shell uid {shell.get('uid')}, application uid {app.get('uid')}",
         f"uids shell {shell.get('uid')} app {app.get('uid')}",
     )
-    caller_reading("sensor", shell["sensor"], app["sensor"], checks)
-    caller_reading("tokens", shell["tokens"], app["tokens"], checks)
+    # The shell may find both (shell.te), but only KeyMint's process admits its calls (shell.te: binder_call to
+    # hal_keymint), where the service answers EX_SECURITY; the policy refuses its calls to the sensor at the binder. An
+    # application finds neither (a protected service type, and no find rule for the vendor type).
+    caller_reading("sensor", shell["sensor"], app["sensor"], checks, parsers.REFUSED_AT_BINDER)
+    caller_reading("tokens", shell["tokens"], app["tokens"], checks, parsers.DENIED_BY_SERVICE)
     denials = parsers.selinux_denials(
-        guest.logcat(), ("hal_fingerprint_service", "kernarium_fingerprint_tokens_service")
+        guest.logcat(),
+        (
+            "hal_fingerprint_service",
+            "hal_fingerprint_default",
+            "kernarium_fingerprint_tokens_service",
+        ),
     )
     checks.facts["avc_denials"] = denials[:10]
     # The control: the authorized caller (system) reaches both services: enrolment was verified and a scan issued.

@@ -33,7 +33,7 @@ The stages, in this order:
 An illegal instruction in a log, or a launcher that dies of SIGILL, fails the run at once.
 
 The runner is opt-in: it needs the macos-android17 launcher executable, an installed release, an adb client and the probe
-APK. The responder is a child process driven through its control socket.
+APK. The responder runs on threads of the runner's own process.
 
 usage: run_android_biometric.py --release DIR --probe-apk AndariumBiometricProbe.apk [--emulator uml-darwin-android17]
        [--sku none|haptics|biometric|haptics_biometric] [--engine gadgets|jit] [--stages pin,enrol,prompt]
@@ -63,7 +63,6 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import biometric_guest as guests  # noqa: E402
 import biometric_parsers as parsers  # noqa: E402
 import biometric_stages as stages  # noqa: E402
-import responder as responder_module  # noqa: E402
 import slot_ports  # noqa: E402
 
 DEFAULT_ADB_PORT = 5589
@@ -290,7 +289,6 @@ def run_stage(session: guests.Session, stage: stages.Stage) -> tuple[StageResult
         status, detail = stages.BLOCKED, str(blocked)
     except (
         parsers.Failure,
-        responder_module.ControlError,
         subprocess.SubprocessError,
         OSError,
         ValueError,

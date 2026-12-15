@@ -2,11 +2,11 @@
 """The guest, the phone stand-in and the boots of the biometric runner.
 
 `Guest` is one booted Android reached through adb: shell commands, the probe application's commands and state, the
-lock screen and the interface. `ResponderHandle` is the phone stand-in (responder.py) as a process the runner drives
-through its control socket. `Session` boots the release with a product SKU, installs the probe, connects the responder
-once boot has completed, and stops everything it started. The runner's stages (biometric_stages.py) use only these.
+lock screen and the interface. `ResponderHandle` is the phone stand-in (responder.py) on threads of the runner's own
+process. `Session` boots the release with a product SKU, installs the probe, connects the responder once boot has
+completed, and stops everything it started. The runner's stages (biometric_stages.py) use only these.
 
-Every wait has a deadline. The guest's launcher and the responder are stopped through their own processes on any exit.
+Every wait has a deadline. The guest's launcher is stopped through its own process on any exit.
 A launcher that ends by SIGILL, or a host or guest log that reports an illegal instruction, is a `SigillFound`: the run
 ends there.
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -23,7 +24,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -52,11 +52,9 @@ FORWARD = re.compile(r"vsock forward (\S+):(\d+) -> guest port (\d+)")
 FORWARD_SECONDS = 60
 COMMAND_SECONDS = 120
 PROBE_SECONDS = 30
-SETTLE_SECONDS = 20
 UI_DUMP_SECONDS = 60
 UI_DUMP_PATH = "/data/local/tmp/andarium-biometric-ui.xml"
 KEYGUARD_SECONDS = 60
-RESPONDER_START_SECONDS = 20
 PIN_SETTLE_SECONDS = 1.5
 
 
@@ -521,100 +519,22 @@ def started(events: list[dict]) -> bool:
     return any(event.get("k") in ("promptStart", "promptNotStarted") for event in events)
 
 
-# ---- The phone stand-in as a process.
+# ---- The phone stand-in.
 
 
 class ResponderHandle:
-    """responder.py as a child process, driven through its control socket. The socket lives in a short private
-    directory (a Unix socket path has a small limit) and the log and the secret in the run's own directory."""
+    """responder.Responder on threads of this process, with its log kept in the run's directory."""
 
-    def __init__(self, private: pathlib.Path, python: str = sys.executable) -> None:
-        self.private = private
-        self.python = python
-        self.process: subprocess.Popen | None = None
-        self.directory: pathlib.Path | None = None
-        self.client: responder_module.ControlClient | None = None
+    def __init__(self, private: pathlib.Path) -> None:
         self.log_path = private / "responder-log.jsonl"
-        self.output_path = private / "responder-output.txt"
+        self.log_file = self.log_path.open("a", buffering=1)
+        self.responder = responder_module.Responder(sink=self.write_log)
 
-    def start(self) -> None:
-        self.directory = pathlib.Path(tempfile.mkdtemp(prefix="bio", dir="/tmp"))
-        socket_path = self.directory / "c.sock"
-        output = self.output_path.open("wb")
-        self.process = subprocess.Popen(
-            [
-                self.python,
-                "-B",
-                str(HERE / "responder.py"),
-                "--control",
-                str(socket_path),
-                "--log",
-                str(self.log_path),
-                "--secret-file",
-                str(self.private / "responder-secret"),
-                "--bound",
-                "21600",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        output.close()
-        self.client = responder_module.ControlClient(socket_path, timeout=60)
-        deadline = time.monotonic() + RESPONDER_START_SECONDS
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                raise parsers.Failure(
-                    f"the responder exited with status {self.process.returncode}: "
-                    f"{self.output_path.read_text(errors='replace')[-500:]}"
-                )
-            if socket_path.exists():
-                with contextlib.suppress(responder_module.ControlError, OSError):
-                    self.client.status()
-                    return
-            time.sleep(0.2)
-        raise parsers.Failure(
-            f"the responder's control socket did not answer in {RESPONDER_START_SECONDS} s"
-        )
+    def write_log(self, entry: dict) -> None:
+        self.log_file.write(json.dumps(entry) + "\n")
 
-    def call(self, command: str, timeout: float | None = None, **arguments: object) -> dict:
-        assert self.client is not None
-        return self.client.call(command, timeout=timeout, **arguments)
-
-    def status(self) -> dict:
-        assert self.client is not None
-        return self.client.status()
-
-    def log(self, since: int = 0) -> list[dict]:
-        assert self.client is not None
-        return self.client.log(since)
-
-    def mark(self) -> int:
-        """The length of the log now: the `since` of the events a step produces."""
-        return len(self.log())
-
-    def events(self, since: int, event: str | None = None, **match: object) -> list[dict]:
-        return [
-            entry
-            for entry in self.log(since)
-            if (event is None or entry.get("ev") == event)
-            and all(entry.get(name) == value for name, value in match.items())
-        ]
-
-    def scenario(
-        self,
-        default: object = "match",
-        enrol: object = None,
-        auth: object = None,
-        queue: list[object] | None = None,
-    ) -> None:
-        arguments: dict[str, object] = {"default": default, "queue": queue or []}
-        if enrol is not None:
-            arguments["enrol"] = enrol
-        if auth is not None:
-            arguments["auth"] = auth
-        self.call("scenario", **arguments)
+    def scenario(self, default: str = "match", queue: list[str] | None = None) -> None:
+        self.responder.set_scenario(responder_module.Scenario(default, queue or []))
 
     def connect(self, port: int, seconds: float) -> float:
         """Connects to the launcher's forward until the sensor says HELLO and READY is answered; a forward that closes
@@ -623,8 +543,8 @@ class ResponderHandle:
         last = "no attempt"
         while time.monotonic() - started < seconds:
             try:
-                reply = self.call("connect", timeout=40, port=port, seconds=20)
-            except responder_module.ControlError as problem:
+                reply = self.responder.connect(port, timeout=20)
+            except RuntimeError as problem:
                 last = str(problem)
             else:
                 if reply.get("ready"):
@@ -638,32 +558,31 @@ class ResponderHandle:
     def attempt(self, port: int) -> dict:
         """One connect attempt, as the responder reports it."""
         try:
-            return self.call("connect", timeout=40, port=port, seconds=10)
-        except responder_module.ControlError as problem:
+            return self.responder.connect(port, timeout=10)
+        except RuntimeError as problem:
             return {"ready": False, "ended": None, "error": str(problem)}
 
+    def status(self) -> dict:
+        return self.responder.status()
+
+    def drop(self) -> None:
+        self.responder.drop()
+
+    def mark(self) -> int:
+        """The length of the log now: the `since` of the events a step produces."""
+        return len(self.responder.log_lines())
+
+    def events(self, since: int, event: str | None = None, **match: object) -> list[dict]:
+        return [
+            entry
+            for entry in self.responder.log_lines(since)
+            if (event is None or entry.get("ev") == event)
+            and all(entry.get(name) == value for name, value in match.items())
+        ]
+
     def stop(self) -> None:
-        process = self.process
-        if process is None:
-            return
-        if process.poll() is None:
-            with contextlib.suppress(responder_module.ControlError, OSError):
-                self.call("stop", timeout=10)
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
-        if self.directory is not None:
-            with contextlib.suppress(OSError):
-                for item in self.directory.iterdir():
-                    item.unlink()
-                self.directory.rmdir()
-        self.process = None
+        self.responder.stop()
+        self.log_file.close()
 
 
 # ---- Boots.
@@ -773,7 +692,7 @@ class Session:
 
     @property
     def r(self) -> ResponderHandle:
-        if self.responder is None or self.responder.process is None:
+        if self.responder is None:
             raise Blocked("no responder is running (the run was started without one)")
         return self.responder
 
@@ -888,8 +807,6 @@ class Session:
     def start_responder(self) -> ResponderHandle:
         if self.responder is None:
             self.responder = ResponderHandle(self.private)
-        if self.responder.process is None:
-            self.responder.start()
         return self.responder
 
     def connect_responder(self, record: BootRecord | None = None) -> float:

@@ -22,7 +22,10 @@ import java.lang.reflect.Method;
  * <li>a dispatched call (the lookup found the service, and valid-shaped arguments were sent): "denied" for the
  *     exception code EX_SECURITY the services return to any caller that is not AID_SYSTEM, "ok" for a call that ran,
  *     "exception:N" for any other exception code the reply carries, "transport:CLASS" when the transaction itself
- *     failed (the exception class), "not-run" when there was nothing to call.
+ *     failed (the exception class: a call the policy refuses at the binder driver is a failed transaction, which
+ *     Java throws as DeadObjectException, or SecurityException for a permission error), "unknown-transaction" when
+ *     the service did not know the transaction code (transact() returned false), "empty-reply" for a reply that
+ *     holds no status, "not-run" when there was nothing to call.
  * </ul>
  *
  * <p>It runs as the shell (`CLASSPATH=APK app_process /system/bin org.example.andarium.biometricprobe.CallerProbe`
@@ -99,7 +102,12 @@ public final class CallerProbe {
         try {
             data.writeInterfaceToken(descriptor);
             writeArguments(data, method);
-            binder.transact(code, data, reply, 0);
+            if (!binder.transact(code, data, reply, 0)) {
+                return "unknown-transaction";
+            }
+            if (reply.dataAvail() < 4) {
+                return "empty-reply";
+            }
             int exception = reply.readInt();
             if (exception == EX_NONE) {
                 return "ok";

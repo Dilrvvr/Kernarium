@@ -682,9 +682,9 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
-# The fingerprint sensor's host-side codec without a guest: the shared vectors file
-# against what the codec produces, the guest's golden frames and C++ constants, and
-# the contract's rules for frames, streams and the order of a link.
+# The fingerprint sensor's host-side codec without a guest: the guest's golden frames
+# and C++ constants against what the codec produces and refuses, and the contract's
+# rules for frames, streams and the order of a link.
 uml_add_tooling_test(
     NAME android17-biometric-wire
     COMMAND ${Python3_EXECUTABLE} -B
@@ -694,9 +694,9 @@ uml_add_tooling_test(
 )
 
 # The fingerprint proof's phone stand-in without a guest: the handshake, the tag a
-# match returns and an AUTH must carry, each scripted outcome and fault, a held
-# request and its CANCEL, the log (no nonce, tag or secret), the control socket and
-# the script as the runner starts it.
+# match returns and an AUTH must carry, the scenario's queue and default (a default of
+# hold stops the sensor's retry), a held request and its CANCEL, the faults it must
+# survive and the log (no nonce, tag or secret).
 uml_add_tooling_test(
     NAME android17-biometric-responder
     COMMAND ${Python3_EXECUTABLE} -B
@@ -706,9 +706,9 @@ uml_add_tooling_test(
 )
 
 # The fingerprint proof's runner without a guest: its parsers, the verdict rules, the
-# launcher command, the exit status, the guest object and the stages that need no
-# sensor on a scripted Android, and the commands it sends against the probe
-# application's source and manifest.
+# reading of the caller probe, how stages are reported and the exit status (an
+# illegal instruction fails the run), the launcher command, the responder handle and
+# the commands it sends against the probe application's source.
 uml_add_tooling_test(
     NAME android17-biometric-runner
     COMMAND ${Python3_EXECUTABLE} -B

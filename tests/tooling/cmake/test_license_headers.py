@@ -78,7 +78,7 @@ CLEAN = {
     "android/lineage-24/third_party/mesa-venus/metadata.env": "# SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/webgl/Android.bp": "// SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/run_adb.py": "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n",
-    "tests/integration/android/biometric/Android.bp": "// SPDX-License-Identifier: Apache-2.0\n",
+    "tests/integration/android/biometric/build-apk.sh": "#!/bin/bash\n# SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/biometric/host/responder.py": (
         "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n"
     ),
@@ -263,9 +263,9 @@ def test_headers(fixture: Fixture) -> None:
     mutate(
         fixture,
         "GPL in the fingerprint probe app",
-        "tests/integration/android/biometric/Android.bp",
-        "// SPDX-License-Identifier: GPL-2.0-or-later\n",
-        ("tests/integration/android/biometric/Android.bp", 1, "H2"),
+        "tests/integration/android/biometric/build-apk.sh",
+        "#!/bin/bash\n# SPDX-License-Identifier: GPL-2.0-or-later\n",
+        ("tests/integration/android/biometric/build-apk.sh", 2, "H2"),
     )
     mutate(
         fixture,
