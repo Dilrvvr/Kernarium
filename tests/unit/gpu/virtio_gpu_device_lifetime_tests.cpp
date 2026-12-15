@@ -2647,6 +2647,70 @@ void deferredFencesUseHostTimelineAndMergedRetirement()
     require(dependencies.submitCount == submitsBeforeFailure + 1);
 }
 
+/* A guest with its own fence timeline per Virgl context sends each
+ * submission's fence ring-flagged, on ring 0. The device keys it by the
+ * context, so one context's fence retires while another's earlier fence is
+ * still busy, and a context's own fences, flagged or not, stay one list. */
+void ringFlaggedVirglFencesRetireByContext()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+
+    const auto first = createContext(821);
+    const auto second = createContext(822);
+    requireOk(device, requestBytes(first));
+    requireOk(device, requestBytes(second));
+
+    const auto submitFence = [&](const protocol::GpuContextCreate& context,
+                                 bool flagged,
+                                 std::uint64_t fenceId,
+                                 std::uint64_t cookie) {
+        auto submit = newRequest<protocol::GpuSubmit3d>(GpuCommand::submit3d);
+        submit.header.flags = protocol::gpuFlagFence |
+            (flagged ? protocol::gpuFlagInfoRingIndex : 0U);
+        submit.header.contextId = context.header.contextId;
+        submit.header.ringIndex = 0;
+        submit.header.fenceId = fenceId;
+        const auto result = device.processWithDeferredFence(
+            requestBytes(submit), false, cookie, headerReplyCapacity);
+        require(result.fence.has_value());
+        require(result.fence->contextId == context.header.contextId);
+        require(result.fence->ringIndex == 0);
+        require(result.fence->cookie == cookie);
+        const auto reply = responseHeader(result.response);
+        require(reply.fenceId == fenceId);
+        require((reply.flags & protocol::gpuFlagFence) != 0);
+        /* The answer carries the ring flag the guest set, and ring 0, so
+         * that the driver signals it on the file's own timeline. */
+        require(((reply.flags & protocol::gpuFlagInfoRingIndex) != 0) ==
+            flagged);
+        require(reply.ringIndex == 0);
+        return *result.fence;
+    };
+
+    const auto firstFlagged = submitFence(first, true, 10, 31);
+    const auto secondFlagged = submitFence(second, true, 11, 32);
+    const auto firstPlain = submitFence(first, false, 12, 33);
+    require(device.contextFenceStatus(firstFlagged) == EBUSY);
+    require(device.contextFenceStatus(secondFlagged) == EBUSY);
+    require(device.contextFenceStatus(firstPlain) == EBUSY);
+
+    /* The later context's fence retires with the earlier context's still
+     * busy. */
+    dependencies.retireContextFence(second.header.contextId, 0, 32);
+    require(device.pollContextFences(second.header.contextId) == 0);
+    require(device.contextFenceStatus(secondFlagged) == 0);
+    require(device.contextFenceStatus(firstFlagged) == EBUSY);
+    require(device.contextFenceStatus(firstPlain) == EBUSY);
+
+    /* A context's flagged and unflagged fences are one timeline: the later
+     * one retires both. */
+    dependencies.retireContextFence(first.header.contextId, 0, 33);
+    require(device.pollContextFences(first.header.contextId) == 0);
+    require(device.contextFenceStatus(firstFlagged) == 0);
+    require(device.contextFenceStatus(firstPlain) == 0);
+}
+
 void resetRetiresEachExternalOwnerExactlyOnce()
 {
     std::array<std::uint8_t, 64> guestMemory {};
@@ -4618,6 +4682,7 @@ int main()
     rendererExecutionFailuresPreserveDeviceState();
     softwareScanoutProgressesWhileRendererFenceIsPending();
     deferredFencesUseHostTimelineAndMergedRetirement();
+    ringFlaggedVirglFencesRetireByContext();
     aDestroyedContextsHeldFencesComplete();
     aReusedContextIdStartsWithALiveRing();
     theWaitFiguresHearEachWayAFenceLeaves();

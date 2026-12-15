@@ -16,6 +16,11 @@ constexpr std::uint64_t virtioGpuFeatureResourceBlob = 1ULL << 3U;
 constexpr std::uint64_t virtioGpuFeatureContextInit = 1ULL << 4U;
 // The private memory report (kernel/common/gpu/virtio_gpu_uml.h owns the wire).
 constexpr std::uint64_t virtioGpuFeatureUmlMemoryReport = 1ULL << 23U;
+// The private Virgl fence timelines: a Virgl context's submission fences
+// arrive as ring-flagged ring-0 fences, so one context's fence may be
+// answered before an earlier fence of another. The device needs no state
+// for it; the offer only tells the guest it may.
+constexpr std::uint64_t virtioGpuFeatureUmlVirglContextFence = 1ULL << 20U;
 // The private colour extension: frame descriptions and the EDID's colour
 // blocks, and, valid only with it, the two 10-bit scanout formats.
 constexpr std::uint64_t virtioGpuFeatureUmlColor = 1ULL << 22U;

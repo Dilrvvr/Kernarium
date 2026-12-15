@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Private Virtio-GPU extensions of the Darwin host: the memory report and the
- * frame colour description.
+ * Private Virtio-GPU extensions of the Darwin host: the memory report, the
+ * frame colour description and the fence timelines of Virgl contexts.
  *
  * Memory report. The host GPU gives a guest a fixed device-memory budget that
  * the guest's own memory accounting cannot see. This extension lets the host
@@ -32,7 +32,20 @@
  * refuses a body it does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
  * and keeps what it had.
  *
- * Bits 21 to 23 are the last device-specific feature bits (24 to 40 belong to
+ * Fence timelines. Without VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE every fence the
+ * driver emits for a Virgl context is on the device's one timeline, and the
+ * driver signals a fence together with every earlier one: the host answers
+ * fences in the order it was given them, whatever context they belong to.
+ * With it the driver keeps the fences of each Virgl context's command
+ * submissions on a timeline of its own, and sends them as fences of ring 0
+ * (VIRTIO_GPU_FLAG_INFO_RING_IDX with ring_idx 0), so that the host may answer
+ * a fence of one context before an earlier fence of another. A context's own
+ * fences are still answered in order; a fence without the flag stays on the
+ * device's timeline, which the host still answers in order. A context that
+ * names rings of its own (Venus) keeps them, and is not affected. Mesa and
+ * libdrm never see the feature.
+ *
+ * Bits 20 to 23 are the last device-specific feature bits (24 to 40 belong to
  * the transports), and upstream's virtio_gpu.h uses 0 to 4. Commands 0x0f00
  * and 0x0f01, response 0x11f0 and formats 0x0f01 and 0x0f02 lie in no range
  * upstream's header uses: its commands are 0x0100, 0x0200 and 0x0300 plus a
@@ -73,6 +86,8 @@ struct virtio_gpu_ctrl_hdr {
 /* Valid only with VIRTIO_GPU_F_UML_COLOR: the host scans out the two 10-bit
  * formats below. */
 #define VIRTIO_GPU_F_UML_SCANOUT_10BIT 21
+/* The fence timelines of Virgl contexts above. */
+#define VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE 20
 
 /* events_read bit 1; VIRTIO_GPU_EVENT_DISPLAY is bit 0. */
 #define VIRTIO_GPU_EVENT_UML_MEMORY (1 << 1)

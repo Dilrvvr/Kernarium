@@ -45,6 +45,21 @@ Host handling lives in `darwin/device/gpu`
 ([README](../../../darwin/device/gpu/README.md)); the guest contract is in the
 [kernel README](../README.md#devices).
 
+## Virgl fence timelines (`VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`)
+
+A Virgl client's submissions wait behind every earlier fence of every other
+client, because the device has one fence timeline. The device always offers the
+feature. A driver that negotiated it gives each DRM file with a Virgl context
+and no rings of its own a timeline for the fences of its submissions, and sends
+them as `VIRTIO_GPU_FLAG_INFO_RING_IDX` fences on ring 0, so the host may
+answer one file's fence before an earlier fence of another. A file's own fences
+stay in order, a Venus context keeps its rings, and the fences of transfers,
+resource creation, planes and prime stay on the device timeline. Userspace is
+unchanged. A driver without the topic, or a host that does not offer the
+feature, keeps the one timeline. The kernel
+[README](../README.md#devices) owns the guest behaviour and
+`guest-virtgpu-fence-timeline` the ordering.
+
 ## Maintenance
 
 Edit the canonical header, then run `sync-protocol.py --kernel-source PATH`

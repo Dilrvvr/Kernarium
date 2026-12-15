@@ -39,6 +39,14 @@ fences, the pool's reclaims, the Venus contexts and the guest's requests for a
 Venus ring (`darwin/platform/graphics_wait_figures.hpp`) for the runtime's
 graphics wait record. The device writes no record and calls nothing above it.
 
+## Virgl fence timelines
+
+The device always offers `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`
+([contract](../../../kernel/common/gpu/README.md#virgl-fence-timelines-virtio_gpu_f_uml_virgl_ctx_fence)).
+It keeps no state for it: a ring-flagged ring-0 fence of a Virgl context is
+held and retired with the context's other fences, whatever the other contexts
+have pending.
+
 ## Colour description
 
 The device always offers `VIRTIO_GPU_F_UML_COLOR`
