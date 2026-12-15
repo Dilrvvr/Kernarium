@@ -404,6 +404,64 @@ struct SpeechHostComponentsTests {
     }
 
     private func installedVoices(count: Int) throws -> [SpeechVoice] {
+    @Test func aSynthesizerThatSpeechReplacedIsDueToRepairAtAFixedTimeHoweverOftenTheOtherOneSpeaks() async throws {
+        let voice = try installedVoices(count: 1)[0]
+        let clock = Mutex<TimeInterval>(0)
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(
+            now: { clock.withLock { $0 } },
+            makeSynthesizer: {
+                let synth = ControlledSpeechSynthesizer()
+                synths.append(synth)
+                return synth
+            })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64, text: String) {
+            renderer.render(
+                text, rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+
+        // A pre-warm renders the voice on the first synthesizer. The next one starts on the second, and speech
+        // preempts it, which replaces that synthesizer.
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: true) == .cold)
+        render(1, text: "1.")
+        try await complete(slot: 0, write: 0, count: 1)
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: true) == .cold)
+        render(2, text: "1.")
+        renderer.cancelPrewarm(token: 2)
+        #expect(renderer.keepWarmDue(for: voice) == [SpeechWarmth.refresh, SpeechWarmth.refresh])
+
+        // The synthesizer that is left speaks every minute, and the other one stays due where it was.
+        for minute in 1...5 {
+            let time = TimeInterval(60 * minute)
+            clock.withLock { $0 = time }
+            let token = UInt64(2 + minute)
+            #expect(renderer.prepare(voice: voice, token: token, prewarm: false) == .warm)
+            render(token, text: "Test.")
+            try await complete(slot: 0, write: minute, count: 1 + minute)
+            #expect(
+                renderer.keepWarmDue(for: voice) == [time + SpeechWarmth.refresh, SpeechWarmth.refresh], "\(minute)")
+        }
+
+        // The repair is a pre-warm on the replaced synthesizer, which then ages on its own.
+        clock.withLock { $0 = 305 }
+        #expect(renderer.prepare(voice: voice, token: 8, prewarm: true) == .cold)
+        render(8, text: "1.")
+        try await complete(slot: 2, write: 0, count: 7)
+        #expect(renderer.keepWarmDue(for: voice) == [300 + SpeechWarmth.refresh, 305 + SpeechWarmth.refresh])
+    }
+
         var seen = Set<String>()
         var voices: [SpeechVoice] = []
         for voice in SpeechRenderer.availableVoices() where voice.eligible {

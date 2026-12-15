@@ -2,6 +2,7 @@
 // Warmth of a voice on each synthesizer: kept per voice and slot, and gone after a while.
 
 import AndariumCore
+import Foundation
 import Testing
 
 struct SpeechWarmthTests {
@@ -39,6 +40,33 @@ struct SpeechWarmthTests {
         warmth.retire(slot: 0)
         #expect(!warmth.isWarm("a", slot: 0, at: 100) && warmth.isWarm("a", slot: 1, at: 100))
         #expect(warmth.due("a") == [30 + SpeechWarmth.refresh, 30 + SpeechWarmth.refresh])
+    }
+
+    @Test func aSynthesizerThatLostItsWarmthIsDueAtAFixedTimeWhateverTheOtherOneRendersMeanwhile() {
+        var warmth = SpeechWarmth()
+        warmth.warmed("a", slot: 0, at: 0)
+        warmth.warmed("a", slot: 1, at: 10)
+        // Speech preempted the second pre-warm, so the second synthesizer was replaced: it is due a refresh after
+        // the first one's last render, as it stands.
+        warmth.retire(slot: 1)
+        let repair = SpeechWarmth.refresh
+        #expect(warmth.due("a") == [SpeechWarmth.refresh, repair])
+        // The first synthesizer speaks every minute for ten minutes, which renews only its own time.
+        for minute in 1...10 {
+            let time = TimeInterval(60 * minute)
+            warmth.warmed("a", slot: 0, at: time)
+            #expect(warmth.due("a") == [time + SpeechWarmth.refresh, repair], "minute \(minute)")
+            #expect(warmth.needsRefresh("a", slot: 1, at: time) && !warmth.isWarm("a", slot: 1, at: time))
+        }
+        // Another replacement of the same synthesizer does not put the repair off either, and its render ends it.
+        warmth.retire(slot: 1)
+        #expect(warmth.due("a")[1] == repair)
+        warmth.warmed("a", slot: 1, at: 700)
+        #expect(warmth.due("a") == [600 + SpeechWarmth.refresh, 700 + SpeechWarmth.refresh])
+        // Both replaced: nothing is warm and nothing is kept.
+        warmth.retire(slot: 0)
+        warmth.retire(slot: 1)
+        #expect(warmth.due("a").isEmpty)
     }
 
     @Test func voicesThatAreNotRetainedKeepNoWarmth() {
