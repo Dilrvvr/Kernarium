@@ -1,3 +1,0 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
-# Installed with -t trixie-backports after the base root. One name per line.
-gamescope

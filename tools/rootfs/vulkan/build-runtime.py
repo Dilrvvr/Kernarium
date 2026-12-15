@@ -3,12 +3,14 @@
 """Build the audited guest Vulkan runtime from its pinned sources and stage it.
 
 `stage-runtime.py` consumes builds that already exist; this is the step before
-it. For one Debian architecture it replays each component's generated series
-onto a clone of the fetched, pinned source, configures, builds and installs the
-four runtime components with exactly the options `seal-in-vm.py` verifies, and
-then runs `stage-runtime.py` over them. It runs as root, natively on the target
-architecture, in the Debian root whose libraries the runtime links, and it
-needs no network: the repositories and build-only archive are prepared beforehand.
+it. For one architecture and library layout (Debian's multiarch directory or
+Arch's usr/lib) it replays each component's generated series onto a clone of
+the fetched, pinned source, configures, builds and installs the four runtime
+components with exactly the options `seal-in-vm.py` verifies, and then runs
+`stage-runtime.py` over them. It runs as root, natively on the target
+architecture, in the distribution root whose libraries the runtime links, and
+it needs no network: the repositories and build-only archive are prepared
+beforehand.
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ def build_wayland_protocols(runner: Any, archive: Path, work_root: Path) -> Path
     install = work_root / "stage/wayland-protocols"
     # Mesa only needs pkgdatadir. Skip the optional strict enum-header targets:
     # Debian 13's scanner DTD predates the frozen attribute in these XML files.
-    # Isolate this setup only; Mesa still uses Debian's scanner for its own targets.
+    # Isolate this setup only; Mesa still uses the root's scanner for its own targets.
     empty_pkgconfig = work_root / "build/wayland-protocols-empty-pkgconfig"
     empty_pkgconfig.mkdir(parents=True)
     runner(("meson", "setup", build_dir, tree, "--wrap-mode=nofallback",
@@ -100,7 +102,8 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     stage_runtime = load("vulkan_stage_runtime", "stage-runtime.py")
     sealer = stage_runtime.sealer
     patch_series = sealer.patch_series
-    profile = sealer.architecture_profile(options.architecture)
+    layout = getattr(options, "layout", sealer.DEFAULT_LAYOUT)
+    profile = sealer.architecture_profile(options.architecture, layout)
     work_root = options.work_root.resolve()
     metadata_root = options.metadata_root.resolve(strict=True)
     sources = options.sources.resolve(strict=True)
@@ -155,13 +158,15 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     runner((sys.executable, "-B", SCRIPT_ROOT / "stage-runtime.py",
             "--work-root", work_root, "--metadata-root", metadata_root,
             "--outer-root", options.outer_root, "--architecture", options.architecture,
-            "--runtime-root", options.runtime_root, "--receipt", options.receipt,
+            "--layout", layout, "--runtime-root", options.runtime_root, "--receipt", options.receipt,
             "--closure-root", options.closure_root))
 
 
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--architecture", default="amd64", choices=("amd64", "arm64"))
+    parser.add_argument("--layout", default="debian", choices=("debian", "arch"),
+                        help="the root's library layout: debian (usr/lib/<triplet>) or arch (usr/lib)")
     parser.add_argument("--sources", type=Path, required=True,
                         help="directory holding the pinned repositories and Wayland protocols archive")
     parser.add_argument("--work-root", type=Path, required=True, help="absent; the build happens here")
@@ -170,14 +175,14 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--runtime-root", type=Path, required=True, help="absent; the staged runtime")
     parser.add_argument("--receipt", type=Path, required=True, help="absent; the runtime's receipt")
     parser.add_argument("--closure-root", type=Path, required=True,
-                        help="writable copy of the Debian root the image is made from")
+                        help="writable copy of the distribution root the image is made from")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     options = parse_arguments(argv)
     if os.geteuid() != 0:
-        print("build-runtime.py: run as root in the target Debian root", file=sys.stderr)
+        print("build-runtime.py: run as root in the target distribution root", file=sys.stderr)
         return 1
     try:
         build(options)

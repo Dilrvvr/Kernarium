@@ -43,6 +43,16 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The Vulkan runtime tools' `arch` layout (usr/lib, pacman's database) beside the
+# `debian` one, on synthetic roots.
+uml_add_tooling_test(
+    NAME rootfs-vulkan-arch-layout
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_vulkan_arch_layout.py
+    LABELS rootfs;vulkan;audit
+    TIMEOUT 60
+)
+
 # The Deckarium image producer: its lock, audit, storage stage, launcher and
 # provenance, on synthetic trees.
 uml_add_tooling_test(
