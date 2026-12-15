@@ -123,7 +123,8 @@ Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`.
 Developer builds may stage an unsigned proof image (`--release DIR
 --unsigned-proof`, optionally `--aot-artifact DIR`), which runs only on a fresh
 or isolated guest instance (`ANDARIUM_GUEST_INSTANCE`) and is refused by
-Release archives.
+Release archives. A developer build may also
+carry [another Android kernel](../kernel/mainline-6.18/README.md#your-own-android-kernel).
 
 Run hosted tests in the Simulator (after packaging Simulator slices with
 `package-ios-frameworks.sh --sdk simulator --runtimes android`; test action
