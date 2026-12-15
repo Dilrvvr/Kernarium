@@ -48,7 +48,9 @@ private actor FakeAndroid {
         for part in command.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
             if part.hasSuffix("RAISE") { level = min(maximum, level + 1) }
             if part.hasSuffix("LOWER") { level = max(0, level - 1) }
-            if part == VolumeLevel.readCommand { output = answersGarbage ? "Error" : "volume is \(level) in range [0..\(maximum)]\n" }
+            if part == VolumeLevel.readCommand {
+                output = answersGarbage ? "Error" : "volume is \(level) in range [0..\(maximum)]\n"
+            }
         }
         return output
     }
@@ -235,6 +237,27 @@ struct KeyBarVolumeTests {
         #expect(await android.level == 9)
     }
 
+    @Test func theSwipesBehindAFailedCommandAreDroppedNotSentLate() async {
+        let android = FakeAndroid(level: 9)
+        let events = Events()
+        let volume = channel(android, events: events)
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        // The first swipe's command is out and slow, and fails; two more swipes arrive meanwhile.
+        await android.set(delay: .milliseconds(150), fails: true)
+        volume.step(up: true)
+        #expect(await volumeSettles { await android.commands.count == 2 })
+        volume.step(up: true)
+        volume.step(up: true)
+        #expect(await volumeSettles { volume.isUnanswered })
+        try? await Task.sleep(for: .milliseconds(400))
+        // Nothing was sent after the failure, and it was said once.
+        #expect(await android.commands.count == 2)
+        #expect(events.list == [.unanswered])
+        #expect(volume.shown?.level == 9)
+        #expect(await android.level == 9)
+    }
+
     @Test func aGuestThatAnswersWithNothingItUnderstandsIsNoAnswer() async {
         let android = FakeAndroid(level: 9)
         await android.set(garbage: true)
@@ -271,6 +294,18 @@ struct KeyBarVolumeTests {
         // The deadline is five seconds; the wait here is ten.
         #expect(await volumeSettles { volume.isUnanswered })
         #expect(volume.shown?.level == 9)
+    }
+
+    @Test func aSwipeAfterTheRunIsOverChangesNothingTheKeyShows() async {
+        let android = FakeAndroid(level: 9)
+        let volume = channel(android)
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        volume.end()
+        volume.step(up: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(volume.shown?.level == 9)
+        #expect(await android.level == 9)
     }
 
     @Test func nothingIsSentOnceTheRunIsOver() async {

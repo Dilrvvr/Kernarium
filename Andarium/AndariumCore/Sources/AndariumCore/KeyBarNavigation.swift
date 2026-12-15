@@ -36,7 +36,9 @@ public enum KeyBarNavigation {
     private static func isMode(_ name: String) -> Bool {
         let rest = name.dropFirst(prefix.count)
         if rest == "threebutton" || rest == "twobutton" { return true }
-        return rest == "gestural" || (rest.hasPrefix("gestural_") && rest.dropFirst("gestural_".count).allSatisfy { $0.isLowercase || $0 == "_" })
+        return rest == "gestural"
+            || (rest.hasPrefix("gestural_")
+                && rest.dropFirst("gestural_".count).allSatisfy { $0.isLowercase || $0 == "_" })
     }
 
     /// Whether the answer says gesture navigation is in force.
@@ -54,7 +56,9 @@ public enum KeyBarNavigation {
         public init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             let name = (try? values.decodeIfPresent(String.self, forKey: .previous)) ?? nil
-            previous = name.flatMap { KeyBarNavigation.isMode($0) && !$0.hasPrefix(KeyBarNavigation.gestural) ? $0 : nil }
+            previous = name.flatMap {
+                KeyBarNavigation.isMode($0) && !$0.hasPrefix(KeyBarNavigation.gestural) ? $0 : nil
+            }
         }
 
         private enum CodingKeys: String, CodingKey { case previous }

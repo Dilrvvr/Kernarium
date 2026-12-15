@@ -36,7 +36,8 @@ public struct VolumeLevel: Equatable, Sendable {
     /// Reads "volume is 7 in range [0..15]".
     public static func parse(_ text: String) -> VolumeLevel? {
         guard let match = text.firstMatch(of: /volume is (\d+) in range \[\d+\.\.(\d+)\]/),
-              let level = Int(match.1), let maximum = Int(match.2) else { return nil }
+            let level = Int(match.1), let maximum = Int(match.2)
+        else { return nil }
         return VolumeLevel(level: level, maximum: maximum)
     }
 
@@ -139,7 +140,8 @@ public final class KeyBarVolume {
             inFlight = queued
             queued = []
             wantsRead = false
-            let command = (inFlight.map(VolumeLevel.stepCommand(up:)) + [VolumeLevel.readCommand]).joined(separator: "; ")
+            let command = (inFlight.map(VolumeLevel.stepCommand(up:)) + [VolumeLevel.readCommand]).joined(
+                separator: "; ")
             let answer = await send(command)
             guard !ended else { break }
             inFlight = []

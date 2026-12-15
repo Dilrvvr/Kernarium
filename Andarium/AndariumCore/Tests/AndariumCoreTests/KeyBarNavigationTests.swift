@@ -42,7 +42,9 @@ private actor Android {
         guard takesChanges else { return "Error: not allowed" }
         if command.hasPrefix("cmd overlay enable-exclusive --category ") {
             enabled = String(command.dropFirst("cmd overlay enable-exclusive --category ".count))
-        } else if command.hasPrefix("cmd overlay disable "), enabled == String(command.dropFirst("cmd overlay disable ".count)) {
+        } else if command.hasPrefix("cmd overlay disable "),
+            enabled == String(command.dropFirst("cmd overlay disable ".count))
+        {
             enabled = nil
         }
         return ""
@@ -260,7 +262,10 @@ struct GuestKeyBarNavigationRecordTests {
             (#""keyBarNavigation":{"previous":7}"#, KeyBarNavigation.Record(previous: nil)),
             (#""keyBarNavigation":{"previous":"rm -rf /"}"#, KeyBarNavigation.Record(previous: nil)),
             (#""keyBarNavigation":{"previous":"\#(navbar)gestural"}"#, KeyBarNavigation.Record(previous: nil)),
-            (#""keyBarNavigation":{"previous":"\#(navbar)threebutton; reboot"}"#, KeyBarNavigation.Record(previous: nil)),
+            (
+                #""keyBarNavigation":{"previous":"\#(navbar)threebutton; reboot"}"#,
+                KeyBarNavigation.Record(previous: nil)
+            ),
         ]
         for (value, expected) in bad {
             let json = Data(
