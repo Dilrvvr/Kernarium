@@ -101,7 +101,7 @@ class ArithmeticTests(unittest.TestCase):
             or shutil.which("g++")
         )
         if compiler is None:
-            raise unittest.SkipTest("no C++ compiler")
+            self.fail("no C++ compiler (Apple Command Line Tools)")
         source = "#include <cstdint>\n#include <cstdio>\n"
         for name, patch in (("framework", FRAMEWORK), ("ndk", NDK)):
             source += f"namespace {name} {{\n{predicate(patch)}\n}}\n"

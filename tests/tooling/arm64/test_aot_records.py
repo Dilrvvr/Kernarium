@@ -365,7 +365,7 @@ class NativeTest(unittest.TestCase):
             or shutil.which("g++")
         )
         if compiler is None:
-            raise unittest.SkipTest("no C++ compiler")
+            raise RuntimeError("no C++ compiler (Apple Command Line Tools)")
         cls.directory = tempfile.mkdtemp(prefix="aot-records-")
         cls.harness = pathlib.Path(cls.directory) / "harness"
         subprocess.run(
@@ -650,7 +650,7 @@ class GuestMapsTest(unittest.TestCase):
             or shutil.which("g++")
         )
         if compiler is None:
-            raise unittest.SkipTest("no C++ compiler")
+            raise RuntimeError("no C++ compiler (Apple Command Line Tools)")
         source = (AOT / "aot_guest_debug.cpp").read_text()
         functions = source[
             source.index("char maps_text[1 << 17];") : source.index(

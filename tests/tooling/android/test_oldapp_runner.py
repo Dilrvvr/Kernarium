@@ -26,6 +26,8 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest import mock
 
+import jdk_requirement  # noqa: E402
+
 TESTS = Path(__file__).resolve().parents[2]
 SCRIPT = TESTS / "integration/android/run_android_oldapp.py"
 SPEC = importlib.util.spec_from_file_location("run_android_oldapp", SCRIPT)
@@ -312,8 +314,7 @@ class ProbePackageTests(unittest.TestCase):
             )
 
     def test_the_package_holds_the_code_and_the_32_bit_libraries(self) -> None:
-        if shutil.which("jarsigner") is None or shutil.which("keytool") is None:
-            self.skipTest("no JDK to sign the package")
+        jdk_requirement.find_jdk()
         with tempfile.TemporaryDirectory(prefix="oldapp-test-") as scratch_name:
             scratch = Path(scratch_name)
             lib = scratch / "libkoldprobe.so"
