@@ -2519,6 +2519,149 @@ class BuildPhaseTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
 
+KERNARIUM_PROJECT = REPOSITORY / "Kernarium/Kernarium.xcodeproj/project.pbxproj"
+ARM64_FRAMEWORK = "KRuntime_6_18_4K"
+ARM64_DESCRIPTOR = "kernel/mainline-6.18/artifacts/accepted-4k.env"
+ARM64_ID = "20261201-6.18.99-ks98"
+ARM64_RELEASE = "6.18.99-g0a0a0a0a0a0a"
+ARM64_CONFIG = CONFIG + "CONFIG_ARM64_FIXTURE=y\n"
+
+
+def kernarium_phase() -> str:
+    """The script of the Kernarium target's "Check embedded artifacts" phase (a project in the
+    old property list format, which plutil reads)."""
+    converted = subprocess.run(
+        ["plutil", "-convert", "json", "-o", "-", str(KERNARIUM_PROJECT)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    objects = json.loads(converted.stdout)["objects"]
+    target = next(
+        o
+        for o in objects.values()
+        if o.get("isa") == "PBXNativeTarget" and o.get("name") == "Kernarium"
+    )
+    found = [
+        objects[phase]["shellScript"]
+        for phase in target["buildPhases"]
+        if objects[phase].get("name") == "Check embedded artifacts"
+    ]
+    if len(found) != 1:
+        raise AssertionError(f"expected one build phase named Check embedded artifacts: {found}")
+    return found[0]
+
+
+class KernariumBuildPhaseTests(unittest.TestCase):
+    """Kernarium's archive holds both runtimes it embeds to their accepted kernel bundles, as
+    Andarium's holds its Android one."""
+
+    BUILDS = BuildPhaseTests.BUILDS
+    CHECKED = (("Release", "install"),)
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.script = kernarium_phase()
+        self.fixture = Fixture(self.root)
+        repo = self.fixture.repo
+        write(repo, "kernel/mainline-6.18/config/mainline.fragment", "CONFIG_ARM64_FIXTURE=y\n")
+        write(
+            repo,
+            ARM64_DESCRIPTOR,
+            f"UML_KERNEL_ARTIFACT_RELEASE_ID='{ARM64_ID}'\n"
+            f"UML_KERNEL_ARTIFACT_RELEASE='{ARM64_RELEASE}'\n"
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{TREE}'\n",
+        )
+        commit(repo, "accept the arm64 kernel")
+        self.app = self.fixture.app
+        self.embed(ARM64_FRAMEWORK)
+
+    def embed(self, name: str, release: str = ARM64_RELEASE, config: str = ARM64_CONFIG) -> None:
+        directory = self.app / "Frameworks" / f"{name}.framework"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+        (directory / name).write_bytes(macho({"__uml_elf": kernel_image(release, config)}))
+        (directory / "Info.plist").write_bytes(runtime_info(name, release))
+
+    def run_phase(self, configuration: str, action: str):
+        # The phase's own text, with the checker named by path and the repository the
+        # fixture's, as an archive's work tree is.
+        command = self.script.replace(
+            '"$SRCROOT/../scripts/check-embedded-artifacts.py"',
+            f'"{SCRIPT}" --repository "{self.fixture.repo}"',
+        )
+        self.assertIn(str(SCRIPT), command)
+        return subprocess.run(
+            ["/bin/sh", "-c", command],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "CONFIGURATION": configuration,
+                "ACTION": action,
+                "SRCROOT": str(REPOSITORY / "Kernarium"),
+                "TARGET_BUILD_DIR": str(self.app.parent),
+                "WRAPPER_NAME": self.app.name,
+            },
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def assert_only_a_release_archive_refuses(self, message: str) -> None:
+        for build in self.BUILDS:
+            with self.subTest(build):
+                result = self.run_phase(*build)
+                if build in self.CHECKED:
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+
+    def test_the_phase_names_the_application_and_both_kernels_it_embeds(self) -> None:
+        self.assertIn('--app "$TARGET_BUILD_DIR/$WRAPPER_NAME"', self.script)
+        self.assertIn("--kernel arm64", self.script)
+        self.assertIn("--kernel android", self.script)
+        # Kernarium embeds no Android system image and no AOT framework, and no x86_64 runtime.
+        for name in ("--android-release", "--aot", "--kernel x86_64"):
+            self.assertNotIn(name, self.script)
+
+    def test_the_accepted_kernels_pass_the_phase_in_every_build(self) -> None:
+        for build in self.BUILDS:
+            with self.subTest(build):
+                result = self.run_phase(*build)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_linux_runtime_that_is_not_the_accepted_kernel_stops_a_release_archive_only(
+        self,
+    ) -> None:
+        self.embed(ARM64_FRAMEWORK, release="6.18.98-gdeadbeef0000")
+        self.assert_only_a_release_archive_refuses(
+            f"the kernel in {ARM64_FRAMEWORK} is not the one"
+        )
+
+    def test_an_android_runtime_that_is_not_the_accepted_kernel_stops_a_release_archive_only(
+        self,
+    ) -> None:
+        self.embed(FRAMEWORK, release="6.18.98-gdeadbeef0000", config=CONFIG)
+        self.assert_only_a_release_archive_refuses(f"the kernel in {FRAMEWORK} is not the one")
+
+    def test_a_missing_runtime_stops_a_release_archive_only(self) -> None:
+        shutil.rmtree(self.app / "Frameworks" / f"{ARM64_FRAMEWORK}.framework")
+        self.assert_only_a_release_archive_refuses(f"the application embeds no {ARM64_FRAMEWORK}")
+
+    def test_a_kernel_behind_its_series_stops_a_release_archive_only(self) -> None:
+        # A patch the accepted bundle lacks: the archive would carry a kernel older than the commit.
+        repo = self.fixture.repo
+        write(repo, "kernel/common/patches/0002-new.patch", "new\n")
+        write(repo, METADATA, f"UML_KERNEL_FINAL_TREE='{OTHER_TREE}'\n")
+        commit(repo, "change the series")
+        self.assert_only_a_release_archive_refuses("is behind its patch series")
+
+
 X86_FRAMEWORK = "KRuntime_X86_64_6_18_4K"
 X86_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
 X86_METADATA = "kernel/mainline-6.18/slices/x86_64/patches/metadata.env"

@@ -40,10 +40,13 @@ ELF in signed Mach-O `__TEXT`
 the accepted bundle's manifest; applications name the kernel from it.
 Packaging refuses a runtime that records another release than the kernel it
 embeds, and `scripts/check-embedded-artifacts.py` holds the record to the
-accepted bundle. Packaging bundles each runtime's dSYM in its XCFramework
-(enriched with kernel ELF symbols by `scripts/kernel-dsym-symbols.py`) and strips
-the framework binary with `strip -S` so build-host debug-map paths do not ship
-while keeping the matching UUID.
+accepted bundle: a Release archive runs it for both runtimes (the "Check
+embedded artifacts" build phase) and stops on a kernel that is not the
+accepted one or is behind its patch series. Packaging bundles each runtime's
+dSYM in its XCFramework (enriched with kernel ELF symbols by
+`scripts/kernel-dsym-symbols.py`) and strips the framework binary with
+`strip -S` so build-host debug-map paths do not ship while keeping the matching
+UUID.
 
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the
