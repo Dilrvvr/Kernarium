@@ -233,6 +233,7 @@ struct AppEntry {
         "settings-feedback": "diagnostics",
         "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
+        "settings-adb-commands": "adb-commands-network",
         "settings-accessibility": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
@@ -615,7 +616,8 @@ struct AppEntry {
                 model.sessionPreset = SessionPreset(guestScreen: .search)
             }
             model.previewTextMessage(screen)
-        case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
+        case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb",
+             "settings-adb-commands", "settings-stats",
              "settings-side-keys", "settings-feedback",
              "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
@@ -631,7 +633,7 @@ struct AppEntry {
              "settings-port-forwarding", "settings-port-forwarding-page":
             let session = model.session
             switch screen {
-            case "settings-adb":
+            case "settings-adb", "settings-adb-commands":
                 session.adb = true
                 session.adbAddress = SessionState.previewAddress
             case "settings-adb-no-address":
@@ -690,10 +692,35 @@ struct AppEntry {
             Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
-        case "recovery", "recovery-open", "recovery-stats":
-            model.session.sideKeysOpen = screen == "recovery-open"
+        case "recovery", "recovery-open", "recovery-open-left", "recovery-stats":
+            model.session.sideKeysOpen = screen.hasPrefix("recovery-open")
             model.session.showStats = screen == "recovery-stats"
+            model.sessionPreset = SessionPreset(leftEdge: screen == "recovery-open-left")
             model.phase = .running(.recovery)
+        case "recovery-settings", "recovery-settings-adb", "recovery-settings-adb-off", "recovery-settings-adb-local",
+            "recovery-settings-adb-local-off", "recovery-settings-adb-commands", "recovery-settings-adb-local-commands",
+            "recovery-confirm-reboot", "recovery-confirm-reboot-recovery",
+            "recovery-confirm-power-off", "recovery-confirm-force-stop":
+            // Recovery's Settings: its own section, ADB over network (on or off) on the device alone or
+            // on the local network, and each control's confirmation.
+            if screen.hasPrefix("recovery-settings-adb") { model.session.adb = !screen.hasSuffix("-off") }
+            if screen.hasPrefix("recovery-settings-adb-local") {
+                model.session.recoveryAdbScope = .allInterfaces
+                model.session.adbAddress = SessionState.previewAddress
+            }
+            var recoveryPreset = SessionPreset(
+                settings: true, settingsLarge: true,
+                settingsScroll: !screen.hasPrefix("recovery-settings-adb") ? nil
+                    : !screen.hasSuffix("-commands") ? "developer"
+                    : screen.hasPrefix("recovery-settings-adb-local") ? "adb-commands-network" : "adb-commands-usb")
+            if screen.hasPrefix("recovery-confirm-") {
+                recoveryPreset.recoveryConfirm = String(screen.dropFirst("recovery-confirm-".count))
+            }
+            model.sessionPreset = recoveryPreset
+            model.phase = .running(.recovery)
+        case "recovery-rebooting", "recovery-result-unknown", "recovery-stop-unknown", "recovery-saving-log":
+            model.phase = .running(.recovery)
+            model.busy = Self.operationOverlay(for: screen, model: model)
         case "failed":
             // The failure path a real run takes: a crash after 42 minutes.
             model.fail()
@@ -845,6 +872,24 @@ struct AppEntry {
         let file = PreviewData.sampleApkName
         let container = PreviewData.sampleContainerName
         switch screen {
+        case "recovery-rebooting":
+            return BusyState(
+                title: String(localized: "Rebooting to Android"),
+                detail: String(localized: "Waiting for Recovery\u{2026}"), progress: nil)
+        case "recovery-result-unknown":
+            return BusyState(
+                title: String(localized: "Result unknown"),
+                detail: String(localized: "The connection closed before Recovery replied. Check the Recovery screen."),
+                result: BusyResult(style: .warning, dismiss: dismiss))
+        case "recovery-stop-unknown":
+            return BusyState(
+                title: String(localized: "Result unknown"),
+                detail: String(localized: "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."),
+                result: BusyResult(style: .warning, dismiss: dismiss))
+        case "recovery-saving-log":
+            return BusyState(
+                title: String(localized: "Saving recovery log"),
+                detail: String(localized: "Collecting logs from Recovery\u{2026}"), progress: nil, cancel: cancel)
         case "bug-report":
             return BusyState(
                 title: String(localized: "Creating bug report"),

@@ -63,7 +63,12 @@ final class StubDriver: RuntimeDriver {
     func measuredUsedBytes() -> UInt64 { diskUsedBytes }
     /// The values that tell this installation apart, as a run's driver knows them.
     var identifiers = GuestIdentifiers.none
-    func guestIdentifiers() -> GuestIdentifiers { identifiers }
+    /// How many times the model read them.
+    private(set) var identifierReads = 0
+    func guestIdentifiers() -> GuestIdentifiers {
+        identifierReads += 1
+        return identifiers
+    }
     /// How many times the model asked to stop the start under way.
     private(set) var guestStops = 0
     func stopGuest() { guestStops += 1 }
@@ -490,8 +495,12 @@ final class StubDriver: RuntimeDriver {
     var noticeFiles = RecordingNoticeFiles()
     lazy var textMessageNotice = TextMessageNotice(
         directory: URL(fileURLWithPath: "/instance"), files: noticeFiles)
-    func startAdbOverNetwork() throws {
+    var lastAdbAuthenticatedWithHostKey = false
+    var lastAdbLoopbackOnly = false
+    func startAdbOverNetwork(authenticateWithHostKey: Bool, loopbackOnly: Bool) throws {
         if let startError { throw startError }
+        lastAdbAuthenticatedWithHostKey = authenticateWithHostKey
+        lastAdbLoopbackOnly = loopbackOnly
         listening = true
         starts += 1
     }
@@ -500,6 +509,37 @@ final class StubDriver: RuntimeDriver {
         stops += 1
         closedComputers += connectedComputers
         connectedComputers = 0
+    }
+    /// Recovery operations as the stub plays them.
+    var rebootError: Error?
+    var rebootOutcome: RecoveryControlOutcome = .acknowledged
+    var onReboot: (@MainActor (RecoveryRebootTarget) async throws -> RecoveryControlOutcome)?
+    private(set) var recoveryReboots: [RecoveryRebootTarget] = []
+    var powerOffError: Error?
+    var powerOffOutcome: RecoveryControlOutcome = .acknowledged
+    var onPowerOff: (@MainActor () async throws -> RecoveryControlOutcome)?
+    private(set) var recoveryPowerOffs = 0
+    var recoveryLogs = RecoveryGuestLogs(
+        commandLine: "console=ttyAMA0 androidboot.slot_suffix=_a",
+        lastInstall: "/cache/recovery/last_install",
+        recoveryLog: "[   1.00] recovery starting")
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome {
+        recoveryReboots.append(target)
+        if let onReboot { return try await onReboot(target) }
+        if let rebootError { throw rebootError }
+        return rebootOutcome
+    }
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome {
+        recoveryPowerOffs += 1
+        if let onPowerOff { return try await onPowerOff() }
+        if let powerOffError { throw powerOffError }
+        return powerOffOutcome
+    }
+    /// Holds the collection of Recovery's logs, as one that outlasts a restart.
+    var onRecoveryGuestLogs: (@MainActor () async -> Void)?
+    func recoveryGuestLogs() async -> RecoveryGuestLogs {
+        await onRecoveryGuestLogs?()
+        return recoveryLogs
     }
     func localNetworkAddress() -> String? { address }
     /// Runs after the model has read whether the listener is open: the last
@@ -520,7 +560,9 @@ final class StubDriver: RuntimeDriver {
     func reopenAdbOverNetwork() throws -> Bool {
         guard guestAwake else { return false }
         return try run.whileLive {
-            try startAdbOverNetwork()
+            try startAdbOverNetwork(
+                authenticateWithHostKey: lastAdbAuthenticatedWithHostKey,
+                loopbackOnly: lastAdbLoopbackOnly)
             return true
         } ?? false
     }
