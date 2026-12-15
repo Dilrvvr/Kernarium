@@ -14,15 +14,19 @@ resources. Recordings keep the allocators they hold. The list
 lock protects the cache lifetime and the reclaim walk only takes
 individual cache locks, so the host can call from any thread.
 
+A release and a return of storage run on any thread and read their
+clock under the cache's lock, so an age is never taken against a
+stamp newer than the reading.
+
 The allocator budget test checks age-limited and full release
 and verifies that later recordings can refill the cache.
 ---
  src/kosmickrisp/vulkan/kk_cmd_pool.c          |   5 +
- src/kosmickrisp/vulkan/kk_device.c            | 103 ++++++++
+ src/kosmickrisp/vulkan/kk_device.c            | 108 +++++++
  src/kosmickrisp/vulkan/kk_device.h            |  21 ++
  .../vulkan/kk_device_memory_pool.h            |  18 ++
- .../tests/test_command_allocator_budget.m     | 220 ++++++++++++++++++
- 5 files changed, 367 insertions(+)
+ .../tests/test_command_allocator_budget.m     | 300 ++++++++++++++++++
+ 5 files changed, 452 insertions(+)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
 index 5d7323bb5cd7542b09d95f3ae668d846650f084f..2ddca0df9b24706904321eba7e3670f370bb23ab 100644
@@ -41,7 +45,7 @@ index 5d7323bb5cd7542b09d95f3ae668d846650f084f..2ddca0df9b24706904321eba7e3670f3
  
     return VK_SUCCESS;
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 66d52a1027508a073fa986cae0ff53a37b9dedfc..a7e80a9ebba043428843714bcd248880e8c84206 100644
+index 66d52a1027508a073fa986cae0ff53a37b9dedfc..4544d27f5575bfbc4f038cda8a3fa95350786b9b 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -22,6 +22,9 @@
@@ -112,13 +116,15 @@ index 66d52a1027508a073fa986cae0ff53a37b9dedfc..a7e80a9ebba043428843714bcd248880
     for (unsigned i = 0; i < cache->count; i++)
        mtl_release(cache->entries[i]);
     simple_mtx_destroy(&cache->mutex);
-@@ -310,19 +341,91 @@ kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
+@@ -310,19 +341,96 @@ kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
     mtl_command_allocator_reset(allocator);
     const uint64_t size = mtl_command_allocator_allocated_size(allocator);
  
-+   const uint64_t now_ns = kk_monotonic_ns();
 +   bool has_idle;
     simple_mtx_lock(&cache->mutex);
++   /* Read under the lock, so that the entries are in the order of their
++    * stamps. */
++   const uint64_t now_ns = kk_monotonic_ns();
     if (cache->count < KK_COMMAND_ALLOCATOR_CACHE_MAX &&
         size <= KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B &&
         size <= KK_COMMAND_ALLOCATOR_RETAIN_MAX_B - cache->bytes) {
@@ -152,13 +158,16 @@ index 66d52a1027508a073fa986cae0ff53a37b9dedfc..a7e80a9ebba043428843714bcd248880
 +   mtl_command_allocator *released[KK_COMMAND_ALLOCATOR_CACHE_MAX];
 +   unsigned count = 0;
 +   uint64_t bytes = 0;
-+   const uint64_t now_ns = kk_monotonic_ns();
 +
 +   /* Metal returns an allocator's storage to the kernel when the allocator is
 +    * released, which takes as long as it takes; do it with the lock dropped
 +    * so a completion thread handing storage back is not held up by it. The
 +    * entries are in the order they were given, so the idle ones come first. */
 +   simple_mtx_lock(&cache->mutex);
++   /* The clock is read under the lock, here and where an entry is stamped: a
++    * reading taken before it can be older than a stamp made meanwhile, and
++    * the unsigned age of that entry is then huge. */
++   const uint64_t now_ns = kk_monotonic_ns();
 +   while (count < cache->count &&
 +          now_ns - cache->given_ns[count] >= min_idle_ns) {
 +      released[count] = cache->entries[count];
@@ -280,18 +289,62 @@ index 050e5cd3f8c1cb5c549bc717b2b181d99d9e4811..6cdca4e89089dc4576be0479a70a1b49
  }
  #endif
 diff --git a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
-index b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f..af8e7966d29ee2158075108f48f10275c3ed029e 100644
+index b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f..8e4a88bd4844e47a42ad156c64b4adb6ceaa5b34 100644
 --- a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
 +++ b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
-@@ -18,6 +18,7 @@
+@@ -18,11 +18,14 @@
  #include "kk_cmd_buffer.h"
  #include "kk_cmd_pool.h"
  #include "kk_device.h"
 +#include "kk_device_memory_pool.h"
  #include "kosmickrisp/bridge/mtl_command_buffer.h"
  
++#include <pthread.h>
  #include <stdio.h>
-@@ -298,6 +299,12 @@
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ 
+ #include "kk_test_feedback.h"
+ 
+@@ -179,6 +182,36 @@
+    CHECK(live_objects(watched) == count);
+ }
+ 
++/* The clock the cache stamps what it keeps with. */
++static uint64_t
++monotonic_ns(void)
++{
++   struct timespec now;
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
++}
++
++static void *
++release_idle(void *released)
++{
++   *(uint64_t *)released =
++      kk_release_idle_cached_memory(KK_COMMAND_ALLOCATOR_IDLE_NS);
++   return NULL;
++}
++
++struct give_back {
++   struct kk_command_allocator_cache *cache;
++   mtl_command_allocator *allocator;
++};
++
++static void *
++give_back(void *argument)
++{
++   struct give_back *give = argument;
++   kk_command_allocator_cache_give(give->cache, give->allocator);
++   return NULL;
++}
++
+ int
+ main(void)
+ {
+@@ -298,6 +331,12 @@
           printf("%u recordings left %u allocators, %.1f MiB, in the cache\n",
                  COMMANDS, count, bytes / 1048576.0);
           CHECK(count == KK_COMMAND_ALLOCATOR_CACHE_MAX);
@@ -304,7 +357,7 @@ index b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f..af8e7966d29ee2158075108f48f10275
           for (unsigned i = 0; i < COMMANDS; i++)
              CHECK(f.reset(f.commands[i], 0) == VK_SUCCESS);
        }
-@@ -357,6 +364,216 @@
+@@ -357,6 +396,264 @@
           CHECK(count == 1);
        }
  
@@ -449,6 +502,54 @@ index b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f..af8e7966d29ee2158075108f48f10275
 +         }
 +      }
 +
++      /* A release and a return of storage run on any thread, so each reads
++       * its clock under the cache's lock: a reading taken before the lock can
++       * be older than a stamp made meanwhile, and the age of that entry would
++       * wrap to a huge one. The test holds the lock, lets the other thread
++       * reach it, and stamps what is cached as given now. */
++      {
++         empty_cache(&f);
++         record_small(&f, 0, 11);
++         record_small(&f, 1, 12);
++         submit_range(&f, 0, 2);
++         KK_WAIT_UNTIL(kk_cache_count(f.cache) == 2);
++         CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++         CHECK(f.reset(f.commands[1], 0) == VK_SUCCESS);
++
++         uint64_t released = UINT64_MAX;
++         pthread_t thread;
++         simple_mtx_lock(&f.cache->mutex);
++         CHECK(pthread_create(&thread, NULL, release_idle, &released) == 0);
++         usleep(100000);
++         const uint64_t stamp = monotonic_ns();
++         f.cache->given_ns[0] = stamp;
++         f.cache->given_ns[1] = stamp;
++         simple_mtx_unlock(&f.cache->mutex);
++         CHECK(pthread_join(thread, NULL) == 0);
++         /* Storage given back a moment ago is not idle. */
++         CHECK(released == 0);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 2);
++
++         /* The entries stay in the order of their stamps, which a release
++          * relies on. */
++         struct give_back give = {f.cache,
++                                  kk_command_allocator_cache_take(f.cache)};
++         CHECK(give.allocator != NULL);
++         simple_mtx_lock(&f.cache->mutex);
++         CHECK(pthread_create(&thread, NULL, give_back, &give) == 0);
++         usleep(100000);
++         f.cache->given_ns[0] = monotonic_ns();
++         simple_mtx_unlock(&f.cache->mutex);
++         CHECK(pthread_join(thread, NULL) == 0);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 2);
++         simple_mtx_lock(&f.cache->mutex);
++         CHECK(f.cache->given_ns[0] <= f.cache->given_ns[1]);
++         simple_mtx_unlock(&f.cache->mutex);
++         empty_cache(&f);
++      }
++
 +      /* Every device of the process has a cache of its own: the export
 +       * releases them all and adds up what each gave back. */
 +      {
@@ -521,7 +622,7 @@ index b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f..af8e7966d29ee2158075108f48f10275
        vkDestroyCommandPool(device, f.pool, NULL);
        vkDestroyBuffer(device, f.buffer, NULL);
        vkFreeMemory(device, f.buffer_memory, NULL);
-@@ -365,6 +582,9 @@
+@@ -365,6 +662,9 @@
        vkFreeMemory(device, f.image_memory, NULL);
        kk_test_destroy(&f.t);
     }

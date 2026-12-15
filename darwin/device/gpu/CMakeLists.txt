@@ -358,6 +358,7 @@ if(UML_BUILD_UNIT_TESTS)
     target_link_libraries(
         uml_gpu_server_device_test_variant
         PUBLIC
+            UML::GpuContextIdleTracker
             UML::GpuEdidColour
             UML::GpuContextMemoryLedger
             UML::GpuMemoryPressure
