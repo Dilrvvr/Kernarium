@@ -128,7 +128,8 @@ uml_add_tooling_test(
     NAME andarium-embedded-artifacts
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
-        CheckTests PartitionRecordTests ConfigParityTests BuildPhaseTests
+        CheckTests PartitionRecordTests ConfigParityTests BuildPhaseTests KernariumBuildPhaseTests
+        KernelAbiTests
     LABELS andarium;android;package
     TIMEOUT 240
 )
