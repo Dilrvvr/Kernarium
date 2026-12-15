@@ -7,30 +7,28 @@
 #import <ImageIO/ImageIO.h>
 
 #include <limits>
+#include <memory>
 #include <new>
+#include <utility>
 
 namespace uml::gpu {
 namespace {
 
 /* A CF object released at scope end. */
-template<typename T>
-class Owned final {
+template <typename T> class Owned final {
 public:
-    explicit Owned(T object) noexcept
-        : object_(object)
-    {
-    }
-    ~Owned()
-    {
+    explicit Owned(T object) noexcept : object_(object) {}
+    ~Owned() {
         if (object_ != nullptr)
             CFRelease(object_);
     }
     Owned(const Owned&) = delete;
     Owned& operator=(const Owned&) = delete;
 
-    [[nodiscard]] T get() const noexcept { return object_; }
-    [[nodiscard]] explicit operator bool() const noexcept
-    {
+    [[nodiscard]] T get() const noexcept {
+        return object_;
+    }
+    [[nodiscard]] explicit operator bool() const noexcept {
         return object_ != nullptr;
     }
 
@@ -38,34 +36,27 @@ private:
     T object_;
 };
 
-[[nodiscard]] bool supportedEncoding(const CaptureEncoding& encoding) noexcept
-{
-    return encoding.bitDepth == 8 &&
-        encoding.transfer == CaptureTransfer::srgb &&
+[[nodiscard]] bool supportedEncoding(const CaptureEncoding& encoding) noexcept {
+    return encoding.bitDepth == 8 && encoding.transfer == CaptureTransfer::srgb &&
         (encoding.primaries == CapturePrimaries::srgb ||
-         encoding.primaries == CapturePrimaries::displayP3);
+            encoding.primaries == CapturePrimaries::displayP3);
 }
 
-[[nodiscard]] CFStringRef colourSpaceName(
-    const CaptureEncoding& encoding) noexcept
-{
-    return encoding.primaries == CapturePrimaries::displayP3 ?
-        kCGColorSpaceDisplayP3 :
-        kCGColorSpaceSRGB;
+[[nodiscard]] CFStringRef colourSpaceName(const CaptureEncoding& encoding) noexcept {
+    return encoding.primaries == CapturePrimaries::displayP3 ? kCGColorSpaceDisplayP3
+                                                             : kCGColorSpaceSRGB;
 }
 
 /* The bytes of `image` that the rows reach, or zero when its rows, size and
  * pixels do not fit one another. */
-[[nodiscard]] std::size_t reachedBytes(const CaptureImage& image) noexcept
-{
+[[nodiscard]] std::size_t reachedBytes(const CaptureImage& image) noexcept {
     constexpr std::size_t bytesPerPixel = protocol::gpuBytesPerPixel;
     if (image.width == 0 || image.height == 0 ||
         image.width > std::numeric_limits<std::uint16_t>::max() ||
         image.height > std::numeric_limits<std::uint16_t>::max()) {
         return 0;
     }
-    const std::size_t line =
-        static_cast<std::size_t>(image.width) * bytesPerPixel;
+    const std::size_t line = static_cast<std::size_t>(image.width) * bytesPerPixel;
     if (image.rowBytes < line)
         return 0;
     const std::size_t reached =
@@ -73,9 +64,7 @@ private:
     return image.pixels.size() >= reached ? reached : 0;
 }
 
-[[nodiscard]] bool bitmapInfo(
-    protocol::GpuFormat format, CGBitmapInfo& info) noexcept
-{
+[[nodiscard]] bool bitmapInfo(protocol::GpuFormat format, CGBitmapInfo& info) noexcept {
     switch (format) {
     case protocol::GpuFormat::b8g8r8a8Unorm:
         info = static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) |
@@ -93,10 +82,7 @@ private:
 } // namespace
 
 CaptureResult encodeCapture(
-    const CaptureImage& image,
-    const CaptureEncoding& encoding,
-    CaptureGeometry geometry) noexcept
-{
+    const CaptureImage& image, const CaptureEncoding& encoding, CaptureGeometry geometry) noexcept {
     CaptureResult result;
     result.encoding = encoding;
     result.geometry = geometry;
@@ -116,29 +102,18 @@ CaptureResult encodeCapture(
                 CGColorSpaceCreateWithName(colourSpaceName(encoding)));
             /* The provider reads the caller's pixels in place; nothing holds
              * them once the destination is finalized below. */
-            Owned<CGDataProviderRef> provider(CGDataProviderCreateWithData(
-                nullptr, image.pixels.data(), reached, nullptr));
+            Owned<CGDataProviderRef> provider(
+                CGDataProviderCreateWithData(nullptr, image.pixels.data(), reached, nullptr));
             if (!colourSpace || !provider)
                 return result;
-            Owned<CGImageRef> picture(CGImageCreate(
-                image.width,
-                image.height,
-                8,
-                8U * protocol::gpuBytesPerPixel,
-                image.rowBytes,
-                colourSpace.get(),
-                info,
-                provider.get(),
-                nullptr,
-                false,
-                kCGRenderingIntentDefault));
-            Owned<CFMutableDataRef> data(
-                CFDataCreateMutable(kCFAllocatorDefault, 0));
+            Owned<CGImageRef> picture(CGImageCreate(image.width, image.height, 8,
+                8U * protocol::gpuBytesPerPixel, image.rowBytes, colourSpace.get(), info,
+                provider.get(), nullptr, false, kCGRenderingIntentDefault));
+            Owned<CFMutableDataRef> data(CFDataCreateMutable(kCFAllocatorDefault, 0));
             if (!picture || !data)
                 return result;
             Owned<CGImageDestinationRef> destination(
-                CGImageDestinationCreateWithData(
-                    data.get(), CFSTR("public.png"), 1, nullptr));
+                CGImageDestinationCreateWithData(data.get(), CFSTR("public.png"), 1, nullptr));
             if (!destination)
                 return result;
             CGImageDestinationAddImage(destination.get(), picture.get(), nullptr);
@@ -154,6 +129,20 @@ CaptureResult encodeCapture(
         }
     }
     return result;
+}
+
+namespace {
+
+/* Runs `work` on a utility queue. The std::function is boxed because the
+ * queue takes a function pointer and one pointer of context. */
+} // namespace
+
+void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
+    CaptureGeometry geometry, CaptureCompletion done) noexcept {
+    runCaptureLater([frame = std::make_shared<CaptureFrame>(std::move(frame)), encoding, geometry,
+                        done = std::move(done)]() mutable {
+        done(encodeCapture(frame->image(), encoding, geometry));
+    });
 }
 
 } // namespace uml::gpu

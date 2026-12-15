@@ -4,6 +4,7 @@
 
 #include "display_geometry.hpp"
 #include "frame_tap_registry.hpp"
+#include "metal_readback.hpp"
 #include "metal_scanout_shader.hpp"
 
 #import <CoreVideo/CoreVideo.h>
@@ -17,12 +18,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <dispatch/dispatch.h>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <pthread.h>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace uml::gpu {
 namespace {
@@ -39,6 +43,32 @@ namespace {
         .height = height,
     });
 }
+
+/* Where draw() puts a frame of this sampling in a drawable of this size: the
+ * turned display fitted into it, the way draw() fits it. */
+[[nodiscard]] std::optional<PresentedGeometry> presentedGeometryFor(
+    const ScanoutSampling& sampling,
+    DisplayRotation rotation,
+    DisplaySize drawable) noexcept
+{
+    if (drawable.width == 0 || drawable.height == 0)
+        return std::nullopt;
+    const auto presented = presentedDisplaySize(sampling.content, rotation);
+    const auto fitted = aspectFitRectangle(
+        static_cast<double>(drawable.width),
+        static_cast<double>(drawable.height),
+        static_cast<double>(presented.width),
+        static_cast<double>(presented.height));
+    if (fitted.width <= 0.0 || fitted.height <= 0.0)
+        return std::nullopt;
+    return PresentedGeometry {
+        .content = presented, .rotation = rotation, .viewport = fitted};
+}
+
+/* The most a capture's drawable may be on a side, which is far past any
+ * display and keeps the target's allocation bounded. */
+constexpr std::uint32_t maximumCaptureDimension = 16384;
+constexpr std::int64_t captureDeadlineSeconds = 10;
 
 [[nodiscard]] double frameStatisticsInterval() noexcept
 {
@@ -371,6 +401,344 @@ struct MetalPresentationState final :
         }
     }
 
+    /* The one-shot capture (metal_presentation.hpp). It reads what the
+     * presentation holds and shows, and touches none of it: the CPU frame is
+     * copied under the same locks the draw takes, and the render target and
+     * the texture of a CPU frame are its own. */
+
+    [[nodiscard]] std::optional<PresentedGeometry> presentedGeometry(
+        DisplaySize drawable) const noexcept
+    {
+        std::lock_guard lock(presentationMutex);
+        const auto sampling = latestIsCpu ?
+            framebufferSampling(contentWidth, contentHeight) :
+            std::optional<ScanoutSampling> {latestSampling};
+        if (!sampling)
+            return std::nullopt;
+        return presentedGeometryFor(*sampling, displayRotation, drawable);
+    }
+
+    void captureFrame(
+        CaptureGeometry geometry,
+        DisplaySize drawable,
+        FrameCaptureCompletion done) noexcept
+    {
+        std::uint32_t serial = 0;
+        CaptureStatus refused = CaptureStatus::captured;
+        {
+            std::lock_guard lock(captureMutex);
+            if (!running.load(std::memory_order_acquire)) {
+                refused = CaptureStatus::failed;
+            } else if (captureDone) {
+                refused = CaptureStatus::busy;
+            } else {
+                serial = ++captureSerial;
+                captureDone = std::move(done);
+            }
+        }
+        if (refused != CaptureStatus::captured) {
+            done(refused, {});
+            return;
+        }
+        armCaptureDeadline(serial);
+        try {
+            startCapture(serial, geometry, drawable);
+        } catch (...) {
+            finishCapture(serial, CaptureStatus::failed, {});
+        }
+    }
+
+    /* Completes the capture of `serial` once; a later call, or the call of a
+     * capture that has been replaced, does nothing. Runs the completion
+     * without a lock, so it may start the next capture. */
+    void finishCapture(
+        std::uint32_t serial, CaptureStatus status, CaptureFrame frame) noexcept
+    {
+        FrameCaptureCompletion done;
+        {
+            std::lock_guard lock(captureMutex);
+            if (serial != captureSerial || !captureDone)
+                return;
+            done = std::move(captureDone);
+            captureDone = nullptr;
+        }
+        try {
+            done(status, std::move(frame));
+        } catch (...) {
+        }
+    }
+
+    void armCaptureDeadline(std::uint32_t serial) noexcept
+    {
+        std::weak_ptr<MetalPresentationState> weak = weak_from_this();
+        dispatch_after(
+            dispatch_time(
+                DISPATCH_TIME_NOW, captureDeadlineSeconds * NSEC_PER_SEC),
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+            ^{
+                if (auto state = weak.lock())
+                    state->finishCapture(serial, CaptureStatus::failed, {});
+            });
+    }
+
+    void startCapture(
+        std::uint32_t serial, CaptureGeometry geometry, DisplaySize drawable)
+    {
+        @autoreleasepool {
+            CaptureStatus refused = CaptureStatus::captured;
+            id<MTLTexture> texture;
+            std::optional<ScanoutSampling> sampling;
+            MetalScanout scanout;
+            DisplayRotation rotation = DisplayRotation::upright;
+            bool cpu = false;
+            CaptureFrame cpuFrame;
+            {
+                std::lock_guard lock(presentationMutex);
+                rotation = displayRotation;
+                cpu = latestIsCpu;
+                if (cpu) {
+                    sampling = framebufferSampling(contentWidth, contentHeight);
+                    std::lock_guard framebufferLock(framebuffer);
+                    const auto pixels = framebuffer.pixels();
+                    if (!sampling) {
+                        refused = CaptureStatus::noFrame;
+                    } else if (!framebuffer.hasStorage()) {
+                        /* Cleared: the picture on the glass is black, and
+                         * there are no pixels to read. */
+                        if (geometry == CaptureGeometry::scanout)
+                            refused = CaptureStatus::noFrame;
+                    } else if (
+                        pixels.size() < framebuffer.rowBytes() *
+                            static_cast<std::size_t>(framebuffer.height())) {
+                        refused = CaptureStatus::noFrame;
+                    } else {
+                        cpuFrame.pixels.assign(pixels.begin(), pixels.end());
+                        cpuFrame.rowBytes = framebuffer.rowBytes();
+                        cpuFrame.width = framebuffer.width();
+                        cpuFrame.height = framebuffer.height();
+                        cpuFrame.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                    }
+                } else {
+                    texture = latestTexture;
+                    sampling = latestSampling;
+                    scanout = latestScanout;
+                    if (texture == nil)
+                        refused = CaptureStatus::noFrame;
+                }
+            }
+            if (refused != CaptureStatus::captured) {
+                finishCapture(serial, refused, {});
+                return;
+            }
+            if (geometry == CaptureGeometry::scanout) {
+                if (cpu) {
+                    finishCapture(
+                        serial, CaptureStatus::captured, std::move(cpuFrame));
+                } else {
+                    readScanout(serial, scanout, texture);
+                }
+                return;
+            }
+            capturePresented(
+                serial,
+                drawable,
+                rotation,
+                *sampling,
+                texture,
+                std::move(cpuFrame),
+                cpu);
+        }
+    }
+
+    /* The scanout's whole view at its own size, upright, by the readback the
+     * VNC display uses: a copy where the texture allows one, a draw into a
+     * target that keeps the source's encoding where it does not. */
+    void readScanout(
+        std::uint32_t serial, MetalScanout scanout, id<MTLTexture> texture)
+    {
+        scanout.damageX = scanout.sourceX;
+        scanout.damageY = scanout.sourceY;
+        scanout.damageWidth = scanout.width;
+        scanout.damageHeight = scanout.height;
+        /* The scanout names the texture by pointer; `texture` keeps it alive
+         * until the readback holds it. */
+        scanout.texture = (__bridge void*)texture;
+        std::shared_ptr<MetalReadback> readback;
+        {
+            std::lock_guard lock(captureMutex);
+            if (!captureReadback && running.load(std::memory_order_acquire)) {
+                std::weak_ptr<MetalPresentationState> weak = weak_from_this();
+                captureReadback = std::make_shared<MetalReadback>(
+                    [weak](const MetalReadbackFrame& frame) noexcept {
+                        auto state = weak.lock();
+                        return state && state->scanoutRead(frame);
+                    });
+            }
+            readback = captureReadback;
+        }
+        if (!readback) {
+            finishCapture(serial, CaptureStatus::failed, {});
+            return;
+        }
+        /* Not under captureMutex: the readback may publish before it
+         * returns. */
+        const auto outcome = readback->present(
+            scanout,
+            ReadbackTarget {
+                .placement = {.width = scanout.width, .height = scanout.height},
+                .epoch = serial},
+            serial);
+        if (!presentAccepted(outcome))
+            finishCapture(serial, CaptureStatus::failed, {});
+    }
+
+    /* The readback's frame, on a GPU completion thread: its pixels are the
+     * readback's buffer, borrowed for this call. */
+    [[nodiscard]] bool scanoutRead(const MetalReadbackFrame& frame) noexcept
+    {
+        CaptureFrame owned;
+        try {
+            owned.pixels.assign(frame.pixels.begin(), frame.pixels.end());
+        } catch (...) {
+            finishCapture(frame.generation, CaptureStatus::failed, {});
+            return false;
+        }
+        owned.rowBytes = frame.rowBytes;
+        owned.width = frame.width;
+        owned.height = frame.height;
+        owned.format = frame.format;
+        finishCapture(
+            frame.generation,
+            frame.complete ? CaptureStatus::captured : CaptureStatus::failed,
+            std::move(owned));
+        return true;
+    }
+
+    /* The frame as draw() puts it into a drawable: the same pass, rotation
+     * and viewport, into a shared BGRA8 target of the drawable's size cleared
+     * to the view's black. */
+    void capturePresented(
+        std::uint32_t serial,
+        DisplaySize drawable,
+        DisplayRotation rotation,
+        const ScanoutSampling& sampling,
+        id<MTLTexture> texture,
+        CaptureFrame cpuFrame,
+        bool cpu)
+    {
+        if (drawable.width == 0 || drawable.height == 0 ||
+            drawable.width > maximumCaptureDimension ||
+            drawable.height > maximumCaptureDimension) {
+            finishCapture(serial, CaptureStatus::notOnScreen, {});
+            return;
+        }
+        const auto placed = presentedGeometryFor(sampling, rotation, drawable);
+        if (!placed) {
+            finishCapture(serial, CaptureStatus::notOnScreen, {});
+            return;
+        }
+        /* A cleared CPU display has no pixels: its picture is the clear. */
+        const bool blank = cpu && cpuFrame.pixels.empty();
+        id<MTLTexture> source = texture;
+        if (cpu && !blank) {
+            source = makeFallbackTexture(cpuFrame.width, cpuFrame.height);
+            if (source != nil) {
+                [source
+                    replaceRegion:MTLRegionMake2D(
+                        0, 0, cpuFrame.width, cpuFrame.height)
+                    mipmapLevel:0
+                    withBytes:cpuFrame.pixels.data()
+                    bytesPerRow:cpuFrame.rowBytes];
+            }
+        }
+        if (!blank && (source == nil || !scanoutPassSamples(source))) {
+            finishCapture(serial, CaptureStatus::failed, {});
+            return;
+        }
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:drawable.width
+            height:drawable.height
+            mipmapped:NO];
+        descriptor.storageMode = MTLStorageModeShared;
+        descriptor.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> target = [device newTextureWithDescriptor:descriptor];
+        id<MTLCommandBuffer> buffer =
+            target == nil ? nil : [commandQueue commandBuffer];
+        MTLRenderPassDescriptor* pass =
+            [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor =
+            MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+        id<MTLRenderCommandEncoder> encoder = buffer == nil ? nil :
+            [buffer renderCommandEncoderWithDescriptor:pass];
+        if (encoder == nil) {
+            finishCapture(serial, CaptureStatus::failed, {});
+            return;
+        }
+        if (!blank) {
+            encodeScanoutPass(
+                encoder,
+                pipelines.forTexture(source),
+                source,
+                sampling,
+                rotation,
+                MTLViewport {
+                    .originX = placed->viewport.x,
+                    .originY = placed->viewport.y,
+                    .width = placed->viewport.width,
+                    .height = placed->viewport.height,
+                    .znear = 0.0,
+                    .zfar = 1.0,
+                });
+        }
+        [encoder endEncoding];
+        auto state = shared_from_this();
+        [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+            if (finished.status != MTLCommandBufferStatusCompleted) {
+                state->finishCapture(serial, CaptureStatus::failed, {});
+                return;
+            }
+            CaptureFrame frame;
+            try {
+                frame.rowBytes = static_cast<std::size_t>(target.width) *
+                    protocol::gpuBytesPerPixel;
+                frame.width = static_cast<std::uint32_t>(target.width);
+                frame.height = static_cast<std::uint32_t>(target.height);
+                frame.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                frame.pixels.resize(frame.rowBytes * frame.height);
+                [target getBytes:frame.pixels.data()
+                     bytesPerRow:frame.rowBytes
+                      fromRegion:MTLRegionMake2D(
+                          0, 0, frame.width, frame.height)
+                     mipmapLevel:0];
+            } catch (...) {
+                state->finishCapture(serial, CaptureStatus::failed, {});
+                return;
+            }
+            state->finishCapture(
+                serial, CaptureStatus::captured, std::move(frame));
+        }];
+        [buffer commit];
+    }
+
+    /* Ends the capture a shutdown finds in flight, and the readback it used. */
+    void shutdownCapture() noexcept
+    {
+        std::shared_ptr<MetalReadback> readback;
+        std::uint32_t serial = 0;
+        {
+            std::lock_guard lock(captureMutex);
+            readback = std::move(captureReadback);
+            serial = captureSerial;
+        }
+        /* Waits for a readback in flight, whose callback may still deliver. */
+        readback.reset();
+        finishCapture(serial, CaptureStatus::failed, {});
+    }
+
     void drawableSizeChanged() noexcept
     {
         {
@@ -466,6 +834,7 @@ struct MetalPresentationState final :
                     presentedContentGeneration;
                 latestTexture = texture;
                 latestSampling = *sampling;
+                latestScanout = scanout;
                 latestIsCpu = false;
                 /* A display-sized copy of pixels nothing shows any more,
                  * typically the console the guest drew before its GPU
@@ -893,6 +1262,15 @@ struct MetalPresentationState final :
     id<MTLTexture> fallbackTexture;
     id<MTLTexture> latestTexture;
     ScanoutSampling latestSampling;
+    /* The scanout latestTexture and latestSampling came from, for a capture's
+     * readback. */
+    MetalScanout latestScanout;
+    /* The capture in flight: its completion, the serial that names it, and
+     * the readback that reads a scanout. */
+    std::mutex captureMutex;
+    FrameCaptureCompletion captureDone;
+    std::uint32_t captureSerial {};
+    std::shared_ptr<MetalReadback> captureReadback;
     std::mutex callbackMutex;
     std::function<void()> redrawCallback;
     mutable std::mutex presentationMutex;
@@ -1000,6 +1378,20 @@ void MetalPresentation::drawLayer(void* metalLayer) noexcept
     (void)state_->draw(nil, (__bridge CAMetalLayer*)metalLayer);
 }
 
+std::optional<PresentedGeometry> MetalPresentation::presentedGeometry(
+    DisplaySize drawable) const noexcept
+{
+    return state_->presentedGeometry(drawable);
+}
+
+void MetalPresentation::captureFrame(
+    CaptureGeometry geometry,
+    DisplaySize drawable,
+    FrameCaptureCompletion done) noexcept
+{
+    state_->captureFrame(geometry, drawable, std::move(done));
+}
+
 DisplayStatistics MetalPresentation::statistics() const noexcept
 {
     return state_->snapshot();
@@ -1023,6 +1415,7 @@ void MetalPresentation::shutdown() noexcept
     }
     state_->reportFinal();
     state_->stopTap();
+    state_->shutdownCapture();
     std::lock_guard lock(state_->callbackMutex);
     state_->redrawCallback = {};
 }

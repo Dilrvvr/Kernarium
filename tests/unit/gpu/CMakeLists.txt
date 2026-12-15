@@ -1477,6 +1477,27 @@ if(TARGET uml_gpu_display)
         )
         set_tests_properties(gpu-native-metal-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
+        # The one-shot capture of the presentation's newest frame, as the
+        # guest's own pixels and as the view's, which must be the very bytes a
+        # draw into an offscreen view leaves. It skips like the presentation
+        # test.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture
+            uml_gpu_metal_capture_tests
+            metal_capture_tests.mm
+            LIBRARIES
+                uml_gpu_display
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture PROPERTIES SKIP_RETURN_CODE 77)
+
         # The windowless display (DisplayMode::offscreen) that measurement
         # runs use for the memory a view and Picture in Picture take on an
         # iPad. It skips on a host without a Metal device or without
@@ -1485,7 +1506,12 @@ if(TARGET uml_gpu_display)
             gpu-offscreen-display
             uml_gpu_offscreen_display_tests
             offscreen_display_tests.mm
-            LIBRARIES uml_gpu_display "-framework Metal"
+            LIBRARIES
+                uml_gpu_display
+                "-framework CoreFoundation"
+                "-framework CoreGraphics"
+                "-framework ImageIO"
+                "-framework Metal"
             INCLUDES ${_uml_gpu_device_directory}
             UNIT_DIRECTORY
             TIMEOUT 120

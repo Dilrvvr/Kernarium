@@ -5,7 +5,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <dispatch/dispatch.h>
+#include <functional>
+#include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace uml::gpu {
@@ -28,10 +32,10 @@ enum class CaptureTransfer : std::uint8_t {
 };
 
 struct CaptureEncoding {
-    CapturePrimaries primaries {CapturePrimaries::srgb};
-    CaptureTransfer transfer {CaptureTransfer::srgb};
+    CapturePrimaries primaries{CapturePrimaries::srgb};
+    CaptureTransfer transfer{CaptureTransfer::srgb};
     /* The bits of each colour code in the frame: 8 or 10. */
-    std::uint8_t bitDepth {8};
+    std::uint8_t bitDepth{8};
 
     [[nodiscard]] friend constexpr bool operator==(
         const CaptureEncoding&, const CaptureEncoding&) noexcept = default;
@@ -62,8 +66,7 @@ enum class CaptureStatus : std::uint8_t {
     failed,
 };
 
-[[nodiscard]] constexpr const char* describe(CaptureStatus status) noexcept
-{
+[[nodiscard]] constexpr const char* describe(CaptureStatus status) noexcept {
     switch (status) {
     case CaptureStatus::captured:
         return "captured";
@@ -89,20 +92,34 @@ enum class CaptureStatus : std::uint8_t {
  * ignored) are frames. */
 struct CaptureImage {
     std::span<const std::uint8_t> pixels;
-    std::size_t rowBytes {};
-    std::uint32_t width {};
-    std::uint32_t height {};
-    protocol::GpuFormat format {protocol::GpuFormat::b8g8r8a8Unorm};
+    std::size_t rowBytes{};
+    std::uint32_t width{};
+    std::uint32_t height{};
+    protocol::GpuFormat format{protocol::GpuFormat::b8g8r8a8Unorm};
+};
+
+/* A frame the capture owns, as a presentation hands it over once the GPU is
+ * done with it. */
+struct CaptureFrame {
+    std::vector<std::uint8_t> pixels;
+    std::size_t rowBytes{};
+    std::uint32_t width{};
+    std::uint32_t height{};
+    protocol::GpuFormat format{protocol::GpuFormat::b8g8r8a8Unorm};
+
+    [[nodiscard]] CaptureImage image() const noexcept {
+        return {pixels, rowBytes, width, height, format};
+    }
 };
 
 struct CaptureResult {
-    CaptureStatus status {CaptureStatus::failed};
+    CaptureStatus status{CaptureStatus::failed};
     /* The PNG file; empty unless the status is `captured`. */
     std::vector<std::uint8_t> png;
     CaptureEncoding encoding;
-    CaptureGeometry geometry {CaptureGeometry::scanout};
-    std::uint32_t width {};
-    std::uint32_t height {};
+    CaptureGeometry geometry{CaptureGeometry::scanout};
+    std::uint32_t width{};
+    std::uint32_t height{};
 };
 
 /* Writes `image` as a lossless PNG tagged with `encoding`: 8-bit sRGB as an
@@ -112,8 +129,41 @@ struct CaptureResult {
  * and so is an image whose rows or size do not fit its pixels. The result
  * carries the geometry it is given and the image's size. Any thread. */
 [[nodiscard]] CaptureResult encodeCapture(
-    const CaptureImage& image,
-    const CaptureEncoding& encoding,
-    CaptureGeometry geometry) noexcept;
+    const CaptureImage& image, const CaptureEncoding& encoding, CaptureGeometry geometry) noexcept;
+
+using CaptureCompletion = std::function<void(CaptureResult)>;
+
+/* Runs `work` on a host utility queue after this call returns. A job the host
+ * has no memory to queue is lost, and so is its completion: whoever waits for
+ * a capture bounds the wait. */
+inline void runCaptureLater(std::function<void()> work) noexcept {
+    try {
+        auto* boxed = new std::function<void()>(std::move(work));
+        dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), boxed, [](void* context) {
+            std::unique_ptr<std::function<void()>> job(
+                static_cast<std::function<void()>*>(context));
+            (*job)();
+        });
+    } catch (...) {
+    }
+}
+
+/* encodeCapture() of an owned frame, and the completion of a capture that has
+ * nothing to encode, each run on a host utility queue after the call returns,
+ * so that a PNG is never written on a GPU completion thread and a refusal is
+ * never answered on the caller's own stack. */
+void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
+    CaptureGeometry geometry, CaptureCompletion done) noexcept;
+
+inline void completeCaptureLater(CaptureStatus status, const CaptureEncoding& encoding,
+    CaptureGeometry geometry, CaptureCompletion done) noexcept {
+    runCaptureLater([status, encoding, geometry, done = std::move(done)]() mutable {
+        CaptureResult result;
+        result.status = status;
+        result.encoding = encoding;
+        result.geometry = geometry;
+        done(std::move(result));
+    });
+}
 
 } // namespace uml::gpu

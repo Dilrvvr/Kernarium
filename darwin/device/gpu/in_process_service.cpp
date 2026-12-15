@@ -139,6 +139,20 @@ public:
         return display_->guestScanoutActive();
     }
 
+    void captureFrame(CaptureGeometry geometry, CaptureCompletion done) noexcept
+    {
+        {
+            std::lock_guard lock(displayMutex_);
+            if (display_) {
+                display_->captureFrame(geometry, std::move(done));
+                return;
+            }
+        }
+        completeCaptureLater(
+            CaptureStatus::noGuest, CaptureEncoding {}, geometry,
+            std::move(done));
+    }
+
     std::optional<Display::GuestScanoutMode> guestScanoutMode() const noexcept
     {
         std::lock_guard lock(displayMutex_);
@@ -537,6 +551,12 @@ bool InProcessGpuService::requestsHeld() const noexcept
 std::optional<bool> InProcessGpuService::guestScanoutActive() const noexcept
 {
     return implementation_->guestScanoutActive();
+}
+
+void InProcessGpuService::captureFrame(
+    CaptureGeometry geometry, CaptureCompletion done) noexcept
+{
+    implementation_->captureFrame(geometry, std::move(done));
 }
 
 std::optional<Display::GuestScanoutMode> InProcessGpuService::guestScanoutMode()

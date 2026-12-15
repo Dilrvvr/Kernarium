@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "capture_writer.hpp"
 #include "display.hpp"
 #include "display_geometry.hpp"
 #include "present_pacer.hpp"
@@ -9,10 +10,25 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace uml::gpu {
 
 struct MetalPresentationState;
+
+/* Where the newest frame lands in a view's drawable: the size of the display
+ * as the view shows it (the guest's frame, turned the way the user turned it),
+ * the turn, and the aspect-fit rectangle that display fills, in drawable
+ * pixels from the top left. The rest of the drawable is the clear colour. */
+struct PresentedGeometry final {
+    DisplaySize content;
+    DisplayRotation rotation {DisplayRotation::upright};
+    AspectFitRectangle viewport;
+};
+
+/* A frame's capture, made once the GPU has finished reading it: its status,
+ * and for `captured` the pixels the capture owns. */
+using FrameCaptureCompletion = std::function<void(CaptureStatus, CaptureFrame)>;
 
 /* What a draw left owed. `unavailable`: the newest frame is owed and the view
  * had no drawable or render pass to draw it into (a transient failure), so it
@@ -83,6 +99,28 @@ public:
      * no window and then has no display link to ask for a frame: whoever owns
      * the layer calls this from the redraw callback. */
     void drawLayer(void* metalLayer) noexcept;
+    /* Where draw() puts the newest frame in a drawable of this size, from the
+     * presentation's current content and rotation; nothing for a drawable
+     * with no area. A capture of the presented geometry places the frame
+     * with this and nothing else. */
+    [[nodiscard]] std::optional<PresentedGeometry> presentedGeometry(
+        DisplaySize drawable) const noexcept;
+    /* Reads the newest frame, as the guest's own pixels (`scanout`: its own
+     * size, top row first, with the texture's codes; none of the user's turn)
+     * or as the view shows them (`presented`: the same pass and viewport as
+     * draw() into a BGRA8 target of `drawable`'s size, so the codes are the
+     * ones on the glass). It changes nothing the presentation shows. One
+     * capture runs at a time; the next is refused with `busy`. The completion
+     * runs exactly once, on a host thread or before this returns, and a
+     * capture the GPU never finishes completes as `failed` after ten
+     * seconds. A scanout capture is `noFrame` while the presentation holds
+     * no pixels of the guest's (nothing shown yet, or the display cleared); a
+     * presented one then is the black the view shows. A drawable with no area,
+     * or larger than a display can be, is `notOnScreen`. */
+    void captureFrame(
+        CaptureGeometry geometry,
+        DisplaySize drawable,
+        FrameCaptureCompletion done) noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
     /* A CPU update of the guest's pixels was accepted: one offered frame
