@@ -223,6 +223,7 @@ public:
             (hasEdid_ ? protocol::virtioGpuFeatureEdid : 0U) |
             protocol::virtioGpuFeatureResourceBlob |
             protocol::virtioGpuFeatureContextInit |
+            protocol::virtioGpuFeatureUmlVirglContextFence |
             (gpu_.offersMemoryReport()
                     ? protocol::virtioGpuFeatureUmlMemoryReport
                     : 0U) |
