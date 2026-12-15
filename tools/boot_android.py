@@ -60,6 +60,8 @@ DEFAULT_INSTANCE = INSTANCES_ROOT / "android-17"
 # The signals that ask the emulator to stop, each with its grace period,
 # before it is killed.
 GUEST_STOP_STAGES = ((signal.SIGINT, 10), (signal.SIGTERM, 5))
+# How long the killed emulator may take to be reaped before stopping it fails.
+GUEST_KILL_SECONDS = 30
 # Below this a value cannot be a guest's memory, whatever its unit: it is
 # a number of megabytes or gigabytes given as bytes.
 MINIMUM_GUEST_MEMORY = 64 * 1024 * 1024
@@ -651,15 +653,19 @@ def start_guest(command: list[str]) -> subprocess.Popen[bytes]:
 def signal_guest(guest: subprocess.Popen[bytes], signum: int) -> None:
     try:
         os.killpg(guest.pid, signum)
-    except ProcessLookupError:
-        # No group has the emulator's ID, so it leads none. That is no
-        # evidence it exited: signal the emulator itself.
+    except (ProcessLookupError, PermissionError):
+        # No group has the emulator's ID, or (macOS) the group holds only an
+        # ended process that nothing has reaped. Neither says the emulator
+        # exited: signal the emulator itself, which reaps one that did.
         guest.send_signal(signum)
 
 
 def stop_guest(guest: subprocess.Popen[bytes]) -> None:
     """Return only after the emulator has been reaped, and remove the run
-    directories that one ended with SIGKILL could not."""
+    directories that one ended with SIGKILL could not.  An emulator that is
+    not reaped GUEST_KILL_SECONDS after SIGKILL raises LauncherError, and its
+    directories stay."""
+    reaped = True
     try:
         for signum, timeout in GUEST_STOP_STAGES:
             if guest.poll() is not None:
@@ -673,9 +679,17 @@ def stop_guest(guest: subprocess.Popen[bytes]) -> None:
         if guest.poll() is not None:
             return
         signal_guest(guest, signal.SIGKILL)
-        guest.wait()
+        try:
+            guest.wait(timeout=GUEST_KILL_SECONDS)
+        except subprocess.TimeoutExpired:
+            reaped = False
+            raise LauncherError(
+                f"the emulator (process {guest.pid}) did not end "
+                f"{GUEST_KILL_SECONDS} s after SIGKILL"
+            ) from None
     finally:
-        remove_emulator_run_directories(guest.pid)
+        if reaped:
+            remove_emulator_run_directories(guest.pid)
 
 
 def install_shutdown_handlers() -> None:

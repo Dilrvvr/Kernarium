@@ -13,9 +13,9 @@ image's module is compiled against stubs without @hide members; surface_problems
 compile here without the Android glue (Delivery and HostService, which need the framework); the glue is compiled
 by the image build. The golden
 bytes are tests/unit/andarium/fixtures/sms-golden-frames.txt, which the host's tests read too.
-Skipped (status 77) where the first javac on PATH is older than JDK 14 or there is none. The sources compile
-with --release 14, the lowest the test needs: SmsServiceTest.java uses switch expressions, which Java 14 added,
-and the service's own sources compile down to Java 8.
+It fails where the host has no JDK it can run on (jdk_requirement). The sources compile with --release 14, the
+lowest the test needs: SmsServiceTest.java uses switch expressions, which Java 14 added, and the service's own
+sources compile down to Java 8.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ PLATFORM_FREE = {
 MAINS = ("SmsServiceTest", "RecordTest", "ChannelTest")
 MANIFEST = SOURCES.parents[3] / "AndroidManifest.xml"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
-MINIMUM_JAVA = 14
+JAVA_RELEASE = 14
 
 # What the service may use of android.system. The image compiles it against the platform's stubs, which leave out
 # everything @hide, and nothing here compiles against them, so the stubs in sms/stubs state the public surface
@@ -206,9 +206,7 @@ def main() -> int:
     if problems:
         print(f"FAIL: the service's manifest {', '.join(problems)}", file=sys.stderr)
         return 1
-    tools = jdk_requirement.find_jdk("sms service", MINIMUM_JAVA)
-    if tools is None:
-        return jdk_requirement.SKIP
+    tools = jdk_requirement.require_jdk("sms service")
     javac, java = tools["javac"], tools["java"]
     sources = sorted(path for path in SOURCES.glob("*.java") if path.name not in ANDROID_GLUE)
     if {path.name for path in sources} != PLATFORM_FREE | STUB_COMPILED:
@@ -233,7 +231,7 @@ def main() -> int:
             [
                 javac,
                 "--release",
-                str(MINIMUM_JAVA),
+                str(JAVA_RELEASE),
                 "-Xlint:all",
                 "-Werror",
                 "-encoding",

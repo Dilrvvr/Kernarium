@@ -28,6 +28,19 @@ uml_add_unit_test(NAME guest-console-suspend-retry-deadline
     COMMAND uml_guest_console_tests suspend-retry-deadline
     LABELS console
 )
+# The reply socket of a suspend the guest acknowledged stays open until a wake
+# is answered or the run ends: its close would race the guest's reply.
+uml_add_unit_test(NAME guest-console-suspend-socket
+    COMMAND uml_guest_console_tests suspend-socket
+    LABELS console
+)
+# Suspends and resumes for a few seconds with other console requests in between,
+# one at a time, and prints what it counted.
+uml_add_unit_test(NAME guest-console-suspend-stress
+    COMMAND uml_guest_console_tests suspend-stress
+    LABELS console
+    TIMEOUT 60
+)
 # A suspend's reply states whether the suspend synced: only the two whole
 # texts do, and a kernel that says only "suspended" states nothing.
 uml_add_unit_test(NAME guest-console-suspend-statement
