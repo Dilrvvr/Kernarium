@@ -791,12 +791,15 @@ struct AdbOverNetworkModelTests {
         #expect(model.session.usbDebugging == nil)
     }
 
-    @Test func recoveryOffersNoAdb() async {
+    /// Recovery has no USB debugging setting to read, and offers adb over the network without one: on
+    /// the loopback address unless the local network is chosen, with the application's key.
+    @Test func recoveryOffersAdbOnLoopbackWithTheHostKey() async {
         let (model, driver) = running(.recovery)
         await model.refreshUsbDebugging()
         #expect(model.session.usbDebugging == nil)
         model.setAdbOverNetwork(true)
-        #expect(!model.session.adb && driver.starts == 0)
+        #expect(model.session.adb && driver.starts == 1)
+        #expect(driver.lastAdbLoopbackOnly && driver.lastAdbAuthenticatedWithHostKey)
     }
 
     @Test func thePreviewHasNoGuestToAskAndSaysYes() {
