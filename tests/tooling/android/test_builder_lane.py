@@ -2929,8 +2929,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
 
             def point_limits(*points: str) -> str:
                 return "".join(
-                    f'      <Limit name="performance-point-{point.split()[0]}"'
-                    f' range="{point.split()[1]}"/>\n'
+                    f'      <Limit name="performance-point-{point.split(" ", 1)[0]}"'
+                    f' range="{point.split(" ", 1)[1]}"/>\n'
                     for point in points
                 )
 
@@ -7776,7 +7776,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            performance_point="3840x2160 fast"
+                            performance_point="1920x1080 fast"
                         )
                     }
                 },
@@ -7826,7 +7826,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            hevc_encoder_extra_points=("1280x720 30-30",)
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 30-30")
                         )
                     }
                 },
@@ -7856,7 +7856,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            hevc_encoder_extra_points=("1920x1080 30-30",)
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1920x1080 30-30")
                         )
                     }
                 },
@@ -7886,6 +7886,24 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="64x64")
+                    }
+                },
+            ),
+            (
+                "video-block-size-not-a-power-of-two",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="12x12")
+                    }
+                },
+            ),
+            (
+                "video-performance-point-range-with-a-space",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 30- 30"
+                        )
                     }
                 },
             ),
@@ -10771,11 +10789,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            performance_point="3840x2160 fast"
+                            performance_point="1920x1080 fast"
                         )
                     }
                 },
-                "publishes a malformed performance-point-3840x2160",
+                r"publishes a malformed performance-point-1920x1080: 'fast'",
             ),
             (
                 "video-encoder-below-the-size-floor-cause",
@@ -10848,7 +10866,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            hevc_encoder_extra_points=("1280x720 30-30",)
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1280x720 30-30")
                         )
                     }
                 },
@@ -10881,7 +10899,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
-                            hevc_encoder_extra_points=("1920x1080 30-30",)
+                            hevc_encoder_extra_points=("3840x2160 8-13", "1920x1080 30-30")
                         )
                     }
                 },
@@ -10917,6 +10935,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 r"publishes a block size above 16x16: '64x64'",
+            ),
+            (
+                "video-block-size-not-a-power-of-two-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(block_size="12x12")
+                    }
+                },
+                r"publishes a block size that is not a power of two: '12x12'",
+            ),
+            (
+                "video-performance-point-range-with-a-space-cause",
+                {
+                    "entries": {
+                        "VENDOR/etc/media_codecs_c2.xml": video_codec_list(
+                            performance_point="1920x1080 30- 30"
+                        )
+                    }
+                },
+                r"publishes a malformed performance-point-1920x1080: '30- 30'",
             ),
             (
                 "video-decoder-without-performance-point-cause",

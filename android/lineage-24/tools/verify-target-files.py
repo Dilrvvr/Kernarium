@@ -9539,17 +9539,20 @@ def video_performance_point_covers(
     return all(mine >= theirs for mine, theirs in zip(point, other, strict=True))
 
 
+def is_decimal(text: str) -> bool:
+    """Whether the text is ASCII digits and nothing else. The framework reads a number with
+    Java's parser, which takes no space beside the digits where Python's int() takes it."""
+    return text.isascii() and text.isdigit()
+
+
 def read_video_range(codec_name: str, name: str, value: str | None) -> tuple[int, int]:
     """The two bounds of a published range, each a whole number from 1, the lower not above the
-    upper: the framework drops an entry whose range it cannot read."""
+    upper: the framework drops an entry whose range it cannot read. The framework also reads a
+    single number as a range of one; the codec list always states both bounds."""
     lower, dash, upper = (value or "").partition("-")
-    try:
-        bounds = (int(lower), int(upper))
-    except ValueError:
-        bounds = (0, 0)
-    if not dash or bounds[0] < 1 or bounds[0] > bounds[1]:
+    if not (dash and is_decimal(lower) and is_decimal(upper) and 1 <= int(lower) <= int(upper)):
         fail(f"{codec_name} publishes a malformed {name}: {value!r}")
-    return bounds
+    return int(lower), int(upper)
 
 
 def check_video_performance_points(codec: ET.Element) -> list[tuple[str, int, int, int, int]]:
@@ -9569,13 +9572,20 @@ def check_video_performance_points(codec: ET.Element) -> list[tuple[str, int, in
         seen.add(name)
         if name == "block-size":
             sides = (limit.get("value") or "").split("x")
-            if len(sides) != 2 or not all(side.isdigit() and 0 < int(side) <= 16 for side in sides):
-                fail(f"{codec_name} publishes a block size above 16x16: {limit.get('value')!r}")
+            shown = limit.get("value")
+            if len(sides) != 2 or not all(is_decimal(side) for side in sides):
+                fail(f"{codec_name} publishes a malformed block size: {shown!r}")
+            # The framework refuses a codec whose block sides are not powers of two, and counts
+            # in blocks of 16x16 at most.
+            if not all(int(side) > 0 and int(side) & (int(side) - 1) == 0 for side in sides):
+                fail(f"{codec_name} publishes a block size that is not a power of two: {shown!r}")
+            if any(int(side) > 16 for side in sides):
+                fail(f"{codec_name} publishes a block size above 16x16: {shown!r}")
         for prefix in ("performance-point-", "measured-frame-rate-"):
             if not name.startswith(prefix):
                 continue
             size = name[len(prefix) :].split("x")
-            if len(size) != 2 or not all(side.isdigit() and int(side) > 0 for side in size):
+            if len(size) != 2 or not all(is_decimal(side) and int(side) > 0 for side in size):
                 fail(f"{codec_name} publishes a malformed {name}: {limit.get('range')!r}")
             lower, upper = read_video_range(codec_name, name, limit.get("range"))
             if prefix == "performance-point-":
