@@ -88,12 +88,30 @@ VIDEO_DECODER_PROPERTIES = {
     "ro.vendor.v4l2_codec2.decoder.supported.hevc": "true",
     "ro.vendor.v4l2_codec2.decoder.supported.vp9": "true",
     "ro.vendor.v4l2_codec2.decode_concurrent_instances": "4",
-    "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "456192000",
+    "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "400000000",
 }
 # CTS demands that the use of the largest published performance point be at least this share of
 # the capacity (VideoEncoderAvailabilityTest and VideoDecoderAvailabilityTest, resource
 # consumption for performance points), so a capacity cannot be far above what the codec publishes.
 VIDEO_MIN_CAPACITY_SHARE = 0.6
+# Android's standard performance points, as width, height and frame rate: the SD_24 to UHD_240
+# constants of MediaCodecInfo.VideoCapabilities.PerformancePoint (frameworks/base/media/java/
+# android/media/MediaCodecInfo.java), the list that verifyPerformancePoints walks in CTS's
+# MediaCodecListTest (cts/tests/tests/media/misc/src/android/media/misc/cts/MediaCodecListTest.
+# java). The 25 and 50 fps points of SD are 720x576, the others 720x480.
+VIDEO_STANDARD_PERFORMANCE_POINTS = {
+    "SD_24": (720, 480, 24),
+    "SD_25": (720, 576, 25),
+    "SD_30": (720, 480, 30),
+    "SD_48": (720, 480, 48),
+    "SD_50": (720, 576, 50),
+    "SD_60": (720, 480, 60),
+    **{
+        f"{label}_{rate}": (width, height, rate)
+        for label, width, height in (("HD", 1280, 720), ("FHD", 1920, 1080), ("UHD", 3840, 2160))
+        for rate in (24, 25, 30, 50, 60, 100, 120, 200, 240)
+    },
+}
 # The smallest picture and the lowest bit rate of the encoders: the floors that the host lists
 # (the platform's kVideoEncodeMinimumSide and the bit rate control's minimum), below which its
 # streams fail CTS's quality bar. The codec list states exactly them.
@@ -9504,6 +9522,114 @@ def check_userdata_quota(fstab: bytes, label: str) -> None:
             fail(f"UML fstab userdata entry lacks the fs_mgr quota flag: {label}")
 
 
+def video_performance_point(
+    width: int, height: int, frame_rate: int, max_frame_rate: int
+) -> tuple[int, int, int]:
+    """What PerformancePoint.covers compares, in 16x16 blocks: the most blocks in a picture, the
+    most pictures a second, and the most blocks a second (VideoCapabilities.cpp, init). The
+    range of a codec list entry is the frame rate and the most frame rate."""
+    blocks = -(-max(width, 1) // 16) * -(-max(height, 1) // 16)
+    rate = max(frame_rate, 1)
+    return (blocks, max(rate, max_frame_rate, 1), rate * blocks)
+
+
+def video_performance_point_covers(
+    point: tuple[int, int, int], other: tuple[int, int, int]
+) -> bool:
+    return all(mine >= theirs for mine, theirs in zip(point, other, strict=True))
+
+
+def is_decimal(text: str) -> bool:
+    """Whether the text is ASCII digits and nothing else. The framework reads a number with
+    Java's parser, which takes no space beside the digits where Python's int() takes it."""
+    return text.isascii() and text.isdigit()
+
+
+def read_video_range(codec_name: str, name: str, value: str | None) -> tuple[int, int]:
+    """The two bounds of a published range, each a whole number from 1, the lower not above the
+    upper: the framework drops an entry whose range it cannot read. The framework also reads a
+    single number as a range of one; the codec list always states both bounds."""
+    lower, dash, upper = (value or "").partition("-")
+    if not (dash and is_decimal(lower) and is_decimal(upper) and 1 <= int(lower) <= int(upper)):
+        fail(f"{codec_name} publishes a malformed {name}: {value!r}")
+    return int(lower), int(upper)
+
+
+def check_video_performance_points(codec: ET.Element) -> list[tuple[str, int, int, int, int]]:
+    """The performance points of one hardware codec as (limit, width, height, lower, upper), after
+    the rules CTS's MediaCodecListTest applies to them: a standard point is not covered by another
+    listed standard point, and a point that is not standard covers no standard point that a listed
+    standard point does not, and is covered by no other listed point. A range below the slowest
+    standard frame rate, such as the HEVC encoder's 4K one, covers no standard point."""
+    codec_name = codec.get("name", "")
+    points = []
+    seen = set()
+    for limit in codec.iterfind("./Limit"):
+        name = limit.get("name", "")
+        # The codec list parser keeps one value for a name.
+        if name in seen:
+            fail(f"{codec_name} publishes {name} more than once")
+        seen.add(name)
+        if name == "block-size":
+            sides = (limit.get("value") or "").split("x")
+            shown = limit.get("value")
+            if len(sides) != 2 or not all(is_decimal(side) for side in sides):
+                fail(f"{codec_name} publishes a malformed block size: {shown!r}")
+            # The framework refuses a codec whose block sides are not powers of two, and counts
+            # in blocks of 16x16 at most.
+            if not all(int(side) > 0 and int(side) & (int(side) - 1) == 0 for side in sides):
+                fail(f"{codec_name} publishes a block size that is not a power of two: {shown!r}")
+            if any(int(side) > 16 for side in sides):
+                fail(f"{codec_name} publishes a block size above 16x16: {shown!r}")
+        for prefix in ("performance-point-", "measured-frame-rate-"):
+            if not name.startswith(prefix):
+                continue
+            size = name[len(prefix) :].split("x")
+            if len(size) != 2 or not all(is_decimal(side) and int(side) > 0 for side in size):
+                fail(f"{codec_name} publishes a malformed {name}: {limit.get('range')!r}")
+            lower, upper = read_video_range(codec_name, name, limit.get("range"))
+            if prefix == "performance-point-":
+                points.append((name, int(size[0]), int(size[1]), lower, upper))
+    standard = {
+        label: video_performance_point(width, height, rate, rate)
+        for label, (width, height, rate) in VIDEO_STANDARD_PERFORMANCE_POINTS.items()
+    }
+    values = [
+        video_performance_point(width, height, lower, upper)
+        for _, width, height, lower, upper in points
+    ]
+
+    def standard_label(value: tuple[int, int, int]) -> str | None:
+        return next((label for label, wanted in standard.items() if wanted == value), None)
+
+    covers = video_performance_point_covers
+    for index, (name, _, _, lower, upper) in enumerate(points):
+        shown = f"{name} {lower}-{upper}"
+        label = standard_label(values[index])
+        for other_index, (other_name, _, _, other_lower, other_upper) in enumerate(points):
+            if other_index == index or not covers(values[other_index], values[index]):
+                continue
+            other_shown = f"{other_name} {other_lower}-{other_upper}"
+            if label is None:
+                fail(f"{codec_name} lists {shown}, which {other_shown} covers")
+            elif standard_label(values[other_index]) is not None:
+                fail(
+                    f"{codec_name} lists the standard point {other_shown} that covers "
+                    f"the standard point {shown}"
+                )
+        if label is not None:
+            continue
+        for wanted, value in sorted(standard.items(), key=lambda item: item[1], reverse=True):
+            if covers(values[index], value) and not any(
+                standard_label(other) is not None and covers(other, value) for other in values
+            ):
+                fail(
+                    f"{codec_name} lists {shown}, which covers the standard point {wanted} "
+                    "that no listed standard point covers"
+                )
+    return points
+
+
 def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     """The codec list names the hardware encoders and decoders, and only they are enabled."""
     try:
@@ -9568,6 +9694,7 @@ def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipI
     hardware_codecs = list(codecs.iterfind("./Encoders/MediaCodec")) + [
         codec for codec in decoders if codec.get("name") in VIDEO_DECODER_CODECS
     ]
+    performance_points = {}
     for codec in hardware_codecs:
         limits = [limit.get("name", "") for limit in codec.iterfind("./Limit")]
         for prefix in ("performance-point-", "measured-frame-rate-"):
@@ -9576,6 +9703,7 @@ def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipI
                     f"{codec.get('name')} publishes no {prefix}* limit: "
                     "a hardware codec states its performance"
                 )
+        performance_points[codec.get("name")] = check_video_performance_points(codec)
 
     vendor = parse_properties(
         read_small(archive, infos["VENDOR/build.prop"]).decode("utf-8", errors="strict")
@@ -9604,17 +9732,7 @@ def check_video_encoders(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipI
         capacity = int(vendor[key])
         largest = 0
         for codec in group:
-            for limit in codec.iterfind("./Limit"):
-                name = limit.get("name", "")
-                if not name.startswith("performance-point-"):
-                    continue
-                try:
-                    width, height = (int(side) for side in name.rpartition("-")[2].split("x"))
-                    frame_rate = int((limit.get("range") or "").partition("-")[2])
-                except ValueError:
-                    fail(
-                        f"{codec.get('name')} publishes a malformed {name}: {limit.get('range')!r}"
-                    )
+            for name, width, height, _, frame_rate in performance_points[codec.get("name")]:
                 if width * height * frame_rate > capacity:
                     fail(
                         f"{codec.get('name')} publishes {name} above the {direction} capacity "

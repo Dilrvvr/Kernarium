@@ -53,17 +53,35 @@ public final class UpdateNotice {
     @ObservationIgnored private let os: UpdateOSVersion
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let wait: (Duration) async throws -> Void
+    @ObservationIgnored private let decode: Decode
     @ObservationIgnored private let canOpen: (URL) -> Bool
     @ObservationIgnored private let open: (URL) -> Void
+
+    /// Reads a fetched body into an answer: the application's identifier and
+    /// installed build, this iOS and the link rules are what the answer is for.
+    typealias Decode = @Sendable (Data, String, Int, UpdateOSVersion, UpdateLinkPolicy) -> UpdateFile.Reading
 
     /// `canOpen` answers whether the system has an application for a URL (the
     /// sideloading apps, which the application's `Info.plist` lists), and
     /// `open` opens one: the application's only two uses of the system's
     /// links. `now` and `wait` are the clock; tests supply their own.
-    public init(
+    public convenience init(
         configuration: UpdateConfiguration, app: App, store: any UpdateStore, fetcher: any UpdateFetching,
         host: UpdateHost, os: UpdateOSVersion = .current, now: @escaping () -> Date = { Date() },
         wait: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        canOpen: @escaping (URL) -> Bool, open: @escaping (URL) -> Void
+    ) {
+        self.init(
+            configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os, now: now,
+            wait: wait, decode: UpdateFile.read, canOpen: canOpen, open: open)
+    }
+
+    /// The same, with the step that reads a body off the main actor supplied:
+    /// tests hold it to prove where it runs.
+    init(
+        configuration: UpdateConfiguration, app: App, store: any UpdateStore, fetcher: any UpdateFetching,
+        host: UpdateHost, os: UpdateOSVersion, now: @escaping () -> Date,
+        wait: @escaping (Duration) async throws -> Void, decode: @escaping Decode,
         canOpen: @escaping (URL) -> Bool, open: @escaping (URL) -> Void
     ) {
         self.configuration = configuration
@@ -74,6 +92,7 @@ public final class UpdateNotice {
         self.os = os
         self.now = now
         self.wait = wait
+        self.decode = decode
         self.canOpen = canOpen
         self.open = open
         record = store.record
@@ -171,10 +190,11 @@ public final class UpdateNotice {
             let installedBuild = app.installedBuild
             let os = self.os
             let links = configuration.links
+            let decode = self.decode
             // The body is untrusted and up to 1 MiB: it is decoded off the
             // main actor, so that Home never waits for it.
             let reading = await Task.detached(priority: .utility) {
-                UpdateFile.read(data, appIdentifier: appIdentifier, installedBuild: installedBuild, os: os, links: links)
+                decode(data, appIdentifier, installedBuild, os, links)
             }.value
             if case .read(let version) = reading {
                 record.found = version

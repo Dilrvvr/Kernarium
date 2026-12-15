@@ -1022,13 +1022,33 @@ void replacementStormTests()
 {
     __block int heardByLast = 0;
     const int onSound = blocksReleasedOnASoundThread.load();
+    /* Events wait only while a handler is set, whichever row ran before this one. */
+    kernarium_runtime_loader_set_audio_activity_handler(^(int, int) {});
     std::atomic<bool> replacing {true};
-    std::thread sound([&replacing] {
+    std::mutex reportedMutex;
+    std::condition_variable reportedChanged;
+    bool reported = false;
+    std::thread sound([&] {
         const SoundThreadScope scope;
         int detail = 0;
-        while (replacing.load())
+        while (replacing.load()) {
             fakeAudio.callback(fakeAudio.context, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, detail++);
+            if (detail == 1) {
+                {
+                    const std::lock_guard lock(reportedMutex);
+                    reported = true;
+                }
+                reportedChanged.notify_all();
+            }
+        }
     });
+    /* The replacements begin once the sound thread has reported: a thread that the host starts after them would leave
+     * nothing waiting for the last handler. */
+    {
+        std::unique_lock lock(reportedMutex);
+        check(reportedChanged.wait_for(lock, std::chrono::seconds(10), [&] { return reported; }),
+            "the sound thread never reported");
+    }
     int mostLive = 0;
     constexpr int replacements = 10000;
     for (int index = 0; index < replacements; ++index) {
