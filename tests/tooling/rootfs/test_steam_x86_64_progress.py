@@ -379,8 +379,8 @@ class StatusFile(Directory):
 class Framing(unittest.TestCase):
     def test_a_record_is_one_write_between_its_delimiters(self) -> None:
         # Console lines from other writers may interleave between writes, never inside one.
-        with mock.patch.object(markers.os, "write") as write:
-            markers.emit("steam-progress download 1 2", fd=7)
+        with mock.patch.object(markers.os, "write", side_effect=lambda fd, data: len(data)) as write:
+            self.assertIs(markers.emit("steam-progress download 1 2", fd=7), True)
         write.assert_called_once_with(7, b"\x1eDECKARIUM steam-progress download 1 2\x1f")
 
     def test_a_console_that_cannot_be_written_is_reported_not_raised(self) -> None:
@@ -454,6 +454,25 @@ class Retries(Directory):
         self.assertTrue(self.run_reader())
         self.assertEqual(self.sent, ["stage steam-starting", "stage steam-ready"])
         self.assertEqual(self.left(), [])
+
+    def test_nothing_is_told_after_a_start_that_failed_to_go_even_if_the_console_recovers(self) -> None:
+        (self.progress / "steam-starting").touch()
+        self.status.write_text("steam-progress check\n")
+        (self.progress / "steam-ready").touch()
+        written = []
+
+        def first_fails(fd, data):
+            written.append(data)
+            if len(written) == 1:
+                raise OSError(errno.EIO, "write error")
+            return len(data)
+
+        with mock.patch.object(markers.os, "write", first_fails):
+            self.assertFalse(markers.pending_steam_progress(self.progress))
+        self.assertEqual(len(written), 1, "the later records wait for the start")
+        self.assertEqual(self.left(), ["steam-ready", "steam-starting", "steam-status"][:3])
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["stage steam-starting", "stage steam-ready"])
 
     def test_a_ready_that_fails_after_the_start_went_leaves_only_the_ready(self) -> None:
         (self.progress / "steam-starting").touch()
@@ -777,6 +796,15 @@ class Reporter(unittest.TestCase):
         self.reporter.again("fetch")
         self.reporter.again("fetch")
         self.assertEqual(self.told[-2:], ["steam-progress fetch 100 1000", "steam-progress fetch"])
+
+    def test_the_first_count_of_a_new_try_is_told_even_when_it_is_no_further_than_the_last_one(self) -> None:
+        self.reporter.phase("fetch")
+        self.clock += 3.0
+        self.reporter.counted("fetch", 900, 1000)
+        self.reporter.again("fetch")
+        self.clock += 15.0
+        self.reporter.counted("fetch", 905, 1000)
+        self.assertEqual(self.told[-1], "steam-progress fetch 905 1000", "not held back by the old 90%")
 
     def test_a_new_try_at_a_phase_not_told_is_that_phase_told(self) -> None:
         self.reporter.again("fetch")

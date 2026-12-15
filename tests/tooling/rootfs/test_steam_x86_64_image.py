@@ -2181,6 +2181,27 @@ class SessionLauncher(unittest.TestCase):
             "ready is not queued while the start is waiting",
         )
 
+    def test_a_stage_waiting_behind_another_keeps_its_place_and_its_own_first_pause(self) -> None:
+        attempts = self.refusing_markers({"steam-starting": 2, "steam-ready": 1})
+        self.runs = [{"visible_after": 1, "polls": 40, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [(stage, refused) for _, stage, refused in attempts],
+            [
+                ("steam-starting", True),
+                ("steam-starting", True),
+                ("steam-starting", False),
+                ("steam-ready", True),
+                ("steam-ready", False),
+            ],
+            "ready is queued after the start although it was waiting while the start failed twice",
+        )
+        self.assertEqual(
+            [when for when, _, _ in attempts],
+            [0.0, 1.0, 3.0, 3.0, 4.0],
+            "the pause is the first one again once a stage was queued",
+        )
+
     def test_a_client_that_cannot_be_started_is_told_as_failed(self) -> None:
         with (
             mock.patch.object(session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")),
