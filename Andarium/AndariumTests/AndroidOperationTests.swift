@@ -253,6 +253,11 @@ struct AndroidOperationTests {
         // works either way, so it is not told to check the setting.
         #expect(AdbFailure(.guestGone, activity: .files).message
             == "The connection to Android was reset. Try again.")
+        // Recovery's controls run with no Android: none of these names it, nor waits for it to start.
+        for error in [AdbError.notAnswering, .keyRejected, .guestGone, .streamClosed] {
+            let message = AdbFailure(error, activity: .recoveryControl).message
+            #expect(message.contains("Recovery") && !message.contains("Android") && !message.contains("started"))
+        }
         #expect(BugReportStaging.NoRoom(bytes: 300 << 20, device: "iPad").errorDescription
             == "There isn\u{2019}t enough free space on this iPad for the report (300 MiB).")
     }

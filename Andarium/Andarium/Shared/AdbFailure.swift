@@ -62,13 +62,20 @@ nonisolated struct AdbFailure: LocalizedError, Equatable {
         case .refused:
             message = activity.notReady
         case .notAnswering:
-            message = String(localized: "The virtual machine isn\u{2019}t answering yet. Try again once it has started.")
+            // Recovery is on screen and Android is not running: its own words, below, name Recovery.
+            message = activity == .recoveryControl
+                ? activity.notReady
+                : String(localized: "The virtual machine isn\u{2019}t answering yet. Try again once it has started.")
         case .keyRejected:
-            message = String(localized: "Android didn\u{2019}t accept Andarium\u{2019}s key. Restart Android and try again.")
+            message = activity == .recoveryControl
+                ? activity.couldNot
+                : String(localized: "Android didn\u{2019}t accept Andarium\u{2019}s key. Restart Android and try again.")
         case .guestGone, .streamClosed:
             // adbd restarts when the guest's USB debugging turns off, which
             // ends a connection in use; the next try reaches the new one.
-            message = String(localized: "The connection to Android was reset. Try again.")
+            message = activity == .recoveryControl
+                ? activity.couldNot
+                : String(localized: "The connection to Android was reset. Try again.")
         case .timedOut:
             message = activity.stoppedResponding
         case let .remote(text):
