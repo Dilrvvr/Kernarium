@@ -1363,6 +1363,18 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
+
+    # When the transport asks the device which features it offers: for
+    # GET_FEATURES and SET_FEATURES, and for no other message, whose reads of
+    # the host's graphics memory the answer would repeat.
+    uml_add_gpu_unit_test(
+        gpu-device-offered-features
+        uml_gpu_device_offered_features_tests
+        gpu_offered_features_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
 endif()
 
 if(TARGET uml_gpu_display)
