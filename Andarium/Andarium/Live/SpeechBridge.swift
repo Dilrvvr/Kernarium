@@ -80,12 +80,16 @@ final class SpeechBridge {
                                    object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.inventory.refresh() }
                 },
-                center.addObserver(forName: UIAccessibility.voiceOverStatusDidChangeNotification,
-                                   object: nil, queue: .main) { [weak self] _ in
+                center.addObserver(
+                    forName: UIAccessibility.voiceOverStatusDidChangeNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
                     MainActor.assumeIsolated { self?.followRefresh() }
                 },
-                center.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                   object: nil, queue: .main) { [weak self] _ in
+                center.addObserver(
+                    forName: UIApplication.didBecomeActiveNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
                     MainActor.assumeIsolated { self?.followRefresh() }
                 },
             ]
@@ -195,7 +199,9 @@ final class SpeechBridge {
 
     private func followed(_ identifier: String?) {
         work.voices.follow(identifier)
-        guard let identifier, let voice = work.voices.eligible.first(where: { $0.identifier == identifier }) else { return }
+        guard let identifier, let voice = work.voices.eligible.first(where: { $0.identifier == identifier }) else {
+            return
+        }
         session?.voiceFollowChanged(tag: voice.tag)
         schedule()
     }
@@ -209,7 +215,8 @@ final class SpeechBridge {
         guard !ended else { return }
         connection.setReadingPaused(session?.isAwaitingVoice == true)
         let next = session?.deadline
-            ?? (session == nil ? [work.retention.releaseAt, work.memoryUntil, warmup.deadline].compactMap { $0 }.min() : nil)
+            ?? (session == nil
+                ? [work.retention.releaseAt, work.memoryUntil, warmup.deadline].compactMap { $0 }.min() : nil)
         guard next != due else { return }
         timer?.cancel()
         timer = nil
@@ -262,9 +269,11 @@ private final class SpeechRequestWatch: SpeechRendering {
         return renderer.prepare(voice: voice, token: token, prewarm: prewarm)
     }
 
-    func render(_ text: String, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
-                submitted: @escaping @MainActor () -> Void,
-                receive: @escaping @MainActor (UInt64, SpeechRenderEvent) -> Void) {
+    func render(
+        _ text: String, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
+        submitted: @escaping @MainActor () -> Void,
+        receive: @escaping @MainActor (UInt64, SpeechRenderEvent) -> Void
+    ) {
         renderer.render(text, rate: rate, token: token, room: room, submitted: submitted, receive: receive)
     }
 

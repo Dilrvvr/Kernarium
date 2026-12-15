@@ -69,8 +69,9 @@ final class SpeechBridgeTests {
         let renderer = FakeSpeechRenderer()
         var texts: [String] = []
         renderer.onRender = { text, _, _ in texts.append(text) }
-        let bridge = SpeechBridge(opener: guest, renderer: renderer, recording: { false },
-                                  voiceList: { FakeSpeechVoices.all }, startupTags: { ["zh-CN", "en-US"] })
+        let bridge = SpeechBridge(
+            opener: guest, renderer: renderer, recording: { false },
+            voiceList: { FakeSpeechVoices.all }, startupTags: { ["zh-CN", "en-US"] })
         bridge.guestWillStart()
         defer { bridge.end() }
         try await until { renderer.tokens.count == 1 }
@@ -101,8 +102,9 @@ final class SpeechBridgeTests {
         let bridge = SpeechBridge(
             opener: guest, renderer: renderer, work: work, center: notifications, recording: { false },
             voiceList: { [FakeSpeechVoices.english, tingting, limu] },
-            follow: .init(makeSynthesizer: { synth }, voiceOverRunning: { running }, phoneLanguage: { "zh-CN" },
-                          sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+            follow: .init(
+                makeSynthesizer: { synth }, voiceOverRunning: { running }, phoneLanguage: { "zh-CN" },
+                sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
         bridge.setAskable(true)
         bridge.guestWillStart()
         defer { bridge.end() }
@@ -115,8 +117,10 @@ final class SpeechBridgeTests {
         #expect(Set(renderer.selected.map(\.identifier)) == ["limu"])
 
         func speakChinese(_ request: UInt32) async throws {
-            try peer.send(Frame(generation: generation, request: request, chunk: 1,
-                                body: .speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic."))))
+            try peer.send(
+                Frame(
+                    generation: generation, request: request, chunk: 1,
+                    body: .speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic."))))
             _ = try await peer.read()
             try peer.send(Frame(generation: generation, request: request, chunk: 0, body: .stop))
             _ = try await peer.read()
@@ -147,8 +151,9 @@ final class SpeechBridgeTests {
         let bridge = SpeechBridge(
             opener: guest, renderer: renderer, recording: { false },
             voiceList: { [FakeSpeechVoices.english, tingting] },
-            follow: .init(makeSynthesizer: { synth }, voiceOverRunning: { true }, phoneLanguage: { "zh-CN" },
-                          sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+            follow: .init(
+                makeSynthesizer: { synth }, voiceOverRunning: { true }, phoneLanguage: { "zh-CN" },
+                sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
         bridge.setAskable(true)
         bridge.guestWillStart()
         defer { bridge.end() }
@@ -170,8 +175,9 @@ final class SpeechBridgeTests {
         let bridge = SpeechBridge(
             opener: FakeSpeechGuest(), renderer: renderer, center: notifications, recording: { false },
             voiceList: { [FakeSpeechVoices.english, tingting] },
-            follow: .init(makeSynthesizer: { synth }, voiceOverRunning: { true }, phoneLanguage: { "zh-CN" },
-                          sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+            follow: .init(
+                makeSynthesizer: { synth }, voiceOverRunning: { true }, phoneLanguage: { "zh-CN" },
+                sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
         bridge.guestWillStart()
         defer { bridge.end() }
         // An install whose guest never asks for the engine has no use for VoiceOver's voice.
@@ -183,8 +189,9 @@ final class SpeechBridgeTests {
 
     @Test func aBridgeWithoutStartupTagsRendersNothingBeforeTheGuest() async throws {
         let renderer = FakeSpeechRenderer()
-        let bridge = SpeechBridge(opener: FakeSpeechGuest(), renderer: renderer, recording: { false },
-                                  voiceList: { FakeSpeechVoices.all })
+        let bridge = SpeechBridge(
+            opener: FakeSpeechGuest(), renderer: renderer, recording: { false },
+            voiceList: { FakeSpeechVoices.all })
         bridge.guestWillStart()
         defer { bridge.end() }
         try await Task.sleep(for: .milliseconds(100))

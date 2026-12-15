@@ -166,8 +166,9 @@ public final class SpeechSession {
         let idle = active == nil && prewarm == nil && awaitingVoice == nil ? work.retention.releaseAt : nil
         let keepWarm = keepWarmIsDue ? work.retention.keepWarmAt : nil
         return [pairingAt, phase == .paired ? voices.dueAt : nil, phase == .paired ? onDue : nil,
-                work.memoryUntil, prewarm?.deadline, awaitingVoice?.admission.deadline, idle, keepWarm]
-            .compactMap { $0 }.min()
+            work.memoryUntil, prewarm?.deadline, awaitingVoice?.admission.deadline, idle, keepWarm,
+        ]
+        .compactMap { $0 }.min()
     }
 
     private var keepWarmIsDue: Bool {

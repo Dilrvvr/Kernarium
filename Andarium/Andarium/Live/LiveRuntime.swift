@@ -209,8 +209,9 @@ final class LiveRuntime: RuntimeDriver {
     var speechOffered = false
     private(set) var speech: SpeechBridge?
     var makeSpeech: @MainActor () -> SpeechBridge = {
-        SpeechBridge(work: SpeechBridge.processResources, startupTags: SpeechBridge.startupVoiceTags,
-                     follow: .live)
+        SpeechBridge(
+            work: SpeechBridge.processResources, startupTags: SpeechBridge.startupVoiceTags,
+            follow: .live)
     }
     private var speechCheck: SpeechCheckRunner?
     private var speechDefaultWriter: SpeechDefaultWriter?

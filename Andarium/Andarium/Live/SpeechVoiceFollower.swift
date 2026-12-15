@@ -120,7 +120,9 @@ final class SpeechVoiceFollower {
     /// full setting the render also arrives as whole blocks of 1024 frames, cut short and a frame or two out of
     /// step, so the comparison runs over the frames the two share.
     static func matches(_ reference: [Float], _ other: [Float]) -> Bool {
-        guard !reference.isEmpty, !other.isEmpty, abs(reference.count - other.count) <= lengthSlack else { return false }
+        guard !reference.isEmpty, !other.isEmpty, abs(reference.count - other.count) <= lengthSlack else {
+            return false
+        }
         return (-maxLag...maxLag).contains { correlation(reference, other, lag: $0) >= 0.999 }
     }
 

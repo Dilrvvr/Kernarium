@@ -16,7 +16,8 @@ public final class SpeechEngineWarmup {
     private var begun = false
     public var onChange: (@MainActor () -> Void)?
 
-    public init(work: SpeechHostResources, renderer: any SpeechRendering, now: @escaping @MainActor () -> TimeInterval) {
+    public init(work: SpeechHostResources, renderer: any SpeechRendering, now: @escaping @MainActor () -> TimeInterval)
+    {
         self.work = work
         self.renderer = renderer
         self.now = now
@@ -52,11 +53,12 @@ public final class SpeechEngineWarmup {
             let token = work.nextToken()
             guard renderer.prepare(voice: voice, token: token, prewarm: true) != nil else { continue }
             active = (token, now() + Self.timeout)
-            renderer.render("1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
-                            submitted: { [weak self] in
-                guard let self else { return }
-                self.work.retention.rendered(at: self.now())
-            }, receive: { [weak self] token, event in self?.rendered(token, event) })
+            renderer.render(
+                "1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: { [weak self] in
+                    guard let self else { return }
+                    self.work.retention.rendered(at: self.now())
+                }, receive: { [weak self] token, event in self?.rendered(token, event) })
         }
     }
 

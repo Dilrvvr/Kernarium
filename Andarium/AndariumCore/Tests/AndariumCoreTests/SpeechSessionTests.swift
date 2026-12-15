@@ -605,8 +605,9 @@ struct SpeechSessionTests {
         let work = SpeechHostResources()
         let session = try paired(rig, work: work)
         func speakChinese(_ request: UInt32) throws {
-            try input(.speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic.")), session,
-                      request: request, chunk: 1)
+            try input(
+                .speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic.")), session,
+                request: request, chunk: 1)
             try input(.stop, session, request: request, chunk: 0)
         }
         try speakChinese(1)

@@ -25,8 +25,10 @@ final class VoiceOverSynthesizer: SpeechSynthesizing {
         AVSpeechUtterance(string: "\(identifier)|\(assistive)")
     }
 
-    func write(_ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
-               markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void) {
+    func write(
+        _ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
+        markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void
+    ) {
         let parts = utterance.speechString.split(separator: "|").map(String.init)
         let assistive = parts[1] == "true"
         writes.append((parts[0], assistive))
@@ -62,18 +64,21 @@ final class FollowerRig {
 
     init(chosen: String, timeout: Duration = .seconds(3)) {
         synth = VoiceOverSynthesizer(chosen: chosen)
-        follower = SpeechVoiceFollower(environment: .init(
-            makeSynthesizer: { [synth] in synth }, voiceOverRunning: { [weak self] in self?.running ?? false },
-            phoneLanguage: { [weak self] in self?.phoneLanguage ?? "" }, sleep: { _ in }, renderTimeout: timeout,
-            utterance: VoiceOverSynthesizer.utterance))
+        follower = SpeechVoiceFollower(
+            environment: .init(
+                makeSynthesizer: { [synth] in synth }, voiceOverRunning: { [weak self] in self?.running ?? false },
+                phoneLanguage: { [weak self] in self?.phoneLanguage ?? "" }, sleep: { _ in }, renderTimeout: timeout,
+                utterance: VoiceOverSynthesizer.utterance))
         follower.onChange = { [weak self] in self?.changes.append($0) }
     }
 }
 
 @MainActor
 struct SpeechVoiceFollowerTests {
-    private static func voice(_ identifier: String, _ tag: String, choice: Bool = false,
-                              quality: SpeechVoice.Quality = .standard) -> SpeechVoice {
+    private static func voice(
+        _ identifier: String, _ tag: String, choice: Bool = false,
+        quality: SpeechVoice.Quality = .standard
+    ) -> SpeechVoice {
         SpeechVoice(identifier: identifier, tag: tag, quality: quality, systemChoice: choice)
     }
 

@@ -263,8 +263,10 @@ struct SpeechHostComponentsTests {
         defer { renderer.release() }
         var finished = 0
         func render(_ token: UInt64) {
-            renderer.render("1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
-                            submitted: {}) { _, event in
+            renderer.render(
+                "1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                submitted: {}
+            ) { _, event in
                 if case .finished = event { finished += 1 }
             }
         }
@@ -321,7 +323,9 @@ struct SpeechHostComponentsTests {
             #expect(listed?.tag == voice.language)
             #expect(listed?.eligible == eligible)
             // The system's own choice for the language is the flagged voice, and only one per tag is.
-            #expect(listed?.systemChoice == (AVSpeechSynthesisVoice(language: voice.language)?.identifier == voice.identifier))
+            #expect(
+                listed?.systemChoice
+                    == (AVSpeechSynthesisVoice(language: voice.language)?.identifier == voice.identifier))
         }
         for tag in Set(inventory.map(\.tag)) {
             #expect(inventory.filter { $0.tag == tag && $0.systemChoice }.count <= 1, "\(tag)")
@@ -517,17 +521,20 @@ struct SpeechHostComponentsTests {
 
     @Test func theSystemsChoiceSpeaksAsTheLanguageVoiceWithAssistiveSettingsAndNeverTheDefaultRate() throws {
         let voice = try #require(AVSpeechSynthesisVoice(language: "en-US"))
-        let utterance = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100),
-                                                 languageTag: "en-US")
+        let utterance = SpeechRenderer.utterance(
+            "Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100),
+            languageTag: "en-US")
         #expect(utterance.voice?.identifier == voice.identifier)
         #expect(utterance.prefersAssistiveTechnologySettings)
         #expect(utterance.rate != AVSpeechUtteranceDefaultSpeechRate)
         #expect(abs(utterance.rate - AVSpeechUtteranceDefaultSpeechRate) < 1e-6)
-        let fast = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 185, pitch: 100),
-                                            languageTag: "en-US")
+        let fast = SpeechRenderer.utterance(
+            "Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 185, pitch: 100),
+            languageTag: "en-US")
         #expect(abs(fast.rate - 0.65) < 1e-5)
-        let slow = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 10, pitch: 100),
-                                            languageTag: "en-US")
+        let slow = SpeechRenderer.utterance(
+            "Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 10, pitch: 100),
+            languageTag: "en-US")
         #expect(slow.rate == AVSpeechUtteranceMinimumSpeechRate)
     }
 

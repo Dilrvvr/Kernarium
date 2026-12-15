@@ -131,16 +131,21 @@ struct SpeechPolicyTests {
 
     @Test func onlyEloquenceIdentifiersAreEloquence() {
         #expect(SpeechVoice(identifier: "com.apple.eloquence.en-US.Reed", tag: "en-US", quality: .standard).isEloquence)
-        #expect(!SpeechVoice(identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
-                             quality: .standard).isEloquence)
+        #expect(
+            !SpeechVoice(
+                identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
+                quality: .standard
+            ).isEloquence)
     }
 
     @Test func systemChoiceOutranksIdentifierOrderOnlyAmongEqualVoices() {
         let eddy = SpeechVoice(identifier: "com.apple.eloquence.en-US.Eddy", tag: "en-US", quality: .standard)
-        let samantha = SpeechVoice(identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
-                                   quality: .standard, systemChoice: true)
-        let tingting = SpeechVoice(identifier: "com.apple.voice.compact.zh-CN.Tingting", tag: "zh-CN",
-                                   quality: .standard, systemChoice: true)
+        let samantha = SpeechVoice(
+            identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
+            quality: .standard, systemChoice: true)
+        let tingting = SpeechVoice(
+            identifier: "com.apple.voice.compact.zh-CN.Tingting", tag: "zh-CN",
+            quality: .standard, systemChoice: true)
         let binbin = SpeechVoice(identifier: "com.apple.eloquence.zh-CN.Binbin", tag: "zh-CN", quality: .standard)
         var voices = SpeechVoices()
         voices.update([eddy, binbin, samantha, tingting])
@@ -153,8 +158,9 @@ struct SpeechPolicyTests {
         #expect(voices.select("en-US") == samantha)
 
         // Distance still decides first: another region's choice does not beat the tag asked for.
-        let british = SpeechVoice(identifier: "com.apple.voice.compact.en-GB.Daniel", tag: "en-GB",
-                                  quality: .standard, systemChoice: true)
+        let british = SpeechVoice(
+            identifier: "com.apple.voice.compact.en-GB.Daniel", tag: "en-GB",
+            quality: .standard, systemChoice: true)
         let ruralBritish = SpeechVoice(identifier: "a.en-GB.Other", tag: "en-GB", quality: .standard)
         voices.update([samantha, eddy, ruralBritish])
         #expect(voices.select("en-GB") == ruralBritish)
@@ -182,18 +188,21 @@ struct SpeechPolicyTests {
         voices.update([a, b])
         #expect(voices.select("fr-FR") == b)
         // The system's choice was `voice.super-compact.es-ES.Monica` and is `voice.compact.es-ES.Monica` the next day.
-        let before = SpeechVoice(identifier: "com.apple.voice.super-compact.es-ES.Monica", tag: "es-ES",
-                                 quality: .standard, systemChoice: true)
-        let after = SpeechVoice(identifier: "com.apple.voice.compact.es-ES.Monica", tag: "es-ES",
-                                quality: .standard, systemChoice: true)
+        let before = SpeechVoice(
+            identifier: "com.apple.voice.super-compact.es-ES.Monica", tag: "es-ES",
+            quality: .standard, systemChoice: true)
+        let after = SpeechVoice(
+            identifier: "com.apple.voice.compact.es-ES.Monica", tag: "es-ES",
+            quality: .standard, systemChoice: true)
         let eloquence = SpeechVoice(identifier: "com.apple.eloquence.es-ES.Reed", tag: "es-ES", quality: .standard)
         voices.update([eloquence, before])
         #expect(voices.select("es-ES") == before)
         voices.update([eloquence, after])
         #expect(voices.select("es-ES") == after)
         // A person who changed the choice gets the new one, whatever its identifier.
-        let other = SpeechVoice(identifier: "com.apple.voice.compact.es-ES.Jorge", tag: "es-ES",
-                                quality: .standard, systemChoice: true)
+        let other = SpeechVoice(
+            identifier: "com.apple.voice.compact.es-ES.Jorge", tag: "es-ES",
+            quality: .standard, systemChoice: true)
         let monica = SpeechVoice(identifier: after.identifier, tag: "es-ES", quality: .standard)
         voices.update([eloquence, monica, other])
         #expect(voices.select("es-ES") == other)

@@ -81,7 +81,8 @@ final class SpeechRenderer: SpeechRendering {
         var choices: [String: String] = [:]
         return AVSpeechSynthesisVoice.speechVoices().map { voice in
             if asked.insert(voice.language).inserted,
-               let choice = AVSpeechSynthesisVoice(language: voice.language)?.identifier {
+                let choice = AVSpeechSynthesisVoice(language: voice.language)?.identifier
+            {
                 choices[voice.language] = choice
             }
             let quality: SpeechVoice.Quality
@@ -92,8 +93,8 @@ final class SpeechRenderer: SpeechRendering {
             }
             return SpeechVoice(identifier: voice.identifier, tag: voice.language, quality: quality,
                                personal: voice.voiceTraits.contains(.isPersonalVoice),
-                               novelty: voice.voiceTraits.contains(.isNoveltyVoice),
-                               systemChoice: choices[voice.language] == voice.identifier)
+                novelty: voice.voiceTraits.contains(.isNoveltyVoice),
+                systemChoice: choices[voice.language] == voice.identifier)
         }
     }
 
@@ -101,8 +102,10 @@ final class SpeechRenderer: SpeechRendering {
     /// language with the assistive settings on: with VoiceOver on, that is the voice a person set for the language
     /// in VoiceOver's rotor, and with it off nothing changes. VoiceOver replaces exactly the default rate with its
     /// own, so the request avoids that value.
-    static func utterance(_ text: String, voice: AVSpeechSynthesisVoice, rate: SpeechRate,
-                          languageTag: String? = nil) -> AVSpeechUtterance {
+    static func utterance(
+        _ text: String, voice: AVSpeechSynthesisVoice, rate: SpeechRate,
+        languageTag: String? = nil
+    ) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
         let apple: Float
         if let languageTag, let system = AVSpeechSynthesisVoice(language: languageTag) {
@@ -114,7 +117,9 @@ final class SpeechRenderer: SpeechRendering {
             utterance.prefersAssistiveTechnologySettings = false
             apple = rate.apple
         }
-        utterance.rate = apple == 1 ? AVSpeechUtteranceMaximumSpeechRate
+        utterance.rate =
+            apple == 1
+            ? AVSpeechUtteranceMaximumSpeechRate
             : max(AVSpeechUtteranceMinimumSpeechRate, apple)
         utterance.pitchMultiplier = rate.pitch
         return utterance
@@ -142,8 +147,9 @@ final class SpeechRenderer: SpeechRendering {
             renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
         }
         let warm = isWarm(renderSlot)
-        prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved, slot: renderSlot,
-                                  prewarm: prewarm, languageTag: voice.systemChoice ? voice.tag : nil)
+        prepared = PreparedRender(
+            token: token, voice: retained?.voice ?? resolved, slot: renderSlot,
+            prewarm: prewarm, languageTag: voice.systemChoice ? voice.tag : nil)
         if afterStop { return warm ? .afterStop : .coldAfterStop }
         return warm ? .warm : .cold
     }
