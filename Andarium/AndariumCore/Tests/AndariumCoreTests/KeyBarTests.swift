@@ -243,6 +243,57 @@ struct KeyBarEdgesTests {
 }
 
 struct KeyBarRunTests {
+    @Test func aRunThatBeginsWithVoiceOverChoosesGesturesOnceAndNeverTakesBack() {
+        var run = KeyBarRun()
+        let phase = Phase.running(.normal)
+        // The boot is part of the run, and nothing is asked of Android before it is up.
+        run.note(phase: .booting(.normal), voiceOver: true)
+        #expect(run.navigationStep(phase: .booting(.normal), voiceOver: true) == .none)
+        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        for voiceOver in [true, false, true, false] {
+            run.note(phase: phase, voiceOver: voiceOver)
+            #expect(run.navigationStep(phase: phase, voiceOver: voiceOver) == .none)
+        }
+    }
+
+    @Test func aRunThatBeginsWithoutTakesBackOnceThenChoosesOnceWhenTheBarFirstShows() {
+        var run = KeyBarRun()
+        let phase = Phase.running(.normal)
+        run.note(phase: phase, voiceOver: false)
+        #expect(run.navigationStep(phase: phase, voiceOver: false) == .takeBack)
+        #expect(run.navigationStep(phase: phase, voiceOver: false) == .none)
+        // VoiceOver starts: the bar's first show chooses gestures, once, however it goes on.
+        run.note(phase: phase, voiceOver: true)
+        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        for voiceOver in [false, true, false] {
+            run.note(phase: phase, voiceOver: voiceOver)
+            #expect(run.navigationStep(phase: phase, voiceOver: voiceOver) == .none)
+        }
+    }
+
+    @Test func aStartThatHadNoBarNeverTakesBackAfterTheBarShows() {
+        var run = KeyBarRun()
+        let phase = Phase.running(.normal)
+        run.note(phase: phase, voiceOver: true)
+        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        #expect(run.navigationStep(phase: phase, voiceOver: false) == .none)
+    }
+
+    @Test func eachRunStartsOverAndRecoveryAndHomeAskNothing() {
+        var run = KeyBarRun()
+        let phase = Phase.running(.normal)
+        run.note(phase: phase, voiceOver: true)
+        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        #expect(run.navigationStep(phase: .running(.recovery), voiceOver: true) == .none)
+        #expect(run.navigationStep(phase: .home, voiceOver: true) == .none)
+        run.note(phase: .home, voiceOver: false)
+        run.note(phase: phase, voiceOver: true)
+        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        var recovery = KeyBarRun()
+        recovery.note(phase: .running(.recovery), voiceOver: false)
+        #expect(recovery.navigationStep(phase: .running(.recovery), voiceOver: false) == .none)
+    }
+
     @Test func aRunThatBeganWithoutVoiceOverHasNoRoomUntilVoiceOverStarts() {
         var run = KeyBarRun()
         run.note(phase: .running(.normal), voiceOver: false)

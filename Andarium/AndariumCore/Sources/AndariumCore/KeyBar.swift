@@ -105,8 +105,38 @@ public enum KeyBar {
 public struct KeyBarRun: Equatable, Sendable {
     /// VoiceOver has run in this run.
     public private(set) var kept = false
+    /// Android's navigation was settled in this run: gesture navigation was chosen for the bar,
+    /// or the person's choice was taken back at the start. Each happens at most once.
+    private var chosen = false
+    private var checked = false
 
     public init() {}
+
+    /// What to do about Android's navigation now (`KeyBarNavigation`).
+    public enum NavigationStep: Equatable, Sendable {
+        case none
+        /// The bar shows for the first time in this run: choose gesture navigation.
+        case choose
+        /// The run starts with no bar: take back what an earlier run's bar chose.
+        case takeBack
+    }
+
+    /// The step the run takes now, once for each reason: Android's navigation changes at most
+    /// once for the bar in a run (and the start's take-back is the earlier run's, not this one's).
+    /// Nothing is asked of a guest that is not running, nor of Recovery, which has no Android
+    /// navigation to change.
+    public mutating func navigationStep(phase: Phase, voiceOver: Bool) -> NavigationStep {
+        guard case .running(let kind) = phase, kind != .recovery else { return .none }
+        if givesRoom(phase: phase, voiceOver: voiceOver) {
+            guard !chosen else { return .none }
+            chosen = true
+            checked = true
+            return .choose
+        }
+        guard !checked else { return .none }
+        checked = true
+        return .takeBack
+    }
 
     /// Takes in what is true now: `voiceOver` is whether VoiceOver ran at any time since the
     /// last call (the caller passes its old and new reading together, so that a stop
@@ -115,7 +145,10 @@ public struct KeyBarRun: Equatable, Sendable {
     public mutating func note(phase: Phase, voiceOver: Bool) {
         switch phase {
         case .booting, .running: if voiceOver { kept = true }
-        case .home, .failed: kept = false
+        case .home, .failed:
+            kept = false
+            chosen = false
+            checked = false
         }
     }
 

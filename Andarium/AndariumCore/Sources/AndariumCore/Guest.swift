@@ -68,6 +68,10 @@ public struct Guest: Equatable, Codable, Sendable {
     /// (`ScreenReaderChoices`): nothing for a new guest and for one stored
     /// before the card could be declined for good.
     public var screenReader = ScreenReaderChoices()
+    /// What Android's navigation was before the key bar chose gesture navigation, kept until
+    /// the choice is taken back (`KeyBarNavigation`): nil where the bar changed nothing. Android
+    /// holds the mode in its data, so the record goes with that data (`erased`).
+    public var keyBarNavigation: KeyBarNavigation.Record?
 
     // Measured when the guest is loaded; never stored.
 
@@ -77,7 +81,7 @@ public struct Guest: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
         case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
-        case portForwards, portForwardingOn, screenReader
+        case portForwards, portForwardingOn, screenReader, keyBarNavigation
     }
 
     public init(
@@ -86,7 +90,7 @@ public struct Guest: Equatable, Codable, Sendable {
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
         background: BackgroundMode = .default, bluetooth: Bool = false, clipboard: Bool = false,
         portForwards: [PortForward] = [], portForwardingOn: Bool = true, screenReader: ScreenReaderChoices = ScreenReaderChoices(),
-        usedBytes: UInt64 = 0
+        keyBarNavigation: KeyBarNavigation.Record? = nil, usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -104,6 +108,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.portForwards = portForwards
         self.portForwardingOn = portForwardingOn
         self.screenReader = screenReader
+        self.keyBarNavigation = keyBarNavigation
         self.usedBytes = usedBytes
     }
 
@@ -135,6 +140,7 @@ public struct Guest: Equatable, Codable, Sendable {
         (portForwards, portForwardingOn) = PortForwardRecord.resolve(
             entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
         screenReader = (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
+        keyBarNavigation = (try? values.decodeIfPresent(KeyBarNavigation.Record.self, forKey: .keyBarNavigation)) ?? nil
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }
@@ -194,6 +200,8 @@ public struct Guest: Equatable, Codable, Sendable {
         // The data held the screen reader the person installed: the choices
         // about it go with it.
         guest.screenReader = ScreenReaderChoices()
+        // The data held the navigation the record would take back.
+        guest.keyBarNavigation = nil
         return guest
     }
 
