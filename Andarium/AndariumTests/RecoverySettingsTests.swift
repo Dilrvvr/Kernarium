@@ -132,7 +132,7 @@ struct RecoverySettingsTests {
         #expect(model.busy?.title == "Stopping Recovery")
         #expect(model.busy?.cancel == nil)
         model.powerOffRecovery()
-        #expect(driver.guestStops == 1)
+        #expect(await eventually { driver.guestStops == 1 })
         #expect(driver.recoveryPowerOffs == 0)
         model.runEnded(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: nil)
         #expect(model.busy == nil)
