@@ -15,6 +15,12 @@ using uml::audio::FailureAction;
 using uml::audio::failureAction;
 using uml::audio::HandbackAction;
 using uml::audio::handback;
+using uml::audio::heldPauseDue;
+using uml::audio::HeldPauseInputs;
+using uml::audio::HeldStartAction;
+using uml::audio::heldStartDone;
+using uml::audio::HeldStartReport;
+using uml::audio::maximumHeldStarts;
 using uml::audio::mayActivate;
 using uml::audio::MuteClock;
 using uml::audio::mustReplaceEngine;
@@ -571,6 +577,111 @@ void anotherAppsSessionIsNotTaken()
         "an engine that did not start is not made a wait of by it");
 }
 
+// The engine pauses with held media only once the card it shows is paused,
+// and never while something else owns the engine or the queue.
+void onlyAConfirmedPausePausesTheEngine()
+{
+    constexpr HeldPauseInputs due {
+        .held = true, .confirmed = true, .running = true};
+    require(heldPauseDue(due), "a confirmed pause of held media pauses");
+    const auto but = [&](auto change) {
+        auto inputs = due;
+        change(inputs);
+        return heldPauseDue(inputs);
+    };
+    require(!but([](auto& in) { in.held = false; }),
+        "media the host does not hold plays on");
+    require(!but([](auto& in) { in.confirmed = false; }),
+        "a Pause the guest has not answered, or refused, pauses no engine");
+    require(!but([](auto& in) { in.running = false; }), "no stopped stream");
+    require(!but([](auto& in) { in.faulted = true; }), "no failed output");
+    require(!but([](auto& in) { in.muted = true; }), "the mute owns it");
+    require(!but([](auto& in) { in.interrupted = true; }),
+        "the interruption owns it");
+    require(!but([](auto& in) { in.resuming = true; }),
+        "a thread owns the engine");
+}
+
+// A start made when a hold ends plays only if nothing moved while it was made,
+// and whatever it found, the stream is left with something that goes on: a
+// player, an owner of the output, another start within the bound, a bounded
+// wait, or a failure.
+void aHeldStartPlaysOnlyWhatIsStillWanted()
+{
+    require(maximumHeldStarts == 3, "three starts, then the wait");
+    using Action = HeldStartAction;
+    for (const auto result : {ResumeResult::ready, ResumeResult::noRoute,
+             ResumeResult::sessionRefused, ResumeResult::superseded,
+             ResumeResult::engineFailed}) {
+        for (unsigned flags = 0; flags < 128U; ++flags) {
+            for (int starts = 0; starts <= maximumHeldStarts + 1; ++starts) {
+                const HeldStartReport r {
+                    .result = result,
+                    .interrupted = (flags & 1U) != 0,
+                    .paused = (flags & 2U) != 0,
+                    .cancelled = (flags & 4U) != 0,
+                    .heldAgain = (flags & 8U) != 0,
+                    .changed = (flags & 16U) != 0,
+                    .claimed = (flags & 32U) == 0,
+                    .raised = (flags & 64U) != 0,
+                    .starts = starts,
+                };
+                const auto action = heldStartDone(r);
+                const bool failed = result == ResumeResult::engineFailed;
+                const bool keeps = r.heldAgain && !r.raised &&
+                    !r.interrupted && !r.paused;
+                require((action == Action::fail) == (failed && !keeps),
+                    "an engine that would not start fails the output, except "
+                    "behind media paused again");
+                require(!failed || action == Action::fail ||
+                        action == Action::stay,
+                    "and behind that nothing else is done");
+                require((action != Action::again &&
+                            action != Action::followChange) ||
+                        starts < maximumHeldStarts,
+                    "another start is made only within the bound");
+                const bool owned =
+                    r.interrupted || r.paused || r.heldAgain;
+                require((action == Action::play) ==
+                        (result == ResumeResult::ready && !owned &&
+                            !r.cancelled && r.claimed && !r.changed),
+                    "only a start that found everything as it was decided on "
+                    "plays");
+                if (failed)
+                    continue;
+                if (r.interrupted) {
+                    require(action == Action::halt,
+                        "an interruption owns the output");
+                } else if (r.paused) {
+                    require(action == Action::applyPause,
+                        "a quiesced guest's output stops");
+                } else if (r.heldAgain) {
+                    require(action == Action::stay,
+                        "a second Pause or a stop keeps the media where it is");
+                } else if (result == ResumeResult::sessionRefused) {
+                    require(action == Action::waitForSession,
+                        "another app holds the session");
+                } else if (result == ResumeResult::noRoute) {
+                    require(action == Action::waitForRoute, "no route yet");
+                } else if (result == ResumeResult::superseded ||
+                    r.cancelled || !r.claimed) {
+                    require(action == (starts < maximumHeldStarts
+                                    ? Action::again
+                                    : Action::waitForSession),
+                        "a decision that moved is taken again, and not for "
+                        "ever");
+                } else if (r.changed) {
+                    require(action == (starts < maximumHeldStarts
+                                    ? Action::followChange
+                                    : Action::waitForRoute),
+                        "a change of the route is followed by another start, "
+                        "and a route that keeps moving is waited for");
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -597,5 +708,7 @@ int main()
     thePollEndsAnExpiredWaitBeforeItAsksAgain();
     aStartAfterAnExpiryWaitsAgain();
     anotherAppsSessionIsNotTaken();
+    onlyAConfirmedPausePausesTheEngine();
+    aHeldStartPlaysOnlyWhatIsStillWanted();
     return 0;
 }
