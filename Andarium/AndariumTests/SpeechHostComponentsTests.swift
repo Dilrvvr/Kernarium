@@ -467,6 +467,45 @@ struct SpeechHostComponentsTests {
         let utterance = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100))
         #expect(utterance.voice?.identifier == voice.identifier)
         #expect(!utterance.prefersAssistiveTechnologySettings)
+        #expect(utterance.rate == 0.5)
+    }
+
+    @Test func theSystemsChoiceSpeaksAsTheLanguageVoiceWithAssistiveSettingsAndNeverTheDefaultRate() throws {
+        let voice = try #require(AVSpeechSynthesisVoice(language: "en-US"))
+        let utterance = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 100, pitch: 100),
+                                                 languageTag: "en-US")
+        #expect(utterance.voice?.identifier == voice.identifier)
+        #expect(utterance.prefersAssistiveTechnologySettings)
+        #expect(utterance.rate != AVSpeechUtteranceDefaultSpeechRate)
+        #expect(abs(utterance.rate - AVSpeechUtteranceDefaultSpeechRate) < 1e-6)
+        let fast = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 185, pitch: 100),
+                                            languageTag: "en-US")
+        #expect(abs(fast.rate - 0.65) < 1e-5)
+        let slow = SpeechRenderer.utterance("Synthetic phrase.", voice: voice, rate: SpeechRate(rate: 10, pitch: 100),
+                                            languageTag: "en-US")
+        #expect(slow.rate == AVSpeechUtteranceMinimumSpeechRate)
+    }
+
+    @Test func onlyTheSystemsChoiceRendersWithAssistiveSettings() async throws {
+        let inventory = SpeechRenderer.availableVoices().filter(\.eligible)
+        let choice = try #require(inventory.first { $0.tag == "en-US" && $0.systemChoice })
+        let other = try #require(inventory.first { $0.tag == "en-US" && !$0.systemChoice })
+        let synth = ControlledSpeechSynthesizer()
+        let renderer = SpeechRenderer(makeSynthesizer: { synth })
+        defer { renderer.release() }
+        let rate = SpeechRate(rate: 100, pitch: 100)
+        for (token, voice) in [(UInt64(1), choice), (2, other), (3, choice)] {
+            try #require(renderer.prepare(voice: voice, token: token, prewarm: token == 3) != nil)
+            renderer.render("Test.", rate: rate, token: token, room: nil, submitted: {}) { _, _ in }
+            renderer.stop(token: token)
+        }
+        try #require(synth.utterances.count == 3)
+        #expect(synth.utterances.map(\.prefersAssistiveTechnologySettings) == [true, false, true])
+        #expect(synth.utterances[0].voice?.identifier == choice.identifier)
+        #expect(synth.utterances[1].voice?.identifier == other.identifier)
+        #expect(synth.utterances[2].voice?.identifier == choice.identifier)
+        // The pre-warm render, which warms the voice that speaks, builds the same utterance.
+        #expect(synth.utterances.map { $0.rate == AVSpeechUtteranceDefaultSpeechRate } == [false, true, false])
     }
 
     private func until(_ condition: () -> Bool) async throws {
@@ -519,11 +558,13 @@ private nonisolated struct SmallSendBuffer: GuestStreamOpener {
 @MainActor
 final class ControlledSpeechSynthesizer: SpeechSynthesizing {
     private(set) var writes: [@Sendable (AVAudioBuffer) -> Void] = []
+    private(set) var utterances: [AVSpeechUtterance] = []
     private var markerCallbacks: [@Sendable ([AVSpeechSynthesisMarker]) -> Void] = []
     private(set) var stops = 0
 
     func write(_ utterance: AVSpeechUtterance, buffer: @escaping @Sendable (AVAudioBuffer) -> Void,
                markers: @escaping @Sendable ([AVSpeechSynthesisMarker]) -> Void) {
+        utterances.append(utterance)
         writes.append(buffer)
         markerCallbacks.append(markers)
     }

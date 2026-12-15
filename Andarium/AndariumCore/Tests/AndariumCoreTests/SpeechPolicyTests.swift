@@ -202,6 +202,19 @@ struct SpeechPolicyTests {
         #expect(retention.releaseAt == nil)
     }
 
+    @Test func theAssistiveRateNeverRequestsTheDefaultRateExactly() {
+        // VoiceOver replaces a request for exactly 0.5 with its own speaking rate. Android's normal speed is 0.5.
+        let normal = SpeechRate(rate: 100, pitch: 100)
+        #expect(normal.apple == 0.5)
+        #expect(normal.appleKeepingRate != 0.5)
+        #expect(normal.appleKeepingRate < 0.5 && 0.5 - normal.appleKeepingRate < 1e-6)
+        // Every other rate, the two ends of the scale and the stretched rates stay as they are.
+        for rate in [10, 50, 56, 91, 99, 101, 159, 185, 211, 282, 352, 402, 403, 600] as [UInt16] {
+            let value = SpeechRate(rate: rate, pitch: 100)
+            #expect(value.appleKeepingRate == value.apple, "\(rate)")
+        }
+    }
+
     @Test func invertedRateAndMarkerBases() {
         #expect(SpeechRate(rate: 100, pitch: 100).apple == 0.5)
         #expect(abs(SpeechRate(rate: 185, pitch: 400).apple - 0.65) < 0.00001)

@@ -44,6 +44,8 @@ final class SpeechRenderer: SpeechRendering {
         let voice: AVSpeechSynthesisVoice
         let slot: Int
         let prewarm: Bool
+        /// Set for the system's own choice of voice: it speaks as the voice for this language tag.
+        let languageTag: String?
     }
 
     private struct ActiveRender {
@@ -92,12 +94,25 @@ final class SpeechRenderer: SpeechRendering {
         }
     }
 
-    static func utterance(_ text: String, voice: AVSpeechSynthesisVoice, rate: SpeechRate) -> AVSpeechUtterance {
+    /// A voice by identifier speaks as that voice. The system's own choice for a language speaks as the voice for the
+    /// language with the assistive settings on: with VoiceOver on, that is the voice a person set for the language
+    /// in VoiceOver's rotor, and with it off nothing changes. VoiceOver replaces exactly the default rate with its
+    /// own, so the request avoids that value.
+    static func utterance(_ text: String, voice: AVSpeechSynthesisVoice, rate: SpeechRate,
+                          languageTag: String? = nil) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
-        utterance.prefersAssistiveTechnologySettings = false
-        utterance.rate = rate.apple == 1 ? AVSpeechUtteranceMaximumSpeechRate
-            : max(AVSpeechUtteranceMinimumSpeechRate, rate.apple)
+        let apple: Float
+        if let languageTag, let system = AVSpeechSynthesisVoice(language: languageTag) {
+            utterance.voice = system
+            utterance.prefersAssistiveTechnologySettings = true
+            apple = rate.appleKeepingRate
+        } else {
+            utterance.voice = voice
+            utterance.prefersAssistiveTechnologySettings = false
+            apple = rate.apple
+        }
+        utterance.rate = apple == 1 ? AVSpeechUtteranceMaximumSpeechRate
+            : max(AVSpeechUtteranceMinimumSpeechRate, apple)
         utterance.pitchMultiplier = rate.pitch
         return utterance
     }
@@ -116,8 +131,8 @@ final class SpeechRenderer: SpeechRendering {
         let warm = synthesizers[renderSlot].map { synth in
             retained?.warmedBy.contains(ObjectIdentifier(synth)) == true
         } ?? false
-        prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved,
-                                  slot: renderSlot, prewarm: prewarm)
+        prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved, slot: renderSlot,
+                                  prewarm: prewarm, languageTag: voice.systemChoice ? voice.tag : nil)
         if afterStop { return warm ? .afterStop : .coldAfterStop }
         return warm ? .warm : .cold
     }
@@ -164,7 +179,7 @@ final class SpeechRenderer: SpeechRendering {
         }
         current = ActiveRender(token: token, voice: prepared.voice.identifier, synthesizer: synth,
                                callbacks: callbacks, isPrewarm: prepared.prewarm)
-        let utterance = Self.utterance(text, voice: prepared.voice, rate: rate)
+        let utterance = Self.utterance(text, voice: prepared.voice, rate: rate, languageTag: prepared.languageTag)
         submitted()
         synth.write(utterance, buffer: { callbacks.buffer($0) }, markers: { callbacks.markers($0) })
     }

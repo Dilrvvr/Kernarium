@@ -32,6 +32,11 @@ public struct SpeechRate: Equatable, Sendable {
         }
     }
 
+    /// The rate for an utterance that asks for the assistive-technology settings. VoiceOver replaces a request
+    /// for exactly Apple's default rate (0.5) with its own speaking rate; the next float below it is not replaced
+    /// and sounds the same.
+    public var appleKeepingRate: Float { apple == 0.5 ? apple.nextDown : apple }
+
     /// The offset is in bytes of source PCM, before conversion and time stretching.
     public func markerSample(
         byteOffset: Int, bufferBase: Int, bytesPerFrame: Int, sampleRate: Double
