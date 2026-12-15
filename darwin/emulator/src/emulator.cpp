@@ -819,8 +819,11 @@ public:
 		const ::uml::device::GuestConsoleRun console_run{
 			!prepared.informational && prepared.host_console_directory};
 		if (auto console = console_run.guest_argument()) {
-			/* Before any "--", which ends the kernel's own arguments. */
-			arguments.insert(arguments.begin() + 1, std::move(*console));
+			/* The last of the kernel's own arguments, which a "--" ends:
+			 * the launch's own keep their places. */
+			arguments.insert(std::find(arguments.begin() + 1,
+						 arguments.end(), "--"),
+				std::move(*console));
 			argument_pointers.clear();
 			for (auto &argument : arguments)
 				argument_pointers.push_back(argument.data());
