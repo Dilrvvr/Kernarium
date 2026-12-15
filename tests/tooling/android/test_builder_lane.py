@@ -19891,7 +19891,7 @@ def verify_stale_build_properties(android_root: Path) -> None:
         'if [[ -n "${SHIM_MKTEMP_HANG_ON:-}" ]]; then\n'
         '    count=$(cat "$SHIM_MKTEMP_COUNT" 2>/dev/null || echo 0)\n'
         '    echo $((count + 1)) >"$SHIM_MKTEMP_COUNT"\n'
-        '    if [[ $((count + 1)) -eq $SHIM_MKTEMP_HANG_ON ]]; then\n'
+        "    if [[ $((count + 1)) -eq $SHIM_MKTEMP_HANG_ON ]]; then\n"
         '        : >"$SHIM_MKTEMP_HUNG"\n'
         "        exec sleep 60\n"
         "    fi\n"
