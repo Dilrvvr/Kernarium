@@ -154,7 +154,7 @@ struct SpeechPolicyTests {
 
     @Test func silentCheckEdgesAndDefaultWrite() throws {
         let version = SpeechSilentCheck.Version(app: "1", os: "2")
-        let latencies = Array(repeating: 0.100, count: 11) + Array(repeating: 0.200, count: 9)
+        let latencies = Array(repeating: 0.130, count: 11) + Array(repeating: 0.240, count: 9)
         func assess(elapsed: Double = 10, voices: Bool = true, stops: Bool = true,
                     interrupted: Bool = false, previous: SpeechSilentCheck.Result? = nil) -> SpeechSilentCheck.Result? {
             SpeechSilentCheck.assess(
@@ -163,8 +163,8 @@ struct SpeechPolicyTests {
         }
         let pass = try #require(assess())
         #expect(pass.passed)
-        #expect(pass.median == 0.100)
-        #expect(pass.p90 == 0.200)
+        #expect(pass.median == 0.130)
+        #expect(pass.p90 == 0.240)
         #expect(assess(elapsed: 10.001)?.passed == false)
         #expect(assess(voices: false)?.passed == false)
         #expect(assess(stops: false)?.passed == false)
@@ -188,6 +188,58 @@ struct SpeechPolicyTests {
         #expect(!SpeechDefaultWrite.shouldSend(offered: false, passed: true, pending: true))
         #expect(!SpeechDefaultWrite.shouldSend(offered: true, passed: false, pending: true))
         #expect(!SpeechDefaultWrite.shouldSend(offered: true, passed: true, pending: false))
+    }
+
+    @Test func silentCheckLimitsAreMedian130AndNinetiethPercentile240() {
+        #expect(SpeechSilentCheck.medianLimit == 0.130)
+        #expect(SpeechSilentCheck.p90Limit == 0.240)
+    }
+
+    /// Twenty samples whose two middle values are `lower` and `upper` and whose 90th
+    /// percentile (the 18th value, once sorted) is `p90`; the two slowest are far above it.
+    private static func silentCheckSamples(lower: Double, upper: Double, p90: Double) -> [Double] {
+        Array(repeating: 0.010, count: 9) + [lower, upper]
+            + Array(repeating: p90, count: 6) + [p90, 1, 1]
+    }
+
+    private static func silentCheckPasses(_ samples: [Double]) -> Bool? {
+        SpeechSilentCheck.assess(
+            version: SpeechSilentCheck.Version(app: "1", os: "2"), previous: nil, latencies: samples,
+            elapsed: 10, voicesAvailable: true, stopsEffective: true, failed: false,
+            interrupted: false)?.passed
+    }
+
+    @Test func silentCheckMedianLimitIsInclusiveAtOneHundredThirtyMilliseconds() {
+        func passes(_ median: Double) -> Bool? {
+            Self.silentCheckPasses(Self.silentCheckSamples(lower: median, upper: median, p90: 0.200))
+        }
+        #expect(passes(0.1299) == true)
+        #expect(passes(0.130) == true)
+        #expect(passes(0.1301) == false)
+        // The median is the mean of the two middle samples.
+        #expect(Self.silentCheckPasses(Self.silentCheckSamples(lower: 0.100, upper: 0.150, p90: 0.200)) == true)
+        #expect(Self.silentCheckPasses(Self.silentCheckSamples(lower: 0.110, upper: 0.152, p90: 0.200)) == false)
+    }
+
+    @Test func silentCheckNinetiethPercentileLimitIsInclusiveAtTwoHundredFortyMilliseconds() {
+        func passes(_ p90: Double) -> Bool? {
+            Self.silentCheckPasses(Self.silentCheckSamples(lower: 0.100, upper: 0.100, p90: p90))
+        }
+        #expect(passes(0.2399) == true)
+        #expect(passes(0.240) == true)
+        #expect(passes(0.2401) == false)
+        // The 18th of the sorted samples decides, not the 17th or the 19th.
+        var spike = Self.silentCheckSamples(lower: 0.100, upper: 0.100, p90: 0.240)
+        spike[16] = 0.300
+        #expect(Self.silentCheckPasses(spike) == false)
+        #expect(Self.silentCheckPasses(Self.silentCheckSamples(lower: 0.100, upper: 0.100, p90: 0.240)) == true)
+    }
+
+    @Test func silentCheckNeedsTwentySamples() {
+        let samples = Self.silentCheckSamples(lower: 0.100, upper: 0.100, p90: 0.200)
+        #expect(Self.silentCheckPasses(samples) == true)
+        #expect(Self.silentCheckPasses(Array(samples.dropLast())) == false)
+        #expect(Self.silentCheckPasses(samples + [0.010]) == false)
     }
 }
 
