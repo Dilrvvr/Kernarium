@@ -287,29 +287,63 @@ void aGuestThatGoesQuietIsHeldAfterTheQuietTime()
     require(report.outcome == IdleOutcome::idle && report.waited < 100ms && since(stillBegan) < 100ms, "with no wait");
 }
 
-/* Busy, then quiet; and a request inside the quiet window starts it again. The request is the thread's, after a pause: a
- * host that holds the thread past the window finds it refused at the closed gate, which says nothing of the restart, and
- * the row then asks only that the gate closed a quiet time after the last event it saw. The events are timed by the thread
- * and the gate's closing by the gate, so that no figure counts from the call that waits. */
+/* Busy, then quiet; and a request in the quiet window starts it again. The guest's request runs on past the whole quiet
+ * time, so that a gate that counts the quiet time from the call, and not from the guest's last request, has its time
+ * out before the guest has been quiet at all; the thread's waits only ever run longer than they say, never shorter. The
+ * next request is made while the first still runs: an open gate admits it whatever the host does with the thread, and a
+ * refusal fails the row. What the row asks of the gate is read from timestamps that the gate and the thread took
+ * themselves: it closed no sooner than a quiet time after the last request, and no later than a generous bound after
+ * it, and the report's wait lies between the two figures that the call's beginning and the gate's closing fix. */
 void aRequestInTheQuietWindowStartsItAgainAtTheGate()
 {
+    constexpr auto quiet = 150ms;
+    constexpr auto generous = 2000ms;
     Runtime runtime {halfTiming};
     auto running = std::make_unique<uml::gpu::RequestGate::Entry>(runtime.gpu.gate.enter());
-    /* No later than the gate's own note of the last event. */
+    std::mutex mutex;
+    std::condition_variable atTheDoor;
+    bool callIsAtTheDoor = false;
+    runtime.gpu.beforeClosing = [&] {
+        {
+            std::lock_guard lock(mutex);
+            callIsAtTheDoor = true;
+        }
+        atTheDoor.notify_all();
+    };
+    /* While the second request still runs, and after it ended: the gate's own note of the last event is between them. */
     Clock::time_point lastEvent;
+    Clock::time_point lastEventEnded;
     std::thread ends([&] {
-        std::this_thread::sleep_for(120ms);
-        lastEvent = Clock::now();
-        running.reset();
-        std::this_thread::sleep_for(60ms);
-        auto request = runtime.gpu.gate.enter();
-        if (request) lastEvent = Clock::now();
+        {
+            std::unique_lock lock(mutex);
+            require(atTheDoor.wait_for(lock, 5s, [&] { return callIsAtTheDoor; }), "the call that waits did not begin");
+        }
+        std::this_thread::sleep_for(quiet + 50ms);
+        {
+            auto next = runtime.gpu.gate.enter();
+            require(bool(next), "the gate refused a request while the guest was busy");
+            running.reset();
+            /* The second request lasts, so that its end is the gate's last event and its beginning is not. */
+            std::this_thread::sleep_for(100ms);
+            lastEvent = Clock::now();
+        }
+        lastEventEnded = Clock::now();
     });
     IdleReport report;
-    const int result = runtime.gate.setWhenIdle(150ms, 5000ms, nullptr, saysNothing, report);
+    const auto began = Clock::now();
+    const int result = runtime.gate.setWhenIdle(quiet, 5000ms, nullptr, saysNothing, report);
     ends.join();
     require(result == 1 && report.outcome == IdleOutcome::idle, "the guest went quiet in the end");
-    require(runtime.gpu.quietClosedAt >= lastEvent + 150ms, "the quiet time counts from the last request");
+    const auto closed = runtime.gpu.quietClosedAt;
+    require(closed >= lastEvent + quiet, "the quiet time counts from the last request");
+    require(closed < lastEventEnded + quiet + generous, "the gate closed long after the quiet time");
+    /* The report counts from a moment between `began` and the gate's receiving the call, to the gate's closing. */
+    const auto toClosing = [&](Clock::time_point from) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(closed - from);
+    };
+    const auto callReceived = Clock::time_point(Clock::duration(runtime.gpu.closedAt.load()));
+    require(report.waited >= toClosing(callReceived) && report.waited <= toClosing(began),
+            "the report's wait is from the call to the closing of the gate");
 }
 
 /* A guest that is never quiet is held at the limit, and the call says so. */
