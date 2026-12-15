@@ -275,6 +275,11 @@ struct SpeechHostComponentsTests {
             let listed = inventory.first { $0.identifier == voice.identifier }
             #expect(listed?.tag == voice.language)
             #expect(listed?.eligible == eligible)
+            // The system's own choice for the language is the flagged voice, and only one per tag is.
+            #expect(listed?.systemChoice == (AVSpeechSynthesisVoice(language: voice.language)?.identifier == voice.identifier))
+        }
+        for tag in Set(inventory.map(\.tag)) {
+            #expect(inventory.filter { $0.tag == tag && $0.systemChoice }.count <= 1, "\(tag)")
         }
     }
 

@@ -86,6 +86,70 @@ struct SpeechPolicyTests {
         #expect(voices.select("zh-HK") == nil)
     }
 
+    @Test func systemChoiceOutranksIdentifierOrderOnlyAmongEqualVoices() {
+        let eddy = SpeechVoice(identifier: "com.apple.eloquence.en-US.Eddy", tag: "en-US", quality: .standard)
+        let samantha = SpeechVoice(identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
+                                   quality: .standard, systemChoice: true)
+        let tingting = SpeechVoice(identifier: "com.apple.voice.compact.zh-CN.Tingting", tag: "zh-CN",
+                                   quality: .standard, systemChoice: true)
+        let binbin = SpeechVoice(identifier: "com.apple.eloquence.zh-CN.Binbin", tag: "zh-CN", quality: .standard)
+        var voices = SpeechVoices()
+        voices.update([eddy, binbin, samantha, tingting])
+        // Identifier order alone would choose the Eloquence voices.
+        #expect(voices.select("en-US") == samantha)
+        #expect(voices.select("zh-CN") == tingting)
+        #expect(voices.select("en-US", silentCheck: true) == samantha)
+        #expect(voices.select("zh-CN", silentCheck: true) == tingting)
+        voices.update([tingting, samantha, binbin, eddy])
+        #expect(voices.select("en-US") == samantha)
+
+        // Distance still decides first: another region's choice does not beat the tag asked for.
+        let british = SpeechVoice(identifier: "com.apple.voice.compact.en-GB.Daniel", tag: "en-GB",
+                                  quality: .standard, systemChoice: true)
+        let ruralBritish = SpeechVoice(identifier: "a.en-GB.Other", tag: "en-GB", quality: .standard)
+        voices.update([samantha, eddy, ruralBritish])
+        #expect(voices.select("en-GB") == ruralBritish)
+        voices.update([samantha, eddy, british, ruralBritish])
+        #expect(voices.select("en-GB") == british)
+
+        // Quality still decides before the system's choice, so an installed better voice is the one heard.
+        let enhanced = SpeechVoice(identifier: "z.en-US.Enhanced", tag: "en-US", quality: .enhanced)
+        let premium = SpeechVoice(identifier: "z.en-US.Premium", tag: "en-US", quality: .premium)
+        voices.update([samantha, eddy, enhanced])
+        #expect(voices.select("en-US") == enhanced)
+        #expect(voices.select("en-US", silentCheck: true) == samantha)
+        voices.update([samantha, eddy, enhanced, premium])
+        #expect(voices.select("en-US") == premium)
+        // An enhanced voice that three misses set aside leaves the system's choice.
+        voices.update([samantha, eddy, enhanced])
+        for _ in 0..<3 { _ = voices.missedFirstOutput(enhanced) }
+        #expect(voices.select("en-US") == samantha)
+    }
+
+    @Test func aTagWithoutASystemChoiceKeepsTheOldOrderAndARenameDoesNotMoveTheChoice() {
+        let a = SpeechVoice(identifier: "voice.b.fr-FR", tag: "fr-FR", quality: .standard)
+        let b = SpeechVoice(identifier: "voice.a.fr-FR", tag: "fr-FR", quality: .standard)
+        var voices = SpeechVoices()
+        voices.update([a, b])
+        #expect(voices.select("fr-FR") == b)
+        // The system's choice was `voice.super-compact.es-ES.Monica` and is `voice.compact.es-ES.Monica` the next day.
+        let before = SpeechVoice(identifier: "com.apple.voice.super-compact.es-ES.Monica", tag: "es-ES",
+                                 quality: .standard, systemChoice: true)
+        let after = SpeechVoice(identifier: "com.apple.voice.compact.es-ES.Monica", tag: "es-ES",
+                                quality: .standard, systemChoice: true)
+        let eloquence = SpeechVoice(identifier: "com.apple.eloquence.es-ES.Reed", tag: "es-ES", quality: .standard)
+        voices.update([eloquence, before])
+        #expect(voices.select("es-ES") == before)
+        voices.update([eloquence, after])
+        #expect(voices.select("es-ES") == after)
+        // A person who changed the choice gets the new one, whatever its identifier.
+        let other = SpeechVoice(identifier: "com.apple.voice.compact.es-ES.Jorge", tag: "es-ES",
+                                quality: .standard, systemChoice: true)
+        let monica = SpeechVoice(identifier: after.identifier, tag: "es-ES", quality: .standard)
+        voices.update([eloquence, monica, other])
+        #expect(voices.select("es-ES") == other)
+    }
+
     @Test func advertisedTagsAreReducedAndBounded() {
         var voices = SpeechVoices()
         let inventory = (0..<300).map { index in

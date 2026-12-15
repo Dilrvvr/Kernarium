@@ -71,7 +71,14 @@ final class SpeechRenderer: SpeechRendering {
     }
 
     nonisolated static func availableVoices() -> [SpeechVoice] {
-        AVSpeechSynthesisVoice.speechVoices().map { voice in
+        // One system lookup per language tag; the choice is never stored, as identifiers change.
+        var asked: Set<String> = []
+        var choices: [String: String] = [:]
+        return AVSpeechSynthesisVoice.speechVoices().map { voice in
+            if asked.insert(voice.language).inserted,
+               let choice = AVSpeechSynthesisVoice(language: voice.language)?.identifier {
+                choices[voice.language] = choice
+            }
             let quality: SpeechVoice.Quality
             switch voice.quality {
             case .premium: quality = .premium
@@ -80,7 +87,8 @@ final class SpeechRenderer: SpeechRendering {
             }
             return SpeechVoice(identifier: voice.identifier, tag: voice.language, quality: quality,
                                personal: voice.voiceTraits.contains(.isPersonalVoice),
-                               novelty: voice.voiceTraits.contains(.isNoveltyVoice))
+                               novelty: voice.voiceTraits.contains(.isNoveltyVoice),
+                               systemChoice: choices[voice.language] == voice.identifier)
         }
     }
 

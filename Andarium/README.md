@@ -420,7 +420,8 @@ show the end screen and require reopening the app.
   connection at once, so a pause does not end a stream that survives it.
   Android's own autosuspend raises no signal and is not covered.
 - **Speech.** An Android release that offers speech protocol version 1 can
-  render speech with installed host voices over vsock 5564. The app sends the
+  render speech with installed host voices over vsock 5564, speaking each
+  language with the voice the system picks for it. The app sends the
   synthesized samples back to Android for playback. A new virtual machine
   gets that engine as Android's default, once, shortly after a boot, after the
   device's speech check passed and while Android's choice is unset; one set up

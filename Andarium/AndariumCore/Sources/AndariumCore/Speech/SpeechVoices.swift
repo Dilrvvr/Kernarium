@@ -11,12 +11,16 @@ public struct SpeechVoice: Equatable, Sendable {
     public let tag: String
     public let quality: Quality
     public let eligible: Bool
+    /// The voice the system itself picks for this voice's language tag.
+    public let systemChoice: Bool
 
-    public init(identifier: String, tag: String, quality: Quality, personal: Bool = false, novelty: Bool = false) {
+    public init(identifier: String, tag: String, quality: Quality, personal: Bool = false, novelty: Bool = false,
+                systemChoice: Bool = false) {
         self.identifier = identifier
         self.tag = tag
         self.quality = quality
         eligible = !personal && !novelty
+        self.systemChoice = systemChoice
     }
 }
 
@@ -70,7 +74,8 @@ public struct SpeechVoices {
             }
             return (voice, 3)
         }.min {
-            ($0.1, -$0.0.quality.rawValue, $0.0.identifier) < ($1.1, -$1.0.quality.rawValue, $1.0.identifier)
+            ($0.1, -$0.0.quality.rawValue, $0.0.systemChoice ? 0 : 1, $0.0.identifier)
+                < ($1.1, -$1.0.quality.rawValue, $1.0.systemChoice ? 0 : 1, $1.0.identifier)
         }?.0
     }
 
