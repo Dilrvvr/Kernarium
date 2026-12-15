@@ -11,7 +11,9 @@
 
 # The bound of one listing of a search root, in seconds.
 BUILD_PROPERTY_LIST_LIMIT=1800
-# One run's scratch files, in the output directory, named by mktemp.
+# One run's scratch files, in the output directory: mktemp names them from the
+# run's own prefix, which the run makes before the first exists.
+BUILD_PROPERTY_SCRATCH=
 BUILD_PROPERTY_RAW=
 BUILD_PROPERTY_LIST=
 BUILD_PROPERTY_COUNT=0
@@ -121,7 +123,8 @@ list_property_files()
 # removal and the scan share this one rule.
 #
 # The caller runs it in a subshell: it sets that shell's EXIT trap, which removes
-# the run's private scratch files when the shell ends, a signal's end included.
+# the run's private scratch files when the shell ends, a signal's end included,
+# whether or not the shell had taken the name of a file mktemp had just made.
 each_stale_build_property()
 {
 	local scope=$1 out_dir=$2 product_dir=$3 number=$4 visit=$5
@@ -133,13 +136,16 @@ each_stale_build_property()
 	physical_path "$out_dir" || BUILD_PROPERTY_PHYSICAL=
 	out_physical=$BUILD_PROPERTY_PHYSICAL
 	[[ -n "$out_physical" ]] || fail "cannot resolve the output directory: $out_dir"
-	# The trap is set before either file exists, so no end of the shell leaves one.
+	# The trap is set before either file exists and removes by the prefix this run
+	# made, not by the names mktemp printed: a signal that lands after mktemp made
+	# a file and before the shell has its name finds the file all the same.
 	BUILD_PROPERTY_RAW=
 	BUILD_PROPERTY_LIST=
-	trap 'rm -f -- ${BUILD_PROPERTY_RAW:+"$BUILD_PROPERTY_RAW"} ${BUILD_PROPERTY_LIST:+"$BUILD_PROPERTY_LIST"}' EXIT
-	BUILD_PROPERTY_RAW=$(mktemp "$out_physical/.build-number-properties.XXXXXX") ||
+	BUILD_PROPERTY_SCRATCH="$out_physical/.build-number-properties.$$.$RANDOM"
+	trap 'rm -f -- "$BUILD_PROPERTY_SCRATCH".*' EXIT
+	BUILD_PROPERTY_RAW=$(mktemp "$BUILD_PROPERTY_SCRATCH.XXXXXX") ||
 		fail "cannot create a scratch file in $out_dir"
-	BUILD_PROPERTY_LIST=$(mktemp "$out_physical/.build-number-properties.XXXXXX") ||
+	BUILD_PROPERTY_LIST=$(mktemp "$BUILD_PROPERTY_SCRATCH.XXXXXX") ||
 		fail "cannot create a scratch file in $out_dir"
 	# Every root is checked before any is listed.
 	product_present=0
