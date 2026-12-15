@@ -308,12 +308,108 @@ struct RecoverySettingsTests {
         #expect(!fromDriver.contains("previous session"))
     }
 
+    /// What the log's work did, as a test's own stager records it.
+    private final class StagingCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onMain: [Bool] = []
+        func record(onMainThread: Bool) { lock.withLock { onMain.append(onMainThread) } }
+        var calls: [Bool] { lock.withLock { onMain } }
+    }
+
+    /// A collection that a restart overtakes is masked and written for nobody.
+    @Test func aCollectionThatOutlastsARestartIsNeitherMaskedNorWritten() async throws {
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
+        let staging = StagingCalls()
+        model.stageRecoveryLog = { inputs in
+            staging.record(onMainThread: Thread.isMainThread)
+            return try RecoveryLogStaging.stage(inputs)
+        }
+        var shared = 0
+        model.presentShare = { _, finished in
+            shared += 1
+            finished()
+            return true
+        }
+        var held: CheckedContinuation<Void, Never>?
+        driver.onRecoveryGuestLogs = { await withCheckedContinuation { held = $0 } }
+        model.saveRecoveryLog()
+        let operation = try #require(model.operation)
+        #expect(await eventually { held != nil })
+
+        model.restart()
+        held?.resume()
+        await operation.value
+
+        #expect(staging.calls.isEmpty, "the cancelled collection was masked and written")
+        #expect(shared == 0)
+        #expect(model.busy == nil)
+    }
+
+    /// Masking a full Recovery log and writing it is not the main actor's work, and the person
+    /// who asked gets the whole of it.
+    @Test func theLogIsMaskedAndWrittenOffTheMainThread() async throws {
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recovery-log-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let staging = StagingCalls()
+        model.stageRecoveryLog = { inputs in
+            staging.record(onMainThread: Thread.isMainThread)
+            var inputs = inputs
+            inputs.folder = folder
+            return try RecoveryLogStaging.stage(inputs)
+        }
+        // The size of a full log: the most the collection keeps of Recovery's own.
+        let line = "[  12.345678] healthd: battery l=95 fe80::1ff:fe23:4567:890a, 192.0.2.77; ok\n"
+        driver.recoveryLogs = RecoveryGuestLogs(
+            commandLine: "console=ttyAMA0", lastInstall: "ok",
+            recoveryLog: String(String(repeating: line, count: 300_000 / line.count).prefix(300_000)))
+        var written: URL?
+        var body: String?
+        model.presentShare = { url, finished in
+            written = url
+            body = try? String(contentsOf: url, encoding: .utf8)
+            finished()
+            return true
+        }
+        model.saveRecoveryLog()
+        #expect(await eventually { body != nil })
+
+        #expect(staging.calls == [false], "the log was staged on \(staging.calls.map { $0 ? "main" : "a worker" })")
+        #expect(written?.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL)
+        let text = try #require(body)
+        #expect(text.contains("Andarium Recovery Log"))
+        #expect(text.utf8.count > 200_000, "the log was cut to \(text.utf8.count) bytes")
+        #expect(!text.contains("fe80::1ff:fe23:4567:890a"), "an address of the guest stayed in the log")
+    }
+
+    /// The identifiers the log is masked with are read once, as the person asks.
+    @Test func theLogReadsTheGuestsIdentifiersOnce() async throws {
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
+        driver.sessionRecord = SessionRecord(
+            text: try recordText(state: "running", restarts: 0, output: "current recovery line"))
+        var body: String?
+        model.presentShare = { url, finished in
+            body = try? String(contentsOf: url, encoding: .utf8)
+            finished()
+            return true
+        }
+        let before = driver.identifierReads
+        model.saveRecoveryLog()
+        #expect(await eventually { body != nil })
+        #expect(try #require(body).contains("== Host Session Record =="))
+        #expect(driver.identifierReads - before == 1)
+    }
+
     /// A key as VoiceOver finds it: its label and where it is on the screen.
     private typealias KeyElement = (label: String, frame: CGRect)
 
-    /// The keys of `rootView` in the order VoiceOver reads them, hosted at `size` for as long as
-    /// `body` runs. The labels not in `labels` (the overlay's own) are left out, and a key that the
-    /// tree names twice is one.
+    /// The keys of `rootView` in the order VoiceOver reads them, once it has settled at `size`. The
+    /// labels not in `labels` (the overlay's own) are left out, and a key that the tree names twice
+    /// is one.
     private func keys(
         of rootView: some View, labelled labels: [String], size: CGSize = CGSize(width: 400, height: 600)
     ) async throws -> [KeyElement] {

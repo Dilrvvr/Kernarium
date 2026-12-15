@@ -1395,8 +1395,8 @@ final class AppModel {
     @ObservationIgnored var openAddress: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
     private var persistTask: Task<Void, Never>?
     /// The Android operation under way (a bug report, an install), which the
-    /// overlay's Cancel stops, and the run it belongs to.
-    private var operation: Task<Void, Never>?
+    /// overlay's Cancel stops, and the run it belongs to. A test waits on it.
+    private(set) var operation: Task<Void, Never>?
     private var operationEpoch = 0
     private var operationCancelled = false
     /// Looks after ADB over network while it is on.
@@ -2888,24 +2888,31 @@ final class AppModel {
         )
     }
 
-    /// Collects masked host and Recovery logs into a text file and shares it.
+    /// Makes the file of a Recovery log from what was read for it; a test puts its own here.
+    @ObservationIgnored var stageRecoveryLog: @Sendable (RecoveryLogInputs) throws -> URL = { try RecoveryLogStaging.stage($0) }
+
+    /// Collects masked host and Recovery logs into a text file and shares it. The main actor
+    /// reads the values once, as the person asks; masking and writing run on a worker, and not
+    /// at all for a collection that a restart or the run's end took over.
     func saveRecoveryLog() {
         guard busy == nil, case .running(.recovery) = phase,
               capabilities.offersRecoveryLog(in: .recovery)
         else { return }
-        let appVersion = system.appVersion
-        let systemInfo = system
-        let containers = diagnosticsContainers
         let identifiers = driver?.guestIdentifiers() ?? .none
-        let hostRecordText = currentRecoverySessionRecordText()
+        let inputs = RecoveryLogInputs(
+            appVersion: system.appVersion, system: system, hostRecord: currentRecoverySessionRecord(),
+            guestLogs: RecoveryGuestLogs(), containers: diagnosticsContainers, identifiers: identifiers,
+            folder: BugReportStaging.directory)
+        let stage = stageRecoveryLog
         runOperation(
             BusyState(
                 title: String(localized: "Saving recovery log"),
                 detail: String(localized: "Collecting logs from Recovery\u{2026}"),
                 progress: nil),
             failure: Self.recoveryLogFailure,
-            { [driver] _ in
-                let guestLogs = if let driver {
+            { [driver, inputs] _ in
+                var inputs = inputs
+                inputs.guestLogs = if let driver {
                     await driver.recoveryGuestLogs()
                 } else {
                     RecoveryGuestLogs(
@@ -2913,16 +2920,12 @@ final class AppModel {
                         lastInstall: "/cache/recovery/last_install",
                         recoveryLog: "Starting recovery...\nReady.")
                 }
-                let report = RecoveryLogReport.text(
-                    appVersion: appVersion, system: systemInfo, sessionRecord: hostRecordText,
-                    guestLogs: guestLogs, containers: containers, identifiers: identifiers)
-                try FileManager.default.createDirectory(at: BugReportStaging.directory, withIntermediateDirectories: true)
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.dateFormat = "yyyyMMdd-HHmmss"
-                let file = BugReportStaging.directory.appendingPathComponent(
-                    "recovery-log-\(formatter.string(from: Date())).txt")
-                try Data(report.utf8).write(to: file, options: .atomic)
+                // A restart or the run's end that came during the collection took the operation
+                // over: nothing is masked or written for it.
+                try Task.checkCancellation()
+                let file = try await Task.detached(priority: .userInitiated) { [inputs] in
+                    try stage(inputs)
+                }.value
                 if Task.isCancelled {
                     try? FileManager.default.removeItem(at: file)
                     throw CancellationError()
@@ -2936,7 +2939,7 @@ final class AppModel {
     /// The record of the boot under way as the Recovery log gives it: one reading of it, bound to
     /// this boot by `BootRecordBinding`, from the file and else from the runtime's own record, and
     /// only while it says the guest is running.
-    private func currentRecoverySessionRecordText() -> String? {
+    private func currentRecoverySessionRecord() -> SessionRecord? {
         guard let bootRecord else { return nil }
         var record = diagnosticsDirectory.flatMap {
             bootRecord.read(at: $0.appendingPathComponent(BugReportAttachments.sessionRecord)).record
@@ -2945,8 +2948,7 @@ final class AppModel {
             record = driver?.currentSessionRecord().flatMap { bootRecord.current(.present($0)).record }
         }
         guard let record, record.running else { return nil }
-        return RecoveryLogReport.sessionSection(
-            record, containers: diagnosticsContainers, identifiers: driver?.guestIdentifiers() ?? .none)
+        return record
     }
 
     /// Starts the guest in `mode`. Start on an update that did not finish

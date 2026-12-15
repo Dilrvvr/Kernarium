@@ -63,7 +63,12 @@ final class StubDriver: RuntimeDriver {
     func measuredUsedBytes() -> UInt64 { diskUsedBytes }
     /// The values that tell this installation apart, as a run's driver knows them.
     var identifiers = GuestIdentifiers.none
-    func guestIdentifiers() -> GuestIdentifiers { identifiers }
+    /// How many times the model read them.
+    private(set) var identifierReads = 0
+    func guestIdentifiers() -> GuestIdentifiers {
+        identifierReads += 1
+        return identifiers
+    }
     /// How many times the model asked to stop the start under way.
     private(set) var guestStops = 0
     func stopGuest() { guestStops += 1 }
@@ -530,8 +535,11 @@ final class StubDriver: RuntimeDriver {
         if let powerOffError { throw powerOffError }
         return powerOffOutcome
     }
+    /// Holds the collection of Recovery's logs, as one that outlasts a restart.
+    var onRecoveryGuestLogs: (@MainActor () async -> Void)?
     func recoveryGuestLogs() async -> RecoveryGuestLogs {
-        recoveryLogs
+        await onRecoveryGuestLogs?()
+        return recoveryLogs
     }
     func localNetworkAddress() -> String? { address }
     /// Runs after the model has read whether the listener is open: the last
