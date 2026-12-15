@@ -1632,11 +1632,9 @@ class UnfinishedBootTests(LifecycleHarness):
     def test_a_hang_that_root_setup_reads_as_silence_is_the_guests(self) -> None:
         # The setup then fails as a missing button or a refusal would.
         button = runner.rooted.Failure("no OK button")
-        silent = runner.boot_android.LauncherError("cannot provision the guest")
         for label, hang, failure, category, reason in (
             ("app", "am start", button, "guest", "no OK button"),
             ("events", " -c ", None, "guest", "did not enable"),
-            ("provision", None, silent, "guest", "cannot provision"),
             ("button", None, button, "harness", "no OK button"),
         ):
             pending = {"hang": hang, "failure": failure}
@@ -1660,6 +1658,39 @@ class UnfinishedBootTests(LifecycleHarness):
                 mock.patch.object(runner.rooted, "grant_shell_su", lambda _app: "uid=0"),
             ):
                 self.unfinished(label, {}, category, reason, prepare=runner.prepare_timer_trace)
+
+    def test_a_guest_silent_under_root_setups_provisioning_is_the_guests(self) -> None:
+        # Provisioning has its own adb, so no hang is noted: only the class of
+        # what root setup raises tells that it was the launcher's provisioning.
+        prepare = runner.prepare_timer_trace
+        provision = runner.rooted.boot_android.provision_guest
+        provisioning = runner.boot_android.android_provision
+        boots: list = []
+
+        def silent(_adb, _serial):
+            def shell(command: str) -> str:
+                raise subprocess.TimeoutExpired(["adb", "shell", command], 60)
+
+            return shell
+
+        def first_setup_meets_silence(guest, release) -> None:
+            boots.append(release)
+            if len(boots) > 1:
+                return
+            with (
+                mock.patch.object(runner.rooted.boot_android, "provision_guest", provision),
+                mock.patch.object(provisioning, "adb_shell", silent),
+                mock.patch.object(provisioning, "REACH_LIMIT_SECONDS", 0),
+            ):
+                prepare(guest, release)
+
+        self.unfinished(
+            "silent",
+            {},
+            "guest",
+            "setting up root: cannot provision the guest",
+            prepare=first_setup_meets_silence,
+        )
 
     def test_a_traced_run_that_ends_before_the_probe_is_the_guests(self) -> None:
         dropped = SimpleNamespace(returncode=1, stdout="error: closed\n")

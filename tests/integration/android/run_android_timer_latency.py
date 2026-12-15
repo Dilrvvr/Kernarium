@@ -68,6 +68,9 @@ import slot_ports  # noqa: E402
 import timer_latency  # noqa: E402
 
 boot_android = home.boot_android
+# Root setup's module loads the launcher's source a second time, with classes of
+# its own.  One module serves both, so that a boot catches what setup raises.
+rooted.boot_android = boot_android
 Failure = home.Failure
 
 PROBE_PATH = "/data/local/tmp/timer-latency"
