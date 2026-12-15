@@ -5,6 +5,7 @@ import AndariumCore
 import AndariumCoreTestSupport
 import AVFoundation
 import Foundation
+import Synchronization
 import Testing
 import UIKit
 @testable import Andarium
@@ -16,13 +17,31 @@ final class VoiceOverSynthesizer: SpeechSynthesizing {
     var chosen: String
     var level: Float = 1
     var hold = false
+    /// Voices that render as another one, as a compact voice does where a better version of it is installed.
+    var rendersAs: [String: String] = [:]
+    /// Runs as each render begins, before it produces anything.
+    var onWrite: (() -> Void)?
     private(set) var writes: [(voice: String, assistive: Bool)] = []
     private(set) var stops = 0
+    /// The callback of each render that was held back.
+    private(set) var held: [@Sendable (AVAudioBuffer) -> Void] = []
 
     init(chosen: String) { self.chosen = chosen }
 
     static func utterance(_ identifier: String, _ assistive: Bool) -> AVSpeechUtterance? {
         AVSpeechUtterance(string: "\(identifier)|\(assistive)")
+    }
+
+    static func buffer(frames: AVAudioFrameCount, seed: Int, scale: Float = 1) -> AVAudioPCMBuffer {
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 22_050, channels: 1, interleaved: false)!
+        let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(frames, 1))!
+        pcm.frameLength = frames
+        let samples = pcm.int16ChannelData![0]
+        for index in 0..<Int(frames) {
+            let phase = Double(index) * Double(100 + seed % 400) / 22_050 * 2 * .pi
+            samples[index] = Int16(8_000 * Double(scale) * (sin(phase) + 0.5 * sin(phase * Double(2 + seed % 5))))
+        }
+        return pcm
     }
 
     func write(
@@ -32,26 +51,35 @@ final class VoiceOverSynthesizer: SpeechSynthesizing {
         let parts = utterance.speechString.split(separator: "|").map(String.init)
         let assistive = parts[1] == "true"
         writes.append((parts[0], assistive))
-        guard !hold else { return }
-        let voice = assistive ? chosen : parts[0]
-        let scale = assistive ? level : 1
-        let seed = voice.unicodeScalars.reduce(7) { ($0 * 31 + Int($1.value)) % 9973 }
-        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 22_050, channels: 1, interleaved: false)!
-        let frames: AVAudioFrameCount = 2_000
-        let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
-        pcm.frameLength = frames
-        let samples = pcm.int16ChannelData![0]
-        for index in 0..<Int(frames) {
-            let phase = Double(index) * Double(100 + seed % 400) / 22_050 * 2 * .pi
-            samples[index] = Int16(8_000 * Double(scale) * (sin(phase) + 0.5 * sin(phase * Double(2 + seed % 5))))
+        onWrite?()
+        guard !hold else {
+            held.append(buffer)
+            return
         }
-        buffer(pcm)
-        let end = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
-        end.frameLength = 0
-        buffer(end)
+        let voice = assistive ? chosen : (rendersAs[parts[0]] ?? parts[0])
+        let seed = voice.unicodeScalars.reduce(7) { ($0 * 31 + Int($1.value)) % 9973 }
+        buffer(Self.buffer(frames: 2_000, seed: seed, scale: assistive ? level : 1))
+        buffer(Self.buffer(frames: 0, seed: 0))
     }
 
     func stop() { stops += 1 }
+}
+
+/// Sleeps that last until the test opens them, and remember what they were asked to wait for.
+final class FollowerSleepGate: Sendable {
+    private struct State {
+        var requested: [Duration] = []
+        var open = false
+    }
+
+    private let state = Mutex(State())
+    var requested: [Duration] { state.withLock { $0.requested } }
+    func open() { state.withLock { $0.open = true } }
+
+    func sleep(_ duration: Duration) async throws {
+        state.withLock { $0.requested.append(duration) }
+        while !state.withLock({ $0.open }) { try await Task.sleep(for: .milliseconds(2)) }
+    }
 }
 
 @MainActor
@@ -60,16 +88,32 @@ final class FollowerRig {
     var running = true
     var phoneLanguage = "en-US"
     private(set) var changes: [String?] = []
+    private(set) var made = 0
     private(set) var follower: SpeechVoiceFollower!
 
-    init(chosen: String, timeout: Duration = .seconds(3)) {
+    init(
+        chosen: String, timeout: Duration = .seconds(3), gate: FollowerSleepGate? = nil,
+        retryDelay: Duration = .seconds(60),
+        matches: (@Sendable ([Float], [Float]) -> Bool)? = nil
+    ) {
         synth = VoiceOverSynthesizer(chosen: chosen)
-        follower = SpeechVoiceFollower(
-            environment: .init(
-                makeSynthesizer: { [synth] in synth }, voiceOverRunning: { [weak self] in self?.running ?? false },
-                phoneLanguage: { [weak self] in self?.phoneLanguage ?? "" }, sleep: { _ in }, renderTimeout: timeout,
-                utterance: VoiceOverSynthesizer.utterance))
+        var environment = SpeechVoiceFollower.Environment(
+            makeSynthesizer: { [synth, weak self] in
+                self?.made += 1
+                return synth
+            }, voiceOverRunning: { [weak self] in self?.running ?? false },
+            phoneLanguage: { [weak self] in self?.phoneLanguage ?? "" },
+            sleep: { [gate] in try await gate?.sleep($0) }, renderTimeout: timeout, retryDelay: retryDelay,
+            utterance: VoiceOverSynthesizer.utterance)
+        if let matches { environment.matches = matches }
+        follower = SpeechVoiceFollower(environment: environment)
         follower.onChange = { [weak self] in self?.changes.append($0) }
+    }
+
+    /// The voices are installed and the guest's speech engine is paired and idle.
+    func start(_ voices: [SpeechVoice]) {
+        follower.update(voices: voices)
+        follower.setIdle(true)
     }
 }
 
@@ -91,9 +135,14 @@ struct SpeechVoiceFollowerTests {
     private var inventory: [SpeechVoice] { [reed, zed, tingting, samantha, alex] }
 
     private func settled(_ rig: FollowerRig) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while rig.follower.scanning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try await until { rig.follower.settled }
         try #require(!rig.follower.scanning)
+    }
+
+    private func until(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(condition())
     }
 
     @Test func planRendersTheSystemsChoiceFirstSkipsEloquenceAndReferencesAnotherLanguage() throws {
@@ -168,7 +217,7 @@ struct SpeechVoiceFollowerTests {
     func findsTheVoiceVoiceOverChoseAtAnyVolume(level: Float) async throws {
         let rig = FollowerRig(chosen: "zed")
         rig.synth.level = level
-        rig.follower.refresh(voices: inventory)
+        rig.start(inventory)
         try await settled(rig)
         #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
         let writes = rig.synth.writes.map { "\($0.voice):\($0.assistive)" }
@@ -176,89 +225,225 @@ struct SpeechVoiceFollowerTests {
         #expect(writes == ["tingting:true", "samantha:false", "alex:false", "zed:false"])
     }
 
-    @Test func aSearchThatRanToItsEndStandsUntilItIsAskedAgain() async throws {
-        let rig = FollowerRig(chosen: "zed")
-        rig.follower.refresh(voices: inventory)
+    @Test func aMatchThatIsNotTheLastCandidateStillRendersTheRest() async throws {
+        let rig = FollowerRig(chosen: "samantha")
+        rig.start(inventory)
         try await settled(rig)
-        let renders = rig.synth.writes.count
-        rig.follower.refresh(voices: inventory, force: false)
-        #expect(!rig.follower.scanning && rig.synth.writes.count == renders && rig.follower.found == "zed")
-        rig.follower.refresh(voices: inventory)
-        try await settled(rig)
-        #expect(rig.synth.writes.count == 2 * renders && rig.follower.found == "zed")
+        #expect(rig.follower.found == "samantha")
+        #expect(rig.synth.writes.map(\.voice) == ["tingting", "samantha", "alex", "zed"])
     }
 
-    @Test func aSearchThatWasInterruptedStartsAgainWithoutForce() async throws {
+    @Test func twoMatchesAreOneVoiceAtTwoQualitiesOrNoMatch() async throws {
+        let compact = Self.voice("com.apple.voice.compact.en-US.Zoe", "en-US")
+        let premium = Self.voice("com.apple.voice.premium.en-US.Zoe", "en-US", quality: .premium)
+        let enhanced = Self.voice("com.apple.voice.enhanced.en-US.Zoe", "en-US", quality: .enhanced)
+        let other = Self.voice("com.apple.voice.compact.en-US.Evan", "en-US")
+        let otherPremium = Self.voice("com.apple.voice.premium.en-US.Evan", "en-US", quality: .premium)
+        func choice(_ matched: [SpeechVoice], among all: [SpeechVoice]) -> String? {
+            SpeechVoiceFollower.choice(matched.map(\.identifier), among: all)
+        }
+        let all = [compact, enhanced, premium, other, otherPremium, tingting]
+        #expect(choice([], among: all) == nil)
+        #expect(choice([other], among: all) == other.identifier)
+        // A compact and a premium version of one voice that both match: the better one.
+        #expect(choice([compact, premium], among: all) == premium.identifier)
+        #expect(choice([premium, compact, enhanced], among: all) == premium.identifier)
+        // Two voices, or two versions of one at the same quality, are no match.
+        #expect(choice([compact, other], among: all) == nil)
+        #expect(choice([compact, premium, other], among: all) == nil)
+        #expect(choice([compact, otherPremium], among: all) == nil)
+        let renamed = Self.voice("com.apple.voice.default.en-US.Zoe", "en-US")
+        #expect(choice([compact, renamed], among: all + [renamed]) == nil)
+        let elsewhere = Self.voice("com.apple.voice.premium.en-GB.Zoe", "en-GB", quality: .premium)
+        #expect(choice([compact, elsewhere], among: all + [elsewhere]) == nil)
+    }
+
+    @Test func aCompactAndAPremiumVersionOfTheChosenVoiceBothMatchAndThePremiumOneIsFollowed() async throws {
+        let compact = Self.voice("com.apple.voice.compact.en-US.Zoe", "en-US")
+        let premium = Self.voice("com.apple.voice.premium.en-US.Zoe", "en-US", quality: .premium)
+        let rig = FollowerRig(chosen: premium.identifier)
+        // The system renders the compact voice with its premium version where both are installed.
+        rig.synth.rendersAs[compact.identifier] = premium.identifier
+        rig.start([compact, premium, samantha, tingting])
+        try await settled(rig)
+        #expect(rig.follower.found == premium.identifier)
+        // Two different voices that sound alike are no match.
+        let same = FollowerRig(chosen: "alex")
+        same.synth.rendersAs["zed"] = "alex"
+        same.start(inventory)
+        try await settled(same)
+        #expect(same.follower.found == nil && same.changes.isEmpty)
+    }
+
+    @Test func aSearchThatRanToItsEndStandsUntilSomethingCouldHaveChangedTheChoice() async throws {
         let rig = FollowerRig(chosen: "zed")
-        rig.follower.refresh(voices: inventory)
+        rig.start(inventory)
         try await settled(rig)
         let renders = rig.synth.writes.count
-        // A search that began after the finished one and never ended leaves nothing to stand.
-        rig.synth.hold = true
-        rig.follower.refresh(voices: inventory)
-        rig.follower.stop()
-        rig.synth.hold = false
-        rig.follower.refresh(voices: inventory, force: false)
+        // The guest speaking and going quiet again, and the same voices announced again, change nothing.
+        rig.follower.setIdle(false)
+        rig.follower.setIdle(true)
+        rig.follower.update(voices: Array(inventory.reversed()))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!rig.follower.scanning && rig.synth.writes.count == renders && rig.follower.found == "zed")
+        // VoiceOver, the foreground or a closed connection may have changed it: the voice is withdrawn at once
+        // and found again by the next search.
+        rig.follower.invalidate()
+        #expect(rig.follower.found == nil && rig.changes == ["zed", nil])
         try await settled(rig)
-        #expect(rig.synth.writes.count >= 2 * renders && rig.follower.found == "zed")
+        #expect(rig.synth.writes.count == 2 * renders && rig.follower.found == "zed")
+        #expect(rig.changes == ["zed", nil, "zed"])
+        // A new set of voices is a new search too.
+        rig.follower.update(voices: inventory + [Self.voice("another", "en-US")])
+        #expect(rig.follower.found == nil)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed")
+    }
+
+    @Test func aSearchThatWasInterruptedStartsAgainWhenTheGuestIsIdleAgain() async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { rig.synth.writes.count == 1 }
+        rig.synth.hold = false
+        rig.follower.setIdle(false)
+        #expect(rig.synth.stops == 1 && !rig.follower.scanning && !rig.follower.settled)
+        rig.follower.setIdle(false)
+        #expect(rig.synth.stops == 1)
+        rig.follower.setIdle(true)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
     }
 
     @Test func aChoiceNoCandidateMatchesLeavesTheSystemsVoice() async throws {
         for chosen in ["com.apple.eloquence.en-US.Reed", "elsewhere"] {
             let rig = FollowerRig(chosen: chosen)
-            rig.follower.refresh(voices: inventory)
+            rig.start(inventory)
             try await settled(rig)
             #expect(rig.follower.found == nil && rig.changes.isEmpty)
             #expect(!rig.synth.writes.map(\.voice).contains("com.apple.eloquence.en-US.Reed"))
         }
     }
 
-    @Test func voiceOverOffRendersNothingAndWithdrawsTheChoice() async throws {
+    @Test func voiceOverOffRendersNothingAndWithdrawsTheChoiceAtOnce() async throws {
         let rig = FollowerRig(chosen: "zed")
         rig.running = false
-        rig.follower.refresh(voices: inventory)
+        rig.start(inventory)
+        try await settled(rig)
         #expect(rig.synth.writes.isEmpty && rig.follower.found == nil)
         rig.running = true
-        rig.follower.refresh(voices: inventory)
-        try await settled(rig)
-        #expect(rig.follower.found == "zed")
+        rig.follower.invalidate()
+        try await until { rig.follower.found == "zed" }
         let renders = rig.synth.writes.count
         rig.running = false
-        rig.follower.refresh(voices: inventory)
-        #expect(rig.follower.found == nil && rig.changes == ["zed", nil])
+        rig.follower.invalidate()
+        #expect(rig.follower.found == nil && rig.changes == ["zed", nil] && rig.follower.settled)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(rig.synth.writes.count == renders)
     }
 
-    @Test func aRequestForSpeechStopsTheScanAndItStartsAgainAfterAQuietWhile() async throws {
-        let rig = FollowerRig(chosen: "zed")
-        rig.synth.hold = true
-        rig.follower.refresh(voices: inventory)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while rig.synth.writes.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(rig.synth.writes.count == 1)
-        rig.synth.hold = false
-        rig.follower.abandon()
-        #expect(rig.synth.stops == 1 && !rig.follower.scanning && rig.follower.found == nil)
-        // The interrupted render published nothing; the scan that follows the quiet does.
-        while rig.follower.found == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
+    @Test func theSearchBeginsOnlyAfterAQuietWhileOfAnIdleGuestAndAnyRequestCancelsIt() async throws {
+        let gate = FollowerSleepGate()
+        let rig = FollowerRig(chosen: "zed", gate: gate)
+        // Not idle: nothing waits and nothing renders, however the voices and VoiceOver change.
+        rig.follower.update(voices: inventory)
+        rig.follower.invalidate()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(gate.requested.isEmpty && rig.synth.writes.isEmpty)
+        rig.follower.setIdle(true)
+        try await until { gate.requested.count == 1 }
+        #expect(gate.requested == [.seconds(2)] && rig.synth.writes.isEmpty)
+        // A request ends the wait, and the wait starts over when the guest is idle again.
+        rig.follower.setIdle(false)
+        rig.follower.setIdle(true)
+        try await until { gate.requested.count == 2 }
+        #expect(gate.requested == [.seconds(2), .seconds(2)] && rig.synth.writes.isEmpty)
+        gate.open()
+        try await settled(rig)
+        #expect(rig.follower.found == "zed")
     }
 
-    @Test func aRenderThatNeverEndsOrFailsLeavesTheSystemsVoice() async throws {
-        let rig = FollowerRig(chosen: "zed", timeout: .milliseconds(50))
-        rig.synth.hold = true
-        rig.follower.refresh(voices: inventory)
+    @Test func theComparisonRunsOffTheMainActor() async throws {
+        let onMain = Mutex<[Bool]>([])
+        let rig = FollowerRig(chosen: "zed") { reference, other in
+            onMain.withLock { $0.append(Thread.isMainThread) }
+            return SpeechVoiceFollower.matches(reference, other)
+        }
+        rig.start(inventory)
         try await settled(rig)
-        #expect(rig.follower.found == nil && rig.synth.writes.count == 1)
+        #expect(rig.follower.found == "zed")
+        #expect(onMain.withLock { $0 } == [false, false, false])
+    }
+
+    @Test func aRenderThatNeverEndsStopsAndForgetsItsSynthesizerAndTriesAgainLaterButNotForever() async throws {
+        let gate = FollowerSleepGate()
+        let rig = FollowerRig(chosen: "zed", timeout: .milliseconds(30), gate: gate, retryDelay: .seconds(61))
+        rig.synth.hold = true
+        gate.open()
+        rig.start(inventory)
+        try await until { rig.follower.settled }
+        // Three attempts, each on a synthesizer of its own that was stopped, and then the system's voice stands.
+        #expect(rig.follower.found == nil && rig.synth.writes.count == SpeechVoiceFollower.attempts)
+        #expect(rig.made == SpeechVoiceFollower.attempts && rig.synth.stops == SpeechVoiceFollower.attempts)
+        #expect(gate.requested.filter { $0 == .seconds(61) }.count == SpeechVoiceFollower.attempts - 1)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(rig.synth.writes.count == SpeechVoiceFollower.attempts)
+        // Something that could change the choice starts it again.
+        rig.synth.hold = false
+        rig.follower.invalidate()
+        try await until { rig.follower.found == "zed" }
+        #expect(rig.made == SpeechVoiceFollower.attempts + 1)
+    }
+
+    @Test func withoutInstalledVoicesThereIsNothingToSearch() async throws {
         let missing = FollowerRig(chosen: "zed")
-        missing.follower.refresh(voices: [])
+        missing.follower.setIdle(true)
+        missing.follower.update(voices: [])
         #expect(missing.follower.found == nil && missing.synth.writes.isEmpty && !missing.follower.scanning)
+    }
+
+    @Test func aMemoryWarningOrAReleaseDropsTheSynthesizerAndTheSearchStartsAgain() async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { rig.synth.writes.count == 1 }
+        rig.follower.drop()
+        #expect(rig.synth.stops == 1 && !rig.follower.scanning && !rig.follower.settled)
+        // The guest is still idle: the search begins again, on a synthesizer made for it.
+        rig.synth.hold = false
+        rig.follower.setIdle(true)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.made == 2)
+        // A finished search keeps its result when the synthesizer goes, and asks for a new one only for a new search.
+        rig.follower.drop()
+        #expect(rig.follower.found == "zed" && rig.synth.stops == 1)
+        rig.follower.invalidate()
+        try await settled(rig)
+        #expect(rig.made == 3 && rig.follower.found == "zed")
+    }
+
+    @Test func callbacksOfAStoppedRenderNeverReachTheNextOne() async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { rig.synth.held.count == 1 }
+        let stale = rig.synth.held[0]
+        rig.follower.setIdle(false)
+        rig.synth.hold = false
+        // Each render of the next search is told of the stopped one's late buffers as it begins.
+        rig.synth.onWrite = {
+            stale(VoiceOverSynthesizer.buffer(frames: 1_500, seed: 5, scale: 0.7))
+            stale(VoiceOverSynthesizer.buffer(frames: 0, seed: 0))
+        }
+        rig.follower.setIdle(true)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
     }
 
     @Test func theChoiceStaysInMemory() async throws {
         let canary = "voice-\(UUID().uuidString)"
         let rig = FollowerRig(chosen: canary)
-        rig.follower.refresh(voices: [Self.voice(canary, "en-US", choice: true), tingting])
+        rig.start([Self.voice(canary, "en-US", choice: true), tingting])
         try await settled(rig)
         #expect(rig.follower.found == canary)
         #expect(!String(describing: UserDefaults.standard.dictionaryRepresentation()).contains(canary))

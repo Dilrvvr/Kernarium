@@ -166,6 +166,10 @@ public final class SpeechSession {
 
     public var isPaired: Bool { phase == .paired }
     public var isAwaitingVoice: Bool { awaitingVoice != nil }
+    /// Android's speech engine has paired and nothing is rendered, awaited or queued for it.
+    public var isIdle: Bool {
+        isAvailable && active == nil && prewarm == nil && awaitingVoice == nil && queuedPrewarm.isEmpty
+    }
     public var pendingPCMBytes: Int { active?.pending.count ?? 0 }
 
     public var deadline: TimeInterval? {

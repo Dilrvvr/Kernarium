@@ -422,8 +422,14 @@ show the end screen and require reopening the app.
 - **Speech.** An Android release that offers speech protocol version 1 can
   render speech with installed host voices over vsock 5564, speaking each
   language with the voice the system picks for it, or with the voice a
-  person chose in VoiceOver for text in that voice's language. Android's
-  rate stays in charge. The app sends the synthesized samples back to
+  person chose in VoiceOver for text in that voice's language and script.
+  Finding that voice is best effort: while Android's engine is paired and
+  idle, hidden renders of one phrase with and without VoiceOver's settings pick
+  out the voice of the phone's language that VoiceOver speaks with. VoiceOver
+  off, no match, two voices that match and are not one voice, or an error leaves
+  the system's choice. The result is kept in memory only and withdrawn when
+  VoiceOver, the foreground, the installed voices or the connection change.
+  Android's rate stays in charge. The app sends the synthesized samples back to
   Android for playback. A new virtual machine
   gets that engine as Android's default, once, shortly after a boot, after the
   device's speech check passed and while Android's choice is unset; one set up

@@ -859,6 +859,42 @@ struct SpeechSessionTests {
         #expect(rig.fake.tokens.count == 12)
     }
 
+    /// The host's own searches (for the voice a person chose in VoiceOver) wait for this: Android's speech engine has
+    /// paired, and nothing is rendered, awaited or queued for it.
+    @Test func theSessionIsIdleOnlyOncePairedAndWithNothingToRenderOrToWaitFor() throws {
+        let rig = Environment()
+        rig.delayInventory = true
+        let session = rig.makeSession(generation: 1, work: SpeechHostResources())
+        #expect(!session.isPaired && !session.isIdle)
+        try input(.helloGuest(major: 1, minor: 1, window: 32768), session, generation: 0)
+        // The hello came, and the voices have not: not paired yet.
+        #expect(!session.isPaired && !session.isIdle)
+        rig.deliverInventory()
+        session.poll()
+        #expect(session.isPaired && session.isIdle)
+        // A chunk being rendered, then a pre-warm in flight, each end it.
+        try speak(1, session)
+        #expect(!session.isIdle)
+        rig.fake.emit(.pcm(Data([1, 0]), nonSilent: true))
+        rig.fake.emit(.finished)
+        #expect(session.isIdle)
+        rig.stallPrewarm = true
+        try input(.prewarm(["en-US"]), session)
+        #expect(!session.isIdle)
+        rig.now = 30
+        session.poll()
+        #expect(session.isIdle)
+        // No speech while another app records.
+        rig.recording = true
+        session.recordingChanged()
+        #expect(!session.isIdle)
+        rig.recording = false
+        session.recordingChanged()
+        #expect(session.isIdle)
+        session.close()
+        #expect(!session.isIdle)
+    }
+
     /// A batch whose renders fail is not tried again at once, and not after the usual two minutes either.
     @Test func aKeepWarmBatchThatFailsWaitsBeforeItTriesAgain() throws {
         let rig = Environment()

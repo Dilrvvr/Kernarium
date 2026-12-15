@@ -268,6 +268,152 @@ final class SpeechBridgeTests {
         #expect(synth.writes.isEmpty && synth.stops == 0)
     }
 
+    @MainActor
+    private final class FollowRun {
+        let guest = FakeSpeechGuest()
+        let renderer = FakeSpeechRenderer()
+        let synth: VoiceOverSynthesizer
+        let notifications = NotificationCenter()
+        let work: SpeechHostResources
+        var running = true
+        var offset: TimeInterval = 0
+        private(set) var made = 0
+        private(set) var bridge: SpeechBridge!
+
+        init(chosen: String = "limu", work: SpeechHostResources? = nil) {
+            synth = VoiceOverSynthesizer(chosen: chosen)
+            self.work = work ?? SpeechHostResources()
+            renderer.onRender = { [weak renderer] text, _, _ in
+                if text == "1." {
+                    renderer?.emit(.pcm(Data([1, 0]), nonSilent: true))
+                    renderer?.emit(.finished)
+                }
+            }
+            bridge = SpeechBridge(
+                opener: guest, renderer: renderer, work: self.work, center: notifications,
+                now: { [weak self] in SpeechClock.now() + (self?.offset ?? 0) }, recording: { false },
+                voiceList: { [FakeSpeechVoices.english, Self.tingting, Self.limu] },
+                follow: .init(
+                    makeSynthesizer: { [weak self] in
+                        self?.made += 1
+                        return self?.synth ?? VoiceOverSynthesizer(chosen: "")
+                    }, voiceOverRunning: { [weak self] in self?.running ?? false }, phoneLanguage: { "zh-CN" },
+                    sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+        }
+
+        static let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        static let limu = SpeechVoice(identifier: "limu", tag: "zh-CN", quality: .standard)
+        var renders: Int { renderer.tokens.count + synth.writes.count }
+    }
+
+    @Test func theSearchForTheVoiceBeginsOnlyOnceAndroidsSpeechEnginePaired() async throws {
+        let run = FollowRun()
+        run.bridge.setAskable(true)
+        run.bridge.guestWillStart()
+        defer { run.bridge.end() }
+        // The relay accepts before any engine is behind it, as it does for an install on eSpeak: nothing renders.
+        let silent = try await connect(run.guest)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(run.renders == 0 && run.made == 0 && run.work.voices.followed == nil)
+        #expect(run.bridge.generation == nil)
+        // The engine's hello is the pairing, and the search follows it.
+        _ = try await pair(silent)
+        try await until { run.work.voices.followed == "limu" }
+        #expect(run.made == 1 && !run.synth.writes.isEmpty)
+    }
+
+    @Test func aNewBridgeOnTheSameResourcesStartsWithoutTheVoiceTheLastOneFound() async throws {
+        let first = FollowRun()
+        first.bridge.setAskable(true)
+        first.bridge.guestWillStart()
+        let peer = try await connect(first.guest)
+        _ = try await pair(peer)
+        try await until { first.work.voices.followed == "limu" }
+        first.bridge.end()
+        #expect(first.work.voices.followed == nil)
+        // Even a choice that was left behind does not outlive the bridge that made it.
+        first.work.voices.follow("limu")
+        let second = FollowRun(chosen: "tingting", work: first.work)
+        #expect(second.work.voices.followed == nil)
+        second.bridge.setAskable(true)
+        second.bridge.guestWillStart()
+        defer { second.bridge.end() }
+        let again = try await connect(second.guest)
+        #expect(second.work.voices.followed == nil)
+        _ = try await pair(again)
+        try await until { second.work.voices.followed == "tingting" }
+        #expect(!second.synth.writes.isEmpty)
+        withExtendedLifetime(peer) {}
+    }
+
+    @Test func theVoiceIsWithdrawnWhileTheGuestIsAwayAndFoundAgainByTheNextEngine() async throws {
+        let run = FollowRun()
+        run.bridge.setAskable(true)
+        run.bridge.guestWillStart()
+        defer { run.bridge.end() }
+        let peer = try await connect(run.guest)
+        _ = try await pair(peer)
+        try await until { run.work.voices.followed == "limu" }
+        // A pause closes the connection. The voice VoiceOver speaks with may change while the app is away.
+        run.bridge.setAskable(false)
+        try await until { run.work.voices.followed == nil }
+        run.synth.chosen = "tingting"
+        run.notifications.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        let renders = run.synth.writes.count
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(run.work.voices.followed == nil && run.synth.writes.count == renders)
+        run.bridge.setAskable(true)
+        let next = try await connect(run.guest)
+        _ = try await pair(next)
+        try await until { run.work.voices.followed == "tingting" }
+        withExtendedLifetime(peer) {}
+    }
+
+    @Test func noSearchRunsBesideSpeechAndItStartsAgainWhenSpeechEnds() async throws {
+        let run = FollowRun()
+        run.bridge.setAskable(true)
+        run.bridge.guestWillStart()
+        defer { run.bridge.end() }
+        let peer = try await connect(run.guest)
+        let generation = try await pair(peer)
+        try await until { run.work.voices.followed == "limu" }
+        let renders = run.synth.writes.count
+        try peer.speak(generation, request: 1)
+        _ = try await peer.read()
+        // The app returns to the foreground while a chunk renders: the voice is withdrawn and nothing renders.
+        run.notifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(run.work.voices.followed == nil && run.synth.writes.count == renders && run.synth.stops == 0)
+        run.renderer.emit(.pcm(Data([1, 0]), nonSilent: true))
+        run.renderer.emit(.finished)
+        _ = try await peer.read()
+        _ = try await peer.read()
+        try await until { run.work.voices.followed == "limu" }
+        #expect(run.synth.writes.count > renders)
+    }
+
+    @Test func aMemoryWarningStopsAndDropsTheSearchAndItBeginsAgainAfterTheHold() async throws {
+        let run = FollowRun()
+        run.synth.hold = true
+        run.bridge.setAskable(true)
+        run.bridge.guestWillStart()
+        defer { run.bridge.end() }
+        let peer = try await connect(run.guest)
+        _ = try await pair(peer)
+        try await until { run.synth.writes.count == 1 }
+        run.bridge.memoryWarning()
+        #expect(run.synth.stops == 1)
+        // Nothing starts during the hold, and the search that follows it makes a synthesizer of its own.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(run.synth.writes.count == 1 && run.made == 1)
+        run.synth.hold = false
+        run.offset = 11
+        run.bridge.refresh()
+        try await until { run.work.voices.followed == "limu" }
+        #expect(run.made == 2)
+        withExtendedLifetime(peer) {}
+    }
+
     @Test func aBridgeWithoutStartupTagsRendersNothingBeforeTheGuest() async throws {
         let renderer = FakeSpeechRenderer()
         let bridge = SpeechBridge(

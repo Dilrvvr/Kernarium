@@ -9,11 +9,18 @@ import UIKit
 /// Finds the voice a person chose in VoiceOver, so Android speaks text in that voice's language with it.
 ///
 /// A render with the assistive settings on speaks with that voice whatever voice it names, and a render without
-/// them speaks with the voice it names. One hidden phrase rendered both ways identifies the voice: the first
-/// installed voice of the phone's language whose plain render has the same waveform up to the level VoiceOver's
-/// volume sets. Detection renders into buffers on a synthesizer of its own and never plays. It runs below
-/// everything else, stops the moment a request for speech arrives, and starts again after a quiet while. The
-/// result lives in memory only. With VoiceOver off, no match, or an error, nothing is followed.
+/// them speaks with the voice it names. One hidden phrase rendered both ways identifies the voice: the installed
+/// voice of the phone's language whose plain render has the same waveform up to the level VoiceOver's volume sets.
+/// Detection renders into buffers on a synthesizer of its own and never plays.
+///
+/// It runs only while the bridge is idle: Android's speech engine has paired and nothing is being rendered for it.
+/// Whatever starts speech stops it, and it starts again after a quiet while. The waveforms are compared off the
+/// main actor. A search that fails stops and forgets its synthesizer, tries again after a minute and gives up after
+/// three failures; a memory warning and a release of the renderer do the same to a search that is running.
+///
+/// The result lives in memory only, and it stands only as long as nothing could have changed it: a change of
+/// VoiceOver, the app returning to the foreground, new voices or a closed connection withdraw it at once, and
+/// the next search finds it again. With VoiceOver off, no match, an ambiguous match or an error, nothing is followed.
 @MainActor
 final class SpeechVoiceFollower {
     struct Environment {
@@ -22,9 +29,15 @@ final class SpeechVoiceFollower {
         var phoneLanguage: @MainActor () -> String
         var sleep: @Sendable (Duration) async throws -> Void
         var renderTimeout: Duration = .seconds(3)
+        /// How long the bridge stays idle before a search begins.
+        var quiet: Duration = .seconds(2)
+        /// How long a failed search waits before it tries again.
+        var retryDelay: Duration = .seconds(60)
         var utterance: @MainActor (_ identifier: String, _ assistive: Bool) -> AVSpeechUtterance? = {
             SpeechVoiceFollower.utterance(for: $0, assistive: $1)
         }
+        /// Whether two renders are one voice. It runs off the main actor.
+        var matches: @Sendable ([Float], [Float]) -> Bool = { SpeechVoiceFollower.matches($0, $1) }
 
         static let live = Environment(
             makeSynthesizer: { SpeechRenderer.makeDefaultSynthesizer() },
@@ -45,48 +58,66 @@ final class SpeechVoiceFollower {
     static let rate = AVSpeechUtteranceDefaultSpeechRate.nextDown
     static let candidateLimit = 16
     /// How far two renders of one voice may differ in length and in step, in frames.
-    static let lengthSlack = 1100
-    static let maxLag = 8
+    nonisolated static let lengthSlack = 1100
+    nonisolated static let maxLag = 8
+    /// Failed searches in a row after which the follower waits for something to change.
+    static let attempts = 3
     private static let pause = Duration.milliseconds(50)
-    private static let quiet = Duration.seconds(2)
 
     private let environment: Environment
     private var synthesizer: (any SpeechSynthesizing)?
     private var voices: [SpeechVoice] = []
+    private var knownVoices: Set<String>?
     private var generation = 0
     private var capture: Capture?
-    private var resume: Task<Void, Never>?
+    private var waiting: Task<Void, Never>?
+    private var failures = 0
+    private var idle = false
     private(set) var found: String?
     private(set) var scanning = false
-    /// The last search ran to its end, so asking again without `force` has nothing new to look for.
-    private var settled = false
+    /// The search for the current voices and VoiceOver state ran to its end, or gave up.
+    private(set) var settled = false
     var onChange: (@MainActor (String?) -> Void)?
 
     init(environment: Environment) { self.environment = environment }
 
-    /// Looks again, as VoiceOver, the installed voices or the app's state may have changed the choice. Without
-    /// `force`, a search that ran to its end stands.
-    func refresh(voices: [SpeechVoice], force: Bool = true) {
+    /// The installed voices, which the search is over. A different set of them is a new search.
+    func update(voices: [SpeechVoice]) {
         self.voices = voices
-        if !force, settled { return }
-        restart()
+        let identifiers = Set(voices.map(\.identifier))
+        guard identifiers != knownVoices else { return }
+        knownVoices = identifiers
+        invalidate()
     }
 
-    /// A request for speech arrived: nothing of detection may run beside it.
-    func abandon() {
-        guard scanning || resume != nil else { return }
+    /// Something that could change the person's choice happened: the voice found is withdrawn at once, and the
+    /// search runs again as soon as the bridge is idle.
+    func invalidate() {
         interrupt()
-        resume?.cancel()
-        resume = Task { [weak self, sleep = environment.sleep] in
-            do { try await sleep(Self.quiet) } catch { return }
-            self?.restart()
-        }
+        failures = 0
+        settled = false
+        publish(nil)
+        if currentPlan() == nil { settled = true }
+        evaluate()
+    }
+
+    /// Whether a guest that can ask for speech has nothing to render or wait for. Detection runs only then, after
+    /// a quiet while, and the first thing to stop being idle ends it.
+    func setIdle(_ idle: Bool) {
+        self.idle = idle
+        evaluate()
+    }
+
+    /// Stops a search and forgets its synthesizer, as a memory warning and the release of the renderer do. A
+    /// search that was running starts again when the bridge has been idle for a while.
+    func drop() {
+        interrupt()
+        synthesizer = nil
     }
 
     func stop() {
-        interrupt()
-        resume?.cancel()
-        resume = nil
+        idle = false
+        drop()
     }
 
     static func utterance(for identifier: String, assistive: Bool) -> AVSpeechUtterance? {
@@ -119,7 +150,7 @@ final class SpeechVoiceFollower {
     /// Both are the same render, one at a level the volume setting may have scaled. With the volume below its
     /// full setting the render also arrives as whole blocks of 1024 frames, cut short and a frame or two out of
     /// step, so the comparison runs over the frames the two share.
-    static func matches(_ reference: [Float], _ other: [Float]) -> Bool {
+    nonisolated static func matches(_ reference: [Float], _ other: [Float]) -> Bool {
         guard !reference.isEmpty, !other.isEmpty, abs(reference.count - other.count) <= lengthSlack else {
             return false
         }
@@ -127,7 +158,7 @@ final class SpeechVoiceFollower {
     }
 
     /// The normalized correlation of `reference[i]` with `other[i + lag]` over the frames both have.
-    private static func correlation(_ reference: [Float], _ other: [Float], lag: Int) -> Double {
+    private nonisolated static func correlation(_ reference: [Float], _ other: [Float], lag: Int) -> Double {
         let first = max(0, -lag)
         let end = min(reference.count, other.count - lag)
         guard end - first >= min(reference.count, other.count) / 2 else { return 0 }
@@ -142,16 +173,55 @@ final class SpeechVoiceFollower {
         return cross / (left * right).squareRoot()
     }
 
-    private func restart() {
-        settled = false
-        interrupt()
-        resume?.cancel()
-        resume = nil
-        guard environment.voiceOverRunning() else {
-            publish(nil)
+    /// A voice for each of the choices a search can end in: none, one, or several that are one voice at different
+    /// qualities, of which the best is the one a person has installed. Two voices that both match and are not one
+    /// voice leave the system's choice.
+    nonisolated static func choice(_ matched: [String], among voices: [SpeechVoice]) -> String? {
+        let found = matched.compactMap { identifier in voices.first { $0.identifier == identifier } }
+        guard found.count == matched.count, let first = found.first else { return nil }
+        guard found.count > 1 else { return first.identifier }
+        guard found.allSatisfy({ family(of: $0) == family(of: first) }) else { return nil }
+        let best = found.map(\.quality.rawValue).max()
+        let top = found.filter { $0.quality.rawValue == best }
+        return top.count == 1 ? top[0].identifier : nil
+    }
+
+    /// The voice without its quality: two identifiers that differ only by a word such as "compact" or "premium"
+    /// name one voice.
+    nonisolated static func family(of voice: SpeechVoice) -> String {
+        let qualities: Set<String> = ["compact", "enhanced", "premium", "standard", "default"]
+        let words = voice.identifier.lowercased().split { ".-_".contains($0) }.map(String.init)
+        return voice.tag.lowercased() + "|" + words.filter { !qualities.contains($0) }.joined(separator: ".")
+    }
+
+    private func currentPlan() -> Plan? {
+        guard environment.voiceOverRunning() else { return nil }
+        return Self.plan(voices: voices, phoneLanguage: environment.phoneLanguage())
+    }
+
+    private func evaluate() {
+        guard idle else {
+            interrupt()
             return
         }
-        guard let plan = Self.plan(voices: voices, phoneLanguage: environment.phoneLanguage()) else {
+        guard !settled, !scanning, waiting == nil else { return }
+        wait(environment.quiet)
+    }
+
+    private func wait(_ delay: Duration) {
+        let mine = generation
+        waiting = Task { [weak self, sleep = environment.sleep] in
+            do { try await sleep(delay) } catch { return }
+            guard let self, !Task.isCancelled, mine == self.generation else { return }
+            waiting = nil
+            begin()
+        }
+    }
+
+    private func begin() {
+        guard idle, !settled, !scanning else { return }
+        guard let plan = currentPlan() else {
+            settled = true
             publish(nil)
             return
         }
@@ -160,38 +230,59 @@ final class SpeechVoiceFollower {
         Task(priority: .utility) { [weak self] in await self?.scan(plan, generation: mine) }
     }
 
+    /// Ends whatever the search is doing: a render in flight, a wait to begin, and a comparison.
     private func interrupt() {
         generation += 1
         scanning = false
-        capture?.finish(nil)
-        capture = nil
-        synthesizer?.stop()
+        waiting?.cancel()
+        waiting = nil
+        if let capture {
+            capture.finish(nil)
+            self.capture = nil
+            synthesizer?.stop()
+        }
     }
 
     private func scan(_ plan: Plan, generation mine: Int) async {
         guard let reference = await render(plan.reference, assistive: true, generation: mine) else {
-            // An error leaves the system's voice, unless a request ended the scan.
-            if mine == generation { finish(nil) }
-            return
+            return failed(generation: mine)
         }
+        // Every candidate is rendered: two that match are told apart afterwards.
+        var matched: [String] = []
         for candidate in plan.candidates {
             do { try await environment.sleep(Self.pause) } catch { return }
             guard mine == generation else { return }
             guard let sample = await render(candidate, assistive: false, generation: mine) else {
-                if mine == generation { finish(nil) }
-                return
+                return failed(generation: mine)
             }
-            if Self.matches(reference, sample) {
-                finish(candidate)
-                return
-            }
+            let compare = environment.matches
+            let same = await Task.detached(priority: .utility) { compare(reference, sample) }.value
+            guard mine == generation else { return }
+            if same { matched.append(candidate) }
         }
-        finish(nil)
+        finish(Self.choice(matched, among: voices))
+    }
+
+    /// A render that never ends, fails or names a voice that is gone leaves the system's choice, stops the
+    /// synthesizer and forgets it, and tries again later, up to `attempts` times.
+    private func failed(generation mine: Int) {
+        guard mine == generation else { return }
+        interrupt()
+        synthesizer?.stop()
+        synthesizer = nil
+        failures += 1
+        if failures >= Self.attempts {
+            settled = true
+            publish(nil)
+        } else {
+            wait(environment.retryDelay)
+        }
     }
 
     private func finish(_ identifier: String?) {
         scanning = false
         settled = true
+        failures = 0
         capture = nil
         publish(identifier)
     }
@@ -216,6 +307,7 @@ final class SpeechVoiceFollower {
         synth.write(utterance, buffer: { capture.append($0) }, markers: { _ in })
         let samples = await capture.wait()
         timeout.cancel()
+        if self.capture === capture { self.capture = nil }
         return mine == generation ? samples : nil
     }
 

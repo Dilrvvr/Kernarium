@@ -74,6 +74,8 @@ final class SpeechBridge {
         warmup = SpeechEngineWarmup(work: work, renderer: renderer, now: now)
         follower = follow.map(SpeechVoiceFollower.init)
         if let follow { work.followAllowed = follow.voiceOverRunning }
+        // The resources outlive a bridge, and the voice an earlier one found is not this run's.
+        work.voices.follow(nil)
         self.center = center
         self.clock = now
         self.readRecording = recording
@@ -81,7 +83,8 @@ final class SpeechBridge {
         inventory.onChange = { [weak self] list in self?.voicesChanged(list) }
         warmup.onChange = { [weak self] in self?.schedule() }
         follower?.onChange = { [weak self] identifier in self?.followed(identifier) }
-        watch.onRequest = { [weak self] in self?.follower?.abandon() }
+        watch.onRequest = { [weak self] in self?.follower?.setIdle(false) }
+        watch.onRelease = { [weak self] in self?.follower?.drop() }
     }
 
     /// Takes the run's hint once; a pairing in this run writes it again.
@@ -113,13 +116,13 @@ final class SpeechBridge {
                     forName: UIAccessibility.voiceOverStatusDidChangeNotification,
                     object: nil, queue: .main
                 ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.followRefresh() }
+                    MainActor.assumeIsolated { self?.follower?.invalidate() }
                 },
                 center.addObserver(
                     forName: UIApplication.didBecomeActiveNotification,
                     object: nil, queue: .main
                 ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.followRefresh() }
+                    MainActor.assumeIsolated { self?.follower?.invalidate() }
                 },
             ]
         }
@@ -159,6 +162,7 @@ final class SpeechBridge {
         ended = true
         warmup.cancel()
         follower?.stop()
+        work.voices.follow(nil)
         for observer in observers { center.removeObserver(observer) }
         observers.removeAll()
         session?.close()
@@ -180,7 +184,6 @@ final class SpeechBridge {
             work.counters.record(.connected)
             warmup.cancel()
             session = SpeechSession(generation: generation, work: work, environment: Environment(owner: self, epoch: epoch))
-            followRefresh(force: false)
         case .frame(let epoch, let bytes):
             if connection.epoch == epoch { session?.receive(bytes) }
         case .attemptFailed:
@@ -188,7 +191,9 @@ final class SpeechBridge {
         case .closed:
             session?.close()
             session = nil
-            follower?.stop()
+            // A pause is the time a person changes the voice in Settings: whatever was found is withdrawn.
+            follower?.setIdle(false)
+            follower?.invalidate()
         }
         schedule()
     }
@@ -221,15 +226,8 @@ final class SpeechBridge {
             work.updateVoices(list, renderer: renderer)
             warmup.begin(tags: pairedBefore ? startupTags() : [])
         }
-        followRefresh()
+        follower?.update(voices: work.voices.eligible)
         schedule()
-    }
-
-    /// The voice a person chose in VoiceOver is looked for only while a guest can ask for speech, as no other
-    /// request would use it.
-    private func followRefresh(force: Bool = true) {
-        guard session != nil else { return }
-        follower?.refresh(voices: work.voices.eligible, force: force)
     }
 
     private func followed(_ identifier: String?) {
@@ -248,6 +246,9 @@ final class SpeechBridge {
 
     private func schedule() {
         guard !ended else { return }
+        // The voice a person chose in VoiceOver is looked for only once Android's speech engine has paired and
+        // has nothing to render, as no other request would use it.
+        follower?.setIdle(session?.isIdle == true)
         connection.setReadingPaused(session?.isAwaitingVoice == true)
         let next = session?.deadline
             ?? (session == nil
@@ -296,6 +297,7 @@ final class SpeechBridge {
 private final class SpeechRequestWatch: SpeechRendering {
     private let renderer: any SpeechRendering
     var onRequest: (@MainActor () -> Void)?
+    var onRelease: (@MainActor () -> Void)?
 
     init(_ renderer: any SpeechRendering) { self.renderer = renderer }
 
@@ -318,5 +320,8 @@ private final class SpeechRequestWatch: SpeechRendering {
     func replaceAfterStopTimeout(token: UInt64) { renderer.replaceAfterStopTimeout(token: token) }
     func retainVoices(_ identifiers: Set<String>) { renderer.retainVoices(identifiers) }
     func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval] { renderer.keepWarmDue(for: voice) }
-    func release() { renderer.release() }
+    func release() {
+        onRelease?()
+        renderer.release()
+    }
 }
