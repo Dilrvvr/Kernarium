@@ -50,7 +50,7 @@ nonisolated enum GuestFrameCapture {
     }
 
     /// The file of a capture that was made; its bytes are the runtime's only until the callback returns.
-    private static func file(of capture: UnsafePointer<kernarium_runtime_capture>?) -> Data? {
+    static func file(of capture: UnsafePointer<kernarium_runtime_capture>?) -> Data? {
         guard let capture = capture?.pointee, capture.status == UInt32(KERNARIUM_RUNTIME_CAPTURE_OK),
               let png = capture.png, capture.png_size > 0 else { return nil }
         return Data(bytes: png, count: capture.png_size)

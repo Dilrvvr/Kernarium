@@ -376,6 +376,22 @@ struct SendFeedbackScreenTests {
         sheet?.close()
     }
 
+    @Test func aScreenshotNotMadeAfterTheDraftEndedGivesNoAlert() async throws {
+        let gate = Gate()
+        let fixture = fixture()
+        fixture.app.feedbackServices.captureScreen = { _ in
+            await gate.opened()
+            return nil
+        }
+        let sheet = fixture.sheet()
+        sheet.takeScreenshot()
+        let writing = try #require(sheet.screenshotWriting)
+        sheet.close()
+        gate.release()
+        await writing.value
+        #expect(sheet.failure == nil && fixture.app.alert == nil && !sheet.form.takingScreenshot)
+    }
+
     @Test func aScreenshotIsOneAtATimeAndTheSheetIsBusyWhileTheRuntimeMakesIt() async throws {
         let gate = Gate()
         let fixture = fixture()
