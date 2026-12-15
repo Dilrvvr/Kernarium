@@ -39,6 +39,8 @@
 #include <span>
 #include <thread>
 
+#include <time.h>
+
 namespace {
 
 using namespace std::chrono_literals;
@@ -51,6 +53,9 @@ constexpr int skippedExitCode = 77;
 constexpr std::uint32_t contextId = 21;
 constexpr std::uint32_t resourceId = 22;
 constexpr std::uint64_t ringId = 9;
+constexpr std::uint64_t longCommandNs = VIRGL_VENUS_LONG_COMMAND_NS;
+
+std::uint64_t uptimeNs() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 std::size_t readFigures(GraphicsRingFigures* out, std::size_t max)
 {
@@ -126,9 +131,15 @@ int main()
     require(idle.commandStartNs == 0);
     require(idle.longCommands == 0);
 
-    // A command in its buffer and a notify, and the ring has run it.
+    // A command in its buffer and a notify, and the ring has run it. The
+    // command is short by design, and the ring counts it as long only if the
+    // host held its thread in it for the threshold. The window from its
+    // buffer to the figures that show it run bounds the time it took, and
+    // only under the threshold is the count exact: the threshold itself is
+    // the ring figures test's.
     Stream commands;
     Ring::shortCommand(commands);
+    const auto began = uptimeNs();
     std::memcpy(window + Ring::bufferOffset, commands.bytes().data(), commands.size());
     std::atomic_ref<std::uint32_t>(*reinterpret_cast<std::uint32_t*>(window + Ring::tailOffset))
         .store(commands.size(), std::memory_order_release);
@@ -137,7 +148,16 @@ int main()
     const auto ran = waitFor([](const GraphicsRingFigures& f) {
         return f.commandSeqno == 1 && f.commandStartNs == 0;
     });
-    require(ran.longCommands == 0);
+    const auto tookNs = uptimeNs() - began;
+    require(ran.longCommands <= 1);
+    if (tookNs < longCommandNs) {
+        require(ran.longCommands == 0);
+    } else {
+        std::fprintf(stderr,
+            "  the host held the command's window for %llu ms: it may count as long (%llu)\n",
+            static_cast<unsigned long long>(tookNs / 1'000'000),
+            static_cast<unsigned long long>(ran.longCommands));
+    }
 
     Stream destroy = Ring::destroyCommand(ringId);
     submit(*renderer, destroy);
