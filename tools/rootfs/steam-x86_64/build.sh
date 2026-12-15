@@ -140,17 +140,9 @@ sudo -n systemctl --root="$root" mask getty@tty1.service
 builder=$work_dir/builder
 mkdir -p "$builder"
 sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
-sudo -n cp -a "$here/splash" "$builder/splash"
 sudo -n cp -a "$here/relay" "$builder/relay"
 sudo -n cp -a "$repository/tools/video/va-v4l2" "$builder/va-v4l2"
 sudo -n rm -rf "$builder/va-v4l2/build"
-"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
-	'cd /splash; cmake --preset steam-sdk -B /splash-build; cmake --build /splash-build'
-sudo -n install -m 0755 "$builder/splash-build/kernarium-screen" "$root/usr/local/libexec/kernarium-screen"
-sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-screen > "$work_dir/kernarium-screen.ldd"
-if grep -q 'not found' "$work_dir/kernarium-screen.ldd"; then
-	fail "the splash renderer needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-screen.ldd" | tr -d '\t' | tr '\n' ' ')"
-fi
 "$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
 	'cd /va-v4l2; cmake --preset guest -B /va-v4l2-build; cmake --build /va-v4l2-build;
 	 /va-v4l2-build/uml_va_v4l2_tests'

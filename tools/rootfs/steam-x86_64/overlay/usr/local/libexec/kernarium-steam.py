@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Show real Steam bootstrap progress inside Gamescope until Big Picture maps."""
+"""Start Steam and tell the app how its setup goes, until Big Picture maps."""
 
 from __future__ import annotations
 
@@ -19,22 +19,22 @@ import sys
 import tempfile
 import time
 
-from kernarium_markers import CLIENT_SHOWN, STEAM_PROGRESS
+from kernarium_markers import (
+    CLIENT_SHOWN, COUNTING_PHASES, MAX_COUNT_DIGITS, STEAM_ERRORS, STEAM_PHASES, STEAM_PROGRESS, STEAM_STATUS,
+)
 
 
 STEAM_COMMAND = "/usr/local/bin/steam"
 FETCH_COMMAND = "/usr/local/libexec/kernarium-steam-fetch.py"
 FETCH_OFFLINE, FETCH_SERVER, FETCH_CHECK_FAILED, FETCH_TLS, FETCH_OFFER_CHANGED, FETCH_DISK = range(10, 16)
-FETCH_DOWNLOAD = "Downloading the Steam installer"
-FETCH_MESSAGES = {
-    FETCH_OFFLINE: "Connect to the internet to download the Steam installer.",
-    FETCH_SERVER: "Could not reach Steam. Try again later.",
-    FETCH_CHECK_FAILED: "The Steam installer download was damaged. Try again.",
-    FETCH_TLS: "Could not connect safely to Steam. Check your network and try again.",
-    FETCH_OFFER_CHANGED: "The Steam installer changed. Check for a Deckarium update.",
-    FETCH_DISK: "Could not save the Steam installer. Free up space, then try again.",
+# What the app is told when the installer cannot be fetched and the start cannot go on.
+FETCH_REASONS = {
+    FETCH_SERVER: "server",
+    FETCH_CHECK_FAILED: "damaged",
+    FETCH_TLS: "tls",
+    FETCH_OFFER_CHANGED: "update-needed",
+    FETCH_DISK: "disk-full",
 }
-SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
 SUPERVISOR_PID = "supervisor.pid"
 SUPERVISOR_LOCK = "supervisor.lock"
 UPDATE_PHASES = {"download", "extract", "install"}
@@ -45,48 +45,157 @@ POINTER_SETTLE_SECONDS = 60
 # without forward progress: more bytes downloaded, or a phase of the update
 # that this start has not shown before.
 STALL_SECONDS = 900
-# Steam exits within seconds when it cannot reach its servers. The launcher keeps
-# its message on screen and starts Steam again this often until the network is up.
+# Steam exits within seconds when it cannot reach its servers. The launcher tells the app it is
+# offline and starts Steam again this often until the network is up.
 OFFLINE_RETRY_SECONDS = 15
 OFFLINE_TOKEN = "needs to be online"
 FATAL = re.compile(r"(?<![\w-])fatal\b", re.I)
 # A count has at most fifteen characters, commas included: anything longer is no count Steam printed.
 DOWNLOADING = re.compile(r"Downloading update \((\d[\d,]{0,14}) of (\d[\d,]{0,14}) KB\)", re.I)
 PHASES = (
-    ("Checking for available updates", "check", "Checking for Steam updates"),
-    ("Verifying installation", "verify", "Verifying Steam installation"),
-    ("Extracting package", "extract", "Installing Steam • extracting update"),
-    ("Installing update", "install", "Installing Steam update"),
-    ("Cleaning up", "cleanup", "Finishing Steam installation"),
-    ("Update complete", "complete", "Steam is ready • starting Big Picture"),
+    ("Checking for available updates", "check"),
+    ("Verifying installation", "verify"),
+    ("Extracting package", "extract"),
+    ("Installing update", "install"),
+    ("Cleaning up", "cleanup"),
+    ("Update complete", "complete"),
 )
+# The app's word for each phase of Steam's own bootstrap log.
+APP_PHASES = {
+    "check": "check", "verify": "check", "download": "download",
+    "extract": "install", "install": "install", "cleanup": "install", "complete": "launch",
+}
+# Counted progress is told at most this often, and the installer's fetch only counts after this long, so
+# that a fetch that takes a moment never flashes a whole bar.
+STATUS_INTERVAL = 2.0
+# How long a stage marker that could not be written waits before it is written again, and the
+# longest it waits.
+STAGE_RETRY_FIRST = 1.0
+STAGE_RETRY_LONGEST = 30.0
+MAX_COUNT = 10**MAX_COUNT_DIGITS - 1
 
 
-def classify(line: str) -> tuple[str, str, float | None, int | None] | None:
-    """(phase, caption, fraction, kilobytes downloaded) of a bootstrap log line, or None.
+def classify(line: str) -> tuple[str, int | None, int | None] | None:
+    """(phase, kilobytes downloaded, kilobytes in all) of a bootstrap log line, or None.
 
     The client's refusal to start offline is matched first: its own line reads
     "Fatal Error: Steam needs to be online", and offline is a state to wait out.
     """
     lowered = line.lower()
     if OFFLINE_TOKEN in lowered:
-        return "offline", "Steam needs to be online to update. Check your connection; trying again.", None, None
+        return "offline", None, None
     downloaded = DOWNLOADING.search(line)
     if downloaded:
         current, total = (int(value.replace(",", "")) for value in downloaded.groups())
-        return ("download", f"Downloading Steam • {current / 1024:.1f} of {total / 1024:.1f} MiB",
-                current / total if total else None, current)
+        return "download", current, total
     if FATAL.search(line):
-        return "fatal", "Steam could not update. Check your connection and restart.", None, None
-    for token, phase, caption in PHASES:
+        return "fatal", None, None
+    for token, phase in PHASES:
         if token.lower() in lowered:
-            return phase, caption, None, None
+            return phase, None, None
     return None
 
 
-def progress(line: str) -> tuple[str, float | None] | None:
-    found = classify(line)
-    return (found[1], found[2]) if found else None
+class Reporter:
+    """What the app is told about the start: one status line, replaced whole in `steam-status`.
+
+    A line replaces the one before it by a rename, so the console bridge always reads a complete
+    line and a quick succession of phases costs it only the latest. A phase is told as it
+    begins; counted progress is told at most every STATUS_INTERVAL seconds and only as the whole
+    percent grows, so a long download never floods the console. The first error is the last word,
+    and nothing is told once Steam is ready.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.line: str | None = None
+        self.name: str | None = None
+        self.entered = 0.0
+        self.sent = 0.0
+        # The percent and the byte counts of the pass being told: None until it tells its first count.
+        self.percent: int | None = None
+        self.pass_counts: tuple[int, int] | None = None
+        self.closed = False
+
+    def send(self, line: str) -> None:
+        if self.closed or line == self.line:
+            return
+        staged = self.directory / f"{STEAM_STATUS}.new"
+        try:
+            staged.write_text(f"{line}\n")
+            staged.replace(self.directory / STEAM_STATUS)
+        except OSError as error:
+            print(f"Kernarium: could not queue the status: {error}", file=sys.stderr, flush=True)
+            return
+        self.line = line
+        self.sent = time.monotonic()
+
+    def enter(self, name: str) -> None:
+        self.name = name
+        self.entered = time.monotonic()
+        self.percent = None
+        self.pass_counts = None
+
+    def phase(self, name: str) -> None:
+        """Steam's setup is in this phase; a phase already told is not told again."""
+        if name not in STEAM_PHASES:
+            raise ValueError(f"no such phase: {name}")
+        if name != self.name:
+            self.enter(name)
+            self.send(f"steam-progress {name}")
+
+    def again(self, name: str) -> None:
+        """A new try at this phase begins: what the last try had counted no longer stands."""
+        if name != self.name:
+            self.phase(name)
+            return
+        self.enter(name)
+        self.send(f"steam-progress {name}")
+
+    def counted(self, name: str, done: int, total: int) -> None:
+        """Steam's setup is in this phase and has done `done` of `total` bytes of it."""
+        if name not in COUNTING_PHASES or not 0 < total <= MAX_COUNT or not 0 <= done <= total:
+            self.phase(name)
+            return
+        if name != self.name:
+            self.enter(name)
+        if name == "fetch" and time.monotonic() - self.entered < STATUS_INTERVAL:
+            self.send("steam-progress fetch")
+            return
+        if self.pass_counts is not None and (total != self.pass_counts[1] or done < self.pass_counts[0]):
+            # Another file, or the same one over again: its percent starts from where it is.
+            self.percent = None
+        self.pass_counts = (done, total)
+        percent = done * 100 // total
+        # The first count of a pass is told at once, unless it would replace a count told a moment ago.
+        showing_count = self.line is not None and self.line.startswith(f"steam-progress {name} ")
+        if time.monotonic() - self.sent < STATUS_INTERVAL and (self.percent is not None or showing_count):
+            return
+        if self.percent is not None and percent <= self.percent and done != total:
+            return
+        self.send(f"steam-progress {name} {done} {total}")
+        self.percent = percent
+
+    def checking(self) -> None:
+        """The client is in place and looks itself over: told only before any later phase has been.
+
+        A wait for the network is not ended by it, and a later start of the client does not take
+        the app back from launching to checking.
+        """
+        if self.name in (None, "fetch"):
+            self.phase("check")
+
+    def error(self, reason: str) -> None:
+        """The start cannot go on, for this reason; the first reason is the only one told.
+
+        A reason the app does not know is told as the general one, never lost to the console bridge.
+        """
+        self.send(f"boot-error {reason if reason in STEAM_ERRORS else 'failed'}")
+        self.closed = True
+
+    def close(self) -> None:
+        """Steam is ready: nothing more is told."""
+        self.closed = True
 
 
 class Startup:
@@ -99,8 +208,8 @@ class Startup:
         self.terminal: str | None = None
         self.updated = False
 
-    def note(self, line: str, now: float) -> tuple[str, float | None] | None:
-        """Take one complete log line; return the caption to show.
+    def note(self, line: str, now: float) -> tuple[str, int | None, int | None] | None:
+        """Take one complete log line; return its (phase, kilobytes done, kilobytes in all).
 
         Only forward progress moves the deadline: a larger byte count, or a phase
         this start has not shown before. A later line of progress ends an earlier
@@ -110,10 +219,10 @@ class Startup:
         self.updated |= "Update complete, launching Steam" in line
         if found is None:
             return None
-        phase, caption, fraction, kilobytes = found
+        phase, kilobytes, total = found
         if phase in ("offline", "fatal"):
             self.terminal = phase
-            return caption, fraction
+            return found
         self.terminal = None
         if phase == "download":
             if kilobytes is not None and kilobytes > self.downloaded:
@@ -122,7 +231,7 @@ class Startup:
         elif phase not in self.seen:
             self.deadline = now + STALL_SECONDS
         self.seen.add(phase)
-        return caption, fraction
+        return found
 
 
 class LogReader:
@@ -362,10 +471,39 @@ def stop_supervisor() -> None:
 
 
 def mark(stage: str) -> None:
-    try:
-        (STEAM_PROGRESS / stage).touch()
-    except OSError as error:
-        print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
+    (STEAM_PROGRESS / stage).touch()
+
+
+class Stages:
+    """The stage markers the session leaves for the console bridge, each until it has been queued.
+
+    The stages are queued in the order they were given: a marker that could not be written holds
+    the later ones back, so the app never hears them out of order. It is tried again at the
+    session's next poll once its pause is over; the pause doubles each time up to
+    STAGE_RETRY_LONGEST, so a failing disk is never asked in a tight loop.
+    """
+
+    def __init__(self) -> None:
+        self.waiting: list[str] = []
+        self.not_before = 0.0
+        self.pause = STAGE_RETRY_FIRST
+
+    def queue(self, stage: str) -> None:
+        if stage not in self.waiting:
+            self.waiting.append(stage)
+
+    def flush(self) -> None:
+        while self.waiting and time.monotonic() >= self.not_before:
+            stage = self.waiting[0]
+            try:
+                mark(stage)
+            except OSError as error:
+                print(f"Kernarium: could not queue progress marker {stage}: {error}", file=sys.stderr, flush=True)
+                self.not_before = time.monotonic() + self.pause
+                self.pause = min(self.pause * 2, STAGE_RETRY_LONGEST)
+                return
+            self.waiting.pop(0)
+            self.pause = STAGE_RETRY_FIRST
 
 
 def mark_client(shown: bool) -> None:
@@ -379,7 +517,22 @@ def mark_client(shown: bool) -> None:
         print(f"Kernarium: could not keep the client state: {error}", file=sys.stderr, flush=True)
 
 
-def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float, int]:
+def tell(reporter: Reporter, change: tuple[str, int | None, int | None]) -> None:
+    """Tell the app about one line of Steam's bootstrap log."""
+    phase, done, total = change
+    if phase == "download" and done is not None and total is not None:
+        reporter.counted("download", done * 1024, total * 1024)
+    elif phase in APP_PHASES:
+        # Each try while offline looks itself over before it fails again: that is not progress.
+        if APP_PHASES[phase] == "check":
+            reporter.checking()
+        else:
+            reporter.phase(APP_PHASES[phase])
+    elif phase == "offline":
+        reporter.phase("offline")
+
+
+def fetch_attempt(reporter: Reporter, deadline: float, high_water: int) -> tuple[int, float, int]:
     with tempfile.TemporaryFile(dir="/tmp") as progress:
         process = start([FETCH_COMMAND], stdout=progress)
         try:
@@ -394,7 +547,7 @@ def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float
                     if match:
                         count, total = map(int, match.groups())
                         if 0 < count <= total:
-                            display(FETCH_DOWNLOAD, count / total)
+                            reporter.counted("fetch", count, total)
                             if count > high_water:
                                 high_water = count
                                 deadline = time.monotonic() + STALL_SECONDS
@@ -407,31 +560,36 @@ def fetch_attempt(display, deadline: float, high_water: int) -> tuple[int, float
             stop(process)
 
 
-def await_client(binary: Path, display) -> int:
+def await_client(binary: Path, reporter: Reporter) -> int:
     deadline = time.monotonic() + STALL_SECONDS
     high_water = failed_checks = 0
     if installed(binary):
         return 0
-    display(FETCH_DOWNLOAD)
+    reporter.phase("fetch")
     while not installed(binary):
-        code, deadline, high_water = fetch_attempt(display, deadline, high_water)
+        code, deadline, high_water = fetch_attempt(reporter, deadline, high_water)
         if code == 0:
             if installed(binary):
                 return 0
             code = FETCH_DISK
-        if code not in FETCH_MESSAGES:
+        if code == FETCH_OFFLINE:
+            # Waiting for the network is not a failure; the app is told once, and the next
+            # attempt that gets as far as a byte tells it the fetch is on again.
+            reporter.phase("offline")
+            time.sleep(OFFLINE_RETRY_SECONDS)
+            deadline = time.monotonic() + STALL_SECONDS
+            continue
+        if code not in FETCH_REASONS:
             return code
-
-        display(FETCH_MESSAGES[code])
         failed_checks += code == FETCH_CHECK_FAILED
-        if (code in (FETCH_OFFER_CHANGED, FETCH_DISK) or failed_checks >= 3
-                or (code != FETCH_OFFLINE and time.monotonic() >= deadline)):
-            # Keep the terminal state visible until the session is stopped.
+        if code in (FETCH_OFFER_CHANGED, FETCH_DISK) or failed_checks >= 3 or time.monotonic() >= deadline:
+            reporter.error(FETCH_REASONS[code])
+            # Keep the terminal state until the session is stopped.
             while True:
                 time.sleep(OFFLINE_RETRY_SECONDS)
+        # The next request starts from the first byte: what the last one had fetched is not shown.
+        reporter.again("fetch")
         time.sleep(OFFLINE_RETRY_SECONDS)
-        if code == FETCH_OFFLINE:
-            deadline = time.monotonic() + STALL_SECONDS
     return 0
 
 
@@ -462,12 +620,7 @@ def marker_absent(marker: Path) -> bool:
 def run_session() -> int:
     steam = Path.home() / ".local/share/Steam"
     marker = steam / ".crash"
-    state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
-
-    def display(message: str, fraction: float | None = None) -> None:
-        staged = state.with_suffix(".new")
-        staged.write_text(f"{fraction if fraction is not None else -1}\n{message.replace(chr(10), chr(32))}\n")
-        staged.replace(state)
+    reporter = Reporter(STEAM_PROGRESS)
 
     options = ["-gamepadui"]
     if os.environ.get("KERNARIUM_CEF_VAAPI") == "1":
@@ -487,7 +640,8 @@ def run_session() -> int:
 
     signals = (signal.SIGTERM, signal.SIGHUP)
     previous = [signal.getsignal(number) for number in signals]
-    screen = client = reader = startup = None
+    client = reader = startup = None
+    stages = Stages()
     unread = 0
     restarts = 0
     ready_reported = update_seen = keep_marker = False
@@ -496,21 +650,29 @@ def run_session() -> int:
         for number in signals:
             signal.signal(number, terminate)
         publish_supervisor()
-        display("Starting Steam")
-        screen = start([SCREEN_COMMAND, "--status", str(state)])
-        mark("steam-starting")
+        stages.queue("steam-starting")
+        stages.flush()
         while restarts < 4:
-            if screen.poll() is not None:
-                screen = start([SCREEN_COMMAND, "--status", str(state)])
-            code = await_client(steam / "steamrt64/steam", display)
+            try:
+                code = await_client(steam / "steamrt64/steam", reporter)
+            except OSError:
+                reporter.error("failed")
+                raise
             if code:
+                reporter.error("failed")
                 return code
+            # The client is in place; until its own log says more, it is checking itself.
+            reporter.checking()
             reader = LogReader(log)
             startup = Startup(time.monotonic())
             unread = reader.offset
             # Preserve unresolved repair from before launch, even across retries.
             keep_marker |= not marker_absent(marker)
-            client = start([STEAM_COMMAND, *options])
+            try:
+                client = start([STEAM_COMMAND, *options])
+            except OSError:
+                reporter.error("failed")
+                raise
             visible = False
             unparked_until = 0.0
 
@@ -520,15 +682,16 @@ def run_session() -> int:
                 for line in reader.lines(final):
                     change = startup.note(line, time.monotonic())
                     if change:
-                        display(*change)
+                        tell(reporter, change)
 
             while True:
+                stages.flush()
                 take()
                 if client.poll() is not None:
                     take(final=True)
                     break
                 if not visible and time.monotonic() >= startup.deadline:
-                    display("Steam startup timed out. Check your connection and restart.")
+                    reporter.error("timeout")
                     stop(client)
                     return 1
                 if not visible and big_picture_visible():
@@ -537,8 +700,9 @@ def run_session() -> int:
                     ready_reported = True
                     mark_client(True)
                     if first_visible:
-                        mark("steam-ready")
-                    stop(screen)
+                        reporter.close()
+                        stages.queue("steam-ready")
+                        stages.flush()
                     unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
                 if visible and time.monotonic() < unparked_until:
                     try:
@@ -562,10 +726,12 @@ def run_session() -> int:
             # does not propagate that child status as its own service status.
             restart = client.returncode == 42 or (client.returncode == 0 and startup.updated and not visible)
             if not restart:
+                if not visible:
+                    reporter.error("failed")
                 return client.returncode
-            display("Steam updated • starting Big Picture")
+            reporter.phase("launch")
             restarts += 1
-        display("Steam repeatedly requested a restart. Please restart the guest.")
+        reporter.error("failed")
         return 1
     except SessionStop:
         clean_stop = False
@@ -593,8 +759,6 @@ def run_session() -> int:
         mark_client(False)
         if client is not None:
             stop(client)
-        if screen is not None:
-            stop(screen)
         with suppress(OSError):
             (STEAM_PROGRESS / SUPERVISOR_PID).unlink(missing_ok=True)
 

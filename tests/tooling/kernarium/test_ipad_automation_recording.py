@@ -632,7 +632,7 @@ class StartingCommandTests(unittest.TestCase):
     def test_the_other_operations_need_no_report_check(self) -> None:
         for command in (
             ["terminate"],
-            ["state"],
+            ["state", "--host"],
             ["ping"],
             ["tree"],
             ["tap", "--id", "x"],

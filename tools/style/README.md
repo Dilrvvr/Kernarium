@@ -34,4 +34,8 @@ formatter's output from the parent commit when evaluated under the parent
 directory layout and no changed file adds or alters findings under the child
 layout, while remaining shrink-only otherwise and failing on shallow or grafted
 history. A sweep commit fails lint
-until a follow-up commit records its ID in `.git-blame-ignore-revs`.
+until a follow-up commit records its ID in `.git-blame-ignore-revs`. A sweep's
+re-key result depends only on its two commits, the pinned tools and the checker,
+so `.build/style-cache` keeps it for the next run under those three. The
+checker is the files the process loaded; one saved since reads and writes no
+kept result.

@@ -53,6 +53,16 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# What the image tells the app while Steam starts: the status line, its reader, the units that
+# carry it, and the lists the app reads.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-boot-progress
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_progress.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-installer-fetch
     COMMAND ${Python3_EXECUTABLE} -B
