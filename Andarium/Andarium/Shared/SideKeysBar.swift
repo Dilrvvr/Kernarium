@@ -21,7 +21,6 @@ struct SideKeysBar: View {
     var volume: KeyBarVolume?
 
     @Environment(AppModel.self) private var model: AppModel?
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var keyPresses = 0
 
     var body: some View {
@@ -36,26 +35,26 @@ struct SideKeysBar: View {
         .accessibilityIdentifier("key-bar")
         .padding(.bottom, KeyBar.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
     }
 
     @ViewBuilder
     private func keyView(_ key: KeyBar.Key) -> some View {
+        // Without VoiceOver (a sighted person uses the bar the run kept) Power is held for
+        // Android's power menu and Volume is slid; with it they are an action and an adjustment.
+        let withoutVoiceOver = !(model?.voiceOverIsOn ?? true)
         if key == .volume {
             BarVolumeKey(
-                face: face(for: key), volume: volume,
+                face: BarFace(key: key), volume: volume, slides: withoutVoiceOver,
                 press: {
                     keyPresses += 1; step(up: $0)
                 })
         } else {
             BarKey(
-                key: key, face: face(for: key), recovery: recovery, holdsForMenu: !(model?.voiceOverIsOn ?? true),
+                key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
                 press: { press(key) }, hold: actions.powerHold)
         }
-    }
-
-    private func face(for key: KeyBar.Key) -> BarFace {
-        BarFace(key: key, symbolsOnly: typeSize.isAccessibilitySize)
     }
 
     private func press(_ key: KeyBar.Key) {
@@ -100,25 +99,29 @@ private struct KeyBarLayout: Layout {
     }
 }
 
-/// What a key looks like and says.
-private struct BarFace: View {
+/// What a key looks like and says: its symbol over its name. The symbols differ in height, so
+/// each stands in a frame of one height and the names share a baseline.
+struct BarFace: View {
     let key: KeyBar.Key
-    let symbolsOnly: Bool
+
+    /// The most the name grows with the text size, and the least it shrinks to, so that the
+    /// longest name (Spanish "Configuración") fits the narrowest key (`KeyBarWordsTests`).
+    static let nameSizeLimit = DynamicTypeSize.xLarge
+    static let nameMinimumScale: CGFloat = 0.6
 
     var body: some View {
         VStack(spacing: 3) {
             Image(systemName: key.symbol)
                 .font(.system(size: 20, weight: .semibold))
-            if !symbolsOnly {
-                Text(key.label)
-                    .font(.caption2.weight(.semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
+                .frame(height: 24)
+            Text(key.label)
+                .font(.caption2.weight(.semibold))
+                .dynamicTypeSize(...Self.nameSizeLimit)
+                .lineLimit(1)
+                .minimumScaleFactor(Self.nameMinimumScale)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(white: 0.26), in: RoundedRectangle(cornerRadius: 12))
         .foregroundStyle(Color.white)
         .contentShape(RoundedRectangle(cornerRadius: 12))
     }
@@ -139,9 +142,6 @@ private struct BarKey: View {
         control
             .accessibilityLabel(key.label)
             .power(key, recovery: recovery, hold: hold)
-            .accessibilityShowsLargeContentViewer {
-                Label(key.label, systemImage: key.symbol)
-            }
             .accessibilityIdentifier(key.identifier)
     }
 
@@ -161,12 +161,18 @@ private struct BarKey: View {
     }
 }
 
-/// Volume: one adjustable key. A swipe up is louder, a swipe down softer.
+/// Volume: one adjustable key. With VoiceOver a swipe up is louder and a swipe down softer;
+/// without it (`slides`) a slide up or down on the key does the same, one step for a short
+/// flick and one more for each further stretch of the slide (`KeyBarSlide`). A tap would go
+/// one way only, and the slide is the same gesture as the swipe, so one key has one way to
+/// be used.
 private struct BarVolumeKey: View {
     let face: BarFace
     let volume: KeyBarVolume?
+    let slides: Bool
     let press: (_ up: Bool) -> Void
     @AccessibilityFocusState private var focused: Bool
+    @State private var slide = KeyBarSlide()
 
     var body: some View {
         face
@@ -185,10 +191,18 @@ private struct BarVolumeKey: View {
                 @unknown default: break
                 }
             }
-            .accessibilityShowsLargeContentViewer {
-                Label(KeyBar.Key.volume.label, systemImage: KeyBar.Key.volume.symbol)
-            }
+            // With VoiceOver on the touch is VoiceOver's, and the slide does nothing.
+            .gesture(slideGesture, including: slides ? .all : .subviews)
             .accessibilityIdentifier(KeyBar.Key.volume.identifier)
+    }
+
+    private var slideGesture: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                let steps = slide.steps(for: -value.translation.height)
+                for _ in 0..<abs(steps) { press(steps > 0) }
+            }
+            .onEnded { _ in slide = KeyBarSlide() }
     }
 }
 

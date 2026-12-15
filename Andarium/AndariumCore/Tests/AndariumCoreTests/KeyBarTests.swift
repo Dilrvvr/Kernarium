@@ -189,7 +189,9 @@ struct KeyBarEdgesTests {
         #expect(with.shape.top == without.shape.top)
     }
 
-    @Test func theShapeWithTheBarIsCoveredByTheOneWithoutSoNothingIsToldAgain() throws {
+    /// Only what the payload says: the runtime's own exchange still happens whenever the
+    /// payload it must tell changes (the whole screen's does), and `EdgesRuntimeTests` checks it.
+    @Test func theShapeWithTheBarIsCoveredByTheOneWithoutAndNotTheOtherWayRound() throws {
         let scale = 3.0
         let with = try layout(iPhone15ProMax, keyBar: true).shape.body(pixelsPerPoint: scale)
         let without = try layout(iPhone15ProMax, keyBar: false).shape.body(pixelsPerPoint: scale)
@@ -243,55 +245,135 @@ struct KeyBarEdgesTests {
 }
 
 struct KeyBarRunTests {
-    @Test func aRunThatBeginsWithVoiceOverChoosesGesturesOnceAndNeverTakesBack() {
+    @Test func navigationIsSettledOnceWhenTheBarFirstShowsInARunningGuest() {
         var run = KeyBarRun()
         let phase = Phase.running(.normal)
         // The boot is part of the run, and nothing is asked of Android before it is up.
         run.note(phase: .booting(.normal), voiceOver: true)
-        #expect(run.navigationStep(phase: .booting(.normal), voiceOver: true) == .none)
-        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        do {
+            let asked = run.needsNavigation(phase: .booting(.normal), voiceOver: true)
+            #expect(!asked)
+        }
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
+        // However VoiceOver goes on, it is not asked again: nothing is ever taken back.
         for voiceOver in [true, false, true, false] {
             run.note(phase: phase, voiceOver: voiceOver)
-            #expect(run.navigationStep(phase: phase, voiceOver: voiceOver) == .none)
+            do {
+                let asked = run.needsNavigation(phase: phase, voiceOver: voiceOver)
+                #expect(!asked)
+            }
         }
     }
 
-    @Test func aRunThatBeginsWithoutTakesBackOnceThenChoosesOnceWhenTheBarFirstShows() {
+    @Test func aRunThatBeginsWithoutVoiceOverAsksNothingUntilTheBarFirstShows() {
         var run = KeyBarRun()
         let phase = Phase.running(.normal)
         run.note(phase: phase, voiceOver: false)
-        #expect(run.navigationStep(phase: phase, voiceOver: false) == .takeBack)
-        #expect(run.navigationStep(phase: phase, voiceOver: false) == .none)
-        // VoiceOver starts: the bar's first show chooses gestures, once, however it goes on.
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: false)
+            #expect(!asked)
+        }
         run.note(phase: phase, voiceOver: true)
-        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
         for voiceOver in [false, true, false] {
             run.note(phase: phase, voiceOver: voiceOver)
-            #expect(run.navigationStep(phase: phase, voiceOver: voiceOver) == .none)
+            do {
+                let asked = run.needsNavigation(phase: phase, voiceOver: voiceOver)
+                #expect(!asked)
+            }
         }
     }
 
-    @Test func aStartThatHadNoBarNeverTakesBackAfterTheBarShows() {
+    @Test func recoveryAndHomeAskNothingAndAFreshRunAsksAgain() {
         var run = KeyBarRun()
         let phase = Phase.running(.normal)
         run.note(phase: phase, voiceOver: true)
-        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
-        #expect(run.navigationStep(phase: phase, voiceOver: false) == .none)
-    }
-
-    @Test func eachRunStartsOverAndRecoveryAndHomeAskNothing() {
-        var run = KeyBarRun()
-        let phase = Phase.running(.normal)
-        run.note(phase: phase, voiceOver: true)
-        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
-        #expect(run.navigationStep(phase: .running(.recovery), voiceOver: true) == .none)
-        #expect(run.navigationStep(phase: .home, voiceOver: true) == .none)
+        do {
+            let asked = run.needsNavigation(phase: .running(.recovery), voiceOver: true)
+            #expect(!asked)
+        }
+        do {
+            let asked = run.needsNavigation(phase: .home, voiceOver: true)
+            #expect(!asked)
+        }
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
         run.note(phase: .home, voiceOver: false)
         run.note(phase: phase, voiceOver: true)
-        #expect(run.navigationStep(phase: phase, voiceOver: true) == .choose)
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
         var recovery = KeyBarRun()
-        recovery.note(phase: .running(.recovery), voiceOver: false)
-        #expect(recovery.navigationStep(phase: .running(.recovery), voiceOver: false) == .none)
+        recovery.note(phase: .running(.recovery), voiceOver: true)
+        do {
+            let asked = recovery.needsNavigation(phase: .running(.recovery), voiceOver: true)
+            #expect(!asked)
+        }
+    }
+
+    @Test func androidsRestartInsideTheRunKeepsTheSpaceAndAsksOnceMore() {
+        var run = KeyBarRun()
+        let phase = Phase.running(.normal)
+        run.note(phase: phase, voiceOver: true)
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
+        run.guestRestarted()
+        // The bar stays for the restarted guest, VoiceOver on or off, and it is asked once it is up.
+        #expect(run.kept)
+        #expect(run.givesRoom(phase: .booting(.normal), voiceOver: false))
+        do {
+            let asked = run.needsNavigation(phase: .booting(.normal), voiceOver: false)
+            #expect(!asked)
+        }
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: false)
+            #expect(asked)
+        }
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: false)
+            #expect(!asked)
+        }
+    }
+
+    @Test func anExchangeThatCameToNothingIsAskedAgainAtTheNextTurn() {
+        var run = KeyBarRun()
+        let phase = Phase.running(.normal)
+        run.note(phase: phase, voiceOver: true)
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
+        run.navigationNotSettled()
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(asked)
+        }
+        do {
+            let asked = run.needsNavigation(phase: phase, voiceOver: true)
+            #expect(!asked)
+        }
+    }
+
+    @Test func aRestartedGuestThatNeverShowedTheBarDoesNotAsk() {
+        var run = KeyBarRun()
+        run.note(phase: .running(.normal), voiceOver: false)
+        run.guestRestarted()
+        #expect(!run.kept)
+        do {
+            let asked = run.needsNavigation(phase: .running(.normal), voiceOver: false)
+            #expect(!asked)
+        }
     }
 
     @Test func aRunThatBeganWithoutVoiceOverHasNoRoomUntilVoiceOverStarts() {

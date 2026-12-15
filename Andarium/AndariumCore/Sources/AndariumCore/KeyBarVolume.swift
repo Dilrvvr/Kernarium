@@ -47,6 +47,31 @@ public struct VolumeLevel: Equatable, Sendable {
     }
 }
 
+/// A slide on the Volume key, for a person who does not use VoiceOver: the first step comes at
+/// a short flick, and one more for each further `stride` points, up for louder and down for
+/// softer. The steps are counted from where the touch began, so that sliding back takes them
+/// back, as a slider does.
+public struct KeyBarSlide: Equatable, Sendable {
+    /// The travel that makes the first step.
+    public static let first: CGFloat = 8
+    /// The travel of each step after it.
+    public static let stride: CGFloat = 16
+
+    private var taken = 0
+
+    public init() {}
+
+    /// The steps to take now (positive louder, negative softer) for a touch that has moved
+    /// `up` points since it began (negative: down).
+    public mutating func steps(for up: CGFloat) -> Int {
+        let travel = abs(up)
+        let counted = travel < Self.first ? 0 : 1 + Int((travel - Self.first) / Self.stride)
+        let total = up < 0 ? -counted : counted
+        defer { taken = total }
+        return total - taken
+    }
+}
+
 /// The key bar's Volume key: one adjustable element whose value is Android's media volume.
 ///
 /// Every step and every read goes through one queue, one command at a time, so that a read
@@ -54,13 +79,18 @@ public struct VolumeLevel: Equatable, Sendable {
 /// steps that come in while a command runs go out together in the next, in order, each its
 /// own `adj-volume`, followed by one read. A swipe shows its step at once (`shown`), and the
 /// read that follows settles it: if Android's level differs from what was shown, the read's
-/// is shown and reported (`Event.changed`).
+/// is shown and reported (`Event.changed`). A swipe made before the first read shows nothing
+/// until that read confirms its level, which is then reported.
 ///
 /// When the guest does not answer (the shell throws, the read cannot be understood, or the
-/// command takes longer than `deadline`), the steps that were out are unknown, so `shown` goes
-/// back to the last level that was confirmed (none if there was none), the steps still
-/// waiting behind them are dropped (a volume that jumps later would surprise more than one that
-/// did not move), and `Event.unanswered` is reported once. The next swipe or read tries again.
+/// command is still out at `deadline`, whether or not the shell ever returns), the steps that
+/// were out are unknown, so `shown` goes back to the last level that was confirmed (none if
+/// there was none), the steps still waiting behind them are dropped (a volume that jumps later
+/// would surprise more than one that did not move), and, if steps were out, `Event.unanswered`
+/// is reported once; a failed read alone is silent. The next swipe or read tries again, and
+/// swipes made after the deadline are kept: they wait in a fresh queue for the command that
+/// expired to be over, so that two commands are never out at once, and what the expired one
+/// brings is ignored.
 @MainActor @Observable
 public final class KeyBarVolume {
     /// Runs one command in the guest's shell and returns its output. It returns or throws by
@@ -68,9 +98,10 @@ public final class KeyBarVolume {
     public typealias Shell = @Sendable (_ command: String, _ limit: Duration) async throws -> String
 
     public enum Event: Equatable, Sendable {
-        /// A read found Android's level other than the one shown.
+        /// A read found Android's level other than the one shown, or confirmed the level of a
+        /// swipe made before any read.
         case changed(VolumeLevel)
-        /// The guest did not answer.
+        /// The guest did not answer a swipe.
         case unanswered
     }
 
@@ -87,14 +118,19 @@ public final class KeyBarVolume {
 
     @ObservationIgnored public var report: @MainActor (Event) -> Void = { _ in }
     @ObservationIgnored private let shell: Shell
+    @ObservationIgnored private let deadline: Duration
     @ObservationIgnored private var confirmed: VolumeLevel?
     @ObservationIgnored private var inFlight: [Bool] = []
     @ObservationIgnored private var queued: [Bool] = []
     @ObservationIgnored private var wantsRead = false
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var ended = false
+    /// The command out now, and the one that expired and has not yet returned.
+    @ObservationIgnored private var race: Race<Answer>?
+    @ObservationIgnored private var expired: Task<String?, Never>?
 
-    public init(shell: @escaping Shell) {
+    public init(deadline: Duration = KeyBarVolume.deadline, shell: @escaping Shell) {
+        self.deadline = deadline
         self.shell = shell
     }
 
@@ -119,6 +155,7 @@ public final class KeyBarVolume {
         ended = true
         worker?.cancel()
         worker = nil
+        race?.resume(.expired)
         queued = []
         inFlight = []
         wantsRead = false
@@ -136,46 +173,88 @@ public final class KeyBarVolume {
     }
 
     private func drain() async {
-        while !ended, !queued.isEmpty || wantsRead {
-            inFlight = queued
+        while true {
+            // The command that expired may still be out: the next one waits for it to be over.
+            if let stale = expired {
+                _ = await stale.value
+                expired = nil
+            }
+            guard !ended, !queued.isEmpty || wantsRead else { break }
+            let steps = queued
+            inFlight = steps
             queued = []
             wantsRead = false
-            let command = (inFlight.map(VolumeLevel.stepCommand(up:)) + [VolumeLevel.readCommand]).joined(
+            let command = (steps.map(VolumeLevel.stepCommand(up:)) + [VolumeLevel.readCommand]).joined(
                 separator: "; ")
-            let answer = await send(command)
+            let (answer, call) = await send(command)
             guard !ended else { break }
             inFlight = []
-            if let level = answer {
+            if case .text(let text?) = answer, let level = VolumeLevel.parse(text) {
                 let before = shown
                 confirmed = level
                 isUnanswered = false
                 shown = projected()
-                if queued.isEmpty, let before, before != level { report(.changed(level)) }
+                // A read says a level that is not the one shown; the first level a swipe
+                // comes to, with nothing shown before, is said too.
+                let changed = before.map { $0 != level } ?? !steps.isEmpty
+                if queued.isEmpty, changed { report(.changed(level)) }
             } else {
+                // Nothing that comes of an expired command counts, and the next waits for it.
+                if case .expired = answer { expired = call }
                 queued = []
                 shown = confirmed
                 isUnanswered = true
-                report(.unanswered)
+                if !steps.isEmpty { report(.unanswered) }
             }
         }
         worker = nil
     }
 
-    private func send(_ command: String) async -> VolumeLevel? {
+    /// What one command came to: the shell's text (nil if it threw), or its deadline.
+    private enum Answer: Sendable {
+        case text(String?)
+        case expired
+    }
+
+    /// Runs `command` in a task of its own and waits for it or for the deadline, whichever
+    /// comes first, without joining the shell: a shell whose connection does not return (one
+    /// that waits on an attempt to connect) cannot hold the deadline. The command's task is
+    /// handed back, to be waited for before the next command goes out.
+    private func send(_ command: String) async -> (Answer, Task<String?, Never>) {
         let shell = shell
-        do {
-            let text = try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask { try await shell(command, Self.limit) }
-                group.addTask {
-                    try await Task.sleep(for: Self.deadline)
-                    throw CancellationError()
-                }
-                defer { group.cancelAll() }
-                return try await group.next() ?? ""
+        let deadline = deadline
+        let call = Task.detached { try? await shell(command, Self.limit) }
+        let answer = await withCheckedContinuation { (continuation: CheckedContinuation<Answer, Never>) in
+            let race = Race(continuation)
+            self.race = race
+            let watcher = Task.detached {
+                do { try await Task.sleep(for: deadline) } catch { return }
+                race.resume(.expired)
             }
-            return VolumeLevel.parse(text)
-        } catch {
-            return nil
+            Task.detached {
+                let text = await call.value
+                watcher.cancel()
+                race.resume(.text(text))
+            }
         }
+        race = nil
+        if case .expired = answer { call.cancel() }
+        return (answer, call)
+    }
+}
+
+/// Resumes a continuation once, from whichever of the tasks that race for it gets there first.
+private final class Race<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) { self.continuation = continuation }
+
+    func resume(_ value: Value) {
+        lock.lock()
+        let held = continuation
+        continuation = nil
+        lock.unlock()
+        held?.resume(returning: value)
     }
 }

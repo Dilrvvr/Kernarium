@@ -12,10 +12,16 @@ extension AppModel {
     func followVoiceOver() {
         let now = voiceOverRunning()
         let was = voiceOverIsOn
+        let wasShown = keyBarShown
         if now != was { voiceOverIsOn = now }
         session.keyBarRun.note(phase: phase, voiceOver: was || now)
         syncKeyBarShowing()
         settleKeyBarNavigation()
+        // The bar appears in a run that is under way: Android shrinks and the side keys go, so
+        // the person is told once what the run's keys are now, after what VoiceOver says of itself.
+        if keyBarShown, !wasShown, let words = RootView.spoken(phase, keyBar: true) {
+            announce(words, queued: true)
+        }
     }
 
     /// The way back's words follow the bar (`SessionState.keyBarShowing`).
@@ -34,8 +40,8 @@ extension AppModel {
     }
 
     /// What the run holds for the bar goes with the run: the Volume channel's queue, and the
-    /// navigation step under way. The session record that holds them is made anew at the next
-    /// run, so this is where they are ended.
+    /// navigation exchange under way. The session record that holds them is made anew at the
+    /// next run, so this is where they are ended.
     func keyBarRunEnded() {
         session.keyBarVolume?.end()
         session.keyBarVolume = nil
@@ -69,43 +75,31 @@ extension AppModel {
 
     // MARK: Android's navigation
 
-    /// How many times a step that Android did not answer is tried.
+    /// How many times the exchange that Android did not answer is tried.
     static let keyBarNavigationAttempts = 4
 
-    /// Gesture navigation for the bar, and the person's choice back (`KeyBarNavigation`). What
-    /// Android had is stored on the guest before anything changes there. The steps of one run go
-    /// one after the other; a step that Android did not answer is tried again a few times, as
-    /// the guest may be a moment from taking commands, and changes nothing until it succeeds.
+    /// Gesture navigation for the bar, once for each virtual machine (`KeyBarNavigation`): one
+    /// exchange that Android decides from its own settings, so that a reply that is lost, or a
+    /// guest that is a moment from taking commands, is met by asking again (a few tries now,
+    /// and again at the next turn of VoiceOver or of the phase if they fail). Nothing is
+    /// stored here and nothing is ever taken back.
     func settleKeyBarNavigation() {
-        guard keyBarApplies else { return }
-        let step = session.keyBarRun.navigationStep(phase: phase, voiceOver: voiceOverIsOn)
-        guard step != .none else { return }
-        let earlier = session.keyBarNavigationTask
+        guard keyBarApplies,
+            session.keyBarRun.needsNavigation(phase: phase, voiceOver: voiceOverIsOn)
+        else { return }
         session.keyBarNavigationTask = Task { [weak self] in
-            await earlier?.value
             for attempt in 0..<Self.keyBarNavigationAttempts {
-                guard !Task.isCancelled, let self, case .running = self.phase,
-                    let control = self.keyBarNavigationControl
-                else { return }
-                let outcome = step == .choose ? await control.enter() : await control.restore()
-                if outcome != .failed { return }
-                if attempt + 1 < Self.keyBarNavigationAttempts { try? await Task.sleep(for: keyBarNavigationRetry) }
+                guard !Task.isCancelled, let self, case .running = self.phase else { return }
+                let shell = self.keyBarShell
+                let answer = try? await shell?.run(KeyBarNavigation.command, limit: .seconds(5)).text
+                if let answer, KeyBarNavigation.isSettled(answer) { return }
+                if attempt + 1 < Self.keyBarNavigationAttempts {
+                    try? await Task.sleep(for: self.keyBarNavigationRetry)
+                }
             }
+            // No answer after the tries: the next turn of VoiceOver or of the phase asks again.
+            if !Task.isCancelled { self?.session.keyBarRun.navigationNotSettled() }
         }
-    }
-
-    /// The navigation control over the guest's shell and the guest's record.
-    private var keyBarNavigationControl: KeyBarNavigationControl? {
-        guard let shell = keyBarShell else { return nil }
-        return KeyBarNavigationControl(
-            shell: { command, limit in try await shell.run(command, limit: limit).text },
-            load: { [weak self] in self?.guest?.keyBarNavigation },
-            store: { [weak self] record in
-                guard let self, self.guest != nil else { return false }
-                self.guest?.keyBarNavigation = record
-                // Android changes only once the record is on disk. A preview has no disk.
-                return self.driver == nil || self.persistNow()
-            })
     }
 
     /// The bar is in this scene's layout: on every display but one that folds, whose plan

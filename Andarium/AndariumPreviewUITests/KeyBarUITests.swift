@@ -10,9 +10,6 @@ import XCTest
 /// indicator keeps, Power last with 12 points before it. XCTest ignores the overlay's sort priority, so
 /// the order VoiceOver follows is the tree's and the keys' frames; the device round confirmed it.
 final class KeyBarUITests: XCTestCase {
-    private static let largestText = [
-        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
-    ]
     private static let order = ["back", "home", "overview", "volume", "settings", "power"]
     private static let labels = ["Back", "Home", "Overview", "Volume", "Settings", "Power"]
     private var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -266,32 +263,105 @@ final class KeyBarUITests: XCTestCase {
         XCTAssertEqual(keys[0].frame.height, keyHeight, accuracy: 0.5)
     }
 
-    // MARK: Accessibility text sizes
+    // MARK: How the keys look
 
     @MainActor
-    func testTheKeysKeepTheirSymbolsAtTheLargestTextAndKeepTheirNames() {
-        let app = launch(extra: Self.largestText)
+    func testTheKeysDrawTheirNamesOnOneBaseline() {
+        let app = launch()
         XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
-        let tree = tree(app)
+        // The symbols differ in height; the names are under them in one line all the same.
+        var names: [CGRect] = []
         for (name, label) in zip(Self.order, Self.labels) {
-            let key = entry("key-bar-\(name)", in: tree)
-            XCTAssertEqual(key?.label, label, "\(name) lost its name")
-            XCTAssertEqual(key?.frame.height ?? 0, keyHeight, accuracy: 0.5, "\(name) changed its height")
+            let text = any("key-bar-\(name)", in: app).staticTexts[label]
+            XCTAssertTrue(text.exists, "\(name) draws no name")
+            names.append(text.frame)
         }
-        // The names are not drawn: the key holds no text of its own.
-        for name in Self.order {
-            let key = any("key-bar-\(name)", in: app)
-            XCTAssertEqual(key.staticTexts.count, 0, "\(name) draws its name at the largest text size")
+        XCTAssertEqual(names.count, 6)
+        for frame in names.dropFirst() {
+            XCTAssertEqual(frame.minY, names[0].minY, accuracy: 0.5, "the names are not on one baseline")
+            XCTAssertEqual(frame.height, names[0].height, accuracy: 0.5, "the names are not as tall")
         }
     }
 
     @MainActor
-    func testTheKeysDrawTheirNamesAtTheDefaultTextSize() {
+    func testTheBarsPictureOfAndroidHasItsPillAndNoButtonRow() {
+        let bar = launch()
+        XCTAssertTrue(any("key-bar", in: bar).waitForExistence(timeout: 20), "no key bar")
+        XCTAssertTrue(any("android-navigation-gestures", in: bar).exists, "Android's pill is missing")
+        XCTAssertFalse(any("android-navigation-buttons", in: bar).exists, "Android shows its button row")
+        bar.terminate()
+        let sideKeys = launch(voiceOver: false)
+        XCTAssertTrue(any("side-keys", in: sideKeys).waitForExistence(timeout: 20), "no side keys")
+        XCTAssertTrue(any("android-navigation-buttons", in: sideKeys).exists, "Android's buttons are missing")
+    }
+
+    // MARK: Volume without VoiceOver
+
+    /// The level Volume says, as a percentage.
+    @MainActor
+    private func level(_ volume: XCUIElement) -> Int? {
+        (volume.value as? String).flatMap { Int($0.trimmingCharacters(in: CharacterSet(charactersIn: "% "))) }
+    }
+
+    @MainActor
+    private func slide(_ volume: XCUIElement, from: CGFloat, to: CGFloat) {
+        volume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+            .press(forDuration: 0.05, thenDragTo: volume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
+    }
+
+    @MainActor
+    private func waitForLevel(_ volume: XCUIElement, _ condition: @escaping (Int) -> Bool, _ message: String) {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let level = level(volume), condition(level) { return }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTFail("\(message): Volume says \(volume.value as? String ?? "nothing")")
+    }
+
+    @MainActor
+    func testWithoutVoiceOverASlideOnVolumeStepsAndroidsVolume() {
+        // VoiceOver is on as the run begins and stops two seconds in: the run keeps the bar.
+        let app = launch(extra: ["-keyBarVoiceOverFlips", "2"])
+        let volume = any("key-bar-volume", in: app)
+        XCTAssertTrue(volume.waitForExistence(timeout: 20), "no Volume key")
+        waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
+        sleep(4)
+        XCTAssertTrue(any("key-bar", in: app).exists, "the bar went away with VoiceOver")
+        // A slide up is louder, and the further it goes the more steps.
+        slide(volume, from: 0.9, to: 0.7)
+        waitForLevel(volume, { $0 > 60 }, "a short slide up did not raise the volume")
+        let raised = level(volume) ?? 0
+        slide(volume, from: 0.1, to: 0.9)
+        waitForLevel(volume, { $0 < raised }, "a slide down did not lower the volume")
+    }
+
+    @MainActor
+    func testWithVoiceOverASlideOnVolumeDoesNothing() {
         let app = launch()
+        let volume = any("key-bar-volume", in: app)
+        XCTAssertTrue(volume.waitForExistence(timeout: 20), "no Volume key")
+        waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
+        slide(volume, from: 0.9, to: 0.1)
+        sleep(3)
+        XCTAssertEqual(level(volume), 60, "a slide moved Volume while VoiceOver runs")
+    }
+
+    // MARK: The keyboard
+
+    @MainActor
+    func testTheBarStaysWhereItIsWhileTheKeyboardIsUp() throws {
+        let app = launch("sms-bar-typing")
+        guard app.keyboards.firstMatch.waitForExistence(timeout: 20) else {
+            throw XCTSkip("the Simulator shows no software keyboard (a hardware keyboard is connected)")
+        }
         XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
-        let tree = tree(app)
-        XCTAssertEqual(entry("key-bar-overview", in: tree)?.label, "Overview")
-        XCTAssertFalse(app.windows.firstMatch.frame.isEmpty)
+        let window = app.windows.firstMatch.frame
+        let power = try XCTUnwrap(entry("key-bar-power", in: tree(app)))
+        // Riding the keyboard they would sit at its top, a third of the screen higher; they stay at the foot, above
+        // the home indicator's band alone.
+        XCTAssertGreaterThan(
+            power.frame.maxY, window.maxY - 60, "the keys rose with the keyboard to \(power.frame.maxY)")
     }
 
     // MARK: iPad on its side

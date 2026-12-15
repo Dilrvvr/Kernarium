@@ -114,7 +114,7 @@ nonisolated enum ScreenReaderWords {
         String(localized: "Open Settings from the keys at the bottom of the screen to turn on Android\u{2019}s screen reader.")
     }
     static var displayHintSetupKeyBar: String {
-        String(localized: "Setup needs the built-in screen reader: use Settings in the keys at the bottom of the screen to turn it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.")
+        String(localized: "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.")
     }
     /// While Android's setup wizard runs and no screen reader is on.
     static var displayHintSetup: String {

@@ -2,7 +2,9 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Andarium
 
 /// What VoiceOver is told where the key bar stands in for the side keys: the run's sentence, the way
@@ -37,11 +39,11 @@ struct KeyBarWordsTests {
     @Test func theRunSaysWhereTheBarsKeysAreAndWhatTheyAre() {
         #expect(
             RootView.spoken(.running(.normal), keyBar: true)
-                == "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings and Power."
+                == "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings, and Power."
         )
         #expect(
             RootView.spoken(.running(.recovery), keyBar: true)
-                == "Recovery is running. The keys at the bottom of the screen have Up and Down to move, Power to choose, and Settings."
+                == "Recovery is running. The keys at the bottom of the screen are Up and Down to move, Power to choose, and Settings."
         )
         // Without the bar the words are the side keys'.
         #expect(
@@ -96,7 +98,7 @@ struct KeyBarWordsTests {
         let setup = ScreenReaderWords.displayHintSetupKeyBar
         #expect(
             setup
-                == "Setup needs the built-in screen reader: use Settings in the keys at the bottom of the screen to turn it on. You can switch to your own later."
+                == "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later."
         )
         // Off, in setup, and on, for the bar and for the side keys.
         for (state, withBar, side) in [
@@ -126,12 +128,53 @@ struct KeyBarWordsTests {
                 == "Touches go to Android. To come back to VoiceOver, touch the keys at the bottom of the screen.")
     }
 
+    @Test func theFeedbackStepNamesTheBarsSettingsKeyWhereTheBarIsAndTheSideKeysWhereItIsNot() {
+        #expect(
+            String(localized: SendFeedbackSteps.lastStep(keyBar: true))
+                == "Open Settings from the keys at the bottom of the screen, then Send feedback, and attach a bug report."
+        )
+        #expect(
+            String(localized: SendFeedbackSteps.lastStep(keyBar: false))
+                == "Tap the side keys, then Settings \u{203A} Send feedback, and attach a bug report.")
+        // Home states the step of the run it will start: with VoiceOver on, the bar's.
+        let (model, _) = started(voiceOver: true)
+        model.phase = .home
+        model.followRunForKeyBar()
+        #expect(model.keyBarGivesRoom)
+        let (side, _) = started(voiceOver: false)
+        side.phase = .home
+        side.followRunForKeyBar()
+        #expect(!side.keyBarGivesRoom)
+    }
+
+    /// The names of the keys in the longest words of the five languages fit the narrowest
+    /// iPhone's key, at the largest size the names grow to and the least they shrink to.
+    @Test func theLongestNameFitsTheNarrowestKeyAtTheNamesLargestSize() {
+        #expect(BarFace.nameSizeLimit == .xLarge)
+        let narrowest =
+            KeyBar.keyFrames(in: CGRect(x: 0, y: 0, width: 375, height: 56), recovery: false)
+            .map(\.frame.width).min() ?? 0
+        let size = UIFont.preferredFont(
+            forTextStyle: .caption2, compatibleWith: UITraitCollection(preferredContentSizeCategory: .extraLarge)
+        ).pointSize
+        let font = UIFont.systemFont(ofSize: size, weight: .semibold)
+        let names = [
+            "Configuración", "Recientes", "Encendido", "Volumen", "Settings", "Overview", "返回", "ホーム",
+            "主屏幕", "主畫面", "電源",
+        ]
+        for name in names {
+            let width = (name as NSString).size(withAttributes: [.font: font]).width
+            #expect(width * BarFace.nameMinimumScale <= narrowest, "\(name): \(width) in \(narrowest)")
+        }
+    }
+
     @Test func theNewWordsKeepTalkBackAndTheGuestOutOfTheExplanations() {
         let texts = [
             ScreenReaderWords.wayBack(.bottom), ScreenReaderWords.announcement(on: true, edge: .bottom),
             ScreenReaderWords.displayHintOffKeyBar, ScreenReaderWords.displayHintSetupKeyBar,
             RootView.spoken(.running(.normal), keyBar: true) ?? "",
             RootView.spoken(.running(.recovery), keyBar: true) ?? "",
+            String(localized: SendFeedbackSteps.lastStep(keyBar: true)),
         ]
         for text in texts {
             #expect(!text.contains("TalkBack"), "\(text)")

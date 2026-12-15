@@ -21,6 +21,9 @@ private actor FakeAndroid {
     var fails = false
     var answersGarbage = false
     var hangs = false
+    /// A command that waits here does not return, whatever cancels it, as a connection that waits on an
+    /// attempt to connect does not (`AdbSession`); once the gate opens it carries on as the shell would.
+    var gate: Gate?
 
     init(level: Int = 9, maximum: Int = 15) {
         self.level = level
@@ -36,11 +39,19 @@ private actor FakeAndroid {
 
     func set(level: Int) { self.level = level }
 
+    /// How many volume steps the commands that came in carry, and whether none is out now: a level
+    /// reached on the way is not the level at the end.
+    func stepsSent() -> Int { commands.reduce(0) { $0 + $1.components(separatedBy: "adj-volume").count - 1 } }
+    var isIdle: Bool { running == 0 }
+
+    func set(gate: Gate?) { self.gate = gate }
+
     func run(_ command: String) async throws -> String {
         running += 1
         mostRunningAtOnce = max(mostRunningAtOnce, running)
         defer { running -= 1 }
         commands.append(command)
+        if let gate { await gate.wait() }
         if hangs { try await Task.sleep(for: .seconds(60)) }
         if delay > .zero { try await Task.sleep(for: delay) }
         if fails { throw Unreachable() }
@@ -56,9 +67,40 @@ private actor FakeAndroid {
     }
 }
 
+/// A gate that a test opens, which stays open. Waiting at it cannot be cancelled.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if isOpen {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        isOpen = true
+        let resumed = waiters
+        waiters = []
+        lock.unlock()
+        for waiter in resumed { waiter.resume() }
+    }
+}
+
 @MainActor
-private func channel(_ android: FakeAndroid, events: Events? = nil) -> KeyBarVolume {
-    let volume = KeyBarVolume { command, _ in try await android.run(command) }
+private func channel(_ android: FakeAndroid, events: Events? = nil, deadline: Duration = KeyBarVolume.deadline)
+    -> KeyBarVolume
+{
+    let volume = KeyBarVolume(deadline: deadline) { command, _ in try await android.run(command) }
     if let events { volume.report = { events.list.append($0) } }
     return volume
 }
@@ -146,7 +188,13 @@ struct KeyBarVolumeTests {
             volume.step(up: up)
             try? await Task.sleep(for: .milliseconds(7))
         }
-        #expect(await volumeSettles { await android.level == 3 + 10 - 4 + 1 && volume.shown?.level == 10 })
+        #expect(
+            await volumeSettles {
+                let sent = await android.stepsSent()
+                let idle = await android.isIdle
+                let level = await android.level
+                return sent == swipes.count && idle && level == 3 + 10 - 4 + 1 && volume.shown?.level == 10
+            })
         let commands = await android.commands
         let steps = commands.flatMap { $0.split(separator: ";") }.map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.contains("adj-volume") }
@@ -163,7 +211,14 @@ struct KeyBarVolumeTests {
         #expect(await volumeSettles { volume.shown?.level == 14 })
         for up in [true, true, true, false] { volume.step(up: up) }
         #expect(volume.shown?.level == 14)
-        #expect(await volumeSettles { await android.level == 14 })
+        // Up, up, up, down from 14: Android clamps at 15 and ends at 14 only if the order is kept.
+        #expect(
+            await volumeSettles {
+                let sent = await android.stepsSent()
+                let idle = await android.isIdle
+                return sent == 4 && idle
+            })
+        #expect(await android.level == 14)
         #expect(await volumeSettles { volume.shown?.level == 14 })
     }
 
@@ -219,6 +274,31 @@ struct KeyBarVolumeTests {
         #expect(await volumeSettles { volume.shown?.level == 7 })
     }
 
+    @Test func aSwipeBeforeAnyReadIsSaidWhenItsLevelIsConfirmed() async {
+        let android = FakeAndroid(level: 6)
+        await android.set(delay: .milliseconds(40))
+        let events = Events()
+        let volume = channel(android, events: events)
+        volume.step(up: true)
+        #expect(await volumeSettles { volume.shown?.level == 7 })
+        #expect(events.list == [.changed(VolumeLevel(level: 7, maximum: 15))])
+        // The swipes that come after it, with a level shown, are not said twice.
+        volume.step(up: true)
+        #expect(await volumeSettles { volume.shown?.level == 8 && !volume.isUnanswered })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(events.list == [.changed(VolumeLevel(level: 7, maximum: 15))])
+    }
+
+    @Test func theFirstReadAloneIsNotSaid() async {
+        let android = FakeAndroid(level: 6)
+        let events = Events()
+        let volume = channel(android, events: events)
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 6 })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(events.list.isEmpty)
+    }
+
     // MARK: The guest does not answer
 
     @Test func aGuestThatThrowsLeavesTheLastConfirmedLevelAndSaysSoOnce() async {
@@ -258,6 +338,38 @@ struct KeyBarVolumeTests {
         #expect(await android.level == 9)
     }
 
+    @Test func aReadThatFailsIsSilentAndKeepsTheLastLevel() async {
+        let android = FakeAndroid(level: 9)
+        let events = Events()
+        let volume = channel(android, events: events)
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        // The key appears again, or VoiceOver comes to it, while Android is slow: nobody asked for a change.
+        await android.set(fails: true)
+        volume.refresh()
+        #expect(await volumeSettles { volume.isUnanswered })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(events.list.isEmpty)
+        #expect(volume.shown?.level == 9)
+        // The state is kept for the next read.
+        await android.set(fails: false)
+        volume.refresh()
+        #expect(await volumeSettles { !volume.isUnanswered })
+        #expect(events.list.isEmpty)
+    }
+
+    @Test func aReadThatIsNotUnderstoodBeforeAnySwipeIsSilentToo() async {
+        let android = FakeAndroid(level: 9)
+        await android.set(garbage: true)
+        let events = Events()
+        let volume = channel(android, events: events)
+        volume.refresh()
+        #expect(await volumeSettles { volume.isUnanswered })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(events.list.isEmpty)
+        #expect(volume.shown == nil)
+    }
+
     @Test func aGuestThatAnswersWithNothingItUnderstandsIsNoAnswer() async {
         let android = FakeAndroid(level: 9)
         await android.set(garbage: true)
@@ -286,14 +398,95 @@ struct KeyBarVolumeTests {
 
     @Test func aGuestThatNeverReturnsIsGivenUpOnAtTheDeadline() async {
         let android = FakeAndroid(level: 9)
-        let volume = channel(android)
+        let volume = channel(android, deadline: .milliseconds(200))
         volume.refresh()
         #expect(await volumeSettles { volume.shown?.level == 9 })
         await android.set(hangs: true)
         volume.step(up: true)
-        // The deadline is five seconds; the wait here is ten.
         #expect(await volumeSettles { volume.isUnanswered })
         #expect(volume.shown?.level == 9)
+    }
+
+    // MARK: A shell whose connection does not return
+
+    @Test func aShellThatDoesNotReturnDoesNotHoldTheDeadline() async {
+        let android = FakeAndroid(level: 9)
+        let events = Events()
+        let volume = channel(android, events: events, deadline: .milliseconds(150))
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        let gate = Gate()
+        await android.set(gate: gate)
+        defer { gate.open() }
+        volume.step(up: true)
+        // The command is stuck for good, and cancelling it does nothing: the deadline still says so.
+        #expect(await volumeSettles { volume.isUnanswered })
+        #expect(events.list == [.unanswered])
+        #expect(volume.shown?.level == 9)
+    }
+
+    @Test func theSwipesAfterTheDeadlineAreKeptAndGoOutOnlyWhenTheExpiredCommandIsOver() async {
+        let android = FakeAndroid(level: 9)
+        let events = Events()
+        let volume = channel(android, events: events, deadline: .milliseconds(150))
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        let gate = Gate()
+        await android.set(gate: gate)
+        volume.step(up: true)
+        #expect(await volumeSettles { volume.isUnanswered })
+        // Two swipes after the deadline: kept, shown at once, and not sent while the first is still out.
+        await android.set(gate: nil)
+        volume.step(up: true)
+        volume.step(up: true)
+        #expect(volume.shown?.level == 11)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await android.commands.count == 2)
+        #expect(volume.shown?.level == 11)
+        // The expired command returns, late, having done its step; then the kept swipes go out, in one command.
+        gate.open()
+        #expect(await volumeSettles { await android.commands.count == 3 })
+        #expect(await volumeSettles { await android.level == 12 && volume.shown?.level == 12 && !volume.isUnanswered })
+        #expect(await android.mostRunningAtOnce == 1)
+        let last = await android.commands.last ?? ""
+        #expect(last.components(separatedBy: "adj-volume").count - 1 == 2, "\(last)")
+        // The expired command was reported once, as it expired; what the kept swipes found is said as the change it is.
+        #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 12, maximum: 15))])
+    }
+
+    @Test func whatAnExpiredCommandBringsIsIgnored() async {
+        let android = FakeAndroid(level: 9)
+        let events = Events()
+        let volume = channel(android, events: events, deadline: .milliseconds(150))
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        let gate = Gate()
+        await android.set(gate: gate)
+        volume.step(up: true)
+        #expect(await volumeSettles { volume.isUnanswered })
+        gate.open()
+        // It answers, late, with a level: the key and what was said do not change for it.
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(volume.shown?.level == 9)
+        #expect(volume.isUnanswered)
+        #expect(events.list == [.unanswered])
+    }
+
+    @Test func endingTheChannelWhileACommandIsOutLetsItGoAtOnce() async {
+        let android = FakeAndroid(level: 9)
+        let volume = channel(android, deadline: .seconds(30))
+        volume.refresh()
+        #expect(await volumeSettles { volume.shown?.level == 9 })
+        let gate = Gate()
+        await android.set(gate: gate)
+        defer { gate.open() }
+        volume.step(up: true)
+        #expect(await volumeSettles { await android.commands.count == 2 })
+        volume.end()
+        volume.step(up: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await android.commands.count == 2)
+        #expect(volume.shown?.level == 10, "the swipe made before the end stays shown; none after it is taken")
     }
 
     @Test func aSwipeAfterTheRunIsOverChangesNothingTheKeyShows() async {
@@ -317,5 +510,42 @@ struct KeyBarVolumeTests {
         try? await Task.sleep(for: .milliseconds(100))
         #expect(await android.commands.isEmpty)
         #expect(volume.shown == nil)
+    }
+}
+
+struct KeyBarSlideTests {
+    @Test func aShortFlickIsOneStepAndATouchThatHasNotMovedIsNone() {
+        var slide = KeyBarSlide()
+        #expect(slide.steps(for: 0) == 0)
+        #expect(slide.steps(for: 7) == 0)
+        #expect(slide.steps(for: 8) == 1)
+        #expect(slide.steps(for: 23) == 0)
+        var down = KeyBarSlide()
+        #expect(down.steps(for: -10) == -1)
+    }
+
+    @Test func eachFurtherStrideIsOneStepMore() {
+        var slide = KeyBarSlide()
+        var total = 0
+        for travel in stride(from: CGFloat(0), through: 120, by: 4) { total += slide.steps(for: travel) }
+        // 8 points for the first, 16 for each after it: 120 points come to 1 + 7.
+        #expect(total == 1 + Int((120 - KeyBarSlide.first) / KeyBarSlide.stride))
+        #expect(total == 8)
+    }
+
+    @Test func slidingBackTakesTheStepsBackAsASliderDoes() {
+        var slide = KeyBarSlide()
+        #expect(slide.steps(for: 40) == 3)
+        #expect(slide.steps(for: 8) == -2)
+        #expect(slide.steps(for: 0) == -1)
+        // Past where it began, the other way.
+        #expect(slide.steps(for: -9) == -1)
+    }
+
+    @Test func aNewTouchStartsFromNothing() {
+        var slide = KeyBarSlide()
+        _ = slide.steps(for: 50)
+        slide = KeyBarSlide()
+        #expect(slide.steps(for: 8) == 1)
     }
 }

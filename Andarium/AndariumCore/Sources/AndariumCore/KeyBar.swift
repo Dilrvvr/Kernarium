@@ -101,41 +101,38 @@ public enum KeyBar {
 
 /// What a run keeps of the bar: once VoiceOver has run in a run, the bar's space and the
 /// bar stay for the rest of it, so that Android is resized at most once, at VoiceOver's
-/// first start in a run that began without it.
+/// first start in a run that began without it. Android's own restart inside the run keeps
+/// the space (`guestRestarted`); the run's end lets it go.
 public struct KeyBarRun: Equatable, Sendable {
     /// VoiceOver has run in this run.
     public private(set) var kept = false
-    /// Android's navigation was settled in this run: gesture navigation was chosen for the bar,
-    /// or the person's choice was taken back at the start. Each happens at most once.
-    private var chosen = false
-    private var checked = false
+    /// Android's navigation was asked about (`KeyBarNavigation`) since the guest last booted.
+    private var asked = false
 
     public init() {}
 
-    /// What to do about Android's navigation now (`KeyBarNavigation`).
-    public enum NavigationStep: Equatable, Sendable {
-        case none
-        /// The bar shows for the first time in this run: choose gesture navigation.
-        case choose
-        /// The run starts with no bar: take back what an earlier run's bar chose.
-        case takeBack
+    /// Whether to settle Android's navigation now (`KeyBarNavigation`): once for each boot of
+    /// the guest, when the bar first shows in it. Nothing is asked of a guest that is not
+    /// running, nor of Recovery, which has no Android navigation to change.
+    public mutating func needsNavigation(phase: Phase, voiceOver: Bool) -> Bool {
+        guard case .running(let kind) = phase, kind != .recovery, !asked,
+            givesRoom(phase: phase, voiceOver: voiceOver)
+        else { return false }
+        asked = true
+        return true
     }
 
-    /// The step the run takes now, once for each reason: Android's navigation changes at most
-    /// once for the bar in a run (and the start's take-back is the earlier run's, not this one's).
-    /// Nothing is asked of a guest that is not running, nor of Recovery, which has no Android
-    /// navigation to change.
-    public mutating func navigationStep(phase: Phase, voiceOver: Bool) -> NavigationStep {
-        guard case .running(let kind) = phase, kind != .recovery else { return .none }
-        if givesRoom(phase: phase, voiceOver: voiceOver) {
-            guard !chosen else { return .none }
-            chosen = true
-            checked = true
-            return .choose
-        }
-        guard !checked else { return .none }
-        checked = true
-        return .takeBack
+    /// The exchange did not come through after its tries: the next turn of VoiceOver or of the
+    /// phase asks again, so that a guest that was slow to take commands is not left on buttons
+    /// for the rest of the boot.
+    public mutating func navigationNotSettled() {
+        asked = false
+    }
+
+    /// Android boots again inside the run: the space stays, and the guest is asked about its
+    /// navigation again once it is up (the answer is one read where it was settled before).
+    public mutating func guestRestarted() {
+        asked = false
     }
 
     /// Takes in what is true now: `voiceOver` is whether VoiceOver ran at any time since the
@@ -147,8 +144,7 @@ public struct KeyBarRun: Equatable, Sendable {
         case .booting, .running: if voiceOver { kept = true }
         case .home, .failed:
             kept = false
-            chosen = false
-            checked = false
+            asked = false
         }
     }
 

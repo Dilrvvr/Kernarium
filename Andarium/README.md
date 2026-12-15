@@ -491,15 +491,20 @@ show the end screen and require reopening the app.
   replaces the side keys: Back, Home, Overview, Volume, Settings and Power
   (Recovery: Power, Up, Down and Settings), 56 pt tall, 68 pt on iPad. A
   folding display keeps its side keys. Android's screen gives way by the bar's
-  room (`KeyBar`, `SideKeysBar`); a run that began without VoiceOver is resized
-  once, when VoiceOver first runs in it, and keeps the room until it ends
-  (`KeyBarRun`). Volume is one adjustable key that steps Android's media volume
-  through the guest's shell one command at a time and says the level Android
-  reports (`KeyBarVolume`). Overview reaches Android through the shell until
-  the system image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`). The first time
-  the bar shows in a run, Andarium stores the navigation overlay in force on
-  the guest, then selects gesture navigation; the next start that has no bar
-  takes the stored one back (`KeyBarNavigation`, `Guest.keyBarNavigation`).
+  room (`KeyBar`, `SideKeysBar`); a run that began without VoiceOver gives up
+  the room when VoiceOver first runs in it, and keeps it, through Android's own
+  restart too, until the run ends (`KeyBarRun`). The screen shrinks once; under
+  Extend to bottom and Whole screen the shape with the bar is one more exchange
+  with the helper, and when that fails the fallback above applies and the screen
+  takes a second size. Volume is one adjustable key that steps Android's media volume through
+  the guest's shell one command at a time and says the level Android reports
+  (`KeyBarVolume`); without VoiceOver a slide up or down on it does the same
+  (`KeyBarSlide`). Overview reaches Android through the shell until the system
+  image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`). When the bar first shows
+  after a boot, one shell exchange switches Android to gesture navigation and
+  records that in a setting of Android's own; whatever a person picks in
+  Android's settings afterwards stays, and the host stores and restores nothing
+  (`KeyBarNavigation`).
 - **JIT and AOT.** On iPhone/iPad (never Simulator, Mac, or Vision Pro), Home's
   JIT status (absent from the AltStore configuration) prepares executable memory
   when StikDebug attaches (or via

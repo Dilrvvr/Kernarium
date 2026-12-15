@@ -116,13 +116,13 @@ struct RootView: View {
         switch phase {
         case .running(.normal):
             if keyBar {
-                String(localized: "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings and Power.")
+                String(localized: "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings, and Power.")
             } else {
                 String(localized: "Android is running. The side keys on the screen edge have Back, Home and Settings.")
             }
         case .running(.recovery):
             if keyBar {
-                String(localized: "Recovery is running. The keys at the bottom of the screen have Up and Down to move, Power to choose, and Settings.")
+                String(localized: "Recovery is running. The keys at the bottom of the screen are Up and Down to move, Power to choose, and Settings.")
             } else {
                 String(localized: "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings.")
             }

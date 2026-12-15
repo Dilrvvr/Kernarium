@@ -135,7 +135,7 @@ final class SessionState {
     /// The key bar's Volume channel; made as the bar first shows (from a view's body, so not
     /// observed), ended with the run.
     @ObservationIgnored var keyBarVolume: KeyBarVolume?
-    /// The navigation step under way for the bar, so that one run's steps go in order.
+    /// The navigation exchange under way for the bar.
     @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
 
     /// The address the preview shows, from the range reserved for examples.
@@ -1454,7 +1454,7 @@ final class AppModel {
     /// The preview's mock guest shell, which the key bar's Volume and the gesture navigation
     /// run through where no runtime is behind the screens; nil in the application.
     @ObservationIgnored var guestShellStandIn: (any GuestShell)?
-    /// The wait between the tries of a navigation step Android did not answer.
+    /// The wait between the tries of the navigation exchange Android did not answer.
     @ObservationIgnored var keyBarNavigationRetry: Duration = .seconds(3)
     /// How often the loop reads while VoiceOver runs; a test shortens it.
     @ObservationIgnored var screenReaderWatchInterval = Duration.seconds(3)
@@ -3215,10 +3215,16 @@ final class AppModel {
         beginLocationRun()
         frozenBootStage = nil
         sessionPreset = SessionPreset()
+        // The restart is inside the run: the room the key bar took stays, so that Android
+        // boots at the size it had, and is asked about its navigation again once it is up. The
+        // old shell's tasks and the Volume channel go with the guest that ended.
+        var keyBar = session.keyBarRun
+        keyBar.guestRestarted()
         keyBarRunEnded()
         let showStats = session.showStats
         session = SessionState()
         session.showStats = showStats
+        session.keyBarRun = keyBar
         session.portForwarding.busy = portForwardingRequestOut
         syncKeyBarShowing()
         statisticsMeter = StatsMeter()
