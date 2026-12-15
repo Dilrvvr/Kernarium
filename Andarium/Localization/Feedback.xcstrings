@@ -1979,25 +1979,25 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abre Configuración desde los botones de la parte inferior de la pantalla, luego Enviar comentarios y adjunta un informe de errores."
+            "value" : "Abre Configuración desde los botones de la parte inferior de la pantalla, luego abre «Enviar comentarios» y adjunta un informe de errores."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "画面の下にあるキーから「設定」を開き、「フィードバックを送信」を開いて、バグレポートを添付します。"
+            "value" : "画面の下にあるキーから「設定」を開き、「フィードバックを送信」を選んで、バグレポートを添付します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在屏幕底部的按键中打开“设置”，然后打开“发送反馈”，并附上错误报告。"
+            "value" : "在屏幕底部的按键中打开“设置”，然后选择“发送反馈”，并附上错误报告。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在螢幕底部的按鍵中打開「設定」，然後打開「傳送回饋」，並附上錯誤報告。"
+            "value" : "在螢幕底部的按鍵中打開「設定」，然後選擇「傳送回饋」，並附上錯誤報告。"
           }
         }
       }

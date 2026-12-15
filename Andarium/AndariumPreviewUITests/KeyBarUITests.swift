@@ -319,8 +319,29 @@ final class KeyBarUITests: XCTestCase {
         XCTFail("\(message): Volume says \(volume.value as? String ?? "nothing")")
     }
 
+    /// The level Android's own volume panel shows ("9 of 15"), while it is up.
     @MainActor
-    func testWithoutVoiceOverASlideOnVolumeStepsAndroidsVolume() {
+    private func panelLevel(in app: XCUIApplication) -> Int? {
+        let panel = any("guest-volume-panel", in: app)
+        guard panel.exists else { return nil }
+        return (panel.value as? String).flatMap { $0.split(separator: " ").first.flatMap { Int($0) } }
+    }
+
+    @MainActor
+    private func waitForPanel(
+        in app: XCUIApplication, _ condition: @escaping (Int) -> Bool, _ message: String
+    ) -> Int {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let level = panelLevel(in: app), condition(level) { return level }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTFail("\(message): the panel says \(panelLevel(in: app).map(String.init) ?? "nothing")")
+        return 0
+    }
+
+    @MainActor
+    func testWithoutVoiceOverASlideOnVolumePressesTheKeyDevicesVolumeKey() {
         // VoiceOver is on as the run begins and stops two seconds in: the run keeps the bar.
         let app = launch(extra: ["-keyBarVoiceOverFlips", "2"])
         let volume = any("key-bar-volume", in: app)
@@ -328,12 +349,15 @@ final class KeyBarUITests: XCTestCase {
         waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
         sleep(4)
         XCTAssertTrue(any("key-bar", in: app).exists, "the bar went away with VoiceOver")
-        // A slide up is louder, and the further it goes the more steps.
+        XCTAssertNil(panelLevel(in: app), "Android's volume panel is up before any key")
+        // A slide up is a press of the volume key: Android shows its own panel, louder. The further it goes
+        // the more presses.
         slide(volume, from: 0.9, to: 0.7)
-        waitForLevel(volume, { $0 > 60 }, "a short slide up did not raise the volume")
-        let raised = level(volume) ?? 0
+        let raised = waitForPanel(in: app, { $0 > 9 }, "a short slide up did not raise Android's volume")
         slide(volume, from: 0.1, to: 0.9)
-        waitForLevel(volume, { $0 < raised }, "a slide down did not lower the volume")
+        _ = waitForPanel(in: app, { $0 < raised }, "a slide down did not lower Android's volume")
+        // The key's own value is the channel's, and the channel was not used: it keeps what it last read.
+        XCTAssertEqual(level(volume), 60, "the key reads a level that nothing read back")
     }
 
     @MainActor

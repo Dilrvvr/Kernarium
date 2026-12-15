@@ -412,6 +412,7 @@ struct GuestVolumePanel: View {
         .accessibilityElement()
         .accessibilityLabel(Text(verbatim: "Volume"))
         .accessibilityValue(Text(verbatim: "\(level) of \(maximum)"))
+        .accessibilityIdentifier("guest-volume-panel")
     }
 }
 

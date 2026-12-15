@@ -50,7 +50,8 @@ public struct VolumeLevel: Equatable, Sendable {
 /// A slide on the Volume key, for a person who does not use VoiceOver: the first step comes at
 /// a short flick, and one more for each further `stride` points, up for louder and down for
 /// softer. The steps are counted from where the touch began, so that sliding back takes them
-/// back, as a slider does.
+/// back, as a slider does. The count belongs to the touch: a touch that is cut off (the phone
+/// locks, a call comes in) never ends, and the touch after it starts from nothing.
 public struct KeyBarSlide: Equatable, Sendable {
     /// The travel that makes the first step.
     public static let first: CGFloat = 8
@@ -58,12 +59,17 @@ public struct KeyBarSlide: Equatable, Sendable {
     public static let stride: CGFloat = 16
 
     private var taken = 0
+    private var touch: CGPoint?
 
     public init() {}
 
-    /// The steps to take now (positive louder, negative softer) for a touch that has moved
-    /// `up` points since it began (negative: down).
-    public mutating func steps(for up: CGFloat) -> Int {
+    /// The steps to take now (positive louder, negative softer) for a touch that began at
+    /// `start` and has moved `up` points since (negative: down).
+    public mutating func steps(for up: CGFloat, from start: CGPoint) -> Int {
+        if touch != start {
+            touch = start
+            taken = 0
+        }
         let travel = abs(up)
         let counted = travel < Self.first ? 0 : 1 + Int((travel - Self.first) / Self.stride)
         let total = up < 0 ? -counted : counted
@@ -79,18 +85,20 @@ public struct KeyBarSlide: Equatable, Sendable {
 /// steps that come in while a command runs go out together in the next, in order, each its
 /// own `adj-volume`, followed by one read. A swipe shows its step at once (`shown`), and the
 /// read that follows settles it: if Android's level differs from what was shown, the read's
-/// is shown and reported (`Event.changed`). A swipe made before the first read shows nothing
-/// until that read confirms its level, which is then reported.
+/// is shown and reported (`Event.changed`). A swipe made before any level is confirmed shows
+/// nothing until Android confirms it, and the level it comes to is reported once, when the
+/// swipes made meanwhile have been carried out.
 ///
 /// When the guest does not answer (the shell throws, the read cannot be understood, or the
 /// command is still out at `deadline`, whether or not the shell ever returns), the steps that
 /// were out are unknown, so `shown` goes back to the last level that was confirmed (none if
 /// there was none), the steps still waiting behind them are dropped (a volume that jumps later
-/// would surprise more than one that did not move), and, if steps were out, `Event.unanswered`
-/// is reported once; a failed read alone is silent. The next swipe or read tries again, and
-/// swipes made after the deadline are kept: they wait in a fresh queue for the command that
-/// expired to be over, so that two commands are never out at once, and what the expired one
-/// brings is ignored.
+/// would surprise more than one that did not move), and, if steps were out or waiting,
+/// `Event.unanswered` is reported once: a swipe is never lost without a word. A failed read
+/// that no swipe went with is silent. The next swipe or read tries again, and swipes made
+/// after the deadline are kept: they wait in a fresh queue for the command that expired to be
+/// over, so that two commands are never out at once, and what the expired one brings is
+/// ignored.
 @MainActor @Observable
 public final class KeyBarVolume {
     /// Runs one command in the guest's shell and returns its output. It returns or throws by
@@ -99,9 +107,10 @@ public final class KeyBarVolume {
 
     public enum Event: Equatable, Sendable {
         /// A read found Android's level other than the one shown, or confirmed the level of a
-        /// swipe made before any read.
+        /// swipe made before any level was confirmed.
         case changed(VolumeLevel)
-        /// The guest did not answer a swipe.
+        /// The guest did not answer a swipe: one that was sent, or one that waited behind a
+        /// command that failed.
         case unanswered
     }
 
@@ -120,6 +129,8 @@ public final class KeyBarVolume {
     @ObservationIgnored private let shell: Shell
     @ObservationIgnored private let deadline: Duration
     @ObservationIgnored private var confirmed: VolumeLevel?
+    /// A swipe was made while no level was confirmed, and its level is not yet.
+    @ObservationIgnored private var swipedBlind = false
     @ObservationIgnored private var inFlight: [Bool] = []
     @ObservationIgnored private var queued: [Bool] = []
     @ObservationIgnored private var wantsRead = false
@@ -137,6 +148,7 @@ public final class KeyBarVolume {
     /// A swipe up (louder) or down (softer).
     public func step(up: Bool) {
         guard !ended else { return }
+        if confirmed == nil { swipedBlind = true }
         queued.append(up)
         shown = projected()
         run()
@@ -159,6 +171,7 @@ public final class KeyBarVolume {
         queued = []
         inFlight = []
         wantsRead = false
+        swipedBlind = false
     }
 
     private func projected() -> VolumeLevel? {
@@ -194,17 +207,21 @@ public final class KeyBarVolume {
                 confirmed = level
                 isUnanswered = false
                 shown = projected()
-                // A read says a level that is not the one shown; the first level a swipe
-                // comes to, with nothing shown before, is said too.
-                let changed = before.map { $0 != level } ?? !steps.isEmpty
-                if queued.isEmpty, changed { report(.changed(level)) }
+                // A read says a level that is not the one shown; the level that swipes made
+                // before any was confirmed come to is said too, once they are all carried out.
+                if queued.isEmpty {
+                    if swipedBlind || before.map({ $0 != level }) == true { report(.changed(level)) }
+                    swipedBlind = false
+                }
             } else {
                 // Nothing that comes of an expired command counts, and the next waits for it.
                 if case .expired = answer { expired = call }
+                let dropped = !queued.isEmpty
                 queued = []
                 shown = confirmed
                 isUnanswered = true
-                if !steps.isEmpty { report(.unanswered) }
+                swipedBlind = false
+                if !steps.isEmpty || dropped { report(.unanswered) }
             }
         }
         worker = nil

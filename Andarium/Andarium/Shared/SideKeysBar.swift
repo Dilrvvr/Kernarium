@@ -7,8 +7,7 @@ import SwiftUI
 /// in for the side keys (`KeyBar` has its rule). Android's bar is Back, Home, Overview,
 /// Volume, Settings and Power, left to right; Recovery's is Power, Up, Down and Settings.
 /// Each key is a VoiceOver button with its name under its symbol; Volume is one adjustable
-/// key. At the accessibility text sizes the keys keep their symbols, and the large content
-/// viewer names them.
+/// key.
 ///
 /// The view sits at the foot of the session's safe area, as `KeyBar.frame` has it, and
 /// follows Android's screen in VoiceOver's order (the session puts it in an overlay of
@@ -47,8 +46,11 @@ struct SideKeysBar: View {
         if key == .volume {
             BarVolumeKey(
                 face: BarFace(key: key), volume: volume, slides: withoutVoiceOver,
-                press: {
-                    keyPresses += 1; step(up: $0)
+                adjust: {
+                    keyPresses += 1; adjust(up: $0)
+                },
+                slide: {
+                    keyPresses += 1; pressVolume(up: $0)
                 })
         } else {
             BarKey(
@@ -71,14 +73,19 @@ struct SideKeysBar: View {
         }
     }
 
-    private func step(up: Bool) {
+    /// VoiceOver's adjustment: through the channel that says Android's level back, or, where the
+    /// guest has no shell to ask, the key device's volume key.
+    private func adjust(up: Bool) {
         if let volume {
             volume.step(up: up)
-        } else if up {
-            actions.volumeUp()
         } else {
-            actions.volumeDown()
+            pressVolume(up: up)
         }
+    }
+
+    /// The key device's volume key, which Android answers with its own volume panel.
+    private func pressVolume(up: Bool) {
+        if up { actions.volumeUp() } else { actions.volumeDown() }
     }
 }
 
@@ -127,7 +134,7 @@ struct BarFace: View {
     }
 }
 
-/// A key that is pressed: a VoiceOver button, with the large content viewer for its name.
+/// A key that is pressed: a VoiceOver button.
 private struct BarKey: View {
     let key: KeyBar.Key
     let face: BarFace
@@ -161,18 +168,20 @@ private struct BarKey: View {
     }
 }
 
-/// Volume: one adjustable key. With VoiceOver a swipe up is louder and a swipe down softer;
-/// without it (`slides`) a slide up or down on the key does the same, one step for a short
-/// flick and one more for each further stretch of the slide (`KeyBarSlide`). A tap would go
-/// one way only, and the slide is the same gesture as the swipe, so one key has one way to
-/// be used.
+/// Volume: one adjustable key. With VoiceOver a swipe up is louder and a swipe down softer,
+/// through the Volume channel (`KeyBarVolume`), which says the level back; without it (`slides`)
+/// a slide up or down on the key presses the key device's volume key, one step for a short
+/// flick and one more for each further stretch of the slide (`KeyBarSlide`), and Android shows
+/// its own volume panel. A tap would go one way only, and the slide is the same gesture as the
+/// swipe, so one key has one way to be used.
 private struct BarVolumeKey: View {
     let face: BarFace
     let volume: KeyBarVolume?
     let slides: Bool
-    let press: (_ up: Bool) -> Void
+    let adjust: (_ up: Bool) -> Void
+    let slide: (_ up: Bool) -> Void
     @AccessibilityFocusState private var focused: Bool
-    @State private var slide = KeyBarSlide()
+    @State private var touch = KeyBarSlide()
 
     var body: some View {
         face
@@ -186,8 +195,8 @@ private struct BarVolumeKey: View {
             .onChange(of: focused) { if focused { volume?.refresh() } }
             .accessibilityAdjustableAction { direction in
                 switch direction {
-                case .increment: press(true)
-                case .decrement: press(false)
+                case .increment: adjust(true)
+                case .decrement: adjust(false)
                 @unknown default: break
                 }
             }
@@ -199,10 +208,10 @@ private struct BarVolumeKey: View {
     private var slideGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                let steps = slide.steps(for: -value.translation.height)
-                for _ in 0..<abs(steps) { press(steps > 0) }
+                let steps = touch.steps(for: -value.translation.height, from: value.startLocation)
+                for _ in 0..<abs(steps) { slide(steps > 0) }
             }
-            .onEnded { _ in slide = KeyBarSlide() }
+            .onEnded { _ in touch = KeyBarSlide() }
     }
 }
 
@@ -235,7 +244,7 @@ enum KeyBarWords {
 }
 
 extension KeyBar.Key {
-    /// The key's name, which VoiceOver speaks and the large content viewer shows.
+    /// The key's name, which VoiceOver speaks and the key draws.
     var label: String {
         switch self {
         case .back: String(localized: "Back")
