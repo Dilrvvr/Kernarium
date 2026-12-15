@@ -159,9 +159,11 @@ class Union:
 
     @property
     def complete(self) -> bool:
+        # A parameter variant can hold no test: tradefed finishes it with none.
+        empty = not (self.total or self.tests or self.failed)
         return (
             self.finished
-            and bool(self.total)
+            and (empty or bool(self.total))
             and self.count(NOT_RUN) == 0
             and len(self.tests) >= self.total
         )

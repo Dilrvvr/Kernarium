@@ -71,6 +71,8 @@ class Row:
         self.refused: list[str] = []
         self.open = 0
         self.seen = False
+        # The row's own guest memory in the plan that ran it, "" for none.
+        self.memory = ""
 
     def add(self, finished: cts_plan.Finished) -> None:
         key = self.module.key
@@ -104,7 +106,8 @@ class Row:
             and not self.open
             and not self.errors
             and not self.refused
-            and bool(self.unions)
+            # A row over no test would pass without a test.
+            and any(union.tests for union in self.unions.values())
             and all(union.complete for union in self.unions.values())
         )
 
@@ -124,6 +127,7 @@ class Row:
             "not_run": self.count(cts_results.NOT_RUN),
             "total": sum(union.total for union in self.unions.values()),
             "complete": self.complete,
+            "memory": self.memory,
             "errors": [*self.errors, *(f"NOT RUN: {reason}" for reason in self.refused)],
             "unfinished": [
                 *(
@@ -175,9 +179,11 @@ def evaluate(
     states = {"confirmed": 2, "pending": 1, "flaky": 0}
     for platform, jobs, records in folders:
         finished = cts_plan.Finished(jobs, records)
+        memory = cts_plan.row_memory(jobs)
         for row in rows:
             if PLATFORMS[row.module.where] == platform:
                 row.add(finished)
+                row.memory = memory.get(row.module.key, row.memory)
         queued = cts_plan.rounds(jobs)
         for failure in cts_plan.candidates(finished, known):
             key, abi, module, test = failure
@@ -313,6 +319,11 @@ def render(result: Mapping[str, Any]) -> str:
     lines += [f"- modules on {place}: {value}" for place, value in result["by_place"].items()]
     for name, value in result.get("inputs", {}).items():
         lines.append(f"- {name}: {value}")
+    lines += [
+        f"- guest memory of `{row['key']}`: {row['memory']}, its own"
+        for row in result["modules"]
+        if row["memory"]
+    ]
     lines.append("")
     if result["reasons"]:
         lines += ["Why: " + "; ".join(result["reasons"]) + ".", ""]
