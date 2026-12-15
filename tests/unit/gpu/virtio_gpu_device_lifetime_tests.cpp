@@ -2680,6 +2680,11 @@ void ringFlaggedVirglFencesRetireByContext()
         const auto reply = responseHeader(result.response);
         require(reply.fenceId == fenceId);
         require((reply.flags & protocol::gpuFlagFence) != 0);
+        /* The answer carries the ring flag the guest set, and ring 0, so
+         * that the driver signals it on the file's own timeline. */
+        require(((reply.flags & protocol::gpuFlagInfoRingIndex) != 0) ==
+            flagged);
+        require(reply.ringIndex == 0);
         return *result.fence;
     };
 
