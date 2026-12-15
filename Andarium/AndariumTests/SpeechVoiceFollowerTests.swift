@@ -185,13 +185,17 @@ struct SpeechVoiceFollowerTests {
 
     @Test func aSearchThatWasInterruptedStartsAgainWithoutForce() async throws {
         let rig = FollowerRig(chosen: "zed")
+        rig.follower.refresh(voices: inventory)
+        try await settled(rig)
+        let renders = rig.synth.writes.count
+        // A search that began after the finished one and never ended leaves nothing to stand.
         rig.synth.hold = true
         rig.follower.refresh(voices: inventory)
         rig.follower.stop()
         rig.synth.hold = false
         rig.follower.refresh(voices: inventory, force: false)
         try await settled(rig)
-        #expect(rig.follower.found == "zed")
+        #expect(rig.synth.writes.count >= 2 * renders && rig.follower.found == "zed")
     }
 
     @Test func aChoiceNoCandidateMatchesLeavesTheSystemsVoice() async throws {
