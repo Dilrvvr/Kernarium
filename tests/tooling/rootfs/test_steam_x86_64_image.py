@@ -2204,7 +2204,9 @@ class SessionLauncher(unittest.TestCase):
 
     def test_a_client_that_cannot_be_started_is_told_as_failed(self) -> None:
         with (
-            mock.patch.object(session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")),
+            mock.patch.object(
+                session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")
+            ),
             self.assertRaises(OSError),
         ):
             session_launcher.main()
@@ -2213,11 +2215,15 @@ class SessionLauncher(unittest.TestCase):
     def test_an_installer_that_cannot_be_started_is_told_as_failed(self) -> None:
         self.client.unlink()
         with (
-            mock.patch.object(session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")),
+            mock.patch.object(
+                session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")
+            ),
             self.assertRaises(OSError),
         ):
             session_launcher.main()
-        self.assertEqual([line for _, line in self.told], ["steam-progress fetch", "boot-error failed"])
+        self.assertEqual(
+            [line for _, line in self.told], ["steam-progress fetch", "boot-error failed"]
+        )
 
     def test_an_installer_fetch_that_ends_for_no_known_reason_is_told_as_failed(self) -> None:
         self.client.unlink()
@@ -4290,7 +4296,10 @@ class DiskGrowth(unittest.TestCase):
                 )
         for name, patched in (
             ("a read that fails for good", mock.patch.object(Path, "read_text", unreadable_text)),
-            ("a lookup that fails for good", mock.patch.object(storage.os, "lstat", unreadable_lookup)),
+            (
+                "a lookup that fails for good",
+                mock.patch.object(storage.os, "lstat", unreadable_lookup),
+            ),
         ):
             with self.subTest(name), patched:
                 self.layout.write_text(f"{storage.DATA_LAYOUT}\n")

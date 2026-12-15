@@ -379,7 +379,9 @@ class StatusFile(Directory):
 class Framing(unittest.TestCase):
     def test_a_record_is_one_write_between_its_delimiters(self) -> None:
         # Console lines from other writers may interleave between writes, never inside one.
-        with mock.patch.object(markers.os, "write", side_effect=lambda fd, data: len(data)) as write:
+        with mock.patch.object(
+            markers.os, "write", side_effect=lambda fd, data: len(data)
+        ) as write:
             self.assertIs(markers.emit("steam-progress download 1 2", fd=7), True)
         write.assert_called_once_with(7, b"\x1eDECKARIUM steam-progress download 1 2\x1f")
 
@@ -455,7 +457,9 @@ class Retries(Directory):
         self.assertEqual(self.sent, ["stage steam-starting", "stage steam-ready"])
         self.assertEqual(self.left(), [])
 
-    def test_nothing_is_told_after_a_start_that_failed_to_go_even_if_the_console_recovers(self) -> None:
+    def test_nothing_is_told_after_a_start_that_failed_to_go_even_if_the_console_recovers(
+        self,
+    ) -> None:
         (self.progress / "steam-starting").touch()
         self.status.write_text("steam-progress check\n")
         (self.progress / "steam-ready").touch()
@@ -538,7 +542,9 @@ class Retries(Directory):
         self.assertTrue(self.run_reader())
         self.assertEqual(self.sent, ["steam-progress launch", "stage steam-ready"])
 
-    def test_a_run_that_leaves_something_pauses_before_it_ends_and_one_that_does_not_does_not(self) -> None:
+    def test_a_run_that_leaves_something_pauses_before_it_ends_and_one_that_does_not_does_not(
+        self,
+    ) -> None:
         (self.progress / "steam-ready").touch()
         with (
             mock.patch.object(markers, "STEAM_PROGRESS", self.progress),
@@ -648,7 +654,12 @@ class Units(unittest.TestCase):
         watcher = self.sections(UNITS / "kernarium-steam-progress.path")
         wanted = {
             f"PathExists={markers.STEAM_PROGRESS / name}"
-            for name in ("steam-starting", markers.STEAM_STATUS, "steam-ready", markers.STATUS_READING)
+            for name in (
+                "steam-starting",
+                markers.STEAM_STATUS,
+                "steam-ready",
+                markers.STATUS_READING,
+            )
         }
         self.assertEqual(
             {line for line in watcher["Path"] if line.startswith("PathExists=")}, wanted
@@ -765,13 +776,17 @@ class Reporter(unittest.TestCase):
         self.assertEqual(self.told[-1], "steam-progress download 40 2000")
         self.clock += 5.0
         self.reporter.counted("download", 41, 2000)
-        self.assertEqual(self.told[-1], "steam-progress download 40 2000", "the percent has not grown")
+        self.assertEqual(
+            self.told[-1], "steam-progress download 40 2000", "the percent has not grown"
+        )
 
     def test_a_new_pass_is_told_at_once_but_not_faster_than_a_count_may_be_replaced(self) -> None:
         self.reporter.counted("download", 900, 1000)
         self.clock += 0.5
         self.reporter.counted("download", 100, 2000)
-        self.assertEqual(self.told, ["steam-progress download 900 1000"], "two seconds not yet passed")
+        self.assertEqual(
+            self.told, ["steam-progress download 900 1000"], "two seconds not yet passed"
+        )
         self.clock += 1.5
         self.reporter.counted("download", 120, 2000)
         self.assertEqual(self.told[-1], "steam-progress download 120 2000")
@@ -789,28 +804,39 @@ class Reporter(unittest.TestCase):
         self.assertEqual(self.told[-1], "steam-progress fetch", "the old count is withdrawn")
         self.clock += 1.0
         self.reporter.counted("fetch", 20, 1000)
-        self.assertEqual(self.told[-1], "steam-progress fetch", "a new try is quiet for its first two seconds")
+        self.assertEqual(
+            self.told[-1], "steam-progress fetch", "a new try is quiet for its first two seconds"
+        )
         self.clock += 1.5
         self.reporter.counted("fetch", 100, 1000)
-        self.assertEqual(self.told[-1], "steam-progress fetch 100 1000", "and counts from its own start")
+        self.assertEqual(
+            self.told[-1], "steam-progress fetch 100 1000", "and counts from its own start"
+        )
         self.reporter.again("fetch")
         self.reporter.again("fetch")
         self.assertEqual(self.told[-2:], ["steam-progress fetch 100 1000", "steam-progress fetch"])
 
-    def test_the_first_count_of_a_new_try_is_told_even_when_it_is_no_further_than_the_last_one(self) -> None:
+    def test_the_first_count_of_a_new_try_is_told_even_when_it_is_no_further_than_the_last_one(
+        self,
+    ) -> None:
         self.reporter.phase("fetch")
         self.clock += 3.0
         self.reporter.counted("fetch", 900, 1000)
         self.reporter.again("fetch")
         self.clock += 15.0
         self.reporter.counted("fetch", 905, 1000)
-        self.assertEqual(self.told[-1], "steam-progress fetch 905 1000", "not held back by the old 90%")
+        self.assertEqual(
+            self.told[-1], "steam-progress fetch 905 1000", "not held back by the old 90%"
+        )
 
     def test_a_new_try_at_a_phase_not_told_is_that_phase_told(self) -> None:
         self.reporter.again("fetch")
         self.reporter.counted("download", 5, 10)
         self.reporter.again("download")
-        self.assertEqual(self.told, ["steam-progress fetch", "steam-progress download 5 10", "steam-progress download"])
+        self.assertEqual(
+            self.told,
+            ["steam-progress fetch", "steam-progress download 5 10", "steam-progress download"],
+        )
         with self.assertRaises(ValueError):
             self.reporter.again("steam")
 
