@@ -30,7 +30,6 @@ import licences  # noqa: E402
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
 REQUIRED_ELF = (
-    "usr/local/libexec/kernarium-screen",
     "usr/local/libexec/kernarium-gamepad",
     "usr/sbin/blockdev",
     "usr/sbin/dumpe2fs",
@@ -44,7 +43,6 @@ FORMER_INSTALLER_SIZE = 11917320
 FORMER_INSTALLER_SHA256 = "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387"
 FORMER_INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
 REQUIRED_LIBRARIES = (
-    "usr/lib/x86_64-linux-gnu/libcairo.so.2",
     "usr/lib/x86_64-linux-gnu/libX11.so.6",
     "usr/lib/x86_64-linux-gnu/libdrm.so.2",
     "usr/lib/x86_64-linux-gnu/libgtk-x11-2.0.so.0",
