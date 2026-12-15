@@ -14,29 +14,37 @@ succeed. getAuthenticatorId publishes zero until then, and
 BiometricService.getAuthenticatorIds skips a zero id. scheduleEnroll
 reconciles an unreconciled user first and enrols only on success;
 otherwise the receiver gets BIOMETRIC_ERROR_UNABLE_TO_PROCESS. The
-lazy cleanup and id loads in getHalInstance are gone; a later HAL
-connection (test HAL switch) clears the state and reconciles again.
+lazy cleanup and id loads in getHalInstance are gone.
 
 FingerprintUtils.isRecordKnown is false for an unparsable or unopenable
 record and for an absent one unless its directory can be read and
 searched; reconciliation does not run for such a record.
 
 InternalCleanupClient fails when any removal failed. The enumeration,
-removal and authenticator id clients finish unsuccessfully, once, on a
-null session or a RuntimeException (a HAL service exception for a call
-that has no onError); the id client no longer leaves the queue waiting.
-A user's removal request is told UNABLE_TO_REMOVE.
+removal, authenticator id and invalidation clients finish unsuccessfully,
+once, on a null session or a RuntimeException (a HAL service exception
+for a call that has no onError); the id client no longer leaves the
+queue waiting. A user's removal request is told UNABLE_TO_REMOVE, and an
+invalidation request is completed.
+
+A HAL that accepted one of these calls reports a failure with onError,
+which AidlResponseHandler hands only to an ErrorConsumer, so the
+scheduler used to wait for the client for good. The four clients are
+ErrorConsumers that finish the same way, and the cleanup client passes
+the error to the enumeration or removal it runs.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../server/biometrics/BiometricService.java   |   5 +-
  .../sensors/InternalCleanupClient.java        |   7 +-
  .../sensors/fingerprint/FingerprintUtils.java |  21 ++
- .../FingerprintGetAuthenticatorIdClient.java  |  15 +-
- .../FingerprintInternalEnumerateClient.java   |  14 +-
- .../fingerprint/aidl/FingerprintProvider.java | 206 ++++++++++++++----
- .../aidl/FingerprintRemovalClient.java        |  29 ++-
- 7 files changed, 248 insertions(+), 49 deletions(-)
+ .../FingerprintGetAuthenticatorIdClient.java  |  36 +++-
+ .../FingerprintInternalCleanupClient.java     |  35 ++-
+ .../FingerprintInternalEnumerateClient.java   |  37 +++-
+ .../aidl/FingerprintInvalidationClient.java   |  44 +++-
+ .../fingerprint/aidl/FingerprintProvider.java | 201 ++++++++++++++----
+ .../aidl/FingerprintRemovalClient.java        |  45 +++-
+ 9 files changed, 366 insertions(+), 65 deletions(-)
 
 diff --git a/services/core/java/com/android/server/biometrics/BiometricService.java b/services/core/java/com/android/server/biometrics/BiometricService.java
 index e789bd8de57c8169483891fe351f751a86d9df50..2c63a5882ebd3f7e15d023fcab93df8925640648 100644
@@ -118,17 +126,38 @@ index ed43b29db2b8991f1f7e81ff0227ae500f8adb39..34ed7b93913a1d00abbfb3a11653b04d
      public void deleteStateForUser(int userId) {
          synchronized (this) {
 diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintGetAuthenticatorIdClient.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintGetAuthenticatorIdClient.java
-index f77e11600502d3cdbffa2350d5c566cb7ef561af..38961f68d87599aeec61e2a3a2566049c75fb0b8 100644
+index f77e11600502d3cdbffa2350d5c566cb7ef561af..67ed99d1f45cdf942fa6ab06e99c32ba6b4deb7a 100644
 --- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintGetAuthenticatorIdClient.java
 +++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintGetAuthenticatorIdClient.java
-@@ -59,10 +59,19 @@ public class FingerprintGetAuthenticatorIdClient extends HalClientMonitor<AidlSe
+@@ -25,16 +25,19 @@ import com.android.server.biometrics.BiometricsProto;
+ import com.android.server.biometrics.log.BiometricContext;
+ import com.android.server.biometrics.log.BiometricLogger;
+ import com.android.server.biometrics.sensors.ClientMonitorCallback;
++import com.android.server.biometrics.sensors.ErrorConsumer;
+ import com.android.server.biometrics.sensors.HalClientMonitor;
+ 
+ import java.util.Map;
+ import java.util.function.Supplier;
+ 
+-public class FingerprintGetAuthenticatorIdClient extends HalClientMonitor<AidlSession> {
++public class FingerprintGetAuthenticatorIdClient extends HalClientMonitor<AidlSession>
++        implements ErrorConsumer {
+ 
+     private static final String TAG = "FingerprintGetAuthenticatorIdClient";
+ 
+     private final Map<Integer, Long> mAuthenticatorIds;
++    private boolean mFinishedUnsuccessfully;
+ 
+     FingerprintGetAuthenticatorIdClient(@NonNull Context context,
+             @NonNull Supplier<AidlSession> lazyDaemon,
+@@ -59,11 +62,36 @@ public class FingerprintGetAuthenticatorIdClient extends HalClientMonitor<AidlSe
  
      @Override
      protected void startHalOperation() {
 +        final AidlSession session = getFreshDaemon();
 +        if (session == null) {
 +            Slog.e(TAG, "Unable to get the authenticator id: no HAL session");
-+            mCallback.onClientFinished(this, false /* success */);
++            finishUnsuccessfully();
 +            return;
 +        }
          try {
@@ -140,38 +169,249 @@ index f77e11600502d3cdbffa2350d5c566cb7ef561af..38961f68d87599aeec61e2a3a2566049
 +            // A RuntimeException is a ServiceSpecificException of a HAL that has no onError to
 +            // report an unavailable operation through.
 +            Slog.e(TAG, "Unable to get the authenticator id", e);
-+            mCallback.onClientFinished(this, false /* success */);
++            finishUnsuccessfully();
++        }
++    }
++
++    @Override
++    public void onError(int errorCode, int vendorCode) {
++        // A HAL that accepted the call reports an id that cannot be read through onError.
++        Slog.e(TAG, "Unable to get the authenticator id: error " + errorCode
++                + ", vendor code " + vendorCode);
++        finishUnsuccessfully();
++    }
++
++    private void finishUnsuccessfully() {
++        if (mFinishedUnsuccessfully) {
++            return;
          }
++        mFinishedUnsuccessfully = true;
++        mCallback.onClientFinished(this, false /* success */);
      }
  
+     void onAuthenticatorIdRetrieved(long authenticatorId) {
+diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalCleanupClient.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalCleanupClient.java
+index 77670ecca1fccb2c5737f2b75575852632651f20..7bef8f690ea1100673b966abb2ba50d87e08f9ce 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalCleanupClient.java
++++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalCleanupClient.java
+@@ -17,6 +17,7 @@
+ package com.android.server.biometrics.sensors.fingerprint.aidl;
+ 
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.content.Context;
+ import android.hardware.biometrics.BiometricAuthenticator;
+ import android.hardware.biometrics.BiometricsProtoEnums;
+@@ -28,6 +29,7 @@ import com.android.server.biometrics.log.BiometricContext;
+ import com.android.server.biometrics.log.BiometricLogger;
+ import com.android.server.biometrics.sensors.BiometricNotificationUtils;
+ import com.android.server.biometrics.sensors.BiometricUtils;
++import com.android.server.biometrics.sensors.ErrorConsumer;
+ import com.android.server.biometrics.sensors.InternalCleanupClient;
+ import com.android.server.biometrics.sensors.InternalEnumerateClient;
+ import com.android.server.biometrics.sensors.RemovalClient;
+@@ -42,10 +44,13 @@ import java.util.function.Supplier;
+  * {@link android.hardware.biometrics.fingerprint.IFingerprint} AIDL interface.
+  */
+ public class FingerprintInternalCleanupClient
+-        extends InternalCleanupClient<Fingerprint, AidlSession> {
++        extends InternalCleanupClient<Fingerprint, AidlSession> implements ErrorConsumer {
+ 
+     private static final String TAG = "FingerprintInternalCleanupClient";
+ 
++    // The enumeration or removal that runs for this client: the HAL's errors are for it.
++    @Nullable private ErrorConsumer mRunningTask;
++
+     public FingerprintInternalCleanupClient(@NonNull Context context,
+             @NonNull Supplier<AidlSession> lazyDaemon,
+             int userId, @NonNull String owner, int sensorId,
+@@ -60,10 +65,12 @@ public class FingerprintInternalCleanupClient
+             Supplier<AidlSession> lazyDaemon, IBinder token, int userId, String owner,
+             List<Fingerprint> enrolledList, BiometricUtils<Fingerprint> utils, int sensorId,
+             @NonNull BiometricLogger logger, @NonNull BiometricContext biometricContext) {
+-        return new FingerprintInternalEnumerateClient(context, lazyDaemon, token, userId, owner,
+-                enrolledList, utils, sensorId,
++        final FingerprintInternalEnumerateClient client = new FingerprintInternalEnumerateClient(
++                context, lazyDaemon, token, userId, owner, enrolledList, utils, sensorId,
+                 logger.swapAction(context, BiometricsProtoEnums.ACTION_ENUMERATE),
+                 biometricContext);
++        mRunningTask = client;
++        return client;
+     }
+ 
+     @Override
+@@ -72,10 +79,26 @@ public class FingerprintInternalCleanupClient
+             String owner, BiometricUtils<Fingerprint> utils, int sensorId,
+             @NonNull BiometricLogger logger, @NonNull BiometricContext biometricContext,
+             Map<Integer, Long> authenticatorIds, int reason) {
+-        return new FingerprintRemovalClient(context, lazyDaemon, token,
+-                null /* ClientMonitorCallbackConverter */, new int[] {biometricId}, userId, owner,
+-                utils, sensorId, logger.swapAction(context, BiometricsProtoEnums.ACTION_REMOVE),
++        final FingerprintRemovalClient client = new FingerprintRemovalClient(context, lazyDaemon,
++                token, null /* ClientMonitorCallbackConverter */, new int[] {biometricId}, userId,
++                owner, utils, sensorId,
++                logger.swapAction(context, BiometricsProtoEnums.ACTION_REMOVE),
+                 biometricContext, authenticatorIds, reason);
++        mRunningTask = client;
++        return client;
++    }
++
++    @Override
++    public void onError(int errorCode, int vendorCode) {
++        // The scheduler runs this client, so the HAL's error for the enumeration or removal it
++        // runs arrives here, and the task finishes the cleanup through its callback.
++        final ErrorConsumer task = mRunningTask;
++        if (task != null) {
++            task.onError(errorCode, vendorCode);
++        } else {
++            Slog.e(TAG, "Error " + errorCode + " with no task running");
++            mCallback.onClientFinished(this, false /* success */);
++        }
+     }
+ 
+     @Override
 diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalEnumerateClient.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalEnumerateClient.java
-index 2849bd9c92a3c9db1827a3f881b5f7077479d02c..ca2629f93aa7cb4a9b8c3b3bc6b4dffedacf4d71 100644
+index 2849bd9c92a3c9db1827a3f881b5f7077479d02c..eedd22e10fca2cdde7d3c222fb90c5f42872a372 100644
 --- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalEnumerateClient.java
 +++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInternalEnumerateClient.java
-@@ -52,10 +52,18 @@ public class FingerprintInternalEnumerateClient extends InternalEnumerateClient<
+@@ -28,6 +28,7 @@ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.server.biometrics.log.BiometricContext;
+ import com.android.server.biometrics.log.BiometricLogger;
+ import com.android.server.biometrics.sensors.BiometricUtils;
++import com.android.server.biometrics.sensors.ErrorConsumer;
+ import com.android.server.biometrics.sensors.InternalEnumerateClient;
+ 
+ import java.util.List;
+@@ -38,9 +39,12 @@ import java.util.function.Supplier;
+  * {@link android.hardware.biometrics.fingerprint.IFingerprint} AIDL interface.
+  */
+ @VisibleForTesting
+-public class FingerprintInternalEnumerateClient extends InternalEnumerateClient<AidlSession> {
++public class FingerprintInternalEnumerateClient extends InternalEnumerateClient<AidlSession>
++        implements ErrorConsumer {
+     private static final String TAG = "FingerprintInternalEnumerateClient";
+ 
++    private boolean mFinishedUnsuccessfully;
++
+     protected FingerprintInternalEnumerateClient(@NonNull Context context,
+             @NonNull Supplier<AidlSession> lazyDaemon, @NonNull IBinder token, int userId,
+             @NonNull String owner, @NonNull List<Fingerprint> enrolledList,
+@@ -52,12 +56,35 @@ public class FingerprintInternalEnumerateClient extends InternalEnumerateClient<
  
      @Override
      protected void startHalOperation() {
 +        final AidlSession session = getFreshDaemon();
 +        if (session == null) {
 +            Slog.e(TAG, "Unable to enumerate: no HAL session");
-+            mCallback.onClientFinished(this, false /* success */);
++            finishUnsuccessfully();
 +            return;
 +        }
          try {
 -            getFreshDaemon().getSession().enumerateEnrollments();
 -        } catch (RemoteException e) {
 -            Slog.e(TAG, "Remote exception when requesting enumerate", e);
+-            mCallback.onClientFinished(this, false /* success */);
 +            session.getSession().enumerateEnrollments();
 +        } catch (RemoteException | RuntimeException e) {
 +            // A RuntimeException is a ServiceSpecificException of a HAL that has no onError to
 +            // report an unavailable operation through.
 +            Slog.e(TAG, "Unable to enumerate", e);
-             mCallback.onClientFinished(this, false /* success */);
++            finishUnsuccessfully();
++        }
++    }
++
++    @Override
++    public void onError(int errorCode, int vendorCode) {
++        // A HAL that accepted the call reports an enumeration that failed through onError.
++        Slog.e(TAG, "Unable to enumerate: error " + errorCode + ", vendor code " + vendorCode);
++        finishUnsuccessfully();
++    }
++
++    private void finishUnsuccessfully() {
++        if (mFinishedUnsuccessfully) {
++            return;
          }
++        mFinishedUnsuccessfully = true;
++        mCallback.onClientFinished(this, false /* success */);
      }
+ 
+     @Override
+diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInvalidationClient.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInvalidationClient.java
+index bc02897ef5c4d8ff8f8ac973469dab9083c1138a..ae08ada45a1ccf0fd1f5f7f7534190f42a5cc054 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInvalidationClient.java
++++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintInvalidationClient.java
+@@ -25,29 +25,65 @@ import android.util.Slog;
+ 
+ import com.android.server.biometrics.log.BiometricContext;
+ import com.android.server.biometrics.log.BiometricLogger;
++import com.android.server.biometrics.sensors.ErrorConsumer;
+ import com.android.server.biometrics.sensors.InvalidationClient;
+ 
+ import java.util.Map;
+ import java.util.function.Supplier;
+ 
+-public class FingerprintInvalidationClient extends InvalidationClient<Fingerprint, AidlSession> {
++public class FingerprintInvalidationClient extends InvalidationClient<Fingerprint, AidlSession>
++        implements ErrorConsumer {
+     private static final String TAG = "FingerprintInvalidationClient";
+ 
++    @NonNull private final IInvalidationCallback mCompletion;
++    private boolean mFinishedUnsuccessfully;
++
+     public FingerprintInvalidationClient(@NonNull Context context,
+             @NonNull Supplier<AidlSession> lazyDaemon, int userId, int sensorId,
+             @NonNull BiometricLogger logger, @NonNull BiometricContext biometricContext,
+             @NonNull Map<Integer, Long> authenticatorIds, @NonNull IInvalidationCallback callback) {
+         super(context, lazyDaemon, userId, sensorId, logger, biometricContext,
+                 authenticatorIds, callback);
++        mCompletion = callback;
+     }
+ 
+     @Override
+     protected void startHalOperation() {
++        final AidlSession session = getFreshDaemon();
++        if (session == null) {
++            Slog.e(TAG, "Unable to invalidate the authenticator id: no HAL session");
++            finishUnsuccessfully();
++            return;
++        }
++        try {
++            session.getSession().invalidateAuthenticatorId();
++        } catch (RemoteException | RuntimeException e) {
++            // A RuntimeException is a ServiceSpecificException of a HAL that has no onError to
++            // report an unavailable operation through.
++            Slog.e(TAG, "Unable to invalidate the authenticator id", e);
++            finishUnsuccessfully();
++        }
++    }
++
++    @Override
++    public void onError(int errorCode, int vendorCode) {
++        // A HAL that accepted the call reports an invalidation that failed through onError.
++        Slog.e(TAG, "Unable to invalidate the authenticator id: error " + errorCode
++                + ", vendor code " + vendorCode);
++        finishUnsuccessfully();
++    }
++
++    /** Whoever asked is told that the request is over, and the queue goes on. */
++    private void finishUnsuccessfully() {
++        if (mFinishedUnsuccessfully) {
++            return;
++        }
++        mFinishedUnsuccessfully = true;
+         try {
+-            getFreshDaemon().getSession().invalidateAuthenticatorId();
++            mCompletion.onCompleted();
+         } catch (RemoteException e) {
+-            Slog.e(TAG, "Remote exception", e);
+-            mCallback.onClientFinished(this, false /* success */);
++            Slog.e(TAG, "Unable to complete the invalidation", e);
+         }
++        mCallback.onClientFinished(this, false /* success */);
+     }
+ }
 diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
-index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d31e01914 100644
+index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..4ebc264d6e98a5a0b2b24ce17a25561b9f85c763 100644
 --- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
 +++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
 @@ -28,6 +28,7 @@ import android.content.Context;
@@ -201,18 +441,16 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
  import java.util.function.Function;
  
  /**
-@@ -139,6 +144,10 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -139,6 +144,8 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
      @Nullable private String mHalInstanceNameCurrent;
  
      private boolean mCleanup;
 +    // Sensor and user pairs whose record has been reconciled with the HAL (see isReconciled).
 +    private final Set<Long> mReconciled = ConcurrentHashMap.newKeySet();
-+    // Whether the HAL has been connected before; a later connection is a different HAL instance.
-+    private boolean mHalConnectedBefore;
  
      private final class BiometricTaskStackListener extends TaskStackListener {
          @Override
-@@ -217,6 +226,11 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -217,6 +224,11 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
          initAuthenticationBroadcastReceiver();
          initFingerprintDanglingBroadcastReceiver();
          initSensors(resetLockoutRequiresHardwareAuthToken, props, gestureAvailabilityDispatcher);
@@ -224,7 +462,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
      }
  
      private void initAuthenticationBroadcastReceiver() {
-@@ -271,7 +285,7 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -271,7 +283,7 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
                  new SynchronousUserSwitchObserver() {
                      @Override
                      public void onUserSwitching(int newUserId) {
@@ -233,7 +471,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
                      }
                  });
          Slog.d(getTag(), "Added: " + mFingerprintSensors.get(sensorId).toString());
-@@ -291,7 +305,7 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -291,7 +303,7 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
                  new SynchronousUserSwitchObserver() {
                      @Override
                      public void onUserSwitching(int newUserId) {
@@ -242,7 +480,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
                      }
                  });
          Slog.d(getTag(), "Added: " + mFingerprintSensors.get(sensorId).toString());
-@@ -358,18 +372,22 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -358,18 +370,15 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
              return null;
          }
  
@@ -251,13 +489,8 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
 -            processFingerprintForProfiles(sensorId);
 -            scheduleInternalCleanup(sensorId, ActivityManager.getCurrentUser(),
 -                    null /* callback */);
-+        if (mHalConnectedBefore) {
-+            // A different HAL instance (the test HAL was switched): what was reconciled is void.
-+            mReconciled.clear();
-+            mHandler.post(this::reconcileAllUsers);
-         }
-+        mHalConnectedBefore = true;
- 
+-        }
+-
          if (Build.isDebuggable()) {
              final int sensorId = mFingerprintSensors.keyAt(0);
              final BiometricUtils<Fingerprint> utils = mFingerprintSensors.get(sensorId)
@@ -270,7 +503,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
                  List<Fingerprint> enrollments = utils.getBiometricsForUser(mContext, user.id);
                  Slog.d(getTag(), "Expecting enrollments for user " + user.id + ": "
                          + enrollments.stream().map(
-@@ -431,33 +449,114 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -431,33 +440,114 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
          }
      }
  
@@ -402,7 +635,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
      void scheduleInvalidationRequest(int sensorId, int userId) {
          mHandler.post(() -> {
              final InvalidationRequesterClient<Fingerprint> client =
-@@ -524,23 +623,52 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -524,23 +614,52 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
              @NonNull FingerprintEnrollOptions options) {
          final long id = mRequestCounter.incrementAndGet();
          mHandler.post(() -> {
@@ -468,7 +701,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
      @Override
      public void cancelEnrollment(int sensorId, @NonNull IBinder token, long requestId) {
          mHandler.post(() ->
-@@ -770,6 +898,10 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+@@ -770,6 +889,10 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
  
      @Override
      public long getAuthenticatorId(int sensorId, int userId) {
@@ -480,7 +713,7 @@ index ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7..d7e405ff552aacb05f31b00074b5c95d
      }
  
 diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintRemovalClient.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintRemovalClient.java
-index c6b955acbb8e147e7d925fb08b503b3d9e596641..499e230b66e8e71ae986299cf4f90674123264e3 100644
+index c6b955acbb8e147e7d925fb08b503b3d9e596641..44ed584d6ab0dcb71e66deb692ab617054d7ff35 100644
 --- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintRemovalClient.java
 +++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintRemovalClient.java
 @@ -19,6 +19,7 @@ package com.android.server.biometrics.sensors.fingerprint.aidl;
@@ -491,7 +724,29 @@ index c6b955acbb8e147e7d925fb08b503b3d9e596641..499e230b66e8e71ae986299cf4f90674
  import android.hardware.fingerprint.Fingerprint;
  import android.os.IBinder;
  import android.os.RemoteException;
-@@ -55,11 +56,31 @@ public class FingerprintRemovalClient extends RemovalClient<Fingerprint, AidlSes
+@@ -28,6 +29,7 @@ import com.android.server.biometrics.log.BiometricContext;
+ import com.android.server.biometrics.log.BiometricLogger;
+ import com.android.server.biometrics.sensors.BiometricUtils;
+ import com.android.server.biometrics.sensors.ClientMonitorCallbackConverter;
++import com.android.server.biometrics.sensors.ErrorConsumer;
+ import com.android.server.biometrics.sensors.RemovalClient;
+ 
+ import java.util.Map;
+@@ -37,10 +39,12 @@ import java.util.function.Supplier;
+  * Fingerprint-specific removal client supporting the
+  * {@link android.hardware.biometrics.fingerprint.IFingerprint} interface.
+  */
+-public class FingerprintRemovalClient extends RemovalClient<Fingerprint, AidlSession> {
++public class FingerprintRemovalClient extends RemovalClient<Fingerprint, AidlSession>
++        implements ErrorConsumer {
+     private static final String TAG = "FingerprintRemovalClient";
+ 
+     private final int[] mBiometricIds;
++    private boolean mFinishedUnsuccessfully;
+ 
+     public FingerprintRemovalClient(@NonNull Context context,
+             @NonNull Supplier<AidlSession> lazyDaemon, @NonNull IBinder token,
+@@ -55,11 +59,42 @@ public class FingerprintRemovalClient extends RemovalClient<Fingerprint, AidlSes
  
      @Override
      protected void startHalOperation() {
@@ -515,7 +770,18 @@ index c6b955acbb8e147e7d925fb08b503b3d9e596641..499e230b66e8e71ae986299cf4f90674
 +        }
 +    }
 +
++    @Override
++    public void onError(int errorCode, int vendorCode) {
++        // A HAL that accepted the call reports a removal that failed through onError.
++        Slog.e(TAG, "Unable to remove: error " + errorCode + ", vendor code " + vendorCode);
++        finishUnsuccessfully();
++    }
++
 +    private void finishUnsuccessfully() {
++        if (mFinishedUnsuccessfully) {
++            return;
++        }
++        mFinishedUnsuccessfully = true;
 +        if (getListener() != null) {
 +            try {
 +                getListener().onError(getSensorId(), getCookie(),
