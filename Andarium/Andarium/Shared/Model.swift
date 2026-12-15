@@ -2876,7 +2876,7 @@ final class AppModel {
             ending: { (_: Void) in
                 BusyWords(
                     title: String(localized: "Result unknown"),
-                    detail: String(localized: "Recovery didn\u{2019}t stop in time."),
+                    detail: String(localized: "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."),
                     style: .warning)
             },
             { _ in

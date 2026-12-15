@@ -23,7 +23,7 @@ struct SettingsOrderTests {
     private enum Row: String, CaseIterable {
         case install = "Install APK"
         case files = "Internal storage"
-        case recoveryReboot = "Reboot to Android"
+        case recoveryReboot = "Reboot to Android\u{2026}"
         case stats = "CPU"
         case performance = "When hot"
         case developer = "ADB over network"
@@ -253,6 +253,24 @@ struct SettingsOrderTests {
         let lanLabels = try await settled(of: recoveryModel).map(\.label)
         #expect(lanLabels.contains { $0.contains("without confirmation") }, "\(lanLabels)")
         #expect(lanLabels.contains { $0.contains("adb connect 192.0.2.23:5555") }, "\(lanLabels)")
+    }
+
+    /// The Recovery section is two groups under one heading: the reboots, then Power off and Force stop,
+    /// with no heading for the second group and no sentence under the section; Stats follows at once.
+    @Test func theRecoverySectionIsTwoGroupsAndNothingIsWrittenUnderIt() async throws {
+        let elements = try await settled(of: model(mode: .recovery))
+        // The hosted list's own scroll bar is not part of the screen.
+        let labels = elements.map(\.label).filter { !$0.hasPrefix("Vertical scroll bar") }
+        let titles = ["Reboot to Android\u{2026}", "Reboot to Recovery\u{2026}", "Power off\u{2026}", "Force stop\u{2026}"]
+        let heading = try #require(elements.first { $0.label == "Recovery" }, "no heading in \(labels)")
+        #expect(heading.node.accessibilityTraits.contains(.header))
+        let start = try #require(labels.firstIndex(of: "Recovery"))
+        #expect(Array(labels[start...].prefix(6)) == ["Recovery"] + titles + ["Stats"], "Settings reads \(labels)")
+        for title in titles {
+            let row = try #require(elements.first { $0.label == title })
+            #expect(row.button && row.element, "\(title) is not a button")
+        }
+        #expect(labels.filter { $0 == "Recovery" }.count == 1)
     }
 
     // MARK: Performance

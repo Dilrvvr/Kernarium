@@ -56,7 +56,7 @@ struct SessionSettingsSheet: View {
             case .rebootSystem, .rebootRecovery, .powerOff:
                 String(localized: "An update in progress will be interrupted.")
             case .forceStop:
-                String(localized: "Stops the virtual machine at once. An update in progress will be interrupted.")
+                String(localized: "An update in progress will be interrupted. To start the virtual machine again, close Andarium in the App Switcher and open it again.")
             }
         }
     }
@@ -197,12 +197,13 @@ struct SessionSettingsSheet: View {
             }
             Button("Keep Going", role: .cancel) {}
         }
-        .confirmationDialog(
+        // An alert, as the one that stops the virtual machine (`BootView`): on iPhone and iPad a
+        // confirmation dialog is a popover that shows no Cancel.
+        .alert(
             confirmingRecoveryAction?.dialogTitle ?? "",
             isPresented: Binding(
                 get: { confirmingRecoveryAction != nil },
                 set: { if !$0 { confirmingRecoveryAction = nil } }),
-            titleVisibility: .visible,
             presenting: confirmingRecoveryAction
         ) { action in
             Button(action.buttonTitle, role: action.role) {
@@ -416,57 +417,43 @@ struct SessionSettingsSheet: View {
 
     // MARK: Recovery
 
+    /// The two ways to restart, and under them, in a group of their own, the two ways to stop. Every row
+    /// opens a confirmation, and says so with its ellipsis. One colour for the icons; Force stop alone is red.
+    @ViewBuilder
     private var recoveryControls: some View {
         Section("Recovery") {
-            Button {
-                confirmingRecoveryAction = .rebootSystem
-            } label: {
-                HStack(spacing: 12) {
-                    IconTile(symbol: "arrow.clockwise")
-                    Text("Reboot to Android")
-                        .foregroundStyle(Color.accentColor)
-                    Spacer()
-                }
-            }
-            .accessibilityIdentifier("settings-recovery-reboot-system")
-
-            Button {
-                confirmingRecoveryAction = .rebootRecovery
-            } label: {
-                HStack(spacing: 12) {
-                    IconTile(symbol: "arrow.counterclockwise", color: .orange)
-                    Text("Reboot to Recovery")
-                        .foregroundStyle(Color.accentColor)
-                    Spacer()
-                }
-            }
-            .accessibilityIdentifier("settings-recovery-reboot-recovery")
-
-            Button {
-                confirmingRecoveryAction = .powerOff
-            } label: {
-                HStack(spacing: 12) {
-                    IconTile(symbol: "power", color: .secondary)
-                    Text("Power off")
-                        .foregroundStyle(Color.accentColor)
-                    Spacer()
-                }
-            }
-            .accessibilityIdentifier("settings-recovery-power-off")
-
-            Button(role: .destructive) {
-                confirmingRecoveryAction = .forceStop
-            } label: {
-                HStack(spacing: 12) {
-                    IconTile(symbol: "xmark.octagon.fill", color: .red)
-                    Text("Force stop\u{2026}")
-                        .foregroundStyle(Color.red)
-                    Spacer()
-                }
-            }
-            .accessibilityIdentifier("settings-recovery-force-stop")
+            recoveryRow(
+                .rebootSystem, Text("Reboot to Android\u{2026}"), symbol: "arrow.clockwise",
+                identifier: "settings-recovery-reboot-system")
+            recoveryRow(
+                .rebootRecovery, Text("Reboot to Recovery\u{2026}"), symbol: "arrow.counterclockwise",
+                identifier: "settings-recovery-reboot-recovery")
         }
         .id("recovery")
+        Section {
+            recoveryRow(
+                .powerOff, Text("Power off\u{2026}"), symbol: "power", identifier: "settings-recovery-power-off")
+            recoveryRow(
+                .forceStop, Text("Force stop\u{2026}"), symbol: "xmark.octagon.fill",
+                identifier: "settings-recovery-force-stop")
+        }
+    }
+
+    private func recoveryRow(
+        _ action: RecoveryAction, _ title: Text, symbol: String, identifier: String
+    ) -> some View {
+        let destructive = action == .forceStop
+        return Button(role: action.role) {
+            confirmingRecoveryAction = action
+        } label: {
+            HStack(spacing: 12) {
+                IconTile(symbol: symbol, color: destructive ? .red : .accentColor)
+                title
+                    .foregroundStyle(destructive ? Color.red : Color.accentColor)
+                Spacer()
+            }
+        }
+        .accessibilityIdentifier(identifier)
     }
 
     private var recoveryDiagnostics: some View {

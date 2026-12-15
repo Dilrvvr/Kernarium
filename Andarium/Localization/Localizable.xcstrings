@@ -2624,6 +2624,34 @@
         }
       }
     },
+    "An update in progress will be interrupted. To start the virtual machine again, close Andarium in the App Switcher and open it again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se interrumpirá la actualización en curso. Para iniciar de nuevo la máquina virtual, cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "進行中のアップデートは中断されます。仮想マシンをもう一度起動するには、AppスイッチャーでAndariumを終了してから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在进行的更新将会中断。要再次启动虚拟机，请在App切换器中关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在進行的更新將會中斷。若要再次啟動虛擬機器，請在App切換器中關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
     "Andarium" : {
       "comment" : "The name of the app.",
       "localizations" : {
@@ -13906,6 +13934,34 @@
         }
       }
     },
+    "Power off…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源オフ…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关机…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關機…"
+          }
+        }
+      }
+    },
     "Powering off Recovery" : {
       "localizations" : {
         "es" : {
@@ -14299,6 +14355,34 @@
         }
       }
     },
+    "Reboot to Android…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en Android…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到Android…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至Android…"
+          }
+        }
+      }
+    },
     "Reboot to Recovery" : {
       "localizations" : {
         "es" : {
@@ -14351,6 +14435,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要重新啟動至復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Reboot to Recovery…" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en modo de recuperación…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードに再起動…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到恢复模式…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至復原模式…"
           }
         }
       }
@@ -14579,30 +14691,30 @@
         }
       }
     },
-    "Recovery didn’t stop in time." : {
+    "Recovery didn’t stop in time. Close Andarium in the App Switcher, then open it again." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El modo de recuperación no se detuvo a tiempo."
+            "value" : "El modo de recuperación no se detuvo a tiempo. Cierra Andarium desde el selector de apps y vuelve a abrirlo."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリモードが時間内に停止しませんでした。"
+            "value" : "リカバリモードが時間内に停止しませんでした。AppスイッチャーでAndariumを終了してから、もう一度開いてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "恢复模式未能在规定时间内停止。"
+            "value" : "恢复模式未能在规定时间内停止。请在App切换器中关闭Andarium后重新打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "復原模式未能在時間內停止。"
+            "value" : "復原模式未能在時間內停止。請在App切換器中關閉Andarium後重新打開。"
           }
         }
       }
@@ -18104,34 +18216,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在停止…"
-          }
-        }
-      }
-    },
-    "Stops the virtual machine at once. An update in progress will be interrupted." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Detiene la máquina virtual de inmediato. Se interrumpirá la actualización en curso."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンを直ちに停止します。進行中のアップデートは中断されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "立即停止虚拟机。正在进行的更新将会中断。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "立即停止虛擬機器。正在進行的更新將會中斷。"
           }
         }
       }
