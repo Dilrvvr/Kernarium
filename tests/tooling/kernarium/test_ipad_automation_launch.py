@@ -22,9 +22,9 @@ __import__("sys").dont_write_bytecode = True
 import contextlib
 import importlib.util
 import io
-import json
+import json  # noqa: E402
 from pathlib import Path
-import subprocess
+import subprocess  # noqa: E402
 import tempfile
 import unittest
 from unittest import mock
