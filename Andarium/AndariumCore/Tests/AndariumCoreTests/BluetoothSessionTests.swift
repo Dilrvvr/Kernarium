@@ -776,18 +776,11 @@ struct BluetoothSessionTests {
         rig.update(foreground: false)
         let order = SessionLocked<[String]>([])
         let landed = DispatchSemaphore(value: 0)
-        rig.insideNextStart.value = { [rig] in
-            Thread.detachNewThread {
-                submitLeave(rig)
-                order.modify { $0.append("leave submitted") }
-                landed.signal()
-            }
-            // The owner's submission cannot land before the call that the latest state allowed has returned.
-            let early = landed.wait(timeout: .now() + 0.3) == .success
-            order.modify { $0.append(early ? "leave landed inside the call" : "call ended") }
-        }
+        rig.insideNextStart.value = { [rig] in leaveInsideTheCall(rig, order: order, landed: landed) }
         rig.update(foreground: true)
-        #expect(rig.pump { order.value.contains("leave submitted") })
+        // Nothing wakes the session until the leave has landed: a wake that came first could hand the radio's answer
+        // to a check that the leave had not reached yet.
+        #expect(landed.wait(timeout: .now() + 10) == .success)
         rig.run(seconds: 2, step: 100)
         #expect(order.value == ["call ended", "leave submitted"])
         // The reversed order of the two: the scan started while the latest state was in front, and the leave
@@ -812,17 +805,11 @@ struct BluetoothSessionTests {
         #expect(radio.inner.neededCount == 0)
         let order = SessionLocked<[String]>([])
         let landed = DispatchSemaphore(value: 0)
-        rig.insideNextStart.value = { [rig] in
-            Thread.detachNewThread {
-                submitLeave(rig)
-                order.modify { $0.append("leave submitted") }
-                landed.signal()
-            }
-            let early = landed.wait(timeout: .now() + 0.3) == .success
-            order.modify { $0.append(early ? "leave landed inside the call" : "call ended") }
-        }
+        rig.insideNextStart.value = { [rig] in leaveInsideTheCall(rig, order: order, landed: landed) }
         rig.update(foreground: true)
-        #expect(rig.pump { order.value.contains("leave submitted") })
+        // Nothing wakes the session until the leave has landed: a wake that came first could hand the radio's answer
+        // to a check that the leave had not reached yet.
+        #expect(landed.wait(timeout: .now() + 10) == .success)
         rig.run(seconds: 2, step: 100)
         #expect(order.value == ["call ended", "leave submitted"])
         // The manager was asked for once, in front by the latest state; iOS's answer comes while the application
@@ -1014,4 +1001,35 @@ struct BluetoothSessionTests {
 /// The owner's leave, as the application makes it: a call of its own thread, whatever the session is doing.
 private func submitLeave(_ rig: SessionRig) {
     rig.session.update(enabled: true, running: true, booted: false, foreground: false)
+}
+
+/// From inside a call of the gate: a thread of the owner's makes its leave. The call holds the lock the leave needs,
+/// so the leave cannot land before the call returns. The call goes on as soon as the leave thread has found the lock
+/// held (it waits for the call from then on, whatever the host does with it before it does), or the leave has landed
+/// (which a lock that does not do its job lets it): `order` says which, and `landed` is signalled once the leave has
+/// landed. A leave that does neither is given ten seconds, and the test fails.
+private func leaveInsideTheCall(_ rig: SessionRig, order: SessionLocked<[String]>, landed: DispatchSemaphore) {
+    let settled = DispatchSemaphore(value: 0)
+    defer { rig.forgetWaitForSubmittedFront() }
+    guard rig.noticeWaitForSubmittedFront({ settled.signal() }) else {
+        Issue.record("the session's lock of the submitted front cannot be taken over to see a wait for it")
+        order.modify { $0.append("lock not found") }
+        landed.signal()
+        return
+    }
+    Thread.detachNewThread {
+        submitLeave(rig)
+        order.modify { $0.append("leave submitted") }
+        landed.signal()
+        settled.signal()
+    }
+    let outcome: String
+    if settled.wait(timeout: .now() + 10) == .timedOut {
+        outcome = "leave neither waited for the call nor landed"
+    } else if order.value.contains("leave submitted") {
+        outcome = "leave landed inside the call"
+    } else {
+        outcome = "call ended"
+    }
+    order.modify { $0.append(outcome) }
 }

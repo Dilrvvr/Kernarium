@@ -428,10 +428,74 @@ final class SessionRig: @unchecked Sendable {
         return answer
     }
 
+    // MARK: The lock of the submitted front
+
+    /// Calls `noticed` once, from the first thread that finds the lock of the session's submitted front held by
+    /// another thread: that thread waits for the lock, and it says so before it does. The session keeps the lock in
+    /// a private property; it is found by reflection and takes `WaitNoticingLock` as its class, so that nothing in
+    /// the session is a hook for it. False when the lock cannot be found or taken over.
+    func noticeWaitForSubmittedFront(_ noticed: @escaping @Sendable () -> Void) -> Bool {
+        guard let front = Mirror(reflecting: session!).children.first(where: { $0.label == "submittedFront" })?.value,
+            let lock = Mirror(reflecting: front).children.first(where: { $0.label == "lock" })?.value as? NSRecursiveLock
+        else { return false }
+        return WaitNoticingLock.notice(lock, noticed)
+    }
+
+    /// The lock of the submitted front is the session's own again, with nothing to tell.
+    func forgetWaitForSubmittedFront() {
+        guard let front = Mirror(reflecting: session!).children.first(where: { $0.label == "submittedFront" })?.value,
+            let lock = Mirror(reflecting: front).children.first(where: { $0.label == "lock" })?.value as? NSRecursiveLock
+        else { return }
+        WaitNoticingLock.forget(lock)
+    }
+
     // MARK: Closing
 
     func end() {
         update(enabled: true, running: false)
         pump { true }
+    }
+}
+
+/// A recursive lock that says when a thread finds it held by another thread, and so waits for it. It has no state of
+/// its own (the instance keeps the size of the class it takes over from); what it tells is kept beside the instance.
+final class WaitNoticingLock: NSRecursiveLock, @unchecked Sendable {
+    private final class Notice: @unchecked Sendable {
+        private let hook: SessionLocked<(@Sendable () -> Void)?>
+        init(_ hook: @escaping @Sendable () -> Void) { self.hook = SessionLocked(hook) }
+        func take() -> (@Sendable () -> Void)? {
+            hook.modify { hook -> (@Sendable () -> Void)? in
+                defer { hook = nil }
+                return hook
+            }
+        }
+    }
+
+    nonisolated(unsafe) private static var noticeKey: UInt8 = 0
+
+    override func lock() {
+        guard !self.try() else { return }
+        let notice = objc_getAssociatedObject(self, &Self.noticeKey) as? Notice
+        notice?.take()?()
+        super.lock()
+    }
+
+    /// Makes `lock` one that tells `noticed` once. False when the lock is not a plain `NSRecursiveLock` of the
+    /// size this class has.
+    static func notice(_ lock: NSRecursiveLock, _ noticed: @escaping @Sendable () -> Void) -> Bool {
+        let own = object_getClass(lock)
+        guard own === NSRecursiveLock.self || own === WaitNoticingLock.self,
+            class_getInstanceSize(WaitNoticingLock.self) == class_getInstanceSize(NSRecursiveLock.self)
+        else { return false }
+        objc_setAssociatedObject(lock, &noticeKey, Notice(noticed), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        object_setClass(lock, WaitNoticingLock.self)
+        return true
+    }
+
+    /// Makes `lock` a plain `NSRecursiveLock` again, with nothing to tell.
+    static func forget(_ lock: NSRecursiveLock) {
+        guard object_getClass(lock) === WaitNoticingLock.self else { return }
+        objc_setAssociatedObject(lock, &noticeKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        object_setClass(lock, NSRecursiveLock.self)
     }
 }
