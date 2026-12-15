@@ -429,7 +429,12 @@ public:
     {
         log.push_back(advised ? "endPaused(1)" : "endPaused(0)");
     }
-    void restart() override { log.push_back("restart"); }
+    void restart() override
+    {
+        log.push_back("restart");
+        if (onRestart)
+            onRestart();
+    }
     bool interruptedAfterEnd(bool looked) override
     {
         return endLeavesInterrupted.value_or(looked);
@@ -437,7 +442,7 @@ public:
     bool otherAudioPlaying() override
     {
         ++hintQueries;
-        return otherPlays;
+        return otherPlays != (answerMoved && answerMoved());
     }
 
     // What the interruption is once an end has been acted on, when it is not
@@ -446,6 +451,11 @@ public:
     // The system's hint, and how often the plan asked for it.
     bool otherPlays {};
     unsigned hintQueries {};
+    // What a start does with the session, when the test says.
+    std::function<void()> onRestart;
+    // Whether the system's answer has changed since the look began: it
+    // does once the session is activated, as another app is silenced by it.
+    std::function<bool()> answerMoved;
     std::vector<std::string> log;
 };
 
@@ -769,6 +779,11 @@ void ordinaryLooksAskNothingOfTheSystem()
  * as `claimed` says, with the hint's answer `other`. */
 enum class Claimed : std::uint8_t { none, good, stale };
 
+/* What the start that row b makes does with the session: nothing the claim
+ * sees (a start that waits or is refused), takes it, or takes it and gives it
+ * back at once (a start that failed fatally, as the output's start does). */
+enum class Start : std::uint8_t { nothing, takes, faults };
+
 struct Look final {
     BackgroundMode before {};
     BackgroundMode now {};
@@ -777,8 +792,11 @@ struct Look final {
     int bits {};
     // What an end leaves of the interruption: as looked, no, or yes.
     int leaves {};
+    Start start {Start::nothing};
 
     [[nodiscard]] bool modeSet() const { return (bits & 1) != 0; }
+    [[nodiscard]] bool streamLive() const { return (bits & 2) != 0; }
+    [[nodiscard]] bool running() const { return (bits & 4) != 0; }
     [[nodiscard]] bool interrupted() const { return (bits & 8) != 0; }
     [[nodiscard]] bool endPending() const { return (bits & 16) != 0; }
     // The interruption the plan's last row rests on.
@@ -787,6 +805,35 @@ struct Look final {
         if (!endPending() || leaves == 0)
             return interrupted();
         return leaves == 2;
+    }
+    // Row b: the output leaves paused under a stream that runs.
+    [[nodiscard]] bool restarts() const
+    {
+        return before == BackgroundMode::paused &&
+            now != BackgroundMode::paused && running();
+    }
+    // Whether the media pre-claim can run in this look: what it needs of the
+    // input, which no effect of the look changes.
+    [[nodiscard]] bool mayClaim() const
+    {
+        return now == BackgroundMode::media &&
+            (modeSet() || before != BackgroundMode::media) &&
+            (!interrupted() || endPending());
+    }
+    // The claim row d finds: what the look began with, and what a start
+    // makes of it.
+    [[nodiscard]] bool goodAtRowD() const
+    {
+        if (restarts() && start == Start::takes)
+            return true;
+        if (restarts() && start == Start::faults)
+            return false;
+        return claimed == Claimed::good;
+    }
+    // The plan's decision to take the session, but for the other apps' word.
+    [[nodiscard]] bool wouldClaim() const
+    {
+        return mayClaim() && !goodAtRowD() && !interruptedAfterEnd();
     }
 };
 
@@ -798,6 +845,8 @@ struct Looked final {
     std::string claim;
 };
 
+/* The look, with the answer `other` before it and the opposite once the
+ * session has been activated in it. */
 Looked lookAt(const Look& look, bool other)
 {
     Rig rig;
@@ -808,12 +857,24 @@ Looked lookAt(const Look& look, bool other)
             ++rig.epoch;
     }
     rig.effects.otherPlays = other;
+    const auto activated = rig.port.activations;
+    rig.effects.answerMoved = [&rig, activated] {
+        return rig.port.activations != activated;
+    };
+    if (look.start != Start::nothing) {
+        rig.effects.onRestart = [&rig, faults = look.start == Start::faults] {
+            require(rig.claim.use(false, rig.epoch.load()) ==
+                Acquired::activated);
+            if (faults)
+                rig.claim.release();
+        };
+    }
     if (look.leaves != 0)
         rig.effects.endLeavesInterrupted = look.leaves == 2;
     auto input = rig.in(look.now);
     input.modeSet = look.modeSet();
-    input.streamLive = (look.bits & 2) != 0;
-    input.running = (look.bits & 4) != 0;
+    input.streamLive = look.streamLive();
+    input.running = look.running();
     input.interrupted = look.interrupted();
     input.endPending = look.endPending();
     input.resumeAdvised = (look.bits & 32) != 0;
@@ -832,54 +893,107 @@ Looked lookAt(const Look& look, bool other)
     return looked;
 }
 
-/* Whether another app plays is asked once, and only where the answer decides:
- * the media pre-claim, at its edge, with no good claim and no interruption in
- * force once an end has been acted on. Over every combination of what the plan
- * looks at, the decision is what it was when the answer came with the input:
- * the same effects in the same order, and the claim asked for exactly when no
- * other app plays. */
+/* Whether another app plays is asked once, in the looks where the media
+ * pre-claim can run, and the claim rests on the answer the look began with.
+ * Over every combination of what the plan looks at, and of what a start of
+ * row b does to the session, the decision is what it was when the answer was
+ * read with the input: the same effects in the same order, and the claim
+ * asked for exactly when no other app played before the look. An answer that
+ * changes once a start has activated the session changes nothing. */
 void theHintIsAskedOnlyWhereItDecides()
 {
     const BackgroundMode modes[] = {
         BackgroundMode::front, BackgroundMode::media, BackgroundMode::paused};
     unsigned cases = 0;
     unsigned asked = 0;
+    unsigned starts = 0;
     for (const auto before : modes) {
         for (const auto now : modes) {
             for (const auto claimed :
                 {Claimed::none, Claimed::good, Claimed::stale}) {
                 for (int bits = 0; bits < 64; ++bits) {
                     for (int leaves = 0; leaves < 3; ++leaves) {
-                        const Look look {before, now, claimed, bits, leaves};
-                        const auto quiet = lookAt(look, false);
-                        const auto busy = lookAt(look, true);
-                        const bool decides = now == BackgroundMode::media &&
-                            (look.modeSet() || before != BackgroundMode::media) &&
-                            claimed != Claimed::good && !look.interruptedAfterEnd();
-                        require(quiet.queries == (decides ? 1U : 0U) &&
-                                busy.queries == quiet.queries,
-                            "the hint was asked where it decides nothing, "
-                            "or not asked where it decides");
-                        require(quiet.attempts == (decides ? 1U : 0U) &&
-                                busy.attempts == 0U,
-                            "the claim was not asked for exactly when no "
-                            "other app plays");
-                        require(quiet.effects == busy.effects,
-                            "the effects depend on the hint");
-                        // The claim is what the answer decides, and nothing
-                        // else: where the plan does not ask, it is the same.
-                        require(decides || quiet.claim == busy.claim,
-                            "the claim depends on a hint that was not asked");
-                        asked += quiet.queries + busy.queries;
-                        cases += 2;
+                        for (const auto start :
+                            {Start::nothing, Start::takes, Start::faults}) {
+                            const Look look {
+                                before, now, claimed, bits, leaves, start};
+                            const auto quiet = lookAt(look, false);
+                            const auto busy = lookAt(look, true);
+                            const unsigned asks = look.mayClaim() ? 1U : 0U;
+                            // The start's own request of the session is not
+                            // the plan's.
+                            const unsigned own =
+                                look.restarts() && start != Start::nothing
+                                ? 1U : 0U;
+                            const unsigned claims = look.wouldClaim() ? 1U : 0U;
+                            require(quiet.queries == asks &&
+                                    busy.queries == asks,
+                                "the hint was asked where it decides nothing, "
+                                "or not asked where it may decide");
+                            require(quiet.attempts == own + claims &&
+                                    busy.attempts == own,
+                                "the claim was not asked for exactly when no "
+                                "other app played before the look");
+                            require(quiet.effects == busy.effects,
+                                "the effects depend on the hint");
+                            // The claim is what the answer decides, and
+                            // nothing else: where the plan takes it, it is
+                            // not the same.
+                            require(look.wouldClaim() ||
+                                    quiet.claim == busy.claim,
+                                "the claim depends on a hint that was not "
+                                "asked");
+                            asked += quiet.queries + busy.queries;
+                            starts += own != 0 ? 2U : 0U;
+                            cases += 2;
+                        }
                     }
                 }
             }
         }
     }
     // A sanity check of the grid: the hint is asked in some cases and not in
-    // most of them.
-    require(asked > 0 && asked < cases / 4);
+    // most of them, and the starts are in it.
+    require(asked > 0 && asked < cases / 4 && starts > 0);
+}
+
+/* A start that row b makes can fail fatally: it activates the session, which
+ * silences the other app that plays, and gives the session back. The look's
+ * pre-claim rests on what it read before, as it did when the answer came with
+ * the input: another app that played then keeps the output from the session
+ * for this look, however the system answers now. */
+void aFailedStartDoesNotChangeWhatTheLookRestedOn()
+{
+    for (const bool other : {true, false}) {
+        for (const auto start : {Start::takes, Start::faults}) {
+            Rig rig;
+            rig.plan.forget(BackgroundMode::paused);
+            rig.effects.otherPlays = other;
+            const auto activated = rig.port.activations;
+            rig.effects.answerMoved = [&rig, activated] {
+                return rig.port.activations != activated;
+            };
+            rig.effects.onRestart = [&rig, start] {
+                require(rig.claim.use(false, rig.epoch.load()) ==
+                    Acquired::activated);
+                if (start == Start::faults)
+                    rig.claim.release();
+            };
+            auto input = rig.in(BackgroundMode::media);
+            input.running = true;
+            input.streamLive = true;
+            require(!rig.run(input));
+            require(rig.effects.hintQueries == 1,
+                "the look asked for the other apps' word more than once");
+            // The start's own request, then the pre-claim's where it is due:
+            // no other app played, the start gave the session back.
+            const unsigned expected =
+                1U + (start == Start::faults && !other ? 1U : 0U);
+            require(rig.port.attempts == expected,
+                "the pre-claim followed an answer from after the start");
+            require(rig.claim.good() == (start == Start::takes || !other));
+        }
+    }
 }
 
 /* Row f: a claim that is no longer good, with no stream to serve, goes back,
@@ -1435,6 +1549,7 @@ int main()
     aSupersededPreClaimIsDecidedAgain();
     ordinaryLooksAskNothingOfTheSystem();
     theHintIsAskedOnlyWhereItDecides();
+    aFailedStartDoesNotChangeWhatTheLookRestedOn();
     aStaleClaimWithNoStreamIsGivenBackInEveryMode();
     thePreClaimAtTheEndOfAHoldRestsOnTheInterruptionAnEndLeft();
     aPreClaimThatSucceedsAfterTheEpochMovedIsGivenBackInTheSamePlan();

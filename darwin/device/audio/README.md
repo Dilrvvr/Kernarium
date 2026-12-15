@@ -71,9 +71,10 @@ claim or activation thread remains active. Session claims are guarded against
 stale epochs, mode changes and holds (`output_claim.hpp`, `audio_session.hpp`).
 Whether another app plays (the system's secondary-audio hint, a round trip to
 the audio daemon) is asked of the session only where a decision rests on it,
-never per device event: the plan's media pre-claim, a start or an end of an
-interruption with no advice to resume, an attempt to take the session back,
-and the mute's once-a-second poll.
+never per device event: the plan's media pre-claim (once, at the head of a look
+at the media mode's edge, so that the answer is the one from before anything
+the look does), a start or an end of an interruption with no advice to resume,
+an attempt to take the session back, and the mute's once-a-second poll.
 
 ## Media cushion
 
