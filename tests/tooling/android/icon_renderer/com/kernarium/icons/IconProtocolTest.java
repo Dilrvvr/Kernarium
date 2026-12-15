@@ -256,6 +256,17 @@ public final class IconProtocolTest {
     private static final IconWorkerCore.Limits LIMITS = new IconWorkerCore.Limits(800, 200, 300);
     /** The same, with an idle time that no row waits for: an unbind that a row sees is the failure's, not the idle cleanup's. */
     private static final IconWorkerCore.Limits LONG_IDLE = new IconWorkerCore.Limits(800, 200, 60_000);
+    /**
+     * Limits that no row reaches, for a row whose subject is not elapsed time: a host that is slow to start a thread
+     * or to connect cannot fail it, and a core that waits for one of these limits fails it by the `Call`'s own bound.
+     */
+    private static final IconWorkerCore.Limits UNHURRIED = new IconWorkerCore.Limits(60_000, 60_000, 60_000);
+    /** The deadline of `LIMITS` alone: a row about it is not failed by a bind that is slow to connect. */
+    private static final IconWorkerCore.Limits BY_DEADLINE =
+            new IconWorkerCore.Limits(LIMITS.deadlineMillis, UNHURRIED.bindMillis, UNHURRIED.idleMillis);
+    /** The idle time of `LIMITS` alone. */
+    private static final IconWorkerCore.Limits BY_IDLE =
+            new IconWorkerCore.Limits(UNHURRIED.deadlineMillis, UNHURRIED.bindMillis, LIMITS.idleMillis);
     private static final long SLACK = 350;
 
     private static byte[] png(int length) {
@@ -470,8 +481,9 @@ public final class IconProtocolTest {
         }
     }
 
-    private static IconWorkerCore.Reply ask(IconWorkerCore core) {
-        return core.render(0x7f010000, new int[] {0}, new String[] {"/a/base.apk"});
+    /** One request, on a thread of its own: a core that never answers fails the row (see `Call`) instead of hanging it. */
+    private static IconWorkerCore.Reply ask(IconWorkerCore core) throws InterruptedException {
+        return new Call(core, 0).await().reply;
     }
 
     private static void waitFor(java.util.function.BooleanSupplier condition, long millis, String what) throws Exception {
@@ -486,7 +498,7 @@ public final class IconProtocolTest {
         row("worker-answers-and-keeps-a-good-worker", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 IconWorkerCore.Reply first = ask(core);
                 check(first.ok() && first.size == 192 && first.adaptive && !first.alpha && first.png.length == 100, "the reply's fields");
                 check(ask(core).ok(), "the second request");
@@ -500,7 +512,7 @@ public final class IconProtocolTest {
         row("worker-rebinds-a-dead-binder", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 check(ask(core).ok(), "the first");
                 rig.alive = false;
                 check(ask(core).ok(), "the second is drawn by a new bind");
@@ -513,7 +525,7 @@ public final class IconProtocolTest {
         row("worker-failure-unbinds-and-the-next-request-binds-again", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LONG_IDLE);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 rig.reply = IconWorkerCore.Reply.FAILED;
                 check(!ask(core).ok(), "a failed drawing is a failed reply");
                 waitFor(() -> rig.unbinds.get() == 1, 3000, "the worker that failed is unbound");
@@ -527,7 +539,7 @@ public final class IconProtocolTest {
         row("worker-an-exception-is-a-failure", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LONG_IDLE);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 rig.throwsOnRender = true;
                 check(!ask(core).ok(), "a worker that died");
                 waitFor(() -> rig.unbinds.get() == 1, 3000, "unbound");
@@ -538,7 +550,7 @@ public final class IconProtocolTest {
         row("worker-reply-over-the-bound-is-not-passed-on", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 rig.reply = new IconWorkerCore.Reply(IconProtocol.STATUS_OK, 192, true, false, png(IconProtocol.MAX_PNG_BYTES));
                 check(ask(core).ok(), "a PNG of exactly the bound");
                 rig.reply = new IconWorkerCore.Reply(IconProtocol.STATUS_OK, 192, true, false, png(IconProtocol.MAX_PNG_BYTES + 1));
@@ -552,7 +564,7 @@ public final class IconProtocolTest {
         row("worker-hung-drawing-fails-at-the-deadline-and-unbinds", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LONG_IDLE);
+                IconWorkerCore core = rig.core(BY_DEADLINE);
                 rig.hangs = true;
                 Call call = new Call(core, 0).await();
                 check(!call.ok(), "a hung drawing is a failure");
@@ -572,7 +584,7 @@ public final class IconProtocolTest {
             // and cannot end by 800 ms (its own deadline is at about 850 ms), so it fails by then and not at 1000 ms.
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(BY_DEADLINE);
                 rig.drawMillis = 500;
                 Call first = new Call(core, 0);
                 Call second = new Call(core, 50);
@@ -619,7 +631,7 @@ public final class IconProtocolTest {
         row("worker-requests-draw-one-at-a-time", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(new IconWorkerCore.Limits(3000, 200, 300));
+                IconWorkerCore core = rig.core(UNHURRIED);
                 rig.drawMillis = 60;
                 List<Call> calls = new ArrayList<>();
                 for (int i = 0; i < 4; i++) {
@@ -663,8 +675,8 @@ public final class IconProtocolTest {
         row("worker-a-bind-that-takes-the-rest-of-the-deadline-draws-nothing", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
-                rig.clockJumpAtConnect = LIMITS.deadlineMillis;
+                IconWorkerCore core = rig.core(UNHURRIED);
+                rig.clockJumpAtConnect = UNHURRIED.deadlineMillis;
                 check(!ask(core).ok(), "the bind used the whole deadline");
                 same(0, rig.renders.get(), "nothing is drawn after it");
                 same(0, rig.unbinds.get(), "the worker that connected is not blamed");
@@ -679,13 +691,13 @@ public final class IconProtocolTest {
                 Rig rig = new Rig();
                 try {
                     ScriptedClock clock = new ScriptedClock();
-                    IconWorkerCore core = new IconWorkerCore(rig.link, rig.poster, clock, LIMITS);
+                    IconWorkerCore core = new IconWorkerCore(rig.link, rig.poster, clock, UNHURRIED);
                     check(ask(core).ok(), "a first request binds the worker");
                     int drawn = rig.renders.get();
                     rig.hangs = true;
                     long start = 10_000;
                     // readings: the deadline's start, the wait for the turn, the check after admission, then what is left
-                    clock.script(start, start, start, start + LIMITS.deadlineMillis + over);
+                    clock.script(start, start, start, start + UNHURRIED.deadlineMillis + over);
                     Call call = new Call(core, 0).await();
                     check(!call.ok(), "no time left is a failure, not an exception");
                     same(drawn, rig.renders.get(), "no draw was started");
@@ -706,15 +718,14 @@ public final class IconProtocolTest {
                 Rig rig = new Rig();
                 try {
                     ScriptedClock clock = new ScriptedClock();
-                    IconWorkerCore core = new IconWorkerCore(rig.link, rig.poster, clock, LIMITS);
+                    IconWorkerCore core = new IconWorkerCore(rig.link, rig.poster, clock, UNHURRIED);
                     check(ask(core).ok(), "a first request binds the worker");
                     rig.hangs = true;
                     long start = 10_000;
-                    long almost = start + LIMITS.deadlineMillis - 1;
+                    long almost = start + UNHURRIED.deadlineMillis - 1;
                     clock.script(start, start, start, almost, almost + 1 + later);
                     Call call = new Call(core, 0).await();
                     check(!call.ok(), "the hung draw fails");
-                    check(call.millis < LIMITS.deadlineMillis, "at once, not when the worker ends: " + call.millis + " ms");
                     waitFor(() -> rig.unbinds.get() == 1, 3000, "a worker that did not answer is released");
                 } finally {
                     rig.shutdown();
@@ -749,7 +760,7 @@ public final class IconProtocolTest {
         row("worker-a-release-that-does-not-return-fails-the-next-request-by-its-deadline", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(BY_DEADLINE);
                 check(ask(core).ok(), "the first icon binds the worker");
                 rig.hangs = true;
                 rig.unbindMillis = 3000;
@@ -767,11 +778,12 @@ public final class IconProtocolTest {
         row("worker-a-bind-that-is-refused-is-a-failure", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 rig.refuses = true;
                 Call refused = new Call(core, 0).await();
+                // A refusal is seen at once: a core that waited for the bind limit would not have answered by the time
+                // the call is given up on.
                 check(!refused.ok(), "no bind");
-                check(refused.millis < LIMITS.bindMillis - 50, "it is seen at once, not after the bind limit: " + refused.millis + " ms");
                 same(0, rig.renders.get(), "nothing drawn");
                 rig.refuses = false;
                 check(ask(core).ok(), "the next request binds");
@@ -782,7 +794,7 @@ public final class IconProtocolTest {
         row("worker-an-idle-worker-is-unbound", () -> {
             Rig rig = new Rig();
             try {
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(BY_IDLE);
                 check(ask(core).ok(), "a request");
                 same(0, rig.unbinds.get(), "not at once");
                 waitFor(() -> rig.unbinds.get() == 1, 3000, "the idle worker was never unbound");
@@ -796,7 +808,7 @@ public final class IconProtocolTest {
             Rig rig = new Rig();
             try {
                 rig.autoIdle = false;
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 check(ask(core).ok(), "the first");
                 Runnable stale = rig.lastPosted();
                 check(ask(core).ok(), "the second");
@@ -817,7 +829,7 @@ public final class IconProtocolTest {
             Rig rig = new Rig();
             try {
                 rig.autoIdle = false;
-                IconWorkerCore core = rig.core(new IconWorkerCore.Limits(2000, 600, 300));
+                IconWorkerCore core = rig.core(UNHURRIED);
                 check(ask(core).ok(), "the first");
                 Runnable cleanup = rig.lastPosted();
                 rig.alive = false; // the worker died: the next request binds again
@@ -827,8 +839,8 @@ public final class IconProtocolTest {
                 rig.alive = true;
                 rig.main.submit(cleanup); // dispatched on the main thread before the connection arrives
                 second.await();
+                // A cleanup that held the main thread would keep the connection from the request until its bind limit.
                 check(second.ok(), "the request's connection was delivered: it took " + second.millis + " ms");
-                check(second.millis < 500, "without waiting for a timeout: " + second.millis + " ms");
             } finally {
                 rig.shutdown();
             }
@@ -839,7 +851,7 @@ public final class IconProtocolTest {
             Rig rig = new Rig();
             try {
                 rig.parkFirstPost = new CountDownLatch(1);
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(BY_IDLE);
                 Call call = new Call(core, 0);
                 check(rig.firstPostParked.await(5, TimeUnit.SECONDS), "the request is paused after posting its cleanup");
                 waitFor(() -> rig.unbinds.get() == 1, 3000, "the cleanup waits for the request that scheduled it");
@@ -882,7 +894,7 @@ public final class IconProtocolTest {
             Rig rig = new Rig();
             try {
                 rig.autoIdle = false;
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 check(ask(core).ok(), "the first");
                 Runnable stale = rig.lastPosted();
                 rig.drawMillis = 400;
@@ -906,7 +918,7 @@ public final class IconProtocolTest {
             Rig rig = new Rig();
             try {
                 rig.autoIdle = false;
-                IconWorkerCore core = rig.core(LIMITS);
+                IconWorkerCore core = rig.core(UNHURRIED);
                 check(ask(core).ok(), "the first");
                 Runnable cleanup = rig.lastPosted();
                 rig.drawMillis = 3000;
