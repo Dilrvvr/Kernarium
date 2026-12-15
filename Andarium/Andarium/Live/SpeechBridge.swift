@@ -5,6 +5,24 @@ import AVFoundation
 import Foundation
 import UIKit
 
+/// Whether Android's speech engine paired with the app in an earlier run of this guest's data, which is what
+/// lets the engine load while the guest boots. A run takes the hint once at its start, and a pairing writes it
+/// again (`InstanceFiles.speechUsedMarker`).
+struct SpeechUseHint {
+    var take: @MainActor () -> Bool
+    var note: @MainActor () -> Void
+
+    init(take: @escaping @MainActor () -> Bool, note: @escaping @MainActor () -> Void) {
+        self.take = take
+        self.note = note
+    }
+
+    init(files: InstanceFiles) {
+        take = { files.takeSpeechUsed() }
+        note = { files.noteSpeechUsed() }
+    }
+}
+
 /// A run's connector, renderer and availability inputs. Each socket gets its
 /// own session and writer; callbacks from an earlier socket cannot send.
 @MainActor
@@ -26,6 +44,11 @@ final class SpeechBridge {
     private var timer: Task<Void, Never>?
     private var due: TimeInterval?
     private var ended = false
+    /// The engine loads at the guest's start only where Android's speech engine paired in an earlier run, so a
+    /// bridge that has no hint attached renders nothing before the guest asks.
+    private var pairedBefore = false
+    private var noteUse: (@MainActor () -> Void)?
+    private var pairingNoted = false
 
     private lazy var connection = SpeechConnection(opener: opener) { [weak self] in self?.received($0) }
 
@@ -59,6 +82,12 @@ final class SpeechBridge {
         warmup.onChange = { [weak self] in self?.schedule() }
         follower?.onChange = { [weak self] identifier in self?.followed(identifier) }
         watch.onRequest = { [weak self] in self?.follower?.abandon() }
+    }
+
+    /// Takes the run's hint once; a pairing in this run writes it again.
+    func attach(hint: SpeechUseHint) {
+        pairedBefore = hint.take()
+        noteUse = hint.note
     }
 
     /// The phone's language and English: the voices a guest's first sentences most likely need.
@@ -169,7 +198,13 @@ final class SpeechBridge {
             connection.drop(epoch: epoch)
             return
         }
-        if case .helloHost = frame.body, session?.isPaired == true { connection.didPair(epoch: epoch) }
+        if case .helloHost = frame.body, session?.isPaired == true {
+            connection.didPair(epoch: epoch)
+            if !pairingNoted {
+                pairingNoted = true
+                noteUse?()
+            }
+        }
         connection.send(data, epoch: epoch)
     }
 
@@ -184,7 +219,7 @@ final class SpeechBridge {
         if let session { session.voicesChanged(list) }
         else {
             work.updateVoices(list, renderer: renderer)
-            warmup.begin(tags: startupTags())
+            warmup.begin(tags: pairedBefore ? startupTags() : [])
         }
         followRefresh()
         schedule()

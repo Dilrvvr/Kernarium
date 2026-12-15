@@ -544,6 +544,12 @@ public struct InstanceFiles: Sendable {
     /// engine it has. Named like the identity's files, so that every version's
     /// erase and new data disk, which delete by that prefix, take it with them.
     public static let speechDefaultMarker = "identity.json.speech-default-pending"
+    /// An empty file that says Android's speech engine paired with the app in a run of this guest's data: a hint
+    /// that lets the next run load the speech engine while the guest boots (`SpeechBridge`). A run reads it once
+    /// and removes it, and a pairing writes it again, so a guest that stops using the engine loses it after one
+    /// run. Named like the identity's files, so that an erase and a new data disk take it with them; a restore of
+    /// the data removes it, as the data it describes is gone.
+    public static let speechUsedMarker = "identity.json.speech-used"
     /// The installation's serial number and eth0 address, which the runtime
     /// makes beside the data disk (`darwin/device/block/android_identity.hpp`
     /// owns the file). It belongs to the data disk's life: an update, a resize,
@@ -593,6 +599,26 @@ public struct InstanceFiles: Sendable {
     public func takeSpeechDefault() throws {
         try io.remove(speechDefault)
         try io.flush(directory)
+    }
+    public var speechUsed: URL { directory.appendingPathComponent(Self.speechUsedMarker) }
+    /// Whether Android's speech engine paired in an earlier run of this guest's data. A hint, not a promise.
+    public var speechUsedBefore: Bool { FileManager.default.fileExists(atPath: speechUsed.path) }
+    /// Reads the hint and removes it, once per run. Where it cannot be removed it still counts for this run and
+    /// stays for the next, which at worst warms the engine once more.
+    @discardableResult
+    public func takeSpeechUsed() -> Bool {
+        let was = speechUsedBefore
+        if was { try? io.remove(speechUsed) }
+        return was
+    }
+    /// Writes the hint: the engine paired in this run. Best effort; without it the next run starts cold, which the
+    /// guest's wait for a cold start covers.
+    public func noteSpeechUsed() {
+        try? io.write(Data(), speechUsed)
+    }
+    /// The data was replaced by an older copy: what a pairing in it said no longer holds.
+    func forgetSpeechUsed() {
+        try? io.remove(speechUsed)
     }
     public var identity: URL { directory.appendingPathComponent(Self.identityFile) }
     public var bluetooth: URL { directory.appendingPathComponent(Self.bluetoothFile) }
@@ -794,6 +820,7 @@ public struct InstanceFiles: Sendable {
             // The data it puts back may hold partial files of earlier runs.
             try PartialSweepLedger.markOwed(in: directory)
             try Self.clone(snapshot, to: data)
+            forgetSpeechUsed()
             var restored = InstanceState(
                 dataLayout: pending.from.dataLayout, releaseID: pending.from.releaseID,
                 buildFingerprint: pending.from.buildFingerprint, buildIncremental: pending.from.buildIncremental,

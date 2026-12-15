@@ -2201,6 +2201,7 @@ final class LiveRuntime: RuntimeDriver {
         guard speechOffered else { return }
         let bridge = makeSpeech()
         speech = bridge
+        bridge.attach(hint: SpeechUseHint(files: InstanceFiles(directory: storage.locations.directory)))
         bridge.setAskable(pause.guestCanBeAsked)
         bridge.guestWillStart()
     }

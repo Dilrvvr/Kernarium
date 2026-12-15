@@ -72,6 +72,7 @@ final class SpeechBridgeTests {
         let bridge = SpeechBridge(
             opener: guest, renderer: renderer, recording: { false },
             voiceList: { FakeSpeechVoices.all }, startupTags: { ["zh-CN", "en-US"] })
+        bridge.attach(hint: SpeechUseHint(take: { true }, note: {}))
         bridge.guestWillStart()
         defer { bridge.end() }
         try await until { renderer.tokens.count == 1 }
@@ -82,6 +83,86 @@ final class SpeechBridgeTests {
         try await until { renderer.prewarmsCancelled == [1] }
         _ = try await pair(peer)
         #expect(renderer.tokens == [1])
+    }
+
+    /// One run of a guest's data: its bridge takes the hint from the files at its start, as the runtime makes it.
+    private func warmedRun(
+        _ files: InstanceFiles, askable: Bool, _ body: (SpeechBridge, FakeSpeechRenderer, FakeSpeechGuest) async throws -> Void
+    ) async throws {
+        let guest = FakeSpeechGuest()
+        let renderer = FakeSpeechRenderer()
+        renderer.onRender = { [weak renderer] text, _, _ in
+            if text == "1." {
+                renderer?.emit(.pcm(Data([1, 0]), nonSilent: true))
+                renderer?.emit(.finished)
+            }
+        }
+        let bridge = SpeechBridge(
+            opener: guest, renderer: renderer, recording: { false },
+            voiceList: { FakeSpeechVoices.all }, startupTags: { ["zh-CN", "en-US"] })
+        bridge.attach(hint: SpeechUseHint(files: files))
+        bridge.setAskable(askable)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        try await body(bridge, renderer, guest)
+    }
+
+    @Test func theEngineWarmsAtTheGuestsStartOnlyWhereAndroidsSpeechEnginePairedInAnEarlierRun() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let files = InstanceFiles(directory: directory)
+
+        // An install on eSpeak: Android's engine never pairs, and the app renders nothing, however long it waits.
+        try await warmedRun(files, askable: false) { _, renderer, _ in
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(renderer.tokens.isEmpty && renderer.preparedVoiceIDs.isEmpty)
+        }
+        #expect(!files.speechUsedBefore)
+
+        // An open relay with nobody behind it is not a pairing.
+        try await warmedRun(files, askable: true) { bridge, renderer, guest in
+            let silent = try await connect(guest)
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(renderer.tokens.isEmpty && !files.speechUsedBefore && bridge.generation == nil)
+            withExtendedLifetime(silent) {}
+        }
+
+        // The run in which the engine pairs writes the hint at the pairing.
+        try await warmedRun(files, askable: true) { bridge, renderer, guest in
+            let peer = try await connect(guest)
+            #expect(!files.speechUsedBefore)
+            _ = try await pair(peer)
+            #expect(files.speechUsedBefore && bridge.generation != nil)
+            // Once for the run: a second pairing writes nothing new.
+            try FileManager.default.removeItem(at: files.speechUsed)
+            let again = try await pairAgain(bridge, guest)
+            withExtendedLifetime((peer, again, renderer)) {}
+            #expect(!files.speechUsedBefore)
+        }
+
+        // The next run reads the hint, takes it, and loads the engine while the guest boots.
+        files.noteSpeechUsed()
+        try await warmedRun(files, askable: false) { _, renderer, _ in
+            #expect(!files.speechUsedBefore)
+            try await until { renderer.tokens.count == 2 }
+            #expect(renderer.selected.map(\.tag) == ["zh-CN", "en-US"])
+        }
+        // It paired in no run since: the hint is gone, and the run after it renders nothing.
+        #expect(!files.speechUsedBefore)
+        try await warmedRun(files, askable: false) { _, renderer, _ in
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(renderer.tokens.isEmpty)
+        }
+    }
+
+    private func pairAgain(_ bridge: SpeechBridge, _ guest: FakeSpeechGuest) async throws -> Peer? {
+        // The same bridge, a second socket: setAskable off and on closes the first.
+        bridge.setAskable(false)
+        bridge.setAskable(true)
+        let peer = try await connect(guest)
+        _ = try await pair(peer)
+        return peer
     }
 
     @Test func theVoiceAPersonChoseInVoiceOverSpeaksItsLanguageOnlyWhileVoiceOverRuns() async throws {
@@ -503,12 +584,15 @@ final class SpeechBridgeTests {
         var factories = 0
         runtime.makeSpeech = { factories += 1; return bridge }
         let view = GuestMetalView(frame: .zero, device: nil)
+        // A hint of an earlier run: a run with speech takes it at its start, and one without leaves the files alone.
+        InstanceFiles(directory: directory).noteSpeechUsed()
         model.start(.normal)
         runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
         do {
             try await until { run.started }
             #expect(factories == (offered ? 1 : 0))
             let instance = InstanceFiles(directory: directory)
+            #expect(instance.speechUsedBefore == !offered)
             try Data().write(to: instance.speechDefault)
             await runtime.applySpeechDefault(passed: true)
             #expect(shellCommands.isEmpty)
@@ -524,6 +608,8 @@ final class SpeechBridgeTests {
             #expect(shellCommands == (offered ? [SpeechDefaultWrite.command] : []))
             if offered {
                 let first = try await pair(connect(guest))
+                // The pairing wrote the hint again.
+                #expect(instance.speechUsedBefore)
                 runtime.guestRestarted(.began(restart: 1))
                 runtime.guestRestarted(.booted(restart: 1))
                 let second = try await pair(connect(guest))
