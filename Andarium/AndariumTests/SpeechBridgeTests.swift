@@ -41,8 +41,9 @@ final class SpeechBridgeTests {
         #expect(bridge.generation == generation)
         try peer.send(Frame(generation: generation, body: .reader(false)))
         try peer.send(Frame(generation: generation, body: .prewarm(["ja-JP", "en-US"])))
-        try await until { renderer.tokens.count == 1 }
-        #expect(renderer.selected.map(\.tag) == ["en-US"])
+        // One render for each of the two synthesizers.
+        try await until { renderer.tokens.count == 2 }
+        #expect(renderer.selected.map(\.tag) == ["en-US", "en-US"])
 
         let canary = UUID().uuidString
         let log = try OSLogStore(scope: .currentProcessIdentifier)
@@ -61,6 +62,35 @@ final class SpeechBridgeTests {
         let inPreferences = String(describing: preferences).contains(canary)
         let record = bridge.counters.counts
         #expect(!inLog && !inPreferences && !String(describing: record).contains(canary))
+    }
+
+    @Test func theEngineLoadsWhileTheGuestBootsAndYieldsToItsSession() async throws {
+        let guest = FakeSpeechGuest()
+        let renderer = FakeSpeechRenderer()
+        var texts: [String] = []
+        renderer.onRender = { text, _, _ in texts.append(text) }
+        let bridge = SpeechBridge(opener: guest, renderer: renderer, recording: { false },
+                                  voiceList: { FakeSpeechVoices.all }, startupTags: { ["zh-CN", "en-US"] })
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        try await until { renderer.tokens.count == 1 }
+        #expect(renderer.selected.map(\.tag) == ["zh-CN"] && texts == ["1."])
+        // The guest's session comes first: the render ends and the second tag does not start.
+        bridge.setAskable(true)
+        let peer = try await connect(guest)
+        try await until { renderer.prewarmsCancelled == [1] }
+        _ = try await pair(peer)
+        #expect(renderer.tokens == [1])
+    }
+
+    @Test func aBridgeWithoutStartupTagsRendersNothingBeforeTheGuest() async throws {
+        let renderer = FakeSpeechRenderer()
+        let bridge = SpeechBridge(opener: FakeSpeechGuest(), renderer: renderer, recording: { false },
+                                  voiceList: { FakeSpeechVoices.all })
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(renderer.tokens.isEmpty && renderer.preparedVoiceIDs.isEmpty)
     }
 
     @Test func slowInventoryLeavesTheMainActorAvailableDuringPairing() async throws {

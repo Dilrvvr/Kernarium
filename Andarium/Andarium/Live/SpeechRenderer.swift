@@ -31,6 +31,7 @@ final class SpeechRenderer: SpeechRendering {
     private var voices: [RetainedVoice] = []
     private var slot = 0
     private var afterStop = false
+    private var lastPrewarmSlot: Int?
     private var lastToken: UInt64?
     private weak var lastSynthesizer: (any SpeechSynthesizing)?
 
@@ -127,10 +128,18 @@ final class SpeechRenderer: SpeechRendering {
               resolved.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
         else { return nil }
         let retained = voices.first { $0.voice.identifier == voice.identifier }
-        let renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
-        let warm = synthesizers[renderSlot].map { synth in
-            retained?.warmedBy.contains(ObjectIdentifier(synth)) == true
-        } ?? false
+        func isWarm(_ slot: Int) -> Bool {
+            synthesizers[slot].map { retained?.warmedBy.contains(ObjectIdentifier($0)) == true } ?? false
+        }
+        // Speech alternates between the two synthesizers after a stop, so a pre-warm warms the voice on both: first
+        // on the one that is cold for it, and on repeated requests on the one it did not warm last.
+        let renderSlot: Int
+        if prewarm, alternate {
+            renderSlot = [slot, 1 - slot].first { !isWarm($0) } ?? 1 - (lastPrewarmSlot ?? 1 - slot)
+        } else {
+            renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
+        }
+        let warm = isWarm(renderSlot)
         prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved, slot: renderSlot,
                                   prewarm: prewarm, languageTag: voice.systemChoice ? voice.tag : nil)
         if afterStop { return warm ? .afterStop : .coldAfterStop }
@@ -146,6 +155,7 @@ final class SpeechRenderer: SpeechRendering {
         let renderSlot = prepared.slot
         let synth = synthesizers[renderSlot] ?? makeSynthesizer()
         synthesizers[renderSlot] = synth
+        if prepared.prewarm { lastPrewarmSlot = renderSlot }
         // Only a speech submission consumes the alternation left by a stop.
         if !prepared.prewarm {
             slot = renderSlot
@@ -219,6 +229,7 @@ final class SpeechRenderer: SpeechRendering {
         synthesizers = [nil, nil]
         voices.removeAll()
         afterStop = false
+        lastPrewarmSlot = nil
         lastToken = nil
         lastSynthesizer = nil
     }

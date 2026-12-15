@@ -29,7 +29,7 @@ struct SpeechSessionTests {
         init() {
             fake.onRender = { [weak self] text, voice, token in
                 guard text == "1.", let self, !self.stallPrewarm else { return }
-                self.warmed.append(voice.tag)
+                if !self.warmed.contains(voice.tag) { self.warmed.append(voice.tag) }
                 self.fake.emit(.pcm(Data([1, 0]), nonSilent: true), token: token)
                 self.fake.emit(.finished, token: token)
             }
@@ -395,7 +395,7 @@ struct SpeechSessionTests {
         #expect(rig.fake.tokens == [1])
         try input(.stop, session, request: 1, chunk: 0)
         #expect(rig.sent.last?.body == .done(.stopped, sentSamples: 0))
-        #expect(rig.fake.tokens == [1, 2])
+        #expect(rig.fake.tokens == [1, 2, 3])
         try speak(2, session)
         #expect(rig.sent.last?.body == .accepted(.afterStop))
     }
@@ -539,7 +539,7 @@ struct SpeechSessionTests {
         let rig = Environment()
         let session = try paired(rig)
         for _ in 0..<3 { try input(.prewarm(["en-US"]), session) }
-        #expect(rig.fake.tokens == [1, 2])
+        #expect(rig.fake.tokens == [1, 2, 3, 4])
         rig.recording = true
         session.recordingChanged()
         #expect(rig.sent.last?.body == .availability(.recording))
@@ -552,10 +552,10 @@ struct SpeechSessionTests {
         #expect(rig.sent.last?.body == .availability(nil))
         rig.now = 4.999
         try input(.prewarm(["en-US"]), session)
-        #expect(rig.fake.tokens == [1, 2])
+        #expect(rig.fake.tokens == [1, 2, 3, 4])
         rig.now = 5
         try input(.prewarm(["en-US"]), session)
-        #expect(rig.fake.tokens == [1, 2, 3])
+        #expect(rig.fake.tokens == [1, 2, 3, 4, 5, 6])
     }
 
     @Test func readerResetsAtBothConnectionBoundaries() throws {
@@ -607,7 +607,113 @@ struct SpeechSessionTests {
         #expect(rig.fake.releases == 0)
         try input(.reader(false), session)
         session.poll()
+        #expect(rig.fake.releases == 0)
+        rig.now += SpeechRetention.idleDuration
+        session.poll()
         #expect(rig.fake.releases == 1)
+    }
+
+    @Test func aPrewarmRendersEachVoiceOnBothSynthesizers() throws {
+        let rig = Environment()
+        rig.voiceList = [FakeSpeechVoices.english, FakeSpeechVoices.chinese]
+        let session = try paired(rig)
+        try input(.prewarm(["en-US", "zh-CN"]), session)
+        #expect(rig.fake.selected.map(\.identifier) == ["english", "english", "chinese", "chinese"])
+    }
+
+    @Test func aFailedPrewarmDropsTheRestOfThatVoiceOnly() throws {
+        let rig = Environment()
+        rig.voiceList = [FakeSpeechVoices.english, FakeSpeechVoices.chinese]
+        rig.fake.onRender = { [fake = rig.fake] _, voice, token in
+            fake.emit(voice.identifier == "english" ? .failed : .finished, token: token)
+        }
+        let session = try paired(rig)
+        try input(.prewarm(["en-US", "zh-CN"]), session)
+        #expect(rig.fake.selected.map(\.identifier) == ["english", "chinese", "chinese"])
+    }
+
+    @Test func theFirstPrewarmWaitsFourSecondsAndLaterOnesTwo() throws {
+        let rig = Environment()
+        rig.stallPrewarm = true
+        let session = try paired(rig)
+        try input(.prewarm(["en-US"]), session)
+        rig.now = 3.999
+        session.poll()
+        #expect(rig.fake.prewarmsCancelled.isEmpty)
+        rig.now = 4
+        session.poll()
+        #expect(rig.fake.prewarmsCancelled == [1])
+
+        // A render that finishes loads the engine for the rest of the launch.
+        rig.stallPrewarm = false
+        rig.now = 10
+        try input(.prewarm(["en-US"]), session)
+        #expect(rig.fake.tokens == [1, 2, 3])
+        rig.stallPrewarm = true
+        rig.now = 20
+        try input(.prewarm(["en-US"]), session)
+        #expect(rig.fake.tokens == [1, 2, 3, 4])
+        rig.now = 21.999
+        session.poll()
+        #expect(rig.fake.prewarmsCancelled == [1])
+        rig.now = 22
+        session.poll()
+        #expect(rig.fake.prewarmsCancelled == [1, 4])
+    }
+
+    @Test(arguments: [true, false])
+    func voicesStayWarmOnlyWhileAReaderRuns(reader: Bool) throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        if reader { try input(.reader(true), session) }
+        try input(.prewarm(["en-US"]), session)
+        #expect(rig.fake.tokens == [1, 2])
+        rig.now = 119.999
+        session.poll()
+        #expect(rig.fake.tokens == [1, 2])
+        rig.now = 120
+        session.poll()
+        #expect(rig.fake.tokens == (reader ? [1, 2, 3, 4] : [1, 2]))
+        #expect(work.counters.counts[.keptWarm, default: 0] == (reader ? 1 : 0))
+        rig.now = 239.999
+        session.poll()
+        #expect(rig.fake.tokens == (reader ? [1, 2, 3, 4] : [1, 2]))
+        rig.now = 240
+        session.poll()
+        #expect(rig.fake.tokens == (reader ? [1, 2, 3, 4, 5, 6] : [1, 2]))
+    }
+
+    @Test func keepWarmRendersTheVoicesSpokenAndWaitsForSpeechAndAvailability() throws {
+        let rig = Environment()
+        rig.voiceList = [FakeSpeechVoices.english, FakeSpeechVoices.chinese]
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try input(.reader(true), session)
+        try input(.speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic.")), session, request: 1, chunk: 1)
+        // Speech holds the renderer, so nothing is due however long it takes.
+        rig.now = 500
+        session.poll()
+        #expect(rig.fake.tokens == [1])
+        rig.fake.emit(.pcm(Data([1, 0]), nonSilent: true))
+        rig.fake.emit(.finished)
+        #expect(rig.sent.last?.body == .done(.complete, sentSamples: 1))
+        rig.now = 619.999
+        session.poll()
+        #expect(rig.fake.tokens == [1])
+        rig.recording = true
+        session.recordingChanged()
+        rig.now = 620
+        session.poll()
+        #expect(rig.fake.tokens == [1])
+        #expect(session.deadline.map { $0 > 620 } ?? true)
+        rig.recording = false
+        rig.now = 621
+        session.recordingChanged()
+        rig.now = 622
+        session.poll()
+        #expect(rig.fake.selected.map(\.identifier) == ["chinese", "chinese", "chinese"])
+        #expect(work.counters.counts[.keptWarm, default: 0] == 1)
     }
 
     @Test func silentPrewarmExpiresAndLetsIdleReleaseRun() throws {

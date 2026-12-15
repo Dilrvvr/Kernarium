@@ -10,6 +10,8 @@ public final class SpeechHostResources {
     public var counters = SpeechCounters()
     public var retention = SpeechRetention()
     fileprivate var hasVoiceInventory = false
+    /// The first render of a launch loads the speech engine, which takes longer than the ones after it.
+    public internal(set) var engineLoaded = false
     private var holds: [SpeechProtocol.Unavailable] = []
     public private(set) var memoryUntil: TimeInterval?
     private var lastToken: UInt64 = 0
@@ -22,7 +24,7 @@ public final class SpeechHostResources {
         renderer.retainVoices(Set(voices.eligible.map(\.identifier)))
     }
 
-    fileprivate func nextToken() -> UInt64 {
+    func nextToken() -> UInt64 {
         lastToken += 1
         return lastToken
     }
@@ -48,7 +50,7 @@ public final class SpeechHostResources {
         }
     }
 
-    fileprivate var unavailable: SpeechProtocol.Unavailable? { holds.first }
+    var unavailable: SpeechProtocol.Unavailable? { holds.first }
 }
 
 @MainActor
@@ -132,9 +134,13 @@ public final class SpeechSession {
     private var awaitingVoice: (admission: Admission, retrying: Bool)?
     // Leave time for transport within the wire's 200 ms minimum ACK budget.
     private static let inventoryWait: TimeInterval = 0.150
-    private var prewarm: (token: UInt64, deadline: TimeInterval)?
+    private var prewarm: (token: UInt64, deadline: TimeInterval, tag: String)?
     private static let prewarmTimeout: TimeInterval = 2
+    private static let firstPrewarmTimeout: TimeInterval = 4
+    private static let usedTagLimit = 4
     private var queuedPrewarm: [String] = []
+    /// The tags spoken or warmed in this session, the latest first, for the renders that keep their voices warm.
+    private var usedTags: [String] = []
     private var firstPrewarm = true
     private var voices = SpeechAnnouncement<[String]>([])
     private var lastAvailability: Wire.Unavailable??
@@ -154,8 +160,14 @@ public final class SpeechSession {
     public var deadline: TimeInterval? {
         let onDue = lastAvailability != .some(nil) && work.unavailable == nil ? lastOn.map { $0 + 1 } : nil
         let idle = active == nil && prewarm == nil && awaitingVoice == nil ? work.retention.releaseAt : nil
+        let keepWarm = keepWarmIsDue ? work.retention.keepWarmAt : nil
         return [pairingAt, phase == .paired ? voices.dueAt : nil, phase == .paired ? onDue : nil,
-                work.memoryUntil, prewarm?.deadline, awaitingVoice?.admission.deadline, idle].compactMap { $0 }.min()
+                work.memoryUntil, prewarm?.deadline, awaitingVoice?.admission.deadline, idle, keepWarm]
+            .compactMap { $0 }.min()
+    }
+
+    private var keepWarmIsDue: Bool {
+        isAvailable && active == nil && prewarm == nil && awaitingVoice == nil && !usedTags.isEmpty
     }
 
     public func receive(_ bytes: Data) {
@@ -201,7 +213,14 @@ public final class SpeechSession {
         }
         if let prewarm, now >= prewarm.deadline {
             self.prewarm = nil
+            queuedPrewarm.removeAll { $0 == prewarm.tag }
             env.renderer.cancelPrewarm(token: prewarm.token)
+            startPrewarm()
+        }
+        if keepWarmIsDue, let at = work.retention.keepWarmAt, now >= at {
+            work.counters.record(.keptWarm)
+            work.retention.rendered(at: now)
+            queuedPrewarm = Self.bothSlots(usedTags)
             startPrewarm()
         }
         if active == nil, prewarm == nil, awaitingVoice == nil,
@@ -307,7 +326,7 @@ public final class SpeechSession {
             let permitted = firstPrewarm || work.limits.allowPrewarm(at: env.now)
             firstPrewarm = false
             if permitted, isAvailable {
-                queuedPrewarm = tags
+                queuedPrewarm = Self.bothSlots(tags)
                 startPrewarm()
             }
         case .reader(let on): work.retention.reader = on
@@ -352,6 +371,7 @@ public final class SpeechSession {
             return
         }
         let chunk = Chunk(id: id, token: token, voice: voice, startClass: start, text: admission.text)
+        noteUsed(admission.tag)
         active = chunk
         work.counters.record(.accepted)
         send(.accepted(start), id: id)
@@ -384,7 +404,7 @@ public final class SpeechSession {
             guard let voice = work.voices.select(tag) else { continue }
             let token = work.nextToken()
             guard env.renderer.prepare(voice: voice, token: token, prewarm: true) != nil else { continue }
-            prewarm = (token, env.now + Self.prewarmTimeout)
+            prewarm = (token, env.now + (work.engineLoaded ? Self.prewarmTimeout : Self.firstPrewarmTimeout), tag)
             env.renderer.render("1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
                                 submitted: { [weak self] in
                 guard let self else { return }
@@ -392,6 +412,15 @@ public final class SpeechSession {
             }, receive: { [weak self] token, event in self?.rendered(token, event) })
             return
         }
+    }
+
+    /// A voice is warm per synthesizer, and speech alternates between two of them after a stop.
+    private static func bothSlots(_ tags: [String]) -> [String] { tags.flatMap { [$0, $0] } }
+
+    private func noteUsed(_ tag: String) {
+        usedTags.removeAll { $0 == tag }
+        usedTags.insert(tag, at: 0)
+        if usedTags.count > Self.usedTagLimit { usedTags.removeLast() }
     }
 
     private func cancelPrewarm() {
@@ -407,9 +436,15 @@ public final class SpeechSession {
             work.counters.record(.replacedSynthesizer)
             return
         }
-        if prewarm?.token == token {
+        if let warming = prewarm, warming.token == token {
             switch event {
-            case .finished, .failed, .truncated:
+            case .finished:
+                work.engineLoaded = true
+                noteUsed(warming.tag)
+                prewarm = nil
+                startPrewarm()
+            case .failed, .truncated:
+                queuedPrewarm.removeAll { $0 == warming.tag }
                 prewarm = nil
                 startPrewarm()
             default: break
@@ -443,6 +478,7 @@ public final class SpeechSession {
         case .finished:
             if !chunk.firstBuffer { judge(chunk, time: env.now, received: false) }
             chunk.rendering = false
+            work.engineLoaded = true
             let produced = chunk.sentSamples > 0 || !chunk.pending.isEmpty
             chunk.outcome = produced ? .complete : .failed
             flush()

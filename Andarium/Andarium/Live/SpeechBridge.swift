@@ -16,6 +16,8 @@ final class SpeechBridge {
     private let readRecording: @MainActor () -> Bool
     private let inventory: SpeechVoiceInventory
     private let renderer: any SpeechRendering
+    private let startupTags: @MainActor () -> [String]
+    private let warmup: SpeechEngineWarmup
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
     private var session: SpeechSession?
@@ -34,15 +36,28 @@ final class SpeechBridge {
          work: SpeechHostResources? = nil, center: NotificationCenter = .default,
          now: @escaping @MainActor () -> TimeInterval = SpeechClock.now,
          recording: @escaping @MainActor () -> Bool = { AVAudioSession.sharedInstance().category == .playAndRecord },
-         voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices) {
+         voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
+         startupTags: @escaping @MainActor () -> [String] = { [] }) {
         self.opener = opener
-        self.renderer = renderer ?? SpeechRenderer()
-        self.work = work ?? SpeechHostResources()
+        let renderer = renderer ?? SpeechRenderer()
+        let work = work ?? SpeechHostResources()
+        self.renderer = renderer
+        self.work = work
+        self.startupTags = startupTags
+        warmup = SpeechEngineWarmup(work: work, renderer: renderer, now: now)
         self.center = center
         self.clock = now
         self.readRecording = recording
         inventory = SpeechVoiceInventory(enumerate: voiceList)
         inventory.onChange = { [weak self] list in self?.voicesChanged(list) }
+        warmup.onChange = { [weak self] in self?.schedule() }
+    }
+
+    /// The phone's language and English: the voices a guest's first sentences most likely need.
+    static func startupVoiceTags() -> [String] {
+        var tags = [AVSpeechSynthesisVoice.currentLanguageCode()]
+        if !tags[0].lowercased().hasPrefix("en") { tags.append("en-US") }
+        return tags
     }
 
     isolated deinit { end() }
@@ -71,6 +86,7 @@ final class SpeechBridge {
     func memoryWarning() {
         if let session { session.memoryWarning() }
         else {
+            warmup.cancel()
             work.holdMemory(at: clock())
             work.counters.record(.memory)
             release()
@@ -81,6 +97,7 @@ final class SpeechBridge {
     func refresh() {
         if let session { session.poll() }
         else {
+            warmup.poll()
             let now = clock()
             work.expireMemory(at: now)
             if let at = work.retention.releaseAt, now >= at { release() }
@@ -91,6 +108,7 @@ final class SpeechBridge {
     func end() {
         guard !ended else { return }
         ended = true
+        warmup.cancel()
         for observer in observers { center.removeObserver(observer) }
         observers.removeAll()
         session?.close()
@@ -110,6 +128,7 @@ final class SpeechBridge {
                 return
             }
             work.counters.record(.connected)
+            warmup.cancel()
             session = SpeechSession(generation: generation, work: work, environment: Environment(owner: self, epoch: epoch))
         case .frame(let epoch, let bytes):
             if connection.epoch == epoch { session?.receive(bytes) }
@@ -140,7 +159,10 @@ final class SpeechBridge {
     private func voicesChanged(_ list: [SpeechVoice]) {
         guard !ended else { return }
         if let session { session.voicesChanged(list) }
-        else { work.updateVoices(list, renderer: renderer) }
+        else {
+            work.updateVoices(list, renderer: renderer)
+            warmup.begin(tags: startupTags())
+        }
         schedule()
     }
 
@@ -153,7 +175,7 @@ final class SpeechBridge {
         guard !ended else { return }
         connection.setReadingPaused(session?.isAwaitingVoice == true)
         let next = session?.deadline
-            ?? (session == nil ? [work.retention.releaseAt, work.memoryUntil].compactMap { $0 }.min() : nil)
+            ?? (session == nil ? [work.retention.releaseAt, work.memoryUntil, warmup.deadline].compactMap { $0 }.min() : nil)
         guard next != due else { return }
         timer?.cancel()
         timer = nil

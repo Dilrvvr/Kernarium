@@ -252,6 +252,51 @@ struct SpeechHostComponentsTests {
         #expect(renderer.prepare(voice: a, token: 7, prewarm: false) == .afterStop)
     }
 
+    @Test func aPrewarmWarmsTheVoiceOnBothSynthesizersSoAStopFindsTheOtherWarm() async throws {
+        let voice = try installedVoices(count: 1)[0]
+        var synths: [ControlledSpeechSynthesizer] = []
+        let renderer = SpeechRenderer(makeSynthesizer: {
+            let synth = ControlledSpeechSynthesizer()
+            synths.append(synth)
+            return synth
+        })
+        defer { renderer.release() }
+        var finished = 0
+        func render(_ token: UInt64) {
+            renderer.render("1.", rate: SpeechRate(rate: 100, pitch: 100), token: token, room: nil,
+                            submitted: {}) { _, event in
+                if case .finished = event { finished += 1 }
+            }
+        }
+        func complete(slot: Int, write: Int, count: Int) async throws {
+            try #require(synths.indices.contains(slot) && synths[slot].writes.indices.contains(write))
+            try synths[slot].emit(write: write, frames: 64)
+            try synths[slot].emit(write: write, frames: 0)
+            try await until { finished == count }
+        }
+
+        #expect(renderer.prepare(voice: voice, token: 1, prewarm: true) == .cold)
+        render(1)
+        try await complete(slot: 0, write: 0, count: 1)
+        // The second pre-warm goes to the synthesizer the voice is cold on.
+        #expect(renderer.prepare(voice: voice, token: 2, prewarm: true) == .cold)
+        render(2)
+        try await complete(slot: 1, write: 0, count: 2)
+        #expect(synths.count == 2)
+        // Both are warm now, and repeated requests alternate.
+        #expect(renderer.prepare(voice: voice, token: 3, prewarm: true) == .warm)
+        render(3)
+        try await complete(slot: 0, write: 1, count: 3)
+        #expect(renderer.prepare(voice: voice, token: 4, prewarm: true) == .warm)
+        render(4)
+        try await complete(slot: 1, write: 1, count: 4)
+        // A pre-warm leaves speech on its own synthesizer, and a stop finds the other one warm.
+        #expect(renderer.prepare(voice: voice, token: 5, prewarm: false) == .warm)
+        render(5)
+        renderer.stop(token: 5)
+        #expect(renderer.prepare(voice: voice, token: 6, prewarm: false) == .afterStop)
+    }
+
     private func installedVoices(count: Int) throws -> [SpeechVoice] {
         var seen = Set<String>()
         var voices: [SpeechVoice] = []
