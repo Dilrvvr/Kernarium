@@ -21,7 +21,7 @@ struct SessionSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
     /// The command whose copy button was pressed last, until its feedback ends.
-    @State private var copied: String?
+    @State private var copied: CopiedCommand?
     @State private var copyReset: Task<Void, Never>?
     private enum RecoveryAction: String, Equatable {
         case rebootSystem = "reboot"
@@ -552,11 +552,11 @@ struct SessionSettingsSheet: View {
                             "iproxy \(AdbNetworkBridge.defaultPort) \(AdbNetworkBridge.defaultPort)",
                             "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
                         ],
-                        heading: "Over USB from a computer, run:")
+                        place: "usb", heading: "Over USB from a computer, run:")
                 } else if let address = session.adbAddress {
                     connectCommands(
                         ["adb connect \(address):\(AdbNetworkBridge.defaultPort)"],
-                        heading: "On a computer on the same network, run:")
+                        place: "network", heading: "On a computer on the same network, run:")
                 } else {
                     Text("Only apps on this device can connect until this device joins Wi-Fi.")
                         .font(.subheadline)
@@ -566,7 +566,7 @@ struct SessionSettingsSheet: View {
                 // The listener is open to the device's own apps with or without Wi-Fi.
                 connectCommands(
                     ["adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)"],
-                    heading: "In an app on this device, run:")
+                    place: "device", heading: "In an app on this device, run:")
             }
         } header: {
             Text("Developer")
@@ -629,21 +629,23 @@ struct SessionSettingsSheet: View {
     }
 
     /// The commands to type, under the line that says where, each with a button that copies it. A
-    /// command wraps at its spaces at a large text size: it is read to be typed.
-    private func connectCommands(_ commands: [String], heading: LocalizedStringKey) -> some View {
+    /// command wraps at its spaces at a large text size: it is read to be typed. `place` tells the
+    /// places apart: the same command can stand under two headings.
+    private func connectCommands(_ commands: [String], place: String, heading: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(heading)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             ForEach(commands, id: \.self) { command in
-                connectCommand(command)
+                connectCommand(command, place: place)
             }
         }
         .padding(.vertical, 4)
     }
 
-    private func connectCommand(_ command: String) -> some View {
-        HStack(spacing: 10) {
+    private func connectCommand(_ command: String, place: String) -> some View {
+        let key = CopiedCommand(place: place, command: command)
+        return HStack(spacing: 10) {
             Text(command)
                 .font(.system(.callout, design: .monospaced).weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
@@ -651,7 +653,7 @@ struct SessionSettingsSheet: View {
             Spacer(minLength: 0)
             Button {
                 UIPasteboard.general.string = command
-                withAnimation(.snappy) { copied = command }
+                withAnimation(.snappy) { copied = key }
                 // The feedback of an earlier press does not end this one's.
                 copyReset?.cancel()
                 copyReset = Task {
@@ -660,14 +662,14 @@ struct SessionSettingsSheet: View {
                     withAnimation(.snappy) { copied = nil }
                 }
             } label: {
-                Image(systemName: copied == command ? "checkmark" : "doc.on.doc")
+                Image(systemName: copied == key ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 15, weight: .semibold))
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 36, height: 36)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(copied == command ? "Copied" : "Copy command")
-            // Two rows have this button: the command tells them apart.
+            .accessibilityLabel(copied == key ? "Copied" : "Copy command")
+            // The rows that have this button: the command tells them apart.
             .accessibilityValue(command)
         }
         .padding(.leading, 14)
@@ -815,6 +817,13 @@ struct SessionSettingsSheet: View {
             .foregroundStyle(.secondary)
             .contentTransition(.numericText())
     }
+}
+
+/// The command a press of Copy last copied, and the place it stands in: the same command can stand
+/// under two headings, and a press ticks only the row it was on.
+private struct CopiedCommand: Equatable {
+    let place: String
+    let command: String
 }
 
 extension View {

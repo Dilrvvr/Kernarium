@@ -226,6 +226,30 @@ struct SettingsOrderTests {
         }
     }
 
+    /// In Recovery with the USB access, `adb connect 127.0.0.1:5555` stands under two headings, "Over USB
+    /// from a computer" and "In an app on this device". A press of Copy on one ticks that row, not both.
+    @Test func copyingACommandThatStandsUnderTwoHeadingsTicksOnlyTheRowPressed() async throws {
+        let recoveryModel = model(mode: .recovery)
+        recoveryModel.setAdbOverNetwork(true)
+        let command = "adb connect 127.0.0.1:5555"
+        try await hosted(recoveryModel) { view in
+            // The rows top to bottom; read at once, as the feedback lasts 1.6 seconds.
+            @MainActor func rows() -> [Element] {
+                Self.elements(in: view).filter { $0.button && $0.value == command }
+                    .sorted { $0.frame.minY < $1.frame.minY }
+            }
+            @MainActor func labels() -> [String] { rows().map(\.label) }
+            _ = try await settledElements(of: view)
+            #expect(labels() == ["Copy command", "Copy command"], "\(labels())")
+            #expect(rows()[0].node.accessibilityActivate(), "the press did nothing")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(labels() == ["Copied", "Copy command"], "pressing the first row: \(labels())")
+            #expect(rows()[1].node.accessibilityActivate(), "the second press did nothing")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(labels() == ["Copy command", "Copied"], "pressing the second row: \(labels())")
+        }
+    }
+
     /// Recovery offers Recovery actions, Stats (without Frame rate), Developer
     /// (ADB over network, defaulting to loopback with opt-in local-network
     /// access), and Save recovery log, while omitting Install APK, file
