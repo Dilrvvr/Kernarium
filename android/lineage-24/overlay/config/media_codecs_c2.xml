@@ -31,19 +31,25 @@
   the device's controls, and these entries state what the Virtio video encoder
   publishes for a VideoToolbox hardware encoder: VBR, CBR and constant quality.
 
-  The performance points and measured frame rates are what the codecs sustain
-  through the frame copy between the guest and the host, which grows with the
-  picture. For the encoders, each lower bound is about four fifths of the
-  slowest rate the CTS encoder performance test measured for the size and each
-  upper bound a tenth above the fastest, so 4K HEVC encoding is published below
-  30 frames per second. For the decoders, a performance point's lower bound is
-  four fifths of the slowest rate the CTS decoder performance test achieved at
-  its size, so that CTS tests every clip the point covers at 30 frames per
-  second, and its upper bound is the rate the decoder keeps up with at that
-  size. The measured frame rates of a decoder are the range the CTS decoder
-  test observes: the upper bound is a tenth above the fastest rate of a quiet
-  host and the lower bound about half of the slowest, because the decode rate
-  swings with the load of the host.
+  The measured frame rates are what the codecs sustain through the frame copy
+  between the guest and the host, which grows with the picture. For the
+  encoders, each lower bound is about four fifths of the slowest rate the CTS
+  encoder performance test measured for the size and each upper bound a tenth
+  above the fastest, so 4K HEVC encoding is published below 30 frames per
+  second. For the decoders, they are the range the CTS decoder test observes:
+  the upper bound is a tenth above the fastest rate of a quiet host and the
+  lower bound about half of the slowest, because the decode rate swings with
+  the load of the host.
+
+  The performance points are standard ones, whose range is one frame rate, each
+  below the rate the codec sustains at its size. CTS requires every standard
+  point that a listed point covers to be listed itself and no listed point to
+  cover another, and a size has one key, so a range such as 48-55 fails. The
+  decoders state 3840x2160 at 30 frames per second, 1920x1080 at 100 (HEVC: 120)
+  and, for H.264 and VP9, 1280x720 at 120. The encoders state 1920x1080 at 30
+  and 1280x720 at 60, and the HEVC encoder 3840x2160 at 8 to 13, a rate below
+  every standard point. The product's pixel rates (lineage_andarium.mk) follow
+  the largest point: CTS wants it to use at least 60% of the capacity.
 
   The encoders start at 64x64 pixels and 20 kbit/s. VideoToolbox emits streams
   for smaller pictures, but they decode to something far from the source: CTS
@@ -81,10 +87,8 @@
             <Limit name="frame-rate" range="1-240" />
             <Limit name="bitrate" range="1-240000000" />
             <Limit name="concurrent-instances" max="4" />
-            <Limit name="performance-point-3840x2160" range="49-55" />
-            <Limit name="performance-point-1920x1080" range="131-150" />
-            <Limit name="performance-point-1280x720" range="133-155" />
-            <Limit name="performance-point-720x480" range="202-235" />
+            <Limit name="performance-point-3840x2160" range="30-30" />
+            <Limit name="performance-point-1920x1080" range="120-120" />
             <Limit name="measured-frame-rate-352x288" range="190-445" />
             <Limit name="measured-frame-rate-640x360" range="210-385" />
             <Limit name="measured-frame-rate-720x480" range="202-380" />
@@ -103,10 +107,9 @@
             <Limit name="frame-rate" range="1-240" />
             <Limit name="bitrate" range="1-240000000" />
             <Limit name="concurrent-instances" max="4" />
-            <Limit name="performance-point-3840x2160" range="48-55" />
-            <Limit name="performance-point-1920x1080" range="118-140" />
-            <Limit name="performance-point-1280x720" range="153-170" />
-            <Limit name="performance-point-720x480" range="166-185" />
+            <Limit name="performance-point-3840x2160" range="30-30" />
+            <Limit name="performance-point-1920x1080" range="100-100" />
+            <Limit name="performance-point-1280x720" range="120-120" />
             <Limit name="measured-frame-rate-320x240" range="210-430" />
             <Limit name="measured-frame-rate-720x480" range="166-365" />
             <Limit name="measured-frame-rate-1280x720" range="153-253" />
@@ -124,10 +127,9 @@
             <Limit name="frame-rate" range="1-240" />
             <Limit name="bitrate" range="1-240000000" />
             <Limit name="concurrent-instances" max="4" />
-            <Limit name="performance-point-3840x2160" range="48-55" />
-            <Limit name="performance-point-1920x1080" range="118-140" />
-            <Limit name="performance-point-1280x720" range="153-170" />
-            <Limit name="performance-point-720x480" range="166-185" />
+            <Limit name="performance-point-3840x2160" range="30-30" />
+            <Limit name="performance-point-1920x1080" range="100-100" />
+            <Limit name="performance-point-1280x720" range="120-120" />
             <Limit name="measured-frame-rate-320x240" range="210-430" />
             <Limit name="measured-frame-rate-720x480" range="166-365" />
             <Limit name="measured-frame-rate-1280x720" range="153-253" />
@@ -159,9 +161,8 @@
             <Limit name="bitrate" range="20000-240000000" />
             <Limit name="quality" range="1-100" default="50" />
             <Limit name="concurrent-instances" max="8" />
-            <Limit name="performance-point-1920x1080" range="30-45" />
-            <Limit name="performance-point-1280x720" range="60-86" />
-            <Limit name="performance-point-720x480" range="105-170" />
+            <Limit name="performance-point-1920x1080" range="30-30" />
+            <Limit name="performance-point-1280x720" range="60-60" />
             <Limit name="measured-frame-rate-320x240" range="200-295" />
             <Limit name="measured-frame-rate-720x480" range="105-170" />
             <Limit name="measured-frame-rate-1280x720" range="60-86" />
@@ -180,9 +181,8 @@
             <Limit name="quality" range="1-100" default="50" />
             <Limit name="concurrent-instances" max="8" />
             <Limit name="performance-point-3840x2160" range="8-13" />
-            <Limit name="performance-point-1920x1080" range="30-45" />
-            <Limit name="performance-point-1280x720" range="60-90" />
-            <Limit name="performance-point-720x480" range="115-170" />
+            <Limit name="performance-point-1920x1080" range="30-30" />
+            <Limit name="performance-point-1280x720" range="60-60" />
             <Limit name="measured-frame-rate-320x240" range="200-320" />
             <Limit name="measured-frame-rate-720x480" range="115-170" />
             <Limit name="measured-frame-rate-1280x720" range="60-90" />

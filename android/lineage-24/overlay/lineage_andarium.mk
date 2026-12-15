@@ -739,10 +739,11 @@ PRODUCT_PACKAGES += kernarium_image_reader
 # they decode, to 3840x2160. The store
 # admits as many instances as the properties allow and reports the pixel rate
 # the host sustains as the capacity of the real-time streams of each direction.
-# That capacity is the largest performance point the XML publishes: 3840x2160 at
-# 13 frames per second is 107827200 luma samples per second for the encoders,
-# and 3840x2160 at 55 frames per second is 456192000 for the decoders (CTS
-# wants the largest point to use at least 60% of the capacity). A decoder keeps
+# That capacity follows the largest performance point the XML publishes (CTS
+# wants the largest point to use at least 60% of the capacity): 3840x2160 at 13
+# frames per second is 107827200 luma samples per second for the encoders, which
+# state 108000000, and 3840x2160 at 30 frames per second is 248832000 for the
+# decoders, which state half as much again, 373248000. A decoder keeps
 # its pool of decoded pictures in the guest's 8 GiB, about 0.9 GiB for a 4K
 # stream, so four decoders may run at once where the encoders allow eight. The
 # extended policy adds the calls the service's seccomp policy lacks for the V4L2
@@ -762,7 +763,7 @@ PRODUCT_VENDOR_PROPERTIES += \
     ro.vendor.v4l2_codec2.decoder.supported.hevc=true \
     ro.vendor.v4l2_codec2.decoder.supported.vp9=true \
     ro.vendor.v4l2_codec2.decode_concurrent_instances=4 \
-    ro.vendor.v4l2_codec2.video_decode_pixel_rate=456192000
+    ro.vendor.v4l2_codec2.video_decode_pixel_rate=373248000
 
 PRODUCT_PACKAGE_OVERLAYS += device/kernarium/andarium/overlay
 

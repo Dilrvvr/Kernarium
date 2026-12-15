@@ -88,7 +88,7 @@ VIDEO_DECODER_PROPERTIES = {
     "ro.vendor.v4l2_codec2.decoder.supported.hevc": "true",
     "ro.vendor.v4l2_codec2.decoder.supported.vp9": "true",
     "ro.vendor.v4l2_codec2.decode_concurrent_instances": "4",
-    "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "456192000",
+    "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "373248000",
 }
 # CTS demands that the use of the largest published performance point be at least this share of
 # the capacity (VideoEncoderAvailabilityTest and VideoDecoderAvailabilityTest, resource

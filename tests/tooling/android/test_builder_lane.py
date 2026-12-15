@@ -2906,7 +2906,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             performance_point: str = "1920x1080 30-45",
             decoder_performance_points: bool = True,
             decoder_measured_frame_rates: bool = True,
-            decoder_performance_point: str = "3840x2160 49-55",
+            decoder_performance_point: str = "3840x2160 30-30",
             encoder_minimum_size: str = "64x64",
             encoder_minimum_bitrate: str = "20000",
             software_updates: tuple[str, ...] = (
@@ -10704,7 +10704,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         )
                     }
                 },
-                "above the decode pixel rate capacity 456192000",
+                "above the decode pixel rate capacity 373248000",
             ),
             (
                 "video-decoder-points-far-below-capacity-cause",
@@ -10715,7 +10715,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         )
                     }
                 },
-                "below 60% of the capacity 456192000",
+                "below 60% of the capacity 373248000",
             ),
             (
                 "video-pixel-rate-property-cause",
@@ -10735,7 +10735,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "1000",
                     }
                 },
-                "lacks ro.vendor.v4l2_codec2.video_decode_pixel_rate=456192000",
+                "lacks ro.vendor.v4l2_codec2.video_decode_pixel_rate=373248000",
             ),
             (
                 "video-codec-list-lacks-hevc-decoder-cause",
