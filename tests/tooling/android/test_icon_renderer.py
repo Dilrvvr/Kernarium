@@ -10,7 +10,7 @@ with one rule removed at a time, where the rows named here must fail. The app's 
 service) cannot run on a JVM: what it must and must not do is checked on its text, each rule with a mutant, and its
 manifest and build file are read back for the facts that make it an ordinary, unprivileged, direct-boot-aware
 application with a guarded provider and an isolated service. The drawing and the processes' domains are exercised by
-the runner on an image. Skipped (status 77) where the host has no JDK; the text checks run regardless.
+the runner on an image. The text checks run first; it then fails where the host has no JDK it can run on (jdk_requirement).
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ElementTree
 
+import jdk_requirement  # noqa: E402
+
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 LINEAGE = REPOSITORY / "android" / "lineage-24"
@@ -37,7 +39,6 @@ BUILD_SCRIPT = LINEAGE / "build" / "build-aosp.sh"
 VERIFIER = LINEAGE / "tools" / "verify-target-files.py"
 TEST = HERE / "icon_renderer" / "com" / "kernarium" / "icons" / "IconProtocolTest.java"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
-SKIP = 77
 GLUE = ("IconDrawing.java", "IconProvider.java", "IconRenderService.java", "IconWorker.java")
 #: The files that need no platform: shared with the shell tool or run on a JVM here.
 PLATFORM_FREE = ("IconProtocol.java", "IconWorkerCore.java")
@@ -1058,23 +1059,6 @@ APP_FORBIDDEN = (
 )
 
 
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
-
-
 def strip_comments(text: str) -> str:
     """Java source without its comments (the sources have no string with a slash pair in it)."""
     return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
@@ -1451,10 +1435,8 @@ def failed_rows(output: str) -> set[str]:
 def main() -> int:
     if check_app() != 0:
         return 1
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.require_jdk("icon renderer")
+    javac, java = tools["javac"], tools["java"]
     sources = {name: SOURCES / name for name in PLATFORM_FREE}
     with tempfile.TemporaryDirectory(prefix="uml-icon-renderer-") as directory:
         scratch = pathlib.Path(directory)
