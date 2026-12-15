@@ -3224,6 +3224,19 @@ SERVICES_JAR_MARKERS = (
         "the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth",
     ),
     (b"kernarium_bluetooth", "the directory that SystemConfig topic reads"),
+    (b"kernarium_biometric", "the directory that the SystemConfig fingerprint topic reads"),
+    (
+        b"Fingerprint registration ",
+        "the fingerprint topic that bounds the HAL lookups and the registration",
+    ),
+    (
+        b"Refusing to enroll user ",
+        "the fingerprint topic that reconciles a user's records before use",
+    ),
+    (
+        b"KernariumSecureUserId",
+        "the fingerprint topic that checks the credential's secure user id",
+    ),
     (
         b"kernarium: no reminder for a camera that the hardware toggle blocks",
         "the SensorPrivacyService topic that withholds the reminder of a camera under the hardware toggle",

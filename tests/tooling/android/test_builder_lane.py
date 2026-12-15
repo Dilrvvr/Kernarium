@@ -6163,6 +6163,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             )
                             + (
                                 b""
+                                if services_jar_variant == "no-biometric-directory-marker"
+                                else b"kernarium_biometric\x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-registration-marker"
+                                else b"Fingerprint registration \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-reconcile-marker"
+                                else b"Refusing to enroll user \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-credential-marker"
+                                else b"KernariumSecureUserId\x00"
+                            )
+                            + (
+                                b""
                                 if services_jar_variant == "no-sensor-reminder-marker"
                                 else b"kernarium: no reminder for a camera that the hardware toggle blocks (\x00"
                             ),
@@ -13145,6 +13165,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "services-jar-without-the-bluetooth-directory",
                 {"services_jar_variant": "no-bluetooth-directory-marker"},
                 "lacks the directory that SystemConfig topic reads",
+            ),
+            (
+                "services-jar-without-the-biometric-directory",
+                {"services_jar_variant": "no-biometric-directory-marker"},
+                "lacks the directory that the SystemConfig fingerprint topic reads",
+            ),
+            (
+                "services-jar-without-the-fingerprint-registration",
+                {"services_jar_variant": "no-fingerprint-registration-marker"},
+                "lacks the fingerprint topic that bounds the HAL lookups and the registration",
+            ),
+            (
+                "services-jar-without-the-fingerprint-reconciliation",
+                {"services_jar_variant": "no-fingerprint-reconcile-marker"},
+                "lacks the fingerprint topic that reconciles a user's records before use",
+            ),
+            (
+                "services-jar-without-the-fingerprint-credential-check",
+                {"services_jar_variant": "no-fingerprint-credential-marker"},
+                "lacks the fingerprint topic that checks the credential's secure user id",
             ),
             (
                 "display-config-in-the-product-partition",

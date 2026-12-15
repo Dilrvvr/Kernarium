@@ -309,6 +309,13 @@ process (`p0005`; registered only for these SKUs) verifies the password token of
 enrolment or lockout reset and mints the token of a scan. The sensor and that
 service answer the framework's uid alone.
 
+The framework (`p0007`) treats the HAL as hardware that can be slow or gone:
+its lookups and the registration are bounded by a deadline, so a sensor that
+does not answer never holds up the start, and a user's templates are reconciled
+with the sensor's record before use and with the credential's secure user id
+before enrolment. Identity Check is off for these SKUs, and the authenticator
+ids of a work profile are those of the credential owner.
+
 ### Camera
 
 Host cameras arrive on Virtio camera (ID 65533;
