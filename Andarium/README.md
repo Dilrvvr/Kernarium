@@ -378,11 +378,15 @@ show the end screen and require reopening the app.
   the app's console tail when the record has no output (`BootRecordBinding`).
 - **Recovery and time zone.** Seeing `init: starting service 'recovery'` on the
   console switches the session into recovery mode (`ConsoleScanner`). In
-  Recovery the side keys offer Settings without Back or Home, and Settings
-  offers Reboot to Android, Reboot to Recovery, Power off and Force stop, each
-  confirmed and run one at a time, statistics without the frame rate, ADB over
-  network and Save recovery log. Every start passes the host time zone
-  (`GuestTimeZone`,
+  Recovery the open side keys are one column of Power, Up, Down and Settings
+  (the closed keys' width, no Back or Home), and Settings offers a Recovery
+  section (Reboot to Android and Reboot to Recovery, then Power off and Force
+  stop), each confirmed in an alert and run one at a time, statistics without
+  the frame rate, ADB over network and Save recovery log. Save recovery log
+  reads the identifiers and the boot's record once as it is asked, masks and
+  writes the file on a worker (`RecoveryLogStaging`), and writes nothing for a
+  collection a restart or the run's end overtakes. Every start passes the host
+  time zone (`GuestTimeZone`,
   [Android README](../android/lineage-24/README.md#time-zone)).
 - **Haptics.** On Taptic Engine devices, plays guest vibrator effects over
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
@@ -584,9 +588,10 @@ authorized via `android_adb_public_key`.
   relays up to 8 IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`)
   to fresh vsock streams while foregrounded. In a normal session the bytes are
   relayed raw and guest `adbd` handles authentication; in Recovery, which shows
-  no prompt, the listener is on the loopback address unless the local network
-  is chosen, and the bridge authenticates to the guest with the app's key, so it
-  serves any client that reaches it.
+  no prompt, the listener is on the loopback address (USB through a proxy, or
+  an app on the device) unless Local network is chosen, and the bridge
+  authenticates to the guest with the app's key, so it serves any client that
+  reaches it; Settings says so under the access chosen.
 - **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
   forwards from a TCP, UDP or TCP and UDP port on this device to a port in
   Android, each optionally open to other devices. The guest record's
