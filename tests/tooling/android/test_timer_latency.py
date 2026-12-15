@@ -14,6 +14,7 @@ its spinners is checked on a host build.
 from __future__ import annotations
 
 import contextlib
+import functools
 import gzip
 import io
 import json
@@ -538,6 +539,7 @@ class JudgeTests(unittest.TestCase):
 
 
 RELEASE = {"name": "r1", "manifest_sha256": "r" * 64}
+RELEASE_PATH = Path("/release")
 
 
 def manifest(cells=(("jit", 4),), blocks_=2, **changes) -> dict:
@@ -1021,6 +1023,7 @@ class ComparisonRunnerTests(TemporaryComparison):
             mock.patch.object(runner, "build_probe", probe),
             mock.patch.object(runner, "run_boot", self.fake_boot),
             mock.patch.object(runner, "release_identity", lambda _release: RELEASE),
+            mock.patch.object(runner.boot_android, "release_path", lambda _release: RELEASE_PATH),
             mock.patch.object(runner.boot_android, "resolve_executable", lambda *_a, **_k: "adb"),
             contextlib.redirect_stdout(printed),
             contextlib.redirect_stderr(printed),
@@ -1132,6 +1135,7 @@ def build_probe(_clang, _lld, scratch):
 runner.home.start_guest = start_guest
 runner.build_probe = build_probe
 runner.release_identity = lambda _release: {"name": "r1", "manifest_sha256": "r" * 64}
+runner.boot_android.release_path = lambda _release: Path("/release")
 runner.wait_for_memory = lambda: None
 runner.sysctl = lambda _name: "0"
 runner.boot_android.resolve_executable = lambda *_a, **_k: "adb"
@@ -1248,7 +1252,9 @@ class RootTests(unittest.TestCase):
                 self.prepare()
 
 
-class LifecycleTests(TemporaryComparison):
+class LifecycleHarness(TemporaryComparison):
+    """The runner and its boot on a stand-in for the guest."""
+
     def setUp(self) -> None:
         super().setUp()
         self.arm = self.out / "arm"
@@ -1263,7 +1269,9 @@ class LifecycleTests(TemporaryComparison):
         self.addCleanup(process.kill)
         return process
 
-    def run_runner(self, start_guest, stop_guest=None, prepare=None) -> tuple[int, str]:
+    def run_runner(
+        self, start_guest, stop_guest=None, prepare=None, traced=False
+    ) -> tuple[int, str]:
         """The runner and its boot, on a stand-in for the guest."""
 
         def probe(_clang, _lld, scratch: Path) -> Path:
@@ -1278,9 +1286,9 @@ class LifecycleTests(TemporaryComparison):
 
         patches = [
             mock.patch.object(runner, "build_probe", probe),
-            mock.patch.object(runner, "collect", collect),
             mock.patch.object(runner, "prepare_timer_trace", prepare or (lambda *_a: None)),
             mock.patch.object(runner, "release_identity", lambda _release: RELEASE),
+            mock.patch.object(runner.boot_android, "release_path", lambda _release: RELEASE_PATH),
             mock.patch.object(runner, "wait_for_memory", lambda: None),
             mock.patch.object(runner, "sysctl", lambda _name: "0"),
             mock.patch.object(runner, "wait_until_quiet", lambda _guest: (0.0, 0.0)),
@@ -1290,6 +1298,8 @@ class LifecycleTests(TemporaryComparison):
             mock.patch.object(runner.boot_android, "disconnect_adb", lambda *_a: None),
             mock.patch.object(runner.boot_android, "resolve_executable", lambda *_a, **_k: "adb"),
         ]
+        if not traced:
+            patches.append(mock.patch.object(runner, "collect", collect))
         if stop_guest:
             patches.append(mock.patch.object(runner.boot_android, "stop_guest", stop_guest))
         printed = io.StringIO()
@@ -1317,6 +1327,8 @@ class LifecycleTests(TemporaryComparison):
 
         return start_guest
 
+
+class LifecycleTests(LifecycleHarness):
     def test_a_terminated_runner_stops_its_guest(self) -> None:
         marker_ = self.out / "guest.pid"
         driver = subprocess.Popen(
@@ -1530,6 +1542,302 @@ class LifecycleTests(TemporaryComparison):
         self.assertEqual(judge.load_attempts(self.comparison)[-1]["category"], "fatal")
         held = json.loads((self.comparison / "guest.json").read_text())
         shutil.rmtree(held["private"], ignore_errors=True)
+
+
+class TracedGuest(BootingGuest):
+    """A booted guest that runs the traced probe, but for the faults it is
+    given.  A fault is what its step (`shell` is the traced run, `push`, `pull`
+    or `uname`) gives instead, once; "hang" is a command past its time."""
+
+    def __init__(self, process, faults: dict) -> None:
+        super().__init__(process)
+        self.faults = faults
+
+    def fault(self, step: str):
+        fault = self.faults.pop(step, None)
+        if fault == "hang":
+            raise subprocess.TimeoutExpired(["adb", "-s", self.serial, step], 30)
+        return fault
+
+    def shell(self, command: str) -> str:
+        if command.startswith("uname"):
+            self.fault("uname")
+        return super().shell(command)
+
+    def adb_run(self, *arguments: str, timeout: float = 30):
+        step = arguments[0]
+        fault = self.fault(step)
+        if fault is not None:
+            return fault
+        if step == "pull":
+            probe, trace = synthetic(reps=1)
+            Path(arguments[2]).write_text(trace if arguments[1].endswith(".trace") else probe)
+        return SimpleNamespace(returncode=0, stdout=run_report() if step == "shell" else "")
+
+
+def no_log(problem: Exception):
+    """A guest's log that cannot be read, however often it is asked for."""
+
+    def log_text(_guest) -> str:
+        raise problem
+
+    return mock.patch.object(TracedGuest, "log_text", log_text)
+
+
+class UnfinishedBootTests(LifecycleHarness):
+    """What a boot that did not finish leaves on record, on the runner's own
+    traced run and a launcher that stays up."""
+
+    def faulty(self, label: str, faults: dict):
+        """A comparison of its own whose first boot meets `faults`: a call runs
+        the runner, and gives how many guests it has started in all."""
+        self.comparison = self.out / label
+        processes: list = []
+
+        def start_guest(_options, _adb, _private, on_start, spawning):
+            with spawning():
+                processes.append(self.sleeper())
+                on_start(processes[-1], "127.0.0.1:1")
+            return TracedGuest(processes[-1], faults)
+
+        return lambda: (*self.run_runner(start_guest, traced=True), len(processes))
+
+    def counted(self) -> int:
+        return len(list(self.comparison.glob("*/boot.json")))
+
+    def unfinished(self, label: str, faults: dict, category: str, reason: str) -> None:
+        run = self.faulty(label, faults)
+        status, printed, started = run()
+        self.assertEqual((status, started, self.counted()), (judge.INCONCLUSIVE, 1, 0), printed)
+        attempt = judge.load_attempts(self.comparison)[-1]
+        self.assertEqual((attempt["event"], attempt["category"]), ("failed", category), attempt)
+        self.assertIn(reason, attempt["reason"])
+        # Every boot then finishes; what the failed one was still decides.
+        status, printed, _started = run()
+        self.assertEqual(self.counted(), 8, printed)
+        expected = judge.PASS if category == "harness" else judge.INCONCLUSIVE
+        self.assertEqual(status, expected, printed)
+
+    def test_a_stall_before_the_probe_ended_stays_open_after_a_retry(self) -> None:
+        for label, step in (("trace", "shell"), ("push", "push"), ("uname", "uname")):
+            with self.subTest(label):
+                self.unfinished(label, {step: "hang"}, "guest", "timed out")
+
+    def test_a_traced_run_that_ends_before_the_probe_is_the_guests(self) -> None:
+        dropped = SimpleNamespace(returncode=1, stdout="error: closed\n")
+        self.unfinished("dropped", {"shell": dropped}, "guest", "before the probe ended")
+
+    def test_a_failure_after_the_probe_ended_is_the_harness_failure(self) -> None:
+        for label, faults, reason in (
+            ("status", {"shell": SimpleNamespace(returncode=1, stdout=run_report())}, "exited 1"),
+            ("cpus", {"shell": SimpleNamespace(returncode=0, stdout=run_report(3))}, "cpu3"),
+            ("pull", {"pull": SimpleNamespace(returncode=1, stdout="no device")}, "no device"),
+            ("late", {"pull": "hang"}, "timed out"),
+        ):
+            with self.subTest(label):
+                self.unfinished(label, faults, "harness", reason)
+
+    def test_no_boot_counts_without_the_guests_log(self) -> None:
+        # The probe ran and both files were pulled.
+        for label, problem in (
+            ("refused", runner.Failure("'logcat' exited 1: error: closed")),
+            ("silent", subprocess.TimeoutExpired(["adb", "shell", "logcat"], 90)),
+        ):
+            with self.subTest(label):
+                run = self.faulty(label, {})
+                with no_log(problem):
+                    status, printed, started = run()
+                self.assertEqual(
+                    (status, started, self.counted()), (judge.INCONCLUSIVE, 1, 0), printed
+                )
+                self.assertEqual(
+                    judge.load_attempts(self.comparison)[-1]["category"], "guest", printed
+                )
+                status, printed, _started = run()
+                self.assertEqual((status, self.counted()), (judge.INCONCLUSIVE, 8), printed)
+
+    def test_a_failed_boot_takes_the_log_only_if_it_can(self) -> None:
+        run = self.faulty("kept", {"pull": SimpleNamespace(returncode=1, stdout="no device")})
+        with no_log(runner.Failure("'logcat' exited 1: error: closed")):
+            status, printed, _started = run()
+        self.assertEqual(status, judge.INCONCLUSIVE, printed)
+        attempt = judge.load_attempts(self.comparison)[-1]
+        self.assertEqual(attempt["category"], "harness", attempt)
+        self.assertIn("no device", attempt["reason"])
+
+
+def executable(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    path.chmod(0o755)
+    return path
+
+
+class InputTests(TemporaryComparison):
+    """What a run hashes is what it boots and sets up from.  The runner and the
+    launcher's own start run up to the spawn of a stand-in guest."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        directory = tempfile.TemporaryDirectory(prefix="timer-latency-inputs-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.releases = self.root / "releases"
+        for name in ("r1", "r2"):
+            for file in (
+                "release-manifest.json",
+                "boot/kernel-command-line.txt",
+                "guest/system.img",
+                "guest/partition-layout.json",
+            ):
+                (self.releases / name / file).parent.mkdir(parents=True, exist_ok=True)
+                (self.releases / name / file).write_text(name)
+        self.accept("r1")
+        self.here, self.path = self.root / "here", self.root / "bin"
+        self.control = executable(self.here / "control", "control")
+        self.candidate = executable(self.here / "launcher", "candidate")
+        executable(self.path / "launcher", "an older candidate")
+        self.adb = executable(self.root / "adb", "adb")
+        self.booted: list = []
+        self.prepared: list = []
+
+    def accept(self, name: str) -> None:
+        (self.root / "accepted.env").write_text(f"LINEAGE24_ACCEPTED_DIRECTORY_NAME='{name}'\n")
+
+    def run_runner(self, candidate="./launcher", during=None, after=None) -> tuple[int, str]:
+        """`during` is a boot's number and what happens while it is set up,
+        `after` what happens between it and the next one."""
+        boot_android = runner.boot_android
+        accepted = functools.partial(
+            boot_android.release_path,
+            descriptor=self.root / "accepted.env",
+            releases_root=self.releases,
+        )
+
+        def command(_options, release, _disk, emulator, _capacity=None):
+            self.booted.append((emulator, release))
+            return ["sleep", "300"]
+
+        def prepare(_guest, release):
+            self.prepared.append(release)
+            if during and len(self.prepared) == during[0]:
+                during[1]()
+
+        def collect(_guest, _options, work: Path, cpus: int) -> None:
+            probe, trace = synthetic(reps=1)
+            (work / "run.txt").write_text(run_report(cpus))
+            (work / "probe.txt").write_text(probe)
+            (work / "trace.txt").write_text(trace)
+
+        def build(_clang, _lld, scratch: Path) -> Path:
+            (scratch / "probe").write_bytes(b"probe")
+            return scratch / "probe"
+
+        record = runner.record
+
+        def recorded(out, name, event, **details):
+            record(out, name, event, **details)
+            if after and event == "finished" and len(self.booted) == after[0]:
+                after[1]()
+
+        patches = [
+            mock.patch.object(runner, "build_probe", build),
+            mock.patch.object(runner, "collect", collect),
+            mock.patch.object(runner, "record", recorded),
+            mock.patch.object(runner, "prepare_timer_trace", prepare),
+            mock.patch.object(runner, "wait_for_memory", lambda: None),
+            mock.patch.object(runner, "sysctl", lambda _name: "0"),
+            mock.patch.object(runner, "wait_until_quiet", lambda _guest: (0.0, 0.0)),
+            mock.patch.object(
+                runner.home, "Guest", lambda _adb, _serial, process, _log: BootingGuest(process)
+            ),
+            mock.patch.object(runner.home, "SETTLE_SECONDS", 0),
+            mock.patch.object(boot_android, "release_path", accepted),
+            mock.patch.object(boot_android, "emulator_command", command),
+            mock.patch.object(boot_android, "plan_start", lambda *_a: None),
+            mock.patch.object(boot_android, "data_capacity", lambda *_a: None),
+            mock.patch.object(boot_android, "wait_for_adb", lambda *_a: None),
+            mock.patch.object(boot_android, "wait_for_boot_completed", lambda *_a: True),
+            mock.patch.object(boot_android, "provision_guest", lambda *_a: None),
+            mock.patch.object(boot_android, "disconnect_adb", lambda *_a: None),
+            mock.patch.object(boot_android.android_instance, "read_release", lambda _r: None),
+            mock.patch.object(boot_android.android_instance, "apply", lambda *_a: None),
+            mock.patch.object(boot_android.android_instance, "booted", lambda *_a: None),
+            mock.patch.dict(os.environ, {"PATH": f"{self.path}{os.pathsep}{os.environ['PATH']}"}),
+        ]
+        printed = io.StringIO()
+        with (
+            contextlib.chdir(self.here),
+            contextlib.redirect_stdout(printed),
+            contextlib.redirect_stderr(printed),
+        ):
+            for patch in patches:
+                patch.start()
+            try:
+                status = runner.main(
+                    ["--arm-a", str(self.control), "--arm-b", candidate, "--out", str(self.out)]
+                    + ["--blocks", "2", "--reps", "1", "--clang", "c", "--lld", "l"]
+                    + ["--adb", str(self.adb)]
+                )
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+        return status, printed.getvalue()
+
+    def finished(self) -> int:
+        return len(list(self.out.glob("*/boot.json")))
+
+    def test_the_launcher_that_was_hashed_boots_though_the_path_holds_its_name(self) -> None:
+        for name in ("./launcher", "launcher"):
+            with self.subTest(name):
+                self.out = self.root / f"out-{len(self.booted)}"
+                self.out.mkdir()
+                self.booted.clear()
+                status, printed = self.run_runner(name)
+                self.assertEqual(status, judge.PASS, printed)
+                arms = {"A": self.control, "B": self.candidate}
+                self.assertEqual(
+                    [emulator for emulator, _release in self.booted],
+                    [arms[arm] for block in (1, 2) for arm in judge.ORDERS[block % 2]],
+                )
+                planned = judge.load_manifest(self.out)["arms"]["B"]["launcher_sha256"]
+                self.assertEqual(planned, runner.digest(self.candidate))
+
+    def test_every_boot_uses_the_release_that_was_accepted_at_the_start(self) -> None:
+        status, printed = self.run_runner(during=(1, lambda: self.accept("r2")))
+        self.assertEqual(status, judge.PASS, printed)
+        first = self.releases / "r1"
+        self.assertEqual([release for _emulator, release in self.booted], [first] * 8)
+        self.assertEqual(self.prepared, [first] * 8)
+
+    def test_inputs_that_change_during_a_run_are_refused(self) -> None:
+        held = self.releases / "r1" / "release-manifest.json"
+
+        def republish() -> None:
+            held.write_text("republished")
+
+        def rebuild() -> None:
+            self.candidate.write_text("rebuilt")
+
+        release, launcher = "the release changed", "arm B's launcher changed"
+        for label, hooks, reason, boots, counted in (
+            ("first", {"during": (1, republish)}, release, 1, 0),
+            ("last", {"during": (8, republish)}, release, 8, 7),
+            ("between", {"after": (1, republish)}, release, 1, 1),
+            # The second boot of the first block is arm B's.
+            ("launcher", {"during": (2, rebuild)}, launcher, 2, 1),
+        ):
+            with self.subTest(label):
+                held.write_text("r1")
+                self.candidate.write_text("candidate")
+                self.out = self.root / label
+                self.out.mkdir()
+                self.booted.clear()
+                self.prepared.clear()
+                status, printed = self.run_runner(**hooks)
+                self.assertEqual(status, judge.REFUSED, printed)
+                self.assertIn(reason, printed)
+                self.assertEqual((len(self.booted), self.finished()), (boots, counted), printed)
 
 
 class RunnerTests(unittest.TestCase):

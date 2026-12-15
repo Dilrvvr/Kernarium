@@ -21,9 +21,12 @@ rest of the trace stay the shell's.
 --out holds one comparison.  Its plan (manifest.json: the arms' and the probe's
 digests, the release, memory, vCPUs, spinner, repetitions, cells, blocks and
 required statistics) is written before the first boot, and a run that differs
-from it in any of them is refused.  A boot that finished is kept and not run
-again, so an interrupted run resumes.  A failed or interrupted boot is kept in
-failed/ and attempts.jsonl records it.
+from it in any of them is refused.  The launchers and the release are resolved
+to files when the run starts, and are checked around every boot.  A boot that
+finished, with the guest's log read, is kept and not run again, so an
+interrupted run resumes.  A failed or interrupted boot is kept in failed/ and
+attempts.jsonl records it; one that a booted guest may have stalled, before the
+probe ended, leaves the comparison inconclusive whatever a later boot gives.
 
 One guest runs at a time, every wait has a deadline, the guest is stopped on
 any exit, SIGINT, SIGTERM and SIGHUP included, and is reached through the
@@ -250,7 +253,8 @@ def build_probe(clang: str, lld: str, scratch: pathlib.Path) -> pathlib.Path:
 
 
 class TraceFailed(Failure):
-    """The traced run's own evidence is bad: a failure of the harness."""
+    """The probe ran to its end and the run's evidence is bad: a failure of the
+    harness."""
 
 
 class BootFailed(Exception):
@@ -278,6 +282,22 @@ def release_identity(release: pathlib.Path | None) -> dict:
         "name": directory.name,
         "manifest_sha256": digest(directory / "release-manifest.json"),
     }
+
+
+def resolve_inputs(options: argparse.Namespace) -> None:
+    """Fixes, once, what every boot hashes, boots and is set up from.  A
+    launcher named without a directory is a file here, never one on PATH, and a
+    release that is accepted later is not this run's."""
+    options.arms = {arm: path.resolve(strict=True) for arm, path in options.arms.items()}
+    options.release = boot_android.release_path(options.release)
+
+
+def check_inputs(options, manifest: dict, arm: str, when: str) -> None:
+    """Refuses a boot whose launcher or release is not the planned one."""
+    if digest(options.arms[arm]) != manifest["arms"][arm]["launcher_sha256"]:
+        raise timer_latency.Refused(f"arm {arm}'s launcher changed {when}")
+    if release_identity(options.release) != manifest["release"]:
+        raise timer_latency.Refused(f"the release changed {when}")
 
 
 def plan(options, probe: pathlib.Path) -> dict:
@@ -417,16 +437,20 @@ def check_probe_status(output: str) -> None:
         raise BootFailed("guest", f"the probe exited with status {status[1]}")
 
 
-def keep_guest_log(guest, private: pathlib.Path, work: pathlib.Path) -> str | None:
-    """Saves the launcher's log, with the guest's own when it answers, and
-    returns the first fault either holds."""
+def keep_guest_log(
+    guest, private: pathlib.Path, work: pathlib.Path, required: bool = False
+) -> str | None:
+    """Saves the launcher's log and the guest's own, and returns the first fault
+    either holds.  A boot that is to count `required`s the guest's; one that has
+    already failed takes it only if the guest still answers."""
     launcher = private / "emulator.log" if guest is None else guest.log
     text = launcher.read_text(errors="replace") if launcher.is_file() else ""
     if guest is not None:
         try:
             text += guest.log_text()
         except (Failure, subprocess.TimeoutExpired, OSError):
-            pass
+            if required:
+                raise
     (work / "guest.log").write_text(text)
     found = FATAL.search(text)
     return found.group(0) if found else None
@@ -462,20 +486,29 @@ def pull(guest, remote: str, local: pathlib.Path) -> None:
 
 def collect(guest, options, work: pathlib.Path, cpus: int) -> None:
     """Runs the probe under the trace and keeps the run's report, the probe's
-    output and the trace.  Every adb step must succeed."""
+    output and the trace.  Every adb step must succeed.  Once the report shows
+    that the probe ran to its end, a failure raises TraceFailed; until then
+    nothing shows that the guest did not stop the probe."""
     result = guest.adb_run(
         "shell", trace_script(options.reps, options.spinner), timeout=60 + 30 * options.reps
     )
     (work / "run.txt").write_text(result.stdout)
     check_probe_status(result.stdout)
-    if result.returncode != 0:
-        raise Failure(f"the traced run exited {result.returncode}: {result.stdout[-800:]}")
+    if "probe=0" not in result.stdout.split():
+        raise Failure(
+            f"the traced run exited {result.returncode} before the probe ended: "
+            f"{result.stdout[-800:]}"
+        )
     try:
+        if result.returncode != 0:
+            raise Failure(f"the traced run exited {result.returncode}: {result.stdout[-800:]}")
         timer_latency.check_trace_run(result.stdout, cpus)
-    except timer_latency.Invalid as problem:
+        pull(guest, f"{PROBE_PATH}.txt", work / "probe.txt")
+        pull(guest, f"{PROBE_PATH}.trace", work / "trace.txt")
+    except subprocess.TimeoutExpired as problem:
+        raise TraceFailed(f"timed out: {problem.cmd[:4]}") from problem
+    except (Failure, timer_latency.Invalid, OSError) as problem:
         raise TraceFailed(str(problem)) from problem
-    pull(guest, f"{PROBE_PATH}.txt", work / "probe.txt")
-    pull(guest, f"{PROBE_PATH}.trace", work / "trace.txt")
 
 
 def run_boot(
@@ -526,10 +559,10 @@ def run_boot(
         if pushed.returncode != 0:
             raise Failure(f"push failed: {pushed.stdout[-500:]}")
         guest.shell(f"chmod 755 {PROBE_PATH}")
-        collect(guest, options, work, meta["cpus"])
         stage = "guest"
+        collect(guest, options, work, meta["cpus"])
         guest.alive()
-        fault = keep_guest_log(guest, private, work)
+        fault = keep_guest_log(guest, private, work, required=True)
         if fault:
             raise BootFailed("fatal", f"the guest logged: {fault}")
         meta["load_end"] = sysctl("vm.loadavg")
@@ -549,8 +582,12 @@ def run_boot(
             raise BootFailed("fatal", f"the guest logged: {fault}; {reason}") from problem
         category = "harness" if isinstance(problem, TraceFailed) else stage
         # A guest that ended by itself is the guest's failure, whatever the
-        # runner was doing to it.
-        if guest is not None and guest.process.poll() is not None:
+        # runner was doing to it.  So is a command that hung on a booted guest,
+        # whose fault is not ruled out: collect() wraps those that follow the
+        # probe's end.
+        if guest is not None and (
+            guest.process.poll() is not None or isinstance(problem, subprocess.TimeoutExpired)
+        ):
             category = "guest"
         raise BootFailed(category, reason) from problem
     finally:
@@ -595,9 +632,7 @@ def run_cells(options, adb: str, probe: pathlib.Path, manifest: dict, guests: Gu
                     record(out, name, "failed", category="harness", reason="interrupted")
                     set_aside(out, partial)
                 set_aside(out, directory)
-                launcher = manifest["arms"][arm]["launcher_sha256"]
-                if digest(options.arms[arm]) != launcher:
-                    raise timer_latency.Refused(f"arm {arm}'s launcher changed during the run")
+                check_inputs(options, manifest, arm, "during the run")
                 meta = {
                     "arm": arm,
                     "block": block,
@@ -607,15 +642,14 @@ def run_cells(options, adb: str, probe: pathlib.Path, manifest: dict, guests: Gu
                     "reps": options.reps,
                     "spinner": options.spinner,
                     "memory": options.memory,
-                    "launcher_sha256": launcher,
+                    "launcher_sha256": manifest["arms"][arm]["launcher_sha256"],
                     "probe_sha256": manifest["probe_sha256"],
                     "release": manifest["release"],
                 }
                 record(out, name, "started")
                 try:
                     run_boot(options, adb, probe, directory, meta, guests)
-                    if digest(options.arms[arm]) != launcher:
-                        raise timer_latency.Refused(f"arm {arm}'s launcher changed during a boot")
+                    check_inputs(options, manifest, arm, "during a boot")
                 except BootFailed as problem:
                     record(out, name, "failed", category=problem.category, reason=problem.reason)
                     set_aside(out, partial)
@@ -714,6 +748,7 @@ def main(argv: list[str]) -> int:
         with guests.installed():
             try:
                 check_left_behind(options.out)
+                resolve_inputs(options)
                 probe = build_probe(clang, lld, scratch)
                 manifest = plan(options, probe)
                 adopt_plan(options.out, manifest)
