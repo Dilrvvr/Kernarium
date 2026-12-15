@@ -44,8 +44,7 @@ constexpr std::size_t paddedRowBytes = frameWidth * 4U + 20U;
 /* The frame's codes, by position: a pattern with a colour outside sRGB (a
  * Display P3 primary), SDR white, mid grey, black, and a gradient that no two
  * pixels share. */
-[[nodiscard]] Rgb codeAt(std::uint32_t x, std::uint32_t y)
-{
+[[nodiscard]] Rgb codeAt(std::uint32_t x, std::uint32_t y) {
     if (x == 0 && y == 0)
         return {0, 255, 0};
     if (x == 1 && y == 0)
@@ -65,8 +64,7 @@ constexpr std::size_t paddedRowBytes = frameWidth * 4U + 20U;
 
 /* The frame in memory, with the byte after each pixel set to something other
  * than opaque: the writer must not take it for alpha. */
-[[nodiscard]] std::vector<std::uint8_t> frame(GpuFormat format)
-{
+[[nodiscard]] std::vector<std::uint8_t> frame(GpuFormat format) {
     std::vector<std::uint8_t> pixels(paddedRowBytes * frameHeight, 0xA5);
     for (std::uint32_t y = 0; y < frameHeight; ++y) {
         for (std::uint32_t x = 0; x < frameWidth; ++x) {
@@ -87,9 +85,7 @@ constexpr std::size_t paddedRowBytes = frameWidth * 4U + 20U;
     return pixels;
 }
 
-[[nodiscard]] CaptureImage imageOf(
-    const std::vector<std::uint8_t>& pixels, GpuFormat format)
-{
+[[nodiscard]] CaptureImage imageOf(const std::vector<std::uint8_t>& pixels, GpuFormat format) {
     return {
         .pixels = pixels,
         .rowBytes = paddedRowBytes,
@@ -100,10 +96,9 @@ constexpr std::size_t paddedRowBytes = frameWidth * 4U + 20U;
 }
 
 struct Decoded {
-    CGImageSourceRef source {};
-    CGImageRef image {};
-    ~Decoded()
-    {
+    CGImageSourceRef source{};
+    CGImageRef image{};
+    ~Decoded() {
         if (image != nullptr)
             CGImageRelease(image);
         if (source != nullptr)
@@ -111,8 +106,7 @@ struct Decoded {
     }
 };
 
-[[nodiscard]] std::vector<std::uint8_t> profileOf(CFStringRef name)
-{
+[[nodiscard]] std::vector<std::uint8_t> profileOf(CFStringRef name) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(name);
     CFDataRef data = CGColorSpaceCopyICCData(space);
     require(data != nullptr, "the system colour space has no profile");
@@ -125,8 +119,7 @@ struct Decoded {
 
 /* The profile a file declares, read from the decoded image's colour space
  * before any pixel is touched. */
-[[nodiscard]] std::vector<std::uint8_t> declaredProfile(const Decoded& decoded)
-{
+[[nodiscard]] std::vector<std::uint8_t> declaredProfile(const Decoded& decoded) {
     CGColorSpaceRef space = CGImageGetColorSpace(decoded.image);
     require(space != nullptr, "the decoded file has no colour space");
     CFDataRef data = CGColorSpaceCopyICCData(space);
@@ -137,17 +130,14 @@ struct Decoded {
     return profile;
 }
 
-Decoded decode(const CaptureResult& result)
-{
+Decoded decode(const CaptureResult& result) {
     Decoded decoded;
     CFDataRef data = CFDataCreate(
-        kCFAllocatorDefault, result.png.data(),
-        static_cast<CFIndex>(result.png.size()));
+        kCFAllocatorDefault, result.png.data(), static_cast<CFIndex>(result.png.size()));
     decoded.source = CGImageSourceCreateWithData(data, nullptr);
     CFRelease(data);
     require(decoded.source != nullptr, "ImageIO could not open the file");
-    require(CGImageSourceGetCount(decoded.source) == 1,
-        "the file does not hold one image");
+    require(CGImageSourceGetCount(decoded.source) == 1, "the file does not hold one image");
     decoded.image = CGImageSourceCreateImageAtIndex(decoded.source, 0, nullptr);
     require(decoded.image != nullptr, "ImageIO could not decode the file");
     return decoded;
@@ -155,31 +145,21 @@ Decoded decode(const CaptureResult& result)
 
 /* The decoded codes, taken in the file's own colour space so that nothing
  * converts them: red, green, blue of each pixel, rows tight. */
-[[nodiscard]] std::vector<std::uint8_t> decodedCodes(const Decoded& decoded)
-{
+[[nodiscard]] std::vector<std::uint8_t> decodedCodes(const Decoded& decoded) {
     const auto width = CGImageGetWidth(decoded.image);
     const auto height = CGImageGetHeight(decoded.image);
     std::vector<std::uint8_t> rgba(width * height * 4U, 0);
-    CGContextRef context = CGBitmapContextCreate(
-        rgba.data(),
-        width,
-        height,
-        8,
-        width * 4U,
-        CGImageGetColorSpace(decoded.image),
-        static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipLast));
+    CGContextRef context = CGBitmapContextCreate(rgba.data(), width, height, 8, width * 4U,
+        CGImageGetColorSpace(decoded.image), static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipLast));
     require(context != nullptr, "no context for the decoded codes");
     CGContextSetInterpolationQuality(context, kCGInterpolationNone);
-    CGContextDrawImage(
-        context, CGRectMake(0, 0, static_cast<CGFloat>(width),
-                      static_cast<CGFloat>(height)),
-        decoded.image);
+    CGContextDrawImage(context,
+        CGRectMake(0, 0, static_cast<CGFloat>(width), static_cast<CGFloat>(height)), decoded.image);
     CGContextRelease(context);
     return rgba;
 }
 
-void checkCodes(const Decoded& decoded, const char* what)
-{
+void checkCodes(const Decoded& decoded, const char* what) {
     require(CGImageGetWidth(decoded.image) == frameWidth &&
             CGImageGetHeight(decoded.image) == frameHeight,
         "the decoded file has the wrong size");
@@ -192,8 +172,8 @@ void checkCodes(const Decoded& decoded, const char* what)
                 std::fprintf(stderr,
                     "capture-writer: %s: pixel %u,%u decoded to %u,%u,%u, "
                     "expected %u,%u,%u\n",
-                    what, x, y, pixel[0], pixel[1], pixel[2], expected[0],
-                    expected[1], expected[2]);
+                    what, x, y, pixel[0], pixel[1], pixel[2], expected[0], expected[1],
+                    expected[2]);
                 require(false, "a decoded code differs from the frame's");
             }
         }
@@ -202,10 +182,8 @@ void checkCodes(const Decoded& decoded, const char* what)
 
 /* The PNG's own header: 8 bits a channel, colour type 2 (red, green, blue, no
  * alpha), whatever ImageIO reports. */
-void checkHeader(const CaptureResult& result)
-{
-    constexpr std::array<std::uint8_t, 8> signature {
-        0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+void checkHeader(const CaptureResult& result) {
+    constexpr std::array<std::uint8_t, 8> signature{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     require(result.png.size() > 33 &&
             std::equal(signature.begin(), signature.end(), result.png.begin()),
         "the file is not a PNG");
@@ -213,84 +191,66 @@ void checkHeader(const CaptureResult& result)
     require(result.png[25] == 2, "the PNG is not plain red, green, blue");
 }
 
-void checkEncoded(
-    GpuFormat format, CapturePrimaries primaries, CFStringRef profileName,
-    CFStringRef otherProfile, const char* what)
-{
+void checkEncoded(GpuFormat format, CapturePrimaries primaries, CFStringRef profileName,
+    CFStringRef otherProfile, const char* what) {
     const auto pixels = frame(format);
-    const CaptureEncoding encoding {
+    const CaptureEncoding encoding{
         .primaries = primaries, .transfer = CaptureTransfer::srgb, .bitDepth = 8};
-    const auto result = encodeCapture(
-        imageOf(pixels, format), encoding, CaptureGeometry::presented);
+    const auto result =
+        encodeCapture(imageOf(pixels, format), encoding, CaptureGeometry::presented);
     require(result.status == CaptureStatus::captured, "the frame was refused");
     require(result.encoding == encoding, "the result lost the encoding");
-    require(result.geometry == CaptureGeometry::presented,
-        "the result lost the geometry");
+    require(result.geometry == CaptureGeometry::presented, "the result lost the geometry");
     require(result.width == frameWidth && result.height == frameHeight,
         "the result has the wrong size");
     checkHeader(result);
 
     const auto decoded = decode(result);
     const auto declared = declaredProfile(decoded);
-    require(declared == profileOf(profileName),
-        "the file does not declare the frame's profile");
-    require(declared != profileOf(otherProfile),
-        "the file declares the other profile");
+    require(declared == profileOf(profileName), "the file does not declare the frame's profile");
+    require(declared != profileOf(otherProfile), "the file declares the other profile");
     checkCodes(decoded, what);
 }
 
 /* P3's green primary lies outside sRGB: converted to extended sRGB it has a
  * negative red component, so the codes and the profile together say a colour
  * no sRGB code can. */
-void checkOutsideSrgb(const CaptureResult& result)
-{
+void checkOutsideSrgb(const CaptureResult& result) {
     const auto decoded = decode(result);
-    CGColorSpaceRef extended =
-        CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+    CGColorSpaceRef extended = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
     std::vector<float> pixels(frameWidth * frameHeight * 4U, 0.0F);
-    CGContextRef context = CGBitmapContextCreate(
-        pixels.data(),
-        frameWidth,
-        frameHeight,
-        32,
-        frameWidth * 16U,
-        extended,
+    CGContextRef context = CGBitmapContextCreate(pixels.data(), frameWidth, frameHeight, 32,
+        frameWidth * 16U, extended,
         static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedLast) |
             static_cast<CGBitmapInfo>(kCGBitmapFloatComponents) |
             static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little));
     require(context != nullptr, "no extended sRGB context");
     CGContextSetInterpolationQuality(context, kCGInterpolationNone);
-    CGContextDrawImage(
-        context, CGRectMake(0, 0, frameWidth, frameHeight), decoded.image);
+    CGContextDrawImage(context, CGRectMake(0, 0, frameWidth, frameHeight), decoded.image);
     CGContextRelease(context);
     CGColorSpaceRelease(extended);
     /* The context's first row is the image's top row. Pixel 0,0 is P3 green. */
     const float red = pixels[0];
     const float green = pixels[1];
-    require(red < -0.1F && green > 0.9F,
-        "the P3 green primary does not lie outside sRGB");
+    require(red < -0.1F && green > 0.9F, "the P3 green primary does not lie outside sRGB");
 }
 
-void checkP3OutsideSrgb()
-{
+void checkP3OutsideSrgb() {
     const auto pixels = frame(GpuFormat::b8g8r8a8Unorm);
-    const auto result = encodeCapture(
-        imageOf(pixels, GpuFormat::b8g8r8a8Unorm),
-        {CapturePrimaries::displayP3, CaptureTransfer::srgb, 8},
-        CaptureGeometry::scanout);
+    const auto result = encodeCapture(imageOf(pixels, GpuFormat::b8g8r8a8Unorm),
+        {CapturePrimaries::displayP3, CaptureTransfer::srgb, 8}, CaptureGeometry::scanout);
     require(result.status == CaptureStatus::captured, "the P3 frame was refused");
     checkOutsideSrgb(result);
 }
 
-void checkRefusals()
-{
+void checkRefusals() {
     const auto pixels = frame(GpuFormat::b8g8r8a8Unorm);
     const auto image = imageOf(pixels, GpuFormat::b8g8r8a8Unorm);
     struct Case {
         CaptureEncoding encoding;
         const char* name;
     };
-    const std::array<Case, 6> refused {{
+    const std::array<Case, 6> refused{{
         {{CapturePrimaries::srgb, CaptureTransfer::srgb, 10}, "10-bit sRGB"},
         {{CapturePrimaries::displayP3, CaptureTransfer::srgb, 10}, "10-bit P3"},
         {{CapturePrimaries::bt2020, CaptureTransfer::pq, 10}, "10-bit PQ"},
@@ -299,22 +259,20 @@ void checkRefusals()
         {{CapturePrimaries::bt2020, CaptureTransfer::srgb, 8}, "8-bit BT.2020"},
     }};
     for (const auto& item : refused) {
-        const auto result =
-            encodeCapture(image, item.encoding, CaptureGeometry::scanout);
-        if (result.status != CaptureStatus::unsupportedEncoding ||
-            !result.png.empty() || !(result.encoding == item.encoding)) {
+        const auto result = encodeCapture(image, item.encoding, CaptureGeometry::scanout);
+        if (result.status != CaptureStatus::unsupportedEncoding || !result.png.empty() ||
+            !(result.encoding == item.encoding)) {
             std::fprintf(stderr, "capture-writer: %s was not refused\n", item.name);
             require(false, "an unsupported encoding was written");
         }
     }
-    const CaptureEncoding bitDepth {CapturePrimaries::srgb, CaptureTransfer::srgb, 9};
+    const CaptureEncoding bitDepth{CapturePrimaries::srgb, CaptureTransfer::srgb, 9};
     require(encodeCapture(image, bitDepth, CaptureGeometry::scanout).status ==
             CaptureStatus::unsupportedEncoding,
         "a 9-bit frame was written");
 }
 
-void checkBadImages()
-{
+void checkBadImages() {
     const auto pixels = frame(GpuFormat::b8g8r8a8Unorm);
     const CaptureEncoding srgb;
     const auto refuse = [&](CaptureImage image, const char* what) {
@@ -349,26 +307,24 @@ void checkBadImages()
 
     /* The last row needs only its pixels, not the row's padding. */
     changed = image;
-    changed.pixels = image.pixels.first(
-        paddedRowBytes * (frameHeight - 1U) + frameWidth * 4U);
-    require(encodeCapture(changed, srgb, CaptureGeometry::scanout).status ==
-            CaptureStatus::captured,
+    changed.pixels = image.pixels.first(paddedRowBytes * (frameHeight - 1U) + frameWidth * 4U);
+    require(
+        encodeCapture(changed, srgb, CaptureGeometry::scanout).status == CaptureStatus::captured,
         "a frame whose last row has no padding was refused");
 }
 
 } // namespace
 
-int main()
-{
+int main() {
     @autoreleasepool {
-        checkEncoded(GpuFormat::b8g8r8a8Unorm, CapturePrimaries::srgb,
-            kCGColorSpaceSRGB, kCGColorSpaceDisplayP3, "BGRA sRGB");
-        checkEncoded(GpuFormat::r8g8b8a8Unorm, CapturePrimaries::srgb,
-            kCGColorSpaceSRGB, kCGColorSpaceDisplayP3, "RGBA sRGB");
-        checkEncoded(GpuFormat::b8g8r8a8Unorm, CapturePrimaries::displayP3,
-            kCGColorSpaceDisplayP3, kCGColorSpaceSRGB, "BGRA Display P3");
-        checkEncoded(GpuFormat::r8g8b8a8Unorm, CapturePrimaries::displayP3,
-            kCGColorSpaceDisplayP3, kCGColorSpaceSRGB, "RGBA Display P3");
+        checkEncoded(GpuFormat::b8g8r8a8Unorm, CapturePrimaries::srgb, kCGColorSpaceSRGB,
+            kCGColorSpaceDisplayP3, "BGRA sRGB");
+        checkEncoded(GpuFormat::r8g8b8a8Unorm, CapturePrimaries::srgb, kCGColorSpaceSRGB,
+            kCGColorSpaceDisplayP3, "RGBA sRGB");
+        checkEncoded(GpuFormat::b8g8r8a8Unorm, CapturePrimaries::displayP3, kCGColorSpaceDisplayP3,
+            kCGColorSpaceSRGB, "BGRA Display P3");
+        checkEncoded(GpuFormat::r8g8b8a8Unorm, CapturePrimaries::displayP3, kCGColorSpaceDisplayP3,
+            kCGColorSpaceSRGB, "RGBA Display P3");
         checkP3OutsideSrgb();
         checkRefusals();
         checkBadImages();
