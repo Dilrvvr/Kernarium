@@ -308,44 +308,87 @@ struct RecoverySettingsTests {
         #expect(!fromDriver.contains("previous session"))
     }
 
-    @Test func recoverySideKeysLayoutsExposeSettingsWithoutBackOrHome() async throws {
+    /// A key as VoiceOver finds it: its label and where it is on the screen.
+    private typealias KeyElement = (label: String, frame: CGRect)
+
+    /// The keys of `rootView` in the order VoiceOver reads them, hosted at `size` for as long as
+    /// `body` runs. The labels not in `labels` (the overlay's own) are left out, and a key that the
+    /// tree names twice is one.
+    private func keys(
+        of rootView: some View, labelled labels: [String], size: CGSize = CGSize(width: 400, height: 600)
+    ) async throws -> [KeyElement] {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-
-        func labels(for rootView: some View) async throws -> [String] {
-            let controller = UIHostingController(rootView: rootView)
-            lease.window.rootViewController = controller
-            controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+        let controller = UIHostingController(rootView: rootView)
+        lease.window.rootViewController = controller
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        var found: [KeyElement] = []
+        var steady = 0
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline, steady < 4 {
+            try await Task.sleep(for: .milliseconds(250))
             controller.view.setNeedsLayout()
             controller.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(250))
-
-            var found: [String] = []
-            var seen = Set<ObjectIdentifier>()
-            func walk(_ node: NSObject) {
-                guard seen.insert(ObjectIdentifier(node)).inserted else { return }
-                if let label = node.accessibilityLabel, !label.isEmpty { found.append(label) }
-                var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-                if let view = node as? UIView { children += view.subviews }
-                children.forEach(walk)
+            var seen = Set<String>()
+            let keys = ScreenTree.distinctNodes(in: controller.view).compactMap { node -> KeyElement? in
+                guard let label = node.accessibilityLabel, labels.contains(label), seen.insert(label).inserted
+                else { return nil }
+                return (label, node.accessibilityFrame)
             }
-            walk(controller.view)
-            return found
+            steady = !keys.isEmpty && keys.map(\.label) == found.map(\.label)
+                && zip(keys, found).allSatisfy({ $0.frame == $1.frame }) ? steady + 1 : 0
+            found = keys
         }
+        return found
+    }
 
-        let actions = SideKeyActions(
-            power: {}, powerHold: {}, volumeUp: {}, volumeDown: {}, back: {}, home: {}, settings: {})
+    private let sideKeyActions = SideKeyActions(
+        power: {}, powerHold: {}, volumeUp: {}, volumeDown: {}, back: {}, home: {}, settings: {})
+    private let allKeyLabels = ["Power", "Up", "Down", "Settings", "Back", "Home", "Volume up", "Volume down"]
+
+    /// Recovery's open keys are one column of the width main's are, on either edge: Power, Up and
+    /// Down, and Settings under Down, with no Back or Home.
+    @Test(arguments: [false, true])
+    func recoveryKeysAreOneColumnWithSettingsUnderDownOnEitherEdge(leading: Bool) async throws {
         let tip = SideKeysTip(offersInstall: false)
-
-        for view in [
-            AnyView(SideKeysOverlay(mode: .recovery, lit: true, open: .constant(true), tip: tip, actions: actions)),
-            AnyView(KeyRail(mode: .recovery, lit: true, actions: actions)),
-            AnyView(KeyDeck(mode: .recovery, lit: true, actions: actions)),
-        ] {
-            let found = try await labels(for: view)
-            #expect(found.contains("Settings"), "missing Settings in \(found)")
-            #expect(!found.contains("Back"), "unexpected Back in \(found)")
-            #expect(!found.contains("Home"), "unexpected Home in \(found)")
+        let found = try await keys(
+            of: SideKeysOverlay(
+                mode: .recovery, lit: true, open: .constant(true), leading: leading, tip: tip, actions: sideKeyActions),
+            labelled: allKeyLabels)
+        #expect(found.map(\.label) == ["Power", "Up", "Down", "Settings"], "VoiceOver reads \(found)")
+        guard found.count == 4 else { return }
+        // One column: the same left edge and the width of a key, each below the one before.
+        for key in found {
+            #expect(abs(key.frame.minX - found[0].frame.minX) < 1, "\(key) is not in the column of \(found[0])")
+            #expect(key.frame.width <= 52.5, "\(key) is wider than a key")
         }
+        for (above, below) in zip(found, found.dropFirst()) {
+            #expect(above.frame.maxY <= below.frame.minY + 0.5, "\(below) is not under \(above)")
+        }
+        // On the edge asked for.
+        #expect((found[0].frame.midX < 200) == leading, "the column is at \(found[0].frame)")
+    }
+
+    /// The rail reads Power, Up, Down, Settings in a column; the deck reads Settings, Up, Down, Power
+    /// across, with Settings where Android's deck has it.
+    @Test func recoveryRailAndDeckKeepTheKeysInOrderWithoutBackOrHome() async throws {
+        let rail = try await keys(
+            of: KeyRail(mode: .recovery, lit: true, actions: sideKeyActions), labelled: allKeyLabels)
+        #expect(rail.map(\.label) == ["Power", "Up", "Down", "Settings"], "the rail reads \(rail)")
+        for (above, below) in zip(rail, rail.dropFirst()) {
+            #expect(above.frame.maxY <= below.frame.minY + 0.5, "\(below) is not under \(above) on the rail")
+        }
+
+        let deck = try await keys(
+            of: KeyDeck(mode: .recovery, lit: true, actions: sideKeyActions), labelled: allKeyLabels)
+        #expect(deck.map(\.label) == ["Settings", "Up", "Down", "Power"], "the deck reads \(deck)")
+        for (before, after) in zip(deck, deck.dropFirst()) {
+            #expect(before.frame.maxX <= after.frame.minX + 0.5, "\(after) is not after \(before) on the deck")
+        }
+        let android = try await keys(
+            of: KeyDeck(mode: .normal, lit: true, actions: sideKeyActions), labelled: allKeyLabels)
+        let androidSettings = try #require(android.first { $0.label == "Settings" })
+        let recoverySettings = try #require(deck.first { $0.label == "Settings" })
+        #expect(abs(androidSettings.frame.minX - recoverySettings.frame.minX) < 1, "Settings moved on the deck")
     }
 }
