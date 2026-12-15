@@ -1820,6 +1820,7 @@ ACTIONS = frozenset(
     {
         "install_app",
         "copy_to_device",
+        "device_listing",
         "run_device_console",
         "Console",
         "Popen",

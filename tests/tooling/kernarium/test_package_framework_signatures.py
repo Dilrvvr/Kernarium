@@ -455,7 +455,7 @@ def is_linker_signed(binary: Path) -> bool:
     return "linker-signed" in run(["/usr/bin/codesign", "--display", "--verbose=2", binary]).stderr
 
 
-class PackageFrameworkSignatureTests(unittest.TestCase):
+class PackagingFixtureCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.scratch = tempfile.TemporaryDirectory(prefix="package-signatures.")
@@ -526,6 +526,8 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
             / f"{RUNTIME}.framework"
         )
 
+
+class PackageFrameworkSignatureTests(PackagingFixtureCase):
     def test_each_packaged_runtime_slice_keeps_the_record_of_its_kernels_release(self):
         for sdk in (DEVICE, SIMULATOR):
             with self.subTest(sdk.name):
@@ -735,7 +737,46 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         )
         self.assertFalse(output.exists())
 
-    # The prefix a tree is configured with says what its next link uses, not what a runtime linked.
+    def test_the_packaged_aot_framework_verifies_as_a_bundle_in_each_slice(self):
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.slice):
+                bundle = self.output / f"{AOT}.xcframework" / sdk.slice / f"{AOT}.framework"
+                result = run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", bundle])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_no_packaged_slice_carries_a_signature_that_fails(self):
+        # A signature that the packaging broke would stop dyld at the first page it maps: a slice is
+        # unsigned (Xcode signs it on embedding), linker-signed and intact, or a bundle that verifies.
+        for bundle in self.slices():
+            with self.subTest(str(bundle.relative_to(self.output))):
+                binary = bundle / bundle.stem
+                if not is_signed(binary):
+                    continue
+                if is_linker_signed(binary):
+                    alone = Path(self.scratch.name) / "alone"
+                    shutil.copy2(binary, alone)
+                    verified = codesign_verifies(alone)
+                    alone.unlink()
+                    self.assertTrue(verified, "the linker's signature no longer matches the binary")
+                else:
+                    self.assertTrue(
+                        codesign_verifies(bundle),
+                        run(["/usr/bin/codesign", "--verify", "--strict", bundle]).stderr,
+                    )
+
+    def test_signing_leaves_the_code_of_the_aot_framework_as_its_build_made_it(self):
+        # scripts/check-embedded-artifacts.py compares this section with the accepted AOT artifact.
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.slice):
+                packaged = self.output / f"{AOT}.xcframework" / sdk.slice / f"{AOT}.framework" / AOT
+                self.assertEqual(
+                    hashlib.sha256(macho_section(packaged, "__TEXT", "__text")).hexdigest(),
+                    hashlib.sha256(self.built_aot[sdk]).hexdigest(),
+                )
+
+
+class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
+    """Packaging reads the prefix a runtime was linked with from the record its build left."""
 
     @staticmethod
     def linux_tree(sdk: Sdk) -> str:
@@ -896,43 +937,6 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
                 )
                 self.assertFalse(list(framework.rglob("*.gpu-prefix")))
         self.assertEqual(list(self.output.rglob("*.gpu-prefix")), [])
-
-    def test_the_packaged_aot_framework_verifies_as_a_bundle_in_each_slice(self):
-        for sdk in (DEVICE, SIMULATOR):
-            with self.subTest(sdk.slice):
-                bundle = self.output / f"{AOT}.xcframework" / sdk.slice / f"{AOT}.framework"
-                result = run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", bundle])
-                self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_no_packaged_slice_carries_a_signature_that_fails(self):
-        # A signature that the packaging broke would stop dyld at the first page it maps: a slice is
-        # unsigned (Xcode signs it on embedding), linker-signed and intact, or a bundle that verifies.
-        for bundle in self.slices():
-            with self.subTest(str(bundle.relative_to(self.output))):
-                binary = bundle / bundle.stem
-                if not is_signed(binary):
-                    continue
-                if is_linker_signed(binary):
-                    alone = Path(self.scratch.name) / "alone"
-                    shutil.copy2(binary, alone)
-                    verified = codesign_verifies(alone)
-                    alone.unlink()
-                    self.assertTrue(verified, "the linker's signature no longer matches the binary")
-                else:
-                    self.assertTrue(
-                        codesign_verifies(bundle),
-                        run(["/usr/bin/codesign", "--verify", "--strict", bundle]).stderr,
-                    )
-
-    def test_signing_leaves_the_code_of_the_aot_framework_as_its_build_made_it(self):
-        # scripts/check-embedded-artifacts.py compares this section with the accepted AOT artifact.
-        for sdk in (DEVICE, SIMULATOR):
-            with self.subTest(sdk.slice):
-                packaged = self.output / f"{AOT}.xcframework" / sdk.slice / f"{AOT}.framework" / AOT
-                self.assertEqual(
-                    hashlib.sha256(macho_section(packaged, "__TEXT", "__text")).hexdigest(),
-                    hashlib.sha256(self.built_aot[sdk]).hexdigest(),
-                )
 
 
 if __name__ == "__main__":
