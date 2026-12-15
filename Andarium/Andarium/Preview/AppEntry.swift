@@ -349,6 +349,20 @@ struct AppEntry {
             // The Simulator's VoiceOver is off and reports no end of a sentence.
             model.runStartAnnouncer = { _, finished in finished(true) }
         }
+        // `-keyBarVoiceOverFlips 4,8` switches the stand-in VoiceOver over at those seconds
+        // after launch, as a person does mid-run: the key bar's space is kept for the run.
+        if let flips = UserDefaults.standard.string(forKey: "keyBarVoiceOverFlips") {
+            for (index, delay) in flips.split(separator: ",").compactMap({ Double($0) }).enumerated() {
+                let now = index.isMultiple(of: 2) ? !voiceOver : voiceOver
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(delay))
+                    model.voiceOverRunning = { now }
+                    NotificationCenter.default.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+                }
+            }
+        }
+        model.guestShellStandIn = PreviewGuestShell(
+            fault: UserDefaults.standard.string(forKey: "keyBarVolume").flatMap(PreviewGuestShell.Fault.init))
         let mockReader = PreviewScreenReader()
         model.screenReaderStandIn = mockReader
         switch talkBack {

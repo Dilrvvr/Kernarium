@@ -111,12 +111,21 @@ struct RootView: View {
 
     /// What VoiceOver is told as a run begins (`AppModel.announceRunStart`);
     /// other screens speak for themselves from their first element.
-    static func spoken(_ phase: Phase) -> String? {
+    /// `keyBar`: the run has the key bar in place of the side keys (`AppModel.keyBarApplies`).
+    static func spoken(_ phase: Phase, keyBar: Bool = false) -> String? {
         switch phase {
         case .running(.normal):
-            String(localized: "Android is running. The side keys on the screen edge have Back, Home and Settings.")
+            if keyBar {
+                String(localized: "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings and Power.")
+            } else {
+                String(localized: "Android is running. The side keys on the screen edge have Back, Home and Settings.")
+            }
         case .running(.recovery):
-            String(localized: "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings.")
+            if keyBar {
+                String(localized: "Recovery is running. The keys at the bottom of the screen have Up and Down to move, Power to choose, and Settings.")
+            } else {
+                String(localized: "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings.")
+            }
         case .home, .booting, .failed:
             nil
         }
@@ -165,6 +174,13 @@ struct RootView: View {
         // Toggles take the jade accent too, not the system green.
         .tint(Color.accentColor)
         .animation(.easeInOut(duration: 0.4), value: model.phase)
+        // The key bar follows VoiceOver and the run (`AppModel+KeyBar.swift`).
+        .task { model.followVoiceOver() }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+            model.followVoiceOver()
+        }
+        .onChange(of: model.phase) { model.followRunForKeyBar() }
+        .onChange(of: model.keyBarShown) { model.syncKeyBarShowing() }
         // A new screen replaces the old one under VoiceOver's cursor: it
         // starts again at the top, and hears what the run now is.
         .onChange(of: model.phase) { _, phase in

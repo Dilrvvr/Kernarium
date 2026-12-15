@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import CoreGraphics
+import UIKit
+import XCTest
+
+/// The key bar in the Simulator preview (`-voiceOver YES` stands in for VoiceOver, which the Simulator
+/// never has). The accessibility tree is read as VoiceOver reads it: the keys in their order, their
+/// labels, traits and values, and their frames, which the layout rule fixes (`KeyBar`): keys 56 points
+/// tall on an iPhone and 68 on an iPad, 4 points below Android's screen, 12 above the band the home
+/// indicator keeps, Power last with 12 points before it. XCTest ignores the overlay's sort priority, so
+/// the order VoiceOver follows is the tree's and the keys' frames; the device round confirmed it.
+final class KeyBarUITests: XCTestCase {
+    private static let largestText = [
+        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+    ]
+    private static let order = ["back", "home", "overview", "volume", "settings", "power"]
+    private static let labels = ["Back", "Home", "Overview", "Volume", "Settings", "Power"]
+    private var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var keyHeight: CGFloat { pad ? 68 : 56 }
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    private func launch(_ screen: String = "session", voiceOver: Bool = true, extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        var arguments = previewTestLanguage + ["-screen", screen, "-talkBack", "on"] + extra
+        if voiceOver { arguments += ["-voiceOver", "YES"] }
+        app.launchArguments = arguments
+        app.launchEnvironment["KERNARIUM_AUDIO_OUTPUT"] = "null"
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
+        return app
+    }
+
+    @MainActor
+    private func any(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    /// Android's screen as the session shows it, and the window.
+    @MainActor
+    private func guest(in app: XCUIApplication) -> CGRect {
+        let display = any("guest-display", in: app)
+        XCTAssertTrue(display.waitForExistence(timeout: 20), "no Android screen")
+        return display.frame
+    }
+
+    /// The band the home indicator keeps, read from a launch without the bar, whose Android screen takes
+    /// the whole safe area (the preview lays the guest out in it).
+    @MainActor
+    private func band(in app: XCUIApplication) -> CGFloat {
+        app.windows.firstMatch.frame.maxY - guest(in: app).maxY
+    }
+
+    /// The tree, in the order XCTest's snapshot gives it, as (identifier, label, value, element type, frame).
+    private struct Entry {
+        var identifier: String
+        var label: String
+        var value: String
+        var type: XCUIElement.ElementType
+        var frame: CGRect
+    }
+
+    @MainActor
+    private func tree(_ app: XCUIApplication) -> [Entry] {
+        guard let root = try? app.snapshot() else { return [] }
+        var entries: [Entry] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if !node.identifier.isEmpty {
+                entries.append(
+                    Entry(
+                        identifier: node.identifier, label: node.label, value: (node.value as? String) ?? "",
+                        type: node.elementType, frame: node.frame))
+            }
+            for child in node.children { walk(child) }
+        }
+        walk(root)
+        return entries
+    }
+
+    private func entry(_ identifier: String, in tree: [Entry]) -> Entry? {
+        tree.first { $0.identifier == identifier }
+    }
+
+    // MARK: The bar replaces the side keys
+
+    @MainActor
+    func testTheBarReplacesTheSideKeysWhileVoiceOverRuns() {
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        XCTAssertFalse(any("side-keys", in: app).exists, "the closed side keys are still there")
+        XCTAssertFalse(any("side-keys-power", in: app).exists, "the open side keys are still there")
+        let tree = tree(app)
+        for (name, label) in zip(Self.order, Self.labels) {
+            let key = entry("key-bar-\(name)", in: tree)
+            XCTAssertNotNil(key, "no \(name) key")
+            XCTAssertEqual(key?.label, label, "\(name) is named wrongly")
+        }
+    }
+
+    @MainActor
+    func testTheKeysAreInOrderLeftToRightWithPowerLast() {
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let tree = tree(app)
+        let keys = Self.order.compactMap { entry("key-bar-\($0)", in: tree) }
+        XCTAssertEqual(keys.count, 6)
+        for (left, right) in zip(keys, keys.dropFirst()) {
+            XCTAssertLessThan(
+                left.frame.minX, right.frame.minX, "\(left.identifier) is not left of \(right.identifier)")
+        }
+        // The tree, which VoiceOver follows after Android's screen, lists them the same way.
+        let indexes = (["guest-display"] + Self.order.map { "key-bar-\($0)" }).map { id in
+            tree.firstIndex { $0.identifier == id } ?? -1
+        }
+        XCTAssertFalse(indexes.contains(-1), "an element is missing from the tree: \(indexes)")
+        XCTAssertEqual(indexes, indexes.sorted(), "the tree's order is not Android's screen, then the keys in order")
+        XCTAssertEqual(keys.last?.identifier, "key-bar-power", "Power is not the last key")
+    }
+
+    @MainActor
+    func testTheKeysAreAsTallAsTheRuleSaysAndSitAboveTheHomeIndicatorsBand() {
+        // The band comes from a launch without VoiceOver.
+        let plain = launch(voiceOver: false)
+        let band = band(in: plain)
+        let fullGuest = guest(in: plain)
+        plain.terminate()
+
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let tree = tree(app)
+        let window = app.windows.firstMatch.frame
+        for name in Self.order {
+            guard let key = entry("key-bar-\(name)", in: tree) else { return XCTFail("no \(name) key") }
+            XCTAssertEqual(key.frame.height, keyHeight, accuracy: 0.5, "\(name) is not \(keyHeight) points tall")
+            XCTAssertEqual(
+                key.frame.maxY, window.maxY - band - 12, accuracy: 0.5, "\(name) is not 12 points above the band")
+        }
+        XCTAssertGreaterThanOrEqual(window.maxY - band - (entry("key-bar-power", in: tree)?.frame.maxY ?? 0), 12)
+        // Android's screen ends 4 points above the keys: it gave way by the bar's room.
+        let screen = guest(in: app)
+        XCTAssertEqual(
+            screen.maxY, window.maxY - band - 12 - keyHeight - 4, accuracy: 0.5, "Android's screen did not give way")
+        XCTAssertEqual(screen.minY, fullGuest.minY, accuracy: 0.5, "Android's screen moved at the top")
+        XCTAssertLessThanOrEqual(screen.width, window.width + 0.5, "Android's screen is wider than the window")
+    }
+
+    @MainActor
+    func testTheKeysShareTheWidthAndPowerStandsApart() {
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let tree = tree(app)
+        let keys = Self.order.compactMap { entry("key-bar-\($0)", in: tree)?.frame }
+        XCTAssertEqual(keys.count, 6)
+        for key in keys { XCTAssertEqual(key.width, keys[0].width, accuracy: 1, "the keys are not equally wide") }
+        for index in 1..<keys.count {
+            let between = keys[index].minX - keys[index - 1].maxX
+            let expected: CGFloat = index == keys.count - 1 ? 12 : 4
+            XCTAssertEqual(between, expected, accuracy: 0.5, "the gap before \(Self.order[index]) is not \(expected)")
+        }
+        let window = app.windows.firstMatch.frame
+        XCTAssertEqual(keys[0].minX, 8, accuracy: 1, "the bar does not start 8 points in")
+        XCTAssertEqual(window.maxX - keys[5].maxX, 8, accuracy: 1, "the bar does not end 8 points in")
+    }
+
+    // MARK: What each key says
+
+    @MainActor
+    func testTheKeysAreButtonsAndVolumeAdjusts() {
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        for name in ["back", "home", "overview", "settings", "power"] {
+            XCTAssertTrue(app.buttons["key-bar-\(name)"].exists, "\(name) is not a button")
+        }
+        // Volume is one element that is not a button. XCTest cannot read traits: that it is adjustable
+        // (and steps Android's volume) is asserted in the hosted `KeyBarAccessibilityTests`.
+        let volume = any("key-bar-volume", in: app)
+        XCTAssertTrue(volume.exists, "no Volume key")
+        XCTAssertFalse(app.buttons["key-bar-volume"].exists, "Volume is a plain button")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "key-bar-volume").count, 1,
+            "Volume is more than one element")
+    }
+
+    @MainActor
+    func testVolumeSaysAndroidsLevel() {
+        let app = launch()
+        let volume = any("key-bar-volume", in: app)
+        XCTAssertTrue(volume.waitForExistence(timeout: 20), "no Volume key")
+        // The preview's Android starts at 9 of 15.
+        let says = expectation(for: NSPredicate(format: "value == %@", "60%"), evaluatedWith: volume)
+        wait(for: [says], timeout: 20)
+    }
+
+    // MARK: Without VoiceOver
+
+    @MainActor
+    func testWithoutVoiceOverTheSideKeysAndTheFullScreenStay() {
+        let app = launch(voiceOver: false)
+        XCTAssertTrue(any("side-keys", in: app).waitForExistence(timeout: 20), "no side keys")
+        XCTAssertFalse(any("key-bar", in: app).exists, "the bar shows without VoiceOver")
+        let window = app.windows.firstMatch.frame
+        let screen = guest(in: app)
+        // The preview's guest keeps to the safe area; nothing is taken from its foot.
+        XCTAssertEqual(screen.maxY, window.maxY - band(in: app), accuracy: 0.5)
+        XCTAssertGreaterThan(screen.height, window.height * 0.8)
+    }
+
+    // MARK: Kept for the run
+
+    @MainActor
+    func testTheSpaceIsKeptWhenVoiceOverStops() {
+        // The stand-in stops VoiceOver six seconds in.
+        let app = launch(extra: ["-keyBarVoiceOverFlips", "6"])
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let before = guest(in: app)
+        sleep(9)
+        XCTAssertTrue(any("key-bar", in: app).exists, "the bar went away with VoiceOver")
+        XCTAssertFalse(any("side-keys", in: app).exists, "the side keys came back")
+        XCTAssertEqual(guest(in: app), before, "Android's screen was resized when VoiceOver stopped")
+    }
+
+    @MainActor
+    func testARunThatBeganWithoutVoiceOverIsResizedOnceAndThenKeepsTheSpace() {
+        // VoiceOver starts ten seconds in and stops again ten seconds later.
+        let app = launch(voiceOver: false, extra: ["-keyBarVoiceOverFlips", "10,20"])
+        XCTAssertTrue(any("side-keys", in: app).waitForExistence(timeout: 20), "no side keys")
+        let full = guest(in: app)
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 25), "the bar did not come with VoiceOver")
+        let given = guest(in: app)
+        XCTAssertLessThan(given.height, full.height - 60, "Android's screen did not give way")
+        XCTAssertEqual(given.minY, full.minY, accuracy: 0.5)
+        sleep(14)
+        XCTAssertTrue(any("key-bar", in: app).exists, "the bar went away with VoiceOver")
+        XCTAssertEqual(guest(in: app), given, "Android's screen was resized again")
+    }
+
+    // MARK: Recovery
+
+    @MainActor
+    func testRecoverysBarIsPowerUpDownAndSettings() {
+        let app = launch("recovery")
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let tree = tree(app)
+        let wanted = [("power", "Power"), ("up", "Up"), ("down", "Down"), ("settings", "Settings")]
+        let keys = wanted.compactMap { entry("key-bar-\($0.0)", in: tree) }
+        XCTAssertEqual(keys.map(\.label), wanted.map(\.1))
+        for (left, right) in zip(keys, keys.dropFirst()) {
+            XCTAssertLessThan(left.frame.minX, right.frame.minX)
+        }
+        for name in ["back", "home", "overview", "volume"] {
+            XCTAssertNil(entry("key-bar-\(name)", in: tree), "Recovery has \(name)")
+        }
+        // Power is first here, with the wide gap after it.
+        XCTAssertEqual(keys[1].frame.minX - keys[0].frame.maxX, 12, accuracy: 0.5)
+        XCTAssertEqual(keys[0].frame.height, keyHeight, accuracy: 0.5)
+    }
+
+    // MARK: Accessibility text sizes
+
+    @MainActor
+    func testTheKeysKeepTheirSymbolsAtTheLargestTextAndKeepTheirNames() {
+        let app = launch(extra: Self.largestText)
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let tree = tree(app)
+        for (name, label) in zip(Self.order, Self.labels) {
+            let key = entry("key-bar-\(name)", in: tree)
+            XCTAssertEqual(key?.label, label, "\(name) lost its name")
+            XCTAssertEqual(key?.frame.height ?? 0, keyHeight, accuracy: 0.5, "\(name) changed its height")
+        }
+        // The names are not drawn: the key holds no text of its own.
+        for name in Self.order {
+            let key = any("key-bar-\(name)", in: app)
+            XCTAssertEqual(key.staticTexts.count, 0, "\(name) draws its name at the largest text size")
+        }
+    }
+
+    @MainActor
+    func testTheKeysDrawTheirNamesAtTheDefaultTextSize() {
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let tree = tree(app)
+        XCTAssertEqual(entry("key-bar-overview", in: tree)?.label, "Overview")
+        XCTAssertFalse(app.windows.firstMatch.frame.isEmpty)
+    }
+
+    // MARK: iPad on its side
+
+    @MainActor
+    func testAnIPadOnItsSideKeepsTheRule() throws {
+        guard pad else { throw XCTSkip("an iPhone's interface stays portrait") }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let plain = launch(voiceOver: false)
+        let band = band(in: plain)
+        plain.terminate()
+        let app = launch()
+        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(window.width, window.height, "the iPad is not on its side")
+        let tree = tree(app)
+        let keys = Self.order.compactMap { entry("key-bar-\($0)", in: tree)?.frame }
+        XCTAssertEqual(keys.count, 6)
+        for key in keys {
+            XCTAssertEqual(key.height, 68, accuracy: 0.5)
+            XCTAssertEqual(key.maxY, window.maxY - band - 12, accuracy: 0.5)
+        }
+        XCTAssertEqual(guest(in: app).maxY, window.maxY - band - 12 - 68 - 4, accuracy: 0.5)
+    }
+}

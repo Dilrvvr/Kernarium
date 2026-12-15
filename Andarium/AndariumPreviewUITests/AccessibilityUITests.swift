@@ -10,10 +10,12 @@ let previewTestLanguage = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
 /// inner display) they are closed until touched, as `side-keys`. A folding iPhone's cover holds them in a
 /// column and its standing deck in a row, both always open: Power's `side-keys-power` is there, and no closed
 /// keys to touch, drag or name an edge by. Power also names the keys of an edge once they are opened, so it
-/// alone says nothing of the layout.
+/// alone says nothing of the layout. While VoiceOver runs, a display that is not a fold shows the key bar
+/// instead (`key-bar`: Back, Home, Overview, Volume, Settings and Power in a row below Android's screen).
 enum SessionKeys {
     case closed(XCUIElement)
     case alwaysOpen
+    case bar
 
     /// What the display is expected to do, from what the harness states and not from what the session draws, so
     /// that a layout that comes out wrong fails instead of being read as the other. Every device but the
@@ -61,6 +63,7 @@ extension XCTestCase {
     func sessionKeys(in app: XCUIApplication, timeout: TimeInterval = 90, file: StaticString = #filePath, line: UInt = #line) -> SessionKeys? {
         let closed = app.descendants(matching: .any)["side-keys"]
         let power = app.descendants(matching: .any)["side-keys-power"]
+        let bar = app.descendants(matching: .any)["key-bar"]
         let expected = SessionKeys.expected
         if let mismatch = SessionKeys.poseMismatch(in: app) {
             XCTFail(mismatch, file: file, line: line)
@@ -68,6 +71,7 @@ extension XCTestCase {
         }
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
+            if bar.exists { return .bar }
             if closed.exists {
                 XCTAssertNotEqual(expected, .alwaysOpen, "the keys are closed where this pose holds them in an open rail", file: file, line: line)
                 return .closed(closed)
@@ -495,25 +499,23 @@ final class AccessibilityUITests: XCTestCase {
 
     @MainActor
     func testTheCardNamesTheEdgeTheKeysAreOn() {
-        // How the display lays the keys out decides what the way back names.
+        // While VoiceOver runs the keys are the bar under Android's screen, and the way back names
+        // it. A display that folds keeps the side keys, which name an edge, or none (`KeyBarUITests`
+        // holds the bar's own words).
         let probe = launch("session")
         let layout = sessionKeys(in: probe)
         XCTAssertNotNil(layout, "the session did not start")
         probe.terminate()
         if case .alwaysOpen? = layout {
-            // A column or a row on no edge: the way back names none.
             let wayBack = "To come back to VoiceOver, touch the side keys."
             let app = launch("session", "-voiceOver", "YES")
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", wayBack))
                 .firstMatch.waitForExistence(timeout: 20), "the card does not give the way back without an edge")
             return
         }
-        var app = launch("session", "-voiceOver", "YES")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "side keys on the right edge"))
-            .firstMatch.waitForExistence(timeout: 20), "the card does not name the right edge")
-        app = launch("session-closed-left", "-voiceOver", "YES")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "side keys on the left edge"))
-            .firstMatch.waitForExistence(timeout: 20), "the card does not name the left edge")
+        let app = launch("session", "-voiceOver", "YES")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "touch the keys at the bottom of the screen"))
+            .firstMatch.waitForExistence(timeout: 20), "the card does not name the bar")
     }
 
     /// The footer under the switch is one sentence and gives no way back.
