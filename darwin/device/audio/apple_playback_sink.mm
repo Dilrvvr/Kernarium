@@ -1073,6 +1073,18 @@ public:
             return PlaybackEnqueueResult::retry;
         std::uint64_t ticket {};
         @try {
+#if TARGET_OS_IPHONE
+            // The player a thread has may still hold the slot's buffer, of a
+            // period that was dropped since.
+            if (resumption_ != nullptr) {
+                AVAudioPCMBuffer* const fresh = [[AVAudioPCMBuffer alloc]
+                    initWithPCMFormat:format_
+                        frameCapacity:periodFrames_];
+                if (fresh == nil)
+                    return PlaybackEnqueueResult::discarded;
+                selected->buffer = fresh;
+            }
+#endif
             selected->buffer.frameLength = selected->buffer.frameCapacity;
             auto* audioBuffer = selected->buffer.mutableAudioBufferList;
             if (audioBuffer == nullptr || audioBuffer->mNumberBuffers != 1 ||
@@ -1157,12 +1169,14 @@ public:
             serviceRest();
 #if TARGET_OS_IPHONE
             serviceHeldStart();
+            muteIfStillInterrupted();
             // A resumption in flight owns the engine: a configuration change
             // it provokes is acted on once it has ended.
             const bool settled = resumption_ == nullptr;
-            // The queue of media paused with its engine stays whole through a
-            // change, and nothing starts before the hold ends.
-            const bool keepsQueue = frozen_;
+            // The queue of held media, and of media paused with its engine,
+            // stays whole through a change, and nothing starts before the hold
+            // ends.
+            const bool keepsQueue = frozen_ || held_;
 #else
             const bool settled = true;
             constexpr bool keepsQueue = false;
@@ -1185,9 +1199,13 @@ public:
                 [engine_ stop];
                 // A muted sink's periods belong to the mute clock.
                 if (!mutedNow()) {
-                    if (keepsQueue)
+                    if (keepsQueue) {
+#if TARGET_OS_IPHONE
+                        // Its engine is stopped: the hold's end starts it.
+                        frozen_ = true;
+#endif
                         parked_ = true;
-                    else if (keepsAhead)
+                    } else if (keepsAhead)
                         abortPendingKeepingAhead();
                     else
                         abortPending();
@@ -1321,6 +1339,11 @@ public:
 
     void hold(bool held) noexcept override
     {
+#if TARGET_OS_IPHONE
+        // Each Pause gives the Play that ends it the full count of starts.
+        if (held && !held_)
+            heldStarts_ = 0;
+#endif
         held_ = held;
         if (!configured_ || !running_)
             return;
@@ -2042,10 +2065,20 @@ private:
         } @catch (NSException*) {
         }
         frozen_ = true;
-        heldStarts_ = 0;
         state_->underruns.forget();
         restartWatch_.retire();
         say("Audio engine paused: the held media is paused\n");
+    }
+
+    /* An interruption that came while the output was paused, or while a start
+     * had the engine, found nothing to mute (refresh). If it still holds once
+     * the output is the stream's again, the periods would wait on a player
+     * that plays nothing: mute now. */
+    void muteIfStillInterrupted()
+    {
+        if (interrupted_ && !muted_ && running_ && !faulted_ &&
+            resumption_ == nullptr && effective_ != BackgroundMode::paused)
+            enterMute();
     }
 
     /* The held pause's turn of the device thread, after what the turn changed:
@@ -2098,6 +2131,17 @@ private:
         const bool changed = notifications_->configurationChanged.load(
             std::memory_order_acquire);
         collectResumption();
+        const HeldStartReport report {
+            .result = result,
+            .interrupted = interruptedSince || mutedNow(),
+            .paused = effective_ == BackgroundMode::paused,
+            .cancelled = cancelled,
+            .heldAgain = held_ || !running_,
+            .changed = changed,
+            .claimed = claim_.good(),
+            .raised = raised,
+            .starts = heldStarts_,
+        };
         if (mutedNow()) {
             // The queue is the mute clock's: nothing the thread started plays.
             haltOutput();
@@ -2108,29 +2152,28 @@ private:
         }
         if (!mayPlay) {
             // A command that keeps the paused media, as a stop does, keeps
-            // its engine paused too.
-            frozen_ = !mutedNow() && held_ &&
-                OutputRest::armed(effective_, mediaPaused_);
+            // its engine paused too. The card may have been confirmed since
+            // the last look, which a command does not wait for.
+            const bool failed = result == ResumeResult::engineFailed;
+            const bool keeps = failed && heldFailureKeeps(report);
+            const bool confirmed =
+                background_ && background_->mediaPaused();
+            frozen_ = !mutedNow() &&
+                (keeps ||
+                    (held_ && OutputRest::armed(effective_, confirmed)));
             if (frozen_) {
                 @try {
                     [engine_ pause];
                 } @catch (NSException*) {
                 }
             }
-            if (result == ResumeResult::engineFailed)
+            if (failed && !keeps)
                 failRecovery(interruptedSince, raised);
+            else
+                restartWatch_.retire();
             return;
         }
-        const auto action = heldStartDone({
-            .result = result,
-            .interrupted = interruptedSince || mutedNow(),
-            .paused = effective_ == BackgroundMode::paused,
-            .cancelled = cancelled,
-            .heldAgain = held_ || !running_,
-            .changed = changed,
-            .claimed = claim_.good(),
-            .starts = heldStarts_,
-        });
+        const auto action = heldStartDone(report);
         switch (action) {
         case HeldStartAction::play:
             playHeld();
@@ -2138,9 +2181,11 @@ private:
         case HeldStartAction::stay:
             // An engine that did not start is still owed to the hold's end.
             frozen_ = !engine_.isRunning;
+            restartWatch_.retire();
             break;
         case HeldStartAction::halt:
             haltOutput();
+            restartWatch_.retire();
             break;
         case HeldStartAction::applyPause:
         case HeldStartAction::again:

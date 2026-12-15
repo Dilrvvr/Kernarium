@@ -602,60 +602,84 @@ void onlyAConfirmedPausePausesTheEngine()
         "a thread owns the engine");
 }
 
-// A start made when a hold ends plays only if nothing moved while it was made.
+// A start made when a hold ends plays only if nothing moved while it was made,
+// and whatever it found, the stream is left with something that goes on: a
+// player, an owner of the output, another start within the bound, a bounded
+// wait, or a failure.
 void aHeldStartPlaysOnlyWhatIsStillWanted()
 {
-    const auto done = [](auto change) {
-        HeldStartReport report;
-        change(report);
-        return heldStartDone(report);
-    };
-    require(done([](auto&) {}) == HeldStartAction::play, "nothing moved");
-    require(done([](auto& r) { r.result = ResumeResult::engineFailed;
-                r.interrupted = r.paused = r.heldAgain = true; }) ==
-            HeldStartAction::fail,
-        "an engine that would not start fails whatever came meanwhile");
-    require(done([](auto& r) { r.interrupted = true; r.paused = true; }) ==
-            HeldStartAction::halt,
-        "an interruption owns the output");
-    require(done([](auto& r) { r.paused = true; r.heldAgain = true; }) ==
-            HeldStartAction::applyPause,
-        "a quiesced guest's output stops");
+    require(maximumHeldStarts == 3, "three starts, then the wait");
+    using Action = HeldStartAction;
     for (const auto result : {ResumeResult::ready, ResumeResult::noRoute,
-             ResumeResult::sessionRefused, ResumeResult::superseded}) {
-        require(done([&](auto& r) {
-            r.result = result;
-            r.heldAgain = true;
-        }) == HeldStartAction::stay,
-            "a second Pause or a stop keeps the media where it is");
+             ResumeResult::sessionRefused, ResumeResult::superseded,
+             ResumeResult::engineFailed}) {
+        for (unsigned flags = 0; flags < 128U; ++flags) {
+            for (int starts = 0; starts <= maximumHeldStarts + 1; ++starts) {
+                const HeldStartReport r {
+                    .result = result,
+                    .interrupted = (flags & 1U) != 0,
+                    .paused = (flags & 2U) != 0,
+                    .cancelled = (flags & 4U) != 0,
+                    .heldAgain = (flags & 8U) != 0,
+                    .changed = (flags & 16U) != 0,
+                    .claimed = (flags & 32U) == 0,
+                    .raised = (flags & 64U) != 0,
+                    .starts = starts,
+                };
+                const auto action = heldStartDone(r);
+                const bool failed = result == ResumeResult::engineFailed;
+                const bool keeps = r.heldAgain && !r.raised &&
+                    !r.interrupted && !r.paused;
+                require((action == Action::fail) == (failed && !keeps),
+                    "an engine that would not start fails the output, except "
+                    "behind media paused again");
+                require(!failed || action == Action::fail ||
+                        action == Action::stay,
+                    "and behind that nothing else is done");
+                require((action != Action::again &&
+                            action != Action::followChange) ||
+                        starts < maximumHeldStarts,
+                    "another start is made only within the bound");
+                const bool owned =
+                    r.interrupted || r.paused || r.heldAgain;
+                require((action == Action::play) ==
+                        (result == ResumeResult::ready && !owned &&
+                            !r.cancelled && r.claimed && !r.changed),
+                    "only a start that found everything as it was decided on "
+                    "plays");
+                if (failed)
+                    continue;
+                if (r.interrupted) {
+                    require(action == Action::halt,
+                        "an interruption owns the output");
+                } else if (r.paused) {
+                    require(action == Action::applyPause,
+                        "a quiesced guest's output stops");
+                } else if (r.heldAgain) {
+                    require(action == Action::stay,
+                        "a second Pause or a stop keeps the media where it is");
+                } else if (result == ResumeResult::sessionRefused) {
+                    require(action == Action::waitForSession,
+                        "another app holds the session");
+                } else if (result == ResumeResult::noRoute) {
+                    require(action == Action::waitForRoute, "no route yet");
+                } else if (result == ResumeResult::superseded ||
+                    r.cancelled || !r.claimed) {
+                    require(action == (starts < maximumHeldStarts
+                                    ? Action::again
+                                    : Action::waitForSession),
+                        "a decision that moved is taken again, and not for "
+                        "ever");
+                } else if (r.changed) {
+                    require(action == (starts < maximumHeldStarts
+                                    ? Action::followChange
+                                    : Action::waitForRoute),
+                        "a change of the route is followed by another start, "
+                        "and a route that keeps moving is waited for");
+                }
+            }
+        }
     }
-    require(done([](auto& r) { r.result = ResumeResult::sessionRefused; }) ==
-            HeldStartAction::waitForSession,
-        "another app holds the session");
-    require(done([](auto& r) { r.result = ResumeResult::noRoute; }) ==
-            HeldStartAction::waitForRoute,
-        "no route yet");
-    for (int starts = 1; starts <= maximumHeldStarts; ++starts) {
-        const auto moved = starts < maximumHeldStarts
-            ? HeldStartAction::again
-            : HeldStartAction::waitForSession;
-        require(done([&](auto& r) {
-            r.result = ResumeResult::superseded;
-            r.starts = starts;
-        }) == moved, "a decision that moved is taken again, and not for ever");
-        require(done([&](auto& r) { r.claimed = false; r.starts = starts; }) ==
-                moved,
-            "a session that moved is asked for again");
-        require(done([&](auto& r) { r.cancelled = true; r.starts = starts; }) ==
-                moved,
-            "a pause that came and went gave the thread up");
-    }
-    require(done([](auto& r) { r.changed = true; }) ==
-            HeldStartAction::followChange,
-        "a change of the route is dealt with first");
-    require(done([](auto& r) { r.changed = true; r.starts = 2; }) ==
-            HeldStartAction::play,
-        "a route that keeps changing does not keep the media silent");
 }
 
 } // namespace

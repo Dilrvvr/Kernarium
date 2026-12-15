@@ -365,6 +365,8 @@ struct HeldStartReport final {
     bool changed {};
     // The session the thread took is still good.
     bool claimed {true};
+    // The engine that would not start raised, which is terminal.
+    bool raised {};
     // Starts made since the hold ended, this one included.
     int starts {1};
 };
@@ -390,12 +392,23 @@ enum class HeldStartAction : std::uint8_t {
 // Starts after which a hold's end waits for the output instead of trying on.
 inline constexpr int maximumHeldStarts = 3;
 
+/* An engine that would not start behind media that is paused again, or a
+ * stream that stopped, has nothing to play: the queue stays, and the next end
+ * of the hold starts again. Anything else fails the output. */
+[[nodiscard]] constexpr bool heldFailureKeeps(
+    const HeldStartReport& report) noexcept
+{
+    return report.heldAgain && !report.raised && !report.interrupted &&
+        !report.paused;
+}
+
 [[nodiscard]] constexpr HeldStartAction heldStartDone(
     const HeldStartReport& report) noexcept
 {
-    // An engine that would not start fails the output whatever came meanwhile.
-    if (report.result == ResumeResult::engineFailed)
-        return HeldStartAction::fail;
+    if (report.result == ResumeResult::engineFailed) {
+        return heldFailureKeeps(report) ? HeldStartAction::stay
+                                        : HeldStartAction::fail;
+    }
     if (report.interrupted)
         return HeldStartAction::halt;
     if (report.paused)
@@ -418,10 +431,13 @@ inline constexpr int maximumHeldStarts = 3;
             ? HeldStartAction::again
             : HeldStartAction::waitForSession;
     }
-    // A second change in a row is that of a route that keeps moving: the
-    // output plays, and the change is handled as one that came while it played.
-    if (report.changed && report.starts == 1)
-        return HeldStartAction::followChange;
+    // A route that keeps moving is waited for, as a missing one is: following
+    // the change after the last start would start on the device thread.
+    if (report.changed) {
+        return report.starts < maximumHeldStarts
+            ? HeldStartAction::followChange
+            : HeldStartAction::waitForRoute;
+    }
     return HeldStartAction::play;
 }
 
