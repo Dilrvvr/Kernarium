@@ -3016,35 +3016,49 @@ void pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp()
 /* Whether another app plays is a question to the system's audio daemon, a
  * round trip on the device thread. Ordinary periods decide nothing by it, so
  * they ask it nothing, in front and in the media mode, however many turns
- * the device thread takes. */
+ * the device thread takes. A stream whose route is late to come is muted for a
+ * while and asks at the mute's poll (aMuteAsksTheSessionOnlyAtItsPoll): such a
+ * window is not an ordinary one, and is taken again with a new stream. */
 void ordinaryPeriodsAskTheSessionNothing()
 {
     for (const auto mode : {BackgroundMode::front, BackgroundMode::media}) {
         const std::string name =
             mode == BackgroundMode::media ? "media mode" : "front";
-        routeComesBack();
-        otherAudioPlaying = false;
-        const auto background = std::make_shared<AudioBackground>();
-        background->setMode(mode);
-        Stream stream(background);
-        check(stream.open(), (name + ": the stream opens").c_str());
-        (void)stream.window(500ms, 500ms);
-        const auto mark = hintQueries.load();
-        const auto begun = std::chrono::steady_clock::now();
-        const auto seen = stream.window(0ms, 3000ms);
-        const auto queries = hintQueries.load() - mark;
-        const auto seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - begun).count();
-        char rate[32];
-        std::snprintf(rate, sizeof(rate), "%.1f", queries / seconds);
-        check(seen.playing() && queries == 0,
-            (name + ": ordinary periods ask the session nothing").c_str(),
-            std::to_string(queries) + " queries (" + rate + " a second) over " +
-                std::to_string(seen.completed) + " periods");
-        stream.close();
-        stream.settleRelease();
-        background->setMode(BackgroundMode::front);
-        stream.idle(200ms);
+        bool measured = false;
+        for (int attempt = 0; attempt < 3 && !measured; ++attempt) {
+            routeComesBack();
+            otherAudioPlaying = false;
+            StderrCapture lines;
+            const auto background = std::make_shared<AudioBackground>();
+            background->setMode(mode);
+            Stream stream(background);
+            check(stream.open(), (name + ": the stream opens").c_str());
+            (void)stream.window(500ms, 500ms);
+            const auto mark = hintQueries.load();
+            const auto begun = std::chrono::steady_clock::now();
+            const auto seen = stream.window(0ms, 3000ms);
+            const auto queries = hintQueries.load() - mark;
+            const auto seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - begun).count();
+            const bool muted =
+                StderrCapture::count(lines.peek(), "Audio muted") != 0;
+            stream.close();
+            stream.settleRelease();
+            background->setMode(BackgroundMode::front);
+            stream.idle(200ms);
+            if (muted)
+                continue;
+            measured = true;
+            char rate[32];
+            std::snprintf(rate, sizeof(rate), "%.1f", queries / seconds);
+            check(seen.playing() && queries == 0,
+                (name + ": ordinary periods ask the session nothing").c_str(),
+                std::to_string(queries) + " queries (" + rate +
+                    " a second) over " + std::to_string(seen.completed) +
+                    " periods");
+        }
+        if (!measured)
+            check(false, (name + ": a window with no mute was measured").c_str());
     }
 }
 
