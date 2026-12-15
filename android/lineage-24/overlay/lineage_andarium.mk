@@ -743,7 +743,8 @@ PRODUCT_PACKAGES += kernarium_image_reader
 # wants the largest point to use at least 60% of the capacity): 3840x2160 at 13
 # frames per second is 107827200 luma samples per second for the encoders, which
 # state 108000000, and 3840x2160 at 30 frames per second is 248832000 for the
-# decoders, which state half as much again, 373248000. A decoder keeps
+# decoders, which state 400000000: two 3840x2160 streams at 24 frames per second
+# (398131200) run at once, and the largest point uses 62% of it. A decoder keeps
 # its pool of decoded pictures in the guest's 8 GiB, about 0.9 GiB for a 4K
 # stream, so four decoders may run at once where the encoders allow eight. The
 # extended policy adds the calls the service's seccomp policy lacks for the V4L2
@@ -763,7 +764,7 @@ PRODUCT_VENDOR_PROPERTIES += \
     ro.vendor.v4l2_codec2.decoder.supported.hevc=true \
     ro.vendor.v4l2_codec2.decoder.supported.vp9=true \
     ro.vendor.v4l2_codec2.decode_concurrent_instances=4 \
-    ro.vendor.v4l2_codec2.video_decode_pixel_rate=373248000
+    ro.vendor.v4l2_codec2.video_decode_pixel_rate=400000000
 
 PRODUCT_PACKAGE_OVERLAYS += device/kernarium/andarium/overlay
 

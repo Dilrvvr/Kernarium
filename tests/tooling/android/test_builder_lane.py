@@ -10949,7 +10949,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         )
                     }
                 },
-                "above the decode pixel rate capacity 373248000",
+                "above the decode pixel rate capacity 400000000",
             ),
             (
                 "video-decoder-points-far-below-capacity-cause",
@@ -10960,7 +10960,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         )
                     }
                 },
-                "below 60% of the capacity 373248000",
+                "below 60% of the capacity 400000000",
             ),
             (
                 "video-pixel-rate-property-cause",
@@ -10980,7 +10980,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "ro.vendor.v4l2_codec2.video_decode_pixel_rate": "1000",
                     }
                 },
-                "lacks ro.vendor.v4l2_codec2.video_decode_pixel_rate=373248000",
+                "lacks ro.vendor.v4l2_codec2.video_decode_pixel_rate=400000000",
             ),
             (
                 "video-codec-list-lacks-hevc-decoder-cause",
