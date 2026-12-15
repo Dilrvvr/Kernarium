@@ -545,7 +545,8 @@ test device. A release is qualified with every row of the list except the
   on one connected test device, a fresh test guest at a time on the installed
   Andarium build, under the device lease and at thermal state nominal, which
   after a guest ended it must have read for at least ten minutes without a break
-  (a run may raise that hold, never lower it); a guest serves a bounded time and
+  (a run may raise that hold, never lower it), and again reads nominal as the
+  launch is prepared, or holds again; a guest serves a bounded time and
   the rest of its row continues in a new one. The run needs a lease command and
   a thermal command, and gives the device nothing more once the lease is lost. A Mac folder and a device folder merge into the release
   verdict. A row the device cannot take (lease, locked, too warm, a system

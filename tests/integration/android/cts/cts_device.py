@@ -7,7 +7,8 @@ guest of its own (never the ordinary virtual machine) by the harness settings
 of tests/integration/support/andarium.py. The campaign's worker holds the
 device lease for as long as it runs, checks before every guest that the device
 is unlocked, has a free report slot and is at thermal state nominal (after a
-guest ended, held without a break for NOMINAL_HOLD_SECONDS), launches the
+guest ended, held without a break for NOMINAL_HOLD_SECONDS, and read nominal
+again as the launch is prepared, or held again), launches the
 installed build, reaches the guest's adbd through a loopback tunnel on the
 shared adb server, and ends the guest with its test guest erased on every path.
 A row the device cannot take is NOT RUN, with the reason (DeviceUnavailable).
@@ -373,6 +374,10 @@ class DeviceControl:
         # Whether a guest ended since the device last held nominal for the
         # spec's hold: then the next boot waits for the hold.
         self.cooling = False
+        # Whether the hold just completed is for the guest being prepared: the
+        # check made right before its launch keeps it only while the device
+        # still reads nominal.
+        self.hold_completed = False
         self._redact: Any = None
 
     @property
@@ -687,15 +692,21 @@ class DeviceGuest(cts_guest.Guest):
     def wait_unlocked(self, stop: threading.Event) -> None:
         wait_unlocked(self.control, self.spec, stop)
 
-    def wait_cool(self, stop: threading.Event) -> None:
+    def wait_cool(self, stop: threading.Event, *, final: bool = False) -> None:
         """At most one boot in `boot_gap_seconds`, and none unless the device is
         at nominal. After a guest ended it must have read nominal without a
         break for `nominal_hold_seconds`: a reading above nominal starts the
-        hold again, and a device that does not hold it in time is refused."""
+        hold again, and a device that does not manage it in time is refused.
+        The `final` check, made as the launch is prepared, keeps a hold that
+        completed before the preparation only while the device still reads
+        nominal: a first reading of anything else (the device warmed while the
+        guest was prepared) starts the hold again, within a bound of its own."""
         control, spec = self.control, self.spec
         last = control.last_boot
         if last is not None:
             self.wait(stop, max(0.0, last + spec.boot_gap_seconds - spec.clock()))
+        kept = final and control.hold_completed
+        control.hold_completed = False
         hold = spec.nominal_hold_seconds if control.cooling else 0.0
         started = spec.clock()
         deadline = started + spec.cooldown_seconds + hold
@@ -703,10 +714,15 @@ class DeviceGuest(cts_guest.Guest):
         while True:
             state = self.command(control.thermal)
             now = spec.clock()
+            if kept and state != "nominal":
+                control.cooling = True
+                hold = spec.nominal_hold_seconds
+                deadline = started + spec.cooldown_seconds + hold
             if state == "nominal":
                 since = now if since is None else since
                 if now - since >= hold:
                     control.cooling = False
+                    control.hold_completed = hold > 0 and not final
                     return
             else:
                 since = None
@@ -887,8 +903,9 @@ class DeviceGuest(cts_guest.Guest):
         self.launched = self.command(control.pids)
         console = self.command(control.run_device_console, settings, self.log_path)
         # All that takes time before the launch is done: the device is asked
-        # once more that it is at nominal.
-        self.wait_cool(stop)
+        # once more that it is at nominal, and a hold made before it is void
+        # unless it still reads nominal.
+        self.wait_cool(stop, final=True)
         control.last_boot = spec.clock()
         self.command(console.__enter__)
         self.console = console

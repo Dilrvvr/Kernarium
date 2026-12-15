@@ -2120,6 +2120,141 @@ fi""",
                 # no boot on the way.
                 self.assertEqual(timeline() - start, 1500)
                 self.assertTrue(self.device.cooling)
+                self.assertFalse(self.device.hold_completed)
+
+    def prepared(self, timeline, seconds=300):
+        """The preparation of a launch between the first check and the last one: it takes time and
+        reads nothing, and the device may warm while it runs."""
+        timeline.now += seconds
+
+    def test_the_hold_stays_valid_through_the_preparation_while_the_device_reads_nominal(self):
+        timeline = self.hold_device(iter(()))
+        guest, stop = self.guest_after_a_guest(timeline)
+        guest.wait_cool(stop)
+        self.prepared(timeline)
+        before = timeline()
+        guest.wait_cool(stop, final=True)
+        # One more reading, nominal, and no new hold.
+        self.assertEqual(timeline(), before)
+        self.assertEqual(len(self.device.reads), 22)
+        self.assertEqual(self.device.reads[-1], (before, "nominal"))
+        self.assertEqual((self.device.cooling, self.device.hold_completed), (False, False))
+
+    def test_a_device_that_warmed_during_the_preparation_holds_nominal_again_before_the_boot(self):
+        # Nominal for the hold, then, as the launch is prepared, fair (or unknown): the next reading
+        # is nominal again 30 s later and used to let the guest boot with no hold at all.
+        for broken in ("fair", "unknown", "serious"):
+            with self.subTest(broken):
+                timeline = self.hold_device(iter(["nominal"] * 21 + [broken]))
+                guest, stop = self.guest_after_a_guest(timeline)
+                guest.wait_cool(stop)
+                self.prepared(timeline)
+                start = timeline()
+                guest.wait_cool(stop, final=True)
+                self.assertEqual(self.device.reads[21], (start, broken))
+                self.assertEqual(timeline() - start, 30 + 600)
+                self.assertEqual((self.device.cooling, self.device.hold_completed), (False, False))
+                # And the hold it made is its own: a later guest of the run does not inherit it.
+                self.device.cooling = True
+                again = timeline()
+                guest.wait_cool(stop)
+                self.assertEqual(timeline() - again, 600)
+
+    def test_a_reading_above_nominal_during_the_final_hold_starts_it_again(self):
+        readings = iter(["nominal"] * 21 + ["fair"] + ["nominal"] * 10 + ["unknown"])
+        timeline = self.hold_device(readings)
+        guest, stop = self.guest_after_a_guest(timeline)
+        guest.wait_cool(stop)
+        self.prepared(timeline)
+        start = timeline()
+        guest.wait_cool(stop, final=True)
+        # fair at 0 s, nominal 30..300 s, unknown at 330 s, nominal from 360 s for ten minutes.
+        self.assertEqual(timeline() - start, 360 + 600)
+
+    def test_a_device_that_does_not_hold_nominal_after_the_preparation_is_refused(self):
+        for name, readings in (
+            ("flaps", itertools.cycle(["nominal"] * 5 + ["fair"])),
+            ("hot", itertools.repeat("serious")),
+        ):
+            with self.subTest(name):
+                timeline = self.hold_device(itertools.chain(["nominal"] * 21, ["fair"], readings))
+                guest, stop = self.guest_after_a_guest(timeline)
+                guest.wait_cool(stop)
+                self.prepared(timeline)
+                start = timeline()
+                limit, wait = start + 3600, stop.wait
+
+                def bounded(timeout=None, wait=wait, limit=limit, timeline=timeline):
+                    self.assertLess(timeline(), limit, "the final check has no bound")
+                    return wait(timeout)
+
+                stop.wait = bounded
+                with self.assertRaises(cts_device.DeviceUnavailable) as raised:
+                    guest.wait_cool(stop, final=True)
+                self.assertRegex(
+                    raised.exception.reason,
+                    r"^the device did not hold thermal state nominal for 10 min after the last "
+                    r"guest ended within 25 min \(last reading \w+\); no guest was started$",
+                )
+                # The final check has the bound of any wait for the hold, from its own start.
+                self.assertEqual(timeline() - start, 1500)
+                self.assertTrue(self.device.cooling)
+                self.assertFalse(self.device.hold_completed)
+
+    def test_a_guest_that_ended_after_the_first_check_is_waited_for_in_the_final_one(self):
+        # No hold was made for this boot, and the device's last guest has ended since: the final
+        # check holds as any check after a guest does.
+        timeline = self.hold_device(iter(()))
+        guest, stop = self.guest_after_a_guest(timeline)
+        start = timeline()
+        guest.wait_cool(stop, final=True)
+        self.assertEqual(timeline() - start, 600)
+        self.assertEqual(len(self.device.reads), 21)
+        self.assertFalse(self.device.cooling)
+
+    def test_the_final_check_of_a_guest_with_no_hold_needs_one_nominal_reading(self):
+        # The first guest of a run, which no guest preceded: no hold, warm or not.
+        timeline = self.hold_device(iter(["nominal", "fair"]))
+        guest, stop = self.guest_after_a_guest(timeline)
+        self.device.cooling = False
+        guest.wait_cool(stop)
+        self.prepared(timeline)
+        start = timeline()
+        guest.wait_cool(stop, final=True)
+        self.assertEqual(timeline() - start, 30)
+
+    def test_the_hold_is_ten_minutes_unless_a_run_raises_it(self):
+        # The numbers are written out here, not read back from the code under test.
+        self.assertEqual(cts_device.NOMINAL_HOLD_SECONDS, 600)
+        field = cts_device.DeviceSpec.__dataclass_fields__["nominal_hold_seconds"]
+        self.assertEqual(field.default, 600)
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal"]
+        full += ["--device-app", "A.app", "--device-iproxy", "sh"]
+        self.assertEqual(runner.parse_arguments(full).device_nominal_hold_minutes, 10)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                runner.parse_arguments([*full, "--device-nominal-hold-minutes", "9"])
+        for minutes in (10, 11):
+            options = runner.parse_arguments([*full, "--device-nominal-hold-minutes", str(minutes)])
+            self.assertEqual(options.device_nominal_hold_minutes, minutes)
+
+    def test_a_spec_with_no_hold_of_its_own_makes_the_boot_wait_ten_minutes(self):
+        timeline = Timeline()
+        self.configure(clock=timeline, cooldown_seconds=900, cool_poll_seconds=30)
+        # The fixture's spec turns the hold off: take the one a spec has when nothing sets it.
+        kept = {
+            field.name: getattr(self.spec, field.name)
+            for field in dataclasses.fields(self.spec)
+            if field.name != "nominal_hold_seconds"
+        }
+        self.spec = cts_device.DeviceSpec(**kept)
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline)
+        guest, stop = self.guest_after_a_guest(timeline)
+        start = timeline()
+        guest.wait_cool(stop)
+        self.assertEqual(timeline() - start, 600)
+        self.assertEqual(len(self.device.reads), 21)
 
     def test_the_first_guest_of_a_run_needs_one_nominal_reading(self):
         timeline = self.hold_device(iter(()))
@@ -2158,6 +2293,28 @@ fi""",
         )
         self.assertGreaterEqual(second - began, 600)
         self.assertLess(second - began, 600 + 30)
+        self.assert_given_back()
+
+    def test_a_device_that_warms_while_the_next_guest_is_prepared_holds_nominal_again(self):
+        """The wiring: the check right before the second guest's launch reads fair, so the guest
+        boots only after the device held nominal for ten minutes from the reading that followed."""
+        timeline = Timeline()
+        self.thermal_stop(0)
+        self.configure(
+            clock=timeline, nominal_hold_seconds=600, cooldown_seconds=900, cool_poll_seconds=30
+        )
+        # Two readings for the first guest (as it starts and as its launch is prepared), 21 for the
+        # hold of the second, then fair as its launch is prepared.
+        readings = iter(["nominal"] * 2 + ["nominal"] * 21 + ["fair"])
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline, readings)
+        worker = self.worker(stop=SteppingStop(timeline))
+        worker.run()
+        self.assertEqual(worker.campaign.evaluate()["verdict"], "PASS")
+        first, second = self.device.launched_at
+        (fair_at,) = [at for at, state in self.device.reads if state == "fair"]
+        # Nominal again from 30 s after the fair reading; the hold completes ten minutes later.
+        self.assertGreaterEqual(second - (fair_at + 30), 600)
+        self.assertLess(second - (fair_at + 30), 600 + 30)
         self.assert_given_back()
 
     def test_a_guest_the_heat_ended_continues_after_the_device_cooled(self):
