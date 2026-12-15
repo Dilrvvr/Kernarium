@@ -31,6 +31,7 @@ import zipfile
 HERE = pathlib.Path(__file__).resolve().parent
 INTEGRATION = HERE.parents[1] / "integration" / "android"
 sys.path.insert(0, str(INTEGRATION))
+import jdk_requirement  # noqa: E402
 import oldswitch_probe_apk as probe  # noqa: E402
 import orientation_probe_apk as binary_xml  # noqa: E402
 import permission_review as review  # noqa: E402
@@ -599,27 +600,23 @@ class ProbePackages(unittest.TestCase):
         for other in set(probe.SPECS) - {"old", "raised"}:
             self.assertFalse(probe.same_key("old", other), other)
             self.assertFalse(probe.same_key(other, "raised"), other)
-        try:
-            with tempfile.TemporaryDirectory(prefix="uml-oldswitch-test-") as scratch:
-                directory = pathlib.Path(scratch)
-                keystore = directory / "family.p12"
-                certificates = {}
-                for variant in ("old", "raised", "modern"):
-                    built = probe.build_apk(
-                        directory / f"{variant}.apk", variant, keystore=keystore
-                    )
-                    printed = subprocess.run(
-                        ["keytool", "-printcert", "-jarfile", str(built)],
-                        text=True,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        timeout=120,
-                        check=True,
-                    ).stdout
-                    certificates[variant] = re.search(r"SHA256:\s*(\S+)", printed).group(1)
-        except FileNotFoundError:
-            self.skipTest("keytool and jarsigner are not on PATH")
+        jdk_requirement.find_jdk()
+        with tempfile.TemporaryDirectory(prefix="uml-oldswitch-test-") as scratch:
+            directory = pathlib.Path(scratch)
+            keystore = directory / "family.p12"
+            certificates = {}
+            for variant in ("old", "raised", "modern"):
+                built = probe.build_apk(directory / f"{variant}.apk", variant, keystore=keystore)
+                printed = subprocess.run(
+                    ["keytool", "-printcert", "-jarfile", str(built)],
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=120,
+                    check=True,
+                ).stdout
+                certificates[variant] = re.search(r"SHA256:\s*(\S+)", printed).group(1)
         self.assertEqual(certificates["old"], certificates["raised"])
         self.assertNotEqual(
             certificates["old"],
@@ -630,20 +627,18 @@ class ProbePackages(unittest.TestCase):
     def test_signed_packages_hold_the_files_the_manifest_needs(self) -> None:
         """Android 17 refuses a package that declares code and has no classes.dex ("code is missing"): each fixture
         either declares no code or carries a DEX file, and the ones that start a process carry the receiver."""
-        try:
-            with tempfile.TemporaryDirectory(prefix="uml-oldswitch-test-") as scratch:
-                directory = pathlib.Path(scratch)
-                packages = {}
-                for variant in probe.SPECS:
-                    with zipfile.ZipFile(
-                        probe.build_apk(directory / f"{variant}.apk", variant)
-                    ) as built:
-                        packages[variant] = (
-                            built.namelist(),
-                            binary_xml.decode_manifest(built.read("AndroidManifest.xml")),
-                        )
-        except FileNotFoundError:
-            self.skipTest("keytool and jarsigner are not on PATH")
+        jdk_requirement.find_jdk()
+        with tempfile.TemporaryDirectory(prefix="uml-oldswitch-test-") as scratch:
+            directory = pathlib.Path(scratch)
+            packages = {}
+            for variant in probe.SPECS:
+                with zipfile.ZipFile(
+                    probe.build_apk(directory / f"{variant}.apk", variant)
+                ) as built:
+                    packages[variant] = (
+                        built.namelist(),
+                        binary_xml.decode_manifest(built.read("AndroidManifest.xml")),
+                    )
         for variant in ("old", "modern", "shared", "raised", "oldshared", "running"):
             self.assertIn(probe.LIBRARY, packages[variant][0], variant)
         self.assertNotIn(probe.LIBRARY, packages["javaonly"][0])

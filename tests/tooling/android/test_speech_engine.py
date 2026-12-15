@@ -10,7 +10,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from jdk_requirement import find_jdk
+from jdk_requirement import require_jdk
 from speech_platform_stubs import write_stubs
 
 HERE = Path(__file__).resolve().parent
@@ -666,10 +666,8 @@ def run(tools: dict[str, str], root: Path) -> None:
 
 
 def main() -> int:
+    tools = require_jdk("speech engine")
     try:
-        tools = find_jdk("speech engine", 17)
-        if tools is None:
-            return 77
         manifest()
         engine_page()
         assert all("elapsedRealtime" not in path.read_text() for path in JAVA.glob("*.java"))

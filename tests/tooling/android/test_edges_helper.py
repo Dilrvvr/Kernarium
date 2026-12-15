@@ -29,7 +29,7 @@ its contract that a reader of the files can state and the image build cannot:
   successor watch before the running job is released, the watch armed before readiness is advertised, the timer
   that wakes the helper for work it owes) and their user guard.
 
-Skipped (status 77) where the host has no JDK.
+It fails where the host has no JDK it can run on (jdk_requirement).
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ __import__("sys").dont_write_bytecode = True
 
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +47,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import edges_platform_stubs  # noqa: E402
+import jdk_requirement  # noqa: E402
 
 OVERLAY = REPOSITORY / "android" / "lineage-24" / "overlay"
 MODULE = OVERLAY / "edges"
@@ -85,7 +85,6 @@ MAINS = (
 GLUE_MAIN = "GlueTest"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PACKAGE = "android.kernarium.edges"
-SKIP = 77
 
 # The only resources the helper may set, and the only overlay names it may use.
 RESOURCES = {
@@ -467,23 +466,6 @@ def source_problems() -> list[str]:
     return problems
 
 
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
-
-
 def run(command: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         command,
@@ -508,10 +490,8 @@ def main() -> int:
         if problems:
             print(f"FAIL: the helper's {label}: " + "; ".join(problems), file=sys.stderr)
             return 1
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.require_jdk("edges helper")
+    javac, java = tools["javac"], tools["java"]
     with tempfile.TemporaryDirectory(prefix="uml-edges-helper-") as scratch:
         base = pathlib.Path(scratch)
         classes = base / "classes"
