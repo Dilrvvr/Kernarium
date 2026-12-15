@@ -1837,8 +1837,10 @@ uml_add_integration_test(
 
 # Faults of the Virtio-GPU's host, on an in-process device: a backend lost
 # while resources are being created fails every creation at once with no
-# handle and no reference kept, and a vCPU held back while it runs a CRTC's
-# vblank timer leaves a restart from another vCPU on the current vblank.
+# handle and no reference kept, a vCPU held back while it runs a CRTC's
+# vblank timer leaves a restart from another vCPU on the current vblank, and
+# a Virgl file's fence is signalled by its own host answer alone when the
+# kernel and the device both have the fence timelines of a file.
 uml_add_freestanding_cxx_payload(
     UML_GUEST_VIRTGPU_HOST_FAULT_INIT
     guest-virtgpu-host-fault-init
@@ -1861,11 +1863,15 @@ target_link_options(
 )
 add_dependencies(uml_virtgpu_host_fault_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_virtgpu_host_fault_tests)
-foreach(_uml_case IN ITEMS backend-loss vblank-restart)
+foreach(_uml_case IN ITEMS backend-loss vblank-restart fence-timeline fence-timeline-unoffered)
+    set(_uml_case_scratch virtgpu-host-fault)
     if(_uml_case STREQUAL "backend-loss")
         set(_uml_case_argument loss)
-    else()
+    elseif(_uml_case STREQUAL "vblank-restart")
         set(_uml_case_argument vblank)
+    else()
+        set(_uml_case_argument ${_uml_case})
+        set(_uml_case_scratch virtgpu-${_uml_case})
     endif()
     uml_add_integration_test(
         NAME guest-virtgpu-${_uml_case}
@@ -1873,7 +1879,7 @@ foreach(_uml_case IN ITEMS backend-loss vblank-restart)
             ${_uml_case_argument}
             ${_uml_vhost_user_round_trips_kernel}
             ${UML_GUEST_VIRTGPU_HOST_FAULT_INIT}
-            ${CMAKE_CURRENT_BINARY_DIR}/virtgpu-host-fault
+            ${CMAKE_CURRENT_BINARY_DIR}/${_uml_case_scratch}
         LABELS guest;kernel
         TIMEOUT 300
         PROCESSORS 4

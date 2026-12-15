@@ -181,6 +181,8 @@ static_assert(sizeof(virtio_gpu_uml_get_memory) == 48);
 static_assert(sizeof(virtio_gpu_uml_memory) == 72);
 static_assert(sizeof(virtio_gpu_uml_memory_holder) == 40);
 static_assert(VIRTIO_GPU_UML_COMM_LEN == 16);
+static_assert(protocol::virtioGpuFeatureUmlVirglContextFence ==
+    1ULL << VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE);
 
 /* The colour extension's wire is the kernel's header too. */
 static_assert(protocol::virtioGpuFeatureUmlColor ==
@@ -2240,7 +2242,15 @@ int VirtioGpuDevice::contextFenceStatus(
     /* Venus places each guest ring on its own fence timeline, so any ring of
      * a Venus context is deferrable; Virgl retires one timeline per context,
      * so only its ring zero is. Venus ring indexes are already bounded by
-     * validVenusFenceHeader(). */
+     * validVenusFenceHeader().
+     *
+     * A fence without the ring flag is on the device's timeline, which the
+     * wire answers in order (VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE). The host gets
+     * that order from the renderer, which runs the Virgl commands of every
+     * context in the order it was given them, so the flagless entries retire
+     * in the order they were held. Whatever stops retiring Virgl contexts
+     * together must hold a later flagless entry behind an earlier busy one:
+     * DeferredFences::retire() does not. */
     auto& figures = uml::platform::graphicsWaitFigures();
     if (deferredFence != nullptr && fenceCookie != 0 &&
         header.contextId != 0 &&

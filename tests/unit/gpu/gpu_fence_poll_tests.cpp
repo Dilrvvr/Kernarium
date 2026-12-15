@@ -640,6 +640,20 @@ void anUnwrittenNotificationCostsNoWork()
     });
 }
 
+/* The device always offers the Virgl fence timelines, the bit the kernel's
+ * header names, so a driver that has them negotiates them. */
+void theDeviceOffersTheVirglFenceTimelines()
+{
+    FenceHoldingRenderer renderer;
+    auto server = makeGpuVhostUserServerOnDependencies(
+        std::make_shared<PlainDisplay>(), renderer);
+    withServerConnection(*server, [](int socket) {
+        require((getFeatures(socket) &
+                    protocol::virtioGpuFeatureUmlVirglContextFence) != 0,
+                "the device did not offer the Virgl fence timelines");
+    });
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -671,6 +685,7 @@ int main(int argc, char** argv)
         {"retired-ring-drops-notification", aRetiredRingTakesNoPendingNotification},
         {"closed-descriptor-ends-connection", aClosedDescriptorEndsTheConnection},
         {"unwritten-notification-costs-no-work", anUnwrittenNotificationCostsNoWork},
+        {"offers-the-virgl-fence-timelines", theDeviceOffersTheVirglFenceTimelines},
     };
     try {
         for (const auto& test : cases) {

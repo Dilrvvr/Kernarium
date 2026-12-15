@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:27:58 +0900
+Subject: [PATCH] drm/virtio: give a Virgl file's submissions a fence timeline
+ of its own
+
+All of a Virgl client's fences are on the device's one timeline, and
+the driver signals a fence together with every earlier one on it, so a
+fence the host answers waits for every fence emitted before it, of any
+client.
+
+With VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE the driver gives a file whose
+context is a Virgl one (capset 0, VIRGL or VIRGL2) and names no rings a
+timeline of its own, made with the context.  The fences of its
+submissions that name no ring are fences of that timeline, and carry
+VIRTIO_GPU_FLAG_INFO_RING_IDX with ring 0, so that the host may answer a
+fence of one file before an earlier fence of another.  A file's fences
+stay in order among themselves.  A context that names rings keeps them,
+the fences of resource creations and transfers stay on the device's
+timeline, and a driver or a host without the feature is unchanged.  The
+userspace of a Virgl client needs no change.
+
+A submission that waits on a fence of another file's timeline waits for
+it in the ioctl, as it does for a fence of any other driver.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/virtio/virtgpu_debugfs.c |  2 ++
+ drivers/gpu/drm/virtio/virtgpu_drv.c     |  1 +
+ drivers/gpu/drm/virtio/virtgpu_drv.h     |  6 ++++++
+ drivers/gpu/drm/virtio/virtgpu_ioctl.c   | 18 ++++++++++++++++++
+ drivers/gpu/drm/virtio/virtgpu_kms.c     |  8 ++++++--
+ drivers/gpu/drm/virtio/virtgpu_submit.c  | 10 ++++++++++
+ drivers/gpu/drm/virtio/virtgpu_uml.h     | 21 ++++++++++++++++++---
+ 7 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_debugfs.c b/drivers/gpu/drm/virtio/virtgpu_debugfs.c
+index 853dd9aa397eb8903e84e20197fcc29ad8c2284e..1836fcfbbbca5631652d161ab409541ad63c4f20 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_debugfs.c
++++ b/drivers/gpu/drm/virtio/virtgpu_debugfs.c
+@@ -55,6 +55,8 @@ static int virtio_gpu_features(struct seq_file *m, void *data)
+ 
+ 	virtio_gpu_add_bool(m, "blob resources", vgdev->has_resource_blob);
+ 	virtio_gpu_add_bool(m, "context init", vgdev->has_context_init);
++	virtio_gpu_add_bool(m, "virgl ctx fence",
++			    vgdev->has_uml_virgl_ctx_fence);
+ 	virtio_gpu_add_int(m, "cap sets", vgdev->num_capsets);
+ 	virtio_gpu_add_int(m, "scanouts", vgdev->num_scanouts);
+ 	if (vgdev->host_visible_region.len) {
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.c b/drivers/gpu/drm/virtio/virtgpu_drv.c
+index ec8bbfc1b605775be531740230534366b6b4c63f..9a4227b8df567d9d0e054df9beea53b7034fe85d 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.c
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.c
+@@ -191,6 +191,7 @@ static unsigned int features[] = {
+ 	VIRTIO_GPU_F_RESOURCE_BLOB,
+ 	VIRTIO_GPU_F_CONTEXT_INIT,
+ 	VIRTIO_GPU_F_UML_MEMORY_REPORT,
++	VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE,
+ #ifdef CONFIG_DRM_VIRTIO_GPU_UML_COLOR
+ 	VIRTIO_GPU_F_UML_COLOR,
+ 	VIRTIO_GPU_F_UML_SCANOUT_10BIT,
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+index 93488a0e811281525651e435dd363f69ce29d8c3..ef491fb247cba1d06b55cb6f075f6775bac3843d 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
+@@ -386,6 +386,7 @@ struct virtio_gpu_device {
+ 	bool has_host_visible;
+ 	bool has_context_init;
+ 	bool has_uml_memory_report;
++	bool has_uml_virgl_ctx_fence;
+ 	bool has_uml_color;
+ 	bool has_uml_scanout_10bit;
+ 	struct virtio_shm_region host_visible_region;
+@@ -426,6 +427,11 @@ struct virtio_gpu_fpriv {
+ 	bool context_created;
+ 	uint32_t num_rings;
+ 	uint64_t base_fence_ctx;
++	/*
++	 * The timeline of the fences of this file's submissions that name no
++	 * ring, or 0 when they are on the device's (virgl_ctx_fence).
++	 */
++	uint64_t implicit_fence_ctx;
+ 	uint64_t ring_idx_mask;
+ 	struct mutex context_lock;
+ 	char debug_name[DEBUG_NAME_MAX_LEN];
+diff --git a/drivers/gpu/drm/virtio/virtgpu_ioctl.c b/drivers/gpu/drm/virtio/virtgpu_ioctl.c
+index efa20d6f698f35db8cad695ba36f1ad9f860b044..ed7d84ece7a33845b0471e28808902cdd2274af8 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_ioctl.c
++++ b/drivers/gpu/drm/virtio/virtgpu_ioctl.c
+@@ -79,6 +79,24 @@ static void virtio_gpu_create_context_locked(struct virtio_gpu_device *vgdev,
+ 		get_task_comm(thread, current);
+ 		virtio_gpu_name_context_owner(name, sizeof(name), thread);
+ 	}
++	/*
++	 * A Virgl context that named no rings keeps the fences of its
++	 * submissions on a timeline of its own, so that the host may answer
++	 * another context's fence before an earlier fence of this one
++	 * (VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE). A context that names rings
++	 * (Venus) has them, and every other context stays on the device's.
++	 */
++	if (vgdev->has_uml_virgl_ctx_fence && !vfpriv->num_rings) {
++		switch (vfpriv->context_init &
++			VIRTIO_GPU_CONTEXT_INIT_CAPSET_ID_MASK) {
++		case 0:
++		case VIRTIO_GPU_CAPSET_VIRGL:
++		case VIRTIO_GPU_CAPSET_VIRGL2:
++			vfpriv->implicit_fence_ctx = dma_fence_context_alloc(1);
++			break;
++		}
++	}
++
+ 	virtio_gpu_cmd_context_create(vgdev, vfpriv->ctx_id,
+ 				      vfpriv->context_init, strlen(name),
+ 				      name);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
+index 49e78b6d35659384a07d8e3d2b83508f07eac1a0..1e4cb858e4c0594c600acf0d965d594b87489c68 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
+@@ -210,6 +210,9 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_UML_MEMORY_REPORT))
+ 		vgdev->has_uml_memory_report = true;
+ 
++	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE))
++		vgdev->has_uml_virgl_ctx_fence = true;
++
+ 	/*
+ 	 * The bits are in the feature table only when the option is on, and
+ 	 * asking the core about one that is not in it is a bug.
+@@ -232,9 +235,10 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 		 vgdev->has_resource_blob ? '+' : '-',
+ 		 vgdev->has_host_visible ? '+' : '-');
+ 
+-	DRM_INFO("features: %ccontext_init %cmemory_report\n",
++	DRM_INFO("features: %ccontext_init %cmemory_report %cvirgl_ctx_fence\n",
+ 		 vgdev->has_context_init ? '+' : '-',
+-		 vgdev->has_uml_memory_report ? '+' : '-');
++		 vgdev->has_uml_memory_report ? '+' : '-',
++		 vgdev->has_uml_virgl_ctx_fence ? '+' : '-');
+ 	if (IS_ENABLED(CONFIG_DRM_VIRTIO_GPU_UML_COLOR))
+ 		DRM_INFO("features: %ccolor %cscanout_10bit\n",
+ 			 vgdev->has_uml_color ? '+' : '-',
+diff --git a/drivers/gpu/drm/virtio/virtgpu_submit.c b/drivers/gpu/drm/virtio/virtgpu_submit.c
+index 3ee876cb004ba0516b020f113ebe0c05f7abb93f..073896d92456dd201c308b1c41dbe7dfd32aaaf7 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_submit.c
++++ b/drivers/gpu/drm/virtio/virtgpu_submit.c
+@@ -505,6 +505,16 @@ int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
+ 
+ 	virtio_gpu_create_context(dev, file);
+ 
++	/*
++	 * The context's own timeline, when it has one and no ring is named.
++	 * It is set under context_lock before context_created, and
++	 * virtio_gpu_create_context() has just taken that lock, so the read
++	 * is ordered after the write.
++	 */
++	if (!(exbuf->flags & VIRTGPU_EXECBUF_RING_IDX) &&
++	    vfpriv->implicit_fence_ctx)
++		fence_ctx = vfpriv->implicit_fence_ctx;
++
+ 	ret = virtio_gpu_init_submit(&submit, exbuf, dev, file,
+ 				     fence_ctx, ring_idx);
+ 	if (ret)
+diff --git a/drivers/gpu/drm/virtio/virtgpu_uml.h b/drivers/gpu/drm/virtio/virtgpu_uml.h
+index 5bcad0cf96dff641b0553eb3ffe3cf8c695f2eb5..b229a6f55dccff8829539f4009cf86ae9e17b1ab 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_uml.h
++++ b/drivers/gpu/drm/virtio/virtgpu_uml.h
+@@ -1,7 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later */
+ /*
+- * Private Virtio-GPU extensions of the Darwin host: the memory report and the
+- * frame colour description.
++ * Private Virtio-GPU extensions of the Darwin host: the memory report, the
++ * frame colour description and the fence timelines of Virgl contexts.
+  *
+  * Memory report. The host GPU gives a guest a fixed device-memory budget that
+  * the guest's own memory accounting cannot see. This extension lets the host
+@@ -32,7 +32,20 @@
+  * refuses a body it does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
+  * and keeps what it had.
+  *
+- * Bits 21 to 23 are the last device-specific feature bits (24 to 40 belong to
++ * Fence timelines. Without VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE every fence the
++ * driver emits for a Virgl context is on the device's one timeline, and the
++ * driver signals a fence together with every earlier one: the host answers
++ * fences in the order it was given them, whatever context they belong to.
++ * With it the driver keeps the fences of each Virgl context's command
++ * submissions on a timeline of its own, and sends them as fences of ring 0
++ * (VIRTIO_GPU_FLAG_INFO_RING_IDX with ring_idx 0), so that the host may answer
++ * a fence of one context before an earlier fence of another. A context's own
++ * fences are still answered in order; a fence without the flag stays on the
++ * device's timeline, which the host still answers in order. A context that
++ * names rings of its own (Venus) keeps them, and is not affected. Mesa and
++ * libdrm never see the feature.
++ *
++ * Bits 20 to 23 are the last device-specific feature bits (24 to 40 belong to
+  * the transports), and upstream's virtio_gpu.h uses 0 to 4. Commands 0x0f00
+  * and 0x0f01, response 0x11f0 and formats 0x0f01 and 0x0f02 lie in no range
+  * upstream's header uses: its commands are 0x0100, 0x0200 and 0x0300 plus a
+@@ -73,6 +86,8 @@ struct virtio_gpu_ctrl_hdr {
+ /* Valid only with VIRTIO_GPU_F_UML_COLOR: the host scans out the two 10-bit
+  * formats below. */
+ #define VIRTIO_GPU_F_UML_SCANOUT_10BIT 21
++/* The fence timelines of Virgl contexts above. */
++#define VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE 20
+ 
+ /* events_read bit 1; VIRTIO_GPU_EVENT_DISPLAY is bit 0. */
+ #define VIRTIO_GPU_EVENT_UML_MEMORY (1 << 1)
