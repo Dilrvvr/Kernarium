@@ -118,15 +118,34 @@ struct SpeechVoiceFollowerTests {
         #expect(SpeechVoiceFollower.plan(voices: [samantha, limu], phoneLanguage: "en-US")?.reference == "limu")
     }
 
+    private static func noise(_ seed: UInt32, count: Int = 3000) -> [Float] {
+        var state = seed
+        return (0..<count).map { _ in
+            state = state &* 1_664_525 &+ 1_013_904_223
+            return Float(state >> 8) / Float(1 << 24) - 0.5
+        }
+    }
+
     @Test func matchingIgnoresLevelAndNothingElse() {
-        let wave: [Float] = (0..<500).map { sin(Float($0) * 0.3) + 0.4 * sin(Float($0) * 0.9) }
+        let wave = Self.noise(1)
         #expect(SpeechVoiceFollower.matches(wave, wave))
         #expect(SpeechVoiceFollower.matches(wave, wave.map { $0 * 0.05 }))
-        let other: [Float] = (0..<500).map { sin(Float($0) * 0.31) }
-        #expect(!SpeechVoiceFollower.matches(wave, other))
-        #expect(!SpeechVoiceFollower.matches(wave, Array(wave.dropLast())))
-        #expect(!SpeechVoiceFollower.matches([Float](repeating: 0, count: 500), wave))
+        #expect(!SpeechVoiceFollower.matches(wave, Self.noise(2)))
+        #expect(!SpeechVoiceFollower.matches([Float](repeating: 0, count: 3000), wave))
         #expect(!SpeechVoiceFollower.matches([], []))
+    }
+
+    @Test func aRenderCutShortOrOutOfStepByTheVolumeStageStillMatches() {
+        let wave = Self.noise(1)
+        let quiet = wave.map { $0 * 0.07 }
+        // Whole blocks of 1024 frames: the end is cut off, and the render may lead or trail by a frame or two.
+        #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(91))))
+        #expect(SpeechVoiceFollower.matches(Array(quiet.dropLast(1000)), wave))
+        #expect(SpeechVoiceFollower.matches(Array(quiet.dropFirst(1)), wave))
+        #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropFirst(2).dropLast(300))))
+        // A different length, or a different place in the voice, is another render.
+        #expect(!SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(1200))))
+        #expect(!SpeechVoiceFollower.matches(Array(quiet.dropFirst(40)), wave))
     }
 
     @Test func theRenderThatDetectsNamesAnyVoiceWithTheAssistiveSettingsOnAndAnUnusualRate() throws {

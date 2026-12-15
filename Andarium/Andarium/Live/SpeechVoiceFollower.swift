@@ -44,6 +44,9 @@ final class SpeechVoiceFollower {
     /// Not the default rate, which VoiceOver replaces with its own, so both renders run at the same speed.
     static let rate = AVSpeechUtteranceDefaultSpeechRate.nextDown
     static let candidateLimit = 16
+    /// How far two renders of one voice may differ in length and in step, in frames.
+    static let lengthSlack = 1100
+    static let maxLag = 8
     private static let pause = Duration.milliseconds(50)
     private static let quiet = Duration.seconds(2)
 
@@ -109,17 +112,28 @@ final class SpeechVoiceFollower {
         return Plan(reference: reference.identifier, candidates: candidates.map(\.identifier))
     }
 
-    /// Both are the same render, one at a level the volume setting may have scaled and with the same length.
+    /// Both are the same render, one at a level the volume setting may have scaled. With the volume below its
+    /// full setting the render also arrives as whole blocks of 1024 frames, cut short and a frame or two out of
+    /// step, so the comparison runs over the frames the two share.
     static func matches(_ reference: [Float], _ other: [Float]) -> Bool {
-        guard reference.count == other.count, !reference.isEmpty else { return false }
+        guard !reference.isEmpty, !other.isEmpty, abs(reference.count - other.count) <= lengthSlack else { return false }
+        return (-maxLag...maxLag).contains { correlation(reference, other, lag: $0) >= 0.999 }
+    }
+
+    /// The normalized correlation of `reference[i]` with `other[i + lag]` over the frames both have.
+    private static func correlation(_ reference: [Float], _ other: [Float], lag: Int) -> Double {
+        let first = max(0, -lag)
+        let end = min(reference.count, other.count - lag)
+        guard end - first >= min(reference.count, other.count) / 2 else { return 0 }
         var cross: Double = 0, left: Double = 0, right: Double = 0
-        for (a, b) in zip(reference, other) {
-            cross += Double(a) * Double(b)
-            left += Double(a) * Double(a)
-            right += Double(b) * Double(b)
+        for index in first..<end {
+            let a = Double(reference[index]), b = Double(other[index + lag])
+            cross += a * b
+            left += a * a
+            right += b * b
         }
-        guard left > 0, right > 0 else { return false }
-        return cross / (left * right).squareRoot() >= 0.999
+        guard left > 0, right > 0 else { return 0 }
+        return cross / (left * right).squareRoot()
     }
 
     private func restart() {
