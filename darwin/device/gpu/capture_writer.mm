@@ -135,14 +135,21 @@ CaptureResult encodeCapture(
 
 void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
     CaptureGeometry geometry, CaptureCompletion done) noexcept {
-    runCaptureLater([frame = std::make_shared<CaptureFrame>(std::move(frame)), encoding, geometry,
-                        done = std::move(done)]() mutable {
-        auto result = encodeCapture(frame->image(), encoding, geometry);
-        /* The frame is not needed once it is a file: the caller's copy of the
-         * file is made while only the file is held. */
-        frame.reset();
-        done(std::move(result));
-    });
+    std::shared_ptr<CaptureFrame> owned;
+    try {
+        owned = std::make_shared<CaptureFrame>(std::move(frame));
+    } catch (...) {
+        completeCaptureLater(CaptureStatus::failed, encoding, geometry, std::move(done));
+        return;
+    }
+    /* The frame is not needed once it is a file: the caller's copy of the
+     * file is made while only the file is held. */
+    runCaptureLater(
+        [frame = std::move(owned), encoding, geometry, done = std::move(done)]() mutable {
+            auto result = encodeCapture(frame->image(), encoding, geometry);
+            frame.reset();
+            done(std::move(result));
+        });
 }
 
 } // namespace uml::gpu
