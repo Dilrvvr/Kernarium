@@ -57,12 +57,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 components/include/v4l2_codec2/components/DecodeDelays.h
 
 diff --git a/README.md b/README.md
-index 2192544d390053520b6dc2daad5ffd128090100d..13cdf745c36132570fe5c7c31e27529afc79e460 100644
+index 5f01455e5230ef69195a1620c680d076629cd0dd..38fc940686163d7a4bf3287693ceb06dba462e39 100644
 --- a/README.md
 +++ b/README.md
-@@ -437,6 +437,15 @@ component reads the largest such size from the device and sizes its input blocks
- from the picture size up to it (1 MiB to 16 MiB), and copies a block that a
- client of the block model sized smaller into a pool block.
+@@ -438,6 +438,15 @@ and sizes its input blocks from the picture size up to it (1 MiB to 16 MiB). It
+ copies into a pool block an input that it cannot queue in place: a block that a
+ client of the block model sized smaller, or data at an offset into its block.
  
 +### Output and Pipeline Delays
 +
