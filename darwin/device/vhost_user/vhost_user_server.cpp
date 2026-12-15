@@ -2237,7 +2237,9 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
         }
     } handlingScope{*this, handled};
     const auto request = static_cast<protocol::VhostRequest>(message.header.request);
-    const std::uint64_t offeredFeatures = transportFeatures | device_->features();
+    /* Asked of the device by the two messages that need it, not by every
+     * message: the GPU's answer reads the host's graphics memory. */
+    const auto offeredFeatures = [this] { return transportFeatures | device_->features(); };
     const auto sharedMemoryRegion = device_->sharedMemoryRegion();
     if (sharedMemoryRegion && sharedMemoryRegion->size == 0) {
         throw std::runtime_error("invalid shared-memory region declaration");
@@ -2286,7 +2288,7 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
          * suspend never sends it. */
         retireHeldRequests();
         retireDisabledRings();
-        sendIntegerReply(socket, message.header, offeredFeatures);
+        sendIntegerReply(socket, message.header, offeredFeatures());
         sentReply = true;
         break;
     case protocol::VhostRequest::setFeatures:
@@ -2294,7 +2296,7 @@ void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
         requireNoDescriptors(message, "SET_FEATURES");
         retireHeldRequests();
         negotiatedFeatures_ = payloadAs<std::uint64_t>(message.payload);
-        if ((negotiatedFeatures_ & ~offeredFeatures) != 0)
+        if ((negotiatedFeatures_ & ~offeredFeatures()) != 0)
             throw std::runtime_error("guest negotiated unknown features");
         featuresConfigured_ = true;
         device_->featuresNegotiated(negotiatedFeatures_);
