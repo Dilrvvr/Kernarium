@@ -3,17 +3,34 @@
 import Darwin
 import Foundation
 
-/// ADB over the network: a listener on the device's network addresses whose
-/// every accepted connection is joined to a fresh stream to the guest's adbd.
-/// The bridge copies bytes both ways and understands none of them, so the
-/// guest's adbd does the authentication, and a client whose key the guest
-/// does not know gets the guest's own prompt.
+/// Which local interfaces the ADB listener binds to.
+public enum AdbBindScope: Equatable, Hashable, Sendable, CaseIterable {
+    /// Bind to `127.0.0.1` only (USB tunnels such as `iproxy` and on-device apps).
+    case loopbackOnly
+    /// Bind to `0.0.0.0` (every IPv4 interface on the local network).
+    case allInterfaces
+}
+
+/// ADB over the network: a listener on the device's network addresses, or on
+/// the loopback address alone (`setBindScope`), whose every accepted
+/// connection is joined to a fresh stream to the guest's adbd.
+///
+/// Without a signer, as in a normal session, the bridge copies bytes both ways
+/// and understands none of them, so the guest's adbd does the authentication,
+/// and a client whose key the guest does not know gets the guest's own prompt.
+/// With one (`setGuestSigner`), as in Recovery, which shows no prompt, it
+/// completes the handshake with the guest first, reading whole ADB messages of
+/// at most `AdbWire.maxData` bytes of payload and answering the guest's
+/// challenge with that key, and copies bytes from then on. It asks no client
+/// who it is, so whatever reaches the listener is served; the scope chooses
+/// what can reach it.
 ///
 /// Every connection has two threads, one for each direction. A thread waits
 /// until its source can be read, reads one block, and writes it, waiting
 /// until the sink can take the rest. A slow side therefore holds back its
 /// sender through the socket buffers (TCP's window; the vsock device's
-/// credit), and nothing is buffered beyond one 64 KiB block per direction.
+/// credit), and, while copying, nothing is buffered beyond one 64 KiB block
+/// per direction.
 /// Every wait also watches a pipe of the connection's own, which is how a
 /// stop or a failure ends both threads at once: on Darwin, `shutdown` does
 /// nothing to a TCP socket whose peer has already closed its end, so it
@@ -49,10 +66,20 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     static let pacedReopens = 3
     static let defaultReopenDelay: TimeInterval = 1
 
+    /// Time limit for one host-key handshake step when Recovery authenticates
+    /// incoming adb peers with Andarium's key.
+    private static let handshakeTimeoutMilliseconds: Int32 = 15_000
+
     /// Guards the state below. A report that waits its turn waits on it, and
     /// every change of the listener or a stop wakes that wait.
     private let lock = NSCondition()
     private var running = false
+    /// When set (in Recovery), the bridge performs the initial CNXN/AUTH
+    /// exchange with the guest using Andarium's key before forwarding bytes
+    /// between the peer and the guest.
+    private var guestSigner: (any AdbSigner)?
+    /// Which interfaces new listeners bind to (`127.0.0.1` vs `0.0.0.0`).
+    private var bindScope: AdbBindScope = .allInterfaces
     /// The accept loop of the current listener is alive. It ends on its own
     /// when the listener fails (iOS can end a listening socket while the
     /// application is suspended), and `start()` then opens it again.
@@ -60,6 +87,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// Names the current accept loop, so that a loop that ended long ago
     /// cannot mark a newer one as ended.
     private var generation = 0
+    private var boundAddressValue: UInt32 = INADDR_ANY
     private var boundPort: UInt16 = 0
     /// The write end of the current loop's wake pipe. While it is open the
     /// loop's read end is too: both are closed in one locked section.
@@ -114,6 +142,23 @@ public final class AdbNetworkBridge: @unchecked Sendable {
 
     public var isRunning: Bool { lock.withLock { running } }
 
+    /// Configures whether accepted connections authenticate to the guest with
+    /// `signer` during the initial ADB handshake (used in Recovery, where
+    /// there is no on-screen prompt and `/data` is unmounted), or nil for raw
+    /// byte pass-through.
+    public func setGuestSigner(_ signer: (any AdbSigner)?) {
+        lock.withLock { guestSigner = signer }
+    }
+
+    /// Configures whether future listeners bind only to `127.0.0.1` or to every
+    /// IPv4 interface (`0.0.0.0`).
+    public func setBindScope(_ scope: AdbBindScope) {
+        lock.withLock { bindScope = scope }
+    }
+
+    /// The IPv4 address (in host byte order) that the current listener bound to.
+    var boundAddress: UInt32 { lock.withLock { boundAddressValue } }
+
     /// The listener is open: started, not stopped, and not ended by a
     /// failure of its own. A listener that failed before accepting anyone
     /// still counts while its loss waits out the pause (`reopenDelay`) before
@@ -121,7 +166,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// active) must not do it before the report, which paces the reopens.
     public var isListening: Bool { lock.withLock { running && (listening || reportPending) } }
 
-    /// Binds the listener on every IPv4 address and starts accepting. Returns
+    /// Binds the listener as `setBindScope` chose (every IPv4 address unless it
+    /// chose the loopback one) and starts accepting. Returns
     /// the port bound. Throws `AdbError.io(EADDRINUSE)` when another
     /// listener holds the port. Starting a listening bridge changes nothing;
     /// starting one whose listener ended on its own opens a new listener on
@@ -138,7 +184,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             } else if futileListeners > Self.pacedReopens {
                 throw AdbError.io(lastFailure)
             }
-            let listener = try Self.makeListener(port: running ? boundPort : port)
+            let listener = try Self.makeListener(port: running ? boundPort : port, scope: bindScope)
             var pipeEnds: [Int32] = [-1, -1]
             guard pipe(&pipeEnds) == 0 else {
                 let code = errno
@@ -150,9 +196,9 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             // SIGPIPE, whatever the process does with that signal.
             _ = fcntl(pipeEnds[1], F_SETFL, fcntl(pipeEnds[1], F_GETFL) | O_NONBLOCK)
             _ = fcntl(pipeEnds[1], F_SETNOSIGPIPE, 1)
-            let bound: UInt16
+            let endpoint: (address: UInt32, port: UInt16)
             do {
-                bound = try Self.localPort(of: listener)
+                endpoint = try Self.localEndpoint(of: listener)
             } catch {
                 Darwin.close(listener)
                 Darwin.close(wakeReader)
@@ -165,7 +211,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             // not wanted any more.
             reportPending = false
             lock.broadcast()
-            boundPort = bound
+            boundAddressValue = endpoint.address
+            boundPort = endpoint.port
             wakeWriter = pipeEnds[1]
             generation += 1
             let mine = generation
@@ -178,7 +225,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 listenerReturned(generation: mine, wakeReader: wakeReader, outcome: outcome)
                 finished.signal()
             }
-            return bound
+            return endpoint.port
         }
     }
 
@@ -227,7 +274,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
 
     // MARK: Listener
 
-    private static func makeListener(port: UInt16) throws -> Int32 {
+    private static func makeListener(port: UInt16, scope: AdbBindScope) throws -> Int32 {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw AdbError.io(errno) }
         var on: Int32 = 1
@@ -237,7 +284,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = port.bigEndian
-        address.sin_addr = in_addr(s_addr: INADDR_ANY.bigEndian)
+        let hostAddress = scope == .loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY
+        address.sin_addr = in_addr(s_addr: hostAddress.bigEndian)
         let bound = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -254,14 +302,14 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         return fd
     }
 
-    private static func localPort(of fd: Int32) throws -> UInt16 {
+    private static func localEndpoint(of fd: Int32) throws -> (address: UInt32, port: UInt16) {
         var address = sockaddr_in()
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let result = withUnsafeMutablePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
         }
         guard result == 0 else { throw AdbError.io(errno) }
-        return UInt16(bigEndian: address.sin_port)
+        return (UInt32(bigEndian: address.sin_addr.s_addr), UInt16(bigEndian: address.sin_port))
     }
 
     /// How an accept loop ended: whether it took any connection, and the
@@ -403,12 +451,102 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             finish(link, closing: guest)
             return
         }
+        if let signer = lock.withLock({ guestSigner }) {
+            guard Self.authenticateGuest(peer: link.peer, guest: guest, signer: signer, link: link) else {
+                link.abort()
+                finish(link, closing: nil)
+                return
+            }
+        }
+        guard link.beginPumping() else {
+            finish(link, closing: nil)
+            return
+        }
         spawn(name: "andarium-adb-guest") { [self] in
             pump(from: guest, to: link.peer, link: link)
             if link.pumpEnded() { finish(link, closing: nil) }
         }
         pump(from: link.peer, to: guest, link: link)
         if link.pumpEnded() { finish(link, closing: nil) }
+    }
+
+    private static func authenticateGuest(
+        peer: Int32, guest: Int32, signer: any AdbSigner, link: Link
+    ) -> Bool {
+        guard let peerConnect = readMessage(from: peer, link: link),
+              peerConnect.command == AdbWire.cnxn,
+              writeAll(peerConnect.encoded(includingChecksum: true), to: guest, link: link)
+        else { return false }
+
+        guard let reply = readMessage(from: guest, link: link) else { return false }
+        switch reply.command {
+        case AdbWire.cnxn:
+            // minadbd in sideload mode answers CNXN directly without AUTH.
+            return writeAll(reply.encoded(includingChecksum: true), to: peer, link: link)
+        case AdbWire.auth where reply.arg0 == AdbWire.authToken:
+            guard let signature = try? signer.sign(token: reply.payload) else { return false }
+            let authReply = AdbMessage(command: AdbWire.auth, arg0: AdbWire.authSignature, payload: signature)
+            guard writeAll(authReply.encoded(includingChecksum: true), to: guest, link: link),
+                  let connected = readMessage(from: guest, link: link),
+                  connected.command == AdbWire.cnxn
+            else { return false }
+            return writeAll(connected.encoded(includingChecksum: true), to: peer, link: link)
+        default:
+            return false
+        }
+    }
+
+    private static func readMessage(from fd: Int32, link: Link) -> AdbMessage? {
+        guard let headerBytes = readExactly(AdbWire.headerSize, from: fd, link: link),
+              let header = try? AdbMessage.Header(headerBytes)
+        else { return nil }
+        let payload: Data
+        if header.length > 0 {
+            guard let body = readExactly(header.length, from: fd, link: link) else { return nil }
+            payload = body
+        } else {
+            payload = Data()
+        }
+        return AdbMessage(command: header.command, arg0: header.arg0, arg1: header.arg1, payload: payload)
+    }
+
+    private static func readExactly(_ count: Int, from fd: Int32, link: Link) -> Data? {
+        var buffer = [UInt8](repeating: 0, count: count)
+        var offset = 0
+        while offset < count {
+            guard link.wait(for: fd, events: Int16(POLLIN), timeoutMilliseconds: handshakeTimeoutMilliseconds) else {
+                return nil
+            }
+            let got = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress! + offset, count - offset) }
+            if got > 0 {
+                offset += got
+            } else if got == 0 {
+                return nil
+            } else if errno == EINTR || errno == EAGAIN {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return Data(buffer)
+    }
+
+    private static func writeAll(_ data: Data, to fd: Int32, link: Link) -> Bool {
+        var done = 0
+        while done < data.count {
+            let wrote = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + done, data.count - done) }
+            if wrote > 0 {
+                done += wrote
+            } else if wrote < 0 && errno == EINTR {
+                continue
+            } else if wrote < 0 && errno == EAGAIN {
+                guard link.wait(for: fd, events: Int16(POLLOUT), timeoutMilliseconds: handshakeTimeoutMilliseconds)
+                else { return false }
+            } else {
+                return false
+            }
+        }
+        return true
     }
 
     private func pump(from source: Int32, to sink: Int32, link: Link) {
@@ -502,6 +640,15 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             lock.withLock {
                 guard !aborted else { return false }
                 self.guest = guest
+                return true
+            }
+        }
+
+        /// Starts the two directional pumps once any initial handshake has
+        /// finished; false when the connection was aborted meanwhile.
+        func beginPumping() -> Bool {
+            lock.withLock {
+                guard !aborted else { return false }
                 pumpsRunning = 2
                 return true
             }
@@ -509,17 +656,19 @@ public final class AdbNetworkBridge: @unchecked Sendable {
 
         /// Waits until `descriptor` has one of `events` (or has ended, which
         /// the next read or write reports); false when the connection was
-        /// aborted meanwhile.
-        func wait(for descriptor: Int32, events: Int16) -> Bool {
+        /// aborted meanwhile or `timeoutMilliseconds` elapsed.
+        func wait(for descriptor: Int32, events: Int16, timeoutMilliseconds: Int32 = -1) -> Bool {
             var fds = [
                 pollfd(fd: wakeReader, events: Int16(POLLIN), revents: 0),
                 pollfd(fd: descriptor, events: events, revents: 0),
             ]
             while true {
-                if poll(&fds, 2, -1) < 0 {
+                let ready = poll(&fds, 2, timeoutMilliseconds)
+                if ready < 0 {
                     if errno == EINTR { continue }
                     return false
                 }
+                if ready == 0 { return false }
                 if fds[0].revents != 0 { return false }
                 if fds[1].revents & Int16(POLLNVAL) != 0 { return false }
                 if fds[1].revents != 0 { return true }

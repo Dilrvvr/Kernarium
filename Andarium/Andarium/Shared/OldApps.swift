@@ -166,7 +166,7 @@ extension AppModel {
     }
 
     /// A listing can be asked now: a normal session whose runtime installs
-    /// apps (Recovery runs no adb), not paused for space. The page's switches
+    /// apps (not Recovery, which runs no Android), not paused for space. The page's switches
     /// are disabled while it is not so.
     var canAskOldApps: Bool {
         guard capabilities.apkInstall, case .running(.normal) = phase, spacePause == nil else { return false }

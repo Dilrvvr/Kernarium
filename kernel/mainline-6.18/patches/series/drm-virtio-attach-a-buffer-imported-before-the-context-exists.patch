@@ -235,7 +235,7 @@ index aea5e1b60e7f331b5d1cb9a4bb357ace6511631e..ff2339a0e05832a57c3caebf229852b2
  }
  
 diff --git a/drivers/gpu/drm/virtio/virtgpu_ioctl.c b/drivers/gpu/drm/virtio/virtgpu_ioctl.c
-index efa20d6f698f35db8cad695ba36f1ad9f860b044..c6ec38f37f492b9aaeb3b8ae7e27fc40dad34217 100644
+index ed7d84ece7a33845b0471e28808902cdd2274af8..7bfd5c4071cedac74afcf4660bc574da2231f143 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_ioctl.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_ioctl.c
 @@ -32,6 +32,7 @@
@@ -255,7 +255,7 @@ index efa20d6f698f35db8cad695ba36f1ad9f860b044..c6ec38f37f492b9aaeb3b8ae7e27fc40
  static void virtio_gpu_create_context_locked(struct virtio_gpu_device *vgdev,
  					     struct virtio_gpu_fpriv *vfpriv)
  {
-@@ -84,6 +85,7 @@ static void virtio_gpu_create_context_locked(struct virtio_gpu_device *vgdev,
+@@ -102,6 +103,7 @@ static void virtio_gpu_create_context_locked(struct virtio_gpu_device *vgdev,
  				      name);
  
  	vfpriv->context_created = true;

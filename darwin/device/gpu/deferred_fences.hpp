@@ -189,7 +189,11 @@ public:
      * retired fence and EBUSY for a busy one; any other answer is a renderer
      * failure and throws. A tick of the timer that retires nothing backs the
      * next one off, which `backOff` asks for; see nextPollMicroseconds().
-     * Whether any command left the queue. */
+     * Whether any command left the queue.
+     *
+     * Each held command retires on its own fence's status, whatever an
+     * earlier one of another context has: the order of the device
+     * timeline's fences is the renderer's (see completeFence()). */
     template <typename Status>
     bool retire(Clock::time_point now, Status&& status, bool backOff = true)
     {
