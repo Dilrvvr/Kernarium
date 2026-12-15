@@ -1967,6 +1967,58 @@ void a_walk_says_whether_it_is_a_metal_compile()
 
 } // namespace
 
+/* The renderer's ring figures reach whoever asks through the source the GPU
+ * device sets while its renderer is up: none before one is set and none once
+ * it is cleared, and never more than the caller has room for. */
+constexpr uml::platform::GraphicsRingFigures fake_rings[] = {
+	{.context = 3, .ring = 7, .commandSeqno = 5, .commandStartNs = 90,
+		.longCommandNs = 400, .longCommands = 2},
+	{.context = 4, .ring = 8},
+};
+
+std::size_t fake_ring_source(
+	uml::platform::GraphicsRingFigures *out, std::size_t max) noexcept
+{
+	std::size_t count = 0;
+	for (const auto &ring : fake_rings) {
+		if (count == max)
+			break;
+		out[count++] = ring;
+	}
+	return count;
+}
+
+void the_ring_figures_come_from_the_source_that_is_set()
+{
+	GraphicsWaitFigures figures;
+	std::array<uml::platform::GraphicsRingFigures, 4> out {};
+	require(figures.ringFiguresSource() == nullptr,
+		"a source was set before one was given");
+	require(figures.readRingFigures(out.data(), out.size()) == 0,
+		"ring figures were read before a source was set");
+
+	figures.setRingFiguresSource(&fake_ring_source);
+	require(figures.ringFiguresSource() == &fake_ring_source,
+		"the source that was set is not the one kept");
+	require(figures.readRingFigures(out.data(), out.size()) == 2,
+		"the source's rings were not read");
+	require(out[0].context == 3 && out[0].ring == 7 &&
+			out[0].commandSeqno == 5 && out[0].commandStartNs == 90 &&
+			out[0].longCommandNs == 400 && out[0].longCommands == 2,
+		"a ring's figures were not passed on whole");
+	require(out[1].ring == 8, "the second ring was not passed on");
+	require(figures.readRingFigures(out.data(), 1) == 1,
+		"more rings were read than there was room for");
+	require(figures.readRingFigures(out.data(), 0) == 0,
+		"rings were read into no room");
+
+	figures.setRingFiguresSource(nullptr);
+	require(figures.ringFiguresSource() == nullptr,
+		"the source was kept after it was cleared");
+	require(figures.readRingFigures(out.data(), out.size()) == 0,
+		"ring figures were read after the source was cleared");
+}
+
 int main(int argc, char **argv)
 {
 	try {
@@ -2020,6 +2072,7 @@ int main(int argc, char **argv)
 		the_ring_threads_are_told_apart_by_name();
 		a_walk_says_whether_a_ring_thread_is_in_a_command();
 		a_walk_says_whether_it_is_a_metal_compile();
+		the_ring_figures_come_from_the_source_that_is_set();
 		require(argc == 2, "the golden slot file is not given");
 		the_slot_matches_the_golden_file(argv[1]);
 	} catch (const std::exception &error) {

@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <condition_variable>
 #include <memory>
@@ -17,6 +18,10 @@
 
 struct iovec;
 struct virgl_renderer_gl_ctx_param;
+
+namespace uml::platform {
+struct GraphicsRingFigures;
+}
 
 namespace uml::gpu {
 
@@ -144,6 +149,14 @@ public:
     static void setBackgroundHeld(bool held) noexcept;
     /* Whether it is set. */
     [[nodiscard]] static bool backgroundHeld() noexcept;
+
+    /* Where each Venus ring thread is in its commands, for the graphics wait
+     * record: the renderer library's own table, read without a lock or a
+     * wait, so it is safe on any thread and while a ring runs. It names at
+     * most `max` rings, and no renderer is needed to ask. A renderer has the
+     * platform's wait figures read it for as long as it is up. */
+    static std::size_t readVenusRingFigures(
+        uml::platform::GraphicsRingFigures* out, std::size_t max) noexcept;
 
     VirglRenderer(const VirglRenderer&) = delete;
     VirglRenderer& operator=(const VirglRenderer&) = delete;
