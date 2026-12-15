@@ -1512,9 +1512,13 @@ typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
  * guest's periods keep completing at the rate the output would have kept, and
  * the engine starts again, off the sound thread, at the first period that is
  * not silent and when the level goes off, the mode leaves media, or the host
- * holds the guest. Nothing else the output does depends on it, and the output
- * on macOS never rests. The application clears it when the media session plays,
- * ends or is gone, and when the guest is quiesced. */
+ * holds the guest. While the mode is media and the level is on, an output on
+ * iOS whose media the cushion holds (KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD)
+ * pauses its engine too, without waiting for silence: it keeps what it holds,
+ * completing none of it, and starts the engine again, off the sound thread,
+ * when the hold ends. Nothing else the output does depends on the level, and
+ * the output on macOS does neither. The application clears it when the media
+ * session plays, ends or is gone, and when the guest is quiesced. */
 typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
 
 /* The longest media cushion the output accepts, in milliseconds. */

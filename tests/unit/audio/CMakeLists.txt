@@ -63,8 +63,8 @@ uml_add_unit_test(NAME audio-media-cushion
     COMMAND uml_audio_media_cushion_tests LABELS audio
 )
 
-# So is when the Apple output replaces its engine and how long it waits for a
-# route that is not there.
+# So is when the Apple output replaces its engine, how long it waits for a
+# route that is not there, and what it does with a paused media's engine.
 add_executable(uml_audio_output_recovery_tests output_recovery_tests.cpp)
 target_include_directories(
     uml_audio_output_recovery_tests

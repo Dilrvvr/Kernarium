@@ -325,4 +325,104 @@ enum class HandbackAction : std::uint8_t {
     return HandbackAction::fail;
 }
 
+/* What the held pause looks at. Media the person paused is held by the output
+ * at once; once the application says the card it shows for it is paused, the
+ * engine pauses too, with everything queued kept, so that the system shows
+ * that the app is not playing. */
+struct HeldPauseInputs final {
+    // The host holds the stream's media.
+    bool held {};
+    // The application says the media session is paused, in the media mode.
+    bool confirmed {};
+    bool running {};
+    bool faulted {};
+    // A mute or a rest owns the queued periods.
+    bool muted {};
+    bool interrupted {};
+    // A thread is taking the session or starting the engine.
+    bool resuming {};
+};
+
+[[nodiscard]] constexpr bool heldPauseDue(const HeldPauseInputs& in) noexcept
+{
+    return in.held && in.confirmed && in.running && !in.faulted && !in.muted &&
+        !in.interrupted && !in.resuming;
+}
+
+/* What became of an engine start made off the device thread when a hold ended,
+ * and what moved while it was under way. */
+struct HeldStartReport final {
+    ResumeResult result {ResumeResult::ready};
+    // An interruption began since, or a mute owns the queued periods.
+    bool interrupted {};
+    // The output is paused now (or the host holds the guest).
+    bool paused {};
+    // A pause that has ended since asked the thread to give up.
+    bool cancelled {};
+    // The host holds the media again, or the stream stopped.
+    bool heldAgain {};
+    // The engine or the route changed under the start.
+    bool changed {};
+    // The session the thread took is still good.
+    bool claimed {true};
+    // Starts made since the hold ended, this one included.
+    int starts {1};
+};
+
+enum class HeldStartAction : std::uint8_t {
+    // The player resumes with what it holds.
+    play,
+    // The media stays paused: nothing plays.
+    stay,
+    // A mute or an interruption owns the queue: what the thread started stops.
+    halt,
+    // The output is paused: the plan stops it and gives the session back.
+    applyPause,
+    // The change is dealt with first, and the start is made again.
+    followChange,
+    // What the start was decided on moved: make it again.
+    again,
+    waitForSession,
+    waitForRoute,
+    fail,
+};
+
+// Starts after which a hold's end waits for the output instead of trying on.
+inline constexpr int maximumHeldStarts = 3;
+
+[[nodiscard]] constexpr HeldStartAction heldStartDone(
+    const HeldStartReport& report) noexcept
+{
+    // An engine that would not start fails the output whatever came meanwhile.
+    if (report.result == ResumeResult::engineFailed)
+        return HeldStartAction::fail;
+    if (report.interrupted)
+        return HeldStartAction::halt;
+    if (report.paused)
+        return HeldStartAction::applyPause;
+    if (report.heldAgain)
+        return HeldStartAction::stay;
+    switch (report.result) {
+    case ResumeResult::sessionRefused:
+        return HeldStartAction::waitForSession;
+    case ResumeResult::noRoute:
+        return HeldStartAction::waitForRoute;
+    case ResumeResult::superseded:
+    case ResumeResult::ready:
+    case ResumeResult::engineFailed:
+        break;
+    }
+    if (report.result == ResumeResult::superseded || report.cancelled ||
+        !report.claimed) {
+        return report.starts < maximumHeldStarts
+            ? HeldStartAction::again
+            : HeldStartAction::waitForSession;
+    }
+    // A second change in a row is that of a route that keeps moving: the
+    // output plays, and the change is handled as one that came while it played.
+    if (report.changed && report.starts == 1)
+        return HeldStartAction::followChange;
+    return HeldStartAction::play;
+}
+
 } // namespace uml::audio
