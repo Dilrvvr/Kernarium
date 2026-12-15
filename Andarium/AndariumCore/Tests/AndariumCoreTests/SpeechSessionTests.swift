@@ -881,6 +881,10 @@ struct SpeechSessionTests {
         rig.stallPrewarm = true
         try input(.prewarm(["en-US"]), session)
         #expect(!session.isIdle)
+        // The second render of the pair is the last of the queue, and it is still in flight.
+        rig.fake.emit(.pcm(Data([1, 0]), nonSilent: true))
+        rig.fake.emit(.finished)
+        #expect(rig.fake.tokens.count == 3 && !session.isIdle)
         rig.now = 30
         session.poll()
         #expect(session.isIdle)
