@@ -17,6 +17,8 @@
 #            the guest)
 #   filter   - (the whole module) or filters separated by ; (a leading ! excludes the item,
 #            any other item includes it)
+#   memory   optional, a Mac row only: the guest memory of its jobs in place of --memory
+#            (size in G, a space and the reason, for example "8G why"); none without a reason
 CtsDeqpTestCases	arm64-v8a	android	core	vulkan	49	mac	own-guest	dEQP-VK.wsi.android.*;dEQP-VK.api.smoke.*;dEQP-VK.api.external.memory.android_hardware_buffer.*;dEQP-VK.memory.external_memory_acquire_unmodified.android_hardware_buffer.*
 CtsGraphicsTestCases	arm64-v8a	-	core	graphics	14	mac	-	-
 CtsUiRenderingTestCases	arm64-v8a	-	core	graphics	3	mac	-	-

@@ -78,7 +78,7 @@ def main():
                 "-o",
                 str(work / "check"),
             )
-            run(str(work / "check"))
+            run(str(work / "check"), cwd=work)
 
 
 if __name__ == "__main__":

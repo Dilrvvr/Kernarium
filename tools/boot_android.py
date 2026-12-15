@@ -279,10 +279,10 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument("--cpus", type=positive_integer, default=10)
     parser.add_argument(
         "--memory",
-        default="8G",
+        default="4G",
         help=(
             "guest memory, the kernel's mem= argument: a number with the unit "
-            "K, M or G; a number without a unit is bytes (default: 8G)"
+            "K, M or G; a number without a unit is bytes (default: 4G)"
         ),
     )
     parser.add_argument(

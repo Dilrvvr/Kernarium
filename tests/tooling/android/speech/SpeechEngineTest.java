@@ -81,6 +81,8 @@ public final class SpeechEngineTest {
         boolean truncateAtStart;
         boolean refuseSuffix;
         SpeechWire.Range firstRange = new SpeechWire.Range(4, 7, 0);
+        // When set, the first chunk gets these words and pcmBytes of audio, then the session is lost.
+        List<SpeechWire.Range> lostAfter;
 
         DirectHost(Rig rig, int outcome, int pcmBytes) {
             this(rig, outcome, pcmBytes, true);
@@ -131,6 +133,17 @@ public final class SpeechEngineTest {
                 return new SpeechEngine.HostTicket(session, chunk);
             }
             frame(SpeechWire.Kind.ACK, chunk.request, chunk.number, new SpeechWire.Ack(0, 0));
+            if (lostAfter != null) {
+                for (var range : lostAfter) {
+                    frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, range);
+                }
+                for (int sent = 0; sent < pcmBytes; sent += SpeechWire.MAX_PCM) {
+                    frame(SpeechWire.Kind.PCM, chunk.request, chunk.number,
+                            new SpeechWire.Samples(new byte[Math.min(SpeechWire.MAX_PCM, pcmBytes - sent)]));
+                }
+                session.close("io");
+                return new SpeechEngine.HostTicket(session, chunk);
+            }
             if (pcmBytes > 0) {
                 if (texts.size() == 1 && !lateRange) {
                     frame(SpeechWire.Kind.RANGE, chunk.request, chunk.number, firstRange);
@@ -273,6 +286,61 @@ public final class SpeechEngineTest {
         unpairedRouting();
         System.out.println("PASS speech engine host routing: dormant inner engine, checkpoint fallback and truncation");
         System.out.println("PASS unpaired inner submissions, late output ranges and original telephone fallback");
+    }
+
+    // Words of "one two three" at 0, 0.2 and 0.4 s of host audio; 100 ms of it is 2205 samples.
+    private static void partialUtterances() {
+        var words = List.of(new SpeechWire.Range(0, 3, 0), new SpeechWire.Range(4, 7, 4410),
+                new SpeechWire.Range(8, 13, 8820));
+        var none = List.<SpeechWire.Range>of();
+        // Before the first sample.
+        resumes("one two three", words, 0, "one two three");
+        resumes("one two three", none, 0, "one two three");
+        // In the middle of a word.
+        resumes("one two three", words, 6614, "one two three");
+        resumes("one two three", words, 6615, "two three");
+        resumes("one two three", none, 6615, "one two three");
+        // After the last word's start.
+        resumes("one two three", words, 11025, "three");
+        resumes("one two three", none, 11025, "one two three");
+        // Words the voice gives one position, and a word that starts inside another.
+        resumes("one two three", List.of(words.get(0), words.get(1), new SpeechWire.Range(8, 13, 4410)),
+                6615, "two three");
+        resumes("one two three", List.of(words.get(0), words.get(1), new SpeechWire.Range(5, 13, 8820)),
+                11025, "two three");
+        stopDuringHandOver(words);
+        System.out.println("PASS partial host utterances resume at a word the listener has not missed");
+    }
+
+    private static void resumes(String text, List<SpeechWire.Range> words, int samples, String rest) {
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 2 * samples);
+            host.lostAfter = words;
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = rig.request(text, 100, false);
+            var spoken = rig.texts.stream().map(Object::toString).toList();
+            check(output.success && output.begin == 1 && output.terminal == 1 && output.bytes == 2 * samples + 12,
+                    "a lost host utterance did not finish on one output");
+            check(spoken.equals(List.of(rest)), "resumed with " + spoken + " after " + samples + " samples, not " + rest);
+        }
+    }
+
+    private static void stopDuringHandOver(List<SpeechWire.Range> words) {
+        try (Rig rig = new Rig()) {
+            rig.engine.start();
+            var host = new DirectHost(rig, 0, 2 * 6615);
+            host.lostAfter = words;
+            rig.engine.attachHost(host, ignored -> null, () -> Locale.US);
+            var output = new Output();
+            output.onAudio = () -> {
+                output.onAudio = null;
+                rig.engine.stop(rig.requestIdentity);
+            };
+            rig.request("one two three", 100, false, output);
+            check(!output.success && output.terminal == 0 && rig.texts.isEmpty(),
+                    "a stopped utterance went on in the fallback engine");
+        }
     }
 
     private static void unpairedRouting() {
@@ -952,6 +1020,7 @@ public final class SpeechEngineTest {
         byteLimitAndDump();
         voices(Path.of(args[0]));
         hostRouting();
+        partialUtterances();
         SpeechServiceTest.run();
         System.out.println("PASS speech engine: deadlines, gaps, markup, bounded queue, voices and counters");
     }

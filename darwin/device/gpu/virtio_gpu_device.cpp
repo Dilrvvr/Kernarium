@@ -67,6 +67,18 @@ namespace {
         headerPaddingIsZero(header);
 }
 
+/* Whether a Venus submit asks the renderer for a ring, and with it a ring
+ * thread: the guest's driver sends that command first. */
+[[nodiscard]] bool requestsVenusRing(
+    std::span<const std::uint8_t> commands) noexcept
+{
+    std::uint32_t command = 0;
+    if (commands.size() < sizeof(command))
+        return false;
+    std::memcpy(&command, commands.data(), sizeof(command));
+    return command == protocol::venusCreateRingCommand;
+}
+
 /* The Virgl commands a held gate's spool may keep (processHeld), by number in
  * virglrenderer's virgl_protocol.h: those that set state, create or destroy
  * objects, draw, clear, copy or blit on the host, all of which take what they
@@ -1294,6 +1306,7 @@ void VirtioGpuDevice::reset() noexcept
     UML_GPU_LEDGER.clear();
     contexts_.clear();
     venusContexts_.clear();
+    uml::platform::graphicsWaitFigures().noteVenusContexts(0);
     virglResources_.clear();
     blobResources_.clear();
     std::fill(blobMappingOwners_.begin(), blobMappingOwners_.end(),
@@ -2371,6 +2384,10 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             return response(
                 *header, protocol::GpuResponse::errorInvalidContext);
         }
+        if (requestedCapset == protocol::venusCapsetId) {
+            uml::platform::graphicsWaitFigures().noteVenusContexts(
+                venusContexts_.size());
+        }
         return success;
     }
 
@@ -2384,7 +2401,10 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         UML_GPU_RENDERER.destroyContext(header->contextId);
         UML_GPU_LEDGER.contextDestroyed(header->contextId);
         contexts_.erase(header->contextId);
-        venusContexts_.erase(header->contextId);
+        if (venusContexts_.erase(header->contextId) != 0) {
+            uml::platform::graphicsWaitFigures().noteVenusContexts(
+                venusContexts_.size());
+        }
         if (destroyedContextId != nullptr)
             *destroyedContextId = header->contextId;
         return success;
@@ -2489,9 +2509,13 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         auto success = response(*header, protocol::GpuResponse::okNoData);
         UML_GPU_LEDGER.contextActive(
             header->contextId, ContextMemoryLedger::Clock::now());
-        const int submitResult = UML_GPU_RENDERER.submit(
-            header->contextId,
-            request.subspan(sizeof(*submit), submit->size));
+        const auto commands = request.subspan(sizeof(*submit), submit->size);
+        const int submitResult =
+            UML_GPU_RENDERER.submit(header->contextId, commands);
+        if (venusContexts_.contains(header->contextId) &&
+            requestsVenusRing(commands)) {
+            uml::platform::graphicsWaitFigures().noteVenusRingRequest();
+        }
         if (submitResult != 0) {
             std::fprintf(
                 stderr,

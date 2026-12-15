@@ -108,7 +108,7 @@ class BootAndroidTests(unittest.TestCase):
         self.assertIn("--video", command)
         self.assertIn("--video-encoder", command)
         self.assertIn("ncpus=10", command)
-        self.assertIn("mem=8G", command)
+        self.assertIn("mem=4G", command)
         self.assertIn("--android-boot-mode=auto", command)
         self.assertIn("--android-data-disk=/tmp/instance/data.img", command)
         self.assertFalse(any(value.startswith("--android-disk") for value in command))
@@ -456,7 +456,7 @@ class BootAndroidTests(unittest.TestCase):
                 self.assertEqual(options.memory, value)
                 command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
                 self.assertIn(f"mem={value}", command)
-        self.assertEqual(boot_android.parse_arguments([]).memory, "8G")
+        self.assertEqual(boot_android.parse_arguments([]).memory, "4G")
 
     def test_memory_is_read_as_the_kernel_reads_it(self) -> None:
         for text, size, has_unit in (

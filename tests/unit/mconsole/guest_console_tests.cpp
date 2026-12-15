@@ -30,6 +30,7 @@
 
 namespace {
 
+using uml::testing::awaitClientClosed;
 using uml::testing::awaitRequest;
 using uml::testing::bindServer;
 using uml::testing::receiveRequest;
@@ -199,6 +200,7 @@ void serveHeldSuspend(int server, const HeldSuspend &scenario,
 			require(sendReply(server, client, clientLength, 0U, "running"));
 			if (scenario.replyToWake && !wakeAnswered) {
 				wakeAnswered = true;
+				awaitClientClosed(client);
 				held.sent.push_back(sendReply(server, suspendClient,
 					suspendClientLength, scenario.replyToWake->first,
 					scenario.replyToWake->second));
@@ -1367,6 +1369,7 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
 	std::atomic_bool done {};
+	std::atomic_bool woken {};
 	std::mutex heardMutex;
 	std::vector<std::string> heard;
 	const auto heardCount = [&] {
@@ -1378,11 +1381,9 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 		socklen_t clientLength {};
 		sockaddr_un slow {};
 		socklen_t slowLength {};
-		std::chrono::steady_clock::time_point slowAt;
 		bool slowPending = false;
 		while (!done.load()) {
-			if (slowPending &&
-			    std::chrono::steady_clock::now() >= slowAt) {
+			if (slowPending && woken.load()) {
 				slowPending = false;
 				(void)sendReply(server, slow, slowLength, 0U,
 					"total=64 available=32 free=16");
@@ -1398,8 +1399,6 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 			if (command == "mem") {
 				slow = client;
 				slowLength = clientLength;
-				slowAt = std::chrono::steady_clock::now() +
-					std::chrono::milliseconds {800};
 				slowPending = true;
 			} else {
 				(void)sendReply(server, client, clientLength, 0U,
@@ -1417,6 +1416,8 @@ void aWaitingMemoryRequestDoesNotHoldTheConsole()
 	require(std::chrono::steady_clock::now() - began <
 		std::chrono::milliseconds {600},
 		"a wake waited for the memory request's reply");
+	/* Its reply follows only now. */
+	woken.store(true);
 	GuestMemoryFigures figures;
 	require(query->await(std::chrono::seconds {10}, figures) ==
 		GuestMemoryResult::done);
@@ -1721,6 +1722,377 @@ void aWritebackFindingNoRoomStaysInItsBudget()
 	(void)::close(server);
 }
 
+/* Whether this process still holds the socket bound as `client`, whose name
+ * may since have been removed. */
+bool holdsSocket(const sockaddr_un &client)
+{
+	require(client.sun_path[0] != '\0');
+	for (int descriptor = 0; descriptor < 1024; ++descriptor) {
+		sockaddr_un bound {};
+		socklen_t length = sizeof(bound);
+		if (::getsockname(descriptor,
+			    reinterpret_cast<sockaddr *>(&bound), &length) == 0 &&
+		    bound.sun_family == AF_UNIX &&
+		    std::strncmp(bound.sun_path, client.sun_path,
+			    sizeof(bound.sun_path)) == 0)
+			return true;
+	}
+	return false;
+}
+
+/* The next request, which must be `expected`, and where to reply to it. */
+void expectRequest(int server, std::string_view expected, sockaddr_un &client,
+	socklen_t &length)
+{
+	require(awaitRequest(server, 10000));
+	length = sizeof(client);
+	require(receiveRequest(server, client, length) == expected);
+}
+
+/* Runs `request` while the console answers its one request, which must be
+ * `expected`, and returns where it came from. */
+template<typename Request>
+sockaddr_un answeredOnce(int server, std::string_view expected,
+	std::uint32_t error, std::string_view text, Request &&request)
+{
+	sockaddr_un client {};
+	std::thread console {[&] {
+		socklen_t length {};
+		expectRequest(server, expected, client, length);
+		require(sendReply(server, client, length, error, text));
+	}};
+	request();
+	console.join();
+	return client;
+}
+
+/* A suspend the guest acknowledges, and where its request came from. */
+sockaddr_un acknowledgedSuspend(int server)
+{
+	return answeredOnce(server, "suspend", 0U, "suspended", [] {
+		require(::uml::device::suspend_guest() ==
+			::uml::device::GuestSuspension::system);
+	});
+}
+
+bool holdsOnlyTheConsole()
+{
+	const std::vector<std::filesystem::path> entries(
+		std::filesystem::directory_iterator {processLocation().directory},
+		std::filesystem::directory_iterator {});
+	return entries == std::vector<std::filesystem::path> {consolePath()};
+}
+
+/* A reply socket that closes while the guest is still inside the send of
+ * "suspended" wakes a kernel older than the reset fix, so the suspend's socket
+ * stays open, under no name, until a wake is answered. No other request's
+ * answer closes it. */
+void anAcknowledgedSuspendKeepsItsSocketUntilAWakeIsAnswered()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto suspendClient = acknowledgedSuspend(server);
+	require(holdsSocket(suspendClient),
+		"the suspend's socket closed with its reply");
+	require(holdsOnlyTheConsole(), "the kept socket still has a name");
+	(void)answeredOnce(server, "trim on", 0U, "on", [] {
+		require(::uml::device::set_guest_page_cache_trim(true) ==
+			::uml::device::GuestRequest::done);
+	});
+	require(holdsSocket(suspendClient),
+		"another request's answer closed the suspend's socket");
+	bool openAtWake = false;
+	std::thread console {[&] {
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "wake", client, length);
+		openAtWake = holdsSocket(suspendClient);
+		require(sendReply(server, client, length, 0U, "running"));
+	}};
+	require(::uml::device::resume_guest(
+		::uml::device::GuestSuspension::system) ==
+		::uml::device::GuestRequest::done);
+	console.join();
+	require(openAtWake, "the suspend's socket closed before the wake");
+	require(!holdsSocket(suspendClient), "the answered wake kept the socket");
+	(void)::close(server);
+}
+
+/* A wake with no reply leaves the guest possibly asleep, so the socket stays;
+ * a refusal is an answer, and closes it. */
+void onlyAnAnsweredWakeClosesTheSuspendSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto suspendClient = acknowledgedSuspend(server);
+	bool openAtSecondWake = false;
+	std::thread console {[&] {
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "wake", client, length);
+		expectRequest(server, "wake", client, length);
+		openAtSecondWake = holdsSocket(suspendClient);
+		require(sendReply(server, client, length, 1U, "Unknown command"));
+	}};
+	require(::uml::device::resume_guest(
+		::uml::device::GuestSuspension::system) ==
+		::uml::device::GuestRequest::unanswered);
+	require(holdsSocket(suspendClient),
+		"an unanswered wake closed the socket");
+	require(::uml::device::resume_guest(
+		::uml::device::GuestSuspension::unconfirmed) ==
+		::uml::device::GuestRequest::refused);
+	console.join();
+	require(openAtSecondWake, "the socket closed before the second wake");
+	require(!holdsSocket(suspendClient), "the refused wake kept the socket");
+	(void)::close(server);
+}
+
+/* A suspend aborted with no proof of sleep may still be sending its reply. */
+void anUnconfirmedSuspendKeepsItsSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	sockaddr_un suspendClient {};
+	bool openAtWake = false;
+	std::thread console {[&] {
+		socklen_t suspendLength {};
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "suspend", suspendClient, suspendLength);
+		/* Too short to be a reply: aborted at once, not at the deadline. */
+		sendRawReply(server, suspendClient, suspendLength, 0U, 0U, "", 3U);
+		expectRequest(server, "wake", client, length);
+		require(sendReply(server, client, length, 0U, "running"));
+		awaitClientClosed(client);
+		require(sendReply(server, suspendClient, suspendLength, 0U,
+			"suspended"));
+		expectRequest(server, "wake", client, length);
+		openAtWake = holdsSocket(suspendClient);
+		require(sendReply(server, client, length, 0U, "running"));
+	}};
+	const auto suspension = ::uml::device::suspend_guest();
+	require(suspension == ::uml::device::GuestSuspension::unconfirmed);
+	require(holdsSocket(suspendClient),
+		"the unconfirmed suspend's socket closed");
+	require(::uml::device::resume_guest(suspension) ==
+		::uml::device::GuestRequest::done);
+	console.join();
+	require(openAtWake, "the suspend's socket closed before the wake");
+	require(!holdsSocket(suspendClient), "the answered wake kept the socket");
+	(void)::close(server);
+}
+
+/* A refusal came from a guest that runs: there is nothing to keep, of this
+ * suspend or of an earlier one. */
+void aRefusedSuspendKeepsNoSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto earlier = acknowledgedSuspend(server);
+	require(holdsSocket(earlier));
+	const auto refused = answeredOnce(server, "suspend", 1U,
+		"Suspend failed: -5", [] {
+			require(::uml::device::suspend_guest() ==
+				::uml::device::GuestSuspension::none);
+		});
+	require(!holdsSocket(refused), "a refused suspend kept its socket");
+	require(!holdsSocket(earlier),
+		"a refused suspend kept an earlier one's socket");
+	(void)::close(server);
+}
+
+/* So is a refusal that arrives only after the wake that aborts the suspend. */
+void aSuspendRefusedAfterItsAbortKeepsNoSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto earlier = acknowledgedSuspend(server);
+	sockaddr_un refused {};
+	std::thread console {[&] {
+		socklen_t refusedLength {};
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "suspend", refused, refusedLength);
+		sendRawReply(server, refused, refusedLength, 0U, 0U, "", 3U);
+		expectRequest(server, "wake", client, length);
+		require(sendReply(server, client, length, 0U, "running"));
+		awaitClientClosed(client);
+		require(sendReply(server, refused, refusedLength, 1U,
+			"Suspend failed: -16"));
+	}};
+	require(::uml::device::suspend_guest() ==
+		::uml::device::GuestSuspension::none);
+	console.join();
+	require(!holdsSocket(refused));
+	require(!holdsSocket(earlier),
+		"an aborted suspend's refusal kept an earlier one's socket");
+	(void)::close(server);
+}
+
+/* A suspend that could not be sent says nothing about the earlier one. */
+void anUnsentSuspendKeepsTheEarlierSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto earlier = acknowledgedSuspend(server);
+	require(::unlink(consolePath().c_str()) == 0);
+	require(::uml::device::suspend_guest() ==
+		::uml::device::GuestSuspension::none);
+	require(holdsSocket(earlier),
+		"a suspend that was not sent closed the earlier one's socket");
+	(void)::close(server);
+}
+
+/* A run that returns with the guest suspended closes what it kept, and so
+ * does one that starts. */
+void aRunsBoundariesCloseTheSuspendSocket()
+{
+	sockaddr_un suspendClient {};
+	{
+		const ::uml::device::GuestConsoleRun run {true};
+		const int server = bindServer(consolePath());
+		suspendClient = acknowledgedSuspend(server);
+		require(holdsSocket(suspendClient));
+		(void)::close(server);
+	}
+	require(!holdsSocket(suspendClient),
+		"the run's end left the socket open");
+
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	suspendClient = acknowledgedSuspend(server);
+	require(holdsSocket(suspendClient));
+	(void)::close(server);
+	const ::uml::device::GuestConsoleRun next {true};
+	require(!holdsSocket(suspendClient),
+		"a new run left an earlier one's socket open");
+}
+
+/* What the console of the stress heard and saw. */
+struct StressCounts final {
+	std::uint64_t suspends {0};
+	std::uint64_t wakes {0};
+	std::uint64_t trims {0};
+	/* Left on the console by the close of an earlier reply's socket, and
+	 * taken between requests. */
+	std::uint64_t resetsBetweenRequests {0};
+	/* Pending right after "suspended", where a suspended guest's wake check
+	 * looks: the close of the suspend's socket raced the send. */
+	std::uint64_t resetsAfterSuspended {0};
+};
+
+/* A guest's console that answers in turn, on one thread. `answered` counts the
+ * requests it is done with. */
+void serveStress(int server, const std::atomic_bool &done,
+	std::atomic<std::uint64_t> &answered, StressCounts &counts)
+{
+	sockaddr_un client {};
+	socklen_t length {};
+	while (!done.load()) {
+		pollfd waiting {server, POLLIN, 0};
+		if (::poll(&waiting, 1, 20) <= 0)
+			continue;
+		if (uml::testing::takeLeftReset(server)) {
+			++counts.resetsBetweenRequests;
+			continue;
+		}
+		length = sizeof(client);
+		const auto command = receiveRequest(server, client, length);
+		if (command == "suspend") {
+			require(sendReply(server, client, length, 0U, "suspended"));
+			if (uml::testing::takeLeftReset(server))
+				++counts.resetsAfterSuspended;
+			++counts.suspends;
+		} else if (command == "wake") {
+			require(sendReply(server, client, length, 0U, "running"));
+			++counts.wakes;
+		} else {
+			require(command == "trim on", "heard " + command);
+			require(sendReply(server, client, length, 0U, "on"));
+			++counts.trims;
+		}
+		answered.fetch_add(1U);
+	}
+}
+
+std::size_t openDescriptors()
+{
+	std::size_t count = 0U;
+	for (int descriptor = 0; descriptor < 1024; ++descriptor)
+		count += ::fcntl(descriptor, F_GETFD) != -1;
+	return count;
+}
+
+/*
+ * Suspend and resume in a loop against a console served on its own thread,
+ * with other requests in between, for a few seconds. No reset is pending where
+ * the guest looks for a wake, every request is answered, and nothing the
+ * suspends kept stays open.
+ *
+ * One thread makes every call, each call waits for its reply, and the next one
+ * starts once the console is done with it, so that every reply is checked
+ * against the request it belongs to.
+ */
+void suspendCyclesAmongOtherRequests()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto descriptors = openDescriptors();
+	StressCounts counts;
+	std::atomic_bool done {false};
+	std::atomic<std::uint64_t> answered {0};
+	std::thread console {serveStress, server, std::cref(done),
+		std::ref(answered), std::ref(counts)};
+	std::uint64_t requests = 0U;
+	const auto settled = [&] {
+		++requests;
+		require(waitUntil([&] { return answered.load() >= requests; },
+			std::chrono::seconds {10},
+			std::chrono::steady_clock::duration::zero()),
+			"the console did not answer");
+	};
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds {5};
+	std::uint64_t cycles = 0U;
+	while (cycles < 100000U && std::chrono::steady_clock::now() < until) {
+		const auto suspension = ::uml::device::suspend_guest();
+		settled();
+		require(suspension == ::uml::device::GuestSuspension::system);
+		/* Another caller's request while the suspend's socket is kept. */
+		if (cycles % 2U == 0U) {
+			require(::uml::device::set_guest_page_cache_trim(true) ==
+				::uml::device::GuestRequest::done);
+			settled();
+		}
+		require(::uml::device::resume_guest(suspension) ==
+			::uml::device::GuestRequest::done);
+		settled();
+		/* And one with no socket kept. */
+		if (cycles % 3U == 0U) {
+			require(::uml::device::wake_guest());
+			settled();
+		}
+		++cycles;
+	}
+	done.store(true);
+	console.join();
+	std::printf("cycles=%llu suspends=%llu wakes=%llu trims=%llu "
+		"resets-between=%llu resets-after-suspended=%llu\n",
+		static_cast<unsigned long long>(cycles),
+		static_cast<unsigned long long>(counts.suspends),
+		static_cast<unsigned long long>(counts.wakes),
+		static_cast<unsigned long long>(counts.trims),
+		static_cast<unsigned long long>(counts.resetsBetweenRequests),
+		static_cast<unsigned long long>(counts.resetsAfterSuspended));
+	require(cycles > 0U && counts.suspends == cycles);
+	require(answered.load() == requests, "a request too many was sent");
+	require(counts.resetsAfterSuspended == 0U,
+		"a suspend's socket closed during the guest's reply");
+	require(openDescriptors() == descriptors, "a descriptor was left open");
+	require(holdsOnlyTheConsole(), "a reply socket was left behind");
+	(void)::close(server);
+}
+
 /* Runs a group under a private $TMPDIR, which must hold this process's run
  * directory. */
 void runPrivately(void (*group)())
@@ -1788,6 +2160,18 @@ int main(int argc, char **argv)
 			aWaitingMemoryRequestDoesNotHoldTheConsole();
 			aMemoryRequestDoesNotWaitForRoomInAFullQueue();
 		});
+	} else if (selected == "suspend-socket") {
+		runPrivately([] {
+			anAcknowledgedSuspendKeepsItsSocketUntilAWakeIsAnswered();
+			onlyAnAnsweredWakeClosesTheSuspendSocket();
+			anUnconfirmedSuspendKeepsItsSocket();
+			aRefusedSuspendKeepsNoSocket();
+			aSuspendRefusedAfterItsAbortKeepsNoSocket();
+			anUnsentSuspendKeepsTheEarlierSocket();
+			aRunsBoundariesCloseTheSuspendSocket();
+		});
+	} else if (selected == "suspend-stress") {
+		runPrivately(suspendCyclesAmongOtherRequests);
 	} else if (selected == "suspend-statement") {
 		runPrivately(aSuspendStatesWhetherItSynced);
 	} else if (selected == "suspend-timeout") {
