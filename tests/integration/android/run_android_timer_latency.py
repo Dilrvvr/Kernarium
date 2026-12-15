@@ -275,6 +275,24 @@ def digest(path: pathlib.Path) -> str:
     return hasher.hexdigest()
 
 
+class SetupStalled(Failure):
+    """Root setup failed as a stalled guest makes it fail: the guest's."""
+
+
+class SetupGuest(rooted.Launch):
+    """Root setup's adb, which notes a command that hung.  Its shell() reads one
+    as a command that said nothing."""
+
+    hung = False
+
+    def run(self, *arguments: str, timeout: float = 60) -> subprocess.CompletedProcess:
+        try:
+            return super().run(*arguments, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.hung = True
+            raise
+
+
 def release_identity(release: pathlib.Path | None) -> dict:
     """Which release the arms boot: its directory's name and manifest digest."""
     directory = boot_android.release_path(release)
@@ -459,7 +477,7 @@ def keep_guest_log(
 def prepare_timer_trace(guest, release: pathlib.Path | None) -> None:
     """Gives the shell root as a person does, in the release's Magisk app, and
     enables the two timer events, which then stay enabled."""
-    app = rooted.Launch(guest.adb, guest.serial, guest.process, guest.log)
+    app = SetupGuest(guest.adb, guest.serial, guest.process, guest.log)
     options = SimpleNamespace(release=boot_android.release_path(release))
     try:
         rooted.set_up_magisk_app(app, options)
@@ -470,10 +488,15 @@ def prepare_timer_trace(guest, release: pathlib.Path | None) -> None:
         enabled = app.su(
             f"echo 0 > {TRACING}/tracing_on; for f in {files}; do echo 1 > $f; done; cat {files}"
         )
+        if enabled.split() != ["1"] * len(TIMER_EVENTS):
+            raise Failure(f"the timer events did not enable: {enabled!r}")
     except RuntimeError as problem:
-        raise Failure(f"setting up root: {problem}") from problem
-    if enabled.split() != ["1"] * len(TIMER_EVENTS):
-        raise Failure(f"the timer events did not enable: {enabled!r}")
+        reason = f"setting up root: {problem}"
+        # The launcher's provisioning reads a hang as silence too, and its
+        # failure is the guest's wherever else a boot provisions.
+        if app.hung or isinstance(problem, boot_android.LauncherError):
+            raise SetupStalled(reason) from problem
+        raise Failure(reason) from problem
     guest.shell(f"am force-stop {rooted.MAGISK_PACKAGE}")
     guest.shell("input keyevent KEYCODE_HOME")
 
@@ -585,9 +608,8 @@ def run_boot(
         # runner was doing to it.  So is a command that hung on a booted guest,
         # whose fault is not ruled out: collect() wraps those that follow the
         # probe's end.
-        if guest is not None and (
-            guest.process.poll() is not None or isinstance(problem, subprocess.TimeoutExpired)
-        ):
+        hung = (subprocess.TimeoutExpired, SetupStalled)
+        if guest is not None and (guest.process.poll() is not None or isinstance(problem, hung)):
             category = "guest"
         raise BootFailed(category, reason) from problem
     finally:

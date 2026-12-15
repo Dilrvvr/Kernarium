@@ -1155,6 +1155,7 @@ def group_running(group: int) -> bool:
 class BootingGuest:
     """A guest that answers what a boot asks of it."""
 
+    adb = "adb"
     log = Path("/nonexistent/emulator.log")
     serial = "127.0.0.1:1"
 
@@ -1588,7 +1589,7 @@ class UnfinishedBootTests(LifecycleHarness):
     """What a boot that did not finish leaves on record, on the runner's own
     traced run and a launcher that stays up."""
 
-    def faulty(self, label: str, faults: dict):
+    def faulty(self, label: str, faults: dict, prepare=None):
         """A comparison of its own whose first boot meets `faults`: a call runs
         the runner, and gives how many guests it has started in all."""
         self.comparison = self.out / label
@@ -1600,13 +1601,18 @@ class UnfinishedBootTests(LifecycleHarness):
                 on_start(processes[-1], "127.0.0.1:1")
             return TracedGuest(processes[-1], faults)
 
-        return lambda: (*self.run_runner(start_guest, traced=True), len(processes))
+        return lambda: (
+            *self.run_runner(start_guest, prepare=prepare, traced=True),
+            len(processes),
+        )
 
     def counted(self) -> int:
         return len(list(self.comparison.glob("*/boot.json")))
 
-    def unfinished(self, label: str, faults: dict, category: str, reason: str) -> None:
-        run = self.faulty(label, faults)
+    def unfinished(
+        self, label: str, faults: dict, category: str, reason: str, prepare=None
+    ) -> None:
+        run = self.faulty(label, faults, prepare)
         status, printed, started = run()
         self.assertEqual((status, started, self.counted()), (judge.INCONCLUSIVE, 1, 0), printed)
         attempt = judge.load_attempts(self.comparison)[-1]
@@ -1622,6 +1628,38 @@ class UnfinishedBootTests(LifecycleHarness):
         for label, step in (("trace", "shell"), ("push", "push"), ("uname", "uname")):
             with self.subTest(label):
                 self.unfinished(label, {step: "hang"}, "guest", "timed out")
+
+    def test_a_hang_that_root_setup_reads_as_silence_is_the_guests(self) -> None:
+        # The setup then fails as a missing button or a refusal would.
+        button = runner.rooted.Failure("no OK button")
+        silent = runner.boot_android.LauncherError("cannot provision the guest")
+        for label, hang, failure, category, reason in (
+            ("app", "am start", button, "guest", "no OK button"),
+            ("events", " -c ", None, "guest", "did not enable"),
+            ("provision", None, silent, "guest", "cannot provision"),
+            ("button", None, button, "harness", "no OK button"),
+        ):
+            pending = {"hang": hang, "failure": failure}
+
+            def run(_app, *arguments, timeout=60, pending=pending):
+                if pending["hang"] and pending["hang"] in arguments[-1]:
+                    pending["hang"] = None
+                    raise subprocess.TimeoutExpired(["adb", *arguments], timeout)
+                return SimpleNamespace(stdout=b"1\n1")
+
+            def set_up(app, _options, pending=pending):
+                app.shell("am start")
+                problem, pending["failure"] = pending["failure"], None
+                if problem:
+                    raise problem
+
+            with (
+                self.subTest(label),
+                mock.patch.object(runner.rooted.Launch, "run", run),
+                mock.patch.object(runner.rooted, "set_up_magisk_app", set_up),
+                mock.patch.object(runner.rooted, "grant_shell_su", lambda _app: "uid=0"),
+            ):
+                self.unfinished(label, {}, category, reason, prepare=runner.prepare_timer_trace)
 
     def test_a_traced_run_that_ends_before_the_probe_is_the_guests(self) -> None:
         dropped = SimpleNamespace(returncode=1, stdout="error: closed\n")
