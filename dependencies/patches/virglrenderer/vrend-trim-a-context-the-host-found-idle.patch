@@ -125,10 +125,10 @@ index 68ffdc6cbf51ba88da4a9c7410a5c8a85624ec54..4a45f64140cb16c3c1f14a71b98ef56c
 +   ctx->trim = vrend_decode_ctx_trim;
  }
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 257f1986718c13bd46bfe08fef0b6fd848d83bb0..981e775cbcd414b85b522624f50bb7da623d8f11 100644
+index 5707a301803907eba4e83d0a07c97de1f82aaa21..899949e5d94204235e96b5c215df35e86e0f47d2 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -13417,6 +13417,38 @@ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
+@@ -13452,6 +13452,38 @@ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
     return true;
  }
  
@@ -168,10 +168,10 @@ index 257f1986718c13bd46bfe08fef0b6fd848d83bb0..981e775cbcd414b85b522624f50bb7da
  {
     if (ctx->ctx_switch_pending == false)
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 73c0b43737f92501aa7090f7b6805addbc5bf12a..07d80e63002b023266dbaa358c5076c057313eea 100644
+index c03be1efb45c8040af21fa415456d17a68cb2c04..d25944284cb2e95be5e83d57a367b108fac1d6fe 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -593,6 +593,9 @@ void vrend_renderer_get_rect(struct pipe_resource *pres,
+@@ -595,6 +595,9 @@ void vrend_renderer_get_rect(struct pipe_resource *pres,
                               uint32_t offset,
                               int x, int y, int width, int height);
  

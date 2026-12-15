@@ -11,11 +11,56 @@ only when that was done. It now waits for nothing but the fence.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_fence.c | 21 +++++++++++++++++----
- 1 file changed, 17 insertions(+), 4 deletions(-)
+ .../auxiliary/util/u_threaded_context.c       | 16 ++++++++++++++
+ .../auxiliary/util/u_threaded_context.h       |  5 +++++
+ src/gallium/drivers/zink/zink_fence.c         | 22 +++++++++++++++----
+ 3 files changed, 39 insertions(+), 4 deletions(-)
 
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index 6ed8e27abea4c697034c22682bd019f120d88c86..a512a1ded4371c1aae0d502dd97191ce00e2c837 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -1228,6 +1228,22 @@ threaded_context_unwrap_sync(struct pipe_context *pipe)
+ }
+ 
+ 
++static void tc_destroy(struct pipe_context *_pipe);
++
++/* The driver's own context behind a threaded one, without draining the queue.
++ * Only the caller knows the driver context does not care about queued calls.
++ * A context that is not a threaded one is returned as it is.
++ */
++struct pipe_context *
++threaded_context_unwrap_nosync(struct pipe_context *pipe)
++{
++   if (!pipe || !pipe->priv || pipe->destroy != tc_destroy)
++      return pipe;
++
++   return (struct pipe_context*)pipe->priv;
++}
++
++
+ /********************************************************************
+  * simple functions
+  */
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 5dac461cb79291fef86da77587e886d82f053ce2..8490851ce0db6ce673fa33af3f10a7007effe4c3 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -764,6 +764,11 @@ struct threaded_context {
+ void threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage);
+ void threaded_resource_deinit(struct pipe_resource *res);
+ struct pipe_context *threaded_context_unwrap_sync(struct pipe_context *pipe);
++
++/* Like threaded_context_unwrap_sync, without draining the queue: for a caller
++ * that reads only state the driver keeps on its own context.
++ */
++struct pipe_context *threaded_context_unwrap_nosync(struct pipe_context *pipe);
+ void tc_driver_internal_flush_notify(struct threaded_context *tc);
+ 
+ struct tc_clientptr_heap
 diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
-index 0d16b64822b14eaf606ceb52eaddb04dc01351e8..58982cbb40f6873df4eea0a17b2c02b82f85dc57 100644
+index 0d16b64822b14eaf606ceb52eaddb04dc01351e8..2c1b508d9b3744226e1f9078f1d44b7852947a80 100644
 --- a/src/gallium/drivers/zink/zink_fence.c
 +++ b/src/gallium/drivers/zink/zink_fence.c
 @@ -97,7 +97,7 @@ fence_reference(struct pipe_screen *pscreen,
@@ -36,7 +81,7 @@ index 0d16b64822b14eaf606ceb52eaddb04dc01351e8..58982cbb40f6873df4eea0a17b2c02b8
        }
  
        /* this is a tc mfence, so we're just waiting on the queue mfence to complete
-@@ -156,7 +156,20 @@ static bool
+@@ -156,7 +156,21 @@ static bool
  zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct zink_tc_fence *mfence,
                    uint64_t timeout_ns)
  {
@@ -49,16 +94,17 @@ index 0d16b64822b14eaf606ceb52eaddb04dc01351e8..58982cbb40f6873df4eea0a17b2c02b8
 +    * business.
 +    */
 +   struct pipe_context *tc_pctx = NULL;
-+   if (!timeout_ns && pctx && pctx->priv && mfence->deferred_ctx != pctx->priv) {
++   if (!timeout_ns && pctx && threaded_context_unwrap_nosync(pctx) != pctx &&
++       mfence->deferred_ctx != pctx->priv) {
 +      tc_pctx = pctx;
-+      pctx = pctx->priv;
++      pctx = threaded_context_unwrap_nosync(pctx);
 +   } else {
 +      pctx = threaded_context_unwrap_sync(pctx);
 +   }
     struct zink_context *ctx = zink_context(pctx);
  
     if (screen->device_lost)
-@@ -174,7 +187,7 @@ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct
+@@ -174,7 +188,7 @@ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct
     }
  
     /* need to ensure the tc mfence has been flushed before we wait */

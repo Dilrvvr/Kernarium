@@ -35,11 +35,11 @@ GL/zink_interop_public.h, which the host Mesa installs.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/virglrenderer.c          | 13 +++++++++
- src/vrend/vrend_renderer.c   | 36 ++++++++++++++++++++++++
+ src/vrend/vrend_renderer.c   | 41 ++++++++++++++++++++++++++++
  src/vrend/vrend_renderer.h   |  5 ++++
  src/vrend/vrend_winsys_egl.c | 53 ++++++++++++++++++++++++++++++++++++
  src/vrend/vrend_winsys_egl.h |  6 ++++
- 5 files changed, 113 insertions(+)
+ 5 files changed, 118 insertions(+)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
 index f6b570dbcccfaba5bc963e4b43c94aeaedae6e43..4a4b28791803a38f358d88f499f6caba779e7ef2 100644
@@ -66,10 +66,10 @@ index f6b570dbcccfaba5bc963e4b43c94aeaedae6e43..4a4b28791803a38f358d88f499f6caba
        return vrend_winsys_get_attrs_for_texture(info_ext->base.tex_id,
                                                  info_ext->base.virgl_format,
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037c054b42c 100644
+index 355702b3ec1ac48d4559c0d71ec22e2b60f7cb8b..776b377157975d66d3d279fbdb1a86d169200315 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -14050,6 +14050,42 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
+@@ -14085,6 +14085,47 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
  #endif
  }
  
@@ -88,6 +88,11 @@ index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037
 +
 +   if (!vrend_hw_switch_context(vrend_state.ctx0, true))
 +      return EINVAL;
++
++   /* What this context has queued on the texture and not flushed is work the
++    * export has to wait for, and a wait only sees work that was flushed:
++    * leaving the context in the middle of its own work does not flush it. */
++   glFlush();
 +
 +   /* A texture that shadows a shared-memory segment is refreshed from the
 +    * segment before every GL read, because another context may have written
@@ -113,10 +118,10 @@ index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037
                                  uint32_t *max_size)
  {
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 15aaf56d386b91e1ea6faf38a9128d3007237d55..47da2cd648c81f0bdf7d91fa62f0366ed2711451 100644
+index 1acc4031e570be71bd63c60998d549d1073aeffd..e07c1e459cae087bc86239dde4a32583b21ce16c 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -688,6 +688,11 @@ struct vrend_video_context *vrend_context_get_video_ctx(struct vrend_context *ct
+@@ -690,6 +690,11 @@ struct vrend_video_context *vrend_context_get_video_ctx(struct vrend_context *ct
  int
  vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *res, void **handle);
  

@@ -12,11 +12,11 @@ in order, and a busy one holds back only that context's later fences.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/vrend/vrend_renderer.c | 19 +++++++++++++++++--
- 1 file changed, 17 insertions(+), 2 deletions(-)
+ src/vrend/vrend_renderer.c | 63 +++++++++++++++++++++++++++++---------
+ 1 file changed, 49 insertions(+), 14 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index fc8a90de3a5be4a944ce14bdfbef7609a08f05d7..c4a46d06169a48d8e25db42b0f8709504cb44ebc 100644
+index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116565c1aa7 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -376,6 +376,9 @@ struct global_renderer_state {
@@ -29,17 +29,27 @@ index fc8a90de3a5be4a944ce14bdfbef7609a08f05d7..c4a46d06169a48d8e25db42b0f870950
  
     int gl_major_ver;
     int gl_minor_ver;
-@@ -964,6 +967,9 @@ struct vrend_context {
+@@ -969,6 +972,11 @@ struct vrend_context {
  
     vrend_context_fence_retire fence_retire;
     void *fence_retire_data;
 +   /* The look at fence_list in which one of this context's fences was found
 +    * busy: its later fences retire after it, so they are not asked. */
 +   uint64_t fence_busy_scan;
++   /* The scan whose retiring fences include this context's. */
++   uint64_t fence_retire_scan;
  
  #ifdef ENABLE_TRACING
     struct hash_table *active_markers;
-@@ -13450,13 +13456,22 @@ void vrend_renderer_check_fences(void)
+@@ -7623,6 +7631,7 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
+    return done;
+ }
+ 
++static void vrend_renderer_check_queries_scan(uint64_t scan);
+ static void vrend_renderer_check_queries(void);
+ 
+ void vrend_renderer_poll(void) {
+@@ -13485,13 +13494,22 @@ void vrend_renderer_check_fences(void)
     } else {
        vrend_renderer_force_ctx_0();
  
@@ -64,3 +74,75 @@ index fc8a90de3a5be4a944ce14bdfbef7609a08f05d7..c4a46d06169a48d8e25db42b0f870950
           }
        }
  
+@@ -13501,18 +13519,23 @@ void vrend_renderer_check_fences(void)
+       }
+    }
+ 
+-   /* Queries must be checked before fences are retired, and on every pass
+-    * rather than only when a fence retired. A guest waiting for a query
+-    * result spins on the buffer the host writes into and issues no further
+-    * commands, so no later fence exists to trigger the check; and a host
+-    * driver may answer "not available yet" to the first few non-blocking
+-    * checks even once the work is done.
+-    */
+-   if (atomic_load(&vrend_state.has_waiting_queries))
+-      vrend_renderer_check_queries();
++   const uint64_t retire_scan = ++vrend_state.fence_scan;
++   list_for_each_entry(struct vrend_fence, fence, &retired_fences, fences)
++      fence->ctx->fence_retire_scan = retire_scan;
+ 
+-   if (list_is_empty(&retired_fences))
+-      return;
++   /* A context's queries must be checked before its fences are retired, and
++    * on every pass rather than only when a fence retired. A guest waiting for
++    * a query result spins on the buffer the host writes into and issues no
++    * further commands, so no later fence exists to trigger the check; and a
++    * host driver may answer "not available yet" to the first few non-blocking
++    * checks even once the work is done. A query the driver has not yet
++    * reached makes the check wait for the context's queue, so the queries of
++    * a context that has nothing to retire are checked after the others'
++    * fences: a context compiling a shader does not hold them back.
++    */
++   const bool queries = atomic_load(&vrend_state.has_waiting_queries);
++   if (queries)
++      vrend_renderer_check_queries_scan(retire_scan);
+ 
+    list_for_each_entry_safe(struct vrend_fence, fence, &retired_fences, fences) {
+       struct vrend_context *ctx = fence->ctx;
+@@ -13520,6 +13543,9 @@ void vrend_renderer_check_fences(void)
+ 
+       free_fence_locked(fence);
+    }
++
++   if (queries)
++      vrend_renderer_check_queries();
+ }
+ 
+ static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
+@@ -13635,9 +13661,13 @@ static bool vrend_hw_switch_context_with_sub(struct vrend_context *ctx, int sub_
+    return true;
+ }
+ 
+-static void vrend_renderer_check_queries(void)
++/* Checks the waiting queries of the contexts that retire fences in `scan`, or
++ * all of them when `scan` is 0. */
++static void vrend_renderer_check_queries_scan(uint64_t scan)
+ {
+    list_for_each_entry_safe(struct vrend_query, query, &vrend_state.waiting_query_list, waiting_queries) {
++      if (scan && query->ctx->fence_retire_scan != scan)
++         continue;
+       if (!vrend_hw_switch_context_with_sub(query->ctx, query->sub_ctx_id)) {
+          virgl_warn("Failed to switch to context (%d) with sub (%d) for query %u\n",
+                       query->ctx->ctx_id, query->sub_ctx_id, query->id);
+@@ -13653,6 +13683,11 @@ static void vrend_renderer_check_queries(void)
+                 !list_is_empty(&vrend_state.waiting_query_list));
+ }
+ 
++static void vrend_renderer_check_queries(void)
++{
++   vrend_renderer_check_queries_scan(0);
++}
++
+ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
+ {
+    if (!ctx)
