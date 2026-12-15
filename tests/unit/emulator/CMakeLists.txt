@@ -40,6 +40,12 @@ uml_add_unit_test(
     COMMAND uml_emulator_lifecycle_tests
     LABELS console
 )
+# The same calls against a guest that took the console's socket pair.
+uml_add_unit_test(
+    NAME emulator-lifecycle-pair-memory
+    COMMAND uml_emulator_lifecycle_tests pair-memory
+    LABELS console
+)
 # A suspend that outlasts its deadline is aborted, never hibernated; each
 # waits out the ten-second deadline.
 uml_add_unit_test(

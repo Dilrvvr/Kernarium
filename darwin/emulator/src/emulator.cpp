@@ -818,6 +818,14 @@ public:
 		 * and removes it when the run returns, however the guest ended. */
 		const ::uml::device::GuestConsoleRun console_run{
 			!prepared.informational && prepared.host_console_directory};
+		if (auto console = console_run.guest_argument()) {
+			/* Before any "--", which ends the kernel's own arguments. */
+			arguments.insert(arguments.begin() + 1, std::move(*console));
+			argument_pointers.clear();
+			for (auto &argument : arguments)
+				argument_pointers.push_back(argument.data());
+			argument_pointers.push_back(nullptr);
+		}
 		/* The geometry of the guest's size is checked, and the window it
 		 * needs reserved, before anything else is: a size the product has no
 		 * layout for reserves nothing. A host that has not the address space
