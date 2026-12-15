@@ -625,11 +625,11 @@ class Units(unittest.TestCase):
         watcher = self.sections(UNITS / "kernarium-steam-progress.path")
         self.assertIn("TriggerLimitIntervalSec=0", watcher["Path"])
 
-    def test_the_watcher_starts_the_reader_for_each_of_the_three_files(self) -> None:
+    def test_the_watcher_starts_the_reader_for_each_file_it_takes_or_keeps(self) -> None:
         watcher = self.sections(UNITS / "kernarium-steam-progress.path")
         wanted = {
             f"PathExists={markers.STEAM_PROGRESS / name}"
-            for name in ("steam-starting", markers.STEAM_STATUS, "steam-ready")
+            for name in ("steam-starting", markers.STEAM_STATUS, "steam-ready", markers.STATUS_READING)
         }
         self.assertEqual(
             {line for line in watcher["Path"] if line.startswith("PathExists=")}, wanted
