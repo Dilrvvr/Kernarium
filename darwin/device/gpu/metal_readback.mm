@@ -541,9 +541,12 @@ struct MetalReadbackState final :
             if (!scheduleLocked(std::move(next))) {
                 coverNext = true;
                 reportFailure();
+                /* A shutdown waits for the notice, as for a callback. */
+                callbackActive = true;
                 lock.unlock();
                 notifyFailed(nextGeneration);
                 lock.lock();
+                callbackActive = false;
             }
             stateChanged.notify_all();
         }
