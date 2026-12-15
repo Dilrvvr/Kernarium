@@ -1473,6 +1473,34 @@
         }
       }
     },
+    "A computer over USB or an app on this device can connect without confirmation." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un ordenador por USB o una app de este dispositivo puede conectarse sin confirmación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB接続したコンピュータやこのデバイス上のアプリが、確認なしで接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过USB连接的电脑或此设备上的应用可以未经确认直接连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過USB連接的電腦或此裝置上的應用程式可以未經確認直接連線。"
+          }
+        }
+      }
+    },
     "A copy signed by someone else is installed. Uninstall it in Android first." : {
       "localizations" : {
         "es" : {
@@ -1893,34 +1921,6 @@
         }
       }
     },
-    "Accepts connections over USB or from this device only. Turns off when Recovery restarts or stops." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Solo acepta conexiones por USB o desde este dispositivo. Se desactiva cuando el modo de recuperación se reinicia o se detiene."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "USBまたはこのデバイスからの接続のみを受け入れます。リカバリモードが再起動または終了するとオフになります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅接受通过USB或来自此设备的连接。恢复模式重启或停止时会自动关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅接受透過USB或來自此裝置的連線。復原模式重新啟動或停止時會自動關閉。"
-          }
-        }
-      }
-    },
     "Access" : {
       "localizations" : {
         "es" : {
@@ -2058,6 +2058,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法啟動透過網路使用ADB。"
+          }
+        }
+      }
+    },
+    "ADB over network turns off when Recovery restarts or stops." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB por red se desactiva cuando el modo de recuperación se reinicia o se detiene."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが再起動または終了すると、“ネットワーク経由のADB”はオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式重启或停止时，“通过网络使用ADB”会自动关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式重新啟動或停止時，「透過網路使用ADB」會自動關閉。"
           }
         }
       }
@@ -4376,30 +4404,30 @@
         }
       }
     },
-    "Any device on your network can connect without confirmation. Turns off when Recovery restarts or stops." : {
+    "Any device on your network can connect without confirmation." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cualquier dispositivo de tu red puede conectarse sin confirmación. Se desactiva cuando el modo de recuperación se reinicia o se detiene."
+            "value" : "Cualquier dispositivo de tu red puede conectarse sin confirmación."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のすべてのデバイスが確認なしで接続できます。リカバリモードが再起動または終了するとオフになります。"
+            "value" : "同じネットワーク上のすべてのデバイスが確認なしで接続できます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一网络上的任何设备都可以未经确认直接连接。恢复模式重启或停止时会自动关闭。"
+            "value" : "同一网络上的任何设备都可以未经确认直接连接。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一網路上的任何裝置都可以未經確認直接連線。復原模式重新啟動或停止時會自動關閉。"
+            "value" : "同一網路上的任何裝置都可以未經確認直接連線。"
           }
         }
       }
@@ -20587,34 +20615,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法讀取虛擬機器的設定：%@"
-          }
-        }
-      }
-    },
-    "Then connect, or run on this device:" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Después conéctate, o ejecuta en este dispositivo:"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次に接続するか、このデバイスで実行："
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "然后连接，或在此设备上运行："
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "然後連線，或在此裝置上執行："
           }
         }
       }

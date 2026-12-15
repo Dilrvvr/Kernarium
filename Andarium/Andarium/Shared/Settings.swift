@@ -542,31 +542,31 @@ struct SessionSettingsSheet: View {
                     Text("Local network").tag(AdbBindScope.allInterfaces)
                 }
                 .accessibilityIdentifier("settings-recovery-adb-scope")
+                recoveryAdbWho(session.recoveryAdbScope)
             }
             if session.adb {
+                // One heading for each place a command is run, and the commands for it.
                 if recoverySession, session.recoveryAdbScope == .loopbackOnly {
-                    connectCommand(
-                        "iproxy \(AdbNetworkBridge.defaultPort) \(AdbNetworkBridge.defaultPort)",
+                    connectCommands(
+                        [
+                            "iproxy \(AdbNetworkBridge.defaultPort) \(AdbNetworkBridge.defaultPort)",
+                            "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
+                        ],
                         heading: "Over USB from a computer, run:")
-                    connectCommand(
-                        "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
-                        heading: "Then connect, or run on this device:")
+                } else if let address = session.adbAddress {
+                    connectCommands(
+                        ["adb connect \(address):\(AdbNetworkBridge.defaultPort)"],
+                        heading: "On a computer on the same network, run:")
                 } else {
-                    if let address = session.adbAddress {
-                        connectCommand(
-                            "adb connect \(address):\(AdbNetworkBridge.defaultPort)",
-                            heading: "On a computer on the same network, run:")
-                    } else {
-                        Text("Only apps on this device can connect until this device joins Wi-Fi.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 4)
-                    }
-                    // The listener is open to the device's own apps with or without Wi-Fi.
-                    connectCommand(
-                        "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
-                        heading: "In an app on this device, run:")
+                    Text("Only apps on this device can connect until this device joins Wi-Fi.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
                 }
+                // The listener is open to the device's own apps with or without Wi-Fi.
+                connectCommands(
+                    ["adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)"],
+                    heading: "In an app on this device, run:")
             }
         } header: {
             Text("Developer")
@@ -574,12 +574,8 @@ struct SessionSettingsSheet: View {
             if let problem = session.adbProblem {
                 Text(problem).foregroundStyle(.red)
             } else if recoverySession {
-                if session.recoveryAdbScope == .loopbackOnly {
-                    Text("Accepts connections over USB or from this device only. Turns off when Recovery restarts or stops.")
-                } else {
-                    Text("Any device on your network can connect without confirmation. Turns off when Recovery restarts or stops.")
-                        .foregroundStyle(.orange)
-                }
+                // Off, the line under Access has said who can connect.
+                if session.adb { Text("ADB over network turns off when Recovery restarts or stops.") }
             } else if session.adb {
                 Text("Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off.")
             } else if !model.adbOverNetworkAvailable {
@@ -589,6 +585,28 @@ struct SessionSettingsSheet: View {
             }
         }
         .id("developer")
+    }
+
+    /// Under Access, who can connect with the choice made: nothing asks before a connection in
+    /// Recovery. The warning of the local network is orange, with its sign; the sign is the
+    /// sentence's first baseline and says nothing more to VoiceOver.
+    private func recoveryAdbWho(_ scope: AdbBindScope) -> some View {
+        let network = scope == .allInterfaces
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: network ? "exclamationmark.triangle.fill" : "info.circle")
+                .accessibilityHidden(true)
+            if network {
+                Text("Any device on your network can connect without confirmation.")
+            } else {
+                Text("A computer over USB or an app on this device can connect without confirmation.")
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .foregroundStyle(network ? Color.orange : Color.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings-recovery-adb-who")
     }
 
     /// The entrance to the text message bar: Settings closes, as Install APK
@@ -610,47 +628,52 @@ struct SessionSettingsSheet: View {
         .accessibilityIdentifier("settings-text-message")
     }
 
-    /// The command to type, under the line that says where, with a button that
-    /// copies it.
-    private func connectCommand(_ command: String, heading: LocalizedStringKey) -> some View {
+    /// The commands to type, under the line that says where, each with a button that copies it. A
+    /// command wraps at its spaces at a large text size: it is read to be typed.
+    private func connectCommands(_ commands: [String], heading: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(heading)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Text(command)
-                    .font(.system(.callout, design: .monospaced).weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .textSelection(.enabled)
-                Spacer(minLength: 0)
-                Button {
-                    UIPasteboard.general.string = command
-                    withAnimation(.snappy) { copied = command }
-                    // The feedback of an earlier press does not end this one's.
-                    copyReset?.cancel()
-                    copyReset = Task {
-                        try? await Task.sleep(for: .seconds(1.6))
-                        guard !Task.isCancelled else { return }
-                        withAnimation(.snappy) { copied = nil }
-                    }
-                } label: {
-                    Image(systemName: copied == command ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 15, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 36, height: 36)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(copied == command ? "Copied" : "Copy command")
-                // Two rows have this button: the command tells them apart.
-                .accessibilityValue(command)
+            ForEach(commands, id: \.self) { command in
+                connectCommand(command)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 4)
-            .frame(minHeight: 46)
-            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
         }
         .padding(.vertical, 4)
+    }
+
+    private func connectCommand(_ command: String) -> some View {
+        HStack(spacing: 10) {
+            Text(command)
+                .font(.system(.callout, design: .monospaced).weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+            Button {
+                UIPasteboard.general.string = command
+                withAnimation(.snappy) { copied = command }
+                // The feedback of an earlier press does not end this one's.
+                copyReset?.cancel()
+                copyReset = Task {
+                    try? await Task.sleep(for: .seconds(1.6))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.snappy) { copied = nil }
+                }
+            } label: {
+                Image(systemName: copied == command ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 15, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(copied == command ? "Copied" : "Copy command")
+            // Two rows have this button: the command tells them apart.
+            .accessibilityValue(command)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .frame(minHeight: 46)
+        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: Pointer
