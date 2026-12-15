@@ -38,6 +38,13 @@ public enum KeyBar {
     /// a slid touch does not come to rest on Power by mistake, which turns Android's
     /// screen off.
     public static let powerGap: CGFloat = 12
+
+    /// Whether Overview is sent as the key device's KEY_APPSELECT (`GuestKey.overview`) rather
+    /// than through the guest's shell. The key device advertises the key, and Android takes it
+    /// as APP_SWITCH only once the key device's layout in the system image carries
+    /// `key 580 APP_SWITCH`; until an accepted image does, Overview goes through the shell
+    /// (`input keyevent KEYCODE_APP_SWITCH`).
+    public static let overviewByKey = false
     /// Between two keys.
     public static let spacing: CGFloat = 4
     /// Between the bar's ends and the first and last key.
@@ -89,5 +96,37 @@ public enum KeyBar {
             x += width
         }
         return frames
+    }
+}
+
+/// What a run keeps of the bar: once VoiceOver has run in a run, the bar's space and the
+/// bar stay for the rest of it, so that Android is resized at most once, at VoiceOver's
+/// first start in a run that began without it.
+public struct KeyBarRun: Equatable, Sendable {
+    /// VoiceOver has run in this run.
+    public private(set) var kept = false
+
+    public init() {}
+
+    /// Takes in what is true now: `voiceOver` is whether VoiceOver ran at any time since the
+    /// last call (the caller passes its old and new reading together, so that a stop
+    /// is seen as well as a start). A run that has not begun keeps nothing, and one that
+    /// ended has none.
+    public mutating func note(phase: Phase, voiceOver: Bool) {
+        switch phase {
+        case .booting, .running: if voiceOver { kept = true }
+        case .home, .failed: kept = false
+        }
+    }
+
+    /// Whether Android gives up the bar's room: while VoiceOver runs, in the run that VoiceOver
+    /// has run in, and on Home while it runs there, so that the size Home states for the next
+    /// start is the one the run has (a failed run takes none).
+    public func givesRoom(phase: Phase, voiceOver: Bool) -> Bool {
+        switch phase {
+        case .home: voiceOver
+        case .booting, .running: voiceOver || kept
+        case .failed: false
+        }
     }
 }

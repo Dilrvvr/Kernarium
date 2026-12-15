@@ -241,3 +241,70 @@ struct KeyBarEdgesTests {
         #expect(without.payload.covers(with.payload))
     }
 }
+
+struct KeyBarRunTests {
+    @Test func aRunThatBeganWithoutVoiceOverHasNoRoomUntilVoiceOverStarts() {
+        var run = KeyBarRun()
+        run.note(phase: .running(.normal), voiceOver: false)
+        #expect(!run.givesRoom(phase: .running(.normal), voiceOver: false))
+        #expect(run.givesRoom(phase: .running(.normal), voiceOver: true))
+    }
+
+    @Test func onceVoiceOverHasRunInTheRunTheRoomStaysUntilTheRunEnds() {
+        var run = KeyBarRun()
+        run.note(phase: .running(.normal), voiceOver: true)
+        // VoiceOver stops, then starts again: nothing moves.
+        for voiceOver in [false, true, false] {
+            run.note(phase: .running(.normal), voiceOver: voiceOver)
+            #expect(run.givesRoom(phase: .running(.normal), voiceOver: voiceOver))
+        }
+        run.note(phase: .home, voiceOver: false)
+        #expect(!run.givesRoom(phase: .running(.normal), voiceOver: false))
+        #expect(!run.kept)
+    }
+
+    @Test func aBootIsPartOfTheRunAndBootsAtTheSizeItKeeps() {
+        var run = KeyBarRun()
+        run.note(phase: .booting(.normal), voiceOver: true)
+        #expect(run.givesRoom(phase: .booting(.normal), voiceOver: false))
+        #expect(run.givesRoom(phase: .running(.normal), voiceOver: false))
+    }
+
+    @Test func recoveryTakesTheRoomToo() {
+        var run = KeyBarRun()
+        run.note(phase: .running(.recovery), voiceOver: true)
+        #expect(run.givesRoom(phase: .running(.recovery), voiceOver: false))
+    }
+
+    @Test func homeStatesTheRoomWhileVoiceOverRunsAndKeepsNothing() {
+        var run = KeyBarRun()
+        run.note(phase: .home, voiceOver: true)
+        #expect(run.givesRoom(phase: .home, voiceOver: true))
+        #expect(!run.givesRoom(phase: .home, voiceOver: false))
+        #expect(!run.kept)
+    }
+
+    @Test func aFailedRunTakesNoRoom() {
+        var run = KeyBarRun()
+        run.note(phase: .running(.normal), voiceOver: true)
+        run.note(phase: .failed, voiceOver: true)
+        #expect(!run.givesRoom(phase: .failed, voiceOver: true))
+        #expect(!run.kept)
+    }
+}
+
+struct KeyBarOverviewTests {
+    @Test func overviewIsLinuxsAppSelectKey() {
+        #expect(GuestKey.overview.rawValue == 580)
+        #expect(GuestKey(rawValue: 580) == .overview)
+    }
+
+    @Test func theOtherKeysKeepTheirCodes() {
+        #expect(GuestKey.power.rawValue == 116)
+        #expect(GuestKey.volumeUp.rawValue == 115)
+        #expect(GuestKey.volumeDown.rawValue == 114)
+        #expect(GuestKey.back.rawValue == 158)
+        #expect(GuestKey.home.rawValue == 172)
+        #expect(Set(GuestKey.allCases.map(\.rawValue)).count == GuestKey.allCases.count)
+    }
+}
