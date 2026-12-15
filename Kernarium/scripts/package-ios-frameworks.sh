@@ -173,10 +173,6 @@ ANDROID_TREE=kernarium-runtime-ios-device-android-4k
 	ANDROID_TREE=kernarium-runtime-ios-device-android-4k-automation
 DEVICE_RUNTIME_4K="$ROOT_DIR/.build/$RUNTIME_TREE/Kernarium/Runtime/$RUNTIME_4K.framework"
 DEVICE_RUNTIME_ANDROID="$ROOT_DIR/.build/$ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
-# KERNARIUM_DEVICE_GPU_PREFIX and KERNARIUM_SIMULATOR_GPU_PREFIX name a GPU
-# prefix other than the default one, for a build that holds its own.
-DEVICE_GPU_PREFIX=${KERNARIUM_DEVICE_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64"}
-DEVICE_GPU="$DEVICE_GPU_PREFIX/Frameworks"
 # The Simulator's runtimes are the same presets for its SDK, and its GPU prefix
 # is the software variant.
 SIMULATOR_RUNTIME_TREE=kernarium-runtime-ios-simulator
@@ -202,8 +198,6 @@ fi
 DEVICE_RUNTIME_X86_64="$ROOT_DIR/.build/$X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
 SIMULATOR_RUNTIME_X86_64="$ROOT_DIR/.build/$SIMULATOR_X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
-SIMULATOR_GPU_PREFIX=${KERNARIUM_SIMULATOR_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64"}
-SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
 HOST_BATTERY="$ROOT_DIR/.build/$ANDROID_TREE/darwin/platform/libuml_host_battery.a"
 HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
 ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$ANDROID_TREE"
@@ -223,6 +217,73 @@ SIMULATOR_AOT="$SIMULATOR_ANDROID_RUNTIME_TREE/lib/$AOT_FRAMEWORK.framework"
 GL_FRAMEWORKS="MesaEGL MesaGallium"
 GPU_FRAMEWORKS="$GL_FRAMEWORKS KosmicKrisp"
 SIMULATOR_GPU_FRAMEWORKS="$GL_FRAMEWORKS Lavapipe"
+
+# The GPU prefix of an SDK is the one its runtime trees were configured with
+# (UML_APPLE_GPU_DEPENDENCY_PREFIX, which defaults to the checkout's own): the
+# runtime links that prefix's libraries, and the frameworks packaged beside it
+# must come from the same one. KERNARIUM_DEVICE_GPU_PREFIX and
+# KERNARIUM_SIMULATOR_GPU_PREFIX may only repeat it, and trees configured with
+# different prefixes fail, rather than package a mix of two builds.
+gpu_canonical() {
+	(unset CDPATH && cd -- "$1" 2>/dev/null && pwd -P) || printf '%s\n' "${1%/}"
+}
+# gpu_prefix VARIABLE ENVIRONMENT_NAME DEFAULT TREE...
+gpu_prefix() {
+	gpu_variable=$1
+	gpu_environment=$2
+	gpu_default=$3
+	shift 3
+	gpu_configured=
+	gpu_first=
+	for gpu_tree in "$@"; do
+		[ -f "$ROOT_DIR/.build/$gpu_tree/CMakeCache.txt" ] || continue
+		gpu_value=$(sed -n 's/^UML_APPLE_GPU_DEPENDENCY_PREFIX:[A-Z]*=//p' \
+			"$ROOT_DIR/.build/$gpu_tree/CMakeCache.txt")
+		[ -n "$gpu_value" ] || continue
+		if [ -z "$gpu_configured" ]; then
+			gpu_configured=$gpu_value
+			gpu_first=$gpu_tree
+		elif [ "$(gpu_canonical "$gpu_value")" != "$(gpu_canonical "$gpu_configured")" ]; then
+			fail "$gpu_first was configured with the GPU prefix $gpu_configured but $gpu_tree with $gpu_value"
+		fi
+	done
+	eval "gpu_requested=\${$gpu_environment:-}"
+	if [ -z "$gpu_configured" ]; then
+		gpu_configured=${gpu_requested:-$gpu_default}
+	elif [ -n "$gpu_requested" ] &&
+		[ "$(gpu_canonical "$gpu_requested")" != "$(gpu_canonical "$gpu_configured")" ]; then
+		fail "$gpu_environment is $gpu_requested but $gpu_first was configured with the GPU prefix $gpu_configured (UML_APPLE_GPU_DEPENDENCY_PREFIX)"
+	fi
+	eval "$gpu_variable=\$gpu_configured"
+}
+# The trees of an SDK that is not packaged are not read.
+DEVICE_GPU_TREES=
+SIMULATOR_GPU_TREES=
+case "$RUNTIMES" in
+all)
+	has_sdk device && DEVICE_GPU_TREES="$RUNTIME_TREE $ANDROID_TREE"
+	has_sdk simulator &&
+		SIMULATOR_GPU_TREES="$SIMULATOR_RUNTIME_TREE $SIMULATOR_ANDROID_TREE"
+	;;
+android)
+	has_sdk device && DEVICE_GPU_TREES=$ANDROID_TREE
+	has_sdk simulator && SIMULATOR_GPU_TREES=$SIMULATOR_ANDROID_TREE
+	;;
+x86_64)
+	has_sdk device && DEVICE_GPU_TREES=$X86_64_TREE
+	has_sdk simulator && SIMULATOR_GPU_TREES=$SIMULATOR_X86_64_TREE
+	;;
+esac
+# shellcheck disable=SC2086 # tree names hold no whitespace
+gpu_prefix DEVICE_GPU_PREFIX KERNARIUM_DEVICE_GPU_PREFIX \
+	"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64" \
+	$DEVICE_GPU_TREES
+DEVICE_GPU="$DEVICE_GPU_PREFIX/Frameworks"
+# shellcheck disable=SC2086
+gpu_prefix SIMULATOR_GPU_PREFIX KERNARIUM_SIMULATOR_GPU_PREFIX \
+	"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64" \
+	$SIMULATOR_GPU_TREES
+SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
 
 # Packaging is an independent trust boundary: revalidate the complete source,
 # contract, provenance, binary-platform, and provider-negative policy before

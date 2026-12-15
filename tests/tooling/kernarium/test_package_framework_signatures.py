@@ -12,6 +12,9 @@ framework carries must be the code its build made.
 
 Each SDK has its own Vulkan driver: KosmicKrisp in the device slice alone and
 Lavapipe in the Simulator slice alone, in a run for either SDK or for both.
+
+The GPU prefix of an SDK is the one its runtime trees were configured with. A
+variable that names another, or trees configured with two, fail the run.
 """
 
 from __future__ import annotations
@@ -183,8 +186,10 @@ class Fixture:
         runtime_header.parent.mkdir(parents=True, exist_ok=True)
         runtime_header.write_text(f"#define KERNARIUM_RUNTIME_API_VERSION {API_VERSION}U\n")
         # The GPU prefixes' verification and the encoder archive's build are other tools' work.
+        # The stand-in records the prefix it was asked to verify.
+        self.verified = root / "verified-prefixes"
         verifier = self.checkout / "dependencies/build-apple-gpu.sh"
-        verifier.write_text("#!/bin/sh\nexit 0\n")
+        verifier.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{self.verified}"\nexit 0\n')
         verifier.chmod(0o755)
         self.bin = root / "bin"
         self.bin.mkdir()
@@ -208,6 +213,20 @@ class Fixture:
         xcodebuild.chmod(0o755)
         for sdk in (DEVICE, SIMULATOR):
             self.build_sdk(sdk)
+
+    def configure(self, tree: str, prefix: Path | None):
+        """The GPU prefix a configure gave the runtime tree `tree`, or none: its CMakeCache.txt names it."""
+        cache = self.checkout / ".build" / tree / "CMakeCache.txt"
+        if prefix is None:
+            cache.unlink(missing_ok=True)
+            return
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(
+            "# fixture cache\n"
+            "CMAKE_BUILD_TYPE:STRING=Release\n"
+            f"UML_APPLE_GPU_DEPENDENCY_PREFIX:PATH={prefix}\n"
+            "UML_AOT_MODE:STRING=off\n"
+        )
 
     def copy(self, relative: str):
         destination = self.checkout / relative
@@ -272,6 +291,7 @@ class Fixture:
     def build_sdk(self, sdk: Sdk):
         tree = self.checkout / ".build" / sdk.tree
         gpu = self.root / sdk.gpu_directory
+        self.configure(sdk.tree, gpu)
         aot_directory = tree / "lib"
         # The AOT framework: signed as a bundle by its own build, as darwin/cpu/arm64/aot does.
         aot = self.framework(sdk, aot_directory, AOT, "int uml_aot_entry(void) { return 1; }\n")
@@ -356,20 +376,29 @@ class Fixture:
         self.make_symbols(runtime, runtime_directory / f"{RUNTIME}.framework.dSYM")
         run_checked(["xcrun", "strip", "-x", runtime / RUNTIME])
 
-    def package(self, output: Path, sdks=(DEVICE, SIMULATOR), planted_slice: Path | None = None):
+    def package(
+        self,
+        output: Path,
+        sdks=(DEVICE, SIMULATOR),
+        planted_slice: Path | None = None,
+        gpu_prefixes: dict[str, Path | str] | None = None,
+        runtimes: str = "android",
+    ):
+        """A run of the script. The GPU prefixes are those of the runtime trees, unless a variable
+        of `gpu_prefixes` names one."""
         environment = {
             **os.environ,
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "KERNARIUM_XCFRAMEWORK_OUTPUT": str(output),
-            DEVICE.gpu_variable: str(self.root / DEVICE.gpu_directory),
-            SIMULATOR.gpu_variable: str(self.root / SIMULATOR.gpu_directory),
         }
-        environment.pop(PLANTED_SLICE, None)
+        for variable in (DEVICE.gpu_variable, SIMULATOR.gpu_variable, PLANTED_SLICE):
+            environment.pop(variable, None)
+        environment.update({name: str(prefix) for name, prefix in (gpu_prefixes or {}).items()})
         if planted_slice is not None:
             environment[PLANTED_SLICE] = str(planted_slice)
         selected = [part for sdk in sdks for part in ("--sdk", sdk.name)]
         return run(
-            ["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", "android"],
+            ["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", runtimes],
             env=environment,
             timeout=240,
         )
@@ -427,6 +456,26 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         output = Path(self.scratch.name) / name
         self.addCleanup(shutil.rmtree, output, True)
         return output, self.fixture.package(output, **options)
+
+    def gpu_prefix(self, sdk: Sdk) -> Path:
+        """The GPU prefix the fixture's runtime tree of `sdk` was configured with."""
+        return self.fixture.root / sdk.gpu_directory
+
+    def other_gpu_prefix(self, sdk: Sdk) -> Path:
+        """A second, complete GPU prefix of `sdk`, which a package of it would accept."""
+        other = self.fixture.root / f"{sdk.gpu_directory}-other"
+        shutil.copytree(self.gpu_prefix(sdk), other, symlinks=True)
+        self.addCleanup(shutil.rmtree, other, True)
+        return other
+
+    def configure_until_the_test_ends(self, tree: str, prefix: Path | None):
+        cache = self.fixture.checkout / ".build" / tree / "CMakeCache.txt"
+        recorded = cache.read_bytes() if cache.exists() else None
+        if recorded is None:
+            self.addCleanup(cache.unlink, True)
+        else:
+            self.addCleanup(cache.write_bytes, recorded)
+        self.fixture.configure(tree, prefix)
 
     def runtime_tree_framework(self, sdk: Sdk) -> Path:
         """The runtime framework the fixture's build tree of `sdk` holds."""
@@ -560,6 +609,89 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         output, result = self.package_again("device-lavapipe", sdks=(DEVICE,))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("its load commands name @rpath/Lavapipe.framework/Lavapipe", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_packaging_uses_the_prefix_the_runtime_trees_were_configured_with(self):
+        # A rebuild of a tag configures its trees with the prefix of that release and names no other.
+        others = {}
+        for sdk in (DEVICE, SIMULATOR):
+            others[sdk] = self.other_gpu_prefix(sdk)
+            self.configure_until_the_test_ends(sdk.tree, others[sdk])
+            original = self.gpu_prefix(sdk)
+            hidden = original.with_name(f"{original.name}-hidden")
+            original.rename(hidden)
+            self.addCleanup(hidden.rename, original)
+        self.fixture.verified.unlink(missing_ok=True)
+        output, result = self.package_again("configured")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.driver_slices(output),
+            [f"KosmicKrisp.xcframework/{SLICE_DEVICE}", f"Lavapipe.xcframework/{SLICE_SIMULATOR}"],
+        )
+        verified = [line.split()[-3:] for line in self.fixture.verified.read_text().splitlines()]
+        self.assertEqual(
+            sorted(verified),
+            sorted(["--prefix", str(others[sdk]), "--verify-only"] for sdk in (DEVICE, SIMULATOR)),
+        )
+
+    def test_a_variable_that_names_another_prefix_than_the_configured_one_fails_packaging(self):
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                other = self.other_gpu_prefix(sdk)
+                output, result = self.package_again(
+                    "other-prefix", sdks=(sdk,), gpu_prefixes={sdk.gpu_variable: other}
+                )
+                self.assertNotEqual(result.returncode, 0)
+                (line,) = result.stderr.strip().splitlines()
+                for part in (sdk.gpu_variable, str(other), str(self.gpu_prefix(sdk)), sdk.tree):
+                    self.assertIn(part, line)
+                self.assertFalse(output.exists())
+
+    def test_a_variable_that_repeats_the_configured_prefix_is_accepted(self):
+        # Spelled through a symbolic link and with a trailing slash.
+        spelled = {}
+        for sdk in (DEVICE, SIMULATOR):
+            link = self.fixture.root / f"{sdk.name}-link"
+            link.symlink_to(self.gpu_prefix(sdk))
+            self.addCleanup(link.unlink)
+            spelled[sdk.gpu_variable] = f"{link}/"
+        output, result = self.package_again("same-prefix", gpu_prefixes=spelled)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_runtime_trees_configured_with_two_prefixes_fail_packaging(self):
+        other = self.other_gpu_prefix(DEVICE)
+        linux_tree = "kernarium-runtime-ios-device"
+        self.configure_until_the_test_ends(linux_tree, other)
+        output, result = self.package_again("two-prefixes", sdks=(DEVICE,), runtimes="all")
+        self.assertNotEqual(result.returncode, 0)
+        (line,) = result.stderr.strip().splitlines()
+        for part in (linux_tree, DEVICE.tree, str(other), str(self.gpu_prefix(DEVICE))):
+            self.assertIn(part, line)
+        self.assertFalse(output.exists())
+
+    def test_a_run_for_one_sdk_reads_the_trees_and_the_variable_of_that_sdk_alone(self):
+        # The Simulator's trees and variable disagree; a run for the device does not read them.
+        other = self.other_gpu_prefix(SIMULATOR)
+        self.configure_until_the_test_ends(SIMULATOR.tree, other)
+        output, result = self.package_again(
+            "device-alone",
+            sdks=(DEVICE,),
+            gpu_prefixes={SIMULATOR.gpu_variable: self.gpu_prefix(SIMULATOR)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_trees_that_name_no_prefix_leave_it_to_the_variable_and_the_default(self):
+        self.configure_until_the_test_ends(DEVICE.tree, None)
+        output, result = self.package_again(
+            "named", sdks=(DEVICE,), gpu_prefixes={DEVICE.gpu_variable: self.gpu_prefix(DEVICE)}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output, result = self.package_again("default", sdks=(DEVICE,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            ".build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64/Frameworks/",
+            result.stderr,
+        )
         self.assertFalse(output.exists())
 
     def test_the_packaged_aot_framework_verifies_as_a_bundle_in_each_slice(self):
