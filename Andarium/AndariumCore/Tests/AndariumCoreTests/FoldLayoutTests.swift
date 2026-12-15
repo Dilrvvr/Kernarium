@@ -785,10 +785,10 @@ struct SessionPlanHousingTests {
         }
     }
 
-    /// The open keys come out of the same edge, a group 112 points wide (Android) or 52 (Recovery) beside it,
-    /// and never rest on the camera or the block the system keeps beside it, or in a rounded corner, wherever
-    /// a drag or VoiceOver's moves took the closed keys they came from. The camera and its block are the
-    /// reading's own.
+    /// The open keys come out of the same edge, a group 112 points wide in Android (Settings, Back and Home
+    /// beside Power and volume) and one column 52 points wide in Recovery (Power, Up, Down, Settings), and never
+    /// rest on the camera or the block the system keeps beside it, or in a rounded corner, wherever a drag or
+    /// VoiceOver's moves took the closed keys they came from. The camera and its block are the reading's own.
     @Test func theOpenKeysStayClearOfTheCameraAndTheCornersWhereverTheyComeFrom() throws {
         for statusBarHidden in [true, false] {
             let read = reading(.cover, statusBarHidden: statusBarHidden)
@@ -803,7 +803,8 @@ struct SessionPlanHousingTests {
                             clearance: plan.keysClearance)
                         let frame = local.offsetBy(dx: plan.keysFrame.minX, dy: plan.keysFrame.minY)
                         let why = "\(leading ? "leading" : "trailing"), recovery \(recovery), \(fraction), status bar hidden \(statusBarHidden): \(frame)"
-                        #expect(frame.size == OpenKeysPlacement.size(recovery: recovery), "\(why)")
+                        #expect(
+                            frame.size == CGSize(width: recovery ? 52 : 112, height: recovery ? 268 : 196), "\(why)")
                         #expect(read.window.contains(frame), "off the display: \(why)")
                         #expect(
                             leading ? frame.minX == read.window.minX + OpenKeysPlacement.edgeGap
@@ -872,7 +873,8 @@ struct SessionPlanHousingTests {
     /// An iPhone's, an iPad's and the inner display's keys, which keep no clearance, are placed as they always
     /// were: the closed ones on the frame's own edge, centred 18 points inside it, `fraction` of the way down,
     /// 70 points from its top and its foot at the least; the open ones 8 points from the edge, centred 118
-    /// points from the top and the foot at the least; a drag between 0.1 and 0.9 of the height.
+    /// points (Android's group, 196 high) or 154 points (Recovery's column, 268 high) from the top and the
+    /// foot at the least; a drag between 0.1 and 0.9 of the height.
     @Test func theKeysSitOnTheirFramesEdgeAsTheyAlwaysDid() {
         for size in [CGSize(width: 402, height: 874), CGSize(width: 834, height: 1194), CGSize(width: 951, height: 635), CGSize(width: 100, height: 120)] {
             #expect(ClosedKeysPlacement.fractions(inHeight: size.height) == 0.1...0.9)
@@ -885,9 +887,13 @@ struct SessionPlanHousingTests {
                     for recovery in [false, true] {
                         let open = OpenKeysPlacement.frame(in: size, leading: leading, recovery: recovery, fraction: fraction)
                         let width: CGFloat = recovery ? 52 : 112
+                        let height: CGFloat = recovery ? 268 : 196
+                        let keep: CGFloat = recovery ? 154 : 118
                         #expect(open.midX == (leading ? 8 + width / 2 : size.width - 8 - width / 2), "\(size), \(leading), \(recovery)")
-                        #expect(open.midY == min(max(118, size.height * fraction), max(118, size.height - 118)), "\(size), \(fraction)")
-                        #expect(open.size == CGSize(width: width, height: 196))
+                        #expect(
+                            open.midY == min(max(keep, size.height * fraction), max(keep, size.height - keep)),
+                            "\(size), \(fraction), \(recovery)")
+                        #expect(open.size == CGSize(width: width, height: height))
                     }
                 }
             }

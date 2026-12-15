@@ -249,9 +249,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// Opens Android's Accessibility page on the guest's screen.
     func openAccessibilitySettings() async throws
     /// Opens the listener of ADB over the network on the device's network
-    /// addresses. Throws when it cannot (`AdbError.io(EADDRINUSE)` for a
-    /// port in use).
-    func startAdbOverNetwork() throws
+    /// addresses. When `authenticateWithHostKey` is true (Recovery mode),
+    /// incoming connections perform host-key authentication against the
+    /// guest's `adbd` so external clients can connect without a prompt.
+    /// When `loopbackOnly` is true, the listener binds `127.0.0.1` only.
+    func startAdbOverNetwork(authenticateWithHostKey: Bool, loopbackOnly: Bool) throws
     /// Closes the listener and every computer's connection through it.
     func stopAdbOverNetwork()
     /// The listener is open. It is not after it ended on its own (iOS can end
@@ -342,6 +344,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// The runtime's port forwarding; nil where the driver carries none, and
     /// Settings then offers none.
     var portForwarding: (any PortForwardingSource)? { get }
+    /// Asks Recovery to reboot to Android or back into Recovery.
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome
+    /// Asks Recovery to power off via ADB shell.
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome
+    /// Reads Recovery's diagnostic logs over ADB shell when available.
+    func recoveryGuestLogs() async -> RecoveryGuestLogs
 }
 
 extension RuntimeDriver {
@@ -364,6 +372,14 @@ extension RuntimeDriver {
     func backgroundModeChanged() {}
     /// A driver with no JIT decision of its own holds no root choices for one.
     var releasesRootChoicesAtJitDecision: Bool { false }
+    /// Convenience overloads defaulting `authenticateWithHostKey` / `loopbackOnly` to false.
+    func startAdbOverNetwork() throws { try startAdbOverNetwork(authenticateWithHostKey: false, loopbackOnly: false) }
+    func startAdbOverNetwork(authenticateWithHostKey: Bool) throws {
+        try startAdbOverNetwork(authenticateWithHostKey: authenticateWithHostKey, loopbackOnly: false)
+    }
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome { .acknowledged }
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome { .acknowledged }
+    func recoveryGuestLogs() async -> RecoveryGuestLogs { RecoveryGuestLogs() }
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }
