@@ -138,24 +138,20 @@ if(
 endif()
 
 set(_uml_gpu_display_sources
+    capture_writer.mm
     display_geometry.cpp
     display_resize_notifier.cpp
     display.cpp
     frame_tap.cpp
     metal_presentation.mm
+    metal_readback.mm
     metal_scanout_shader.mm
     native_display_common.cpp
     present_pacer.cpp
     scanout_framebuffer.cpp
 )
 if(UML_TARGET_MACOS)
-    list(
-        APPEND _uml_gpu_display_sources
-        metal_readback.mm
-        native_display.mm
-        offscreen_display.mm
-        vnc_display.cpp
-    )
+    list(APPEND _uml_gpu_display_sources native_display.mm offscreen_display.mm vnc_display.cpp)
 else()
     list(APPEND _uml_gpu_display_sources native_display_ios.mm)
 endif()
@@ -181,7 +177,9 @@ if(UML_TARGET_MACOS)
             UML::ThirdPartyVncServer
             "-framework Accelerate"
             "-framework AppKit"
+            "-framework CoreGraphics"
             "-framework CoreVideo"
+            "-framework ImageIO"
             "-framework Metal"
             "-framework MetalKit"
             "-framework QuartzCore"
@@ -191,7 +189,9 @@ else()
         uml_gpu_display
         PRIVATE
             "-framework Accelerate"
+            "-framework CoreGraphics"
             "-framework CoreVideo"
+            "-framework ImageIO"
             "-framework Metal"
             "-framework MetalKit"
             "-framework QuartzCore"

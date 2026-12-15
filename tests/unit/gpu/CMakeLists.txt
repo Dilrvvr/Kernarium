@@ -1417,6 +1417,20 @@ if(TARGET uml_gpu_display)
         UNIT_DIRECTORY
     )
 
+    # The capture writer's PNG files decode in ImageIO with the frame's own
+    # profile and exactly its codes. It needs no Metal device.
+    uml_add_gpu_unit_test(
+        gpu-capture-writer
+        uml_gpu_capture_writer_tests
+        capture_writer_tests.mm
+        LIBRARIES
+            uml_gpu_display
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+            "-framework ImageIO"
+        UNIT_DIRECTORY
+    )
+
     # This one links the shipped display library rather than a test variant,
     # so it also answers whether the product was built with the native Metal
     # readback that a Venus scanout has no alternative to.
