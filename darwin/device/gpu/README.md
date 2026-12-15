@@ -39,6 +39,15 @@ fences, the pool's reclaims, the Venus contexts and the guest's requests for a
 Venus ring (`darwin/platform/graphics_wait_figures.hpp`) for the runtime's
 graphics wait record. The device writes no record and calls nothing above it.
 
+A renderer in this process also has the figures read where each Venus ring
+thread is in its commands: the number of the command in hand, when it began
+and what the commands of 100 ms or more have taken. The renderer library keeps
+them for each ring in a table of 64 rings, and the reader
+(`VirglRenderer::readVenusRingFigures`) takes no lock and never waits, so the
+record may read it on any thread. The ring thread's cost is one clock read and
+two stores for each command, and one more of each when it has run out of
+commands.
+
 ## Virgl fence timelines
 
 The device always offers `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`
