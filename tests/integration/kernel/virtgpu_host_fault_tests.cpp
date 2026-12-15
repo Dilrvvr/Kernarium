@@ -31,18 +31,21 @@
  * command and has one scanout. The guest asks for each hold, and the host
  * suspends the Darwin thread of the guest's CPU1.
  *
- * fence-timeline: two DRM files submit fenced command buffers to a device that
- * holds the first file's fence and the second file's first one, answers the
- * second file's next and later answers the held ones. A kernel that gives each
- * Virgl file a fence timeline of its own (VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE),
- * on a device that offers it, signals only the second file's fences with that
- * answer, and sends its fences ring-flagged; any other pair signals the
- * first file's fence with it too, and sends them flagless. A third file that
- * creates its context with two rings keeps them on every kernel: its ring
- * submission goes out on the ring and its other one stays flagless.
- * fence-timeline-unoffered runs the same device without the offer, so that a
- * kernel that has the feature meets a host that does not. The kernel image
- * says which behaviour a run expects.
+ * fence-timeline: DRM files submit fenced command buffers to a device that
+ * holds some of them and answers the rest. A kernel that gives each Virgl file
+ * a fence timeline of its own (VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE), on a device
+ * that offers it, signals only a file's own fences with an answer, and sends
+ * them ring-flagged on ring 0; any other pair signals every earlier fence
+ * with it, and sends them flagless. The guest has two files hold fences and
+ * a third that names rings, which keeps them on every kernel. Files that
+ * create their context with the capset VIRGL, VIRGL2 or Venus (no rings) get
+ * a timeline but the Venus one. A submission that waits on a fence of another
+ * file's timeline waits in the ioctl until the device answers that fence; one
+ * that waits on a fence of its own file does not. A file closed with a
+ * fence pending still sees it signalled, and a thread in that wait ends on
+ * SIGKILL. fence-timeline-unoffered runs the same device without the offer, so
+ * that a kernel that has the feature meets a host that does not. The kernel
+ * image says which behaviour a run expects.
  *
  * A process boots one guest, so each run is a child process of this one, with
  * its console in a log the parent then checks.
@@ -74,11 +77,14 @@
 #include <fstream>
 #include <iterator>
 #include <mach/mach.h>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <poll.h>
 #include <pthread.h>
 #include <regex>
 #include <spawn.h>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -125,15 +131,24 @@ constexpr std::uint64_t gpu_feature_context_init = 1ULL << 4U;
 constexpr std::uint64_t gpu_feature_virgl_context_fence = 1ULL << 20U;
 
 constexpr std::uint32_t command_get_display_info = 0x0100;
+constexpr std::uint32_t command_get_capset_info = 0x0108;
 constexpr std::uint32_t command_resource_create_2d = 0x0101;
 constexpr std::uint32_t command_resource_create_blob = 0x010c;
 constexpr std::uint32_t command_submit_3d = 0x0207;
 constexpr std::uint32_t response_ok_no_data = 0x1100;
 constexpr std::uint32_t response_ok_display_info = 0x1101;
+constexpr std::uint32_t response_ok_capset_info = 0x1102;
 constexpr std::uint32_t flag_fence = 1U << 0U;
 constexpr std::uint32_t flag_info_ring_index = 1U << 1U;
 /* The text the driver's feature line carries once it has the topic. */
 constexpr std::string_view fence_timeline_marker = "virgl_ctx_fence";
+/* The capsets of the fence-timeline device: VIRGL, VIRGL2 and Venus. */
+constexpr std::uint32_t fence_capsets[]{1, 2, 4};
+/* How long the device holds the first file's pair of fences, and the closed
+ * file's: the first is longer than any pause of the guest, so that a
+ * submission which did not wait for the pair reaches the device before it. */
+constexpr auto first_file_hold = 3s;
+constexpr auto closed_file_hold = 1s;
 
 constexpr std::size_t header_size = 24;
 constexpr std::size_t display_modes_size = 16 * 24;
@@ -319,13 +334,38 @@ private:
     std::thread timer_;
 };
 
-/* The device of the fence-timeline cases. It answers every command, except
- * that it holds the first two fenced submissions the guest sends and answers
- * the third at once; the fourth's answer releases the two it held, and the
- * rest are answered at once. Whether it offers the fence timelines is the
- * case's choice. It logs each fenced submission as the wire carries it, and
- * the features the guest negotiated. */
+/* The reply to GET_CAPSET_INFO: the capset the driver asked for by index. */
+struct CapsetInfoReply final {
+    ControlHeader header;
+    std::uint32_t id{};
+    std::uint32_t maxVersion{};
+    std::uint32_t maxSize{};
+    std::uint32_t padding{};
+};
+
+static_assert(sizeof(CapsetInfoReply) == header_size + 16);
+
+/* The device of the fence-timeline cases. It answers every command and has
+ * the capsets 1, 2 and 4. It counts the fenced submissions in the order the
+ * wire carries them and holds some: the first two until the fourth arrives,
+ * the tenth and eleventh (the first file's pair) for first_file_hold, the
+ * thirteenth for closed_file_hold and the fourteenth for good. The rest it
+ * answers at once. Whether it offers the fence timelines is the case's
+ * choice. It logs each fenced submission as the wire carries it, with
+ * whether the first file's pair has been answered by then, and the features
+ * the guest negotiated. */
 class FenceTimelineGpu final : public uml::virtio::VhostUserDevice {
+    using Clock = std::chrono::steady_clock;
+
+    /* A submission the device keeps: it is answered when it is released, by
+     * the fourth submission or at its due time. */
+    struct Held final {
+        uml::virtio::VhostUserQueueCompletion completion;
+        std::optional<Clock::time_point> due;
+        bool until_fourth{};
+        bool first_file{};
+    };
+
 public:
     explicit FenceTimelineGpu(bool offer) : offer_{offer} {
         if (::pipe(wake_) != 0)
@@ -335,9 +375,16 @@ public:
                 ::fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0)
                 throw std::runtime_error{"cannot configure the release pipe"};
         }
+        timer_ = std::thread{[this] { release_when_due(); }};
     }
 
     ~FenceTimelineGpu() override {
+        {
+            std::lock_guard lock{mutex_};
+            stopping_ = true;
+        }
+        changed_.notify_all();
+        timer_.join();
         ::close(wake_[0]);
         ::close(wake_[1]);
     }
@@ -359,7 +406,9 @@ public:
     }
 
     [[nodiscard]] std::vector<std::uint8_t> configuration() const override {
-        return uml::virtio::toBytes(GpuConfiguration{});
+        GpuConfiguration configuration;
+        configuration.capsets = static_cast<std::uint32_t>(std::size(fence_capsets));
+        return uml::virtio::toBytes(configuration);
     }
 
     void writeConfiguration(std::uint32_t, std::uint32_t, std::span<const std::uint8_t>) override {}
@@ -378,31 +427,60 @@ public:
         if (index != 0 || request.size() < header_size)
             return {.action = VhostUserQueueAction::complete, .response = {}};
         const auto header = uml::virtio::fromBytes<ControlHeader>(request);
-        auto response = answer(header, capacity);
+        auto response = answer(header, request, capacity);
         if (header.type != command_submit_3d || (header.flags & flag_fence) == 0)
             return {.action = VhostUserQueueAction::complete, .response = std::move(response)};
 
+        std::unique_lock lock{mutex_};
         const long number = ++submissions_;
+        const bool first_answered = first_released_;
         char flags[16];
         std::snprintf(flags, sizeof(flags), "0x%x", header.flags);
         log_line("fence-timeline submit n=" + std::to_string(number) +
-            " ctx=" + std::to_string(header.context) + " flags=" + flags + " ring=" +
-            std::to_string(header.ring & 0xffU) + " fence=" + std::to_string(header.fence));
+            " ctx=" + std::to_string(header.context) + " flags=" + flags +
+            " ring=" + std::to_string(header.ring & 0xffU) +
+            " fence=" + std::to_string(header.fence) + " released=" + (first_answered ? "1" : "0"));
+
+        Held held;
+        bool keep = true;
         if (number <= 2) {
-            held_.push_back({requestId, std::move(response)});
-            return {.action = VhostUserQueueAction::defer, .response = {}};
+            held.until_fourth = true;
+        } else if (number == 10 || number == 11) {
+            if (number == 10)
+                first_due_ = Clock::now() + first_file_hold;
+            held.due = first_due_;
+            held.first_file = true;
+        } else if (number == 13) {
+            held.due = Clock::now() + closed_file_hold;
+        } else if (number != 14) {
+            keep = false;
         }
         if (number == 4) {
-            released_ = true;
-            const char byte = 1;
-            (void)!::write(wake_[1], &byte, 1);
+            for (auto at = held_.begin(); at != held_.end();) {
+                if (!at->until_fourth) {
+                    ++at;
+                    continue;
+                }
+                ready_.push_back(std::move(at->completion));
+                at = held_.erase(at);
+            }
+            wake();
         }
-        return {.action = VhostUserQueueAction::complete, .response = std::move(response)};
+        if (!keep)
+            return {.action = VhostUserQueueAction::complete, .response = std::move(response)};
+        held.completion = {requestId, std::move(response)};
+        held_.push_back(std::move(held));
+        lock.unlock();
+        changed_.notify_all();
+        return {.action = VhostUserQueueAction::defer, .response = {}};
     }
 
     void reset() noexcept override {
+        std::lock_guard lock{mutex_};
         held_.clear();
-        released_ = false;
+        ready_.clear();
+        submissions_ = 0;
+        first_released_ = false;
     }
 
     [[nodiscard]] int eventDescriptor() const noexcept override {
@@ -417,40 +495,95 @@ public:
 
     [[nodiscard]] bool takeQueueCompletion(
         uml::virtio::VhostUserQueueCompletion& completion) override {
-        if (!released_ || held_.empty())
+        std::lock_guard lock{mutex_};
+        if (ready_.empty())
             return false;
-        completion = std::move(held_.front());
-        held_.pop_front();
+        completion = std::move(ready_.front());
+        ready_.pop_front();
         return true;
     }
 
 private:
     /* The answer to `header`: what the guest's driver needs to retire it, with
-     * the fence and its ring flag echoed. */
+     * the fence and its ring flag echoed; the capset the driver asked for by
+     * index. */
     [[nodiscard]] static std::vector<std::uint8_t> answer(
-        const ControlHeader& header, std::size_t capacity) {
-        ControlHeader reply{};
-        reply.type = header.type == command_get_display_info ? response_ok_display_info
-                                                             : response_ok_no_data;
-        if ((header.flags & flag_fence) != 0) {
-            reply.flags = header.flags & (flag_fence | flag_info_ring_index);
-            reply.fence = header.fence;
-            reply.context = header.context;
-            reply.ring = header.ring;
+        const ControlHeader& header, std::span<const std::uint8_t> request, std::size_t capacity) {
+        std::vector<std::uint8_t> bytes;
+        if (header.type == command_get_capset_info) {
+            std::uint32_t at = 0;
+            if (request.size() >= header_size + sizeof(at))
+                std::memcpy(&at, request.data() + header_size, sizeof(at));
+            CapsetInfoReply info{};
+            info.header.type = response_ok_capset_info;
+            info.id = at < std::size(fence_capsets) ? fence_capsets[at] : 0;
+            info.maxVersion = 1;
+            info.maxSize = 16;
+            bytes = uml::virtio::toBytes(info);
+        } else {
+            ControlHeader reply{};
+            reply.type = header.type == command_get_display_info ? response_ok_display_info
+                                                                 : response_ok_no_data;
+            if ((header.flags & flag_fence) != 0) {
+                reply.flags = header.flags & (flag_fence | flag_info_ring_index);
+                reply.fence = header.fence;
+                reply.context = header.context;
+                reply.ring = header.ring;
+            }
+            bytes = uml::virtio::toBytes(reply);
+            if (header.type == command_get_display_info)
+                bytes.resize(header_size + display_modes_size);
         }
-        auto bytes = uml::virtio::toBytes(reply);
-        if (header.type == command_get_display_info)
-            bytes.resize(header_size + display_modes_size);
         if (bytes.size() > capacity)
             bytes.resize(capacity);
         return bytes;
     }
 
+    /* Makes the transport look for a completion. */
+    void wake() const noexcept {
+        const char byte = 1;
+        (void)!::write(wake_[1], &byte, 1);
+    }
+
+    /* The timer thread: answers what is due, then sleeps until the next. */
+    void release_when_due() {
+        std::unique_lock lock{mutex_};
+        while (!stopping_) {
+            const auto now = Clock::now();
+            std::optional<Clock::time_point> next;
+            bool moved = false;
+            for (auto at = held_.begin(); at != held_.end();) {
+                if (at->due && *at->due <= now) {
+                    first_released_ = first_released_ || at->first_file;
+                    ready_.push_back(std::move(at->completion));
+                    at = held_.erase(at);
+                    moved = true;
+                    continue;
+                }
+                if (at->due && (!next || *at->due < *next))
+                    next = at->due;
+                ++at;
+            }
+            if (moved)
+                wake();
+            if (next)
+                changed_.wait_until(lock, *next);
+            else
+                changed_.wait(lock);
+        }
+    }
+
     const bool offer_;
     int wake_[2]{-1, -1};
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool stopping_{};
+    std::thread timer_;
     long submissions_{};
-    bool released_{};
-    std::deque<uml::virtio::VhostUserQueueCompletion> held_;
+    bool first_released_{};
+    Clock::time_point first_due_{};
+    std::deque<Held> held_;
+    std::deque<uml::virtio::VhostUserQueueCompletion> ready_;
 };
 
 /* Suspends the guest's CPU1 for hold_time and says whether it found it. */
@@ -757,15 +890,18 @@ struct Submission final {
     long context{};
     unsigned long flags{};
     long ring{};
+    bool first_answered{};
 };
 
 /* Boots one guest on the fence-timeline device and checks what it saw against
- * what the kernel and the offer promise: a kernel with the topic, on a device
- * that offers the feature, puts the fences of a DRM file on a timeline of its
- * own, ring-flagged on ring 0, so the answer to the second file's later fence
- * leaves the first file's fence unsignalled until the device answers it;
- * every other pair has one timeline, flagless, and the answer signals the
- * first file's fence too. */
+ * what the kernel and the offer promise. A kernel with the topic, on a device
+ * that offers the feature, puts the fences of a Virgl DRM file (capset 0, 1 or
+ * 2, no rings) on a timeline of its own, ring-flagged on ring 0, so the answer
+ * to the second file's later fence leaves the first file's fence unsignalled
+ * until the device answers it, and a submission of another file that waits
+ * on it waits in its ioctl; every other pair has one timeline, flagless, and
+ * the answer signals the first file's fence too. A Venus file without rings
+ * stays on the device's timeline on every kernel. */
 bool run_fence_timeline(const char* self, const char* kernel_path, const char* init_path,
     const std::string& scratch, bool offered) {
     const auto kernel = read_file(kernel_path);
@@ -791,7 +927,7 @@ bool run_fence_timeline(const char* self, const char* kernel_path, const char* i
         note(std::string{"the driver "} + (timelines ? "did not negotiate" : "negotiated") +
             " the fence timelines");
 
-    /* What the device saw: the negotiation, and the four fenced submissions. */
+    /* What the device saw: the negotiation, and the fenced submissions. */
     const std::regex negotiation{"host-fault: fence-timeline negotiated bit20=([01])"};
     std::smatch found;
     if (!std::regex_search(run.console, found, negotiation))
@@ -801,25 +937,33 @@ bool run_fence_timeline(const char* self, const char* kernel_path, const char* i
             (found[1] == "1" ? "negotiated" : "not negotiated") + " in a run that expects it " +
             (timelines ? "negotiated" : "not negotiated"));
     const std::regex submission{"host-fault: fence-timeline submit n=([0-9]+) ctx=([0-9]+) "
-                                "flags=0x([0-9a-f]+) ring=([0-9]+) fence=[0-9]+"};
+                                "flags=0x([0-9a-f]+) ring=([0-9]+) fence=[0-9]+ "
+                                "released=([01])"};
     std::vector<Submission> submissions;
     for (std::sregex_iterator at{run.console.begin(), run.console.end(), submission}, end;
         at != end; ++at)
         submissions.push_back({std::stol((*at)[1]), std::stol((*at)[2]),
-            std::stoul((*at)[3], nullptr, 16), std::stol((*at)[4])});
-    if (submissions.size() != 6) {
-        note("the device saw " + std::to_string(submissions.size()) + " fenced submissions of 6");
+            std::stoul((*at)[3], nullptr, 16), std::stol((*at)[4]), (*at)[5] == "1"});
+    /* Fourteen submissions are the guest's own; a fifteenth is the one of the
+     * thread that waits on the fence of another file's timeline, which gets
+     * as far as the device only where it does not wait. */
+    const std::size_t expected_submissions = timelines ? 14 : 15;
+    if (submissions.size() != expected_submissions) {
+        note("the device saw " + std::to_string(submissions.size()) + " fenced submissions of " +
+            std::to_string(expected_submissions));
     } else {
+        const auto flagged = [&](std::size_t number, bool expected, const char* what) {
+            const auto& sent = submissions[number - 1];
+            if (((sent.flags & flag_info_ring_index) != 0) != expected || sent.ring != 0)
+                note("submission " + std::to_string(sent.number) + " (" + what +
+                    ") was sent with flags " + std::to_string(sent.flags) + " and ring " +
+                    std::to_string(sent.ring) + " where " +
+                    (expected ? "a ring-flagged ring-0" : "a flagless") + " fence is expected");
+        };
         /* The first four are two files' submissions, flagged on ring 0 when
          * the file has a timeline of its own. */
-        for (std::size_t each = 0; each < 4; ++each) {
-            const auto& sent = submissions[each];
-            if (((sent.flags & flag_info_ring_index) != 0) != timelines || sent.ring != 0)
-                note("submission " + std::to_string(sent.number) + " was sent with flags " +
-                    std::to_string(sent.flags) + " and ring " + std::to_string(sent.ring) +
-                    " where " + (timelines ? "a ring-flagged ring-0" : "a flagless") +
-                    " fence is expected");
-        }
+        for (std::size_t number = 1; number <= 4; ++number)
+            flagged(number, timelines, "a file without a capset");
         if (submissions[0].context == submissions[1].context ||
             submissions[1].context != submissions[2].context ||
             submissions[2].context != submissions[3].context)
@@ -837,38 +981,114 @@ bool run_fence_timeline(const char* self, const char* kernel_path, const char* i
             submissions[4].context == submissions[1].context ||
             submissions[4].context == submissions[0].context)
             note("the last two submissions did not come from a third file's context");
+        /* Files with the capsets VIRGL (7) and VIRGL2 (8) have a timeline; one
+         * with Venus (9) and no rings does not. */
+        flagged(7, timelines, "a VIRGL file");
+        flagged(8, timelines, "a VIRGL2 file");
+        if ((submissions[8].flags & flag_info_ring_index) != 0)
+            note("a Venus file without rings was sent ring-flagged: flags " +
+                std::to_string(submissions[8].flags));
+        /* The tenth and eleventh are one file's pair, the twelfth another
+         * file's, which names the first file's fence. Where the twelfth waited
+         * for it in its ioctl, the device had answered the pair by then. */
+        flagged(10, timelines, "a file's first fence");
+        flagged(11, timelines, "the same file's fence, waiting on its own");
+        flagged(12, timelines, "a second file's, waiting on the first's fence");
+        flagged(13, timelines, "a file that is closed after it");
+        flagged(14, timelines, "a file whose fence stays unanswered");
+        if (submissions[9].context != submissions[10].context ||
+            submissions[9].context == submissions[11].context)
+            note("the tenth to twelfth submissions were not a file's pair and another file's");
+        if (submissions[11].first_answered != timelines)
+            note(std::string{"the submission that waits on another file's fence reached the "
+                             "device "} +
+                (submissions[11].first_answered ? "after" : "before") +
+                " the device answered that fence, where it is expected to come " +
+                (timelines ? "after" : "before"));
+        if (submissions[9].first_answered || submissions[10].first_answered)
+            note("the first file's pair was answered before it was held");
+        /* Every file still open from the seventh submission on has a context
+         * of its own; the thirteenth's file is closed, and its context number
+         * may be given again. */
+        const std::size_t own[]{6, 7, 8, 9, 11, 13};
+        for (std::size_t each = 0; each < std::size(own); ++each)
+            for (std::size_t other = each + 1; other < std::size(own); ++other)
+                if (submissions[own[each]].context == submissions[own[other]].context)
+                    note("submissions " + std::to_string(own[each] + 1) + " and " +
+                        std::to_string(own[other] + 1) + " came from one context");
+        if (!timelines && submissions[14].context == submissions[13].context)
+            note("the thread of the last case submitted from the file it waits on");
     }
 
     /* What the guest saw. The answer to the third submission signals the
      * second file's earlier fence either way; whether it signals the first
      * file's depends on the timelines. */
-    const std::regex middle{"FENCE mid answered=([01]) second_earlier=([01]) first=([01])"};
-    const std::regex end{"FENCE end released=([01]) first=([01])"};
-    const std::regex ring_file{"FENCE rings created=([01]) ring=([01]) other=([01])"};
-    std::smatch mid;
-    std::smatch last;
-    std::smatch rings;
     std::string summary;
-    if (!std::regex_search(run.console, mid, middle) ||
-        !std::regex_search(run.console, last, end) ||
-        !std::regex_search(run.console, rings, ring_file)) {
-        note("the guest reported no outcome");
-    } else {
-        summary = mid.str() + "; " + last.str() + "; " + rings.str();
-        if (mid[1] != "1" || mid[2] != "1")
-            note("the answer did not signal the second file's fences: " + summary);
-        if ((mid[3] == "0") != timelines)
-            note(std::string{"the first file's fence was "} +
-                (mid[3] == "0" ? "pending" : "signalled") +
-                " after the answer to the second "
-                "file's fence, where it is expected to be " +
-                (timelines ? "pending" : "signalled") + ": " + summary);
-        if (last[1] != "1" || last[2] != "1")
-            note(
-                "the first file's fence was not signalled once the device answered it: " + summary);
-        if (rings[1] != "1" || rings[2] != "1" || rings[3] != "1")
-            note("the file with rings did not get both its fences signalled: " + summary);
-    }
+    const auto guest_line = [&](const char* name) {
+        std::map<std::string, long> values;
+        const auto at = run.console.find(std::string{"FENCE "} + name + " ");
+        if (at == std::string::npos) {
+            note(std::string{"the guest reported no \""} + name + "\" line");
+            return values;
+        }
+        std::istringstream words{run.console.substr(at, run.console.find('\n', at) - at)};
+        std::string word;
+        while (words >> word) {
+            const auto equals = word.find('=');
+            if (equals != std::string::npos)
+                values[word.substr(0, equals)] = std::stol(word.substr(equals + 1));
+        }
+        summary += name;
+        for (const auto& [key, value] : values)
+            summary += " " + key + "=" + std::to_string(value);
+        summary += "; ";
+        return values;
+    };
+    const auto expect = [&](const char* name, const std::map<std::string, long>& values,
+                            const char* key, const char* what, long wanted) {
+        const auto at = values.find(key);
+        if (at != values.end() && at->second != wanted)
+            note(std::string{"FENCE "} + name + ": " + what + " is " + std::to_string(at->second) +
+                " where " + std::to_string(wanted) + " is expected");
+    };
+    auto values = guest_line("mid");
+    expect("mid", values, "answered", "the answer to the second file's fence signalling it", 1);
+    expect("mid", values, "second_earlier", "the second file's earlier fence signalled", 1);
+    expect("mid", values, "first", "the first file's fence signalled after the answer",
+        timelines ? 0 : 1);
+    values = guest_line("end");
+    expect("end", values, "released", "the second file's fence signalled", 1);
+    expect(
+        "end", values, "first", "the first file's fence signalled once the device answered it", 1);
+    values = guest_line("rings");
+    expect("rings", values, "created", "the file with rings created", 1);
+    expect("rings", values, "ring", "its ring fence signalled", 1);
+    expect("rings", values, "other", "its other fence signalled", 1);
+    values = guest_line("contexts");
+    for (const char* key : {"virgl", "virgl2", "venus"})
+        expect("contexts", values, key, "a capset file's fence signalled", 1);
+    /* A submission that waits on its own file's fence does not wait. */
+    values = guest_line("same_file");
+    expect("same_file", values, "returned", "the ioctl returning", 1);
+    expect("same_file", values, "pending", "the file's earlier fence pending when it returned", 1);
+    if (values["ms"] >= 1500)
+        note("a submission that waits on its own file's fence took " +
+            std::to_string(values["ms"]) + " ms");
+    /* One that waits on another file's fence waits for it where the timelines
+     * are the files'. */
+    values = guest_line("foreign");
+    expect("foreign", values, "returned", "the ioctl returning", 1);
+    expect("foreign", values, "a_signalled", "the awaited fence signalled when the ioctl returned",
+        timelines ? 1 : 0);
+    values = guest_line("timed");
+    for (const char* key : {"a", "a2", "b"})
+        expect("timed", values, key, "a fence signalled at its due time", 1);
+    values = guest_line("closed");
+    expect("closed", values, "signalled", "the fence of a closed file signalled", 1);
+    values = guest_line("kill");
+    expect("kill", values, "blocked", "the thread blocked in the wait", timelines ? 1 : 0);
+    expect("kill", values, "killed", "the blocked thread ended on SIGKILL", timelines ? 1 : 0);
+    expect("kill", values, "clean", "the thread ended by itself", timelines ? 0 : 1);
     return report(test, run,
         std::string{timelines ? "per-file timelines" : "one timeline"} + " (kernel " +
             (has_topic ? "with" : "without") + " the topic, device " +
