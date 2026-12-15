@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:17:52 +0900
+Subject: [PATCH] zink: poll a fence without draining the caller's queue
+
+Every fence wait first waited for the caller's queued commands to run,
+whatever the timeout. A zero-timeout poll of a fence the caller did not
+defer reads only the fence's own state, but it still stood behind
+whatever the caller had queued, such as a pipeline build, and returned
+only when that was done. It now waits for nothing but the fence.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_fence.c | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
+index 0d16b64822b14eaf606ceb52eaddb04dc01351e8..58982cbb40f6873df4eea0a17b2c02b82f85dc57 100644
+--- a/src/gallium/drivers/zink/zink_fence.c
++++ b/src/gallium/drivers/zink/zink_fence.c
+@@ -97,7 +97,7 @@ fence_reference(struct pipe_screen *pscreen,
+ }
+ 
+ static bool
+-tc_fence_finish(struct zink_context *ctx, struct zink_tc_fence *mfence, uint64_t *timeout_ns)
++tc_fence_finish(struct pipe_context *flush_ctx, struct zink_tc_fence *mfence, uint64_t *timeout_ns)
+ {
+    if (!util_queue_fence_is_signalled(&mfence->ready)) {
+       int64_t abs_timeout = os_time_get_absolute_timeout(*timeout_ns);
+@@ -110,7 +110,7 @@ tc_fence_finish(struct zink_context *ctx, struct zink_tc_fence *mfence, uint64_t
+           * be in flight in the driver thread, so the mfence
+           * may not be ready yet when this call returns.
+           */
+-         threaded_context_flush(&ctx->base, mfence->tc_token, *timeout_ns == 0);
++         threaded_context_flush(flush_ctx, mfence->tc_token, *timeout_ns == 0);
+       }
+ 
+       /* this is a tc mfence, so we're just waiting on the queue mfence to complete
+@@ -156,7 +156,20 @@ static bool
+ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct zink_tc_fence *mfence,
+                   uint64_t timeout_ns)
+ {
+-   pctx = threaded_context_unwrap_sync(pctx);
++   /* A poll of a fence this context did not defer reads only the fence's own
++    * state: whether it has been submitted and whether the GPU has finished with
++    * it. Draining the caller's queue first would make the poll wait for every
++    * command the caller has queued, such as a shader compile, and a poll of
++    * another context's fence is then held up by work that is none of its
++    * business.
++    */
++   struct pipe_context *tc_pctx = NULL;
++   if (!timeout_ns && pctx && pctx->priv && mfence->deferred_ctx != pctx->priv) {
++      tc_pctx = pctx;
++      pctx = pctx->priv;
++   } else {
++      pctx = threaded_context_unwrap_sync(pctx);
++   }
+    struct zink_context *ctx = zink_context(pctx);
+ 
+    if (screen->device_lost)
+@@ -174,7 +187,7 @@ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct
+    }
+ 
+    /* need to ensure the tc mfence has been flushed before we wait */
+-   bool tc_finish = tc_fence_finish(ctx, mfence, &timeout_ns);
++   bool tc_finish = tc_fence_finish(tc_pctx ? tc_pctx : &ctx->base, mfence, &timeout_ns);
+    /* the submit thread hasn't finished yet */
+    if (!tc_finish)
+       return false;

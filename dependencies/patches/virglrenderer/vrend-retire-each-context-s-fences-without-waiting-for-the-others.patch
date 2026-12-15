@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:10:10 +0900
+Subject: [PATCH] vrend: retire each context's fences without waiting for the
+ others
+
+The fences were retired from one list in the order they were created,
+and a busy fence stopped the walk, so a context that was busy held every
+fence of every other context behind it. Contexts that run their commands
+on their own threads have no such order. A context's fences still retire
+in order, and a busy one holds back only that context's later fences.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/vrend/vrend_renderer.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index fc8a90de3a5be4a944ce14bdfbef7609a08f05d7..c4a46d06169a48d8e25db42b0f8709504cb44ebc 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -376,6 +376,9 @@ struct global_renderer_state {
+    struct list_head fence_list;
+    struct list_head fence_wait_list;
+    struct vrend_fence *fence_waiting;
++   /* The number of the latest look at fence_list; see vrend_context's
++    * fence_busy_scan. */
++   uint64_t fence_scan;
+ 
+    int gl_major_ver;
+    int gl_minor_ver;
+@@ -964,6 +967,9 @@ struct vrend_context {
+ 
+    vrend_context_fence_retire fence_retire;
+    void *fence_retire_data;
++   /* The look at fence_list in which one of this context's fences was found
++    * busy: its later fences retire after it, so they are not asked. */
++   uint64_t fence_busy_scan;
+ 
+ #ifdef ENABLE_TRACING
+    struct hash_table *active_markers;
+@@ -13450,13 +13456,22 @@ void vrend_renderer_check_fences(void)
+    } else {
+       vrend_renderer_force_ctx_0();
+ 
++      /* A context's fences retire in the order they were created, but one
++       * context's busy fence does not hold the fences of the others: each
++       * context runs its commands on its own thread, so a context that is
++       * busy compiling a shader says nothing about another one's.
++       */
++      const uint64_t scan = ++vrend_state.fence_scan;
+       list_for_each_entry_safe(struct vrend_fence, fence, &vrend_state.fence_list, fences) {
++         struct vrend_context *fence_ctx = fence->ctx;
++         /* don't bother checking the subsequent ones of a busy context */
++         if (fence_ctx->fence_busy_scan == scan)
++            continue;
+          if (do_wait(fence, /* can_block */ false)) {
+             list_del(&fence->fences);
+             list_addtail(&fence->fences, &retired_fences);
+          } else {
+-            /* don't bother checking any subsequent ones */
+-            break;
++            fence_ctx->fence_busy_scan = scan;
+          }
+       }
+ 

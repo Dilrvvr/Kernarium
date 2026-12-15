@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:35:45 +0900
+Subject: [PATCH] zink: submit a texture's pending work before exporting it
+
+The export hands the image to a consumer that samples it outside the
+driver. The flush on every context switch used to submit the other
+contexts' work first; now it is asynchronous, so wait for the flush
+that ended the last context's epoch to have been handed to the driver.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_resource.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..3071c546eb823952f4bb057655ee4db437823b23 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -4047,6 +4047,12 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+        !res->obj->image || util_format_get_num_planes(pres->format) != 1)
+       return 0;
+ 
++   /* The consumer samples the image outside this driver: the work another
++    * context queued on it must have been submitted first, as the flush on
++    * every context switch used to guarantee.
++    */
++   threaded_context_resource_wait_submitted(pres);
++
+    VkExportMetalTextureInfoEXT texture = {
+       .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
+       .image = res->obj->image,

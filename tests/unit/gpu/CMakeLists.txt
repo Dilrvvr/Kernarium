@@ -948,6 +948,16 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # What one guest context wrote and flushed is what another reads, however
+    # it reads it, though the writer's driver thread has not yet run its draw.
+    uml_add_gpu_unit_test(
+        gpu-cross-context-order
+        uml_gpu_host_gl_tests
+        host_gl_context_order_tests.cpp
+        DISPATCH
+        UNIT_DIRECTORY
+    )
+
     # A draw that samples the texture it renders into reads what the guest drew
     # before the texture barrier, a clear included: Skia's blends of a surface it
     # has just cleared were wrong otherwise.
@@ -1095,6 +1105,7 @@ if(TARGET uml_gpu_service)
         gpu-import-bounds
         gpu-resource-metal-texture
         gpu-cross-context-readback
+        gpu-cross-context-order
         gpu-depth-format-advertisement
         gpu-stencil-only-target
         gpu-line-loop-statistics

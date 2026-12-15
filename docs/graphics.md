@@ -24,6 +24,14 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   [CPU renderers](#ios-simulator-software-renderer) because KosmicKrisp
   requires Metal 4: llvmpipe for GL and lavapipe for Vulkan. Destroying a GL context frees its Metal pipelines and MSL;
   contexts share one Zink screen and shader cache.
+- **Contexts:** Each Virgl context renders on a driver thread of its own, so
+  one client's first-use shader compile does not hold up another's frames. A
+  context's fence and release do not wait for its queued work. What another
+  context reads of its output is ordered on the reader's own driver thread
+  (`u_threaded_context` epochs), and a map or upload the calling thread runs
+  itself waits for the writer's flush first. Host shared-memory backing is not
+  ordered this way: a guest destroys such a resource only after the fences of
+  the work that wrote it have signalled.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
   (`deferred_fences.hpp`) and non-blocking pending queue notifications; state

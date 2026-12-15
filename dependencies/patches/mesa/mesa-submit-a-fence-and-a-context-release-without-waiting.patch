@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:10:10 +0900
+Subject: [PATCH] mesa: submit a fence and a context release without waiting
+
+A fence that another context may wait on was submitted with a
+synchronous flush, and so was releasing a context. Both waited for the
+driver thread to run everything the context had queued, including a draw
+that builds a pipeline for a second or more, and whoever called them
+stood behind it.
+
+Queue the flush behind the context's work instead, as glFlush does. A
+fence reports ready once the driver thread has submitted it. Images
+shared outside the share group keep the synchronous flush.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/mesa/main/context.c |  8 +++++++-
+ src/mesa/main/syncobj.c | 12 ++++++++++--
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/src/mesa/main/context.c b/src/mesa/main/context.c
+index e7596e202eec5a7d962287f31f76e127fd02b60b..df30758fcc37e2586adc40f1d5652c9093ed82f5 100644
+--- a/src/mesa/main/context.c
++++ b/src/mesa/main/context.c
+@@ -1368,7 +1368,13 @@ _mesa_make_current( struct gl_context *newCtx,
+        GL_CONTEXT_RELEASE_BEHAVIOR_FLUSH) {
+       FLUSH_VERTICES(curCtx, 0, 0);
+       if (curCtx->st){
+-         st_glFlush(curCtx, 0);
++         /* Releasing the context flushes it, but the flush need not wait for the
++          * driver: its work is queued in order behind what the context already
++          * has, exactly as glFlush does (see _mesa_flush).
++          */
++         st_glFlush(curCtx, curCtx->Shared &&
++                    curCtx->Shared->HasExternallySharedImages ?
++                    0 : PIPE_FLUSH_ASYNC);
+       }
+    }
+ 
+diff --git a/src/mesa/main/syncobj.c b/src/mesa/main/syncobj.c
+index b7a8df8930d6d663760042b25e292630a8f5a4c1..1f6113cebe422b58bf81a199951ebb44decca5eb 100644
+--- a/src/mesa/main/syncobj.c
++++ b/src/mesa/main/syncobj.c
+@@ -293,8 +293,16 @@ _mesa_fence_sync(struct gl_context *ctx, GLenum condition, GLbitfield flags)
+       assert(condition == GL_SYNC_GPU_COMMANDS_COMPLETE && flags == 0);
+       assert(syncObj->fence == NULL);
+ 
+-      /* Deferred flush are only allowed when there's a single context. See issue 1430 */
+-      ctx->pipe->flush(ctx->pipe, &syncObj->fence, ctx->Shared->RefCount == 1 ? PIPE_FLUSH_DEFERRED : 0);
++      /* Deferred flush are only allowed when there's a single context. See issue 1430.
++       * A fence another context may wait on is submitted asynchronously: the
++       * flush is queued behind the driver thread's work, and the fence reports
++       * ready once that thread has submitted it. A synchronous flush would make
++       * the caller wait for every command the context still has queued.
++       */
++      ctx->pipe->flush(ctx->pipe, &syncObj->fence,
++                       ctx->Shared->RefCount == 1 ? PIPE_FLUSH_DEFERRED :
++                       ctx->Shared->HasExternallySharedImages ? 0 :
++                       PIPE_FLUSH_ASYNC);
+ 
+       simple_mtx_lock(&ctx->Shared->Mutex);
+       _mesa_set_add(ctx->Shared->SyncObjects, syncObj);
