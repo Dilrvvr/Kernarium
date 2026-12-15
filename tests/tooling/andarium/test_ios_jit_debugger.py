@@ -544,6 +544,39 @@ class HostSideTests(unittest.TestCase):
             with self.assertRaises(debugger.DebuggerError):
                 debugger.application_pids("device", "Andarium")
 
+    def test_a_listing_is_the_list_of_a_command_that_succeeded(self) -> None:
+        # The boundary is the process the helper starts: a command that failed and printed an
+        # empty object is not a device with no process.
+        def completed(status: int, output: str):
+            return debugger.subprocess.CompletedProcess(["devicectl"], status, output.encode(), b"")
+
+        failures = {
+            "failed with an empty object": completed(1, "{}"),
+            "failed with a list": completed(1, '{"result": {"runningProcesses": []}}'),
+            "an empty object": completed(0, "{}"),
+            "no list": completed(0, '{"result": {}}'),
+            "a list that is not one": completed(0, '{"result": {"runningProcesses": {}}}'),
+            "not json": completed(0, "the device is locked"),
+        }
+        for name, reply in failures.items():
+            with self.subTest(name):
+                with mock.patch.object(debugger.subprocess, "run", return_value=reply):
+                    with self.assertRaises(debugger.DebuggerError):
+                        debugger.application_pids("device", "Andarium")
+        for text, pids in (
+            ('{"result": {"runningProcesses": []}}', set()),
+            (debugger.json.dumps(self.LISTING), {1234, 2345}),
+        ):
+            with self.subTest(text[:40]):
+                with mock.patch.object(
+                    debugger.subprocess, "run", return_value=completed(0, text)
+                ) as run:
+                    self.assertEqual(debugger.application_pids("device", "Andarium"), pids)
+                self.assertEqual(
+                    run.call_args.args[0][:6],
+                    ["xcrun", "devicectl", "device", "info", "processes", "--device"],
+                )
+
     def test_the_launch_is_stopped_and_holds_the_console(self) -> None:
         command = debugger.launch_command("device", "com.example.app")
         self.assertEqual(command[:4], ["xcrun", "devicectl", "device", "process"])
