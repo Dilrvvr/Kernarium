@@ -195,6 +195,9 @@ public:
     [[nodiscard]] virtual std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept = 0;
     virtual void trimIdleContexts() noexcept = 0;
+    /* A renderer that keeps no account of outstanding fences has nothing to
+     * forget. */
+    virtual void noteFencesAnswered() noexcept {}
     [[nodiscard]] virtual int contextFenceStatus(
         std::uint32_t contextId,
         std::uint32_t ringIndex,

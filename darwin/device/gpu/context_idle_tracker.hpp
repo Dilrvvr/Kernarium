@@ -25,6 +25,12 @@ namespace uml::gpu {
  * Resources the host drops for other contexts' sake bring two more
  * (noteRelease), for the same reason.
  *
+ * A Vulkan context has no GL objects: it is not trimmed, and what other
+ * contexts drop does not concern it. It is reported once, by takeVulkanIdle,
+ * two idle intervals after its last activity, so that the host can release the
+ * command storage the Vulkan devices keep. A release costs the next frame the
+ * storage again, so a context that draws at least that often keeps it.
+ *
  * Only contexts that were added are tracked: the guest's, and the renderer's
  * own context 0. Safe to call from any thread. */
 class ContextIdleTracker {
@@ -44,6 +50,7 @@ public:
         Clock::duration idleInterval = defaultIdleInterval) noexcept;
 
     void add(std::uint32_t contextId, Clock::time_point now);
+    void addVulkan(std::uint32_t contextId, Clock::time_point now);
     void remove(std::uint32_t contextId);
     void reset();
 
@@ -74,6 +81,10 @@ public:
         std::uint32_t ringIndex,
         std::uint64_t cookie,
         Clock::time_point now);
+    /* The guest has been answered for every fence outstanding without the
+     * renderer (a closing request gate), so no retirement of them may ever be
+     * told here: each context that waited for one is quiet from `now`. */
+    void fencesAnswered(Clock::time_point now);
 
     /* A guest context was destroyed. What only it kept in the host driver,
      * its textures and the batches that used them, is released by the reports
@@ -88,10 +99,14 @@ public:
      * has taken it. */
     [[nodiscard]] bool takeRelease(Clock::time_point now);
 
-    /* The contexts to trim at `now`. Each is reported at the end of its idle
-     * interval and once more an interval later, then not again until it is
-     * active or something was dropped. */
+    /* The GL contexts to trim at `now`. Each is reported at the end of its
+     * idle interval and once more an interval later, then not again until it
+     * is active or something was dropped. */
     [[nodiscard]] std::vector<std::uint32_t> takeIdle(Clock::time_point now);
+    /* Whether a Vulkan context is due for its report at `now`; the call that
+     * returns true has taken every one that is due. A Vulkan context that
+     * stays active, or waits for a fence, is never due. */
+    [[nodiscard]] bool takeVulkanIdle(Clock::time_point now);
 
     /* How long until a context is next due for a report or the driver's
      * caches for a release, zero if one already is, and nothing if neither
@@ -106,6 +121,7 @@ private:
         std::uint64_t retired {};
     };
     struct Context {
+        bool vulkan {};
         Clock::time_point lastActivity {};
         /* The reports since the last activity, and when the latest was made. */
         unsigned reports {};

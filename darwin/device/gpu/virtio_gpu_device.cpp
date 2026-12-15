@@ -2214,6 +2214,11 @@ void VirtioGpuDevice::trimIdleContexts() noexcept
     UML_GPU_RENDERER.trimIdleContexts();
 }
 
+void VirtioGpuDevice::noteFencesAnswered() noexcept
+{
+    UML_GPU_RENDERER.noteFencesAnswered();
+}
+
 int VirtioGpuDevice::contextFenceStatus(
     const DeferredFence& fence) noexcept
 {

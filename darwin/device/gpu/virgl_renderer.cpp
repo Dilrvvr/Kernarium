@@ -449,25 +449,34 @@ VirglRenderer::VirglRenderer()
             // A context that is not tracked is never trimmed; that is all.
         }
         if (deviceMemoryPool) {
-            /* A refused reservation first frees what the host GL driver
-             * caches, and has Metal give back the footprint of the heaps that
-             * were freed. The hook reaches this renderer's provider, so it is
-             * cleared before the provider goes. */
+            /* A refused reservation first frees what the host drivers cache:
+             * the GL driver's caches and the command storage the Vulkan
+             * devices have left idle, and has Metal give back the footprint
+             * of what was freed. The hook reaches this renderer's provider,
+             * so it is cleared before the provider goes. */
             guestFrees.reset();
             deviceMemoryPool->setReclaim(
                 [provider = provider_.get()]() -> std::uint64_t {
-                    const std::uint64_t released =
+                    const std::uint64_t glReleased =
                         provider->releaseCachedMemory();
+                    /* The Vulkan side answers in bytes: all of its storage
+                     * counts as one here. */
+                    const std::uint64_t vulkanReleased =
+                        virgl_renderer_release_cached_vulkan_memory() != 0
+                        ? 1U
+                        : 0U;
                     /* The decision that follows reads the footprint at once,
-                     * so when something was freed the retire is given the
-                     * moment it takes; a refusal with nothing to give back
-                     * fails at once. */
+                     * so when a heap may have been freed the retire is given
+                     * the moment it takes; a refusal with nothing to give
+                     * back fails at once. Command storage is no heap and is
+                     * out of the footprint when its release returns: it has
+                     * nothing to wait for. */
                     const bool freed = guestFrees.freedSinceLastCall(
-                        released, virgl_renderer_get_resident_heap_memory());
+                        glReleased, virgl_renderer_get_resident_heap_memory());
                     uml::platform::retireFreedGpuMemory(
                         freed ? std::chrono::milliseconds {10}
                               : std::chrono::milliseconds {});
-                    return released;
+                    return glReleased + vulkanReleased;
                 });
         }
         if (capabilityReportEnabled()) {
@@ -642,6 +651,12 @@ int VirglRenderer::createContext(
 
     if ((flags & VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK) ==
         venusCapsetId) {
+        try {
+            idleContexts_.addVulkan(
+                contextId, ContextIdleTracker::Clock::now());
+        } catch (...) {
+            // An untracked context costs the release of its storage.
+        }
         return 0;
     }
 
@@ -1345,6 +1360,14 @@ void VirglRenderer::noteContextActivity(std::uint32_t contextId) noexcept
     }
 }
 
+void VirglRenderer::noteFencesAnswered() noexcept
+{
+    try {
+        idleContexts_.fencesAnswered(ContextIdleTracker::Clock::now());
+    } catch (...) {
+    }
+}
+
 void VirglRenderer::noteResourceReleased() noexcept
 {
     try {
@@ -1376,6 +1399,14 @@ void VirglRenderer::trimIdleContexts() noexcept
             // A missing GL entry point is reported through the next call that
             // checks; trimming has no result to carry it.
             (void)checkGlDispatchResult(0);
+        }
+        /* A Vulkan context has nothing of its own to trim. A quiet one has
+         * the Vulkan devices give back the command storage they keep for
+         * reuse, which frees only what a second has not touched: a device
+         * that is recording is not disturbed. */
+        if (idleContexts_.takeVulkanIdle(now) &&
+            virgl_renderer_release_cached_vulkan_memory() != 0) {
+            uml::platform::retireFreedGpuMemory();
         }
         // The contexts have released what a destroyed context's resources
         // held; the driver's caches keep it until they are asked, and no

@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:42:52 +0900
+Subject: [PATCH] um: serve the console on a socket the host passes in
+
+The management console listens on a unix datagram socket of its own, so
+every client is another socket that connects to it and disconnects
+again.  A host that wants one socket for the console's whole life can
+pass the kernel one.
+
+With mconsole.fd=<descriptor> the console serves a connected datagram
+socket that the process starting the kernel holds the other end of:
+there are two sockets, and no connect or close for a request.  The
+descriptor must be a connected Unix datagram socket.  A request on it is
+version 3 and ends in an identifier, which every reply echoes, so one
+socket can have several requests outstanding; a request that is not
+whole, has no identifier or is of another version is dropped or refused
+without running.  The kernel greets the socket once it serves it, which
+tells the host that it took it, and sends no notification, which names a
+socket that the console has none of.  A kernel without the parameter
+ignores it, and a console without it is unchanged.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ arch/um/drivers/mconsole.h      |  24 ++++++
+ arch/um/drivers/mconsole_kern.c |  73 +++++++++++++++---
+ arch/um/drivers/mconsole_user.c | 128 +++++++++++++++++++++++++++-----
+ 3 files changed, 194 insertions(+), 31 deletions(-)
+
+diff --git a/arch/um/drivers/mconsole.h b/arch/um/drivers/mconsole.h
+index ae489e643cd377f1d07f0336e2f36bbf8ec17d6b..188eabae04ed1fba6f6eca59fc43c2c1f3367e69 100644
+--- a/arch/um/drivers/mconsole.h
++++ b/arch/um/drivers/mconsole.h
+@@ -17,6 +17,12 @@
+ #define MCONSOLE_MAGIC (0xcafebabe)
+ #define MCONSOLE_MAX_DATA (512)
+ #define MCONSOLE_VERSION 2
++/*
++ * The version spoken on a socket the host passed in (mconsole.fd=): a request
++ * is followed by an identifier, which every reply to it carries after its
++ * header, so the host tells the replies to its requests apart on one socket.
++ */
++#define MCONSOLE_VERSION_ID 3
+ 
+ struct mconsole_request {
+ 	u32 magic;
+@@ -32,6 +38,15 @@ struct mconsole_reply {
+ 	char data[MCONSOLE_MAX_DATA];
+ };
+ 
++/* A reply on a socket the host passed in. */
++struct mconsole_id_reply {
++	u32 err;
++	u32 more;
++	u32 len;
++	u32 id;
++	char data[MCONSOLE_MAX_DATA];
++};
++
+ struct mconsole_notify {
+ 	u32 magic;
+ 	u32 version;
+@@ -61,6 +76,13 @@ struct mc_request
+ 	unsigned int originlen;
+ 	unsigned char origin[128];			/* sockaddr_un */
+ 
++	/*
++	 * Set for a request from the socket the host passed in, which is
++	 * connected: its replies need no address and carry its identifier.
++	 */
++	int passed;
++	u32 id;
++
+ 	struct mconsole_request request;
+ 	struct mconsole_command *cmd;
+ 	struct uml_pt_regs regs;
+@@ -97,6 +119,8 @@ extern void mconsole_trim(struct mc_request *req);
+ extern void mconsole_sync(struct mc_request *req);
+ 
+ extern int mconsole_get_request(int fd, struct mc_request *req);
++extern int mconsole_take_socket(int fd);
++extern void mconsole_greet(int fd);
+ extern int mconsole_notify(char *sock_name, int type, const void *data,
+ 			   int len);
+ extern char *mconsole_notify_socket(void);
+diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
+index e6bd80f969f367dfd80ab26cc238030c3ddd3078..b9f57263e5ed6f755cc730995f21bff47a0a88df 100644
+--- a/arch/um/drivers/mconsole_kern.c
++++ b/arch/um/drivers/mconsole_kern.c
+@@ -9,6 +9,7 @@
+ #include <linux/delay.h>
+ #include <linux/string.h>
+ #include <linux/interrupt.h>
++#include <linux/kstrtox.h>
+ #include <linux/ktime.h>
+ #include <linux/list.h>
+ #include <linux/mm.h>
+@@ -1051,28 +1052,49 @@ static int __init mount_proc(void)
+  */
+ static char *notify_socket = NULL;
+ 
++/*
++ * A connected datagram socket that the process starting the kernel passed in
++ * (mconsole.fd=), on which the console is then served instead of a socket of
++ * its own; -1 without one.  The process owns the descriptor.
++ */
++static int passed_socket = -1;
++
+ static int __init mconsole_init(void)
+ {
+ 	/* long to avoid size mismatch warnings from gcc */
+-	long sock;
++	long sock = -1;
++	bool passed = false;
+ 	int err;
+ 	char file[UNIX_PATH_MAX];
+ 
+ 	mount_proc();
+ 
+-	if (umid_file_name("mconsole", file, sizeof(file)))
+-		return -1;
+-	snprintf(mconsole_socket_name, sizeof(file), "%s", file);
+-
+-	sock = os_create_unix_socket(file, sizeof(file), 1);
+-	if (sock < 0) {
+-		printk(KERN_ERR "Failed to initialize management console\n");
+-		return 1;
++	if (passed_socket >= 0) {
++		err = mconsole_take_socket(passed_socket);
++		if (err) {
++			printk(KERN_ERR "mconsole: descriptor %d is no console socket (%d)\n",
++			       passed_socket, err);
++		} else {
++			sock = passed_socket;
++			passed = true;
++		}
++	}
++	if (!passed) {
++		if (umid_file_name("mconsole", file, sizeof(file)))
++			return -1;
++		snprintf(mconsole_socket_name, sizeof(file), "%s", file);
++
++		sock = os_create_unix_socket(file, sizeof(file), 1);
++		if (sock < 0) {
++			printk(KERN_ERR "Failed to initialize management console\n");
++			return 1;
++		}
+ 	}
+ 	if (os_set_fd_block(sock, 0))
+ 		goto out;
+ 
+-	register_reboot_notifier(&reboot_notifier);
++	if (!passed)
++		register_reboot_notifier(&reboot_notifier);
+ 
+ 	err = um_request_irq(MCONSOLE_IRQ, sock, IRQ_READ, mconsole_interrupt,
+ 			     IRQF_SHARED, "mconsole", (void *)sock);
+@@ -1093,6 +1115,16 @@ static int __init mconsole_init(void)
+ #endif
+ #endif
+ 
++	if (passed) {
++		/* A notification names the console's own socket: here is none. */
++		notify_socket = NULL;
++		/* The host sends nothing before the greeting. */
++		mconsole_greet(sock);
++		printk(KERN_INFO "mconsole (version %d) initialized on the host's socket\n",
++		       MCONSOLE_VERSION_ID);
++		return 0;
++	}
++
+ 	if (notify_socket != NULL) {
+ 		notify_socket = kstrdup(notify_socket, GFP_KERNEL);
+ 		if (notify_socket != NULL)
+@@ -1108,7 +1140,9 @@ static int __init mconsole_init(void)
+ 	return 0;
+ 
+  out:
+-	os_close_file(sock);
++	/* The passed descriptor stays the host's to close. */
++	if (!passed)
++		os_close_file(sock);
+ 	return 1;
+ }
+ 
+@@ -1176,6 +1210,23 @@ static int mconsole_setup(char *str)
+ 
+ __setup("mconsole=", mconsole_setup);
+ 
++static int __init mconsole_fd_setup(char *str)
++{
++	if (kstrtoint(str, 10, &passed_socket) || passed_socket < 0) {
++		printk(KERN_ERR "mconsole.fd= takes a descriptor number\n");
++		passed_socket = -1;
++	}
++	return 1;
++}
++
++__setup("mconsole.fd=", mconsole_fd_setup);
++
++__uml_help(mconsole_fd_setup,
++"mconsole.fd=<descriptor>\n"
++"    Serves the management console on a connected datagram socket that the\n"
++"    process starting the kernel passes in, instead of a socket of its own.\n\n"
++);
++
+ __uml_help(mconsole_setup,
+ "mconsole=notify:<socket>\n"
+ "    Requests that the mconsole driver send a message to the named Unix\n"
+diff --git a/arch/um/drivers/mconsole_user.c b/arch/um/drivers/mconsole_user.c
+index 5159507cc87abc684ac154610560c62d39d348db..96f22bbe74b1b8f86d62d7b9fcc6f039b781b422 100644
+--- a/arch/um/drivers/mconsole_user.c
++++ b/arch/um/drivers/mconsole_user.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <errno.h>
++#include <stddef.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include <sys/socket.h>
+@@ -50,7 +51,7 @@ static int mconsole_reply_v0(struct mc_request *req, char *reply)
+ 	iov.iov_base = reply;
+ 	iov.iov_len = strlen(reply);
+ 
+-	msg.msg_name = &(req->origin);
++	msg.msg_name = req->passed ? NULL : &(req->origin);
+ 	msg.msg_namelen = req->originlen;
+ 	msg.msg_iov = &iov;
+ 	msg.msg_iovlen = 1;
+@@ -61,6 +62,31 @@ static int mconsole_reply_v0(struct mc_request *req, char *reply)
+ 	return sendmsg(req->originating_fd, &msg, 0);
+ }
+ 
++/* The socket the host passed in, or -1 while the console has its own. */
++static int host_socket = -1;
++
++/*
++ * Serve the console on @fd, which must be a connected datagram socket.  The
++ * caller still owns the descriptor.
++ */
++int mconsole_take_socket(int fd)
++{
++	struct sockaddr_storage peer;
++	socklen_t len = sizeof(peer);
++	socklen_t type_len;
++	int type;
++
++	type_len = sizeof(type);
++	if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) < 0 ||
++	    getpeername(fd, (struct sockaddr *) &peer, &len) < 0)
++		return -errno;
++	/* The host's end of the pair is a Unix socket too. */
++	if (type != SOCK_DGRAM || peer.ss_family != AF_UNIX)
++		return -EINVAL;
++	host_socket = fd;
++	return 0;
++}
++
+ static struct mconsole_command *mconsole_parse(struct mc_request *req)
+ {
+ 	struct mconsole_command *cmd;
+@@ -85,11 +111,36 @@ static struct mconsole_command *mconsole_parse(struct mc_request *req)
+ 
+ int mconsole_get_request(int fd, struct mc_request *req)
+ {
+-	int len;
+-
+-	req->originlen = sizeof(req->origin);
+-	req->len = recvfrom(fd, &req->request, sizeof(req->request), 0,
+-			    (struct sockaddr *) req->origin, &req->originlen);
++	int len, version;
++
++	req->passed = fd == host_socket;
++	req->id = 0;
++	if (req->passed) {
++		struct iovec iov[] = {
++			{ &req->request, sizeof(req->request) },
++			{ &req->id, sizeof(req->id) },
++		};
++		struct msghdr msg = { .msg_iov = iov, .msg_iovlen = 2 };
++
++		req->originlen = 0;
++		req->len = recvmsg(fd, &msg, 0);
++		/*
++		 * A request here is whole, with an identifier that a request
++		 * has: the greeting's is zero.  Anything else is no request of
++		 * the host's, and has nothing to be answered under.
++		 */
++		if (req->len < 0 || (msg.msg_flags & MSG_TRUNC) ||
++		    req->len != (int) (sizeof(req->request) + sizeof(req->id)) ||
++		    req->id == 0)
++			return 0;
++		/* The identifier is no part of the request. */
++		req->len = sizeof(req->request);
++	} else {
++		req->originlen = sizeof(req->origin);
++		req->len = recvfrom(fd, &req->request, sizeof(req->request), 0,
++				    (struct sockaddr *) req->origin,
++				    &req->originlen);
++	}
+ 	if (req->len < 0)
+ 		return 0;
+ 
+@@ -115,9 +166,16 @@ int mconsole_get_request(int fd, struct mc_request *req)
+ 		mconsole_reply(req, "Request too large", 1, 0);
+ 		return 0;
+ 	}
+-	if (req->request.version != MCONSOLE_VERSION) {
+-		mconsole_reply(req, "This driver only supports version "
++	version = req->passed ? MCONSOLE_VERSION_ID : MCONSOLE_VERSION;
++	if (req->request.version != version) {
++		mconsole_reply(req, req->passed ?
++			       "This socket only supports version "
++			       STRING(MCONSOLE_VERSION_ID) " clients" :
++			       "This driver only supports version "
+ 			       STRING(MCONSOLE_VERSION) " clients", 1, 0);
++		/* Upstream's console goes on to run the command. */
++		if (req->passed)
++			return 0;
+ 	}
+ 
+ 	req->request.data[req->request.len] = '\0';
+@@ -138,13 +196,32 @@ int mconsole_get_request(int fd, struct mc_request *req)
+ static ssize_t mconsole_send(int fd, const void *reply, size_t len,
+ 			     const struct sockaddr *to, socklen_t to_len)
+ {
+-	ssize_t n = sendto(fd, reply, len, 0, to, to_len);
++	/* A connected socket, as the passed one is, takes no address. */
++	ssize_t n = to ? sendto(fd, reply, len, 0, to, to_len) :
++			 send(fd, reply, len, 0);
+ 
+ 	if (n < 0 && errno == ECONNRESET)
+-		n = sendto(fd, reply, len, 0, to, to_len);
++		n = to ? sendto(fd, reply, len, 0, to, to_len) :
++			 send(fd, reply, len, 0);
+ 	return n;
+ }
+ 
++/*
++ * Tells the host that this kernel serves the socket it passed in.  The
++ * greeting is a reply to no request: the host's identifiers start at one.
++ */
++void mconsole_greet(int fd)
++{
++	struct mconsole_id_reply reply = {
++		.len = sizeof("console"),
++		.data = "console",
++	};
++
++	mconsole_send(fd, &reply,
++		      offsetof(struct mconsole_id_reply, data) + reply.len,
++		      NULL, 0);
++}
++
+ int mconsole_reply_len(struct mc_request *req, const char *str, int total,
+ 		       int err, int more)
+ {
+@@ -153,30 +230,41 @@ int mconsole_reply_len(struct mc_request *req, const char *str, int total,
+ 	 * make it global and serialize access to it, but there are a
+ 	 * ton of callers to this function.
+ 	 */
+-	struct mconsole_reply reply;
++	union {
++		struct mconsole_reply plain;
++		struct mconsole_id_reply tagged;
++	} reply;
++	/* The two layouts start alike; only the text moves. */
++	char *data = req->passed ? reply.tagged.data : reply.plain.data;
++	const size_t header = data - (char *) &reply;
++	const struct sockaddr *to = req->passed ?
++		NULL : (struct sockaddr *) req->origin;
+ 	int len, n;
+ 
+ 	do {
+-		reply.err = err;
++		reply.plain.err = err;
+ 
+ 		/* err can only be true on the first packet */
+ 		err = 0;
+ 
+ 		len = MIN(total, MCONSOLE_MAX_DATA - 1);
+ 
+-		if (len == total) reply.more = more;
+-		else reply.more = 1;
++		if (len == total)
++			reply.plain.more = more;
++		else
++			reply.plain.more = 1;
+ 
+-		memcpy(reply.data, str, len);
+-		reply.data[len] = '\0';
++		if (req->passed)
++			reply.tagged.id = req->id;
++		memcpy(data, str, len);
++		data[len] = '\0';
+ 		total -= len;
+ 		str += len;
+-		reply.len = len + 1;
++		reply.plain.len = len + 1;
+ 
+-		len = sizeof(reply) + reply.len - sizeof(reply.data);
++		len = header + reply.plain.len;
+ 
+-		n = mconsole_send(req->originating_fd, &reply, len,
+-				  (struct sockaddr *) req->origin,
++		n = mconsole_send(req->originating_fd, &reply, len, to,
+ 				  req->originlen);
+ 
+ 		if (n < 0)
