@@ -39,9 +39,12 @@ void withContexts(
     std::span<const std::uint32_t> virglContexts,
     std::span<const std::uint32_t> venusContexts,
     const std::function<void(
-        FenceHoldingRenderer&, GpuGuest&, std::uint32_t)>& body)
+        FenceHoldingRenderer&, GpuGuest&, std::uint32_t)>& body,
+    const std::function<void(FenceHoldingRenderer&)>& prepare = {})
 {
     FenceHoldingRenderer renderer;
+    if (prepare)
+        prepare(renderer);
     auto server = makeGpuVhostUserServerOnDependencies(
         std::make_shared<PlainDisplay>(), renderer);
     std::optional<GpuGuest> guest;
@@ -282,6 +285,51 @@ void aReadyFenceIsPublishedBeforeALongCommand()
                     2U * commandNumber.load(),
                 "the long command did not complete second");
     });
+}
+
+/* A context is not due for an idle trim while it waits for a fence, so the
+ * trim's timer is not armed while the device holds the last fence of a guest
+ * that then sends nothing. The retirement is where the quiet period starts:
+ * it arms the timer, and the context is trimmed.
+ * Mutant: pollHeldFences() does not arm the idle trim after a retirement. */
+void aRetiredFenceBringsTheIdleTrim(std::uint32_t capset)
+{
+    const std::array<std::uint32_t, 1> context {3};
+    const bool venus = capset == protocol::venusCapsetId;
+    const std::span<const std::uint32_t> one {context};
+    const std::span<const std::uint32_t> none;
+    const unsigned perQuietPeriod =
+        venus ? 1U : ContextIdleTracker::reportsPerIdlePeriod;
+    withContexts(
+        venus ? none : one,
+        venus ? one : none,
+        [&](auto& renderer, auto& guest, auto created) {
+            const auto reports = [&] {
+                return venus ? renderer.vulkanIdleReports()
+                             : renderer.glIdleReports();
+            };
+            /* The new context has had its trims, and no timer runs. */
+            awaitCondition([&] { return reports() == perQuietPeriod; });
+            (void)guest.post(fencedSubmit(3, 7));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.fencesCreated() == 1; });
+            renderer.retireFences();
+            awaitCondition([&] { return guest.controlUsed() == created + 1; });
+            awaitCondition([&] { return reports() == 2 * perQuietPeriod; });
+        },
+        [](FenceHoldingRenderer& renderer) {
+            renderer.followIdleContexts(std::chrono::milliseconds {30});
+        });
+}
+
+void aRetiredVirglFenceBringsTheIdleTrim()
+{
+    aRetiredFenceBringsTheIdleTrim(protocol::virglCapsetId);
+}
+
+void aRetiredVenusFenceBringsTheIdleTrim()
+{
+    aRetiredFenceBringsTheIdleTrim(protocol::venusCapsetId);
 }
 
 /* The one 8-byte count a notification writes to an interrupt descriptor. */
@@ -607,6 +655,8 @@ int main(int argc, char** argv)
         {"backoff-while-busy", theIntervalBacksOffWhileTheFenceStaysBusy},
         {"one-virgl-poll-per-tick", aVirglPollServesEveryVirglContext},
         {"idle-submit-arms-nothing", anIdleSubmitArmsNothing},
+        {"retired-virgl-fence-brings-idle-trim", aRetiredVirglFenceBringsTheIdleTrim},
+        {"retired-venus-fence-brings-idle-trim", aRetiredVenusFenceBringsTheIdleTrim},
         {"unfenced-submit-starts-over", anUnfencedSubmitStartsThePollOver},
         {"held-fence-starts-over", aFenceHeldWhileAnotherWaitsStartsThePollOver},
         {"ready-fence-before-long-command", aReadyFenceIsPublishedBeforeALongCommand},

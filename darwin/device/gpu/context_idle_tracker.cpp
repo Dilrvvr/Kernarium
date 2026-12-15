@@ -19,6 +19,11 @@ ContextIdleTracker::Context::nextReport(
 {
     if (hasPendingFence())
         return std::nullopt;
+    if (vulkan) {
+        if (reports != 0)
+            return std::nullopt;
+        return lastActivity + reportsPerIdlePeriod * idleInterval;
+    }
     if (reports == 0)
         return lastActivity + idleInterval;
     if (reports < reportsPerIdlePeriod)
@@ -39,6 +44,13 @@ void ContextIdleTracker::add(std::uint32_t contextId, Clock::time_point now)
 {
     std::lock_guard lock(mutex_);
     contexts_[contextId] = Context {.lastActivity = now};
+}
+
+void ContextIdleTracker::addVulkan(
+    std::uint32_t contextId, Clock::time_point now)
+{
+    std::lock_guard lock(mutex_);
+    contexts_[contextId] = Context {.vulkan = true, .lastActivity = now};
 }
 
 void ContextIdleTracker::remove(std::uint32_t contextId)
@@ -85,7 +97,7 @@ void ContextIdleTracker::noteRelease(Clock::time_point now)
 {
     std::lock_guard lock(mutex_);
     for (auto& entry : contexts_) {
-        if (!entry.second.dirtySince)
+        if (!entry.second.vulkan && !entry.second.dirtySince)
             entry.second.dirtySince = now;
     }
 }
@@ -127,13 +139,28 @@ void ContextIdleTracker::fenceRetired(
     found->second.followUpIn = 0;
 }
 
+void ContextIdleTracker::fencesAnswered(Clock::time_point now)
+{
+    std::lock_guard lock(mutex_);
+    for (auto& entry : contexts_) {
+        auto& context = entry.second;
+        if (!context.hasPendingFence())
+            continue;
+        for (auto& ring : context.rings)
+            ring.second.retired = ring.second.created;
+        context.lastActivity = std::max(context.lastActivity, now);
+        context.reports = 0;
+        context.followUpIn = 0;
+    }
+}
+
 std::vector<std::uint32_t> ContextIdleTracker::takeIdle(Clock::time_point now)
 {
     std::vector<std::uint32_t> idle;
     std::lock_guard lock(mutex_);
     for (auto& [contextId, context] : contexts_) {
         const auto due = context.nextReport(idleInterval_);
-        if (!due || now < *due)
+        if (context.vulkan || !due || now < *due)
             continue;
         /* A report made because something was dropped, after the idle ones,
          * does not start an idle period of its own. What it finds dropped it
@@ -150,6 +177,21 @@ std::vector<std::uint32_t> ContextIdleTracker::takeIdle(Clock::time_point now)
         idle.push_back(contextId);
     }
     std::ranges::sort(idle);
+    return idle;
+}
+
+bool ContextIdleTracker::takeVulkanIdle(Clock::time_point now)
+{
+    bool idle = false;
+    std::lock_guard lock(mutex_);
+    for (auto& entry : contexts_) {
+        auto& context = entry.second;
+        const auto due = context.nextReport(idleInterval_);
+        if (!context.vulkan || !due || now < *due)
+            continue;
+        ++context.reports;
+        idle = true;
+    }
     return idle;
 }
 
