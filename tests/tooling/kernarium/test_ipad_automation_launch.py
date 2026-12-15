@@ -22,7 +22,9 @@ __import__("sys").dont_write_bytecode = True
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -311,7 +313,7 @@ ACTING = {
 }
 # The operations that leave the application alone, or name it to start it.
 OTHER_OPERATIONS = {
-    "state": [],
+    "state": ["--host"],
     "terminate": [],
     "orientation": ["portrait"],
     "siri": ["a request"],
@@ -448,6 +450,110 @@ class ActingTests(unittest.TestCase):
         status, sent, _ = self.run_operation("key", ["escape"], state=1)
         self.assertEqual(status, automation.EXIT_FAILED)
         self.assertEqual(sent, [])
+
+
+class StateTests(unittest.TestCase):
+    """`state` reads the device's process list, which starts and resumes
+    nothing; only `state --host` asks the host, whose query resumes a
+    suspended process of the application it names."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.state_dir = Path(scratch.name) / "state"
+
+    def run_state(self, *arguments: str, application=ANDARIUM, pids=(), failure=None):
+        """Runs `state`; returns the status, what was sent to the host, which
+        (device, process) the process list was read for, and what it printed."""
+        sent: list[str] = []
+        listed: list[tuple[str, str]] = []
+
+        def send(options, command, timeout):
+            sent.append(command["op"])
+            return {"ok": True, "state": 2}
+
+        def application_pids(device, process):
+            listed.append((device, process))
+            if failure is not None:
+                raise failure
+            return set(pids)
+
+        options = automation.parse(
+            [*DEVICE, "--state-dir", str(self.state_dir), *application, "state", *arguments]
+        )
+        output = io.StringIO()
+        with (
+            mock.patch.object(automation, "send", send),
+            mock.patch.object(automation.ios_jit_debugger, "application_pids", application_pids),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            status = automation.run_op(options)
+        return status, sent, listed, output.getvalue()
+
+    def test_the_default_query_reads_the_process_list_and_asks_no_host(self) -> None:
+        status, sent, listed, printed = self.run_state(pids=(31, 17))
+        self.assertEqual((status, sent), (0, []))
+        self.assertEqual(listed, [(DEVICE[1], "Andarium")])
+        self.assertEqual(
+            json.loads(printed),
+            {"ok": True, "running": True, "process": "Andarium", "pids": [17, 31]},
+        )
+
+    def test_an_application_with_no_process_is_not_running(self) -> None:
+        status, sent, _, printed = self.run_state()
+        self.assertEqual((status, sent), (0, []))
+        self.assertEqual(json.loads(printed)["running"], False)
+        self.assertEqual(json.loads(printed)["pids"], [])
+
+    def test_the_process_asked_for_is_the_one_the_reports_are_filed_under(self) -> None:
+        cases = {"com.imxieyi.Kernarium": "Kernarium", "com.example.Orchid": "Orchid"}
+        cases.update({bundle: "Andarium" for bundle in COPIES})
+        for bundle, process in cases.items():
+            with self.subTest(bundle=bundle):
+                _, sent, listed, _ = self.run_state(application=["--bundle", bundle])
+                self.assertEqual((sent, [name for _, name in listed]), ([], [process]))
+
+    def test_it_needs_no_host_that_serves(self) -> None:
+        options = automation.parse([*DEVICE, "--state-dir", str(self.state_dir), "state"])
+
+        def no_host(*_):
+            raise automation.NoHost("the host is not running")
+
+        with (
+            mock.patch.object(automation, "send", no_host),
+            mock.patch.object(automation.ios_jit_debugger, "application_pids", lambda *_: set()),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(automation.run_op(options), 0)
+
+    def test_a_process_list_that_cannot_be_read_fails_and_does_not_ask_the_host(self) -> None:
+        for failure in (
+            automation.ios_jit_debugger.DebuggerError("the device did not list its processes"),
+            subprocess.TimeoutExpired("devicectl", 60),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                status, sent, _, printed = self.run_state(failure=failure)
+                self.assertEqual((status, sent), (automation.EXIT_FAILED, []))
+                reply = json.loads(printed)
+                self.assertFalse(reply["ok"])
+                self.assertIn("process list", reply["error"])
+
+    def test_the_host_option_asks_the_host_for_its_run_state(self) -> None:
+        status, sent, listed, printed = self.run_state("--host", pids=(5,))
+        self.assertEqual((status, sent, listed), (0, ["state"], []))
+        self.assertEqual(json.loads(printed), {"ok": True, "state": 2})
+
+    def test_the_tool_says_what_the_host_query_does(self) -> None:
+        text = " ".join(automation.__doc__.split())
+        self.assertIn("`state` reads the device's process list", text)
+        self.assertIn("resumes a suspended process of the application it names", text)
+        help_text = io.StringIO()
+        with contextlib.redirect_stdout(help_text), self.assertRaises(SystemExit):
+            automation.parse([*DEVICE, "state", "--help"])
+        text = " ".join(help_text.getvalue().split())
+        self.assertIn("--host", text)
+        self.assertIn("resumes a suspended process", text)
 
 
 if __name__ == "__main__":
