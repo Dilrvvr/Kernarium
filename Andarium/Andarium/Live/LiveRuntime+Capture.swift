@@ -36,8 +36,9 @@ nonisolated enum GuestFrameCapture {
             let started = kernarium_runtime_loader_capture_guest_frame(
                 UInt32(KERNARIUM_RUNTIME_CAPTURE_PRESENTED),
                 { context, capture in
+                    // A C function pointer captures nothing, so the file's reader is named in full.
                     let pending = Unmanaged<Pending>.fromOpaque(context!).takeRetainedValue()
-                    pending.continuation.resume(returning: file(of: capture))
+                    pending.continuation.resume(returning: GuestFrameCapture.file(of: capture))
                 },
                 pending.toOpaque())
             if started != 0 {
