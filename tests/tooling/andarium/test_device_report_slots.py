@@ -480,10 +480,10 @@ class SlotTests(Scratch):
         store = FakeStore(names)
         slots = self.ensure(store)
         self.assertEqual(store.held, [])
-        self.assertEqual(slots.moved, 54)
+        self.assertEqual(slots.remaining, 0)
         self.assertEqual(slots.short, ["JetsamEvent"])
         self.assertIn("JetsamEvent 25 -> 0, Kernarium crash 4 -> 0", self.lines[0])
-        self.assertIn(f"moved the whole store (54 reports) to {self.root / 'moved'}", self.lines[0])
+        self.assertIn(f"moved the whole store (54 files) to {self.root / 'moved'}", self.lines[0])
 
     def test_a_short_crash_kind_alone_also_moves_the_whole_store(self) -> None:
         store = FakeStore(invent("JetsamEvent", 2) + invent("Andarium", 23))
@@ -660,7 +660,83 @@ class SlotTests(Scratch):
         slots = self.ensure(store, dry_run=True)
         self.assertEqual(store.calls, ["listing"])
         self.assertEqual(sorted(slots.short), ["JetsamEvent", "Kernarium"])
-        self.assertIn("would move the whole store (46 reports)", self.lines[0])
+        self.assertIn("would move the whole store (46 files)", self.lines[0])
+
+    SPIN = RepeatedPathTests.SPIN
+
+    def test_leaving_flags_a_count_that_leaves_files_out(self) -> None:
+        # Twenty reports and two files that name the kind and cannot be
+        # counted: the count is a minimum, and the line says so.
+        store = FakeStore(invent("JetsamEvent", 20) + ["JetsamEvent-2026-01-01.ips"] * 2)
+        slots = self.ensure(store, leave=True)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertEqual(slots.unparsed, 2)
+        self.assertEqual(slots.short, [])
+        self.assertIn("JetsamEvent 20 -> 20", self.lines[0])
+        self.assertIn("2 files named for these kinds cannot be counted", self.lines[0])
+        self.assertIn("each count is a minimum", self.lines[0])
+        self.assertNotIn("nothing to move", self.lines[0])
+        # A kind that is known to be short stays short beside the warning.
+        self.lines.clear()
+        store = FakeStore(invent("JetsamEvent", 25) + ["JetsamEvent-2026-01-01.ips"])
+        slots = self.ensure(store, leave=True)
+        self.assertEqual(slots.short, ["JetsamEvent"])
+        self.assertIn("left in place, short: JetsamEvent", self.lines[0])
+        self.assertIn("1 files named for these kinds cannot be counted", self.lines[0])
+        # Without the opt-out the same listing is still refused.
+        with self.assertRaisesRegex(ios_device.DeviceError, "cannot be counted"):
+            self.ensure(FakeStore(invent("JetsamEvent", 20) + ["JetsamEvent-2026-01-01.ips"]))
+
+    def test_a_dry_run_does_not_predict_a_move_that_files_sharing_a_path_refuse(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 21) + [self.SPIN, self.SPIN])
+        slots = self.ensure(store, dry_run=True)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertTrue(slots.collides)
+        self.assertIn("would not move the store: two files would share a path", self.lines[0])
+        self.assertNotIn("would move the whole store", self.lines[0])
+        # A name that differs by case or normalization only is the same path here.
+        self.lines.clear()
+        store = FakeStore(invent("JetsamEvent", 21) + ["A/x.txt", "a/X.txt"])
+        self.ensure(store, dry_run=True)
+        self.assertIn("would not move the store: two files would share a path", self.lines[0])
+        # With no collision the total counts files, not reports.
+        self.lines.clear()
+        self.ensure(FakeStore(invent("JetsamEvent", 21) + [self.SPIN]), dry_run=True)
+        self.assertIn("would move the whole store (22 files)", self.lines[0])
+
+    def test_a_move_the_files_sharing_a_path_refuse_prepares_nothing(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 21) + [self.SPIN, self.SPIN])
+        with self.assertRaisesRegex(ios_device.DeviceError, "two files would share a path"):
+            self.ensure(store)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertFalse((self.root / "moved").exists())
+        self.assertIn("could not move them", self.lines[0])
+
+    def test_the_refusal_does_not_advise_a_move_that_would_refuse(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 21) + [self.SPIN, self.SPIN])
+        with self.assertRaises(reports.ReportsShort) as caught:
+            self.ensure(store, move=False)
+        message = str(caught.exception)
+        self.assertIn("--move-device-reports would refuse: two files would share a path", message)
+        self.assertNotIn("empties it first", message)
+        self.assertEqual(store.calls, ["listing"])
+        # With none sharing a path it is the advice it was.
+        with self.assertRaises(reports.ReportsShort) as caught:
+            self.ensure(FakeStore(invent("JetsamEvent", 21) + [self.SPIN]), move=False)
+        self.assertIn("--move-device-reports empties it first", str(caught.exception))
+
+    def test_files_that_remain_are_not_called_a_whole_store_moved(self) -> None:
+        # Two files are listed after the removal, so the number moved is not
+        # the difference of the two lists (a file may have arrived).
+        store = FakeStore(invent("JetsamEvent", 21), leftovers=[self.SPIN, self.SPIN])
+        slots = self.ensure(store)
+        self.assertEqual(slots.remaining, 2)
+        self.assertEqual(slots.after["JetsamEvent"], 0)
+        self.assertIn(
+            f"moved the store to {self.root / 'moved'}: 21 files before, 2 after", self.lines[0]
+        )
+        self.assertNotIn("whole store", self.lines[0])
+        self.assertNotIn("19", self.lines[0])
 
     def test_no_report_name_is_ever_printed(self) -> None:
         names = invent("JetsamEvent", 25) + invent("Kernarium", 6)
@@ -737,7 +813,7 @@ class CountOnlyTests(Scratch):
         self.assertFalse(slots.refused)
         self.assertEqual(store.calls, ["listing"])
         slots = self.ensure(store, move=True)
-        self.assertEqual(slots.moved, 25)
+        self.assertEqual(slots.remaining, 0)
         self.assertEqual(store.held, [])
         self.assertIn("moved the whole store", self.lines[-1])
 
@@ -1023,7 +1099,7 @@ class DeviceStoreTests(Scratch):
         )
         self.assertEqual(copied, sorted(names))
         self.assertEqual(tools.held(), [])
-        self.assertIn("moved the whole store (26 reports)", self.lines[0])
+        self.assertIn("moved the whole store (26 files)", self.lines[0])
 
     def test_no_command_follows_one_the_caller_refuses(self) -> None:
         class Refused(Exception):
@@ -1352,6 +1428,24 @@ class CommandLineTests(Scratch):
         status, text = self.run_main(FakeStore([], listing_fails=True), "--leave-device-reports")
         self.assertEqual(status, 1)
         self.assertIn("not counted", text)
+
+    def test_an_incomplete_count_under_leave_does_not_exit_0(self) -> None:
+        odd = ["JetsamEvent-2026-01-01.ips"] * 2
+        status, text = self.run_main(
+            FakeStore(invent("JetsamEvent", 20) + odd), "--leave-device-reports"
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("2 files named for these kinds cannot be counted", text)
+        self.assertNotIn("nothing to move", text)
+        # A kind known to be short is still reported as short.
+        status, text = self.run_main(
+            FakeStore(invent("JetsamEvent", 25) + odd), "--leave-device-reports"
+        )
+        self.assertEqual(status, reports.EXIT_REPORTS_SHORT)
+        self.assertIn("cannot be counted", text)
+        # A complete count under the same option is still 0.
+        status, _ = self.run_main(FakeStore(invent("JetsamEvent", 20)), "--leave-device-reports")
+        self.assertEqual(status, 0)
 
     def test_a_failure_exits_1_and_repeats_no_name(self) -> None:
         status, text = self.run_main(
