@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The runtime's side of the guest-frame capture (runtime API 66): what the
+// entry refuses, how a display's result becomes the application's callback,
+// that the callback runs exactly once and not before the entry returns, and
+// that a capture nothing completes ends as a failure at its deadline.
+
+#include "KernariumCapture.hpp"
+#include "named_tests.hpp"
+#include "require.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+#include <dispatch/dispatch.h>
+
+namespace {
+
+using namespace kernarium::capture;
+using uml::gpu::CaptureCompletion;
+using uml::gpu::CaptureEncoding;
+using uml::gpu::CaptureGeometry;
+using uml::gpu::CapturePrimaries;
+using uml::gpu::CaptureResult;
+using uml::gpu::CaptureStatus;
+using uml::gpu::CaptureTransfer;
+using uml::testing::require;
+
+using namespace std::chrono_literals;
+
+constexpr auto longDeadline = 60s;
+constexpr auto shortDeadline = 50ms;
+
+/* What the application's callback saw: a copy of each delivery. */
+struct Seen {
+    dispatch_semaphore_t delivered = dispatch_semaphore_create(0);
+    std::atomic<int> calls{};
+    std::atomic<bool> beginReturned{};
+    std::atomic<bool> beforeReturn{};
+    kernarium_runtime_capture capture{};
+    std::vector<std::uint8_t> png;
+};
+
+void record(void* context, const kernarium_runtime_capture* capture) {
+    auto* seen = static_cast<Seen*>(context);
+    if (!seen->beginReturned.load())
+        seen->beforeReturn = true;
+    seen->capture = *capture;
+    seen->png.clear();
+    if (capture->png != nullptr)
+        seen->png.assign(capture->png, capture->png + capture->png_size);
+    seen->calls.fetch_add(1);
+    dispatch_semaphore_signal(seen->delivered);
+}
+
+/* A short pause for a delivery that must not come. */
+void settle() {
+    dispatch_semaphore_t gone = dispatch_semaphore_create(0);
+    dispatch_semaphore_wait(gone, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC));
+}
+
+void awaitDelivery(Seen& seen) {
+    /* A delivery that never comes ends the case, not the run. */
+    require(dispatch_semaphore_wait(
+                seen.delivered, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0);
+}
+
+/* The way the display completes: later, on another thread. */
+Source answering(CaptureStatus status, CaptureEncoding encoding = {}) {
+    return [status, encoding](CaptureGeometry geometry, CaptureCompletion done) {
+        uml::gpu::completeCaptureLater(status, encoding, geometry, std::move(done));
+    };
+}
+
+int start(std::uint32_t geometry, Seen& seen, const Source& source,
+    std::chrono::milliseconds deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
+        longDeadline)) {
+    const int result = begin(geometry, record, &seen, deadline, source);
+    seen.beginReturned = true;
+    return result;
+}
+
+void anEntryWithoutACallbackOrWithAnUnknownGeometryStartsNothing() {
+    int started = 0;
+    const Source source = [&started](CaptureGeometry, CaptureCompletion) { ++started; };
+    Seen seen;
+    require(begin(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, nullptr, &seen, longDeadline, source) ==
+        -EINVAL);
+    require(begin(2U, record, &seen, longDeadline, source) == -EINVAL);
+    require(begin(std::numeric_limits<std::uint32_t>::max(), record, &seen, longDeadline, source) ==
+        -EINVAL);
+    require(started == 0);
+    settle();
+    require(seen.calls == 0);
+}
+
+void theGeometryTheApplicationNamesIsTheOneTheSourceIsAsked() {
+    std::vector<CaptureGeometry> asked;
+    const Source source = [&asked](CaptureGeometry geometry, CaptureCompletion done) {
+        asked.push_back(geometry);
+        uml::gpu::completeCaptureLater(CaptureStatus::noFrame, {}, geometry, std::move(done));
+    };
+    Seen scanout;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, scanout, source) == 0);
+    awaitDelivery(scanout);
+    Seen presented;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, presented, source) == 0);
+    awaitDelivery(presented);
+    require(asked.size() == 2);
+    require(asked[0] == CaptureGeometry::scanout);
+    require(asked[1] == CaptureGeometry::presented);
+    require(scanout.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_SCANOUT);
+    require(presented.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED);
+}
+
+void aCapturedFrameReachesTheCallbackWithItsPictureAndItsEncoding() {
+    const std::vector<std::uint8_t> picture{0x89, 'P', 'N', 'G', 1, 2, 3};
+    CaptureEncoding encoding;
+    encoding.primaries = CapturePrimaries::displayP3;
+    const Source source = [&](CaptureGeometry geometry, CaptureCompletion done) {
+        uml::gpu::runCaptureLater([=] {
+            CaptureResult result;
+            result.status = CaptureStatus::captured;
+            result.png = picture;
+            result.encoding = encoding;
+            result.geometry = geometry;
+            result.width = 1179;
+            result.height = 2556;
+            done(std::move(result));
+        });
+    };
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, seen, source) == 0);
+    awaitDelivery(seen);
+    require(seen.capture.struct_size == sizeof(kernarium_runtime_capture));
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_OK);
+    require(seen.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED);
+    require(seen.capture.primaries == KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_DISPLAY_P3);
+    require(seen.capture.transfer == KERNARIUM_RUNTIME_CAPTURE_TRANSFER_SRGB);
+    require(seen.capture.bit_depth == 8U);
+    require(seen.capture.width == 1179U && seen.capture.height == 2556U);
+    require(seen.capture.png_size == picture.size());
+    require(seen.png == picture);
+}
+
+void aRefusalCarriesNoPicture() {
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, answering(CaptureStatus::noGuest)) == 0);
+    awaitDelivery(seen);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_NO_GUEST);
+    require(seen.capture.png == nullptr && seen.capture.png_size == 0);
+    require(seen.capture.width == 0U && seen.capture.height == 0U);
+}
+
+void everyStatusHasItsOwnWordAndAnUnknownOneIsAFailure() {
+    struct Row {
+        CaptureStatus status;
+        std::uint32_t word;
+    };
+    static constexpr std::array<Row, 7> rows{{
+        {CaptureStatus::captured, KERNARIUM_RUNTIME_CAPTURE_OK},
+        {CaptureStatus::noGuest, KERNARIUM_RUNTIME_CAPTURE_NO_GUEST},
+        {CaptureStatus::noFrame, KERNARIUM_RUNTIME_CAPTURE_NO_FRAME},
+        {CaptureStatus::notOnScreen, KERNARIUM_RUNTIME_CAPTURE_NOT_ON_SCREEN},
+        {CaptureStatus::unsupportedEncoding, KERNARIUM_RUNTIME_CAPTURE_UNSUPPORTED_ENCODING},
+        {CaptureStatus::busy, KERNARIUM_RUNTIME_CAPTURE_BUSY},
+        {CaptureStatus::failed, KERNARIUM_RUNTIME_CAPTURE_FAILED},
+    }};
+    for (const auto& row : rows)
+        require(statusCode(row.status) == row.word);
+    require(statusCode(static_cast<CaptureStatus>(200)) == KERNARIUM_RUNTIME_CAPTURE_FAILED);
+    require(statusCode(CaptureStatus::captured) != statusCode(CaptureStatus::failed));
+}
+
+void everyEncodingHasItsOwnWord() {
+    require(primariesCode(CapturePrimaries::srgb) == KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_SRGB);
+    require(primariesCode(CapturePrimaries::displayP3) ==
+        KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_DISPLAY_P3);
+    require(primariesCode(CapturePrimaries::bt2020) == KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_BT2020);
+    require(transferCode(CaptureTransfer::srgb) == KERNARIUM_RUNTIME_CAPTURE_TRANSFER_SRGB);
+    require(transferCode(CaptureTransfer::pq) == KERNARIUM_RUNTIME_CAPTURE_TRANSFER_PQ);
+    require(transferCode(CaptureTransfer::hlg) == KERNARIUM_RUNTIME_CAPTURE_TRANSFER_HLG);
+    CaptureEncoding bt2100;
+    bt2100.primaries = CapturePrimaries::bt2020;
+    bt2100.transfer = CaptureTransfer::pq;
+    bt2100.bitDepth = 10;
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen,
+                answering(CaptureStatus::unsupportedEncoding, bt2100)) == 0);
+    awaitDelivery(seen);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_UNSUPPORTED_ENCODING);
+    require(seen.capture.primaries == KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_BT2020);
+    require(seen.capture.transfer == KERNARIUM_RUNTIME_CAPTURE_TRANSFER_PQ);
+    require(seen.capture.bit_depth == 10U);
+}
+
+void theCallbackNeverRunsBeforeTheEntryReturns() {
+    for (int round = 0; round < 50; ++round) {
+        Seen seen;
+        require(
+            start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, answering(CaptureStatus::noFrame)) == 0);
+        awaitDelivery(seen);
+        require(!seen.beforeReturn);
+    }
+}
+
+void aSourceThatCompletesTwiceDeliversOnce() {
+    const Source source = [](CaptureGeometry geometry, CaptureCompletion done) {
+        uml::gpu::runCaptureLater([geometry, done] {
+            CaptureResult first;
+            first.status = CaptureStatus::noFrame;
+            first.geometry = geometry;
+            done(first);
+            CaptureResult second;
+            second.status = CaptureStatus::captured;
+            second.geometry = geometry;
+            done(second);
+        });
+    };
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, source) == 0);
+    awaitDelivery(seen);
+    settle();
+    require(seen.calls == 1);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_NO_FRAME);
+}
+
+void aCaptureNothingCompletesFailsAtItsDeadline() {
+    CaptureCompletion held;
+    const Source source = [&held](
+                              CaptureGeometry, CaptureCompletion done) { held = std::move(done); };
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, seen, source, shortDeadline) == 0);
+    awaitDelivery(seen);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
+    require(seen.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED);
+    require(seen.capture.png == nullptr && seen.capture.png_size == 0);
+    /* The completion that comes after the deadline is the second delivery. */
+    CaptureResult late;
+    late.status = CaptureStatus::captured;
+    late.geometry = CaptureGeometry::presented;
+    held(late);
+    settle();
+    require(seen.calls == 1);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
+}
+
+void aCompletionBeforeTheDeadlineIsNotFollowedByAFailure() {
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, answering(CaptureStatus::noFrame),
+                shortDeadline) == 0);
+    awaitDelivery(seen);
+    /* Past the deadline, and still the one delivery. */
+    settle();
+    require(seen.calls == 1);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_NO_FRAME);
+}
+
+void aSourceThatThrowsFailsTheCaptureAndTheEntryStillAccepts() {
+    const Source source = [](CaptureGeometry, CaptureCompletion) {
+        throw std::runtime_error("source");
+    };
+    Seen seen;
+    require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, source) == 0);
+    awaitDelivery(seen);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
+    settle();
+    require(seen.calls == 1);
+}
+
+} // namespace
+
+int main() {
+    static const std::array<uml::testing::NamedTest, 11> tests{{
+        {"an-entry-without-a-callback-or-with-an-unknown-geometry-starts-nothing",
+            anEntryWithoutACallbackOrWithAnUnknownGeometryStartsNothing},
+        {"the-geometry-the-application-names-is-the-one-the-source-is-asked",
+            theGeometryTheApplicationNamesIsTheOneTheSourceIsAsked},
+        {"a-captured-frame-reaches-the-callback-with-its-picture-and-encoding",
+            aCapturedFrameReachesTheCallbackWithItsPictureAndItsEncoding},
+        {"a-refusal-carries-no-picture", aRefusalCarriesNoPicture},
+        {"every-status-has-its-own-word-and-an-unknown-one-is-a-failure",
+            everyStatusHasItsOwnWordAndAnUnknownOneIsAFailure},
+        {"every-encoding-has-its-own-word", everyEncodingHasItsOwnWord},
+        {"the-callback-never-runs-before-the-entry-returns",
+            theCallbackNeverRunsBeforeTheEntryReturns},
+        {"a-source-that-completes-twice-delivers-once", aSourceThatCompletesTwiceDeliversOnce},
+        {"a-capture-nothing-completes-fails-at-its-deadline",
+            aCaptureNothingCompletesFailsAtItsDeadline},
+        {"a-completion-before-the-deadline-is-not-followed-by-a-failure",
+            aCompletionBeforeTheDeadlineIsNotFollowedByAFailure},
+        {"a-source-that-throws-fails-the-capture-and-the-entry-still-accepts",
+            aSourceThatThrowsFailsTheCaptureAndTheEntryStillAccepts},
+    }};
+    return uml::testing::runNamedTests(tests);
+}
