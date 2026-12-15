@@ -29,7 +29,18 @@
 // latest one on the grid, not one a frame or more in the past. It reports one
 // "VBLANK" line.
 //
-// Both cases power the guest off.
+// fence-timeline: two DRM files of this process each submit a fenced command
+// buffer to a device that holds the first file's fence and the second file's
+// first one and answers the second file's next. With one fence timeline for
+// the device the answer signals the first file's fence too; with one per
+// file it signals only the second file's own earlier fence. It reports two
+// "FENCE" lines, the state of the fences before and after the host answers
+// the held ones. A third file then creates its context with two rings and
+// submits once on a ring and once without one; a file with rings keeps them
+// and its other fences stay on the device's timeline. A third "FENCE" line
+// reports that both signalled.
+//
+// Every case powers the guest off.
 
 namespace {
 
@@ -42,6 +53,7 @@ constexpr long nr_close = 57;
 constexpr long nr_read = 63;
 constexpr long nr_write = 64;
 constexpr long nr_exit_group = 94;
+constexpr long nr_ppoll = 73;
 constexpr long nr_nanosleep = 101;
 constexpr long nr_sched_setaffinity = 122;
 constexpr long nr_clock_gettime = 113;
@@ -326,6 +338,42 @@ struct WaitVblank {
     long microseconds;
 };
 
+/* struct drm_virtgpu_execbuffer, without the syncobj lists it is not given. */
+struct Execbuffer {
+    unsigned int flags;
+    unsigned int size;
+    unsigned long command;
+    unsigned long bo_handles;
+    unsigned int num_bo_handles;
+    int fence_fd;
+    unsigned int ring_idx;
+    unsigned int syncobj_stride;
+    unsigned int num_in_syncobjs;
+    unsigned int num_out_syncobjs;
+    unsigned long in_syncobjs;
+    unsigned long out_syncobjs;
+};
+
+static_assert(sizeof(Execbuffer) == 64);
+
+/* struct drm_virtgpu_context_init and its parameters. */
+struct ContextParam {
+    unsigned long param;
+    unsigned long value;
+};
+
+struct ContextInit {
+    unsigned int num_params;
+    unsigned int pad;
+    unsigned long ctx_set_params;
+};
+
+constexpr unsigned int execbuf_fence_fd_out = 0x02;
+constexpr unsigned int execbuf_ring_idx = 0x04;
+constexpr unsigned long context_param_num_rings = 0x0002;
+constexpr long pollin = 1;
+constexpr unsigned long ioctl_execbuffer = iowr(0x42, sizeof(Execbuffer));
+constexpr unsigned long ioctl_context_init = iowr(0x4b, sizeof(ContextInit));
 constexpr unsigned long ioctl_resource_create = iowr(0x44, sizeof(ResourceCreate));
 constexpr unsigned long ioctl_create_blob = iowr(0x4a, sizeof(CreateBlob));
 constexpr unsigned long ioctl_create_dumb = iowr(0xb2, sizeof(CreateDumb));
@@ -677,6 +725,110 @@ long set_first_mode(long fd) {
     power_off();
 }
 
+/* Submits a command buffer on `fd` that returns a fence descriptor, which is
+ * the fence of this submission alone, on ring `ring` when `on_ring`; -1 when
+ * the driver refuses it. */
+long submit_fence(long fd, bool on_ring = false, unsigned int ring = 0) {
+    static unsigned char command[16];
+    Execbuffer buffer{};
+    buffer.flags = execbuf_fence_fd_out | (on_ring ? execbuf_ring_idx : 0);
+    buffer.ring_idx = ring;
+    buffer.size = sizeof(command);
+    buffer.command = static_cast<unsigned long>(ptr(command));
+    buffer.fence_fd = -1;
+    if (sys(nr_ioctl, fd, static_cast<long>(ioctl_execbuffer), ptr(&buffer)) < 0)
+        return -1;
+    return buffer.fence_fd;
+}
+
+/* Whether the fence behind `descriptor` is signalled within `milliseconds`. */
+bool signalled(long descriptor, long milliseconds) {
+    struct {
+        int fd;
+        short events;
+        short revents;
+    } watched{static_cast<int>(descriptor), pollin, 0};
+    const long timeout[2] = {milliseconds / 1000, (milliseconds % 1000) * 1000000};
+    return sys(nr_ppoll, ptr(&watched), 1, ptr(timeout), 0, 8) > 0 &&
+        (watched.revents & pollin) != 0;
+}
+
+/* A "FENCE" line written whole, as the device logs its own lines from another
+ * thread while the guest runs. */
+void fence_line(const char* name, const char* first, long first_value, const char* second,
+    long second_value, const char* third = nullptr, long third_value = 0) {
+    char line[192];
+    unsigned long used = 0;
+    const auto text = [&](const char* piece) {
+        for (; *piece && used + 1 < sizeof(line); ++piece)
+            line[used++] = *piece;
+    };
+    const auto number = [&](long value) { text(value ? "1" : "0"); };
+    text("FENCE ");
+    text(name);
+    text(" ");
+    text(first);
+    text("=");
+    number(first_value);
+    text(" ");
+    text(second);
+    text("=");
+    number(second_value);
+    if (third != nullptr) {
+        text(" ");
+        text(third);
+        text("=");
+        number(third_value);
+    }
+    text("\n");
+    line[used] = 0;
+    out(line);
+}
+
+[[noreturn]] void run_fence_timeline(long first_file) {
+    const long second_file = sys(nr_openat, at_fdcwd, ptr("/dev/dri/card0"), o_rdwr);
+    if (second_file < 0) {
+        out("FENCE no second file\n");
+        power_off();
+    }
+    /* The device holds the first and the second submission and answers the
+     * third; the fourth releases what it held. */
+    const long first = submit_fence(first_file);
+    const long second_a = submit_fence(second_file);
+    const long second_b = submit_fence(second_file);
+    if (first < 0 || second_a < 0 || second_b < 0) {
+        out("FENCE submit failed\n");
+        power_off();
+    }
+    const bool answered = signalled(second_b, 10000);
+    /* A fence the answer does not signal must not be signalled later by it
+     * either. */
+    sleep_ms(500);
+    const bool second_earlier = signalled(second_a, 0);
+    const bool first_mid = signalled(first, 0);
+    fence_line("mid", "answered", answered, "second_earlier", second_earlier, "first", first_mid);
+
+    const long release = submit_fence(second_file);
+    const bool released = release >= 0 && signalled(release, 10000);
+    const bool first_end = signalled(first, 10000);
+    fence_line("end", "released", released, "first", first_end);
+
+    /* A file that names rings keeps them: a submission on one goes out on
+     * it, and one that names none is on the device's timeline as before. */
+    const long ring_file = sys(nr_openat, at_fdcwd, ptr("/dev/dri/card0"), o_rdwr);
+    ContextParam rings{context_param_num_rings, 2};
+    ContextInit init{1, 0, static_cast<unsigned long>(ptr(&rings))};
+    const bool created = ring_file >= 0 &&
+        sys(nr_ioctl, ring_file, static_cast<long>(ioctl_context_init), ptr(&init)) == 0;
+    const long on_ring = created ? submit_fence(ring_file, true, 1) : -1;
+    const long off_ring = created ? submit_fence(ring_file) : -1;
+    const bool ring_signalled = on_ring >= 0 && signalled(on_ring, 10000);
+    const bool other_signalled = off_ring >= 0 && signalled(off_ring, 10000);
+    fence_line("rings", "created", created, "ring", ring_signalled, "other", other_signalled);
+    out("FENCE done\n");
+    power_off();
+}
+
 } // namespace
 
 extern "C" [[noreturn]] void _start() {
@@ -693,6 +845,7 @@ extern "C" [[noreturn]] void _start() {
     const long count = number_after(cmdline, "virtgpu.count=");
     const bool vblank = contains(cmdline, "virtgpu.test=vblank");
     const bool churn = contains(cmdline, "virtgpu.test=churn");
+    const bool fence_timeline = contains(cmdline, "virtgpu.test=fence-timeline");
     for (int attempt = 0; attempt < 200 && !exists("/dev/dri/card0"); ++attempt)
         sleep_ms(100);
     const long fd = sys(nr_openat, at_fdcwd, ptr("/dev/dri/card0"), o_rdwr);
@@ -700,6 +853,8 @@ extern "C" [[noreturn]] void _start() {
         out("virtgpu: no device\n");
         power_off();
     }
+    if (fence_timeline)
+        run_fence_timeline(fd);
     if (vblank)
         run_vblank(fd, count);
     run_loss(fd, count, churn);
