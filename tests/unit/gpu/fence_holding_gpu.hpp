@@ -1051,6 +1051,27 @@ private:
     return bytes;
 }
 
+/* A submission of one command word whose fence is on the context's own
+ * timeline, as a guest kernel with VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE sends
+ * it: the ring-index flag, and ring zero, the one a Virgl context has. */
+[[nodiscard]] inline std::vector<std::uint8_t> ownTimelineSubmit(
+    std::uint32_t contextId,
+    std::uint64_t fenceId,
+    std::uint8_t ringIndex = 0)
+{
+    protocol::GpuSubmit3d submit {};
+    submit.header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    submit.header.flags =
+        protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
+    submit.header.fenceId = fenceId;
+    submit.header.contextId = contextId;
+    submit.header.ringIndex = ringIndex;
+    submit.size = sizeof(std::uint32_t);
+    std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);
+    std::memcpy(bytes.data(), &submit, sizeof(submit));
+    return bytes;
+}
+
 /* A submission of one command word, with no fence. */
 [[nodiscard]] inline std::vector<std::uint8_t> unfencedSubmit(
     std::uint32_t contextId)

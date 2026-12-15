@@ -2245,12 +2245,10 @@ int VirtioGpuDevice::contextFenceStatus(
      * validVenusFenceHeader().
      *
      * A fence without the ring flag is on the device's timeline, which the
-     * wire answers in order (VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE). The host gets
-     * that order from the renderer, which runs the Virgl commands of every
-     * context in the order it was given them, so the flagless entries retire
-     * in the order they were held. Whatever stops retiring Virgl contexts
-     * together must hold a later flagless entry behind an earlier busy one:
-     * DeferredFences::retire() does not. */
+     * wire answers in order (VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE). The renderer
+     * retires each Virgl context's fences on its own, so the order of the
+     * flagless entries is kept by DeferredFences::retire(), which holds a
+     * later one behind an earlier busy one. */
     auto& figures = uml::platform::graphicsWaitFigures();
     if (deferredFence != nullptr && fenceCookie != 0 &&
         header.contextId != 0 &&
@@ -2266,6 +2264,8 @@ int VirtioGpuDevice::contextFenceStatus(
             .contextId = header.contextId,
             .ringIndex = ringIndex,
             .cookie = fenceCookie,
+            .ownTimeline = (header.flags & protocol::gpuFlagInfoRingIndex) != 0,
+            .venus = venusContexts_.contains(header.contextId),
         };
         return true;
     }

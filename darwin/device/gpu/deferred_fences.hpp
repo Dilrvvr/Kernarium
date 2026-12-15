@@ -3,6 +3,7 @@
 
 #include "protocol.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -23,6 +24,20 @@ struct DeferredFence {
     std::uint32_t contextId {};
     std::uint32_t ringIndex {};
     std::uint64_t cookie {};
+    /* The command carried the ring-index flag, so the wire completes the
+     * fence on its context's own timeline, in order only with that ring's
+     * other fences. Without the flag the fence is on the device's timeline,
+     * which the wire answers in order across every context. */
+    bool ownTimeline {};
+    /* The context is a Venus one. */
+    bool venus {};
+
+    /* Whether the fence orders nothing but its own ring's later fences, and
+     * no command that follows it in the queue needs it retired first. */
+    [[nodiscard]] bool queueIndependent() const noexcept
+    {
+        return ownTimeline && !venus;
+    }
 };
 
 /* The intervals of the device's poll, in microseconds: the first, and what
@@ -130,6 +145,19 @@ public:
         return orderingRelaxed_;
     }
 
+    /* Some held fence keeps the commands behind it in the queue from
+     * running ahead of it. A Virgl fence on its context's own timeline does
+     * not: the guest waits for it itself, and what a later command takes
+     * from the same resources is ordered by the renderer. */
+    [[nodiscard]] bool gatesQueue() const noexcept { return gating_ != 0; }
+
+    /* Some held fence is on the device's timeline, so the wire answers a
+     * fence on that timeline only after it. */
+    [[nodiscard]] bool holdsDeviceTimeline() const noexcept
+    {
+        return deviceTimeline_ != 0;
+    }
+
     /* Makes room for one more defer(), so that it allocates nothing. The
      * transport holds a command only after the device has run it, and a
      * failure then would leave the command committed with nothing held to
@@ -192,19 +220,33 @@ public:
      * Whether any command left the queue.
      *
      * Each held command retires on its own fence's status, whatever an
-     * earlier one of another context has: the order of the device
-     * timeline's fences is the renderer's (see completeFence()). */
+     * earlier one of another context has, except on the device's timeline:
+     * the wire answers those fences in order, which the renderer no longer
+     * does across contexts (each runs its commands on its own thread). So a
+     * fence on the device's timeline is not asked about while an earlier one
+     * is held, and is not overdue for the time it waits behind it. */
     template <typename Status>
     bool retire(Clock::time_point now, Status&& status, bool backOff = true)
     {
         lastLook_ = now;
         bool retiredAny = false;
+        bool deviceTimelineBusy = false;
         for (std::size_t index = 0; index < pending_.size();) {
-            ++pending_[index].polls;
-            if (settle(index, status(pending_[index].fence), now))
-                retiredAny = true;
-            else
+            auto& entry = pending_[index];
+            ++entry.polls;
+            const bool onDeviceTimeline = !entry.fence.ownTimeline;
+            if (onDeviceTimeline && deviceTimelineBusy) {
+                if (!entry.orderingReleased)
+                    entry.deadline = std::max(entry.deadline, now + maximumFenceWait);
                 ++index;
+                continue;
+            }
+            if (settle(index, status(entry.fence), now))
+                retiredAny = true;
+            else {
+                deviceTimelineBusy = deviceTimelineBusy || onDeviceTimeline;
+                ++index;
+            }
         }
         if (pending_.empty())
             orderingRelaxed_ = false;
@@ -283,6 +325,10 @@ private:
     /* Set when an overdue fence releases queue ordering, and cleared once
      * every held command has completed. */
     bool orderingRelaxed_ {};
+    /* The held fences that are not queueIndependent(), and those on the
+     * device's timeline. */
+    std::size_t gating_ {};
+    std::size_t deviceTimeline_ {};
     /* The polls in a row that found every held fence busy, from the last
      * time the interval started over; an index into fencePollSchedule. */
     std::size_t busyPolls_ {};

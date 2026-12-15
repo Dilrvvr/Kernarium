@@ -52,9 +52,14 @@ commands.
 
 The device always offers `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`
 ([contract](../../../kernel/common/gpu/README.md#virgl-fence-timelines-virtio_gpu_f_uml_virgl_ctx_fence)).
-It keeps no state for it: a ring-flagged ring-0 fence of a Virgl context is
-held and retired with the context's other fences, whatever the other contexts
-have pending.
+It keeps no per-file state for it. A Virgl fence that carries a ring index
+(ring 0) is on its context's own timeline: it retires on its own status,
+whatever the other contexts have pending, and the requests behind it in the
+queue do not wait for it. A fence without the flag (a transfer, resource
+creation, an older kernel) is on the device timeline: it is held behind every
+earlier device-timeline fence that is still busy, and a request that carries
+one is not answered ahead of them. A Venus fence keeps the queue gate either
+way.
 
 ## Colour description
 

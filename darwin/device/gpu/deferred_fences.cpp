@@ -78,6 +78,8 @@ void DeferredFences::defer(
         ringHasStoppedRetiring(escapesForRing(fence).consecutive);
     if (pending_.empty())
         lastLook_ = now;
+    gating_ += fence.queueIndependent() ? 0 : 1;
+    deviceTimeline_ += fence.ownTimeline ? 0 : 1;
     pending_.push_back(Pending {
         .requestId = requestId,
         .response = std::move(response),
@@ -208,6 +210,8 @@ void DeferredFences::complete(std::size_t index)
     if (completions_.size() == protocol::maximumVirtqueueSize)
         throw std::runtime_error("GPU fence completion overflow");
     auto& pending = pending_[index];
+    gating_ -= pending.fence.queueIndependent() ? 0 : 1;
+    deviceTimeline_ -= pending.fence.ownTimeline ? 0 : 1;
     completions_.push_back(Completion {
         .requestId = pending.requestId,
         .response = std::move(pending.response),
@@ -229,6 +233,8 @@ void DeferredFences::clear() noexcept
     pending_.clear();
     completions_.clear();
     ringEscapes_.clear();
+    gating_ = 0;
+    deviceTimeline_ = 0;
     orderingRelaxed_ = false;
     busyPolls_ = 0;
     lastLook_ = {};

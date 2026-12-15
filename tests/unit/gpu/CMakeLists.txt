@@ -1363,6 +1363,19 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
+
+    # Which fences order a guest's commands: a Virgl fence on its context's own
+    # timeline holds nothing behind it, a fence on the device's timeline
+    # retires in order and holds the commands after it, and a Venus fence
+    # still holds them.
+    uml_add_gpu_unit_test(
+        gpu-device-fence-timeline
+        uml_gpu_device_fence_timeline_tests
+        gpu_fence_timeline_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
 endif()
 
 if(TARGET uml_gpu_display)

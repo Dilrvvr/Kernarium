@@ -327,11 +327,20 @@ public:
             return {.action = uml::virtio::VhostUserQueueAction::complete};
         }
         if (!fences_.empty() && !fences_.orderingRelaxed() &&
+            fences_.gatesQueue() &&
             !gpu_.canProcessWhileFencesPending(request, cursorQueue)) {
             return {.action = uml::virtio::VhostUserQueueAction::retry};
         }
 
         const bool mayDefer = canDeferFence(cursorQueue, request);
+        /* A fence on the device's timeline that the host answers at once
+         * would reach the guest before an earlier one that is still held, and
+         * the guest takes the earlier one as done with it. */
+        if (!mayDefer && fences_.holdsDeviceTimeline() &&
+            !fences_.orderingRelaxed() &&
+            fencesDeviceTimeline(cursorQueue, request)) {
+            return {.action = uml::virtio::VhostUserQueueAction::retry};
+        }
         if (mayDefer && fences_.full())
             return {.action = uml::virtio::VhostUserQueueAction::retry};
         /* Holding the command once the device has run it must not fail. */
@@ -1213,6 +1222,19 @@ private:
             return false;
         std::memcpy(destination.data(), source.data(), destination.size());
         return true;
+    }
+
+    /* The request carries a fence on the device's timeline. */
+    [[nodiscard]] static bool fencesDeviceTimeline(
+        bool cursorQueue,
+        std::span<const std::uint8_t> request) noexcept
+    {
+        if (cursorQueue || request.size() < sizeof(protocol::GpuControlHeader))
+            return false;
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        return (header.flags & protocol::gpuFlagFence) != 0 &&
+            (header.flags & protocol::gpuFlagInfoRingIndex) == 0;
     }
 
     [[nodiscard]] bool canDeferFence(

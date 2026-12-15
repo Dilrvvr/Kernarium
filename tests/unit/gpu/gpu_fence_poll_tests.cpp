@@ -358,7 +358,10 @@ enum class Unread {
 }
 
 /* Fence X is held on context 3 or 4 and fence Y on the other; the poll is at
- * its longest interval. X is ready before a command of context 5 which takes
+ * its longest interval. When the later context's fence is ready first the
+ * fences are on their contexts' own timelines: the device retires fences of
+ * its own timeline in the order they were sent, whichever is ready.
+ * X is ready before a command of context 5 which takes
  * three milliseconds of host time, Y while it runs, and the guest reads the
  * interrupt descriptor of `unread` from the start of the test to its end:
  * the pipe is full, so no notification can be written. The device keeps
@@ -396,8 +399,12 @@ void aFenceBecomesReadyDuringALongCommand(Unread unread, bool firstIsReady)
             commandNumber = guest.post(fencedSubmit(5, 9));
             guest.kickControl();
         });
-        const auto first = guest.post(fencedSubmit(3, 7));
-        const auto second = guest.post(fencedSubmit(4, 8));
+        const auto submit = [firstIsReady](std::uint32_t context, std::uint64_t fence) {
+            return firstIsReady ? fencedSubmit(context, fence)
+                                : ownTimelineSubmit(context, fence);
+        };
+        const auto first = guest.post(submit(3, 7));
+        const auto second = guest.post(submit(4, 8));
         guest.kickControl();
         awaitCondition([&] { return posted.load(); });
 
