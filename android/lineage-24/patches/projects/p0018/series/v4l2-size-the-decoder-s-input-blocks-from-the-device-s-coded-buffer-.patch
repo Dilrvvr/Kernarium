@@ -38,14 +38,14 @@ larger than the blocks is the client's to split or refuse. The decoder
 logs a device that needs more than the blocks it has.
 ---
  common/include/v4l2_codec2/common/Common.h    |  4 +
- components/DecodeInterface.cpp                | 96 +++++++++++--------
+ components/DecodeInterface.cpp                | 97 +++++++++++--------
  .../v4l2_codec2/components/DecodeInterface.h  | 27 +++++-
  v4l2/V4L2DecodeComponent.cpp                  |  4 +-
  v4l2/V4L2Decoder.cpp                          | 45 ++++++---
  v4l2/V4L2Device.cpp                           | 24 +++++
  v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h   | 10 +-
  v4l2/include/v4l2_codec2/v4l2/V4L2Device.h    |  4 +
- 8 files changed, 152 insertions(+), 62 deletions(-)
+ 8 files changed, 153 insertions(+), 62 deletions(-)
 
 diff --git a/common/include/v4l2_codec2/common/Common.h b/common/include/v4l2_codec2/common/Common.h
 index 167828b1384fe1c61f2a9206c8d05f392e7219d0..0f95c832e8c0e1e95e4cc65c86fca4a1894e6049 100644
@@ -63,7 +63,7 @@ index 167828b1384fe1c61f2a9206c8d05f392e7219d0..0f95c832e8c0e1e95e4cc65c86fca4a1
      // controls. A control the device does not expose leaves its value at the default below, and
      // the component then keeps the matching parameter out of its interface.
 diff --git a/components/DecodeInterface.cpp b/components/DecodeInterface.cpp
-index de5e076e70de30fdac01b9ce16f5d480c6bcdc2a..0128a68e24be99e099dd6b2303d404ddc7599141 100644
+index de5e076e70de30fdac01b9ce16f5d480c6bcdc2a..aaec5fde714c47426f3de3ba30786e73385f54f9 100644
 --- a/components/DecodeInterface.cpp
 +++ b/components/DecodeInterface.cpp
 @@ -23,16 +23,13 @@
@@ -202,11 +202,12 @@ index de5e076e70de30fdac01b9ce16f5d480c6bcdc2a..0128a68e24be99e099dd6b2303d404dd
  
      bool secureMode = name.find(".secure") != std::string::npos;
      const C2Allocator::id_t inputAllocators[] = {secureMode ? V4L2AllocatorId::SECURE_LINEAR
-@@ -594,6 +610,10 @@ size_t DecodeInterface::getInputBufferSize() const {
+@@ -594,6 +610,11 @@ size_t DecodeInterface::getInputBufferSize() const {
      return mMaxInputSize->value;
  }
  
 +ui::Size DecodeInterface::getPictureSize() const {
++    Lock lock = this->lock();
 +    return ui::Size(mSize->width, mSize->height);
 +}
 +

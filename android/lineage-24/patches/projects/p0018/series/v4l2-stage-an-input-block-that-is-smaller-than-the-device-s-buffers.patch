@@ -21,10 +21,10 @@ size. The maximum follows the picture size up when a stream steps up (720p
 to 4K, say), while the blocks a client keeps stay as large as they were
 and the device still takes them: against the maximum, every input in them
 would be copied, and each copy takes a pooled block of the larger size, up
-to 13 of 4 MiB at the framework's limit of pending inputs. The pooled
-block is as large as the device's buffers or the maximum input size,
-whichever is larger, and the maximum is read once, under the interface's
-lock.
+to 9 of 4 MiB at the framework's limit of pending inputs for a stream
+configured at 1080p or less (13 above). The pooled block is as large as
+the device's buffers: the device refuses a packet above that size, so a
+larger block would only hold what it cannot decode.
 
 The device reads a queued buffer after VIDIOC_QBUF has returned, and the
 decode request was the copy's only owner, so the pool handed the block
@@ -39,16 +39,16 @@ that puts its packets one after another in one block had every earlier
 picture decoded again, and the decoder failed on the repeated output.
 Stage such a packet as well, which puts it at the start of its block.
 ---
- components/DecodeComponent.cpp                | 59 ++++++++++++++++++-
+ components/DecodeComponent.cpp                | 63 ++++++++++++++++++-
  components/DecodeInterface.cpp                |  1 +
  .../v4l2_codec2/components/DecodeComponent.h  |  6 ++
  .../v4l2_codec2/components/VideoDecoder.h     |  4 ++
  v4l2/V4L2Decoder.cpp                          | 13 +++-
  v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h   | 11 ++++
- 6 files changed, 91 insertions(+), 3 deletions(-)
+ 6 files changed, 95 insertions(+), 3 deletions(-)
 
 diff --git a/components/DecodeComponent.cpp b/components/DecodeComponent.cpp
-index a428ce80628236b58204302899967be38c4eb758..f4b7398a6d66f2a009165d04a80ce777321364d0 100644
+index a428ce80628236b58204302899967be38c4eb758..80bba291d876fcc8668fd538d78e77320ab999fc 100644
 --- a/components/DecodeComponent.cpp
 +++ b/components/DecodeComponent.cpp
 @@ -11,7 +11,9 @@
@@ -69,7 +69,7 @@ index a428ce80628236b58204302899967be38c4eb758..f4b7398a6d66f2a009165d04a80ce777
  }
  
  c2_status_t DecodeComponent::setListener_vb(const std::shared_ptr<C2Component::Listener>& listener,
-@@ -496,10 +499,64 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
+@@ -496,10 +499,68 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
      processWorkBuffer(bitstreamId, linearBlock);
  }
  
@@ -101,10 +101,14 @@ index a428ce80628236b58204302899967be38c4eb758..f4b7398a6d66f2a009165d04a80ce777
 +
 +    C2WriteView writeView = block->map().get();
 +    C2ReadView readView = input.map().get();
-+    if (writeView.error() != C2_OK || readView.error() != C2_OK ||
-+        writeView.capacity() < readView.capacity()) {
++    if (writeView.error() != C2_OK || readView.error() != C2_OK) {
 +        ALOGE("Failed to map the blocks for staging an input block: %d, %d",
 +              writeView.error(), readView.error());
++        return false;
++    }
++    if (writeView.capacity() < readView.capacity()) {
++        ALOGE("An input of %zu bytes does not fit the %zu bytes of the device's coded buffers",
++              static_cast<size_t>(readView.capacity()), static_cast<size_t>(writeView.capacity()));
 +        return false;
 +    }
 +    memcpy(writeView.base(), readView.data(), readView.capacity());
@@ -119,13 +123,13 @@ index a428ce80628236b58204302899967be38c4eb758..f4b7398a6d66f2a009165d04a80ce777
 +    // smaller block (the block model), which the device refuses, or data at an offset into its
 +    // block, of which the device would read everything before it as well. Such an input is staged
 +    // at the start of a pooled block; any other is queued as it is, whatever the maximum input
-+    // size has grown to since the decoder started. The pooled block is at least as large as the
-+    // device's buffers and as the maximum input size, which is read once.
++    // size has grown to since the decoder started. The pooled block is as large as the device's
++    // buffers: the device refuses a packet above that size, so a larger block would only hold what
++    // it cannot decode.
 +    C2ConstLinearBlock input = linearBlock;
 +    const size_t deviceSize = mDecoder->codedBufferSize();
 +    const bool inPlace = input.capacity() >= deviceSize && input.offset() == 0;
-+    if (!mIsSecure && !inPlace &&
-+        !stageInput(linearBlock, std::max(deviceSize, mIntfImpl->getInputBufferSize()), &input)) {
++    if (!mIsSecure && !inPlace && !stageInput(linearBlock, deviceSize, &input)) {
 +        reportError(C2_NO_MEMORY);
 +        return;
 +    }
