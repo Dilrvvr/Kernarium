@@ -100,6 +100,17 @@ struct MetalPresentationState final :
         commandQueue = [device newCommandQueue];
         if (commandQueue == nil)
             throw std::runtime_error("Metal command queue creation failed");
+        /* The capture's GPU work goes through its own queue, so a capture
+         * never waits behind (or in front of) the draws of the view, and its
+         * own thread, so that nothing a capture copies or waits for is done
+         * by the thread that draws. */
+        captureCommandQueue = [device newCommandQueue];
+        if (captureCommandQueue == nil)
+            throw std::runtime_error("Metal command queue creation failed");
+        captureWork = dispatch_queue_create(
+            "uml.gpu.capture",
+            dispatch_queue_attr_make_with_qos_class(
+                DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
 
         pipelines = makeScanoutPipelines(device, MTLPixelFormatBGRA8Unorm);
     }
@@ -421,6 +432,7 @@ struct MetalPresentationState final :
     void captureFrame(
         CaptureGeometry geometry,
         DisplaySize drawable,
+        CaptureAdmission admit,
         FrameCaptureCompletion done) noexcept
     {
         std::uint32_t serial = 0;
@@ -441,11 +453,43 @@ struct MetalPresentationState final :
             return;
         }
         armCaptureDeadline(serial);
+        /* Everything the capture reads, copies or waits for happens on the
+         * capture's own thread: this call only books the capture, whoever
+         * makes it. */
         try {
-            startCapture(serial, geometry, drawable);
+            auto state = shared_from_this();
+            dispatch_async(captureWork, ^{
+                try {
+                    state->startCapture(serial, geometry, drawable, admit);
+                } catch (...) {
+                    state->finishCapture(serial, CaptureStatus::failed, {});
+                }
+            });
         } catch (...) {
             finishCapture(serial, CaptureStatus::failed, {});
         }
+    }
+
+    /* Whether `serial` is still the capture that waits for a result. */
+    [[nodiscard]] bool captureCurrent(std::uint32_t serial) noexcept
+    {
+        std::lock_guard lock(captureMutex);
+        return serial == captureSerial && captureDone != nullptr;
+    }
+
+    /* The permission to begin GPU work (CaptureAdmission): true with the
+     * token in `permission` when it is given or none is asked for. */
+    [[nodiscard]] static bool admitted(
+        const CaptureAdmission& admit, std::shared_ptr<void>& permission) noexcept
+    {
+        if (!admit)
+            return true;
+        try {
+            permission = admit();
+        } catch (...) {
+            permission = nullptr;
+        }
+        return permission != nullptr;
     }
 
     /* Completes the capture of `serial` once; a later call, or the call of a
@@ -455,15 +499,36 @@ struct MetalPresentationState final :
         std::uint32_t serial, CaptureStatus status, CaptureFrame frame) noexcept
     {
         FrameCaptureCompletion done;
+        std::shared_ptr<MetalReadback> readback;
         {
             std::lock_guard lock(captureMutex);
             if (serial != captureSerial || !captureDone)
                 return;
             done = std::move(captureDone);
             captureDone = nullptr;
+            readback = std::move(captureReadback);
         }
         try {
             done(status, std::move(frame));
+        } catch (...) {
+        }
+        releaseReadback(std::move(readback));
+    }
+
+    /* Lets go of a capture's readback, and with it the buffer and the draw
+     * target it holds, on a host queue: a readback waits for its own callback
+     * to return when it goes, which this thread may be inside of. */
+    static void releaseReadback(std::shared_ptr<MetalReadback> readback) noexcept
+    {
+        if (!readback)
+            return;
+        try {
+            auto* held = new std::shared_ptr<MetalReadback>(std::move(readback));
+            dispatch_async_f(
+                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), held,
+                [](void* context) {
+                    delete static_cast<std::shared_ptr<MetalReadback>*>(context);
+                });
         } catch (...) {
         }
     }
@@ -482,8 +547,13 @@ struct MetalPresentationState final :
     }
 
     void startCapture(
-        std::uint32_t serial, CaptureGeometry geometry, DisplaySize drawable)
+        std::uint32_t serial,
+        CaptureGeometry geometry,
+        DisplaySize drawable,
+        const CaptureAdmission& admit)
     {
+        if (!captureCurrent(serial))
+            return;
         @autoreleasepool {
             CaptureStatus refused = CaptureStatus::captured;
             id<MTLTexture> texture;
@@ -530,13 +600,21 @@ struct MetalPresentationState final :
                 finishCapture(serial, refused, {});
                 return;
             }
+            if (geometry == CaptureGeometry::scanout && cpu) {
+                finishCapture(
+                    serial, CaptureStatus::captured, std::move(cpuFrame));
+                return;
+            }
+            /* From here on the capture begins GPU work, which a held GPU
+             * does not allow: the permission is kept until the work is
+             * committed. */
+            std::shared_ptr<void> permission;
+            if (!admitted(admit, permission)) {
+                finishCapture(serial, CaptureStatus::gpuHeld, {});
+                return;
+            }
             if (geometry == CaptureGeometry::scanout) {
-                if (cpu) {
-                    finishCapture(
-                        serial, CaptureStatus::captured, std::move(cpuFrame));
-                } else {
-                    readScanout(serial, scanout, texture);
-                }
+                readScanout(serial, scanout, texture);
                 return;
             }
             capturePresented(
@@ -552,7 +630,9 @@ struct MetalPresentationState final :
 
     /* The scanout's whole view at its own size, upright, by the readback the
      * VNC display uses: a copy where the texture allows one, a draw into a
-     * target that keeps the source's encoding where it does not. */
+     * target that keeps the source's encoding where it does not. The
+     * readback is this capture's own and goes with it, so the buffer and the
+     * draw target it holds are released when the capture ends. */
     void readScanout(
         std::uint32_t serial, MetalScanout scanout, id<MTLTexture> texture)
     {
@@ -563,22 +643,29 @@ struct MetalPresentationState final :
         /* The scanout names the texture by pointer; `texture` keeps it alive
          * until the readback holds it. */
         scanout.texture = (__bridge void*)texture;
-        std::shared_ptr<MetalReadback> readback;
+        std::weak_ptr<MetalPresentationState> weak = weak_from_this();
+        auto readback = std::make_shared<MetalReadback>(
+            [weak](const MetalReadbackFrame& frame) noexcept {
+                auto state = weak.lock();
+                return state && state->scanoutRead(frame);
+            },
+            MetalReadback::Options {
+                .name = "Capture",
+                .announce = false,
+                .failed =
+                    [weak](std::uint32_t generation) {
+                        if (auto state = weak.lock()) {
+                            state->finishCapture(
+                                generation, CaptureStatus::failed, {});
+                        }
+                    }});
         {
             std::lock_guard lock(captureMutex);
-            if (!captureReadback && running.load(std::memory_order_acquire)) {
-                std::weak_ptr<MetalPresentationState> weak = weak_from_this();
-                captureReadback = std::make_shared<MetalReadback>(
-                    [weak](const MetalReadbackFrame& frame) noexcept {
-                        auto state = weak.lock();
-                        return state && state->scanoutRead(frame);
-                    });
+            if (serial != captureSerial || !captureDone ||
+                !running.load(std::memory_order_acquire)) {
+                return;
             }
-            readback = captureReadback;
-        }
-        if (!readback) {
-            finishCapture(serial, CaptureStatus::failed, {});
-            return;
+            captureReadback = readback;
         }
         /* Not under captureMutex: the readback may publish before it
          * returns. */
@@ -650,6 +737,9 @@ struct MetalPresentationState final :
                     withBytes:cpuFrame.pixels.data()
                     bytesPerRow:cpuFrame.rowBytes];
             }
+            /* The texture holds the frame now: the copy is not kept next to
+             * the target and the file. */
+            std::vector<std::uint8_t>().swap(cpuFrame.pixels);
         }
         if (!blank && (source == nil || !scanoutPassSamples(source))) {
             finishCapture(serial, CaptureStatus::failed, {});
@@ -664,7 +754,7 @@ struct MetalPresentationState final :
         descriptor.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> target = [device newTextureWithDescriptor:descriptor];
         id<MTLCommandBuffer> buffer =
-            target == nil ? nil : [commandQueue commandBuffer];
+            target == nil ? nil : [captureCommandQueue commandBuffer];
         MTLRenderPassDescriptor* pass =
             [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = target;
@@ -701,25 +791,29 @@ struct MetalPresentationState final :
                 state->finishCapture(serial, CaptureStatus::failed, {});
                 return;
             }
-            CaptureFrame frame;
-            try {
-                frame.rowBytes = static_cast<std::size_t>(target.width) *
-                    protocol::gpuBytesPerPixel;
-                frame.width = static_cast<std::uint32_t>(target.width);
-                frame.height = static_cast<std::uint32_t>(target.height);
-                frame.format = protocol::GpuFormat::b8g8r8a8Unorm;
-                frame.pixels.resize(frame.rowBytes * frame.height);
-                [target getBytes:frame.pixels.data()
-                     bytesPerRow:frame.rowBytes
-                      fromRegion:MTLRegionMake2D(
-                          0, 0, frame.width, frame.height)
-                     mipmapLevel:0];
-            } catch (...) {
-                state->finishCapture(serial, CaptureStatus::failed, {});
-                return;
-            }
-            state->finishCapture(
-                serial, CaptureStatus::captured, std::move(frame));
+            /* This runs on a thread the GPU's other completions share: the
+             * copy of the picture is the capture's own thread's. */
+            dispatch_async(state->captureWork, ^{
+                CaptureFrame frame;
+                try {
+                    frame.rowBytes = static_cast<std::size_t>(target.width) *
+                        protocol::gpuBytesPerPixel;
+                    frame.width = static_cast<std::uint32_t>(target.width);
+                    frame.height = static_cast<std::uint32_t>(target.height);
+                    frame.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                    frame.pixels.resize(frame.rowBytes * frame.height);
+                    [target getBytes:frame.pixels.data()
+                         bytesPerRow:frame.rowBytes
+                          fromRegion:MTLRegionMake2D(
+                              0, 0, frame.width, frame.height)
+                         mipmapLevel:0];
+                } catch (...) {
+                    state->finishCapture(serial, CaptureStatus::failed, {});
+                    return;
+                }
+                state->finishCapture(
+                    serial, CaptureStatus::captured, std::move(frame));
+            });
         }];
         [buffer commit];
     }
@@ -1270,7 +1364,13 @@ struct MetalPresentationState final :
     std::mutex captureMutex;
     FrameCaptureCompletion captureDone;
     std::uint32_t captureSerial {};
+    /* The readback of the scanout capture in flight; the capture ends with
+     * it. */
     std::shared_ptr<MetalReadback> captureReadback;
+    /* The capture's own queue for GPU work and thread for everything else,
+     * apart from the view's draws. */
+    id<MTLCommandQueue> captureCommandQueue;
+    dispatch_queue_t captureWork;
     std::mutex callbackMutex;
     std::function<void()> redrawCallback;
     mutable std::mutex presentationMutex;
@@ -1387,9 +1487,10 @@ std::optional<PresentedGeometry> MetalPresentation::presentedGeometry(
 void MetalPresentation::captureFrame(
     CaptureGeometry geometry,
     DisplaySize drawable,
+    CaptureAdmission admit,
     FrameCaptureCompletion done) noexcept
 {
-    state_->captureFrame(geometry, drawable, std::move(done));
+    state_->captureFrame(geometry, drawable, std::move(admit), std::move(done));
 }
 
 DisplayStatistics MetalPresentation::statistics() const noexcept

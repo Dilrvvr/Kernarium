@@ -2,6 +2,7 @@
 
 #include "in_process_service.hpp"
 
+#include "capture_admission.hpp"
 #include "gpu_vhost_user_server.hpp"
 #include "guest_end.hpp"
 #include "held_waiters.hpp"
@@ -141,12 +142,28 @@ public:
 
     void captureFrame(CaptureGeometry geometry, CaptureCompletion done) noexcept
     {
-        {
+        /* A held GPU is refused at once; a hold that closes after this
+         * look is met by the admission, right before the capture's GPU
+         * work. */
+        if (requestGate_->held()) {
+            completeCaptureLater(
+                CaptureStatus::gpuHeld, CaptureEncoding {}, geometry,
+                std::move(done));
+            return;
+        }
+        try {
+            auto admit = gateAdmission(requestGate_);
             std::lock_guard lock(displayMutex_);
             if (display_) {
-                display_->captureFrame(geometry, std::move(done));
+                display_->captureFrame(
+                    geometry, std::move(admit), std::move(done));
                 return;
             }
+        } catch (...) {
+            completeCaptureLater(
+                CaptureStatus::failed, CaptureEncoding {}, geometry,
+                std::move(done));
+            return;
         }
         completeCaptureLater(
             CaptureStatus::noGuest, CaptureEncoding {}, geometry,

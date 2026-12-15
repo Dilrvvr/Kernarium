@@ -64,6 +64,9 @@ enum class CaptureStatus : std::uint8_t {
     /* Another capture of this display has not finished. */
     busy,
     failed,
+    /* The GPU is held (the application is leaving the foreground, or has left
+     * it): no GPU work was begun. */
+    gpuHeld,
 };
 
 [[nodiscard]] constexpr const char* describe(CaptureStatus status) noexcept {
@@ -82,6 +85,8 @@ enum class CaptureStatus : std::uint8_t {
         return "another capture has not finished";
     case CaptureStatus::failed:
         return "the capture failed";
+    case CaptureStatus::gpuHeld:
+        return "the GPU is held";
     }
     return "the capture failed";
 }
@@ -132,6 +137,13 @@ struct CaptureResult {
     const CaptureImage& image, const CaptureEncoding& encoding, CaptureGeometry geometry) noexcept;
 
 using CaptureCompletion = std::function<void(CaptureResult)>;
+
+/* The permission a capture asks for right before it begins GPU work: a token
+ * that keeps the permission until it is released, or nothing when the GPU may
+ * not be touched now. The hold of the guest's GPU (the request gate) owns the
+ * rule; an empty admission asks nothing, which is what a test of the capture
+ * alone passes. */
+using CaptureAdmission = std::function<std::shared_ptr<void>()>;
 
 /* Runs `work` on a host utility queue after this call returns. A job the host
  * has no memory to queue is lost, and so is its completion: whoever waits for

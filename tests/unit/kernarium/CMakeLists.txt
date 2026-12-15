@@ -213,8 +213,9 @@ uml_add_unit_test(NAME kernarium-android-root
 )
 
 # The guest-frame capture (runtime API 66): what the entry refuses, how a
-# display's result becomes the application's callback, once and after the entry
-# returns, and the failure of a capture nothing completes.
+# display's result becomes the application's callback, once and never on the
+# calling thread, that the entry waits for nothing the source waits for, and
+# the failure of a capture nothing completes.
 add_executable(uml_kernarium_capture_tests capture_tests.cpp)
 target_include_directories(
     uml_kernarium_capture_tests

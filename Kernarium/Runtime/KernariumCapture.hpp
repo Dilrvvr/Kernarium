@@ -18,8 +18,9 @@
 namespace kernarium::capture {
 
 /* The runtime's capture of the guest's display (runtime API 66): how a result
- * becomes the application's callback, which runs exactly once, and how a
- * capture that nothing completes ends. */
+ * becomes the application's callback, which runs exactly once, how the entry
+ * stays off the calling thread, and how a capture that nothing completes
+ * ends. */
 
 /* The runtime's word for a status; a status it has no word for is a failure. */
 [[nodiscard]] constexpr std::uint32_t statusCode(uml::gpu::CaptureStatus status) noexcept {
@@ -37,6 +38,8 @@ namespace kernarium::capture {
         return KERNARIUM_RUNTIME_CAPTURE_UNSUPPORTED_ENCODING;
     case CaptureStatus::busy:
         return KERNARIUM_RUNTIME_CAPTURE_BUSY;
+    case CaptureStatus::gpuHeld:
+        return KERNARIUM_RUNTIME_CAPTURE_GPU_HELD;
     case CaptureStatus::failed:
         break;
     }
@@ -113,14 +116,24 @@ private:
 };
 
 /* Where a capture's frame comes from: starts the capture of the geometry and
- * completes it exactly once, never before it returns. */
+ * completes it exactly once, on any thread. It is called on a runtime utility
+ * thread, never the application's, so it may wait for the runtime's locks. */
 using Source = std::function<void(uml::gpu::CaptureGeometry, uml::gpu::CaptureCompletion)>;
 
+/* What the utility thread runs for one capture. */
+struct Job {
+    std::shared_ptr<Request> request;
+    uml::gpu::CaptureGeometry geometry;
+    Source source;
+};
+
 /* kernarium_runtime_capture_guest_frame_function: refuses a null callback and
- * a geometry it does not name, with nothing started; otherwise starts the
- * capture at `source`, and the callback runs once, after this returns, with the
- * source's result or, when the source has not completed within `deadline`, as
- * a failure. */
+ * a geometry it does not name, with nothing started; otherwise queues the
+ * capture and returns without waiting for anything the source waits for. The
+ * source is called on a utility thread, and the callback runs once, on a
+ * thread of the runtime and never inside this call, with the source's result
+ * or, when the source has not completed within `deadline`, as a failure. The
+ * callback may start before this returns to its caller. */
 [[nodiscard]] inline int begin(std::uint32_t geometry, kernarium_runtime_capture_callback callback,
     void* context, std::chrono::milliseconds deadline, const Source& source) noexcept {
     if (callback == nullptr ||
@@ -131,27 +144,35 @@ using Source = std::function<void(uml::gpu::CaptureGeometry, uml::gpu::CaptureCo
     const auto kind = geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED
         ? uml::gpu::CaptureGeometry::presented
         : uml::gpu::CaptureGeometry::scanout;
-    std::shared_ptr<Request> request;
+    /* Everything that can throw is made before anything starts, so that a
+     * refusal for want of memory leaves no deadline behind. */
+    std::unique_ptr<std::shared_ptr<Request>> armed;
+    std::unique_ptr<Job> job;
     try {
-        request = std::make_shared<Request>(callback, context, kind);
-        auto* armed = new std::shared_ptr<Request>(request);
-        dispatch_after_f(
-            dispatch_time(DISPATCH_TIME_NOW,
-                std::chrono::duration_cast<std::chrono::nanoseconds>(deadline).count()),
-            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), armed, [](void* held) {
-                std::unique_ptr<std::shared_ptr<Request>> late(
-                    static_cast<std::shared_ptr<Request>*>(held));
-                (*late)->fail();
-            });
+        auto request = std::make_shared<Request>(callback, context, kind);
+        armed = std::make_unique<std::shared_ptr<Request>>(request);
+        job = std::make_unique<Job>(Job{std::move(request), kind, source});
     } catch (...) {
         return -ENOMEM;
     }
-    try {
-        source(
-            kind, [request](uml::gpu::CaptureResult result) noexcept { request->deliver(result); });
-    } catch (...) {
-        uml::gpu::runCaptureLater([request] { request->fail(); });
-    }
+    const dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW,
+                         std::chrono::duration_cast<std::chrono::nanoseconds>(deadline).count()),
+        queue, armed.release(), [](void* held) {
+            std::unique_ptr<std::shared_ptr<Request>> late(
+                static_cast<std::shared_ptr<Request>*>(held));
+            (*late)->fail();
+        });
+    dispatch_async_f(queue, job.release(), [](void* held) {
+        std::unique_ptr<Job> queued(static_cast<Job*>(held));
+        try {
+            queued->source(queued->geometry,
+                [request = queued->request](
+                    uml::gpu::CaptureResult result) noexcept { request->deliver(result); });
+        } catch (...) {
+            queued->request->fail();
+        }
+    });
     return 0;
 }
 

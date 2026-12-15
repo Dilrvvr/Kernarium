@@ -171,7 +171,9 @@ PresentOutcome NativeDisplay::presentMetal(
 }
 
 void NativeDisplay::captureFrame(
-    CaptureGeometry geometry, CaptureCompletion done) noexcept
+    CaptureGeometry geometry,
+    CaptureAdmission admit,
+    CaptureCompletion done) noexcept
 {
     /* The encoding of every frame is sRGB 8-bit until a frame description
      * says otherwise. */
@@ -186,20 +188,24 @@ void NativeDisplay::captureFrame(
         }
     };
     if (geometry == CaptureGeometry::scanout) {
-        state_->presentation.captureFrame(geometry, {}, std::move(finish));
+        state_->presentation.captureFrame(
+            geometry, {}, std::move(admit), std::move(finish));
         return;
     }
     /* The presented picture is the view's, so the view says first whether it
-     * shows and how large its drawable is. */
+     * shows and how large its drawable is: the one thing read on the thread
+     * that owns the view. The capture itself only books its work there; the
+     * frame is read, copied and drawn on the capture's own thread. */
     state_->captureDrawableSize(
-        [state = state_, geometry, finish = std::move(finish)](
+        [state = state_, geometry, admit = std::move(admit),
+            finish = std::move(finish)](
             std::optional<DisplaySize> drawable) mutable {
             if (!drawable) {
                 finish(CaptureStatus::notOnScreen, {});
                 return;
             }
             state->presentation.captureFrame(
-                geometry, *drawable, std::move(finish));
+                geometry, *drawable, std::move(admit), std::move(finish));
         });
 }
 

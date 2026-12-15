@@ -208,8 +208,11 @@ readbackFormat(MTLPixelFormat format) noexcept
 
 struct MetalReadbackState final :
     public std::enable_shared_from_this<MetalReadbackState> {
-    explicit MetalReadbackState(MetalReadback::PublishCallback callback)
+    MetalReadbackState(
+        MetalReadback::PublishCallback callback,
+        MetalReadback::Options settings)
         : publish(std::move(callback))
+        , options(std::move(settings))
     {
     }
 
@@ -478,10 +481,15 @@ struct MetalReadbackState final :
             bool mayPublish = false;
             bool published = false;
             const bool guest = copy.source == ReadbackSource::guest;
+            bool commandsFailed =
+                commands.status != MTLCommandBufferStatusCompleted;
+#if UML_GPU_VNC_STARTUP_TESTING
+            if (testing::consumeReadbackFailure())
+                commandsFailed = true;
+#endif
             {
                 std::lock_guard lock(mutex);
-                mayPublish = running &&
-                    commands.status == MTLCommandBufferStatusCompleted;
+                mayPublish = running && !commandsFailed;
                 callbackActive = mayPublish;
             }
             if (mayPublish) {
@@ -508,11 +516,12 @@ struct MetalReadbackState final :
                 } catch (...) {
                     reportFailure();
                 }
-            } else if (commands.status != MTLCommandBufferStatusCompleted) {
+            } else if (commandsFailed) {
                 reportFailure();
+                notifyFailed(copy.generation);
             }
 
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex);
             callbackActive = false;
             activeCommands = nil;
             inFlight = false;
@@ -528,11 +537,25 @@ struct MetalReadbackState final :
             pending.reset();
             if (!published)
                 coverView(next);
+            const auto nextGeneration = next.generation;
             if (!scheduleLocked(std::move(next))) {
                 coverNext = true;
                 reportFailure();
+                lock.unlock();
+                notifyFailed(nextGeneration);
+                lock.lock();
             }
             stateChanged.notify_all();
+        }
+    }
+
+    void notifyFailed(std::uint32_t generation) noexcept
+    {
+        if (!options.failed)
+            return;
+        try {
+            options.failed(generation);
+        } catch (...) {
         }
     }
 
@@ -574,7 +597,8 @@ struct MetalReadbackState final :
                 coverNext = true;
                 return PresentOutcome::unsupported;
             }
-            if (!directPathReported.exchange(
+            if (options.announce &&
+                !directPathReported.exchange(
                     true, std::memory_order_relaxed)) {
                 std::fputs(
                     "VNC display: asynchronous native Metal readback\n",
@@ -719,7 +743,7 @@ struct MetalReadbackState final :
     void reportFailure() noexcept
     {
         if (!failureReported.exchange(true, std::memory_order_relaxed)) {
-            std::fputs("VNC Metal readback failed\n", stderr);
+            std::fprintf(stderr, "%s Metal readback failed\n", options.name);
         }
     }
 
@@ -756,6 +780,7 @@ struct MetalReadbackState final :
     }
 
     MetalReadback::PublishCallback publish;
+    const MetalReadback::Options options;
     mutable std::mutex mutex;
     std::condition_variable stateChanged;
     id<MTLDevice> device;
@@ -786,7 +811,13 @@ struct MetalReadbackState final :
 };
 
 MetalReadback::MetalReadback(PublishCallback publish)
-    : state_(std::make_shared<MetalReadbackState>(std::move(publish)))
+    : MetalReadback(std::move(publish), Options {})
+{
+}
+
+MetalReadback::MetalReadback(PublishCallback publish, Options options)
+    : state_(std::make_shared<MetalReadbackState>(
+          std::move(publish), std::move(options)))
 {
 }
 

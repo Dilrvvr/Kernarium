@@ -110,16 +110,24 @@ public:
      * or as the view shows them (`presented`: the same pass and viewport as
      * draw() into a BGRA8 target of `drawable`'s size, so the codes are the
      * ones on the glass). It changes nothing the presentation shows. One
-     * capture runs at a time; the next is refused with `busy`. The completion
-     * runs exactly once, on a host thread or before this returns, and a
-     * capture the GPU never finishes completes as `failed` after ten
-     * seconds. A scanout capture is `noFrame` while the presentation holds
-     * no pixels of the guest's (nothing shown yet, or the display cleared); a
-     * presented one then is the black the view shows. A drawable with no area,
-     * or larger than a display can be, is `notOnScreen`. */
+     * capture runs at a time; the next is refused with `busy`. This call only
+     * books the capture and returns: the frame is read, copied and drawn on
+     * the capture's own thread and queue, never the caller's and never the
+     * view's. The completion runs exactly once, on a host thread (a refusal
+     * may run it before this returns), and a capture the GPU never finishes
+     * completes as `failed` after ten seconds, as does one whose command
+     * buffer fails, at once. A scanout capture is `noFrame` while the
+     * presentation holds no pixels of the guest's (nothing shown yet, or the
+     * display cleared); a presented one then is the black the view shows. A
+     * drawable with no area, or larger than a display can be, is
+     * `notOnScreen`. `admit` is asked right before the capture's first GPU
+     * work, and the permission it gives is kept until that work is
+     * committed; a capture it refuses completes as `gpuHeld` having begun
+     * none. Memory the capture took is released when it ends. */
     void captureFrame(
         CaptureGeometry geometry,
         DisplaySize drawable,
+        CaptureAdmission admit,
         FrameCaptureCompletion done) noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;

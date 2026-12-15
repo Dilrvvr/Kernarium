@@ -59,8 +59,10 @@ private:
     const std::size_t line = static_cast<std::size_t>(image.width) * bytesPerPixel;
     if (image.rowBytes < line)
         return 0;
-    const std::size_t reached =
-        image.rowBytes * (static_cast<std::size_t>(image.height) - 1U) + line;
+    const std::size_t rows = static_cast<std::size_t>(image.height) - 1U;
+    if (rows != 0 && image.rowBytes > (std::numeric_limits<std::size_t>::max() - line) / rows)
+        return 0;
+    const std::size_t reached = image.rowBytes * rows + line;
     return image.pixels.size() >= reached ? reached : 0;
 }
 
@@ -131,17 +133,15 @@ CaptureResult encodeCapture(
     return result;
 }
 
-namespace {
-
-/* Runs `work` on a utility queue. The std::function is boxed because the
- * queue takes a function pointer and one pointer of context. */
-} // namespace
-
 void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
     CaptureGeometry geometry, CaptureCompletion done) noexcept {
     runCaptureLater([frame = std::make_shared<CaptureFrame>(std::move(frame)), encoding, geometry,
                         done = std::move(done)]() mutable {
-        done(encodeCapture(frame->image(), encoding, geometry));
+        auto result = encodeCapture(frame->image(), encoding, geometry);
+        /* The frame is not needed once it is a file: the caller's copy of the
+         * file is made while only the file is held. */
+        frame.reset();
+        done(std::move(result));
     });
 }
 

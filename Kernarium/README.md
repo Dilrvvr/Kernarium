@@ -241,13 +241,16 @@ tiling, Slide Over, Full Screen Apps, and rotation.
 
 `capture_guest_frame` (runtime API 66; `kernarium_runtime_loader_capture_guest_frame`)
 asks the guest's display for a PNG of its newest frame and answers through a
-callback that runs once, on a runtime thread, after the call returns. The
-geometry is `SCANOUT` (the frame as the guest drew it) or `PRESENTED` (the
-picture the display view shows, at its drawable's size); the PNG carries the
-frame's encoding, which the capture also states. A capture nothing completes
-ends as `FAILED` after fifteen seconds, and one made while another runs is
-`BUSY`. Andarium's Send feedback screenshot is this picture. The display's
-contract is in [`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
+callback that runs once, on a runtime thread and never inside the call (it may
+begin before the call has returned to its caller). The call only queues the
+capture, so the main thread may make it. The geometry is `SCANOUT` (the frame
+as the guest drew it) or `PRESENTED` (the picture the display view shows, at
+its drawable's size); the PNG carries the frame's encoding, which the capture
+also states. A capture nothing completes ends as `FAILED` after fifteen
+seconds, one made while another runs is `BUSY`, and one made while the guest's
+GPU is held is `GPU_HELD`. Andarium's Send feedback screenshot is this
+picture. The display's contract is in
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
 
 ### Display refresh rate
 

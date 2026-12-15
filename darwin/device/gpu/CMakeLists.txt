@@ -205,7 +205,10 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
     add_library(
         uml_gpu_display_test_variant
         STATIC
+        capture_writer.mm
         display_geometry.cpp
+        frame_tap.cpp
+        metal_presentation.mm
         metal_readback.mm
         metal_scanout_shader.mm
         scanout_framebuffer.cpp
@@ -226,8 +229,13 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
         PRIVATE
             UML::ThirdPartyVncServer
             "-framework Accelerate"
+            "-framework CoreGraphics"
+            "-framework CoreVideo"
             "-framework Foundation"
+            "-framework ImageIO"
             "-framework Metal"
+            "-framework MetalKit"
+            "-framework QuartzCore"
     )
     add_dependencies(uml_gpu_display_test_variant uml_dependency_prefix_verify)
 endif()

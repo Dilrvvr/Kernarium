@@ -1699,6 +1699,9 @@ enum {
     /* Another capture has not finished. */
     KERNARIUM_RUNTIME_CAPTURE_BUSY = 5,
     KERNARIUM_RUNTIME_CAPTURE_FAILED = 6,
+    /* The guest's GPU is held, as it is for the application's time in the
+     * background: no GPU work was begun. */
+    KERNARIUM_RUNTIME_CAPTURE_GPU_HELD = 7,
 };
 
 enum {
@@ -1735,11 +1738,17 @@ typedef void (*kernarium_runtime_capture_callback)(
 
 /* Runtime API 66. Starts a capture and returns 0, or -EINVAL for a null
  * callback or a geometry this API does not name, in which case nothing runs.
- * The callback then runs exactly once, on a runtime thread and never before
- * this function returns, with the capture or the reason it was not made; a
- * capture that nothing completes within fifteen seconds is completed as
+ * The callback then runs exactly once, on a runtime thread, never on the
+ * calling thread inside this function, with the capture or the reason it was
+ * not made. It may begin on its own thread before this function has returned
+ * to the caller, so the context is complete before the call. A capture that
+ * nothing completes within fifteen seconds is completed as
  * KERNARIUM_RUNTIME_CAPTURE_FAILED. Only one capture runs at a time; another
- * made meanwhile completes as KERNARIUM_RUNTIME_CAPTURE_BUSY. Any thread. */
+ * made meanwhile completes as KERNARIUM_RUNTIME_CAPTURE_BUSY. While the
+ * guest's GPU is held, or when it is held before the capture's GPU work
+ * begins, the capture completes as KERNARIUM_RUNTIME_CAPTURE_GPU_HELD.
+ * This function never waits for the runtime's locks, the guest's GPU or the
+ * display: it only queues the capture, so the main thread may call it. */
 typedef int (*kernarium_runtime_capture_guest_frame_function)(
     uint32_t geometry,
     kernarium_runtime_capture_callback callback,

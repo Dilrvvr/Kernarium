@@ -23,4 +23,9 @@ void releaseReadbackCompletions() noexcept;
 [[nodiscard]] unsigned heldReadbackCompletions() noexcept;
 void readbackCompletionCheckpoint() noexcept;
 
+/* Makes the next `count` readback completions find a failed command buffer,
+ * whatever the GPU did, as one the host reports with an error status. */
+void failNextReadbackCompletions(unsigned count) noexcept;
+[[nodiscard]] bool consumeReadbackFailure() noexcept;
+
 } // namespace uml::gpu::testing

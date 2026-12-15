@@ -2,8 +2,9 @@
 
 // The runtime's side of the guest-frame capture (runtime API 66): what the
 // entry refuses, how a display's result becomes the application's callback,
-// that the callback runs exactly once and not before the entry returns, and
-// that a capture nothing completes ends as a failure at its deadline.
+// that the callback runs exactly once and never on the calling thread, that
+// the entry does not wait for what the source waits for, and that a capture
+// nothing completes ends as a failure at its deadline.
 
 #include "KernariumCapture.hpp"
 #include "named_tests.hpp"
@@ -15,7 +16,9 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include <dispatch/dispatch.h>
@@ -41,16 +44,14 @@ constexpr auto shortDeadline = 50ms;
 struct Seen {
     dispatch_semaphore_t delivered = dispatch_semaphore_create(0);
     std::atomic<int> calls{};
-    std::atomic<bool> beginReturned{};
-    std::atomic<bool> beforeReturn{};
+    std::thread::id thread;
     kernarium_runtime_capture capture{};
     std::vector<std::uint8_t> png;
 };
 
 void record(void* context, const kernarium_runtime_capture* capture) {
     auto* seen = static_cast<Seen*>(context);
-    if (!seen->beginReturned.load())
-        seen->beforeReturn = true;
+    seen->thread = std::this_thread::get_id();
     seen->capture = *capture;
     seen->png.clear();
     if (capture->png != nullptr)
@@ -81,9 +82,7 @@ Source answering(CaptureStatus status, CaptureEncoding encoding = {}) {
 int start(std::uint32_t geometry, Seen& seen, const Source& source,
     std::chrono::milliseconds deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
         longDeadline)) {
-    const int result = begin(geometry, record, &seen, deadline, source);
-    seen.beginReturned = true;
-    return result;
+    return begin(geometry, record, &seen, deadline, source);
 }
 
 void anEntryWithoutACallbackOrWithAnUnknownGeometryStartsNothing() {
@@ -163,13 +162,14 @@ void everyStatusHasItsOwnWordAndAnUnknownOneIsAFailure() {
         CaptureStatus status;
         std::uint32_t word;
     };
-    static constexpr std::array<Row, 7> rows{{
+    static constexpr std::array<Row, 8> rows{{
         {CaptureStatus::captured, KERNARIUM_RUNTIME_CAPTURE_OK},
         {CaptureStatus::noGuest, KERNARIUM_RUNTIME_CAPTURE_NO_GUEST},
         {CaptureStatus::noFrame, KERNARIUM_RUNTIME_CAPTURE_NO_FRAME},
         {CaptureStatus::notOnScreen, KERNARIUM_RUNTIME_CAPTURE_NOT_ON_SCREEN},
         {CaptureStatus::unsupportedEncoding, KERNARIUM_RUNTIME_CAPTURE_UNSUPPORTED_ENCODING},
         {CaptureStatus::busy, KERNARIUM_RUNTIME_CAPTURE_BUSY},
+        {CaptureStatus::gpuHeld, KERNARIUM_RUNTIME_CAPTURE_GPU_HELD},
         {CaptureStatus::failed, KERNARIUM_RUNTIME_CAPTURE_FAILED},
     }};
     for (const auto& row : rows)
@@ -200,14 +200,63 @@ void everyEncodingHasItsOwnWord() {
     require(seen.capture.bit_depth == 10U);
 }
 
-void theCallbackNeverRunsBeforeTheEntryReturns() {
-    for (int round = 0; round < 50; ++round) {
+/* A source that completes inside its own call, the way a refusal does. The
+ * entry hands the work to a runtime thread, so the application's callback is
+ * never run inside the application's call, whatever the source does. */
+void theCallbackNeverRunsOnTheCallingThread() {
+    const Source source = [](CaptureGeometry geometry, CaptureCompletion done) {
+        CaptureResult result;
+        result.status = CaptureStatus::noFrame;
+        result.geometry = geometry;
+        done(std::move(result));
+    };
+    const auto caller = std::this_thread::get_id();
+    for (int round = 0; round < 200; ++round) {
         Seen seen;
-        require(
-            start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, answering(CaptureStatus::noFrame)) == 0);
+        require(start(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, seen, source) == 0);
         awaitDelivery(seen);
-        require(!seen.beforeReturn);
+        require(seen.thread != caller);
+        require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_NO_FRAME);
     }
+}
+
+/* The application may call the entry from its main thread. What the source
+ * takes (the runtime's GPU lock, a frame copy) is held by another thread for
+ * longer than a frame; the entry returns at once and the capture follows when
+ * that thread lets go. */
+void theEntryDoesNotWaitForWhatTheSourceWaitsFor() {
+    std::mutex held;
+    std::atomic<bool> locked{};
+    std::atomic<bool> released{};
+    std::thread holder([&] {
+        std::lock_guard lock(held);
+        locked = true;
+        std::this_thread::sleep_for(1500ms);
+        released = true;
+    });
+    for (int waited = 0; !locked && waited < 1000; ++waited)
+        std::this_thread::sleep_for(5ms);
+    require(locked);
+
+    std::atomic<bool> releasedWhenTaken{};
+    const Source source = [&](CaptureGeometry geometry, CaptureCompletion done) {
+        std::lock_guard lock(held);
+        releasedWhenTaken = released.load();
+        CaptureResult result;
+        result.status = CaptureStatus::noFrame;
+        result.geometry = geometry;
+        done(std::move(result));
+    };
+    Seen seen;
+    const auto before = std::chrono::steady_clock::now();
+    require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, seen, source) == 0);
+    const auto waited = std::chrono::steady_clock::now() - before;
+    require(waited < 700ms);
+    require(seen.calls == 0);
+    awaitDelivery(seen);
+    holder.join();
+    require(releasedWhenTaken);
+    require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_NO_FRAME);
 }
 
 void aSourceThatCompletesTwiceDeliversOnce() {
@@ -233,11 +282,15 @@ void aSourceThatCompletesTwiceDeliversOnce() {
 
 void aCaptureNothingCompletesFailsAtItsDeadline() {
     CaptureCompletion held;
-    const Source source = [&held](
-                              CaptureGeometry, CaptureCompletion done) { held = std::move(done); };
+    dispatch_semaphore_t taken = dispatch_semaphore_create(0);
+    const Source source = [&](CaptureGeometry, CaptureCompletion done) {
+        held = std::move(done);
+        dispatch_semaphore_signal(taken);
+    };
     Seen seen;
     require(start(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, seen, source, shortDeadline) == 0);
     awaitDelivery(seen);
+    require(dispatch_semaphore_wait(taken, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
     require(seen.capture.status == KERNARIUM_RUNTIME_CAPTURE_FAILED);
     require(seen.capture.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED);
     require(seen.capture.png == nullptr && seen.capture.png_size == 0);
@@ -277,7 +330,7 @@ void aSourceThatThrowsFailsTheCaptureAndTheEntryStillAccepts() {
 } // namespace
 
 int main() {
-    static const std::array<uml::testing::NamedTest, 11> tests{{
+    static const std::array<uml::testing::NamedTest, 12> tests{{
         {"an-entry-without-a-callback-or-with-an-unknown-geometry-starts-nothing",
             anEntryWithoutACallbackOrWithAnUnknownGeometryStartsNothing},
         {"the-geometry-the-application-names-is-the-one-the-source-is-asked",
@@ -288,8 +341,9 @@ int main() {
         {"every-status-has-its-own-word-and-an-unknown-one-is-a-failure",
             everyStatusHasItsOwnWordAndAnUnknownOneIsAFailure},
         {"every-encoding-has-its-own-word", everyEncodingHasItsOwnWord},
-        {"the-callback-never-runs-before-the-entry-returns",
-            theCallbackNeverRunsBeforeTheEntryReturns},
+        {"the-callback-never-runs-on-the-calling-thread", theCallbackNeverRunsOnTheCallingThread},
+        {"the-entry-does-not-wait-for-what-the-source-waits-for",
+            theEntryDoesNotWaitForWhatTheSourceWaitsFor},
         {"a-source-that-completes-twice-delivers-once", aSourceThatCompletesTwiceDeliversOnce},
         {"a-capture-nothing-completes-fails-at-its-deadline",
             aCaptureNothingCompletesFailsAtItsDeadline},

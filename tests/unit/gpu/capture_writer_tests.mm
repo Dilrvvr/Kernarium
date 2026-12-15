@@ -18,8 +18,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <chrono>
 #include <cstdio>
+#include <limits>
+#include <semaphore>
+#include <string>
 #include <vector>
+
+#include <malloc/malloc.h>
 
 namespace {
 
@@ -180,6 +186,39 @@ void checkCodes(const Decoded& decoded, const char* what) {
     }
 }
 
+/* The types of the PNG's chunks, in file order. */
+[[nodiscard]] std::vector<std::string> chunkTypes(const CaptureResult& result) {
+    std::vector<std::string> types;
+    std::size_t offset = 8;
+    while (offset + 12 <= result.png.size()) {
+        const std::size_t length = (static_cast<std::size_t>(result.png[offset]) << 24U) |
+            (static_cast<std::size_t>(result.png[offset + 1]) << 16U) |
+            (static_cast<std::size_t>(result.png[offset + 2]) << 8U) |
+            static_cast<std::size_t>(result.png[offset + 3]);
+        types.emplace_back(reinterpret_cast<const char*>(&result.png[offset + 4]), 4);
+        offset += 12 + length;
+    }
+    return types;
+}
+
+[[nodiscard]] bool hasChunk(const CaptureResult& result, const char* type) {
+    const auto types = chunkTypes(result);
+    return std::find(types.begin(), types.end(), type) != types.end();
+}
+
+/* How the file says its colours, in the PNG itself: an sRGB frame by the
+ * `sRGB` chunk and no profile, a Display P3 frame by an embedded profile and
+ * no `sRGB` chunk, whatever ImageIO makes of them. */
+void checkTag(const CaptureResult& result, CapturePrimaries primaries) {
+    if (primaries == CapturePrimaries::srgb) {
+        require(hasChunk(result, "sRGB"), "an sRGB file has no sRGB chunk");
+        require(!hasChunk(result, "iCCP"), "an sRGB file carries a profile");
+    } else {
+        require(hasChunk(result, "iCCP"), "a Display P3 file has no profile");
+        require(!hasChunk(result, "sRGB"), "a Display P3 file says sRGB");
+    }
+}
+
 /* The PNG's own header: 8 bits a channel, colour type 2 (red, green, blue, no
  * alpha), whatever ImageIO reports. */
 void checkHeader(const CaptureResult& result) {
@@ -204,6 +243,7 @@ void checkEncoded(GpuFormat format, CapturePrimaries primaries, CFStringRef prof
     require(result.width == frameWidth && result.height == frameHeight,
         "the result has the wrong size");
     checkHeader(result);
+    checkTag(result, primaries);
 
     const auto decoded = decode(result);
     const auto declared = declaredProfile(decoded);
@@ -305,12 +345,63 @@ void checkBadImages() {
     changed.format = GpuFormat::b8g8r8x8Unorm;
     refuse(changed, "an X format");
 
+    /* Rows so long that their offsets wrap the address space: the image
+     * would otherwise reach the few pixels there are. */
+    changed = image;
+    changed.height = 3;
+    changed.rowBytes = (std::numeric_limits<std::size_t>::max() / 2U) + 1U;
+    refuse(changed, "rows whose offsets overflow");
+    changed.height = 65535;
+    changed.rowBytes = std::numeric_limits<std::size_t>::max() / 65534U + 1U;
+    refuse(changed, "rows whose offsets overflow at the largest height");
+
     /* The last row needs only its pixels, not the row's padding. */
     changed = image;
     changed.pixels = image.pixels.first(paddedRowBytes * (frameHeight - 1U) + frameWidth * 4U);
     require(
         encodeCapture(changed, srgb, CaptureGeometry::scanout).status == CaptureStatus::captured,
         "a frame whose last row has no padding was refused");
+}
+
+/* The bytes the process holds in its malloc zones. */
+[[nodiscard]] std::size_t heapInUse() {
+    malloc_statistics_t statistics{};
+    malloc_zone_statistics(nullptr, &statistics);
+    return statistics.size_in_use;
+}
+
+/* encodeCaptureLater gives the caller the file once the frame it came from
+ * is gone, so the two are not held together while the caller copies the
+ * file. */
+void checkFrameFreedBeforeTheFileIsGiven() {
+    constexpr std::uint32_t width = 2048;
+    constexpr std::uint32_t height = 2048;
+    uml::gpu::CaptureFrame big;
+    big.width = width;
+    big.height = height;
+    big.rowBytes = static_cast<std::size_t>(width) * 4U;
+    big.format = GpuFormat::b8g8r8a8Unorm;
+    big.pixels.assign(big.rowBytes * height, 0x40);
+    const std::size_t frameBytes = big.pixels.size();
+    const std::size_t before = heapInUse();
+    std::binary_semaphore delivered{0};
+    std::size_t during = 0;
+    CaptureResult given;
+    uml::gpu::encodeCaptureLater(
+        std::move(big), CaptureEncoding{}, CaptureGeometry::scanout, [&](CaptureResult result) {
+            during = heapInUse();
+            given = std::move(result);
+            delivered.release();
+        });
+    require(delivered.try_acquire_for(std::chrono::seconds(30)), "the file was never given");
+    require(given.status == CaptureStatus::captured, "the large frame was not encoded");
+    if (during + frameBytes / 2U > before) {
+        std::fprintf(stderr,
+            "capture-writer: the heap held %zu bytes when the file was "
+            "given, %zu before the frame was handed over (frame %zu)\n",
+            during, before, frameBytes);
+        require(false, "the frame was still held when the file was given");
+    }
 }
 
 } // namespace
@@ -328,6 +419,7 @@ int main() {
         checkP3OutsideSrgb();
         checkRefusals();
         checkBadImages();
+        checkFrameFreedBeforeTheFileIsGiven();
     }
     return 0;
 }

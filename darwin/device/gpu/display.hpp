@@ -306,12 +306,17 @@ public:
     }
     /* Captures the newest frame the display holds as a PNG file
      * (capture_writer.hpp) and completes `done` exactly once, from a host
-     * utility queue and never before this call returns. A display that holds
-     * no frame it can read, such as the VNC display, completes with `noFrame`.
-     * Any thread. */
+     * utility queue and never inside this call. A display that holds no frame
+     * it can read, such as the VNC display, completes with `noFrame`. The
+     * capture asks `admit` right before it begins GPU work and completes with
+     * `gpuHeld`, having begun none, when it is refused; an empty `admit`
+     * asks nothing. Any thread, and the call itself only queues the work: it
+     * waits for no frame, texture or lock of the display. */
     virtual void captureFrame(
-        CaptureGeometry geometry, CaptureCompletion done) noexcept
+        CaptureGeometry geometry, CaptureAdmission admit,
+        CaptureCompletion done) noexcept
     {
+        (void)admit;
         completeCaptureLater(
             CaptureStatus::noFrame, CaptureEncoding {}, geometry,
             std::move(done));

@@ -75,7 +75,21 @@ public:
     using PublishCallback =
         std::function<bool(const MetalReadbackFrame&)>;
 
+    struct Options {
+        /* Who the readback serves, for its stderr lines. */
+        const char* name {"VNC"};
+        /* Whether the first request says that the asynchronous path is in
+         * use (a display's mode, not a one-shot read). */
+        bool announce {true};
+        /* Told, on a GPU completion thread and with no lock held, the
+         * generation of a request whose command buffer failed, or that could
+         * not be scheduled behind the one in flight, so that nothing waits
+         * for a frame that will never come. */
+        std::function<void(std::uint32_t generation)> failed;
+    };
+
     explicit MetalReadback(PublishCallback publish);
+    MetalReadback(PublishCallback publish, Options options);
     ~MetalReadback();
 
     MetalReadback(const MetalReadback&) = delete;

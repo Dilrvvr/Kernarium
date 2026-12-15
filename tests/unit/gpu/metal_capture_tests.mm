@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -26,12 +27,15 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
+using uml::gpu::CaptureAdmission;
 using uml::gpu::CaptureFrame;
 using uml::gpu::CaptureGeometry;
 using uml::gpu::CaptureStatus;
@@ -76,15 +80,16 @@ constexpr Pixel blue{255, 0, 0, 255};
 constexpr Pixel white{255, 255, 255, 255};
 constexpr Pixel black{0, 0, 0, 255};
 
-id<MTLTexture> makeQuadrantTexture(id<MTLDevice> device) {
-    id<MTLTexture> texture = uml::gpu::testing::sharedTexture(device, sourceWidth, sourceHeight);
-    std::vector<std::uint8_t> pixels(sourceWidth * sourceHeight * 4);
-    for (std::uint32_t y = 0; y < sourceHeight; ++y) {
-        for (std::uint32_t x = 0; x < sourceWidth; ++x) {
-            const bool right = x >= sourceWidth / 2;
-            const bool bottom = y >= sourceHeight / 2;
+id<MTLTexture> makeQuadrantTexture(
+    id<MTLDevice> device, std::uint32_t width = sourceWidth, std::uint32_t height = sourceHeight) {
+    id<MTLTexture> texture = uml::gpu::testing::sharedTexture(device, width, height);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const bool right = x >= width / 2;
+            const bool bottom = y >= height / 2;
             const Pixel& colour = bottom ? (right ? white : blue) : (right ? green : red);
-            std::memcpy(&pixels[(y * sourceWidth + x) * 4], colour.data(), 4);
+            std::memcpy(&pixels[(static_cast<std::size_t>(y) * width + x) * 4], colour.data(), 4);
         }
     }
     uml::gpu::testing::writeTexture(texture, pixels);
@@ -144,7 +149,7 @@ private:
 [[nodiscard]] std::unique_ptr<Pending> capture(MetalPresentation& presentation,
     CaptureGeometry geometry, DisplaySize drawable, const char* what) {
     auto pending = std::make_unique<Pending>();
-    presentation.captureFrame(geometry, drawable, pending->completion());
+    presentation.captureFrame(geometry, drawable, {}, pending->completion());
     pending->wait(what);
     return pending;
 }
@@ -254,11 +259,11 @@ private:
 
 [[nodiscard]] MetalScanout scanoutOf(id<MTLTexture> texture, MetalScanout scanout = {}) {
     scanout.texture = (__bridge void*)texture;
-    scanout.sourceWidth = sourceWidth;
-    scanout.sourceHeight = sourceHeight;
+    scanout.sourceWidth = static_cast<std::uint32_t>(texture.width);
+    scanout.sourceHeight = static_cast<std::uint32_t>(texture.height);
     if (scanout.width == 0) {
-        scanout.width = sourceWidth;
-        scanout.height = sourceHeight;
+        scanout.width = scanout.sourceWidth;
+        scanout.height = scanout.sourceHeight;
     }
     scanout.damageX = scanout.sourceX;
     scanout.damageY = scanout.sourceY;
@@ -459,8 +464,8 @@ void checkRefusals(MetalPresentation& presentation, id<MTLTexture> texture) {
     for (int attempt = 0; attempt < 400 && !turnedAway; ++attempt) {
         Pending first;
         Pending second;
-        presentation.captureFrame(CaptureGeometry::scanout, {}, first.completion());
-        presentation.captureFrame(CaptureGeometry::scanout, {}, second.completion());
+        presentation.captureFrame(CaptureGeometry::scanout, {}, {}, first.completion());
+        presentation.captureFrame(CaptureGeometry::scanout, {}, {}, second.completion());
         first.wait("the first of two captures");
         second.wait("the second of two captures");
         require(first.status() == CaptureStatus::captured,
@@ -484,13 +489,304 @@ void checkShutdown(MetalPresentation& presentation, id<MTLTexture> texture) {
     present(presentation, scanoutOf(texture));
     for (int attempt = 0; attempt < 20; ++attempt) {
         Pending running;
-        presentation.captureFrame(CaptureGeometry::presented, {64, 36}, running.completion());
+        presentation.captureFrame(CaptureGeometry::presented, {64, 36}, {}, running.completion());
         if (attempt == 19)
             presentation.shutdown();
         running.wait("a capture while shutting down");
     }
     auto stopped = capture(presentation, CaptureGeometry::scanout, {}, "after shutdown");
     require(stopped->status() == CaptureStatus::failed, "a stopped presentation took a capture");
+}
+
+/* The permission a capture asks for, as a test states it: who was asked, the
+ * answer, and whether the token it gave is still held. */
+class Permit final {
+public:
+    [[nodiscard]] CaptureAdmission admission() {
+        return [this]() -> std::shared_ptr<void> {
+            asked_.fetch_add(1);
+            if (before_)
+                before_();
+            if (refuse_.load())
+                return nullptr;
+            auto token = std::make_shared<int>(1);
+            given_ = token;
+            return token;
+        };
+    }
+    void refuse(bool refused) {
+        refuse_ = refused;
+    }
+    /* Runs on the capture's thread, when it asks, before the answer. */
+    void beforeAnswering(std::function<void()> work) {
+        before_ = std::move(work);
+    }
+    [[nodiscard]] int asked() const {
+        return asked_.load();
+    }
+    [[nodiscard]] bool tokenHeld() const {
+        return !given_.expired();
+    }
+
+private:
+    std::atomic<int> asked_{};
+    std::atomic<bool> refuse_{};
+    std::function<void()> before_;
+    std::weak_ptr<void> given_;
+};
+
+[[nodiscard]] std::uint64_t allocatedBytes(id<MTLDevice> device) {
+    return static_cast<std::uint64_t>(device.currentAllocatedSize);
+}
+
+[[nodiscard]] std::unique_ptr<Pending> captureWith(MetalPresentation& presentation,
+    CaptureGeometry geometry, DisplaySize drawable, Permit& permit, const char* what) {
+    auto pending = std::make_unique<Pending>();
+    presentation.captureFrame(geometry, drawable, permit.admission(), pending->completion());
+    pending->wait(what);
+    return pending;
+}
+
+/* A capture while the GPU is held begins no GPU work, whichever order the
+ * hold and the request come in: the capture is asked for the permission right
+ * before its first GPU work, a refusal ends it as `gpuHeld` with nothing
+ * allocated or committed, and a capture that is let in gives its token back. */
+void checkHeldGpu(MetalPresentation& presentation, id<MTLTexture> texture, id<MTLDevice> device) {
+    present(presentation, scanoutOf(texture));
+    Permit permit;
+
+    /* The hold comes first: the capture asks and is refused. */
+    permit.refuse(true);
+    const auto before = allocatedBytes(device);
+    const std::array<CaptureGeometry, 2> geometries{
+        CaptureGeometry::scanout, CaptureGeometry::presented};
+    for (const auto geometry : geometries) {
+        const int asked = permit.asked();
+        auto held = captureWith(presentation, geometry, {64, 36}, permit, "a refused capture");
+        require(held->status() == CaptureStatus::gpuHeld, "a held GPU did not refuse the capture");
+        require(permit.asked() == asked + 1, "the capture did not ask for the permission");
+        require(held->frame().pixels.empty(), "a refused capture holds pixels");
+    }
+    require(allocatedBytes(device) <= before + 65536, "a refused capture allocated GPU memory");
+
+    /* A CPU frame's picture is drawn on the GPU too. */
+    writeCpuFrame(presentation, green);
+    auto cpu =
+        captureWith(presentation, CaptureGeometry::presented, {64, 36}, permit, "a CPU frame");
+    require(
+        cpu->status() == CaptureStatus::gpuHeld, "a held GPU did not refuse a CPU frame's picture");
+    require(allocatedBytes(device) <= before + 65536, "a refused CPU capture allocated GPU memory");
+    present(presentation, scanoutOf(texture));
+
+    /* The request comes first and the hold lands before the GPU work: the
+     * capture is booked, then the application leaves. */
+    permit.refuse(false);
+    std::binary_semaphore leaving{0};
+    std::binary_semaphore left{0};
+    permit.beforeAnswering([&] {
+        leaving.release();
+        require(left.try_acquire_for(limit), "the test never held the GPU");
+    });
+    Pending booked;
+    presentation.captureFrame(
+        CaptureGeometry::scanout, {}, permit.admission(), booked.completion());
+    require(leaving.try_acquire_for(limit), "the capture never asked for the permission");
+    permit.refuse(true);
+    left.release();
+    booked.wait("a capture the hold overtook");
+    require(
+        booked.status() == CaptureStatus::gpuHeld, "a capture the hold overtook began GPU work");
+    permit.beforeAnswering({});
+
+    /* Let in, a capture gives the token back once it is done. */
+    permit.refuse(false);
+    auto let =
+        captureWith(presentation, CaptureGeometry::scanout, {}, permit, "a permitted capture");
+    require(let->status() == CaptureStatus::captured, "a permitted capture was not taken");
+    require(!permit.tokenHeld(), "a finished capture kept its permission");
+    auto shown = captureWith(
+        presentation, CaptureGeometry::presented, {64, 36}, permit, "a permitted picture");
+    require(shown->status() == CaptureStatus::captured, "a permitted picture was not taken");
+    require(!permit.tokenHeld(), "a finished picture kept its permission");
+}
+
+/* A capture only books itself on the caller's thread: what it reads or copies
+ * is the capture thread's, so a caller never waits for the framebuffer's lock
+ * (or any lock the capture's work needs) and a capture waits without
+ * a caller. */
+void checkCallerIsNotHeld(MetalPresentation& presentation) {
+    writeCpuFrame(presentation, red);
+    std::binary_semaphore locked{0};
+    std::binary_semaphore release{0};
+    std::thread holder([&] {
+        auto& framebuffer = presentation.framebuffer();
+        framebuffer.lock();
+        locked.release();
+        /* Gives up by itself, so a capture that does wait for the lock fails
+         * the check below and does not hang the run. */
+        (void)release.try_acquire_for(std::chrono::milliseconds(1500));
+        framebuffer.unlock();
+    });
+    require(locked.try_acquire_for(limit), "the lock was never taken");
+    Pending pending;
+    const auto began = std::chrono::steady_clock::now();
+    presentation.captureFrame(CaptureGeometry::scanout, {}, {}, pending.completion());
+    const auto booking = std::chrono::steady_clock::now() - began;
+    release.release();
+    holder.join();
+    require(booking < std::chrono::milliseconds(750),
+        "a caller waited for the lock the capture's copy needs");
+    pending.wait("a capture behind a held lock");
+    require(pending.status() == CaptureStatus::captured, "the capture behind the lock failed");
+    require(pixelIs(pending.frame(), 0, 0, red), "the capture behind the lock is not the frame");
+}
+
+/* After captures of every kind the process holds the GPU memory it held
+ * before them: the readback's buffer, its draw target and the picture's target
+ * are the capture's and go with it. A frame the size of a phone's screen makes
+ * a leak larger than anything else the GPU holds. */
+void checkMemoryReturns(MetalPresentation& presentation, id<MTLDevice> device) {
+    constexpr std::uint32_t width = 1320;
+    constexpr std::uint32_t height = 2868;
+    id<MTLTexture> big = makeQuadrantTexture(device, width, height);
+    const auto round = [&] {
+        present(presentation, scanoutOf(big));
+        require(capture(presentation, CaptureGeometry::scanout, {}, "large scanout")->status() ==
+                CaptureStatus::captured,
+            "a large scanout was not captured");
+        present(presentation, scanoutOf(big, {.flipped = true}));
+        require(capture(presentation, CaptureGeometry::scanout, {}, "large flipped scanout")
+                    ->status() == CaptureStatus::captured,
+            "a large bottom-up scanout was not captured");
+        require(capture(presentation, CaptureGeometry::presented, {width, height}, "large picture")
+                    ->status() == CaptureStatus::captured,
+            "a large picture was not captured");
+    };
+    const auto settled = [&](std::uint64_t level) {
+        return uml::testing::waitUntil(
+            [&] { return allocatedBytes(device) <= level; }, std::chrono::seconds(5));
+    };
+    /* What the process holds with the large frame shown and nothing captured
+     * yet. A capture's own buffers are 14 MiB and more each; what the host
+     * keeps for reuse is far less than the slack. */
+    present(presentation, scanoutOf(big));
+    const auto level = allocatedBytes(device);
+    constexpr std::uint64_t slack = 4U << 20;
+    for (int index = 0; index < 3; ++index)
+        round();
+    if (!settled(level + slack)) {
+        std::fprintf(stderr,
+            "metal-capture: %llu bytes held after the captures, %llu before them\n",
+            static_cast<unsigned long long>(allocatedBytes(device)),
+            static_cast<unsigned long long>(level));
+        require(false, "the captures kept GPU memory");
+    }
+}
+
+/* A source of an odd size has pixels at its last odd row and column, and an
+ * odd drawable is exactly what the view draws. */
+void checkOddSizes(MetalPresentation& presentation, id<MTLDevice> device, bool glassWorks) {
+    constexpr std::uint32_t oddWidth = 127;
+    constexpr std::uint32_t oddHeight = 71;
+    id<MTLTexture> texture = makeQuadrantTexture(device, oddWidth, oddHeight);
+    present(presentation, scanoutOf(texture));
+    auto whole = capture(presentation, CaptureGeometry::scanout, {}, "odd scanout");
+    require(whole->status() == CaptureStatus::captured && whole->frame().width == oddWidth &&
+            whole->frame().height == oddHeight,
+        "an odd scanout was not captured at its own size");
+    require(pixelIs(whole->frame(), 0, 0, red) && pixelIs(whole->frame(), oddWidth - 1, 0, green) &&
+            pixelIs(whole->frame(), 0, oddHeight - 1, blue) &&
+            pixelIs(whole->frame(), oddWidth - 1, oddHeight - 1, white),
+        "an odd scanout lost its last row or column");
+    const std::array<DisplaySize, 3> drawables{{{65, 37}, {33, 61}, {127, 71}}};
+    for (const auto size : drawables) {
+        auto shot = capture(presentation, CaptureGeometry::presented, size, "odd picture");
+        require(shot->status() == CaptureStatus::captured && shot->frame().width == size.width &&
+                shot->frame().height == size.height,
+            "an odd picture was not captured at the drawable's size");
+        if (glassWorks) {
+            Glass glass{presentation, size};
+            const auto drawn = glass.draw();
+            require(drawn && sameBytes(shot->frame(), *drawn, size),
+                "an odd picture is not what the view draws");
+        }
+    }
+}
+
+/* A bottom-up scanout is shown the right way up in the picture too. */
+void checkFlippedPicture(MetalPresentation& presentation, id<MTLTexture> texture, bool glassWorks) {
+    present(presentation, scanoutOf(texture, {.flipped = true}));
+    const std::array<DisplaySize, 2> sizes{{{64, 36}, {100, 64}}};
+    for (const auto size : sizes) {
+        auto shot = capture(presentation, CaptureGeometry::presented, size, "flipped picture");
+        require(shot->status() == CaptureStatus::captured, "a bottom-up picture was not captured");
+        if (size.width == 64U) {
+            require(pixelIs(shot->frame(), 16, 9, blue) && pixelIs(shot->frame(), 48, 9, white) &&
+                    pixelIs(shot->frame(), 16, 27, red) && pixelIs(shot->frame(), 48, 27, green),
+                "a bottom-up picture is not the right way up");
+        }
+        if (glassWorks) {
+            Glass glass{presentation, size};
+            const auto drawn = glass.draw();
+            require(drawn && sameBytes(shot->frame(), *drawn, size),
+                "a bottom-up picture is not what the view draws");
+        }
+    }
+}
+
+/* A resize while a capture of the CPU frame runs completes it once, as the
+ * old picture or as nothing, and the next capture is the new frame. */
+void checkResizeInTheMiddle(MetalPresentation& presentation) {
+    writeCpuFrame(presentation, green);
+    for (int round = 0; round < 20; ++round) {
+        Pending running;
+        presentation.captureFrame(
+            round % 2 == 0 ? CaptureGeometry::scanout : CaptureGeometry::presented, {96, 36}, {},
+            running.completion());
+        const bool larger = round % 2 == 0;
+        require(presentation.resize(larger ? 80 : 64, larger ? 45 : 36, false), "no resize");
+        running.wait("a capture across a resize");
+        if (running.status() == CaptureStatus::captured) {
+            const auto& frame = running.frame();
+            const bool scanout = round % 2 == 0;
+            require(frame.width == (scanout ? 64U : 96U) || frame.width == 80U,
+                "a capture across a resize has neither frame's size");
+        }
+        writeCpuFrame(presentation, green);
+    }
+    require(presentation.resize(80, 45, false), "no resize");
+    writeCpuFrame(presentation, blue);
+    auto after = capture(presentation, CaptureGeometry::scanout, {}, "after the resize");
+    require(after->status() == CaptureStatus::captured && after->frame().width == 80U &&
+            after->frame().height == 45U && pixelIs(after->frame(), 40, 22, blue),
+        "a capture after a resize is not the new frame");
+    require(presentation.resize(framebufferWidth, framebufferHeight, false), "no resize back");
+}
+
+/* A scanout capture that the display's stop meets completes once, as the
+ * frame or as a failure, and a stopped display captures nothing. */
+void checkStopInTheMiddle(id<MTLTexture> texture) {
+    for (int round = 0; round < 10; ++round) {
+        MetalPresentation stopping{framebufferWidth, framebufferHeight};
+        id<MTLTexture> own = makeQuadrantTexture((__bridge id<MTLDevice>)stopping.device());
+        present(stopping, scanoutOf(own));
+        Pending running;
+        stopping.captureFrame(CaptureGeometry::scanout, {}, {}, running.completion());
+        if (round % 2 == 1)
+            std::this_thread::sleep_for(std::chrono::milliseconds(round));
+        const auto stopped = std::chrono::steady_clock::now();
+        stopping.shutdown();
+        running.wait("a scanout capture while stopping");
+        require(std::chrono::steady_clock::now() - stopped < std::chrono::seconds(3),
+            "a capture the stop met waited for its deadline");
+        require(running.status() == CaptureStatus::captured ||
+                running.status() == CaptureStatus::failed,
+            "a scanout capture that the stop met has an unexpected status");
+        require(capture(stopping, CaptureGeometry::scanout, {}, "after stopping")->status() ==
+                CaptureStatus::failed,
+            "a stopped presentation took a scanout capture");
+    }
+    (void)texture;
 }
 
 int run() {
@@ -520,6 +816,13 @@ int run() {
     checkPresentedIsTheGlass(*presentation, texture);
     checkCpuFrames(*presentation, glassWorks);
     checkRefusals(*presentation, texture);
+    checkOddSizes(*presentation, device, glassWorks);
+    checkFlippedPicture(*presentation, texture, glassWorks);
+    checkHeldGpu(*presentation, texture, device);
+    checkMemoryReturns(*presentation, device);
+    checkCallerIsNotHeld(*presentation);
+    checkResizeInTheMiddle(*presentation);
+    checkStopInTheMiddle(texture);
     checkShutdown(*presentation, texture);
     return 0;
 }

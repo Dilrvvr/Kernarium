@@ -123,7 +123,7 @@ struct DisplayCapture {
 [[nodiscard]] const uml::gpu::CaptureResult& captureOf(
     Display& display, uml::gpu::CaptureGeometry geometry, DisplayCapture& out)
 {
-    display.captureFrame(geometry, [&out](uml::gpu::CaptureResult result) {
+    display.captureFrame(geometry, {}, [&out](uml::gpu::CaptureResult result) {
         {
             std::lock_guard lock(out.mutex);
             ++out.calls;

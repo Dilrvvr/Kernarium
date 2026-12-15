@@ -1216,6 +1216,24 @@ if(TARGET uml_gpu_service)
     )
     set_tests_properties(gpu-display-statistics PROPERTIES SKIP_RETURN_CODE 77)
 
+    # The capture and the hold of the guest's GPU: a held service answers a
+    # capture at once, and the permission a capture takes is an entry of the
+    # same request gate. A host without a usable renderer skips it with
+    # status 77.
+    uml_add_gpu_unit_test(
+        gpu-service-capture-hold
+        uml_gpu_service_capture_hold_tests
+        in_process_service_capture_tests.cpp
+        LIBRARIES uml_gpu_service
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+    set_tests_properties(gpu-service-capture-hold PROPERTIES SKIP_RETURN_CODE 77)
+
     uml_add_gpu_unit_test(
         gpu-service-stop-wake
         uml_gpu_service_stop_wake_tests
@@ -1497,6 +1515,28 @@ if(TARGET uml_gpu_display)
             TIMEOUT 90
         )
         set_tests_properties(gpu-metal-capture PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A scanout capture whose command buffer fails ends as failed at once,
+        # and the next one is taken. The GPU does not fail on demand, so this
+        # links the test variant of the display library, whose readback can be
+        # told to find its next command buffers failed.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-failure
+            uml_gpu_metal_capture_failure_tests
+            metal_capture_failure_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-failure PROPERTIES SKIP_RETURN_CODE 77)
 
         # The windowless display (DisplayMode::offscreen) that measurement
         # runs use for the memory a view and Picture in Picture take on an

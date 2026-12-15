@@ -20,6 +20,7 @@ std::mutex completionMutex;
 std::condition_variable completionChanged;
 bool completionsHeld {};
 unsigned completionsWaiting {};
+unsigned completionsToFail {};
 
 } // namespace
 
@@ -61,6 +62,21 @@ unsigned heldReadbackCompletions() noexcept
 {
     std::lock_guard lock(completionMutex);
     return completionsWaiting;
+}
+
+void failNextReadbackCompletions(unsigned count) noexcept
+{
+    std::lock_guard lock(completionMutex);
+    completionsToFail = count;
+}
+
+bool consumeReadbackFailure() noexcept
+{
+    std::lock_guard lock(completionMutex);
+    if (completionsToFail == 0)
+        return false;
+    --completionsToFail;
+    return true;
 }
 
 void readbackCompletionCheckpoint() noexcept
