@@ -78,26 +78,8 @@ public:
         std::uint64_t idleTimeoutNs = 20'000'000)
         : ctxId_(ctxId), ringId_(ringId), window_(region.data() + window * ringWindowSize)
     {
-        Stream s;
-        s.command(createRing);
-        s.u64(ringId);
-        s.ptr(true);
-        s.u32(ringCreateInfoType);
-        if (priority != noPriority) {
-            s.ptr(true);
-            s.u32(ringPriorityInfoType);
-        }
-        s.ptr(false);
-        if (priority != noPriority)
-            s.u32(static_cast<std::uint32_t>(priority));
-        s.u32(0);                                   // flags
-        s.u32(region.resourceId());
-        s.u64(window * ringWindowSize);             // offset
-        s.u64(ringWindowSize);                      // size
-        s.u64(idleTimeoutNs);
-        s.u64(headOffset); s.u64(tailOffset); s.u64(statusOffset);
-        s.u64(bufferOffset); s.u64(bufferSize);
-        s.u64(extraOffset); s.u64(extraSize);
+        Stream s = createCommand(ringId, priority, region.resourceId(),
+            window * ringWindowSize, idleTimeoutNs);
         uml::testing::require(vkr_renderer_submit_cmd(ctxId, s.bytes().data(), s.size()));
         created_ = true;
     }
@@ -111,11 +93,14 @@ public:
         if (!created_)
             return;
         created_ = false;
-        Stream s;
-        s.command(destroyRing);
-        s.u64(ringId_);
+        Stream s = destroyCommand(ringId_);
         uml::testing::require(vkr_renderer_submit_cmd(ctxId_, s.bytes().data(), s.size()));
     }
+
+    // For a ring whose thread has failed and whose context is lost: the
+    // context's own destruction takes the ring, and a command to destroy it
+    // would be refused.
+    void abandon() { created_ = false; }
 
     // Puts the commands in the ring and wakes its thread.
     void submit(Stream& commands)
@@ -129,11 +114,7 @@ public:
         std::atomic_ref<std::uint32_t>(*word(tailOffset))
             .store(tail_, std::memory_order_release);
 
-        Stream notify;
-        notify.command(notifyRing);
-        notify.u64(ringId_);
-        notify.u32(tail_);
-        notify.u32(0);
+        Stream notify = notifyCommand(ringId_, tail_);
         uml::testing::require(
             vkr_renderer_submit_cmd(ctxId_, notify.bytes().data(), notify.size()));
     }
@@ -176,6 +157,54 @@ public:
     {
         s.command(waitVirtqueueSeqno);
         s.u64(seqno);
+    }
+
+    // vkCreateRingMESA for the ring `ringId` in the window at `offset` of the
+    // region's resource: a ring that is idle for `idleTimeoutNs` waits to be
+    // notified.
+    static Stream createCommand(std::uint64_t ringId, int priority,
+        std::uint32_t resourceId, std::uint64_t offset, std::uint64_t idleTimeoutNs)
+    {
+        Stream s;
+        s.command(createRing);
+        s.u64(ringId);
+        s.ptr(true);
+        s.u32(ringCreateInfoType);
+        if (priority != noPriority) {
+            s.ptr(true);
+            s.u32(ringPriorityInfoType);
+        }
+        s.ptr(false);
+        if (priority != noPriority)
+            s.u32(static_cast<std::uint32_t>(priority));
+        s.u32(0);                                   // flags
+        s.u32(resourceId);
+        s.u64(offset);
+        s.u64(ringWindowSize);                      // size
+        s.u64(idleTimeoutNs);
+        s.u64(headOffset); s.u64(tailOffset); s.u64(statusOffset);
+        s.u64(bufferOffset); s.u64(bufferSize);
+        s.u64(extraOffset); s.u64(extraSize);
+        return s;
+    }
+
+    static Stream destroyCommand(std::uint64_t ringId)
+    {
+        Stream s;
+        s.command(destroyRing);
+        s.u64(ringId);
+        return s;
+    }
+
+    // vkNotifyRingMESA: the ring's tail is now `tail`.
+    static Stream notifyCommand(std::uint64_t ringId, std::uint32_t tail)
+    {
+        Stream s;
+        s.command(notifyRing);
+        s.u64(ringId);
+        s.u32(tail);
+        s.u32(0);
+        return s;
     }
 
 private:

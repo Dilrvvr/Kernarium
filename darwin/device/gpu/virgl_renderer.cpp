@@ -577,6 +577,8 @@ std::uint64_t VirglRenderer::reclaimCachedMemory() noexcept
 std::size_t VirglRenderer::readVenusRingFigures(
     uml::platform::GraphicsRingFigures* out, std::size_t max) noexcept
 {
+    if (out == nullptr || max == 0)
+        return 0;
     std::array<virgl_venus_ring_figures, VIRGL_VENUS_RING_FIGURES_MAX> rings;
     const std::size_t count = virgl_renderer_get_venus_ring_figures(
         rings.data(), static_cast<std::uint32_t>(std::min(max, rings.size())));

@@ -183,8 +183,11 @@ struct GraphicsWaitSnapshot final {
  * is in is the commandSeqno'th since the ring began; it began at
  * commandStartNs on graphicsWaitClockNs's clock, which is 0 while the thread
  * has none in hand; and the commands that took 100 ms or more have taken
- * longCommandNs between them, longCommands of them. A start that two looks
- * see with the same number is one command, which has not ended. */
+ * longCommandNs between them, longCommands of them, the one in hand not
+ * among them. A start that two looks see with the same number is one
+ * command, which has not ended. The number can trail the start by a command,
+ * and a ring's first command shows its start while the number is still 0, so
+ * a non-zero start does not say the number is not 0. */
 struct GraphicsRingFigures final {
     std::uint32_t context {};
     std::uint64_t ring {};
@@ -603,12 +606,18 @@ public:
         ringFiguresSource_.store(source, std::memory_order_release);
     }
 
+    /* The source that is set, or none. */
+    [[nodiscard]] RingFiguresSource ringFiguresSource() const noexcept
+    {
+        return ringFiguresSource_.load(std::memory_order_acquire);
+    }
+
     /* The figures of at most `max` ring threads, as many as there are; none
      * before a source is set. */
     [[nodiscard]] std::size_t readRingFigures(
         GraphicsRingFigures* out, std::size_t max) const noexcept
     {
-        const auto source = ringFiguresSource_.load(std::memory_order_acquire);
+        const auto source = ringFiguresSource();
         return source != nullptr ? source(out, max) : 0U;
     }
 

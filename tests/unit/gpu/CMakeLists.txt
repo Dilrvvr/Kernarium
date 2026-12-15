@@ -438,6 +438,20 @@ if(TARGET uml_gpu_service)
         TIMEOUT 120
     )
 
+    # The renderer the device makes lets the graphics wait figures read its
+    # ring threads for as long as it is up.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-figures-host
+        uml_gpu_venus_ring_figures_host_tests
+        venus_ring_figures_host_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
+        INCLUDES ${_uml_gpu_device_directory} ${PROJECT_SOURCE_DIR}/darwin
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+    set_tests_properties(gpu-venus-ring-figures-host PROPERTIES SKIP_RETURN_CODE 77)
+
     # A bind the host driver refused is invisible to the guest, whose binds are
     # asynchronous. The guest's context must end there, and a copy that names
     # an image the driver never bound must be refused, not crash the host in

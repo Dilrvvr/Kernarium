@@ -12,8 +12,16 @@ Each ring thread now keeps, in a slot of a table of 64 that a reader
 walks without a lock, the number of the command it has begun, when that
 command began (zero between commands), and the total of the finished
 commands that took 100 ms or more. A command costs the thread one clock
-read and two stores; the time of a command is taken at the next one's
-start or when the thread has no more, so there is no second read.
+read and two stores, and the end of a batch of commands one more of
+each; the time of a command is taken at the next one's start or at the
+end of the batch. A ring that finds the table full records nothing.
+
+A slot is a cache line of its own, 128 bytes on an Apple host, so ring
+threads do not slow each other. The totals change, with the start and
+the number that go with them, inside the step of a seqlock writer, and
+every other change is ordered by the start's store before the number's
+release store, so a reader never takes a command that is in hand as one
+that is over, nor the reverse.
 
 virgl_renderer_get_venus_ring_figures copies the slots of the live
 rings. It takes no lock and waits for nothing, so a host can call it
@@ -23,12 +31,12 @@ uptime clock on an Apple host.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/venus/vkr_renderer.c |   7 ++
- src/venus/vkr_renderer.h |   6 ++
- src/venus/vkr_ring.c     | 172 ++++++++++++++++++++++++++++++++++++++-
- src/venus/vkr_ring.h     |  45 ++++++++++
- src/virglrenderer.c      |  13 +++
- src/virglrenderer.h      |  50 ++++++++++++
- 6 files changed, 291 insertions(+), 2 deletions(-)
+ src/venus/vkr_renderer.h |   6 +
+ src/venus/vkr_ring.c     | 249 ++++++++++++++++++++++++++++++++++++++-
+ src/venus/vkr_ring.h     |  70 +++++++++++
+ src/virglrenderer.c      |  13 ++
+ src/virglrenderer.h      |  57 +++++++++
+ 6 files changed, 400 insertions(+), 2 deletions(-)
 
 diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
 index 71f9aea932047816ae1cf104038551853e03496d..81f686150e3a68c4ea4eda8695c65e88972a0aaa 100644
@@ -73,21 +81,47 @@ index 7d7300fa2a38796a5f9888d5eca3272274ddcc47..063d50856f236478ba9f3e607e9ec871
   * heaps they made, never an import.
   */
 diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
-index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81ccb2f6d18 100644
+index 8838b67f6e47709209600a1f7a8e374d33401851..9fb99d18336b7ee0110f0dd4579dfaaf37ab11ef 100644
 --- a/src/venus/vkr_ring.c
 +++ b/src/venus/vkr_ring.c
-@@ -145,6 +145,167 @@ vkr_ring_init_dispatch(struct vkr_ring *ring, struct vkr_context *ctx)
+@@ -145,6 +145,244 @@ vkr_ring_init_dispatch(struct vkr_ring *ring, struct vkr_context *ctx)
     ring->dispatch.decoder = (struct vn_cs_decoder *)&ring->decoder;
  }
  
 +/* The ring thread's figures, for a host that wants to know where it is. A
-+ * ring has a slot from vkr_ring_start to vkr_ring_destroy, or the unlisted
-+ * figures, which nobody reads, when every slot is taken. Each slot is on its
-+ * own cache line: the ring threads write theirs while a reader looks.
++ * ring has a slot from vkr_ring_start to vkr_ring_destroy, or none, and
++ * records nothing, when every slot is taken. A slot is a cache line of its
++ * own (VKR_RING_FIGURES_LINE): the ring threads write theirs while a reader
++ * looks.
++ *
++ * One thread writes a slot and any thread reads it, with no lock. What a
++ * reader that takes a figure set from a slot finds is described at struct
++ * vkr_ring_figures; it holds for these reasons.
++ *
++ * A command that took less than VIRGL_VENUS_LONG_COMMAND_NS leaves the totals
++ * alone, and the thread stores only the start (relaxed) and then the number
++ * (release), when it begins one, and a zero start when it has run out of
++ * commands (relaxed). A reader loads the number with acquire and then the
++ * start, so the start it finds is that command's or a later one's, a start
++ * that is never older than it should be.
++ *
++ * A command that took long changes the totals, and in the same step the
++ * start and the number that go with them, so that no reader takes the totals
++ * of one moment and the start of another. That step is a seqlock writer's:
++ * `version` goes odd, a release fence orders it before the stores to
++ * everything that changes, and it goes even with a release store. A reader
++ * loads `version` with acquire (an odd one it does not use) and then the
++ * figures, and takes them only when an acquire fence and a second load find
++ * `version` unmoved, so it has the figures from before the step or from after
++ * it, never from between. A step is rare, since the command that causes it
++ * took 100 ms or more, and the reader never waits for it: after four tries
++ * it leaves the ring out of that call.
++ *
++ * A reader takes a slot for one ring when the slot's `claim` is live and is
++ * the same after the read; a claim writes the figures behind a release
++ * fence, and publishes them with a release store of `claim`.
 + */
-+static _Alignas(64) struct vkr_ring_figures
-+   vkr_ring_figures_table[VIRGL_VENUS_RING_FIGURES_MAX];
-+static _Alignas(64) struct vkr_ring_figures vkr_ring_figures_unlisted;
++static struct vkr_ring_figures vkr_ring_figures_table[VIRGL_VENUS_RING_FIGURES_MAX];
 +
 +/* On the clock the host's graphics wait record keeps. */
 +static inline uint64_t
@@ -108,7 +142,7 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +{
 +   const struct vkr_context *ctx = ring->dispatch.data;
 +
-+   ring->figures = &vkr_ring_figures_unlisted;
++   ring->figures = NULL;
 +   for (uint32_t i = 0; i < ARRAY_SIZE(vkr_ring_figures_table); i++) {
 +      struct vkr_ring_figures *slot = &vkr_ring_figures_table[i];
 +      uint_fast64_t claim = atomic_load_explicit(&slot->claim, memory_order_relaxed);
@@ -118,8 +152,11 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +                                                   memory_order_relaxed))
 +         continue;
 +
++      /* The figures wait for the claim's count to move before they change. */
++      atomic_thread_fence(memory_order_release);
 +      atomic_store_explicit(&slot->ctx_id, ctx->ctx_id, memory_order_relaxed);
 +      atomic_store_explicit(&slot->ring_id, ring->id, memory_order_relaxed);
++      atomic_store_explicit(&slot->version, 0, memory_order_relaxed);
 +      atomic_store_explicit(&slot->start_ns, 0, memory_order_relaxed);
 +      atomic_store_explicit(&slot->seqno, 0, memory_order_relaxed);
 +      atomic_store_explicit(&slot->long_ns, 0, memory_order_relaxed);
@@ -134,10 +171,10 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +vkr_ring_figures_release(struct vkr_ring *ring)
 +{
 +   struct vkr_ring_figures *slot = ring->figures;
-+   if (!slot || slot == &vkr_ring_figures_unlisted)
++   if (!slot)
 +      return;
 +
-+   ring->figures = &vkr_ring_figures_unlisted;
++   ring->figures = NULL;
 +   atomic_store_explicit(
 +      &slot->claim, atomic_load_explicit(&slot->claim, memory_order_relaxed) + 1,
 +      memory_order_release);
@@ -147,6 +184,9 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +vkr_ring_read_figures(struct virgl_venus_ring_figures *out, uint32_t max)
 +{
 +   uint32_t count = 0;
++
++   if (!out)
++      return 0;
 +
 +   for (uint32_t i = 0; i < ARRAY_SIZE(vkr_ring_figures_table) && count < max; i++) {
 +      struct vkr_ring_figures *slot = &vkr_ring_figures_table[i];
@@ -158,26 +198,42 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +         .ctx_id = atomic_load_explicit(&slot->ctx_id, memory_order_relaxed),
 +         .ring_id = atomic_load_explicit(&slot->ring_id, memory_order_relaxed),
 +      };
-+      /* The ring thread stores the start and then the number, so a number that
-+       * has not moved across the read of the start is the start's own or an
-+       * earlier one's; a ring too busy to hold still for a few tries is
-+       * reported with what the last one read, whose start is no older than its
-+       * number.
++      /* A try that finds `version` even and unmoved has the totals, start and
++       * number of one moment. If the number moved across it, a later start may
++       * have come with it, and the next try looks again; a ring too busy to
++       * hold still for four tries is reported with the last whole one, whose
++       * start is no older than its number. A ring that has none, because its
++       * thread was changing the totals each time, is left out.
 +       */
++      bool whole = false;
 +      for (int attempt = 0; attempt < 4; attempt++) {
++         const uint_fast64_t version =
++            atomic_load_explicit(&slot->version, memory_order_acquire);
++         if (version & 1)
++            continue;
++
 +         const uint_fast64_t seqno =
 +            atomic_load_explicit(&slot->seqno, memory_order_acquire);
-+         figures.command_seqno = seqno;
-+         figures.command_start_ns =
++         const uint_fast64_t start_ns =
 +            atomic_load_explicit(&slot->start_ns, memory_order_relaxed);
-+         figures.long_command_ns =
++         const uint_fast64_t long_ns =
 +            atomic_load_explicit(&slot->long_ns, memory_order_relaxed);
-+         figures.long_commands =
++         const uint_fast64_t long_commands =
 +            atomic_load_explicit(&slot->long_commands, memory_order_relaxed);
 +         atomic_thread_fence(memory_order_acquire);
++         if (atomic_load_explicit(&slot->version, memory_order_relaxed) != version)
++            continue;
++
++         figures.command_seqno = seqno;
++         figures.command_start_ns = start_ns;
++         figures.long_command_ns = long_ns;
++         figures.long_commands = long_commands;
++         whole = true;
 +         if (atomic_load_explicit(&slot->seqno, memory_order_relaxed) == seqno)
 +            break;
 +      }
++      if (!whole)
++         continue;
 +
 +      /* The slot went to another ring while it was read. */
 +      atomic_thread_fence(memory_order_acquire);
@@ -190,27 +246,37 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +   return count;
 +}
 +
-+/* The command the ring thread is in is over, and the next one has not begun:
-+ * it is long if it took VIRGL_VENUS_LONG_COMMAND_NS or more.
++/* How long the command in hand has taken at `now`; zero with none in hand. */
++static inline uint64_t
++vkr_ring_figures_took(const struct vkr_ring_progress *progress, uint64_t now)
++{
++   return progress->start_ns && now > progress->start_ns ? now - progress->start_ns : 0;
++}
++
++/* A command that took long is over: the step of a seqlock writer begins, and
++ * its totals are stored. The caller stores the start and the number that go
++ * with it, and ends the step with vkr_ring_figures_end_step.
 + */
 +static inline void
-+vkr_ring_figures_close(struct vkr_ring *ring, uint64_t now)
++vkr_ring_figures_begin_step(struct vkr_ring *ring, uint64_t took)
 +{
++   struct vkr_ring_figures *slot = ring->figures;
 +   struct vkr_ring_progress *progress = &ring->progress;
-+   if (!progress->start_ns)
-+      return;
 +
-+   const uint64_t took = now - progress->start_ns;
-+   progress->start_ns = 0;
-+   if (took < VIRGL_VENUS_LONG_COMMAND_NS)
-+      return;
-+
++   atomic_store_explicit(&slot->version, ++progress->version, memory_order_relaxed);
++   atomic_thread_fence(memory_order_release);
 +   progress->long_ns += took;
 +   progress->long_commands++;
-+   atomic_store_explicit(&ring->figures->long_ns, progress->long_ns,
++   atomic_store_explicit(&slot->long_ns, progress->long_ns, memory_order_relaxed);
++   atomic_store_explicit(&slot->long_commands, progress->long_commands,
 +                         memory_order_relaxed);
-+   atomic_store_explicit(&ring->figures->long_commands, progress->long_commands,
-+                         memory_order_relaxed);
++}
++
++static inline void
++vkr_ring_figures_end_step(struct vkr_ring *ring)
++{
++   atomic_store_explicit(&ring->figures->version, ++ring->progress.version,
++                         memory_order_release);
 +}
 +
 +/* A command begins. The commands of one read of the ring follow one another,
@@ -220,31 +286,50 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
 +static inline void
 +vkr_ring_figures_begin(struct vkr_ring *ring)
 +{
++   struct vkr_ring_figures *slot = ring->figures;
++   if (!slot)
++      return;
++
 +   struct vkr_ring_progress *progress = &ring->progress;
 +   const uint64_t now = vkr_ring_figures_now();
++   const uint64_t took = vkr_ring_figures_took(progress, now);
++   const bool long_one = took >= VIRGL_VENUS_LONG_COMMAND_NS;
 +
-+   vkr_ring_figures_close(ring, now);
++   if (long_one)
++      vkr_ring_figures_begin_step(ring, took);
 +   progress->start_ns = now;
 +   progress->seqno++;
-+   atomic_store_explicit(&ring->figures->start_ns, now, memory_order_relaxed);
-+   atomic_store_explicit(&ring->figures->seqno, progress->seqno, memory_order_release);
++   atomic_store_explicit(&slot->start_ns, now, memory_order_relaxed);
++   atomic_store_explicit(&slot->seqno, progress->seqno, memory_order_release);
++   if (long_one)
++      vkr_ring_figures_end_step(ring);
 +}
 +
 +/* The ring thread has run what it read and has none left. */
 +static inline void
 +vkr_ring_figures_idle(struct vkr_ring *ring)
 +{
-+   if (!ring->progress.start_ns)
++   struct vkr_ring_figures *slot = ring->figures;
++   struct vkr_ring_progress *progress = &ring->progress;
++   if (!slot || !progress->start_ns)
 +      return;
 +
-+   vkr_ring_figures_close(ring, vkr_ring_figures_now());
-+   atomic_store_explicit(&ring->figures->start_ns, 0, memory_order_release);
++   const uint64_t took = vkr_ring_figures_took(progress, vkr_ring_figures_now());
++   progress->start_ns = 0;
++   if (took < VIRGL_VENUS_LONG_COMMAND_NS) {
++      atomic_store_explicit(&slot->start_ns, 0, memory_order_relaxed);
++      return;
++   }
++
++   vkr_ring_figures_begin_step(ring, took);
++   atomic_store_explicit(&slot->start_ns, 0, memory_order_relaxed);
++   vkr_ring_figures_end_step(ring);
 +}
 +
  struct vkr_ring *
  vkr_ring_create(const struct vkr_ring_layout *layout,
                  struct vkr_context *ctx,
-@@ -204,6 +365,7 @@ vkr_ring_destroy(struct vkr_ring *ring)
+@@ -204,6 +442,7 @@ vkr_ring_destroy(struct vkr_ring *ring)
     list_del(&ring->head);
  
     assert(!ring->started);
@@ -252,7 +337,7 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
     vkr_cs_decoder_fini(&ring->decoder);
     vkr_cs_encoder_fini(&ring->encoder);
     mtx_destroy(&ring->mutex);
-@@ -264,6 +426,7 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
+@@ -264,6 +503,7 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
     vkr_cs_decoder_set_buffer_stream(dec, buffer, size);
  
     while (vkr_cs_decoder_has_command(dec)) {
@@ -260,7 +345,7 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
        vn_dispatch_command(&ring->dispatch);
        if (vkr_cs_decoder_get_fatal(dec)) {
           vkr_log("ring_submit_cmd: vn_dispatch_command failed");
-@@ -371,7 +534,9 @@ vkr_ring_thread(void *arg)
+@@ -371,7 +611,9 @@ vkr_ring_thread(void *arg)
           const uint32_t ring_head = ring->buffer.cur;
           vkr_ring_read_buffer(ring, ring->cmd, cmd_size);
  
@@ -271,7 +356,7 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
              ret = -EINVAL;
              break;
           }
-@@ -414,10 +579,13 @@ vkr_ring_start(struct vkr_ring *ring)
+@@ -414,10 +656,13 @@ vkr_ring_start(struct vkr_ring *ring)
     int ret;
  
     assert(!ring->started);
@@ -287,27 +372,47 @@ index 8838b67f6e47709209600a1f7a8e374d33401851..2da8ebca80531b04efca121f2d93d81c
  
  bool
 diff --git a/src/venus/vkr_ring.h b/src/venus/vkr_ring.h
-index 15adc6f698c67e68eedec673abfa772520f23469..523269f0c18d1181d7ceafd2edf525f4b0b4a140 100644
+index 15adc6f698c67e68eedec673abfa772520f23469..480f4d7b02a243de0da02e6b0458ff1939ff5eb5 100644
 --- a/src/venus/vkr_ring.h
 +++ b/src/venus/vkr_ring.h
-@@ -73,6 +73,41 @@ struct vkr_ring_extra {
+@@ -73,6 +73,66 @@ struct vkr_ring_extra {
     volatile atomic_uint *cached_data;
  };
  
++/* The bytes a slot of the figures table takes: one cache line on an Apple
++ * host, whose lines are 128 bytes (twice the 64 of others), so that the ring
++ * threads that write their slots do not share a line with each other or with
++ * a reader's neighbour.
++ */
++#define VKR_RING_FIGURES_LINE 128
++
 +/* What a ring's thread keeps for a reader on another thread: where it is in
 + * its commands (virgl_renderer_get_venus_ring_figures). Only the ring thread
 + * writes it, and any thread reads it without a lock. A ring lists its figures
 + * in a table of VIRGL_VENUS_RING_FIGURES_MAX slots while it runs, and a
 + * reader walks the table.
++ *
++ * What a reader takes from a slot, whatever the ring thread is doing, is
++ * this, and vkr_ring.c says how:
++ *  - start_ns is zero only when the thread has no command in hand, and is
++ *    the start of the command seqno counts or of a later one, never of an
++ *    earlier one. (A ring's first command can show its start while seqno is
++ *    still 0.)
++ *  - long_ns and long_commands total the commands that took long among those
++ *    before the one start_ns belongs to, or among all that ran when
++ *    start_ns is zero: a command in hand is not counted, and one that is
++ *    over is not left out.
 + */
 +struct vkr_ring_figures {
 +   /* Three counts make a cycle: 3k free, 3k + 1 being claimed, 3k + 2 live.
 +    * Every change adds one, so a reader that finds the same live count before
 +    * and after it reads has read the figures of one ring.
 +    */
-+   atomic_uint_fast64_t claim;
++   _Alignas(VKR_RING_FIGURES_LINE) atomic_uint_fast64_t claim;
 +   atomic_uint_fast32_t ctx_id;
 +   atomic_uint_fast64_t ring_id;
++   /* Odd while the ring thread changes the totals; see vkr_ring.c. */
++   atomic_uint_fast64_t version;
 +   /* Written in this order by the ring thread when a command begins: the
 +    * start, then the number of the command, so that a reader that finds the
 +    * number unmoved has the start of that command or of a later one.
@@ -319,6 +424,10 @@ index 15adc6f698c67e68eedec673abfa772520f23469..523269f0c18d1181d7ceafd2edf525f4
 +   atomic_uint_fast64_t long_commands;
 +};
 +
++static_assert(sizeof(struct vkr_ring_figures) == VKR_RING_FIGURES_LINE &&
++                 _Alignof(struct vkr_ring_figures) == VKR_RING_FIGURES_LINE,
++              "a slot of the figures table is one cache line");
++
 +/* The ring thread's own count of what its figures hold, so that it never
 + * reads them back.
 + */
@@ -327,23 +436,24 @@ index 15adc6f698c67e68eedec673abfa772520f23469..523269f0c18d1181d7ceafd2edf525f4
 +   uint64_t start_ns;
 +   uint64_t long_ns;
 +   uint64_t long_commands;
++   uint64_t version;
 +};
 +
  struct vkr_ring {
     /* used by the caller */
     vkr_object_id id;
-@@ -102,6 +137,10 @@ struct vkr_ring {
+@@ -102,6 +162,10 @@ struct vkr_ring {
     atomic_bool pending_notify;
     atomic_bool monitor;
     uint64_t virtqueue_seqno;
 +
-+   /* where the ring thread is in its commands */
++   /* where the ring thread is in its commands; NULL when the table is full */
 +   struct vkr_ring_figures *figures;
 +   struct vkr_ring_progress progress;
  };
  
  struct vkr_ring *
-@@ -112,6 +151,12 @@ vkr_ring_create(const struct vkr_ring_layout *layout,
+@@ -112,6 +176,12 @@ vkr_ring_create(const struct vkr_ring_layout *layout,
  void
  vkr_ring_destroy(struct vkr_ring *ring);
  
@@ -381,10 +491,10 @@ index cd63538a805a5b115914e47d63d9122666999602..a3c3edbb1a46279dd099a951471f9628
  virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index f8bf6a4affd519a98a9f4a052b5b3feccb71a5ab..0b899996231b5ad4ec9894ffe2bf214f1394b351 100644
+index f8bf6a4affd519a98a9f4a052b5b3feccb71a5ab..122ef6c45d3c080bd08f3834c2ee4b1b32c25d5d 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -699,6 +699,56 @@ virgl_renderer_get_resident_heap_memory(void);
+@@ -699,6 +699,63 @@ virgl_renderer_get_resident_heap_memory(void);
  VIRGL_EXPORT uint64_t
  virgl_renderer_release_cached_vulkan_memory(void);
  
@@ -409,11 +519,16 @@ index f8bf6a4affd519a98a9f4a052b5b3feccb71a5ab..0b899996231b5ad4ec9894ffe2bf214f
 + * `command_start_ns` is when the one it is in began; it is zero between
 + * commands. A host that sees the same non-zero start at two looks knows the
 + * thread has not left that command, however its CPU time moved meanwhile.
-+ * `long_command_ns` and `long_commands` total the commands that took at least
++ * The start is the start of the command `command_seqno` counts or of a later
++ * one, so the number can trail it by a command, and on a ring's first command
++ * the start can show while the number is still zero. `long_command_ns` and
++ * `long_commands` total the commands that took at least
 + * VIRGL_VENUS_LONG_COMMAND_NS and are over, so a guest that waits on many
-+ * commands of a few hundred milliseconds each shows in their growth. A command
-+ * that waits for another thread or for the guest counts as long like any
-+ * other.
++ * commands of a few hundred milliseconds each shows in their growth. They
++ * count the commands before the one `command_start_ns` belongs to, or every
++ * command with the start at zero: a command in hand is never in them. A
++ * command that waits for another thread or for the guest counts as long like
++ * any other.
 + */
 +struct virgl_venus_ring_figures {
 +   uint32_t ctx_id;
@@ -428,11 +543,13 @@ index f8bf6a4affd519a98a9f4a052b5b3feccb71a5ab..0b899996231b5ad4ec9894ffe2bf214f
 +/*
 + * Copies the figures of the live Vulkan ring threads into `figures`, at most
 + * `max` of them, and returns how many it copied. The figures of one ring are
-+ * read together as far as a reader can tell: `command_start_ns` is the start
-+ * of `command_seqno`'s command or of a later one. The call takes no lock and
-+ * waits for nothing, so any thread may make it, including one that looks
-+ * while the renderer's own threads are stuck. Zero where the renderer has no
-+ * Vulkan rings.
++ * read together as far as a reader can tell, as described at the structure.
++ * The call takes no lock and waits for nothing, so any thread may make it,
++ * including one that looks while the renderer's own threads are stuck. A ring
++ * whose thread is recording a long command (a step that takes nanoseconds, and
++ * happens at most once for each command of 100 ms or more) at each of a few
++ * tries is left out of that call, and is in the next one. Zero where the
++ * renderer has no Vulkan rings.
 + */
 +VIRGL_EXPORT uint32_t
 +virgl_renderer_get_venus_ring_figures(struct virgl_venus_ring_figures *figures,

@@ -45,7 +45,8 @@ and what the commands of 100 ms or more have taken. The renderer library keeps
 them for each ring in a table of 64 rings, and the reader
 (`VirglRenderer::readVenusRingFigures`) takes no lock and never waits, so the
 record may read it on any thread. The ring thread's cost is one clock read and
-two stores for each command.
+two stores for each command, and one more of each when it has run out of
+commands.
 
 ## Virgl fence timelines
 
