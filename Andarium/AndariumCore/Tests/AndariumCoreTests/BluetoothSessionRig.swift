@@ -226,6 +226,9 @@ final class SessionRig: @unchecked Sendable {
     let atNextQueueClockRead = SessionLocked<(@Sendable () -> Void)?>(nil)
     /// Runs once, inside the next call that starts radio work (the owner's call lands while the gate's call is made).
     let insideNextStart = SessionLocked<(@Sendable () -> Void)?>(nil)
+    /// Runs once, the next time a thread other than the session's queue reads the clock: an owner's call has begun,
+    /// and the thread goes on to the lock the moment the hook returns.
+    let atNextOwnerClockRead = SessionLocked<(@Sendable () -> Void)?>(nil)
     private static let onQueue = DispatchSpecificKey<Bool>()
 
     init(listening: Bool = false, flushRounds: Int = 256, flushChunk: Int = 16 * 1024) {
@@ -233,14 +236,23 @@ final class SessionRig: @unchecked Sendable {
         let clockValue = self.clockValue
         let atRead = atNextQueueClockRead
         let insideStart = insideNextStart
+        let atOwnerRead = atNextOwnerClockRead
         queue.setSpecific(key: SessionRig.onQueue, value: true)
         let clock: @Sendable () -> UInt64 = {
-            if DispatchQueue.getSpecific(key: SessionRig.onQueue) == true,
-                let hook = atRead.modify({ hook -> (@Sendable () -> Void)? in
+            if DispatchQueue.getSpecific(key: SessionRig.onQueue) == true {
+                if let hook = atRead.modify({ hook -> (@Sendable () -> Void)? in
                     defer { hook = nil }
                     return hook
-                })
-            { hook() }
+                }) { hook() }
+            } else if let hook = atOwnerRead.modify({ hook -> (@Sendable () -> Void)? in
+                defer { hook = nil }
+                return hook
+            }) {
+                // The hook is the last thing the thread does before it goes on to the lock.
+                let value = clockValue.value
+                hook()
+                return value
+            }
             return clockValue.value
         }
         session = BluetoothSession(

@@ -776,18 +776,11 @@ struct BluetoothSessionTests {
         rig.update(foreground: false)
         let order = SessionLocked<[String]>([])
         let landed = DispatchSemaphore(value: 0)
-        rig.insideNextStart.value = { [rig] in
-            Thread.detachNewThread {
-                submitLeave(rig)
-                order.modify { $0.append("leave submitted") }
-                landed.signal()
-            }
-            // The owner's submission cannot land before the call that the latest state allowed has returned.
-            let early = landed.wait(timeout: .now() + 0.3) == .success
-            order.modify { $0.append(early ? "leave landed inside the call" : "call ended") }
-        }
+        rig.insideNextStart.value = { [rig] in leaveInsideTheCall(rig, order: order, landed: landed) }
         rig.update(foreground: true)
-        #expect(rig.pump { order.value.contains("leave submitted") })
+        // Nothing wakes the session until the leave has landed: a wake that came first could hand the radio's answer
+        // to a check that the leave had not reached yet.
+        #expect(landed.wait(timeout: .now() + 10) == .success)
         rig.run(seconds: 2, step: 100)
         #expect(order.value == ["call ended", "leave submitted"])
         // The reversed order of the two: the scan started while the latest state was in front, and the leave
@@ -812,17 +805,11 @@ struct BluetoothSessionTests {
         #expect(radio.inner.neededCount == 0)
         let order = SessionLocked<[String]>([])
         let landed = DispatchSemaphore(value: 0)
-        rig.insideNextStart.value = { [rig] in
-            Thread.detachNewThread {
-                submitLeave(rig)
-                order.modify { $0.append("leave submitted") }
-                landed.signal()
-            }
-            let early = landed.wait(timeout: .now() + 0.3) == .success
-            order.modify { $0.append(early ? "leave landed inside the call" : "call ended") }
-        }
+        rig.insideNextStart.value = { [rig] in leaveInsideTheCall(rig, order: order, landed: landed) }
         rig.update(foreground: true)
-        #expect(rig.pump { order.value.contains("leave submitted") })
+        // Nothing wakes the session until the leave has landed: a wake that came first could hand the radio's answer
+        // to a check that the leave had not reached yet.
+        #expect(landed.wait(timeout: .now() + 10) == .success)
         rig.run(seconds: 2, step: 100)
         #expect(order.value == ["call ended", "leave submitted"])
         // The manager was asked for once, in front by the latest state; iOS's answer comes while the application
@@ -1014,4 +1001,53 @@ struct BluetoothSessionTests {
 /// The owner's leave, as the application makes it: a call of its own thread, whatever the session is doing.
 private func submitLeave(_ rig: SessionRig) {
     rig.session.update(enabled: true, running: true, booted: false, foreground: false)
+}
+
+/// Whether the thread with this Mach port is blocked in the kernel, as a thread is that waits for a lock.
+private func isBlocked(_ thread: mach_port_t) -> Bool {
+    var info = thread_basic_info()
+    var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size)
+    let status = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+        }
+    }
+    return status == KERN_SUCCESS && info.run_state == TH_STATE_WAITING
+}
+
+/// From inside a call of the gate: a thread of the owner's makes its leave, and the call goes on only once that
+/// thread waits for the lock the call holds. A thread that the host starts late, or stops on its way, would
+/// otherwise find the call over, and the scan that the latest state allowed already started. The leave cannot land
+/// before the call that the latest state allowed has returned: `order` says whether it did, and `landed` is
+/// signalled once it has. The wait ends at once when the leave lands, and after ten seconds when it neither lands
+/// nor waits.
+private func leaveInsideTheCall(_ rig: SessionRig, order: SessionLocked<[String]>, landed: DispatchSemaphore) {
+    let thread = SessionLocked<mach_port_t>(mach_port_t(MACH_PORT_NULL))
+    let begun = DispatchSemaphore(value: 0)
+    rig.atNextOwnerClockRead.value = {
+        thread.value = mach_thread_self()
+        begun.signal()
+    }
+    Thread.detachNewThread {
+        submitLeave(rig)
+        order.modify { $0.append("leave submitted") }
+        landed.signal()
+    }
+    var outcome = "leave did not wait for the call"
+    if begun.wait(timeout: .now() + 10) == .success {
+        let limit = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < limit {
+            if order.value.contains("leave submitted") {
+                outcome = "leave landed inside the call"
+                break
+            }
+            if isBlocked(thread.value) {
+                outcome = "call ended"
+                break
+            }
+            sched_yield()
+        }
+        mach_port_deallocate(mach_task_self_, thread.value)
+    }
+    order.modify { $0.append(outcome) }
 }
