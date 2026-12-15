@@ -180,10 +180,15 @@ def check_filesystem(device: Path) -> bool:
             try:
                 checked_geometry(device)
             except (RuntimeError, ValueError) as error:
-                raise DiskUnreadable(str(error)) from error
+                print(f"Kernarium: data disk check refused: {error}", flush=True)
+                raise RuntimeError(REPAIR_MESSAGE) from error
             unfinished = probe_layout(device)
         run("blockdev", "--setrw", str(device), timeout=15)
-    except (DiskUnreadable, OSError, subprocess.SubprocessError) as error:
+    except DiskUnreadable:
+        # A read that kept failing says nothing about the filesystem: the app is told the disk
+        # is unreadable, not that it needs repair.
+        raise
+    except (OSError, subprocess.SubprocessError) as error:
         print(f"Kernarium: data disk check refused: {error}", flush=True)
         raise RuntimeError(REPAIR_MESSAGE) from error
 

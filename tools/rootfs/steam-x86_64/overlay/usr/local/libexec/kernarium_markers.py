@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 
 STEAM_PROGRESS = Path("/run/kernarium-steam-progress")
 # Unlike the notifications above, which the path unit consumes when it reports them, this
@@ -38,6 +39,9 @@ BOOT_ERRORS = DISK_ERRORS + STEAM_ERRORS
 # A record's payload, its leading word included, is at most this long (the app drops more).
 MAX_PAYLOAD = 64
 RECORD_WORD = "DECKARIUM "
+# A run that could not write to the console waits this long before it ends: the path unit starts
+# it again at once for what it left, so this is the pace of the retries.
+RETRY_PAUSE_SECONDS = 5
 # Two counts, each one to ten digits, are the most a status line carries.
 MAX_COUNT_DIGITS = 10
 STATUS_LINE = re.compile(
@@ -48,13 +52,22 @@ STATUS_LINE = re.compile(
 )
 
 
-def emit(record: str, fd: int = 1) -> None:
-    # One tty write keeps the delimiters and payload together. Ordinary
-    # console lines, including an unterminated prompt, need no coordination.
+def emit(record: str, fd: int = 1) -> bool:
+    """Write the record to the console, and say whether all of it went.
+
+    One tty write keeps the delimiters and payload together. Ordinary console lines, including an
+    unterminated prompt, need no coordination.
+    """
+    data = b"\x1e" + RECORD_WORD.encode("ascii") + record.encode("ascii") + b"\x1f"
     try:
-        os.write(fd, b"\x1e" + RECORD_WORD.encode("ascii") + record.encode("ascii") + b"\x1f")
+        written = os.write(fd, data)
     except OSError as error:
         print(f"Kernarium: could not write progress marker: {error}", file=sys.stderr, flush=True)
+        return False
+    if written != len(data):
+        print("Kernarium: a progress marker was only partly written", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def status_record(data: bytes) -> str | None:
@@ -104,17 +117,22 @@ def take_status(directory: int) -> str | None:
     The file is moved aside first, so that one the session writes meanwhile is a new file for
     the path unit's next run. It is then opened without following a link or waiting for a writer
     and must be a small regular file, so a link, a pipe, a directory or a large file is dropped,
-    never read. Whatever it was, it is gone afterwards: a file left behind would start this
-    service again at once, with the unit's rate limits off.
+    never read. Whatever is not a valid status is gone afterwards: a file left behind would start
+    this service again at once, with the unit's rate limits off. A valid one stays aside until the
+    caller has told it, so that a console that could not take it is asked again; a status the
+    session writes meanwhile replaces it.
     """
-    discard(directory, STATUS_READING)
-    try:
-        os.rename(STEAM_STATUS, STATUS_READING, src_dir_fd=directory, dst_dir_fd=directory)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        print(f"Kernarium: could not take {STEAM_STATUS}: {error}", file=sys.stderr, flush=True)
-        discard(directory, STEAM_STATUS)
+    if _exists(directory, STEAM_STATUS):
+        discard(directory, STATUS_READING)
+        try:
+            os.rename(STEAM_STATUS, STATUS_READING, src_dir_fd=directory, dst_dir_fd=directory)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            print(f"Kernarium: could not take {STEAM_STATUS}: {error}", file=sys.stderr, flush=True)
+            discard(directory, STEAM_STATUS)
+            return None
+    elif not _exists(directory, STATUS_READING):
         return None
     try:
         descriptor = os.open(STATUS_READING, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
@@ -124,45 +142,57 @@ def take_status(directory: int) -> str | None:
         return None
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PAYLOAD:
-            return None
-        return status_record(os.read(descriptor, MAX_PAYLOAD + 1))
+        record = None
+        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_PAYLOAD:
+            record = status_record(os.read(descriptor, MAX_PAYLOAD + 1))
     except OSError:
-        return None
+        record = None
     finally:
         os.close(descriptor)
+    if record is None:
         discard(directory, STATUS_READING)
+    return record
 
 
-def take_marker(directory: int, name: str) -> bool:
-    """Remove the marker `name` and say whether it was there and is gone."""
+def report_marker(directory: int, name: str, record: str) -> bool:
+    """Tell the marker `name` if it is there, and remove it once all of the record was written.
+
+    False means the marker is still there, for another run.
+    """
     if not _exists(directory, name):
+        return True
+    if not emit(record):
         return False
     discard(directory, name)
     return not _exists(directory, name)
 
 
-def pending_steam_progress(directory: Path = STEAM_PROGRESS) -> None:
+def pending_steam_progress(directory: Path = STEAM_PROGRESS) -> bool:
     """Report what the session left: its start, then its latest status, then its readiness.
 
     Nothing is reported after readiness: a status that is waiting with it is dropped. If
     readiness arrives after this sample, it is left for the path unit's next activation
-    (readiness already pending implies start was queued).
+    (readiness already pending implies start was queued). What the console could not take stays
+    where it is, and the answer is False.
     """
     try:
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as error:
         print(f"Kernarium: could not open {directory}: {error}", file=sys.stderr, flush=True)
-        return
+        return True
     try:
         ready = _exists(descriptor, STEAM_READY)
-        if take_marker(descriptor, STEAM_STARTING):
-            emit(f"stage {STEAM_STARTING}")
+        if not report_marker(descriptor, STEAM_STARTING, f"stage {STEAM_STARTING}"):
+            return False
         status = take_status(descriptor)
-        if status is not None and not ready:
-            emit(status)
-        if ready and take_marker(descriptor, STEAM_READY):
-            emit(f"stage {STEAM_READY}")
+        if status is not None:
+            if ready:
+                discard(descriptor, STATUS_READING)
+            elif emit(status):
+                discard(descriptor, STATUS_READING)
+            else:
+                return False
+        return not ready or report_marker(descriptor, STEAM_READY, f"stage {STEAM_READY}")
     finally:
         os.close(descriptor)
 
@@ -175,5 +205,10 @@ def _exists(directory: int, name: str) -> bool:
     return True
 
 
+def main() -> None:
+    if not pending_steam_progress(STEAM_PROGRESS):
+        time.sleep(RETRY_PAUSE_SECONDS)
+
+
 if __name__ == "__main__":
-    pending_steam_progress()
+    main()

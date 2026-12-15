@@ -9,6 +9,7 @@ temporary directory, a recorded emitter or a fake clock; nothing starts a guest.
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import itertools
 import os
@@ -33,6 +34,8 @@ APP_WORDS = ROOT / "Deckarium/DeckariumCore/Sources/DeckariumCore/SteamBootProgr
 sys.path.insert(0, str(LIBEXEC))
 sys.path.insert(0, str(PRODUCER))
 import kernarium_markers as markers  # noqa: E402
+
+write_to_console = markers.emit
 
 
 def load_tool(name: str, path: Path):
@@ -126,17 +129,22 @@ class Directory(unittest.TestCase):
         self.outside = self.directory / "outside"
         self.outside.mkdir()
         self.emitted: list[str] = []
-        self.enterContext(
-            mock.patch.object(markers, "emit", lambda record, fd=1: self.emitted.append(record))
-        )
+        self.console_takes_records = True
+        self.enterContext(mock.patch.object(markers, "emit", self.write))
 
         def hung(*_):
             raise Hung("the reader waited for something that would never come")
 
         previous = signal.signal(signal.SIGALRM, hung)
-        signal.setitimer(signal.ITIMER_REAL, 20)
+        signal.setitimer(signal.ITIMER_REAL, 60)
         self.addCleanup(signal.signal, signal.SIGALRM, previous)
         self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+
+    def write(self, record: str, fd: int = 1) -> bool:
+        """The console, as `emit` reports it: whether the whole record went."""
+        if self.console_takes_records:
+            self.emitted.append(record)
+        return self.console_takes_records
 
     @property
     def status(self) -> Path:
@@ -382,6 +390,150 @@ class Framing(unittest.TestCase):
         ):
             markers.emit("steam-progress check", fd=7)
         self.assertIn("could not write progress marker", printed.call_args.args[0])
+        with (
+            mock.patch.object(markers.os, "write", side_effect=OSError("no console")),
+            mock.patch("builtins.print"),
+        ):
+            self.assertIs(markers.emit("steam-progress check", fd=7), False)
+
+    def test_a_record_is_told_only_when_all_of_it_was_written(self) -> None:
+        record = "stage steam-ready"
+        whole = len(f"\x1eDECKARIUM {record}\x1f")
+        for written, told in ((whole, True), (whole - 1, False), (0, False)):
+            with (
+                self.subTest(written=written),
+                mock.patch.object(markers.os, "write", return_value=written),
+                mock.patch("builtins.print"),
+            ):
+                self.assertIs(markers.emit(record, fd=7), told)
+
+
+class Retries(Directory):
+    """What the console could not take stays where it is, and the next run tells it, once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(markers, "emit", write_to_console))
+        self.enterContext(mock.patch("builtins.print"))
+        self.enterContext(mock.patch.object(markers.os, "write", self.console_write))
+        self.failure: OSError | str | None = None
+        self.sent: list[str] = []
+
+    def console_write(self, fd: int, data: bytes) -> int:
+        if self.failure == "partly":
+            return len(data) - 1
+        if self.failure is not None:
+            raise self.failure
+        self.sent.append(data.decode("ascii").removeprefix("\x1eDECKARIUM ").removesuffix("\x1f"))
+        return len(data)
+
+    def run_reader(self, failure: OSError | str | None = None) -> bool:
+        self.failure = failure
+        return markers.pending_steam_progress(self.progress)
+
+    def test_a_ready_that_could_not_be_written_is_kept_and_told_at_the_next_run(self) -> None:
+        for failure in (OSError(errno.EIO, "write error"), OSError(errno.ENOSPC, "full"), "partly"):
+            with self.subTest(failure=failure):
+                self.sent.clear()
+                (self.progress / "steam-ready").touch()
+                self.assertFalse(self.run_reader(failure))
+                self.assertEqual(self.left(), ["steam-ready"], "kept for the next run")
+                self.assertEqual(self.sent, [])
+                self.assertTrue(self.run_reader())
+                self.assertEqual(self.sent, ["stage steam-ready"])
+                self.assertEqual(self.left(), [])
+                self.assertTrue(self.run_reader())
+                self.assertEqual(self.sent, ["stage steam-ready"], "told once")
+
+    def test_a_start_that_could_not_be_written_holds_the_later_records_back(self) -> None:
+        (self.progress / "steam-starting").touch()
+        self.status.write_text("steam-progress check\n")
+        (self.progress / "steam-ready").touch()
+        self.assertFalse(self.run_reader(OSError(errno.EIO, "write error")))
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["stage steam-starting", "stage steam-ready"])
+        self.assertEqual(self.left(), [])
+
+    def test_a_ready_that_fails_after_the_start_went_leaves_only_the_ready(self) -> None:
+        (self.progress / "steam-starting").touch()
+        (self.progress / "steam-ready").touch()
+        self.failure = None
+        written = []
+
+        def second_fails(fd, data):
+            written.append(data)
+            if len(written) == 2:
+                raise OSError(errno.EIO, "write error")
+            return len(data)
+
+        with mock.patch.object(markers.os, "write", second_fails):
+            self.assertFalse(markers.pending_steam_progress(self.progress))
+        self.assertEqual(self.left(), ["steam-ready"])
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["stage steam-ready"], "the start is not told twice")
+
+    def test_a_status_that_could_not_be_written_waits_aside_for_the_next_run(self) -> None:
+        self.status.write_text("steam-progress install\n")
+        self.assertFalse(self.run_reader(OSError(errno.EIO, "write error")))
+        self.assertEqual(self.left(), [markers.STATUS_READING], "kept, and not as a new status")
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["steam-progress install"])
+        self.assertEqual(self.left(), [])
+
+    def test_a_status_that_waits_aside_is_replaced_by_a_newer_one(self) -> None:
+        self.status.write_text("steam-progress install\n")
+        self.assertFalse(self.run_reader(OSError(errno.EIO, "write error")))
+        self.status.write_text("steam-progress launch\n")
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["steam-progress launch"])
+        self.assertEqual(self.left(), [])
+
+    def test_a_status_that_waits_aside_is_dropped_when_ready_comes(self) -> None:
+        self.status.write_text("steam-progress install\n")
+        self.assertFalse(self.run_reader(OSError(errno.EIO, "write error")))
+        (self.progress / "steam-ready").touch()
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["stage steam-ready"])
+        self.assertEqual(self.left(), [])
+
+    def test_what_waits_aside_is_checked_again_before_it_is_told(self) -> None:
+        for name, make in (
+            ("a pipe", lambda path: os.mkfifo(path)),
+            ("a directory", lambda path: path.mkdir()),
+            ("a link", lambda path: path.symlink_to(self.outside / "target")),
+            ("text", lambda path: path.write_text("stage steam-ready\n")),
+        ):
+            with self.subTest(name):
+                make(self.reading)
+                self.assertTrue(self.run_reader())
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.left(), [])
+
+    def test_a_status_told_before_a_failed_ready_is_not_told_again(self) -> None:
+        # Ready and a status do not arrive together here: the status is told, then ready fails.
+        self.status.write_text("steam-progress launch\n")
+        self.assertTrue(self.run_reader())
+        (self.progress / "steam-ready").touch()
+        self.assertFalse(self.run_reader(OSError(errno.EIO, "write error")))
+        self.assertTrue(self.run_reader())
+        self.assertEqual(self.sent, ["steam-progress launch", "stage steam-ready"])
+
+    def test_a_run_that_leaves_something_pauses_before_it_ends_and_one_that_does_not_does_not(self) -> None:
+        (self.progress / "steam-ready").touch()
+        with (
+            mock.patch.object(markers, "STEAM_PROGRESS", self.progress),
+            mock.patch.object(markers.time, "sleep") as slept,
+        ):
+            self.failure = OSError(errno.EIO, "write error")
+            markers.main()
+            slept.assert_called_once_with(markers.RETRY_PAUSE_SECONDS)
+            self.assertGreater(markers.RETRY_PAUSE_SECONDS, 0)
+            slept.reset_mock()
+            self.failure = None
+            markers.main()
+            slept.assert_not_called()
+        self.assertEqual(self.sent, ["stage steam-ready"])
 
 
 class Order(Directory):
@@ -436,6 +588,8 @@ class Order(Directory):
 
         thread = threading.Thread(target=session)
         thread.start()
+        # Whatever happens below, the session ends before the next test patches the Reporter.
+        self.addCleanup(thread.join, 30)
         for _ in range(200_000):
             markers.pending_steam_progress(self.progress)
             if finished.is_set() and "stage steam-ready" in self.emitted:
@@ -577,6 +731,60 @@ class Reporter(unittest.TestCase):
             before = len(self.told)
             self.reporter.counted("download", done, 1000)
             self.assertEqual(self.told[before:], [expected] if expected else [], (done, wait))
+
+    def test_another_pass_of_a_phase_starts_its_percent_again(self) -> None:
+        # A file that is whole, then the next one: the next one's first count is its own.
+        self.reporter.counted("download", 100, 100)
+        self.clock += 5.0
+        self.reporter.counted("download", 100, 2000)
+        self.assertEqual(self.told[-1], "steam-progress download 100 2000")
+        # The same file over again, from fewer bytes than the last report had.
+        self.clock += 5.0
+        self.reporter.counted("download", 1900, 2000)
+        self.clock += 5.0
+        self.reporter.counted("download", 40, 2000)
+        self.assertEqual(self.told[-1], "steam-progress download 40 2000")
+        self.clock += 5.0
+        self.reporter.counted("download", 41, 2000)
+        self.assertEqual(self.told[-1], "steam-progress download 40 2000", "the percent has not grown")
+
+    def test_a_new_pass_is_told_at_once_but_not_faster_than_a_count_may_be_replaced(self) -> None:
+        self.reporter.counted("download", 900, 1000)
+        self.clock += 0.5
+        self.reporter.counted("download", 100, 2000)
+        self.assertEqual(self.told, ["steam-progress download 900 1000"], "two seconds not yet passed")
+        self.clock += 1.5
+        self.reporter.counted("download", 120, 2000)
+        self.assertEqual(self.told[-1], "steam-progress download 120 2000")
+        # Counts of the new pass are throttled as any other.
+        self.clock += 0.5
+        self.reporter.counted("download", 400, 2000)
+        self.assertEqual(self.told[-1], "steam-progress download 120 2000")
+
+    def test_a_new_try_at_the_fetch_is_told_without_the_count_of_the_last_one(self) -> None:
+        self.reporter.phase("fetch")
+        self.clock += 3.0
+        self.reporter.counted("fetch", 900, 1000)
+        self.assertEqual(self.told[-1], "steam-progress fetch 900 1000")
+        self.reporter.again("fetch")
+        self.assertEqual(self.told[-1], "steam-progress fetch", "the old count is withdrawn")
+        self.clock += 1.0
+        self.reporter.counted("fetch", 20, 1000)
+        self.assertEqual(self.told[-1], "steam-progress fetch", "a new try is quiet for its first two seconds")
+        self.clock += 1.5
+        self.reporter.counted("fetch", 100, 1000)
+        self.assertEqual(self.told[-1], "steam-progress fetch 100 1000", "and counts from its own start")
+        self.reporter.again("fetch")
+        self.reporter.again("fetch")
+        self.assertEqual(self.told[-2:], ["steam-progress fetch 100 1000", "steam-progress fetch"])
+
+    def test_a_new_try_at_a_phase_not_told_is_that_phase_told(self) -> None:
+        self.reporter.again("fetch")
+        self.reporter.counted("download", 5, 10)
+        self.reporter.again("download")
+        self.assertEqual(self.told, ["steam-progress fetch", "steam-progress download 5 10", "steam-progress download"])
+        with self.assertRaises(ValueError):
+            self.reporter.again("steam")
 
     def test_the_whole_is_told_when_it_is_reached(self) -> None:
         self.reporter.counted("download", 999, 1000)

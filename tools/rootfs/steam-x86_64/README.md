@@ -269,12 +269,17 @@ directory, replaced atomically; `kernarium_markers.py`, run as root by a path
 unit, turns it into a record. The directory belongs to the session user, so the
 reader takes the file by rename, opens it without following a link, and
 accepts only a regular file of at most 64 bytes that names one of the allowed
-phases or session reasons. Whatever it finds is gone afterwards, and a status
-that waits together with `steam-ready` is dropped. The reader's units lift the
-start and trigger limits, so quick changes cannot rate-limit away
-`steam-ready`. The session writes nothing after readiness. The app lists the
-same phases and reasons (`SteamBootProgress.swift`); a tooling test keeps the
-lists equal.
+phases or session reasons. Whatever it finds is gone afterwards once it has been
+written to the console whole, and a status that waits together with
+`steam-ready` is dropped. A record the console could not take stays where it
+is, and the reader's next run, a few seconds later, writes it again. The
+session queues `steam-starting` and `steam-ready` in that order and writes a
+marker the filesystem refused again with a growing pause. The reader's units
+lift the start and trigger limits, so quick changes cannot rate-limit away
+`steam-ready`. The session writes nothing after readiness. A new try at the
+installer fetch and each download pass start their counts again. The app lists
+the same phases and reasons (`SteamBootProgress.swift`); a tooling test keeps
+the lists equal.
 
 ## Video decode
 

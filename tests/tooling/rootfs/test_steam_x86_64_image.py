@@ -2083,6 +2083,121 @@ class SessionLauncher(unittest.TestCase):
                 self.assertEqual([line for _, line in self.told], told)
                 (self.progress / "steam-status").unlink(missing_ok=True)
 
+    def test_a_fetch_tried_again_never_shows_the_count_of_the_try_before(self) -> None:
+        self.client.unlink()
+        reporter = session_launcher.Reporter(self.progress)
+        tries = []
+
+        def attempt(reporter, deadline, high_water):
+            tries.append(self.clock)
+            self.clock += 5
+            if len(tries) == 1:
+                reporter.counted("fetch", 900, 1000)
+                return session_launcher.FETCH_SERVER, deadline, 900
+            reporter.counted("fetch", 100, 1000)
+            self.place_client()
+            return 0, deadline, high_water
+
+        with mock.patch.object(session_launcher, "fetch_attempt", attempt):
+            self.assertEqual(session_launcher.await_client(self.client, reporter), 0)
+        self.assertEqual(
+            [line for _, line in self.told],
+            [
+                "steam-progress fetch",
+                "steam-progress fetch 900 1000",
+                "steam-progress fetch",
+                "steam-progress fetch 100 1000",
+            ],
+            "the second try's 10% is not shown as the first one's 90%",
+        )
+
+    def test_a_download_pass_after_another_starts_its_percent_again(self) -> None:
+        reporter = session_launcher.Reporter(self.progress)
+        for line in ("Downloading update (100 of 100 KB)", "Downloading update (100 of 2000 KB)"):
+            self.clock += 5
+            session_launcher.tell(reporter, session_launcher.classify(line))
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress download 102400 102400", "steam-progress download 102400 2048000"],
+        )
+
+    def refusing_markers(self, failures: dict[str, int | None]) -> list[tuple[float, str, bool]]:
+        """The filesystem refuses the marker of each stage in `failures`, that many times (None: always).
+
+        Returns the list the attempts are appended to: the time, the stage and whether it failed.
+        """
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        attempts: list[tuple[float, str, bool]] = []
+        touch = Path.touch
+
+        def refusing(path, *arguments, **options):
+            stage = path.name
+            if path.parent != self.progress or stage not in failures:
+                return touch(path, *arguments, **options)
+            refused = failures[stage] is None or failures[stage] > 0
+            attempts.append((self.clock, stage, refused))
+            if not refused:
+                return touch(path, *arguments, **options)
+            if failures[stage] is not None:
+                failures[stage] -= 1
+            raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+        self.enterContext(mock.patch.object(Path, "touch", refusing))
+        return attempts
+
+    def test_a_stage_that_could_not_be_queued_is_queued_again_after_a_growing_pause(self) -> None:
+        attempts = self.refusing_markers({"steam-ready": 4})
+        self.runs = [{"visible_after": 1, "polls": 80, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        ready = [when for when, stage, _ in attempts if stage == "steam-ready"]
+        self.assertEqual(len(ready), 5, "four failures, then the marker")
+        self.assertEqual(
+            [round(later - earlier, 1) for earlier, later in zip(ready, ready[1:], strict=False)],
+            [1.0, 2.0, 4.0, 8.0],
+            "the pause doubles",
+        )
+        self.assertTrue((self.progress / "steam-ready").exists())
+
+    def test_a_stage_that_never_gets_queued_is_not_asked_in_a_tight_loop(self) -> None:
+        attempts = self.refusing_markers({"steam-ready": None})
+        # Two hundred polls of half a second: a hundred seconds of a client that stays up.
+        self.runs = [{"visible_after": 1, "polls": 200, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0, "the session goes on without it")
+        times = [when for when, _, _ in attempts]
+        gaps = [round(later - earlier, 1) for earlier, later in zip(times, times[1:], strict=False)]
+        self.assertGreaterEqual(len(times), 7, "it is asked again")
+        self.assertLess(len(times), 10, "but not at every poll")
+        self.assertEqual(gaps[:6], [1.0, 2.0, 4.0, 8.0, 16.0, session_launcher.STAGE_RETRY_LONGEST])
+        self.assertLessEqual(max(gaps), session_launcher.STAGE_RETRY_LONGEST + 0.5)
+        self.assertFalse((self.progress / "steam-ready").exists())
+
+    def test_the_stages_are_never_queued_out_of_order(self) -> None:
+        attempts = self.refusing_markers({"steam-starting": 1, "steam-ready": 0})
+        self.runs = [{"visible_after": 1, "polls": 8, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [(stage, refused) for _, stage, refused in attempts],
+            [("steam-starting", True), ("steam-starting", False), ("steam-ready", False)],
+            "ready is not queued while the start is waiting",
+        )
+
+    def test_a_client_that_cannot_be_started_is_told_as_failed(self) -> None:
+        with (
+            mock.patch.object(session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")),
+            self.assertRaises(OSError),
+        ):
+            session_launcher.main()
+        self.assertEqual(self.told[-1][1], "boot-error failed")
+
+    def test_an_installer_that_cannot_be_started_is_told_as_failed(self) -> None:
+        self.client.unlink()
+        with (
+            mock.patch.object(session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")),
+            self.assertRaises(OSError),
+        ):
+            session_launcher.main()
+        self.assertEqual([line for _, line in self.told], ["steam-progress fetch", "boot-error failed"])
+
     def test_an_installer_fetch_that_ends_for_no_known_reason_is_told_as_failed(self) -> None:
         self.client.unlink()
         with mock.patch.object(session_launcher, "fetch_attempt", return_value=(99, 900, 0)):
@@ -4110,6 +4225,92 @@ class DiskGrowth(unittest.TestCase):
                 self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
                 self.bind_var.assert_not_called()
                 self.bind_homes.assert_not_called()
+
+    def refused_through_main(self) -> list[str]:
+        """`main` on this disk: what it told the app. The boot of the refusal target is stubbed."""
+        self.frames.reset_mock()
+        with (
+            mock.patch.object(storage, "boot_refusal") as refused,
+            mock.patch.object(storage.time, "sleep"),
+        ):
+            storage.main()
+        refused.assert_called_once_with()
+        return self.marks()
+
+    def test_the_reason_the_app_is_told_is_the_one_the_real_probe_found(self) -> None:
+        # Through `main` and the real layout checks: an injected exception would skip the probe.
+        text_read = Path.read_text
+        looked = os.lstat
+
+        def unreadable_text(path, *arguments, **options):
+            if path == self.layout:
+                raise OSError(errno.EIO, "Input/output error")
+            return text_read(path, *arguments, **options)
+
+        def unreadable_lookup(path, *arguments, **options):
+            if str(path) == str(self.layout):
+                raise OSError(errno.EIO, "Input/output error")
+            return looked(path, *arguments, **options)
+
+        for name, layout, reason in (
+            ("layout 1", "1\n", "old-disk"),
+            ("layout 2", "2\n", "old-disk"),
+            ("a newer layout", f"{storage.DATA_LAYOUT + 1}\n", "newer-disk"),
+            ("another layout", "3x\n", "disk-repair"),
+            ("malformed text", "bad\n", "disk-repair"),
+            ("an empty record", "", "disk-repair"),
+        ):
+            with self.subTest(name):
+                self.layout.write_text(layout)
+                self.mountinfo.write_text("")
+                self.assertEqual(
+                    self.refused_through_main(),
+                    ["DECKARIUM disk-growth refused", f"DECKARIUM boot-error {reason}"],
+                )
+        for name, patched in (
+            ("a read that fails for good", mock.patch.object(Path, "read_text", unreadable_text)),
+            ("a lookup that fails for good", mock.patch.object(storage.os, "lstat", unreadable_lookup)),
+        ):
+            with self.subTest(name), patched:
+                self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+                self.mountinfo.write_text("")
+                self.assertEqual(
+                    self.refused_through_main(),
+                    ["DECKARIUM disk-growth refused", "DECKARIUM boot-error disk-unreadable"],
+                    "a disk that cannot be read is not one that needs repair",
+                )
+                self.assertEqual(self.layout.read_bytes(), f"{storage.DATA_LAYOUT}\n".encode())
+
+    def test_a_filesystem_the_partition_cannot_hold_still_needs_repair(self) -> None:
+        self.capacity -= self.block_size
+        self.assertEqual(
+            self.refused_through_main(),
+            ["DECKARIUM disk-growth refused", "DECKARIUM boot-error disk-repair"],
+        )
+
+    def test_a_probe_read_that_stops_is_not_taken_for_a_damaged_filesystem(self) -> None:
+        text_read = Path.read_text
+        reads = []
+
+        def unreadable_text(path, *arguments, **options):
+            if path == self.layout:
+                reads.append(1)
+                raise OSError(errno.EIO, "Input/output error")
+            return text_read(path, *arguments, **options)
+
+        with (
+            mock.patch.object(Path, "read_text", unreadable_text),
+            mock.patch.object(storage.time, "sleep"),
+            self.assertRaises(storage.DiskUnreadable),
+        ):
+            storage.prepare()
+        self.assertEqual(len(reads), storage.LOOKUP_ATTEMPTS, "tried a few times, then stopped")
+        self.assertEqual(
+            [command[0] for command in self.commands],
+            ["blockdev", "blkid", "dumpe2fs", "blockdev", "mount", "umount"],
+            "the probe mount was undone; the device was never made writable or checked",
+        )
+        self.assertTrue(self.device_readonly)
 
     def test_refusal_preserves_an_existing_client_and_game_tree(self) -> None:
         old = self.data / "home/uml"

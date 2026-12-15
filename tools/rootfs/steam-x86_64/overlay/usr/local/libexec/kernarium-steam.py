@@ -68,6 +68,10 @@ APP_PHASES = {
 # Counted progress is told at most this often, and the installer's fetch only counts after this long, so
 # that a fetch that takes a moment never flashes a whole bar.
 STATUS_INTERVAL = 2.0
+# How long a stage marker that could not be written waits before it is written again, and the
+# longest it waits.
+STAGE_RETRY_FIRST = 1.0
+STAGE_RETRY_LONGEST = 30.0
 MAX_COUNT = 10**MAX_COUNT_DIGITS - 1
 
 
@@ -108,7 +112,9 @@ class Reporter:
         self.name: str | None = None
         self.entered = 0.0
         self.sent = 0.0
+        # The percent and the byte counts of the pass being told: None until it tells its first count.
         self.percent: int | None = None
+        self.pass_counts: tuple[int, int] | None = None
         self.closed = False
 
     def send(self, line: str) -> None:
@@ -128,6 +134,7 @@ class Reporter:
         self.name = name
         self.entered = time.monotonic()
         self.percent = None
+        self.pass_counts = None
 
     def phase(self, name: str) -> None:
         """Steam's setup is in this phase; a phase already told is not told again."""
@@ -136,6 +143,14 @@ class Reporter:
         if name != self.name:
             self.enter(name)
             self.send(f"steam-progress {name}")
+
+    def again(self, name: str) -> None:
+        """A new try at this phase begins: what the last try had counted no longer stands."""
+        if name != self.name:
+            self.phase(name)
+            return
+        self.enter(name)
+        self.send(f"steam-progress {name}")
 
     def counted(self, name: str, done: int, total: int) -> None:
         """Steam's setup is in this phase and has done `done` of `total` bytes of it."""
@@ -147,10 +162,16 @@ class Reporter:
         if name == "fetch" and time.monotonic() - self.entered < STATUS_INTERVAL:
             self.send("steam-progress fetch")
             return
+        if self.pass_counts is not None and (total != self.pass_counts[1] or done < self.pass_counts[0]):
+            # Another file, or the same one over again: its percent starts from where it is.
+            self.percent = None
+        self.pass_counts = (done, total)
         percent = done * 100 // total
-        if self.percent is not None and (
-            time.monotonic() - self.sent < STATUS_INTERVAL or (percent <= self.percent and done != total)
-        ):
+        # The first count of a pass is told at once, unless it would replace a count told a moment ago.
+        showing_count = self.line is not None and self.line.startswith(f"steam-progress {name} ")
+        if time.monotonic() - self.sent < STATUS_INTERVAL and (self.percent is not None or showing_count):
+            return
+        if self.percent is not None and percent <= self.percent and done != total:
             return
         self.send(f"steam-progress {name} {done} {total}")
         self.percent = percent
@@ -450,10 +471,39 @@ def stop_supervisor() -> None:
 
 
 def mark(stage: str) -> None:
-    try:
-        (STEAM_PROGRESS / stage).touch()
-    except OSError as error:
-        print(f"Kernarium: could not queue progress marker: {error}", file=sys.stderr, flush=True)
+    (STEAM_PROGRESS / stage).touch()
+
+
+class Stages:
+    """The stage markers the session leaves for the console bridge, each until it has been queued.
+
+    The stages are queued in the order they were given: a marker that could not be written holds
+    the later ones back, so the app never hears them out of order. It is tried again at the
+    session's next poll once its pause is over; the pause doubles each time up to
+    STAGE_RETRY_LONGEST, so a failing disk is never asked in a tight loop.
+    """
+
+    def __init__(self) -> None:
+        self.waiting: list[str] = []
+        self.not_before = 0.0
+        self.pause = STAGE_RETRY_FIRST
+
+    def queue(self, stage: str) -> None:
+        if stage not in self.waiting:
+            self.waiting.append(stage)
+
+    def flush(self) -> None:
+        while self.waiting and time.monotonic() >= self.not_before:
+            stage = self.waiting[0]
+            try:
+                mark(stage)
+            except OSError as error:
+                print(f"Kernarium: could not queue progress marker {stage}: {error}", file=sys.stderr, flush=True)
+                self.not_before = time.monotonic() + self.pause
+                self.pause = min(self.pause * 2, STAGE_RETRY_LONGEST)
+                return
+            self.waiting.pop(0)
+            self.pause = STAGE_RETRY_FIRST
 
 
 def mark_client(shown: bool) -> None:
@@ -537,7 +587,8 @@ def await_client(binary: Path, reporter: Reporter) -> int:
             # Keep the terminal state until the session is stopped.
             while True:
                 time.sleep(OFFLINE_RETRY_SECONDS)
-        reporter.phase("fetch")
+        # The next request starts from the first byte: what the last one had fetched is not shown.
+        reporter.again("fetch")
         time.sleep(OFFLINE_RETRY_SECONDS)
     return 0
 
@@ -590,6 +641,7 @@ def run_session() -> int:
     signals = (signal.SIGTERM, signal.SIGHUP)
     previous = [signal.getsignal(number) for number in signals]
     client = reader = startup = None
+    stages = Stages()
     unread = 0
     restarts = 0
     ready_reported = update_seen = keep_marker = False
@@ -598,9 +650,14 @@ def run_session() -> int:
         for number in signals:
             signal.signal(number, terminate)
         publish_supervisor()
-        mark("steam-starting")
+        stages.queue("steam-starting")
+        stages.flush()
         while restarts < 4:
-            code = await_client(steam / "steamrt64/steam", reporter)
+            try:
+                code = await_client(steam / "steamrt64/steam", reporter)
+            except OSError:
+                reporter.error("failed")
+                raise
             if code:
                 reporter.error("failed")
                 return code
@@ -611,7 +668,11 @@ def run_session() -> int:
             unread = reader.offset
             # Preserve unresolved repair from before launch, even across retries.
             keep_marker |= not marker_absent(marker)
-            client = start([STEAM_COMMAND, *options])
+            try:
+                client = start([STEAM_COMMAND, *options])
+            except OSError:
+                reporter.error("failed")
+                raise
             visible = False
             unparked_until = 0.0
 
@@ -624,6 +685,7 @@ def run_session() -> int:
                         tell(reporter, change)
 
             while True:
+                stages.flush()
                 take()
                 if client.poll() is not None:
                     take(final=True)
@@ -639,7 +701,8 @@ def run_session() -> int:
                     mark_client(True)
                     if first_visible:
                         reporter.close()
-                        mark("steam-ready")
+                        stages.queue("steam-ready")
+                        stages.flush()
                     unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
                 if visible and time.monotonic() < unparked_until:
                     try:
