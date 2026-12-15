@@ -29,6 +29,7 @@ import io
 import json
 import os
 import pathlib
+import plistlib  # noqa: E402
 import re
 import stat
 import subprocess
@@ -1541,6 +1542,7 @@ class ToolBoundaryTests(Scratch):
                     *extra,
                 ),
                 mock.patch.object(discard_bench.kernarium, "require_automation_app"),
+                mock.patch.object(discard_bench.kernarium, "require_launched_identifier"),
             ):
                 return discard_bench.main()
 
@@ -1690,6 +1692,118 @@ class ToolBoundaryTests(Scratch):
                     with self.assertRaises(Reached):
                         function([])
                 self.assertEqual(len(counts), 2)
+
+
+class LaunchedIdentifierTests(Scratch):
+    """A Kernarium runner that installs a supplied application checks that
+    the bundle's identifier is the one it launches, before it touches the
+    device: another identifier installs beside Kernarium and the run would
+    measure that one."""
+
+    OTHER = "org.example.Other"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.script = self.root / "script.sh"
+        self.script.write_text("#!/bin/sh\n")
+        self.artifacts = self.root / "artifacts"
+        self.app = self.root / "Kernarium.app"
+        self.app.mkdir()
+        self.campaign = next(iter(vk_cts.vulkan.apple_campaigns()))
+
+    def identify(self, identifier: str) -> None:
+        with (self.app / "Info.plist").open("wb") as stream:
+            plistlib.dump({"CFBundleIdentifier": identifier}, stream)
+
+    def runners(self) -> dict:
+        common = [
+            "--device",
+            DEVICE,
+            "--artifact-root",
+            str(self.artifacts),
+            "--app",
+            str(self.app),
+        ]
+
+        def run_workload():
+            return workload.main([*common, "--script", str(self.script)])
+
+        def bench():
+            with (
+                mock.patch.object(sys, "argv", ["tool", *common]),
+                mock.patch.object(discard_bench.kernarium, "require_automation_app"),
+            ):
+                return discard_bench.main()
+
+        def vulkan():
+            with mock.patch.object(vk_cts.sys, "platform", "darwin"):
+                return vk_cts.main([*common, "--campaign", self.campaign])
+
+        return {
+            "run_ios_device_workload.py": run_workload,
+            "run_ios_device_discard_bench.py": bench,
+            "run_ios_device_vk_cts.py": vulkan,
+        }
+
+    def test_an_app_of_another_identifier_is_refused_before_the_device_is_touched(self) -> None:
+        self.identify(self.OTHER)
+        for name, run in self.runners().items():
+            with (
+                self.subTest(tool=name),
+                mock.patch.object(reports, "preflight") as count,
+                mock.patch.object(ios_device, "device_redactor") as redactor,
+                mock.patch.object(subprocess, "run") as command,
+                mock.patch.object(subprocess, "Popen") as popen,
+                self.assertRaises(workload.kernarium.KernariumError) as caught,
+            ):
+                run()
+            self.assertIn(repr(self.OTHER), str(caught.exception))
+            self.assertIn(repr(workload.kernarium.BUNDLE_ID), str(caught.exception))
+            for touched in (count, redactor, command, popen):
+                touched.assert_not_called()
+            self.assertFalse(self.artifacts.exists())
+
+    def test_an_app_without_a_readable_identifier_is_refused_too(self) -> None:
+        (self.app / "Info.plist").write_text("not a property list")
+        for name, run in self.runners().items():
+            with (
+                self.subTest(tool=name),
+                mock.patch.object(reports, "preflight") as count,
+                self.assertRaisesRegex(workload.kernarium.KernariumError, "cannot read the Info"),
+            ):
+                run()
+            count.assert_not_called()
+
+    def test_the_app_the_runner_launches_goes_on_to_the_count(self) -> None:
+        self.identify(workload.kernarium.BUNDLE_ID)
+        for name, run in self.runners().items():
+            with (
+                self.subTest(tool=name),
+                mock.patch.object(ios_device, "device_redactor", return_value=None),
+                mock.patch.object(reports, "preflight", side_effect=Reached) as count,
+                self.assertRaises(Reached),
+            ):
+                run()
+            count.assert_called_once()
+
+    def test_a_run_without_an_app_checks_none(self) -> None:
+        # The application already on the device is the one launched.
+        (self.app / "Info.plist").write_text("not a property list")
+        with (
+            mock.patch.object(ios_device, "device_redactor", return_value=None),
+            mock.patch.object(reports, "preflight", side_effect=Reached),
+            self.assertRaises(Reached),
+        ):
+            workload.main(
+                [
+                    "--device",
+                    DEVICE,
+                    "--artifact-root",
+                    str(self.artifacts),
+                    "--script",
+                    str(self.script),
+                ]
+            )
 
 
 # --- every device runner calls the preflight ------------------------------
