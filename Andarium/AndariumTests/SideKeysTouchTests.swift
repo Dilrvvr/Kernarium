@@ -329,7 +329,7 @@ struct SideKeysTouchTests {
     }
 
     /// The tip points at Install APK exactly where Settings has the row: a
-    /// normal session of a runtime that installs apps. Recovery runs no adb,
+    /// normal session of a runtime that installs apps. Recovery installs none,
     /// and a runtime without the install has no row.
     @Test(arguments: [(true, StartMode.normal), (false, StartMode.normal), (true, StartMode.recovery)])
     func theTipPointsAtInstallApkOnlyWhereSettingsHasTheRow(_ installs: Bool, _ mode: StartMode) async throws {

@@ -1,15 +1,107 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#if FEEDBACK_MAIL
-
-import AndariumCore
 import Foundation
 
-/// The rules of `SendFeedbackStartLog.masked` that do not go by a name: the
-/// values the application knows, and the shapes of identifiers (an IPv6
-/// address, a UUID) that a line of the guest's output may carry whatever
-/// names it.
-nonisolated extension SendFeedbackStartLog {
+/// Masks identifying values and log shapes (serial numbers, ADB keys, hardware
+/// addresses, Bluetooth salts, IPv6 addresses and interface identifiers, UUIDs,
+/// time zones, and host container paths) from guest diagnostic text.
+public nonisolated enum GuestLogMasking {
+    /// The kernel arguments whose value is taken out, and what stands in its
+    /// place: the first line may be the end of one of them.
+    private static let sensitiveArguments: [(name: String, short: String, placeholder: String)] = [
+        ("androidboot.kernarium.adb_key", "adb_key", "<masked>"),
+        ("androidboot.kernarium.timezone", "timezone", "<time zone>"),
+    ]
+
+    /// `text` with what could tell an installation apart taken out, as well as
+    /// what the bug report takes out (`DiagnosticRedaction`). By the name that
+    /// carries a value:
+    /// - the value of every `adb_key=` assignment (the kernel echoes its command
+    ///   line, and the host's adb public key is on it), and of the same property
+    ///   printed as `[...adb_key]: [value]`;
+    /// - the value of `serialno=` and of the property `[...serialno]: [value]`
+    ///   (the runtime masks the first in the record; this is the same rule again,
+    ///   for a text that did not come from it);
+    /// - the value of `timezone=` and of the property `[...timezone]: [value]`,
+    ///   which tells the region the person is in, as `<time zone>`;
+    /// - the value in init's `Init cannot set 'NAME' to 'VALUE'`, whichever
+    ///   property it names (the properties come from the kernel's command line,
+    ///   and the reason after it stays);
+    /// - and, where the text begins in the middle of a line, the rest of an
+    ///   assignment that was cut, or of a key cut inside its value.
+    ///
+    /// By value, wherever the text has it (`identifiers`): the serial number,
+    /// the adb key, the hardware address in its colon, dash and plain spellings
+    /// and the interface identifier an IPv6 address derives from it, and the
+    /// time zone's name. By shape, whatever the value: any hardware address in
+    /// its colon spelling, any IPv6 address (`maskedIPv6`), any UUID (a
+    /// filesystem's, a container's), the application's own folders and the
+    /// person's home folder.
+    public static func masked(
+        _ text: String, containers: [String] = [], identifiers: GuestIdentifiers = .none
+    ) -> String {
+        let masked = "<masked>"
+        var result = maskedFirstLineFragment(text)
+        for (pattern, template) in [
+            (#"(adb_key=)\S*"#, "$1\(masked)"),
+            (#"(adb_key\]: \[)[^\]]*"#, "$1\(masked)"),
+            (#"(serialno=)\S*"#, "$1\(masked)"),
+            (#"(serialno\]: \[)[^\]]*"#, "$1\(masked)"),
+            (#"(timezone=)\S*"#, "$1<time zone>"),
+            (#"(timezone\]: \[)[^\]]*"#, "$1<time zone>"),
+            (#"(Init cannot set '[^']*' to ')[^']*(')"#, "$1\(masked)$2"),
+        ] {
+            result = result.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        }
+        result = maskedKnownValues(result, identifiers)
+        result = result.replacingOccurrences(
+            of: #"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b"#, with: "<address>", options: .regularExpression)
+        // The folders go first: a container's path ends in a UUID, which the
+        // rule for UUIDs would leave the rest of the path of.
+        result = DiagnosticRedaction.redact(result, containers: containers)
+        result = maskedIPv6(result)
+        result = maskedInterfaceIdentifiers(result, identifiers)
+        return maskedUUIDs(result)
+    }
+
+    /// A text cut at its start begins in the middle of a line. If the cut fell
+    /// inside the argument that carries a key or a time zone, what is left is
+    /// the name's tail and the value (`_key=AAAA...`), or the value's tail alone
+    /// (`AAAA...==`, `Tokyo`): the first word is masked in either case. A value's
+    /// tail is told from an ordinary word by what surrounds it: a key's tail
+    /// looks like base64 (eight characters or more with its padding) and is not
+    /// a plain word, and any other tail is one where the line goes on with
+    /// arguments of the kernel's command line. The log's own text always begins
+    /// at a whole line, so this is for a text that does not.
+    private static func maskedFirstLineFragment(_ text: String) -> String {
+        let end = text.firstIndex(where: { $0 == "\n" }) ?? text.endIndex
+        let line = text[..<end]
+        let wordEnd = line.firstIndex(where: { $0 == " " || $0 == "\t" }) ?? line.endIndex
+        let word = String(line[..<wordEnd])
+        let rest = text[wordEnd...]
+        // A key's tail looks like base64 and is not a plain word: it has a
+        // digit, a sign, or a capital after its first letter.
+        if word.count >= 8, word.range(of: #"^[A-Za-z0-9+/]+={0,2}$"#, options: .regularExpression) != nil,
+           word.contains(where: \.isNumber) || word.contains(where: { "+/=".contains($0) })
+            || word.dropFirst().contains(where: \.isUppercase) {
+            return "<masked>" + rest
+        }
+        if let equals = word.firstIndex(of: "=") {
+            let name = word[..<equals]
+            // A whole name is the ordinary rule's; a name's tail is a cut one.
+            for argument in sensitiveArguments where argument.name.hasSuffix(name) && !name.hasSuffix(argument.short) {
+                return String(word[...equals]) + argument.placeholder + rest
+            }
+            return text
+        }
+        // The tail of a value (`Tokyo`, `Aires`) in a line of the command line.
+        if word.range(of: #"^[A-Za-z0-9_/+.-]+$"#, options: .regularExpression) != nil,
+           rest.contains("androidboot.") {
+            return "<masked>" + rest
+        }
+        return text
+    }
+
     private static func escaped(_ text: String) -> String { NSRegularExpression.escapedPattern(for: text) }
 
     // MARK: By value
@@ -21,7 +113,7 @@ nonisolated extension SendFeedbackStartLog {
     /// bytes, and as base64 or base64url of the 32 bytes; a time zone's name (one with a `/`: `UTC` is too
     /// short a word to take out of a text), and the hardware addresses in every
     /// spelling a log writes them in (`addressSpellings`), in either case.
-    static func maskedKnownValues(_ text: String, _ identifiers: GuestIdentifiers) -> String {
+    private static func maskedKnownValues(_ text: String, _ identifiers: GuestIdentifiers) -> String {
         var result = text
         if let key = identifiers.adbKey, key.utf8.count >= 8 {
             result = result.replacingOccurrences(of: key, with: "<masked>")
@@ -102,7 +194,7 @@ nonisolated extension SendFeedbackStartLog {
     /// the halves) in any spelling of its hextets (leading zeros or none, either
     /// case): `maskedIPv6` has taken the whole address, and this takes what
     /// stands without its prefix.
-    static func maskedInterfaceIdentifiers(_ text: String, _ identifiers: GuestIdentifiers) -> String {
+    private static func maskedInterfaceIdentifiers(_ text: String, _ identifiers: GuestIdentifiers) -> String {
         var result = text
         for address in identifiers.hardwareAddresses where address.count == 6 {
             let identifier = [address[0] ^ 0x02, address[1], address[2], 0xFF, 0xFE, address[3], address[4], address[5]]
@@ -121,7 +213,7 @@ nonisolated extension SendFeedbackStartLog {
 
     /// Every UUID, in either case: a filesystem's (mke2fs and the kernel print
     /// it when a disk is made and mounted) and a container's.
-    static func maskedUUIDs(_ text: String) -> String {
+    private static func maskedUUIDs(_ text: String) -> String {
         text.replacingOccurrences(
             of: "(?<![0-9A-Za-z])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Za-z])",
             with: "<uuid>", options: .regularExpression)
@@ -142,7 +234,7 @@ nonisolated extension SendFeedbackStartLog {
     /// IPv4 addresses with or without a port and ordinary hexadecimal numbers
     /// are none. Punctuation that ends a sentence after an address is not part
     /// of it.
-    static func maskedIPv6(_ text: String) -> String {
+    private static func maskedIPv6(_ text: String) -> String {
         guard text.contains(":") else { return text }
         let scalars = Array(text.unicodeScalars)
         var output = String.UnicodeScalarView()
@@ -242,5 +334,3 @@ nonisolated extension SendFeedbackStartLog {
         return all.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] }
     }
 }
-
-#endif

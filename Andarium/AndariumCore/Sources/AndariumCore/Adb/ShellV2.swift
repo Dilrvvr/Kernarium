@@ -163,9 +163,9 @@ extension AdbConnection {
     /// bytes of either stream is an error: this is for short commands.
     @discardableResult
     public func runShell(
-        _ command: String, limit: Int = 1 << 20, onOutput: ((Data) -> Void)? = nil
+        _ command: String, limit: Int = 1 << 20, onOutput: ((Data) -> Void)? = nil, sent: (() -> Void)? = nil
     ) throws -> ShellResult {
-        let stream = try open(Self.shellService(command))
+        let stream = try open(Self.shellService(command), sent: sent)
         defer { stream.close() }
         var decoder = ShellV2Decoder()
         var result = ShellResult()

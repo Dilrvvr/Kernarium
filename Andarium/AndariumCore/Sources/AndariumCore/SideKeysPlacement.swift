@@ -39,8 +39,10 @@ public enum ClosedKeysPlacement {
     }
 }
 
-/// The open keys: Power and the volume rocker, and beside them Settings and
-/// Back and Home, as one group beside the edge.
+/// The open keys: Power and the volume rocker, and Settings. In Android
+/// Settings and Back and Home are a second column beside them; in Recovery,
+/// which has neither Back nor Home, Settings is the fourth key of the same
+/// column, as it is on the cover's rail.
 public enum OpenKeysPlacement {
     public static let keyWidth: CGFloat = 52
     public static let keyHeight: CGFloat = 62
@@ -48,24 +50,31 @@ public enum OpenKeysPlacement {
     public static let columnGap: CGFloat = 8
     /// The room between the group and the edge.
     public static let edgeGap: CGFloat = 8
-    /// The least distance of the group's centre from the foot of the frame, and
-    /// from its top below the clearance.
-    public static let verticalKeep: CGFloat = 118
 
-    /// The group: a column of Power, then the rocker (two keys), and in Android
-    /// a second column of Settings and Back and Home beside it.
+    /// The group: in Recovery one column of Power, the rocker (two keys) and
+    /// Settings; in Android the column of Power and the rocker, and a second
+    /// column of Settings and Back and Home beside it.
     public static func size(recovery: Bool) -> CGSize {
-        CGSize(
-            width: recovery ? keyWidth : keyWidth * 2 + columnGap,
-            height: keyHeight * 3 + rowGap)
+        recovery
+            ? CGSize(width: keyWidth, height: keyHeight * 4 + rowGap * 2)
+            : CGSize(width: keyWidth * 2 + columnGap, height: keyHeight * 3 + rowGap)
+    }
+
+    /// The least distance of the group's centre from the foot of the frame, and
+    /// from its top below the clearance: half the group's height and 20
+    /// points, which keeps the whole group that far (118 in Android, 154 in
+    /// Recovery).
+    public static func verticalKeep(recovery: Bool) -> CGFloat {
+        size(recovery: recovery).height / 2 + 20
     }
 
     public static func frame(
         in area: CGSize, leading: Bool, recovery: Bool, fraction: CGFloat, clearance: CGFloat = 0
     ) -> CGRect {
         let size = size(recovery: recovery)
-        let lowest = clearance + verticalKeep
-        let centreY = min(max(lowest, area.height * fraction), max(lowest, area.height - verticalKeep))
+        let keep = verticalKeep(recovery: recovery)
+        let lowest = clearance + keep
+        let centreY = min(max(lowest, area.height * fraction), max(lowest, area.height - keep))
         let x = leading ? edgeGap : area.width - edgeGap - size.width
         return CGRect(x: x, y: centreY - size.height / 2, width: size.width, height: size.height)
     }

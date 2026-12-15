@@ -172,7 +172,8 @@ struct SideKeysOverlay: View {
         let edgeX: CGFloat = leading ? 0 : size.width
         let recoveryMode = mode == .recovery
         let closed = ClosedKeysPlacement.frame(in: size, leading: leading, fraction: fraction, clearance: clearance)
-        // The group: Power's column, and in Android the column beside it.
+        // The group: Power's column (with Settings under the rocker in Recovery), and in Android the column
+        // beside it.
         let group = OpenKeysPlacement.frame(
             in: size, leading: leading, recovery: recoveryMode, fraction: fraction, clearance: clearance)
 
@@ -211,7 +212,7 @@ struct SideKeysOverlay: View {
                 }
                 .position(x: group.midX, y: group.midY)
             } else {
-                ClosedKeys(space: keysSpace, leading: leading, opacity: closedOpacity)
+                ClosedKeys(space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity)
                     .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
                         if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                         guard !fade.keepsKeysOpaque else { return }
@@ -262,13 +263,22 @@ struct SideKeysOverlay: View {
         }
     }
 
+    /// Power and the rocker, and in Recovery Settings under them: Power, Up, Down, Settings, one column on
+    /// either edge, the order of the cover's rail.
     private var powerColumn: some View {
-        OpenKeys(
-            space: keysSpace, recovery: mode == .recovery,
-            lit: lit, focus: $focus,
-            power: { pressed(actions.power) }, powerHold: holdPower,
-            volumeUp: { pressed(actions.volumeUp) }, volumeDown: { pressed(actions.volumeDown) }
-        )
+        VStack(spacing: KeyMetrics.rowGap) {
+            OpenKeys(
+                space: keysSpace, recovery: mode == .recovery,
+                lit: lit, focus: $focus,
+                power: { pressed(actions.power) }, powerHold: holdPower,
+                volumeUp: { pressed(actions.volumeUp) }, volumeDown: { pressed(actions.volumeDown) }
+            )
+            if mode == .recovery {
+                SettingsKey(recovery: true, action: openSettings)
+                    .foregroundStyle(.primary)
+                    .transition(guestKeysTransition)
+            }
+        }
     }
 
     private var guestColumn: some View {
@@ -277,13 +287,16 @@ struct SideKeysOverlay: View {
             back: { pressed(actions.back) },
             home: { pressed(actions.home) }
         )
-        .transition(
-            .asymmetric(
-                insertion: .scale(scale: 0.6, anchor: leading ? .leading : .trailing)
-                    .combined(with: .opacity)
-                    .animation(.spring(duration: 0.34, bounce: 0.25).delay(0.04)),
-                removal: .opacity.animation(.easeOut(duration: 0.12))
-            )
+        .transition(guestKeysTransition)
+    }
+
+    /// The keys Android has and an iPhone does not swell out from the edge after the rest.
+    private var guestKeysTransition: AnyTransition {
+        .asymmetric(
+            insertion: .scale(scale: 0.6, anchor: leading ? .leading : .trailing)
+                .combined(with: .opacity)
+                .animation(.spring(duration: 0.34, bounce: 0.25).delay(0.04)),
+            removal: .opacity.animation(.easeOut(duration: 0.12))
         )
     }
 
@@ -364,6 +377,7 @@ enum KeyMetrics {
 struct ClosedKeys: View {
     let space: Namespace.ID
     let leading: Bool
+    var recovery = false
     /// How much of the keys shows ("Side keys opacity when idle"). Only what
     /// is drawn fades: the keys take their touches where they are.
     var opacity: Double = 1
@@ -383,7 +397,8 @@ struct ClosedKeys: View {
         .contentShape(Rectangle())
         .accessibilityElement()
         .accessibilityLabel("Side keys")
-        .accessibilityHint("Opens Power, volume, Back, Home and Settings")
+        .accessibilityHint(
+            recovery ? "Opens Power, Up, Down and Settings" : "Opens Power, volume, Back, Home and Settings")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("side-keys")
     }
@@ -484,6 +499,7 @@ struct GuestKeys: View {
 
 /// Settings: Andarium's own, opened from the keys.
 struct SettingsKey: View {
+    var recovery = false
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let action: () -> Void
 
@@ -497,7 +513,8 @@ struct SettingsKey: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityLabel("Settings")
-        .accessibilityHint("Install apps, ADB, stats and options")
+        .accessibilityHint(
+            recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
     }
 }
 
@@ -571,8 +588,8 @@ struct KeyRail: View {
                 bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), { pressed(actions.volumeDown) }),
                 keyHeight: key.height
             )
+            SettingsKey(recovery: recovery, size: key, action: actions.settings)
             if !recovery {
-                SettingsKey(size: key, action: actions.settings)
                 KeyPair(
                     top: ("arrowtriangle.backward.fill", String(localized: "Back"), { pressed(actions.back) }),
                     bottom: ("circle.fill", String(localized: "Home"), { pressed(actions.home) }),
@@ -599,7 +616,8 @@ struct KeyRail: View {
 /// The side keys on the lower half while the device stands turned, its
 /// lower half on the table: one row along the near edge, under the thumbs.
 /// Back and Home on the left; Settings in the middle; volume and Power on
-/// the right, as a phone's side keys lie when the phone is on its side.
+/// the right, as a phone's side keys lie when the phone is on its side. In
+/// Recovery the place of Back and Home stays empty.
 struct KeyDeck: View {
     let mode: StartMode
     let lit: Bool
@@ -616,11 +634,16 @@ struct KeyDeck: View {
                     glyphSize: 16, axis: .horizontal
                 )
                 Spacer(minLength: 16)
-                SettingsKey(size: KeyMetrics.deckKey, action: actions.settings)
-                Spacer(minLength: 16)
             } else {
-                Spacer(minLength: 0)
+                // Back and Home are not here: their room stays empty, so that Settings is where it is in
+                // Android.
+                Color.clear
+                    .frame(width: KeyMetrics.deckKey.width * 2, height: KeyMetrics.deckKey.height)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 16)
             }
+            SettingsKey(recovery: recovery, size: KeyMetrics.deckKey, action: actions.settings)
+            Spacer(minLength: 16)
             KeyPair(
                 top: (recovery ? "chevron.up" : "minus", recovery ? String(localized: "Up") : String(localized: "Volume down"),
                       { pressed(recovery ? actions.volumeUp : actions.volumeDown) }),
