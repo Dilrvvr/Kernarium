@@ -213,6 +213,63 @@ class ReleaseCase(unittest.TestCase):
         )
 
 
+class LegacyAudit(ReleaseCase):
+    """A release whose image carried the boot screen's program keeps its audit receipt valid."""
+
+    LEGACY = "kernarium-screen"
+
+    def receipt(self, **components: dict) -> dict:
+        receipt = json.loads(self.fixture.audit_receipt(b"image", b"binaries"))
+        receipt["direct_licences"].update(components)
+        return receipt
+
+    def test_a_current_receipt_has_no_row_for_the_program_and_still_parses(self) -> None:
+        receipt = self.receipt()
+        self.assertNotIn(self.LEGACY, receipt["direct_licences"])
+        self.assertIs(image_release.parse_audit(receipt), receipt)
+
+    def test_an_earlier_receipt_with_its_row_still_parses(self) -> None:
+        row = dict(next(iter(self.receipt()["direct_licences"].values())))
+        receipt = self.receipt(**{self.LEGACY: row})
+        self.assertIs(image_release.parse_audit(receipt), receipt)
+
+    def test_a_row_for_anything_else_does_not(self) -> None:
+        row = dict(next(iter(self.receipt()["direct_licences"].values())))
+        with failure(self, "audit direct licences"):
+            image_release.parse_audit(self.receipt(**{"kernarium-invented": row}))
+
+    def test_a_missing_current_row_does_not_parse_either(self) -> None:
+        receipt = self.receipt()
+        receipt["direct_licences"].pop("kernarium-gamepad")
+        with failure(self, "audit direct licences"):
+            image_release.parse_audit(receipt)
+
+    def test_a_malformed_legacy_row_does_not_parse(self) -> None:
+        with failure(self, f"audit licence for {self.LEGACY}"):
+            image_release.parse_audit(self.receipt(**{self.LEGACY: {"version": "-"}}))
+
+    def test_the_acknowledgements_want_the_row_only_where_the_inventory_has_it(self) -> None:
+        acknowledgements = fx.load_tool(
+            "legacy_acknowledgements", "deckarium_acknowledgements.py", ROOT / "scripts"
+        )
+        self.addCleanup(sys.modules.pop, "legacy_acknowledgements", None)
+        manifest = {
+            "schema_version": image_release.SCHEMA_VERSION,
+            "source": {"guest_graphics": {"mesa_release": "26.0"}},
+        }
+        current = acknowledgements.image_component_versions(manifest, {}, True)
+        earlier = acknowledgements.image_component_versions(
+            manifest, {}, True, frozenset({self.LEGACY})
+        )
+        self.assertNotIn(self.LEGACY, current)
+        self.assertEqual(earlier.keys() - current.keys(), {self.LEGACY})
+        self.assertEqual(acknowledgements.LEGACY_IMAGE_PROGRAMS, (self.LEGACY,))
+        self.assertNotIn(self.LEGACY, acknowledgements.IMAGE_PROGRAMS)
+        listed = [["uml-va-v4l2", "-"], [self.LEGACY, "-"], ["unrelated", "-"]]
+        self.assertEqual(acknowledgements.legacy_programs(listed), frozenset({self.LEGACY}))
+        self.assertEqual(acknowledgements.legacy_programs(listed[:1] + listed[2:]), frozenset())
+
+
 class Publish(ReleaseCase):
     def test_a_release_is_published_and_verifies(self) -> None:
         release = self.fixture.publish()

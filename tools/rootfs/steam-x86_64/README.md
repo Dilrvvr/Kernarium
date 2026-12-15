@@ -64,8 +64,8 @@ tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphi
 through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime).
 The replay commits carry the author and committer Git resolves for the user
 running the script, so that user needs a configured identity. `build.sh`
-assembles the root and seals the image and its inventories. The splash renderer and the VA-API backend are compiled
-in the builder root, so they link exactly the libraries the image ships; the
+assembles the root and seals the image and its inventories. The VA-API backend is compiled
+in the builder root, so it links exactly the libraries the image ships; the
 builder never enters the image.
 
 ## Release
@@ -138,7 +138,7 @@ carries it (`AGENTS.md`, "Release builds").
 
 `overlay/` holds what the producer adds to the Debian root: the image-owned
 init and its storage preparation, the Gamescope session and its supervisor, the
-`steam` launcher, the shutdown unit, the splash hand-off, and the udev rules for
+`steam` launcher, the shutdown unit, and the udev rules for
 the V4L2 decoder, Steam's controllers and the host's pointer (a touchscreen to
 Gamescope, which only then moves its cursor; the launcher moves the cursor out
 of Gamescope's parking pixel so the keyboard reaches Big Picture before any
@@ -152,9 +152,10 @@ its reaper a bounded wait before systemd stops the login scope.
 One supervisor owns the session state and, on TERM or HUP, can clear a
 Steam crash marker created after launch once the client group stops cleanly,
 with no Big Picture window or update phase observed in the session.
-`enabled-units.txt` lists the units the build enables. `splash/` is the C++20 Kernarium boot and
-installation renderer. The audit (`verify-image.py`) requires Gamescope, the
-splash renderer, the guest graphics runtime and the VA-API backend with its
+`enabled-units.txt` lists the units the build enables. The guest draws no boot or
+installation screen: the app shows the start's progress from the console records
+below. The audit (`verify-image.py`) requires Gamescope, the
+guest graphics runtime and the VA-API backend with its
 session wiring. It rejects files named for Valve's client and copies of the
 previously bundled installer, including copies under other names. It also
 rejects an installed desktop environment.
@@ -202,10 +203,11 @@ package contents are trusted as the pinned snapshot's packages installed them.
 - **First start.** The supervisor fetches the installer over HTTPS only when
   the data disk has no runnable client. It checks the download against the
   vendor manifest and publishes the native executable atomically on the disk.
-  A retained client or installer is reused. The guest splash shows fetch and
-  client bootstrap progress and failures. The supervisor retries unavailable
-  network connections and bounds starts that stall after reaching the server.
-  SIGTERM and SIGHUP stop the active subprocess group and the splash.
+  A retained client or installer is reused. The supervisor tells the app how
+  the fetch and the client's bootstrap go and why a start cannot go on (see the
+  records below). It retries unavailable network connections and bounds starts
+  that stall after reaching the server. SIGTERM and SIGHUP stop the active
+  subprocess group.
 - **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3.
   The image carries it as the integer text in `/usr/share/uml-steam/data-layout`.
   The release and the bundled `deckarium-system` carry `guest/disk-policy.json`
@@ -215,8 +217,9 @@ package contents are trusted as the pinned snapshot's packages installed them.
   Formatting includes the layout record in `/userdata/.layout`. A clean disk
   with only the formatter's initial contents can finish initialization.
   The guest checks existing disks with the block device set read-only and
-  journal replay disabled. On refusal, the guest keeps the reason on screen
-  and runs the services needed for orderly power-off. An older disk must be
+  journal replay disabled. On refusal, the guest logs the reason on the
+  console, tells the app with a `boot-error` record and runs the services
+  needed for orderly power-off. An older disk must be
   erased on Home before it can be used with this image.
 - **Data-disk safety.** The image-owned init formats only a new partition
   carrying the launcher's initialization marker, repairs existing ext4 with
@@ -229,8 +232,7 @@ package contents are trusted as the pinned snapshot's packages installed them.
   before preen can write. Later boots never replace an existing home's files.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `deck` user (UID and GID 1000), whose home is `deck` under
-  the `/home` mount. Gamescope waits for the splash hand-over and attempts to
-  start even if the hand-over fails. The session is ready when the X window
+  the `/home` mount. The session is ready when the X window
   `Steam Big Picture Mode` becomes viewable.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
@@ -246,9 +248,10 @@ package contents are trusted as the pinned snapshot's packages installed them.
 The host scans raw guest console bytes for a record separator (hex 1E),
 the exact ASCII payload below, and a unit separator (hex 1F). A fresh record
 separator starts a new frame even in the middle of console output. Match only
-the six payloads with both delimiters and preserve incomplete frames across
+the payloads below with both delimiters and preserve incomplete frames across
 reads. These records convey progress. Steam emits each of its stages once per
-gaming session, including sessions that retry bootstrap.
+gaming session, including sessions that retry bootstrap; `steam-progress` and
+`boot-error` come as often as the start's state changes and carry at most 64 bytes.
 
 | Stage | Frame payload (between 1E and 1F) | When emitted |
 | --- | --- | --- |
@@ -258,6 +261,20 @@ gaming session, including sessions that retry bootstrap.
 | Game disk ready | `DECKARIUM stage game-disk-ready` | The storage stage has prepared the data disk and its bind mounts. |
 | Steam starting | `DECKARIUM stage steam-starting` | The supervisor starts working on the client, before any installer fetch. |
 | Steam ready | `DECKARIUM stage steam-ready` | The supervisor first sees the Big Picture window viewable. |
+| Steam progress | `DECKARIUM steam-progress <phase>[ <done> <total>]` | Steam's setup is in this phase: `fetch`, `check`, `download`, `install`, `launch` or `offline`. Only `fetch` and `download` may state how many bytes are done of the total. |
+| Boot error | `DECKARIUM boot-error <reason>` | The start cannot go on. The storage stage names `old-disk`, `newer-disk`, `disk-repair` or `disk-unreadable`; the session names `server`, `damaged`, `tls`, `update-needed`, `disk-full`, `timeout` or `failed`. |
+
+The session writes its status as one line into `steam-status` in its runtime
+directory, replaced atomically; `kernarium_markers.py`, run as root by a path
+unit, turns it into a record. The directory belongs to the session user, so the
+reader takes the file by rename, opens it without following a link, and
+accepts only a regular file of at most 64 bytes that names one of the allowed
+phases or session reasons. Whatever it finds is gone afterwards, and a status
+that waits together with `steam-ready` is dropped. The reader's units lift the
+start and trigger limits, so quick changes cannot rate-limit away
+`steam-ready`. The session writes nothing after readiness. The app lists the
+same phases and reasons (`SteamBootProgress.swift`); a tooling test keeps the
+lists equal.
 
 ## Video decode
 

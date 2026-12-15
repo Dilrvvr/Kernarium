@@ -72,15 +72,13 @@ prepare_disk = _load_disk_preparation()
 
 # The image-owned contract of the Kernarium Steam appliance.
 IMAGE_INIT = "/usr/local/libexec/kernarium-init"
-STORAGE_STATUS = "/run/kernarium-progress.status"
-INSTALL_STATUS = "/run/user/*/kernarium-install.status"
 BOOTSTRAP_LOG = (
     '"$(getent passwd "$SUDO_USER" | cut -d: -f6)/.local/share/Steam/logs/bootstrap_log.txt"'
 )
 READY_WINDOW = "Steam Big Picture Mode"
 
 # "Steam needs to be online" is the client's own refusal to start without its
-# web helper, and the launcher shows it as the caption.
+# web helper.
 FAILURE_PATTERN = re.compile(
     r"Kernel panic|Oops:|detected stalls on CPUs|"
     r"SIGILL|illegal instruction|undefined instruction|"
@@ -110,12 +108,9 @@ BOOTSTRAP_UPDATE_LINES = (
     "Update complete|needs to be onlin[e]' "
 )
 
-# One readiness probe. It prints the live installer caption and, when the
-# contract holds, the VIEWABLE token. Output stays small on purpose: the serial
-# console is lossy for bulk transfers.
+# One readiness probe. It prints the VIEWABLE token when the contract holds.
+# Output stays small on purpose: the serial console is lossy for bulk transfers.
 READY_PROBE = (
-    "cat " + INSTALL_STATUS + " 2>/dev/null | head -c 200 | tr '\\n' '|'; "
-    "printf ' '; "
     "for socket in /tmp/.X11-unix/X*; do "
     '[ -e "$socket" ] || continue; '
     'display=":${socket##*/X}"; '
@@ -162,10 +157,8 @@ PHASE_REPORT = (
     'systemctl show "$unit" -p ActiveEnterTimestampMonotonic '
     "-p InactiveExitTimestampMonotonic -p ExecMainStartTimestampMonotonic "
     '-p ActiveState 2>/dev/null | sed "s|^|$unit\\||"; done; '
-    "printf 'storage_status_mtime=%s\\n' "
-    '"$(stat -c %Y ' + STORAGE_STATUS + ' 2>/dev/null)"; '
-    "printf 'storage_status_text=%s\\n' "
-    '"$(tail -n1 ' + STORAGE_STATUS + ' 2>/dev/null)"; '
+    # systemd's userspace starts the moment the storage stage hands over to it.
+    "printf 'userspace_start=%s\\n' \"$(systemctl show -p UserspaceTimestampMonotonic --value)\"; "
     "printf 'userdata_fstype=%s\\n' \"$(findmnt -n -o FSTYPE /userdata 2>/dev/null)\"; "
     "printf 'installer_boot_id=%s\\n' \"$(cat /proc/sys/kernel/random/boot_id)\"; "
     'printf \'installer_record=%s\\n\' "$(sudo -n -u "$SUDO_USER" -H /bin/sh -c '
@@ -500,11 +493,9 @@ def collect_phases(guest: SteamGuest, first_boot: bool) -> dict[str, object]:
         state = report.get(f"{unit}.ActiveState")
         if state:
             phases[f"{name}_state"] = state
-    mtime = report.get("storage_status_mtime", "")
-    if mtime.replace(".", "", 1).isdigit():
-        phases["storage_ready"] = round(float(mtime) + realtime_shift, 3)
-    if report.get("storage_status_text"):
-        phases["storage_status_text"] = report["storage_status_text"]
+    userspace = report.get("userspace_start", "")
+    if userspace.isdigit() and userspace != "0":
+        phases["storage_ready"] = round(monotonic_shift + int(userspace) / 1e6, 3)
     phases["userdata_fstype"] = report.get("userdata_fstype", "")
     # The bootstrap log is small (tens of KB); read only its update lines so
     # the lossy console never has to carry the whole file.

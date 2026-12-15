@@ -40,7 +40,9 @@ PROVENANCE = "inventory/provenance.json"
 COPYRIGHTS = "inventory/copyrights.tar.gz"
 PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
-IMAGE_PROGRAMS = ("kernarium-screen", "uml-va-v4l2", "kernarium-gamepad")
+IMAGE_PROGRAMS = ("uml-va-v4l2", "kernarium-gamepad")
+# A program an earlier image carried: its row is accepted when the inventory has it, and wanted only then.
+LEGACY_IMAGE_PROGRAMS = ("kernarium-screen",)
 INSTALLER_ROW = "steam-client-installer"
 CLIENT_DOWNLOAD_NOTICE = "Steam is downloaded from Valve at first start under Valve’s terms."
 LICENCE_NAMES = "scripts/deckarium-image-licence-names.tsv"
@@ -341,13 +343,13 @@ def image_graphics(manifest: dict, location: Path) -> dict:
 
 
 def image_component_versions(
-    manifest: dict, graphics: dict, has_notice_archive: bool
+    manifest: dict, graphics: dict, has_notice_archive: bool, legacy: frozenset[str] = frozenset()
 ) -> dict[str, str | None]:
     versions = {"deckarium-image-files": "-"}
     if manifest["schema_version"] < image_release.SCHEMA_VERSION:
         versions[INSTALLER_ROW] = manifest["installer"]["manifest_version"]
     if has_notice_archive:
-        versions.update(dict.fromkeys(IMAGE_PROGRAMS, "-"))
+        versions.update(dict.fromkeys((*IMAGE_PROGRAMS, *sorted(legacy)), "-"))
     for name, key in GRAPHICS_ROWS.items():
         version = graphics.get(key, {}).get("release")
         if version is not None and (not isinstance(version, str) or not version.strip()):
@@ -404,6 +406,11 @@ def graphics_notice_problem(name: str, graphics: dict, terms: str, checksum: str
     return None
 
 
+def legacy_programs(rows: list[list[str]]) -> frozenset[str]:
+    """The earlier image's programs this inventory still lists: the only ones it is held to."""
+    return frozenset(row[0] for row in rows if row[0] in LEGACY_IMAGE_PROGRAMS)
+
+
 def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory:
     schema = manifest["schema_version"]
     if schema not in image_release.SUPPORTED_SCHEMAS:
@@ -415,13 +422,15 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         authenticated_payload(manifest, location, PACKAGES)[0], has_notice_archive
     )
     graphics = image_graphics(manifest, location)
-    versions = image_component_versions(manifest, graphics, has_notice_archive)
     licences, exceptions = licence_names(repo, schema4=has_notice_archive)
     rows = tsv_rows(
         contents,
         INVENTORY,
         5 if has_notice_archive else 3,
         LICENCE_HEADER if has_notice_archive else "package\tversion\tlicences",
+    )
+    versions = image_component_versions(
+        manifest, graphics, has_notice_archive, legacy_programs(rows)
     )
 
     if schema == image_release.SCHEMA_VERSION and any(row[0] == INSTALLER_ROW for row in rows):

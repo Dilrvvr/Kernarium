@@ -69,8 +69,8 @@ TEXT_FILES = {
 VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv")
 
 
-def load_tool(name: str, file: str):
-    specification = importlib.util.spec_from_file_location(name, PRODUCER / file)
+def load_tool(name: str, file: str, directory: Path = PRODUCER):
+    specification = importlib.util.spec_from_file_location(name, directory / file)
     assert specification and specification.loader
     module = importlib.util.module_from_spec(specification)
     sys.modules[name] = module

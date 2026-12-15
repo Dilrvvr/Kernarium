@@ -24,7 +24,6 @@ import io
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import signal
 import stat
@@ -1053,7 +1052,7 @@ class Overlay(unittest.TestCase):
         reporter = (units / "kernarium-steam-progress.service").read_text()
         self.assertIn("\nStandardOutput=file:/dev/console\n", reporter)
         watcher = (units / "kernarium-steam-progress.path").read_text()
-        for stage in ("steam-starting", "steam-ready"):
+        for stage in ("steam-starting", kernarium_markers.STEAM_STATUS, "steam-ready"):
             self.assertIn(f"PathExists={kernarium_markers.STEAM_PROGRESS / stage}", watcher)
         self.assertIn(
             "kernarium-steam-progress.path",
@@ -1258,17 +1257,6 @@ class Overlay(unittest.TestCase):
             if not unit.startswith("systemd-"):
                 self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
 
-    def test_the_splash_shows_the_clients_need_to_be_online(self) -> None:
-        line = "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
-        self.assertEqual(
-            session_launcher.progress(line),
-            ("Steam needs to be online to update. Check your connection; trying again.", None),
-        )
-        self.assertEqual(
-            session_launcher.progress("Update complete, launching Steam")[0],
-            "Steam is ready • starting Big Picture",
-        )
-
     def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
         for pointer, expected in (
             ((1279, 719), [(640, 360), ("closed",)]),
@@ -1340,124 +1328,6 @@ class Overlay(unittest.TestCase):
     def test_the_build_gives_the_overlay_to_root_not_to_the_checkouts_owner(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()
         self.assertIn('cp -a --no-preserve=ownership "$here/overlay/." "$root/"', build)
-
-    def run_splash_handover(
-        self,
-        command_line: bytes = b"/usr/local/libexec/kernarium-screen\0--framebuffer\0",
-        *,
-        open_error: OSError | None = None,
-        read_error: OSError | None = None,
-        signal_error: OSError | None = None,
-        exit_events: tuple[list, ...] = (),
-        exit_message: str | None = None,
-    ) -> mock.Mock:
-        script = str(OVERLAY / "usr/local/libexec/kernarium-stop-splash.py")
-        calls = mock.Mock()
-        calls.open_pidfd.return_value = 7
-        calls.open_pidfd.side_effect = open_error
-        calls.read_command.return_value = command_line
-        calls.read_command.side_effect = read_error
-        calls.poll.side_effect = exit_events
-        calls.signal_pidfd.side_effect = signal_error
-        poller = mock.Mock(register=calls.register, poll=calls.poll)
-        expected_exit = (
-            self.assertRaisesRegex(SystemExit, exit_message)
-            if exit_message is not None
-            else contextlib.nullcontext()
-        )
-        with (
-            mock.patch.object(Path, "touch", calls.request_stop),
-            mock.patch.object(Path, "read_text", return_value="128"),
-            mock.patch.object(Path, "read_bytes", calls.read_command),
-            mock.patch.object(os, "pidfd_open", calls.open_pidfd, create=True),
-            mock.patch.object(os, "close", calls.close_pidfd),
-            mock.patch.object(os, "kill", side_effect=AssertionError("numeric PID signalled")),
-            mock.patch.object(select, "poll", return_value=poller),
-            mock.patch.object(signal, "pidfd_send_signal", calls.signal_pidfd, create=True),
-            expected_exit,
-        ):
-            runpy.run_path(script, run_name="__main__")
-        calls.request_stop.assert_called_once()
-        calls.open_pidfd.assert_called_once_with(128)
-        return calls
-
-    def test_a_splash_that_leaves_in_time_is_not_signalled(self) -> None:
-        calls = self.run_splash_handover(exit_events=([(7, select.POLLIN)],))
-        calls.register.assert_called_once_with(7, select.POLLIN)
-        calls.poll.assert_called_once_with(10_000)
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_a_late_splash_is_killed_and_the_hand_over_waits_for_exit(self) -> None:
-        calls = self.run_splash_handover(exit_events=([], [(7, select.POLLIN)]))
-        self.assertEqual(
-            calls.mock_calls,
-            [
-                mock.call.request_stop(),
-                mock.call.open_pidfd(128),
-                mock.call.read_command(),
-                mock.call.register(7, select.POLLIN),
-                mock.call.poll(10_000),
-                mock.call.signal_pidfd(7, signal.SIGKILL),
-                mock.call.poll(5_000),
-                mock.call.close_pidfd(7),
-            ],
-        )
-
-    def test_an_already_gone_splash_does_not_fail_the_hand_over(self) -> None:
-        calls = self.run_splash_handover(open_error=ProcessLookupError())
-        calls.read_command.assert_not_called()
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_not_called()
-
-    def test_a_splash_that_outlasts_sigkill_fails_the_hand_over(self) -> None:
-        calls = self.run_splash_handover(
-            exit_events=([], []),
-            exit_message="Kernarium splash did not release the display after SIGKILL",
-        )
-        calls.signal_pidfd.assert_called_once_with(7, signal.SIGKILL)
-        self.assertEqual(calls.poll.call_args_list, [mock.call(10_000), mock.call(5_000)])
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_a_splash_vanishing_at_signal_time_does_not_fail_the_hand_over(self) -> None:
-        calls = self.run_splash_handover(exit_events=([],), signal_error=ProcessLookupError())
-        calls.signal_pidfd.assert_called_once_with(7, signal.SIGKILL)
-        calls.poll.assert_called_once_with(10_000)
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_an_empty_splash_command_line_gets_a_bounded_wait_without_signalling(self) -> None:
-        calls = self.run_splash_handover(b"", exit_events=([],))
-        calls.register.assert_called_once_with(7, select.POLLIN)
-        calls.poll.assert_called_once_with(10_000)
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_the_steam_session_has_a_soft_ordered_splash_hand_over_dependency(self) -> None:
-        unit = (OVERLAY / "etc/systemd/system/steam-gaming.service").read_text()
-        directives = (line.split("=", 1) for line in unit.splitlines() if "=" in line)
-        splash_unit = "kernarium-splash-stop.service"
-        self.assertEqual(
-            {key for key, value in directives if splash_unit in value.split()}, {"After", "Wants"}
-        )
-
-    def test_a_reused_splash_pid_is_not_signalled(self) -> None:
-        calls = self.run_splash_handover(
-            b"/usr/bin/sleep\0infinity\0", exit_events=([], [(7, select.POLLIN)])
-        )
-        calls.poll.assert_not_called()
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_a_splash_that_leaves_while_it_is_read_does_not_fail_the_hand_over(self) -> None:
-        for error in (FileNotFoundError(), ProcessLookupError()):
-            with self.subTest(error=type(error).__name__):
-                calls = self.run_splash_handover(read_error=error)
-                calls.signal_pidfd.assert_not_called()
-                calls.close_pidfd.assert_called_once_with(7)
-
-    def test_the_splash_reads_the_installed_runtime_record(self) -> None:
-        source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
-        self.assertIn("/usr/share/uml-vulkan/guest-runtime.json", source)
 
 
 class SupervisorStop(unittest.TestCase):
@@ -1569,11 +1439,21 @@ class SessionLauncher(unittest.TestCase):
         self.started: list[str] = []
         self.runs: list[dict] = []
         self.visible_after: int | None = None
-        status = self.runtime / "kernarium-install.status"
+        # What the launcher told the app, with the time it was told.
+        self.told: list[tuple[float, str]] = []
+        send = session_launcher.Reporter.send
+
+        def tell(reporter, line: str) -> None:
+            before = reporter.line
+            send(reporter, line)
+            if reporter.line != before:
+                self.told.append((self.clock, line))
 
         def sleep(seconds: float) -> None:
             self.clock += seconds
-            self.sleeps.append((seconds, status.read_text() if status.exists() else ""))
+            self.sleeps.append((seconds, [line for _, line in self.told]))
+
+        self.enterContext(mock.patch.object(session_launcher.Reporter, "send", tell))
 
         self.enterContext(mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}))
         self.enterContext(mock.patch.object(Path, "home", return_value=self.directory))
@@ -1614,13 +1494,116 @@ class SessionLauncher(unittest.TestCase):
             [mock.call("stage steam-starting"), mock.call("stage steam-ready")],
         )
         self.assertEqual(self.started.count("steam"), 3)
+        self.assertFalse(
+            any(line.startswith("boot-error") for _, line in self.told), "nothing went wrong"
+        )
+
+    def test_the_app_is_told_each_phase_of_the_clients_setup_in_order(self) -> None:
+        self.runs = [
+            {
+                "script": {
+                    1: ["Checking for available updates", "Verifying installation"],
+                    2: ["Downloading update (100 of 4,000 KB)"],
+                    3: ["Extracting package", "Installing update", "Cleaning up"],
+                    4: ["Update complete, launching Steam"],
+                },
+                "polls": 5,
+                "code": 0,
+            },
+            {"visible_after": 1, "polls": 3},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [line for _, line in self.told],
+            [
+                "steam-progress check",
+                "steam-progress download 102400 4096000",
+                "steam-progress install",
+                "steam-progress launch",
+            ],
+        )
+
+    def test_counted_progress_is_told_slowly_and_only_forward(self) -> None:
+        # Thirty log lines in as many polls: half a second apart on the launcher's clock.
+        lines = {poll: [f"Downloading update ({poll * 100} of 3,000 KB)"] for poll in range(1, 31)}
+        self.runs = [{"script": lines, "polls": 33, "code": 1}]
+        self.assertEqual(session_launcher.main(), 1)
+        counted = [
+            (when, line) for when, line in self.told if re.search(r"download \d+ \d+$", line)
+        ]
+        self.assertGreaterEqual(len(counted), 2)
+        self.assertLessEqual(len(counted), 9, "a count at most every two seconds, not one per line")
+        for (before, _), (after, _) in zip(counted, counted[1:], strict=False):
+            self.assertGreaterEqual(after - before, session_launcher.STATUS_INTERVAL)
+        done = [int(line.split()[-2]) for _, line in counted]
+        self.assertEqual(done, sorted(set(done)), "the count only grows")
+
+    def test_nothing_is_told_once_steam_is_ready(self) -> None:
+        events: list[str] = []
+        mark = session_launcher.mark
+        tell = session_launcher.Reporter.send
+        close = session_launcher.Reporter.close
+
+        def marking(stage: str) -> None:
+            events.append(f"mark {stage}")
+            mark(stage)
+
+        def closing(reporter) -> None:
+            events.append("close")
+            close(reporter)
+
+        def telling(reporter, line: str) -> None:
+            before = reporter.line
+            tell(reporter, line)
+            if reporter.line != before:
+                events.append(f"told {line}")
+
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 8,
+                "code": 1,
+                "script": {
+                    3: ["Downloading update (1 of 2 KB)", "Fatal Error: nothing is wrong now"],
+                    5: ["Update complete, launching Steam", self.OFFLINE],
+                },
+            }
+        ]
+        with (
+            mock.patch.object(session_launcher, "mark", marking),
+            mock.patch.object(session_launcher.Reporter, "send", telling),
+            mock.patch.object(session_launcher.Reporter, "close", closing),
+        ):
+            self.assertEqual(session_launcher.main(), 1)
+        self.assertIn("mark steam-ready", events)
+        self.assertLess(
+            events.index("close"), events.index("mark steam-ready"), "closed before ready"
+        )
+        after = events[events.index("mark steam-ready") + 1 :]
+        self.assertEqual(after, [], "no status follows readiness: not a phase, and not an error")
+
+    def test_a_client_that_ends_before_big_picture_is_told_as_failed(self) -> None:
+        for name, run in (
+            ("a failed exit", {"polls": 1, "code": 1}),
+            ("a fatal line", {"log": ["Fatal Error: could not write"], "polls": 1, "code": 1}),
+            ("a crash", {"polls": 1, "code": -11}),
+            ("a quiet exit", {"polls": 1, "code": 0}),
+        ):
+            with self.subTest(name):
+                self.told.clear()
+                (self.progress / "steam-status").unlink(missing_ok=True)
+                self.runs = [run]
+                session_launcher.main()
+                self.assertEqual(self.told[-1][1], "boot-error failed", name)
 
     def test_an_exited_client_does_not_publish_steam_ready(self) -> None:
         self.runs.append({"code": 1})
         self.assertEqual(session_launcher.main(), 1)
         self.assertEqual(
-            sorted(p.name for p in self.progress.iterdir()), ["steam-starting", "supervisor.lock"]
+            sorted(p.name for p in self.progress.iterdir()),
+            ["steam-starting", "steam-status", "supervisor.lock"],
         )
+        self.assertEqual((self.progress / "steam-status").read_text(), "boot-error failed\n")
 
     def test_a_stop_after_big_picture_was_reported_still_reaches_the_running_client(self) -> None:
         # The path unit reports steam-ready and removes it while the client keeps running, so
@@ -1702,9 +1685,6 @@ class SessionLauncher(unittest.TestCase):
 
     def popen(self, argv, **options):
         self.assertEqual(options, {"start_new_session": True, "stdout": 2})
-        if argv[0].endswith("kernarium-screen"):
-            self.started.append("screen")
-            return self.process(None)
         self.started.append("steam")
         run = self.runs.pop(0)
         self.visible_after = run.get("visible_after")
@@ -1762,22 +1742,25 @@ class SessionLauncher(unittest.TestCase):
             {"visible_after": 1, "polls": 5, "code": 0}
         ]
         self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(
-            self.started, ["screen", "steam", "steam", "steam"], "the splash is started once"
-        )
+        self.assertEqual(self.started, ["steam", "steam", "steam"])
         self.assertEqual(
             {number for _, number in self.signalled if number} - {signal.SIGTERM},
             set(),
             "each client's whole group gets SIGTERM, none a stronger signal",
         )
         retries = [
-            (seconds, status)
-            for seconds, status in self.sleeps
+            told
+            for seconds, told in self.sleeps
             if seconds == session_launcher.OFFLINE_RETRY_SECONDS
         ]
         self.assertEqual(len(retries), 2)
-        for _, status in retries:
-            self.assertIn("needs to be online", status)
+        for told in retries:
+            self.assertEqual(told[-1], "steam-progress offline")
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress check", "steam-progress offline"],
+            "each retry looks itself over and fails again; the app is told once, and it is not flashed",
+        )
 
     def test_waiting_for_the_network_is_not_a_restart_request(self) -> None:
         self.runs = [{"log": [self.OFFLINE], "polls": 0, "code": 1} for _ in range(7)] + [
@@ -1795,9 +1778,9 @@ class SessionLauncher(unittest.TestCase):
         self.runs = [{"polls": 1, "code": 42} for _ in range(6)]
         self.assertEqual(session_launcher.main(), 1)
         self.assertEqual(self.started.count("steam"), 4)
-        self.assertIn(
-            "repeatedly requested a restart",
-            (self.runtime / "kernarium-install.status").read_text(),
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress check", "steam-progress launch", "boot-error failed"],
         )
 
     def test_startup_ends_after_a_stall_and_progress_restarts_the_clock(self) -> None:
@@ -1806,7 +1789,7 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 1)
         self.assertGreaterEqual(self.clock, stall)
         self.assertLess(self.clock, stall + 5)
-        self.assertIn("timed out", (self.runtime / "kernarium-install.status").read_text())
+        self.assertEqual(self.told[-1][1], "boot-error timeout")
         # A download line at poll 1000 (about 500 s in) moves the deadline out by a full stall.
         self.clock = 0.0
         self.log.unlink(missing_ok=True)
@@ -1821,7 +1804,7 @@ class SessionLauncher(unittest.TestCase):
         line = "[2026-11-26 15:46:01] Fatal Error: Steam needs to be online to update. Please confirm your network connection"
         self.assertEqual(session_launcher.classify(line)[0], "offline")
         startup = session_launcher.Startup(0.0)
-        self.assertIn("trying again", startup.note(line, 1.0)[0])
+        self.assertEqual(startup.note(line, 1.0), ("offline", None, None))
         self.assertEqual(startup.terminal, "offline")
         startup.note("Fatal Error: could not write the update to disk", 2.0)
         self.assertEqual(startup.terminal, "fatal", "the last terminal word decides")
@@ -1839,11 +1822,10 @@ class SessionLauncher(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 session_launcher.classify(line)
-                session_launcher.progress(line)
                 session_launcher.Startup(0.0).note(line, 1.0)
         self.assertEqual(
-            session_launcher.classify("Downloading update (1,024 of 0 KB)")[2],
-            None,
+            session_launcher.classify("Downloading update (1,024 of 0 KB)"),
+            ("download", 1024, 0),
             "no division by zero",
         )
 
@@ -1957,7 +1939,6 @@ class SessionLauncher(unittest.TestCase):
         ):
             with self.subTest(line=line[:40]):
                 self.assertIsNone(session_launcher.classify(line))
-                self.assertIsNone(session_launcher.progress(line))
                 self.assertIsNone(session_launcher.Startup(0.0).note(line, 1.0))
         self.assertEqual(
             session_launcher.classify("Downloading update (999,999,999,999 of 999,999,999,999 KB)")[
@@ -2041,27 +2022,6 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.started.count("steam"), 2)
 
-    def test_a_dead_splash_is_started_again_with_the_next_attempt(self) -> None:
-        self.runs = [
-            {"log": [self.OFFLINE], "polls": 1, "code": 1},
-            {"visible_after": 0, "polls": 2, "code": 0},
-        ]
-        original = self.popen
-
-        def popen(argv, **options):
-            process = original(argv, **options)
-            if argv[0].endswith("kernarium-screen"):
-                process.returncode = 0  # the splash ended on its own
-            return process
-
-        with mock.patch.object(session_launcher.subprocess, "Popen", popen):
-            self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(
-            self.started.count("screen"),
-            3,
-            "the first start, then again for each of the two attempts",
-        )
-
     def test_first_start_reports_before_fetch_and_runs_the_client_after_it(self) -> None:
         self.client.unlink()
         self.runs = [{"visible_after": 0, "polls": 2}]
@@ -2080,21 +2040,35 @@ class SessionLauncher(unittest.TestCase):
 
         with mock.patch.object(session_launcher.subprocess, "Popen", popen):
             self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "fetch", "steam"])
-        self.assertTrue(any(status.startswith("0.5\n") for _, status in self.sleeps))
+        self.assertEqual(self.started, ["fetch", "steam"])
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress fetch", "steam-progress check"],
+            "a fetch that was quick enough is told without its count",
+        )
 
     def test_fetch_states_keep_steam_from_starting(self) -> None:
         self.client.unlink()
-        for code, message in session_launcher.FETCH_MESSAGES.items():
+        # What the app is told after the first attempt that ends this way, before the launcher waits.
+        expected = {
+            session_launcher.FETCH_OFFLINE: ["steam-progress fetch", "steam-progress offline"],
+            session_launcher.FETCH_SERVER: ["steam-progress fetch"],
+            session_launcher.FETCH_CHECK_FAILED: ["steam-progress fetch"],
+            session_launcher.FETCH_TLS: ["steam-progress fetch"],
+            session_launcher.FETCH_OFFER_CHANGED: [
+                "steam-progress fetch",
+                "boot-error update-needed",
+            ],
+            session_launcher.FETCH_DISK: ["steam-progress fetch", "boot-error disk-full"],
+        }
+        for code, told in expected.items():
             with self.subTest(code=code):
                 self.started.clear()
-                self.sleeps.clear()
+                self.told.clear()
                 self.clock = 0
 
-                def sleep(seconds, expected_message=message):
+                def sleep(seconds):
                     self.clock += seconds
-                    status = (self.runtime / "kernarium-install.status").read_text()
-                    self.assertIn(expected_message, status)
                     raise SystemExit
 
                 with (
@@ -2105,17 +2079,28 @@ class SessionLauncher(unittest.TestCase):
                     self.assertRaises(SystemExit),
                 ):
                     session_launcher.main()
-                self.assertEqual(self.started, ["screen"])
+                self.assertEqual(self.started, [])
+                self.assertEqual([line for _, line in self.told], told)
+                (self.progress / "steam-status").unlink(missing_ok=True)
+
+    def test_an_installer_fetch_that_ends_for_no_known_reason_is_told_as_failed(self) -> None:
+        self.client.unlink()
+        with mock.patch.object(session_launcher, "fetch_attempt", return_value=(99, 900, 0)):
+            self.assertEqual(session_launcher.main(), 99)
+        self.assertEqual(self.started, [])
+        self.assertEqual(
+            [line for _, line in self.told], ["steam-progress fetch", "boot-error failed"]
+        )
 
     def test_fetch_retry_policy(self) -> None:
         self.client.unlink()
 
-        def check_retry(code, retries, caption):
+        def check_retry(code, retries, reason):
             attempts = terminal_waits = 0
             self.clock = 0
-            display = mock.Mock()
+            reporter = session_launcher.Reporter(self.progress)
 
-            def attempt(show, deadline, high_water):
+            def attempt(told, deadline, high_water):
                 nonlocal attempts
                 attempts += 1
                 self.assertLessEqual(attempts, retries, "terminal refusal started another fetch")
@@ -2130,75 +2115,55 @@ class SessionLauncher(unittest.TestCase):
                 nonlocal terminal_waits
                 self.clock += seconds
                 if attempts == retries:
-                    self.assertEqual(display.call_args, mock.call(caption))
+                    self.assertEqual(reporter.line, f"boot-error {reason}")
                     terminal_waits += 1
                     if terminal_waits == 2:
                         raise SystemExit
+                else:
+                    self.assertEqual(reporter.line, "steam-progress fetch", "a retry is no error")
 
             with (
                 mock.patch.object(session_launcher, "fetch_attempt", attempt),
                 mock.patch.object(session_launcher.time, "sleep", sleep),
                 self.assertRaises(SystemExit),
             ):
-                session_launcher.await_client(self.client, display)
+                session_launcher.await_client(self.client, reporter)
             self.assertEqual(attempts, retries)
 
-        for code, retries, caption in (
-            (session_launcher.FETCH_SERVER, 2, "Could not reach Steam. Try again later."),
-            (
-                session_launcher.FETCH_TLS,
-                2,
-                "Could not connect safely to Steam. Check your network and try again.",
-            ),
-            (
-                session_launcher.FETCH_CHECK_FAILED,
-                3,
-                "The Steam installer download was damaged. Try again.",
-            ),
-            (
-                session_launcher.FETCH_DISK,
-                1,
-                "Could not save the Steam installer. Free up space, then try again.",
-            ),
-            (
-                session_launcher.FETCH_OFFER_CHANGED,
-                1,
-                "The Steam installer changed. Check for a Deckarium update.",
-            ),
+        for code, retries, reason in (
+            (session_launcher.FETCH_SERVER, 2, "server"),
+            (session_launcher.FETCH_TLS, 2, "tls"),
+            (session_launcher.FETCH_CHECK_FAILED, 3, "damaged"),
+            (session_launcher.FETCH_DISK, 1, "disk-full"),
+            (session_launcher.FETCH_OFFER_CHANGED, 1, "update-needed"),
         ):
             with self.subTest(code=code):
-                check_retry(code, retries, caption)
+                check_retry(code, retries, reason)
 
-    def test_manifest_failure_captions_distinguish_bad_response_and_changed_offer(self) -> None:
+    def test_manifest_failures_are_told_as_a_bad_response_or_a_changed_offer(self) -> None:
         fetcher = load_tool(
             "steam_caption_fetcher",
             f"{PRODUCER}/overlay/usr/local/libexec/kernarium-steam-fetch.py",
         )
-        for body, caption in (
-            (b"<html>", "Could not reach Steam. Try again later."),
-            (
-                b'"steamrt64" { "version" "1" "other" {} }',
-                "The Steam installer changed. Check for a Deckarium update.",
-            ),
+        for body, reason in (
+            (b"<html>", "server"),
+            (b'"steamrt64" { "version" "1" "other" {} }', "update-needed"),
         ):
             with self.subTest(body=body):
                 with self.assertRaises(fetcher.FetchError) as failure:
                     fetcher.parse_manifest(body)
-                self.assertEqual(session_launcher.FETCH_MESSAGES[failure.exception.state], caption)
+                self.assertEqual(session_launcher.FETCH_REASONS[failure.exception.state], reason)
 
-    def test_offline_caption_stays_until_download_progress_resumes(self) -> None:
+    def test_offline_stays_told_until_download_progress_resumes(self) -> None:
         self.client.unlink()
-        display = mock.Mock()
+        reporter = session_launcher.Reporter(self.progress)
 
-        def offline(show, deadline, high_water):
+        def offline(told, deadline, high_water):
             return session_launcher.FETCH_OFFLINE, deadline, high_water
 
-        def resume(show, deadline, high_water):
-            self.assertEqual(
-                display.call_args,
-                mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
-            )
-            show(session_launcher.FETCH_DOWNLOAD, 0.5)
+        def resume(told, deadline, high_water):
+            self.assertEqual(reporter.line, "steam-progress offline")
+            told.counted("fetch", 5, 10)
             self.place_client()
             return 0, deadline, high_water
 
@@ -2206,29 +2171,25 @@ class SessionLauncher(unittest.TestCase):
         with mock.patch.object(
             session_launcher, "fetch_attempt", side_effect=lambda *args: next(attempts)(*args)
         ):
-            self.assertEqual(session_launcher.await_client(self.client, display), 0)
+            self.assertEqual(session_launcher.await_client(self.client, reporter), 0)
         self.assertEqual(
-            display.call_args_list,
-            [
-                mock.call(session_launcher.FETCH_DOWNLOAD),
-                mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
-                mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
-                mock.call(session_launcher.FETCH_DOWNLOAD, 0.5),
-            ],
+            [line for _, line in self.told],
+            ["steam-progress fetch", "steam-progress offline", "steam-progress fetch"],
+            "two failed attempts told offline once, and the first real byte told the fetch",
         )
 
     def test_a_client_only_its_owner_may_execute_is_started(self) -> None:
         self.client.chmod(0o700)
         self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
         self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(self.started, ["steam"])
 
     def test_the_client_steam_rewrites_to_0775_is_started_on_the_second_start(self) -> None:
         """Steam replaces its installer with itself and keeps group write access."""
         self.client.chmod(0o775)
         self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
         self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(self.started, ["steam"])
         self.assertEqual(stat.S_IMODE(self.client.stat().st_mode), 0o775)
 
     def test_a_stalled_x_server_is_not_the_end_of_the_session(self) -> None:
@@ -2258,9 +2219,7 @@ class SessionLauncher(unittest.TestCase):
             session_launcher.main()
         self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
         groups = {pid for pid, number in self.signalled if number == signal.SIGTERM}
-        self.assertEqual(
-            len(groups), 2, "the client's group and the splash's group were both stopped"
-        )
+        self.assertEqual(len(groups), 1, "the client's group was stopped")
         self.assertEqual(
             signal.getsignal(signal.SIGTERM), signal.SIG_DFL, "the handler is put back"
         )
@@ -2487,14 +2446,15 @@ class SessionLauncher(unittest.TestCase):
     def test_a_second_supervisor_cannot_publish_or_clean_up_the_active_session(self) -> None:
         record = self.progress / "supervisor.pid"
         shown = self.progress / kernarium_markers.CLIENT_SHOWN
-        status = self.runtime / "kernarium-install.status"
+        status = self.progress / "steam-status"
 
         def second_start():
-            snapshot = status.read_bytes()
+            told, snapshot = list(self.told), status.read_bytes()
             self.assertTrue(shown.exists())
             self.assertEqual(session_launcher.main(), 1)
             self.assertEqual(record.read_text(), "owner\n")
             self.assertTrue(shown.exists())
+            self.assertEqual(self.told, told, "the second supervisor told the app nothing")
             self.assertEqual(status.read_bytes(), snapshot)
 
         self.runs = [{"visible_after": 0, "on_poll": {2: second_start}}, {"polls": 0}]
@@ -2503,7 +2463,7 @@ class SessionLauncher(unittest.TestCase):
         ) as publish:
             self.assertEqual(session_launcher.main(), 0)
         publish.assert_called_once()
-        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(self.started, ["steam"])
         self.assertFalse(record.exists())
         self.assertFalse(shown.exists())
         self.assertTrue((self.progress / "supervisor.lock").exists())
@@ -2518,8 +2478,8 @@ class SessionLauncherProcesses(unittest.TestCase):
         "sys.path.insert(0, str(Path(sys.argv[1]).parent))\n"
         "spec = importlib.util.spec_from_file_location('launcher', sys.argv[1])\n"
         "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
-        "launcher.STEAM_COMMAND, launcher.SCREEN_COMMAND = sys.argv[2], sys.argv[3]\n"
-        "launcher.STEAM_PROGRESS = Path(sys.argv[4])\n"
+        "launcher.STEAM_COMMAND = sys.argv[2]\n"
+        "launcher.STEAM_PROGRESS = Path(sys.argv[3])\n"
         "launcher.OFFLINE_RETRY_SECONDS = 1\n"
         "launcher.big_picture_visible = lambda: False\n"
         "raise SystemExit(launcher.main())\n"
@@ -2579,10 +2539,8 @@ class SessionLauncherProcesses(unittest.TestCase):
             "fi\n"
             "wait\n"
         )
-        fake_screen = directory / "fake-screen"
-        fake_screen.write_text(f'#!/bin/sh\nsleep 300 &\necho "screen $$ $!" >> "{pids}"\nwait\n')
         (steam_dir / "steamrt64/steam").write_text("x")
-        for script in (fake_steam, fake_screen, steam_dir / "steamrt64/steam"):
+        for script in (fake_steam, steam_dir / "steamrt64/steam"):
             script.chmod(0o755)
         environment = {
             "PATH": os.environ["PATH"],
@@ -2599,7 +2557,6 @@ class SessionLauncherProcesses(unittest.TestCase):
                 self.DRIVER,
                 str(ROOT / PRODUCER / "overlay" / LAUNCHER),
                 str(fake_steam),
-                str(fake_screen),
                 str(directory / "run"),
             ],
             env=environment,
@@ -2624,14 +2581,11 @@ class SessionLauncherProcesses(unittest.TestCase):
             )
             first = [r for r in recorded() if r[0] == "steam"][0]
             second = [r for r in recorded() if r[0] == "steam"][1]
-            screen = [r for r in recorded() if r[0] == "screen"][0]
-            known |= {first[1], first[2], second[1], second[2], screen[1], screen[2]}
+            known |= {first[1], first[2], second[1], second[2]}
             self.wait_for(
                 lambda: not self.alive(first[2]), "the first client's leftover child to be stopped"
             )
-            self.assertTrue(
-                self.alive(second[1]) and self.alive(second[2]) and self.alive(screen[1])
-            )
+            self.assertTrue(self.alive(second[1]) and self.alive(second[2]))
             self.assertIsNone(driver.poll(), "the launcher keeps running through the retry")
             os.kill(driver.pid, signal.SIGTERM)
             self.assertEqual(driver.wait(timeout=20), 128 + signal.SIGTERM, errors.read_text())
@@ -3756,7 +3710,7 @@ class Provenance(unittest.TestCase):
             f"{PRODUCER}/build.sh",
             f"{PRODUCER}/verify-image.py",
             f"{PRODUCER}/overlay/{LAUNCHER}",
-            f"{PRODUCER}/splash/screen.cpp",
+            f"{PRODUCER}/overlay/usr/local/libexec/kernarium_markers.py",
             "tools/video/va-v4l2/driver.cpp",
             "scripts/patch_series.py",
             "tools/rootfs/vulkan/patches/mesa/series.tsv",
@@ -3850,7 +3804,7 @@ class Provenance(unittest.TestCase):
         sample = build.index('provenance.py" --sample-inputs "$work_dir/build-inputs.json"')
         for copied in (
             'cp -a --no-preserve=ownership "$here/overlay/."',
-            'cp -a "$here/splash"',
+            'cp -a "$here/relay"',
             'cp -a "$repository/tools/video/va-v4l2"',
         ):
             self.assertLess(sample, build.index(copied), copied)
@@ -3917,7 +3871,6 @@ class DiskGrowth(unittest.TestCase):
         self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
         self.enterContext(mock.patch.object(storage, "DATA", self.data))
         self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
-        self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
         self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
         self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
@@ -4342,27 +4295,39 @@ class StorageStage(unittest.TestCase):
             storage.settle_layout(self.data)
         self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT + 1}\n")
 
-    def test_every_reported_refusal_keeps_the_splash_and_boots_the_power_key_target(self) -> None:
-        splash = types.SimpleNamespace(pid=42)
+    def test_every_reported_refusal_tells_the_app_and_boots_the_power_key_target(self) -> None:
         dbus_state = self.directory / "volatile-dbus"
         dbus_state.mkdir()
         unit = OVERLAY / "etc/systemd/system" / storage.REFUSAL_TARGET
         self.assertIn("Wants=basic.target systemd-logind.service", unit.read_text())
         self.assertNotIn("graphical.target", unit.read_text())
-        for error in (RuntimeError(storage.OLD_DISK_MESSAGE), RuntimeError(storage.REPAIR_MESSAGE)):
+        refusals = (
+            (storage.OldDisk(storage.OLD_DISK_MESSAGE), "old-disk"),
+            (storage.NewerDisk("This data disk is from a newer version."), "newer-disk"),
+            (storage.Refusal(storage.REPAIR_MESSAGE), "disk-repair"),
+            (RuntimeError(storage.REPAIR_MESSAGE), "disk-repair"),
+            (storage.DiskUnreadable("The data disk could not be read."), "disk-unreadable"),
+            (OSError("the mount failed"), "disk-repair"),
+        )
+        for error, reason in refusals:
             with (
                 self.subTest(error=error),
                 mock.patch.object(storage, "RUNTIME", self.directory),
-                mock.patch.object(storage, "STATUS", self.directory / "status"),
                 mock.patch.object(storage, "DBUS_STATE", dbus_state),
                 mock.patch.object(storage, "prepare", side_effect=error),
-                mock.patch.object(storage.subprocess, "Popen", return_value=splash),
+                mock.patch.object(storage, "emit") as told,
+                mock.patch("builtins.print") as console,
                 mock.patch.object(storage.os, "execv") as execute,
             ):
                 self.commands.clear()
                 (dbus_state / "machine-id").unlink(missing_ok=True)
 
-                def check_boot(*_):
+                def check_boot(*_, reason=reason):
+                    self.assertEqual(
+                        told.call_args_list,
+                        [mock.call(f"boot-error {reason}")],
+                        "the app is told before the power-key target boots",
+                    )
                     self.assertEqual(
                         self.commands,
                         [
@@ -4384,7 +4349,7 @@ class StorageStage(unittest.TestCase):
                 execute.assert_called_once_with(
                     storage.SYSTEMD, [storage.SYSTEMD, f"--unit={storage.REFUSAL_TARGET}"]
                 )
-                self.assertIn(str(error), storage.STATUS.read_text())
+                console.assert_called_once_with(f"Kernarium boot failed: {error}", flush=True)
                 self.assertIn(
                     "StateDirectory=",
                     (
@@ -5320,7 +5285,6 @@ class StorageStage(unittest.TestCase):
         """Use a stand-in image directory and return the path a client would use."""
         image_directory = self.directory / "image"
         self.enterContext(mock.patch.object(storage, "IMAGE", image_directory))
-        self.enterContext(mock.patch.object(storage, "STATUS", self.directory / "status"))
         self.owned: list[tuple[int, int, int]] = []
         self.enterContext(
             mock.patch.object(
@@ -5608,19 +5572,18 @@ class StorageStage(unittest.TestCase):
         keep = self.directory / "keep"
         write(keep / "precious", "p")
         (home / ".uml.kernarium-seed").symlink_to(keep)
-        with mock.patch.object(storage, "STATUS", self.directory / "status"):
-            storage.seed_tree(source, home / "uml", "caption")
+        storage.seed_tree(source, home / "uml")
         self.assertEqual((keep / "precious").read_text(), "p")
         self.assertEqual((home / "uml/file").read_text(), "x")
         (home / "link").symlink_to(keep)
-        storage.seed_tree(source, home / "link", "caption")
+        storage.seed_tree(source, home / "link")
         self.assertEqual(
             sorted(path.name for path in keep.iterdir()),
             ["precious"],
             "a link in the way is not seeded through",
         )
         (home / "dangling").symlink_to(self.directory / "absent")
-        storage.seed_tree(source, home / "dangling", "caption")
+        storage.seed_tree(source, home / "dangling")
         self.assertEqual(
             os.readlink(home / "dangling"),
             str(self.directory / "absent"),
@@ -5634,10 +5597,9 @@ class StorageStage(unittest.TestCase):
         (source / "dir/file").chmod(0o750)
         (source / "link").symlink_to("dir/file")
         destination = self.directory / "home"
-        with mock.patch.object(storage, "STATUS", self.directory / "status"):
-            storage.seed_tree(source, destination, "caption")
-            (destination / "dir/file").write_text("changed")
-            storage.seed_tree(source, destination, "caption")
+        storage.seed_tree(source, destination)
+        (destination / "dir/file").write_text("changed")
+        storage.seed_tree(source, destination)
         self.assertEqual(
             (destination / "dir/file").read_text(),
             "changed",
