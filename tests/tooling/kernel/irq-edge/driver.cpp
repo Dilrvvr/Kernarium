@@ -115,6 +115,12 @@ static void settle() {
  }
  assert(!"the notification thread settles");
 }
+// The backend's next poll reports that a signal interrupted it, once per count.
+static std::atomic<int> interrupted_polls{0};
+extern "C" int test_poll(pollfd *fds, nfds_t count, int timeout) {
+ if (interrupted_polls>0) { interrupted_polls--; errno=EINTR; return -1; }
+ return poll(fds,count,timeout);
+}
 // A reset left on a socket polls as input with nothing queued. Through a
 // descriptor marked input-only it wakes nothing, and the check takes it; a
 // request that is queued wakes, and stays. Another descriptor keeps it.
@@ -132,6 +138,9 @@ static void a_left_reset_is_no_input() {
  assert(sendto(sender,"req",3,0,reinterpret_cast<const sockaddr*>(&name),sizeof name)==3);
  leave_reset(console);
  assert(os_irq_wake_pending()==1);
+ // An interrupted poll is made again, not read as no input.
+ interrupted_polls=1;
+ assert(os_irq_wake_pending()==1 && interrupted_polls==0);
  char request[8]; assert(recv(console,request,sizeof request,0)==3);
  assert(os_irq_wake_pending()==0);
  assert(os_del_epoll_fd(console)==0 && os_del_epoll_fd(other)==0);

@@ -19,8 +19,8 @@ and it does not cost the next reply.
  arch/um/include/shared/os.h        |   5 +
  arch/um/kernel/um_arch.c           |  31 ++++-
  arch/um/os-Darwin/file.c           |  31 +++--
- arch/um/os-Darwin/irq.c            | 209 ++++++++++++++++++++++++-----
- 9 files changed, 363 insertions(+), 50 deletions(-)
+ arch/um/os-Darwin/irq.c            | 214 ++++++++++++++++++++++++-----
+ 9 files changed, 368 insertions(+), 50 deletions(-)
 
 diff --git a/arch/um/Kconfig b/arch/um/Kconfig
 index 4a62a2baecc121b95307b3631601fb8459742a03..cc7f5ddb404cbc3fda7ae2d8c6cd847f8941137e 100644
@@ -374,7 +374,7 @@ index 4e03a2424252b6cf64aa8cb97850a8a144455a66..b6864ff26f7cedb859d4572159b66b2d
  
  int os_set_fd_block(int fd, int blocking)
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a3670723f3ec 100644
+index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..f09c8fe369e207bc7f2c5606299cb939e0997103 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
 @@ -1,10 +1,12 @@
@@ -408,7 +408,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a367
  static int notification_kqueue = -1;
  static int dispatch_kqueue = -1;
  static pthread_mutex_t idle_waiter_lock = PTHREAD_MUTEX_INITIALIZER;
-@@ -110,24 +118,140 @@ static int update_filter(int queue, int fd, short filter, int add, void *data)
+@@ -110,24 +118,145 @@ static int update_filter(int queue, int fd, short filter, int add, void *data)
  	return kevent(queue, &change, 1, NULL, 0, NULL) < 0 ? -errno : 0;
  }
  
@@ -507,8 +507,13 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a367
 +		.fd = fd,
 +		.events = POLLIN,
 +	};
++	int ready;
 +
-+	return poll(&descriptor, 1, 0) > 0 &&
++	do {
++		ready = poll(&descriptor, 1, 0);
++	} while (ready < 0 && errno == EINTR);
++
++	return ready > 0 &&
 +		(descriptor.revents & (POLLIN | POLLHUP | POLLERR));
 +}
 +
@@ -552,7 +557,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a367
  void darwin_irq_idle_begin(sigset_t *previous_mask)
  {
  	sigset_t block;
-@@ -204,10 +328,13 @@ int os_setup_epoll(void)
+@@ -204,10 +333,13 @@ int os_setup_epoll(void)
  		return error;
  	}
  	/* Preserve registrations made before the common IRQ layer starts. */
@@ -567,7 +572,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a367
  			close(dispatch_kqueue);
  			dispatch_kqueue = -1;
  			close(notification_kqueue);
-@@ -215,6 +342,7 @@ int os_setup_epoll(void)
+@@ -215,6 +347,7 @@ int os_setup_epoll(void)
  			return error;
  		}
  	}
@@ -575,7 +580,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a367
  	pthread_mutex_lock(&idle_waiter_lock);
  	notification_stopping = 0;
  	pthread_mutex_unlock(&idle_waiter_lock);
-@@ -255,61 +383,74 @@ int os_waiting_for_events_epoll(void)
+@@ -255,61 +388,74 @@ int os_waiting_for_events_epoll(void)
  	return count;
  }
  
@@ -679,7 +684,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..827c9d79ac6452a784780347e382a367
  }
  
  void os_set_ioignore(void)
-@@ -322,7 +463,9 @@ void os_close_epoll_fd(void)
+@@ -322,7 +468,9 @@ void os_close_epoll_fd(void)
  	struct kevent stop_event;
  	int error;
  

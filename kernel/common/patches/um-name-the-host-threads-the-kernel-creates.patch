@@ -45,7 +45,7 @@ index 4bef3314a23c05195b3ea66095b60209d871be26..3e79c96a0c0b6cfbd756b6f32ce6cb85
  int os_futex_wait(void *uaddr, unsigned int val);
  int os_futex_wake(void *uaddr);
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index 827c9d79ac6452a784780347e382a3670723f3ec..7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b 100644
+index f09c8fe369e207bc7f2c5606299cb939e0997103..1b5be566dfdc4919e46b12a58b965ff77ef54329 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
 @@ -54,6 +54,7 @@ static void *notification_thread(void *unused)

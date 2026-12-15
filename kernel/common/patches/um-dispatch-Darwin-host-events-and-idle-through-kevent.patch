@@ -86,7 +86,7 @@ index 340e3e3f3341eb845b4554d1479be36e816c4d33..f8fd72858927cfb1baac0872a7787984
  	const unsigned int **sequence)
  {
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84f704e6a7 100644
+index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e316a10079 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
 @@ -10,11 +10,13 @@
@@ -487,7 +487,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
   */
  static int update_registration(int fd, int events, void *data, int notify)
  {
-@@ -253,28 +545,107 @@ int os_irq_wake_pending(void)
+@@ -258,28 +550,107 @@ int os_irq_wake_pending(void)
  	return pending;
  }
  
@@ -613,7 +613,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
  }
  
  void *os_epoll_get_data_pointer(int index)
-@@ -292,20 +663,49 @@ int os_event_mask(enum um_irq_type type)
+@@ -297,20 +668,49 @@ int os_event_mask(enum um_irq_type type)
  	return type == IRQ_READ ? DARWIN_EVENT_READ : DARWIN_EVENT_WRITE;
  }
  
@@ -666,7 +666,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
  	 */
  	action.sa_flags = 0;
  	if (sigaction(SIGUSR2, &action, NULL) < 0)
-@@ -317,15 +717,28 @@ int os_setup_epoll(void)
+@@ -322,15 +722,28 @@ int os_setup_epoll(void)
  	       EV_ADD | EV_CLEAR, 0, 0, NULL);
  	if (kevent(notification_kqueue, &stop_event, 1, NULL, 0, NULL) < 0) {
  		error = -errno;
@@ -699,7 +699,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
  		return error;
  	}
  	/* Preserve registrations made before the common IRQ layer starts. */
-@@ -336,24 +749,15 @@ int os_setup_epoll(void)
+@@ -341,24 +754,15 @@ int os_setup_epoll(void)
  					    watched[index].notify);
  		if (error < 0) {
  			pthread_mutex_unlock(&watched_lock);
@@ -726,7 +726,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
  		return -error;
  	}
  	notification_worker_joinable = 1;
-@@ -373,6 +777,8 @@ int os_waiting_for_events_epoll(void)
+@@ -378,6 +782,8 @@ int os_waiting_for_events_epoll(void)
  		       DARWIN_MAX_EVENTS, &immediate);
  	if (count < 0)
  		return errno == EINTR ? 0 : -errno;
@@ -735,7 +735,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
  	for (index = 0; index < count; index++) {
  		triggered[index] = (struct watched_fd) {
  			.fd = (int)events[index].ident,
-@@ -468,14 +874,12 @@ void os_close_epoll_fd(void)
+@@ -473,14 +879,12 @@ void os_close_epoll_fd(void)
  	watched_count = 0;
  	pthread_mutex_unlock(&watched_lock);
  	if (notification_worker_joinable) {
@@ -754,7 +754,7 @@ index 7ce6fb7e61de4c5fa1b7fc82ab1b8a64fb83fd1b..8826ff9ea9491e03959ede993064ec84
  			panic("Darwin: unable to stop IRQ notification thread: %d",
  			      errno);
  		error = pthread_join(notification_worker, NULL);
-@@ -483,13 +887,8 @@ void os_close_epoll_fd(void)
+@@ -488,13 +892,8 @@ void os_close_epoll_fd(void)
  			panic("Darwin: unable to join IRQ notification thread: %d",
  			      error);
  		notification_worker_joinable = 0;
