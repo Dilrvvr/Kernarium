@@ -190,9 +190,11 @@ struct RecoverySettingsTests {
         let (model, maybeDriver) = makeModel()
         let driver = try #require(maybeDriver)
         model.forceStopRecovery()
-        // Before the operation's task runs.
+        // The operation's task has not run yet: the restart takes the operation over first, and
+        // the test waits for the task itself, not for a time.
+        let operation = try #require(model.operation)
         model.restart()
-        try await Task.sleep(for: .milliseconds(100))
+        await operation.value
         #expect(driver.guestStops == 0)
         #expect(model.busy == nil)
     }
@@ -306,6 +308,27 @@ struct RecoverySettingsTests {
         let fromDriver = try await savedLog()
         #expect(fromDriver.contains("driver record line"))
         #expect(!fromDriver.contains("previous session"))
+    }
+
+    /// The runtime's own record is bound to the boot as the file's is: one of another restart is
+    /// not this boot's record, whichever way it comes.
+    @Test func saveRecoveryLogRefusesTheRuntimesRecordOfAnotherRestart() async throws {
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
+        driver.sessionRecord = SessionRecord(
+            text: try recordText(state: "running", restarts: 1, output: "other restart line"))
+        var body: String?
+        model.presentShare = { url, finished in
+            body = try? String(contentsOf: url, encoding: .utf8)
+            finished()
+            return true
+        }
+        model.saveRecoveryLog()
+        #expect(await eventually { body != nil })
+        let text = try #require(body)
+        #expect(text.contains("Andarium Recovery Log"))
+        #expect(!text.contains("== Host Session Record =="))
+        #expect(!text.contains("other restart line"))
     }
 
     /// What the log's work did, as a test's own stager records it.

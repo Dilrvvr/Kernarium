@@ -368,19 +368,90 @@ struct RecoveryAdbTests {
         #expect(!report.contains("QAAAABBBBBCCCCCDDDD"))
     }
 
-    /// A file that lacks Recovery's part says why it does, and names Apply from ADB only when that is so.
-    @Test func recoveryLogSaysWhyItLacksTheGuestsPart() {
-        let system = SystemInfo(
-            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
-            appVersion: "1.0 (1)")
-        func report(_ logs: RecoveryGuestLogs) -> String {
-            RecoveryLogReport.text(appVersion: "1.0", system: system, sessionRecord: nil, guestLogs: logs)
+    private func recoveryLogReport(_ logs: RecoveryGuestLogs) -> String {
+        RecoveryLogReport.text(
+            appVersion: "1.0",
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+                appVersion: "1.0 (1)"),
+            sessionRecord: nil, guestLogs: logs)
+    }
+
+    /// The shell command the collection sends, as the service the guest is asked for.
+    private var logsService: String { "shell,v2,raw:" + RecoveryGuestLogs.shellCommand }
+
+    /// A file that lacks Recovery's part says why it does, from what the collection itself found:
+    /// the sideload banner, a shell that is refused or cut, and a shell that answers with nothing.
+    @Test(.timeLimit(.minutes(1))) func collectingInApplyFromAdbModeSaysSo() throws {
+        let guest = LoopbackGuest { fd in
+            guard readAdbMessage(from: fd)?.command == AdbWire.cnxn else { return }
+            _ = LoopbackGuest.writeAll(
+                fd,
+                AdbMessage(
+                    command: AdbWire.cnxn, arg0: AdbWire.version, arg1: 1 << 20,
+                    payload: Data("sideload::\0".utf8)
+                ).encoded())
         }
-        #expect(report(RecoveryGuestLogs(unavailable: .sideload)).contains("Recovery is in Apply from ADB mode"))
-        let silent = report(RecoveryGuestLogs(unavailable: .noAnswer))
-        #expect(silent.contains("could not be read over adb") && !silent.contains("Apply from ADB"))
-        let empty = report(RecoveryGuestLogs(commandLine: "console=ttyAMA0"))
-        #expect(empty.contains("(empty or missing in Recovery)") && !empty.contains("Apply from ADB"))
+        let transport = DescriptorTransport(descriptor: try guest.openStream())
+        defer { transport.shutdown() }
+        let logs = RecoveryGuestLogs.collect(on: try openConnection(transport: transport))
+        #expect(logs == RecoveryGuestLogs(unavailable: .sideload))
+        #expect(recoveryLogReport(logs).contains("Recovery is in Apply from ADB mode"))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func collectingFromAShellThatIsRefusedOrCutSaysItCouldNotBeRead() throws {
+        // Refused: the guest knows no such service.
+        let refusing = FakeAdbd(auth: .off, services: [:])
+        defer { refusing.shutdown() }
+        let refused = RecoveryGuestLogs.collect(on: try openConnection(transport: refusing.client))
+        #expect(refused == RecoveryGuestLogs(unavailable: .noAnswer))
+
+        // Cut: the stream ends inside a packet.
+        let cutting = FakeAdbd(auth: .off, services: [logsService: { stream in
+            let bytes = ShellPacket(id: ShellPacket.stdout, data: Data("=== CMDLINE ===\nro\n".utf8)).encoded()
+            try stream.send(bytes.prefix(8))
+            try stream.close()
+        }])
+        defer { cutting.shutdown() }
+        let cut = RecoveryGuestLogs.collect(on: try openConnection(transport: cutting.client))
+        #expect(cut == RecoveryGuestLogs(unavailable: .noAnswer))
+
+        for logs in [refused, cut] {
+            let report = recoveryLogReport(logs)
+            #expect(report.contains("could not be read over adb"))
+            #expect(!report.contains("Apply from ADB"))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func collectingFromAShellThatAnswersNothingSaysTheLogsAreEmptyOrMissing() throws {
+        let adbd = FakeAdbd(auth: .off, services: [logsService: { stream in
+            try stream.send(ShellPacket(id: ShellPacket.exit, data: Data([0])).encoded())
+            try stream.close()
+        }])
+        defer { adbd.shutdown() }
+        let logs = RecoveryGuestLogs.collect(on: try openConnection(transport: adbd.client))
+        #expect(logs == RecoveryGuestLogs())
+        let report = recoveryLogReport(logs)
+        #expect(report.contains("(empty or missing in Recovery)"))
+        #expect(!report.contains("Apply from ADB") && !report.contains("could not be read over adb"))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func collectingFromAShellThatAnswersGivesTheThreeLogs() throws {
+        let adbd = FakeAdbd(auth: .off, services: [logsService: { stream in
+            let output = "=== CMDLINE ===\nconsole=ttyAMA0\n\n=== LAST_INSTALL ===\n/cache/x\n\n"
+                + "=== RECOVERY_LOG ===\nStarting recovery\n"
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: Data(output.utf8)).encoded())
+            try stream.send(ShellPacket(id: ShellPacket.exit, data: Data([0])).encoded())
+            try stream.close()
+        }])
+        defer { adbd.shutdown() }
+        let logs = RecoveryGuestLogs.collect(on: try openConnection(transport: adbd.client))
+        #expect(logs.unavailable == nil)
+        #expect(logs.commandLine?.contains("console=ttyAMA0") == true)
+        #expect(logs.lastInstall?.contains("/cache/x") == true)
+        #expect(logs.recoveryLog?.contains("Starting recovery") == true)
+        let report = recoveryLogReport(logs)
+        #expect(report.contains("Starting recovery") && !report.contains("(empty or missing"))
     }
 
     @Test func recoveryLogReportSharesStartLogMasking() {
