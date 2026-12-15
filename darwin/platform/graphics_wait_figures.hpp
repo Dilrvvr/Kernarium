@@ -179,6 +179,24 @@ struct GraphicsWaitSnapshot final {
     [[nodiscard]] bool torn() const noexcept { return callTorn || fencesTorn; }
 };
 
+/* One Venus ring thread as the renderer library reports it. The command it
+ * is in is the commandSeqno'th since the ring began; it began at
+ * commandStartNs on graphicsWaitClockNs's clock, which is 0 while the thread
+ * has none in hand; and the commands that took 100 ms or more have taken
+ * longCommandNs between them, longCommands of them, the one in hand not
+ * among them. A start that two looks see with the same number is one
+ * command, which has not ended. The number can trail the start by a command,
+ * and a ring's first command shows its start while the number is still 0, so
+ * a non-zero start does not say the number is not 0. */
+struct GraphicsRingFigures final {
+    std::uint32_t context {};
+    std::uint64_t ring {};
+    std::uint64_t commandSeqno {};
+    std::uint64_t commandStartNs {};
+    std::uint64_t longCommandNs {};
+    std::uint64_t longCommands {};
+};
+
 class GraphicsWaitFigures final {
 public:
     using Clock = std::uint64_t (*)() noexcept;
@@ -577,6 +595,32 @@ public:
         parked_.store(false, std::memory_order_seq_cst);
     }
 
+    /* Where the Venus ring threads' figures are read from: the GPU device
+     * sets it once its renderer is up and clears it when the renderer goes.
+     * The source never blocks and may be called from any thread. */
+    using RingFiguresSource =
+        std::size_t (*)(GraphicsRingFigures* out, std::size_t max) noexcept;
+
+    void setRingFiguresSource(RingFiguresSource source) noexcept
+    {
+        ringFiguresSource_.store(source, std::memory_order_release);
+    }
+
+    /* The source that is set, or none. */
+    [[nodiscard]] RingFiguresSource ringFiguresSource() const noexcept
+    {
+        return ringFiguresSource_.load(std::memory_order_acquire);
+    }
+
+    /* The figures of at most `max` ring threads, as many as there are; none
+     * before a source is set. */
+    [[nodiscard]] std::size_t readRingFigures(
+        GraphicsRingFigures* out, std::size_t max) const noexcept
+    {
+        const auto source = ringFiguresSource();
+        return source != nullptr ? source(out, max) : 0U;
+    }
+
 private:
     /* The fields of a call, each of them atomic. */
     struct CallCells final {
@@ -751,6 +795,7 @@ private:
     std::atomic<std::uint32_t> lastRendererError_ {0};
     std::atomic<std::uint32_t> venusContexts_ {0};
     std::atomic<std::uint64_t> venusRingChanges_ {0};
+    std::atomic<RingFiguresSource> ringFiguresSource_ {nullptr};
 
     std::atomic<std::uint64_t> reclaimCount_ {0};
     std::atomic<std::uint64_t> reclaimTotalNs_ {0};
