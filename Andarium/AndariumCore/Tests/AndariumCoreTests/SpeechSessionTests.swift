@@ -297,6 +297,69 @@ struct SpeechSessionTests {
         #expect(!rig.closed)
     }
 
+    /// Only a start after a stop can leave a synthesizer that has to be replaced: a cold start that takes however
+    /// long is no miss and replaces nothing.
+    @Test func aPlainColdStartNeverReplacesTheSynthesizerHoweverLongItTakes() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try speak(1, session)
+        rig.now += 5
+        try input(.stop, session, request: 1)
+        #expect(rig.fake.replacements == 0 && work.counters.counts[.replacedSynthesizer, default: 0] == 0)
+        try speak(2, session)
+        #expect(rig.sent.map(\.body).suffix(1) == [.accepted(.coldAfterStop)] && !rig.closed)
+    }
+
+    /// Android release r39 gives up on a start after 333 ms and 10 ms more, and its STOP takes time to arrive. A cold
+    /// start is allowed that long: nothing is replaced, a buffer that arrives after the STOP is dropped, and the
+    /// guest's fallback to its own engine leaves the host ready for the next request.
+    @Test func anEarlierGuestsExpiryOfAColdStartLeavesTheHostReadyAndItsLateSoundIsDropped() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        try speak(1, session)
+        let token = try #require(rig.fake.tokens.last)
+        let late = try #require(rig.fake.capture(token))
+        rig.now += 0.333 + 0.010 + 0.040
+        try input(.stop, session, request: 1)
+        #expect(rig.sent.map(\.body) == [.accepted(.cold), .done(.stopped, sentSamples: 0)])
+        rig.sent.removeAll()
+        late(.pcm(Data([1, 0]), nonSilent: true))
+        late(.finished)
+        #expect(rig.sent.isEmpty && !rig.closed && session.isPaired)
+        #expect(rig.fake.replacements == 0 && work.counters.counts[.replacedSynthesizer, default: 0] == 0)
+        try speak(2, session)
+        #expect(rig.sent.map(\.body) == [.accepted(.coldAfterStop)])
+    }
+
+    /// The same expiry of a start after a stop on a warm voice, which this host waits 303 ms for, is a miss: the
+    /// synthesizer is replaced once, and the host is as ready afterwards.
+    @Test func anEarlierGuestsExpiryOfAStartAfterAStopReplacesTheSynthesizerOnce() throws {
+        let rig = Environment()
+        let work = SpeechHostResources()
+        rig.fake.warmVoiceIDs.insert(FakeSpeechVoices.english.identifier)
+        let session = try paired(rig, work: work)
+        try speak(1, session)
+        rig.now += 0.100
+        try input(.stop, session, request: 1)
+        rig.sent.removeAll()
+        try speak(2, session)
+        let token = try #require(rig.fake.tokens.last)
+        let late = try #require(rig.fake.capture(token))
+        rig.now += 0.333 + 0.010 + 0.040
+        try input(.stop, session, request: 2)
+        #expect(rig.sent.map(\.body) == [.accepted(.afterStop), .done(.stopped, sentSamples: 0)])
+        #expect(rig.fake.replacements == 1 && work.counters.counts[.replacedSynthesizer, default: 0] == 1)
+        rig.sent.removeAll()
+        late(.pcm(Data([1, 0]), nonSilent: true))
+        late(.finished)
+        #expect(rig.sent.isEmpty && !rig.closed && session.isPaired)
+        try speak(3, session)
+        #expect(rig.sent.map(\.body) == [.accepted(.coldAfterStop)])
+        #expect(rig.fake.replacements == 1)
+    }
+
     @Test func sessionLimitSurvivesRePairing() throws {
         let work = SpeechHostResources()
         for _ in 0..<5 {
