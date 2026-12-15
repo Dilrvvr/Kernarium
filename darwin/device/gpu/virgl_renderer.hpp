@@ -257,10 +257,17 @@ public:
      * fires. A destroyed context leaves the driver caching what it used, and
      * trimIdleContexts also asks the host drivers to release their caches
      * once the surviving contexts have released what the destruction freed
-     * (ContextIdleTracker::noteDestroyed). */
+     * (ContextIdleTracker::noteDestroyed). A Venus context that has been
+     * quiet for twice the interval has the host's Vulkan devices release the
+     * command storage they keep for reuse and have not used for a second; so
+     * do reclaimCachedMemory and a refused reservation. */
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept;
     void trimIdleContexts() noexcept;
+    /* Every fence the guest was owed has been answered without the renderer,
+     * so the idle trim stops waiting for them
+     * (ContextIdleTracker::fencesAnswered). Calls nothing of the host's GPU. */
+    void noteFencesAnswered() noexcept;
 
 private:
     static void* createGlContext(

@@ -55,8 +55,6 @@ import os
 import pathlib
 import re
 import shutil
-import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -68,6 +66,7 @@ REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import gpu_suspend_log  # noqa: E402
 import slot_ports  # noqa: E402
+from guest_console import GuestConsole, console_argument  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "boot_android", REPOSITORY / "tools" / "boot_android.py"
@@ -136,7 +135,6 @@ SCROLL = f"while :; do input {SCROLL_MARK} 1000 360 300 1500; input {SCROLL_MARK
 SUSPEND_ENTRY = "PM: suspend entry"
 CLOSE = re.compile(r"^uml-video \S+ (encoder )?stream=(\d+) close=(\w+)(.*)$", re.M)
 THREAD_IN_D = re.compile(r"^\s*\d+\s+\d+\s+D\S*\s.*$", re.M)
-MAGIC, VERSION, DATA = 0xCAFEBABE, 2, 512
 
 
 class Failure(RuntimeError):
@@ -160,33 +158,17 @@ def wait_for(
 
 
 class Console:
-    """The guest's management console: one datagram request, one reply."""
+    """The guest's management console, as the test's one client of it."""
 
-    def __init__(self, directory: pathlib.Path, reply_directory: pathlib.Path) -> None:
-        self.directory = directory
-        self.reply = reply_directory / "mc"
+    def __init__(self, private: pathlib.Path) -> None:
+        self.guest_console = GuestConsole(private)
 
     def exchange(self, command: str, seconds: float) -> tuple[int, str]:
-        """One request on a fresh socket: the reply's error flag and text."""
-        endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        """One request: the reply's error flag and text."""
         try:
-            self.reply.unlink(missing_ok=True)
-            endpoint.bind(str(self.reply))
-            data = command.encode()
-            endpoint.sendto(
-                struct.pack("<III", MAGIC, VERSION, len(data)) + data.ljust(DATA, b"\0"),
-                str(self.directory / "mconsole"),
-            )
-            endpoint.settimeout(seconds)
-            try:
-                answer = endpoint.recv(12 + DATA)
-            except socket.timeout:
-                raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
-            error, _, length = struct.unpack_from("<III", answer)
-            return error, answer[12 : 12 + length].decode(errors="replace").rstrip("\0")
-        finally:
-            endpoint.close()
-            self.reply.unlink(missing_ok=True)
+            return self.guest_console.exchange(command, seconds)
+        except TimeoutError:
+            raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
 
     def request(self, command: str, seconds: float = 90) -> str:
         error, text = self.exchange(command, seconds)
@@ -845,6 +827,7 @@ def start_guest(
             "null",
             "--engine",
             "gadgets",
+            f"--launcher-argument={console_argument(private)}",
             *(
                 ["--width", str(display_size[0]), "--height", str(display_size[1])]
                 if display_size
@@ -889,7 +872,7 @@ def start_guest(
     # The emulator is this function's until it returns the guest: the caller's cleanup knows a guest only
     # from that return, so a failure or an interrupt (a timeout, Ctrl-C) before it stops the emulator here.
     try:
-        console = Console(private / f"uml-kern{process.pid}", private)
+        console = Console(private)
         guest = Guest(adb, serial, process, log, activity, console)
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):

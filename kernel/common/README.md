@@ -254,6 +254,13 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   suspend entry boundary (`suspended, synced` when `sync_on_suspend` ran,
   `suspended, not synced` when disabled, or `suspended` when answered by a
   guest-initiated suspend).
+- With `mconsole.fd=<descriptor>` mconsole serves the connected Unix datagram
+  socket that the host passes in and opens none of its own, and sends no
+  notification: it greets with identifier 0, and each request (protocol 3)
+  carries a non-zero identifier that its reply echoes. A request that is not
+  whole, or carries no identifier, is dropped; one of another version is
+  refused. A kernel without the parameter serves the path console (protocol 2).
+  Neither end opens or closes a socket per request, which a Darwin host needs.
 - Mconsole commands: `mem` replies `total=<n> available=<n> free=<n>` in bytes;
   `sync` runs asynchronously on its own work item and replies `synced in <n> ms`
   after writeback returns (independent of SysRq); `sysrq`/`stack` stream kernel

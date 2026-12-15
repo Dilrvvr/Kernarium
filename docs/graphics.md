@@ -194,6 +194,10 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
+- **Idle release:** a Venus context quiet for two idle intervals has the host's
+  Vulkan devices release the command storage they keep for reuse; critical
+  memory pressure and a pool refusal release it too, beside the OpenGL
+  driver's caches.
 - **Guest memory report:** When budgeted, the device advertises
   `VIRTIO_GPU_F_UML_MEMORY_REPORT` ([`kernel/common/gpu`](../kernel/common/gpu/README.md))
   so the guest kernel (`gpu_memory_report`) can query budget, usage, refusals

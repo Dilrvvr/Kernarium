@@ -10,8 +10,8 @@ with SysRq off and ``sysrq a failed`` for a key no operation has. The host
 asks for ``sysrq s`` before it suspends a guest and flushes its disks. Three
 tasks pinned to vCPUs 1 to 3 of a 4-vCPU guest keep writing to /dev/kmsg, so a
 vCPU other than the one running the command owns the console whenever the
-command ends, and the runner asks for ``sysrq s`` from a fresh client socket,
-as the host does, EXCHANGES times or for EXCHANGE_SECONDS. Every exchange must
+command ends, and the runner asks for ``sysrq s``, one request after another on
+its one client socket, EXCHANGES times or for EXCHANGE_SECONDS. Every exchange must
 end with the status ``sysrq s ok``, the guest must run on, and the console
 must show no fault, oops or panic. A kernel that walks the list unlocked
 faulted at address 0x10 in console_write() within the first thousand
@@ -83,8 +83,6 @@ import os
 import pathlib
 import re
 import shutil
-import socket
-import struct
 import sys
 import tempfile
 import time
@@ -94,6 +92,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import CommandTimeout, Guest  # noqa: E402
+from guest_console import GuestConsole, console_argument  # noqa: E402
 
 
 CPUS = 4
@@ -138,9 +137,6 @@ SELF_SUSPEND = "(echo mem > /sys/power/state; echo $? > /tmp/self-suspend-rc) &\
 # Seconds after the guest printed its own suspend entry at which the host's
 # suspend is sent, one attempt each.
 GUEST_STARTED_DELAYS = (0.0, 0.005, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
-MCONSOLE_MAGIC = 0xCAFEBABE
-MCONSOLE_VERSION = 2
-MCONSOLE_DATA = 512
 WRITERS = (
     "writers=; for c in 1 2 3; do taskset -c $c sh -c 'while :; do "
     'echo "console clients $$ 0123456789abcdef0123456789abcdef" '
@@ -158,50 +154,31 @@ class GuestGone(RuntimeError):
     pass
 
 
-def exchange(guest: Guest, directory: pathlib.Path, serial: int, command: str) -> tuple[bool, str]:
-    """One request from a client socket of its own, read to its final
+def exchange(guest: Guest, console: GuestConsole, serial: int, command: str) -> tuple[bool, str]:
+    """One request on the console's one client socket, read to its final
     reply. Returns whether the final reply is an error, and its text."""
-    reply = directory / f"mc-clients-{serial}"
-    reply.unlink(missing_ok=True)
-    endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
-        endpoint.bind(str(reply))
-        data = command.encode()
-        try:
-            endpoint.sendto(
-                struct.pack("<III", MCONSOLE_MAGIC, MCONSOLE_VERSION, len(data))
-                + data.ljust(MCONSOLE_DATA, b"\0"),
-                str(directory / "mconsole"),
-            )
-        except (FileNotFoundError, ConnectionRefusedError) as error:
-            guest.wait_for_exit(10.0)
-            raise GuestGone(f"exchange {serial}: the console is gone") from error
-        endpoint.setblocking(False)
+        request = console.send(command)
+    except OSError as error:
+        guest.wait_for_exit(10.0)
+        raise GuestGone(f"exchange {serial}: the console is gone") from error
+    try:
         deadline = time.monotonic() + REPLY_SECONDS
-        while True:
-            try:
-                answer = endpoint.recv(12 + MCONSOLE_DATA)
-            except BlockingIOError:
-                if guest.wait_for_exit(0.002):
-                    raise GuestGone(f"exchange {serial}: the guest exited")
-                if time.monotonic() > deadline:
-                    raise RuntimeError(f"exchange {serial}: no final reply in {REPLY_SECONDS:g} s")
-                continue
-            error, more, length = struct.unpack_from("<III", answer)
-            if not more:
-                # The reply's length counts the NUL that ends its text.
-                text = answer[12 : 12 + min(length, MCONSOLE_DATA)]
-                return bool(error), text.rstrip(b"\0").decode(errors="replace")
+        while (answer := request.answer()) is None:
+            if guest.wait_for_exit(0.002):
+                raise GuestGone(f"exchange {serial}: the guest exited")
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"exchange {serial}: no final reply in {REPLY_SECONDS:g} s")
+        return bool(answer[0]), answer[1]
     finally:
-        endpoint.close()
-        reply.unlink(missing_ok=True)
+        request.close()
 
 
 def require_status(
-    guest: Guest, directory: pathlib.Path, serial: int, command: str, status: str, refused: bool
+    guest: Guest, console: GuestConsole, serial: int, command: str, status: str, refused: bool
 ) -> None:
     """The final reply to `command` is `status`, an error if `refused`."""
-    error, text = exchange(guest, directory, serial, command)
+    error, text = exchange(guest, console, serial, command)
     if error != refused or text != status:
         raise RuntimeError(
             f"exchange {serial}: {command!r} ended with "
@@ -229,22 +206,28 @@ def gone_report(guest: Guest, gone: GuestGone, done: int) -> RuntimeError:
 
 def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: pathlib.Path) -> None:
     with Guest(
-        emulator, rootfs, "1G", "tmpfs", (f"ncpus={CPUS}",), init_shell=True, engine=engine
+        emulator,
+        rootfs,
+        "1G",
+        "tmpfs",
+        (f"ncpus={CPUS}", console_argument(private)),
+        init_shell=True,
+        engine=engine,
     ) as guest:
         guest.boot_to_shell(180)
-        directory = private / f"uml-kern{guest.process_id}"
+        console = GuestConsole(private)
         guest.check_command(WRITERS, 30)
         started = time.monotonic()
         done = 0
         try:
             while done < EXCHANGES and time.monotonic() - started < EXCHANGE_SECONDS:
-                require_status(guest, directory, done + 1, "sysrq s", "sysrq s ok", False)
+                require_status(guest, console, done + 1, "sysrq s", "sysrq s ok", False)
                 done += 1
             elapsed = time.monotonic() - started
             # A command that prints the kernel's stack ends the same way, and
             # a key without an operation is an error that names it.
-            require_status(guest, directory, done + 1, "stack 1", "stack ok", False)
-            require_status(guest, directory, done + 2, "sysrq a", "sysrq a failed", True)
+            require_status(guest, console, done + 1, "stack 1", "stack ok", False)
+            require_status(guest, console, done + 2, "sysrq a", "sysrq a failed", True)
         except GuestGone as gone:
             raise gone_report(guest, gone, done) from None
         guest.run_command(STOP_WRITERS, 60)
@@ -267,20 +250,20 @@ def run_sysrq_off(
         rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={CPUS}", "sysctl.kernel.sysrq=0"),
+        (f"ncpus={CPUS}", "sysctl.kernel.sysrq=0", console_argument(private)),
         init_shell=True,
         engine=engine,
     ) as guest:
         guest.boot_to_shell(180)
-        directory = private / f"uml-kern{guest.process_id}"
+        console = GuestConsole(private)
         guest.check_command("cat /proc/sys/kernel/sysrq", 30, expected="0")
         done = 0
         try:
             while done < DISABLED_EXCHANGES:
-                require_status(guest, directory, done + 1, "sysrq s", "sysrq s disabled", True)
+                require_status(guest, console, done + 1, "sysrq s", "sysrq s disabled", True)
                 done += 1
             # stack is no SysRq operation, and ends as it does with SysRq on.
-            require_status(guest, directory, done + 1, "stack 1", "stack ok", False)
+            require_status(guest, console, done + 1, "stack 1", "stack ok", False)
         except GuestGone as gone:
             raise gone_report(guest, gone, done) from None
         # The refusal ran nothing: the console shows no sync.
@@ -292,35 +275,35 @@ def run_sysrq_off(
             raise RuntimeError("the guest did not power off")
 
 
-def background_edge(guest: Guest, directory: pathlib.Path, serial: int) -> None:
+def background_edge(guest: Guest, console: GuestConsole, serial: int) -> None:
     """The requests of the host's quiesce, in its order: sync, a trim, the
     suspend (asked again while the guest answers busy) and the wake. The guest
     must answer each, run on, and write back again afterwards."""
     for command in ("sync", "trim once"):
-        error, text = exchange(guest, directory, serial, command)
+        error, text = exchange(guest, console, serial, command)
         serial += 1
         if error:
             raise RuntimeError(f"{command!r} ended with an error {text!r}")
     for _ in range(40):
-        error, text = exchange(guest, directory, serial, "suspend")
+        error, text = exchange(guest, console, serial, "suspend")
         serial += 1
         if not error or not text.startswith("Suspend failed: -16"):
             break
         time.sleep(0.25)
     if error or "suspended" not in text:
         raise RuntimeError(f"'suspend' ended with {text!r}")
-    error, text = exchange(guest, directory, serial, "wake")
+    error, text = exchange(guest, console, serial, "wake")
     if error:
         raise RuntimeError(f"'wake' ended with an error {text!r}")
     guest.check_command("echo alive", 60, expected="alive")
-    require_status_prefix(guest, directory, serial + 1, "sync", "synced in ")
+    require_status_prefix(guest, console, serial + 1, "sync", "synced in ")
     check_clean(guest)
 
 
 def require_status_prefix(
-    guest: Guest, directory: pathlib.Path, serial: int, command: str, prefix: str
+    guest: Guest, console: GuestConsole, serial: int, command: str, prefix: str
 ) -> None:
-    error, text = exchange(guest, directory, serial, command)
+    error, text = exchange(guest, console, serial, command)
     if error or not text.startswith(prefix):
         raise RuntimeError(
             f"{command!r} ended with {'an error' if error else 'a success'} {text!r}"
@@ -357,12 +340,12 @@ def dirty_then_kill(
         rootfs,
         "1G",
         "tmpfs",
-        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
+        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0", console_argument(private)),
         init_shell=True,
         engine=engine,
     ) as guest:
         guest.boot_to_shell(180)
-        directory = private / f"uml-kern{guest.process_id}"
+        console = GuestConsole(private)
         guest.check_command("cat /proc/sys/kernel/sysrq", 30, expected="0")
         # Recorded, not required: a suspend syncs only while this is set, so
         # only the console's sync confirms the storage.
@@ -378,10 +361,10 @@ def dirty_then_kill(
         # Nothing of it reached the image yet, or the control proves nothing.
         if request is not None:
             try:
-                answer = exchange(guest, directory, 1, request)
+                answer = exchange(guest, console, 1, request)
                 at_reply = payload_bytes(image)
                 if not answer[0]:
-                    background_edge(guest, directory, 2)
+                    background_edge(guest, console, 2)
             except GuestGone as gone:
                 raise gone_report(guest, gone, 0) from None
         guest.terminate()
@@ -390,11 +373,11 @@ def dirty_then_kill(
     return payload_bytes(image), answer, at_reply
 
 
-def suspend_exchange(guest: Guest, directory: pathlib.Path, serial: int) -> tuple[bool, str]:
+def suspend_exchange(guest: Guest, console: GuestConsole, serial: int) -> tuple[bool, str]:
     """The host's suspend request, asked again while the guest answers busy
     (a wake source fired while it synced), as the host does."""
     for attempt in range(40):
-        error, text = exchange(guest, directory, serial + attempt, "suspend")
+        error, text = exchange(guest, console, serial + attempt, "suspend")
         if not error or not text.startswith("Suspend failed: -16"):
             break
         time.sleep(0.25)
@@ -430,12 +413,12 @@ def suspend_on_then_off(
         rootfs,
         "1G",
         "tmpfs",
-        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
+        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0", console_argument(private)),
         init_shell=True,
         engine=engine,
     ) as guest:
         guest.boot_to_shell(180)
-        directory = private / f"uml-kern{guest.process_id}"
+        console = GuestConsole(private)
         guest.check_command(DIRTY_SETUP, 60)
         serial = 1
         for label, enabled, write, byte in phases:
@@ -448,11 +431,11 @@ def suspend_on_then_off(
             if payload_bytes(image, byte) >= PAYLOAD_BYTES // 4:
                 raise RuntimeError(f"{label}: the image holds the payload before any request")
             try:
-                error, text = suspend_exchange(guest, directory, serial)
+                error, text = suspend_exchange(guest, console, serial)
                 at_reply = payload_bytes(image, byte)
                 if error:
                     raise RuntimeError(f"{label}: 'suspend' ended with an error {text!r}")
-                error, woken = exchange(guest, directory, serial + 100, "wake")
+                error, woken = exchange(guest, console, serial + 100, "wake")
                 if error:
                     raise RuntimeError(f"{label}: 'wake' ended with an error {woken!r}")
             except GuestGone as gone:
@@ -520,7 +503,7 @@ def run_suspend_states_its_sync(
     )
 
 
-def wake_until_alive(guest: Guest, directory: pathlib.Path, serial: int) -> int:
+def wake_until_alive(guest: Guest, console: GuestConsole, serial: int) -> int:
     """Wakes the guest and waits until its shell answers twice, 1.5 s apart,
     and returns how many wakes that took. One ends a suspend. A guest that
     was put to sleep again by a retry of the request, after the suspend that
@@ -528,7 +511,7 @@ def wake_until_alive(guest: Guest, directory: pathlib.Path, serial: int) -> int:
     because such a suspend syncs and freezes for about a second before it
     stops the shell."""
     for wakes in range(1, 6):
-        error, text = exchange(guest, directory, serial + wakes, "wake")
+        error, text = exchange(guest, console, serial + wakes, "wake")
         if error:
             raise RuntimeError(f"'wake' ended with an error {text!r}")
         try:
@@ -574,7 +557,7 @@ def request_met_the_transition(log: str) -> bool:
 
 
 def awake_command(
-    guest: Guest, directory: pathlib.Path, serial: int, command: str
+    guest: Guest, console: GuestConsole, serial: int, command: str
 ) -> tuple[str, int]:
     """Runs `command`, and while the guest does not answer wakes it and asks
     again (a kernel that lets the request's retry put the guest to sleep
@@ -584,7 +567,7 @@ def awake_command(
         try:
             return guest.check_command(command, 15), wakes
         except CommandTimeout:
-            error, text = exchange(guest, directory, serial + wakes, "wake")
+            error, text = exchange(guest, console, serial + wakes, "wake")
             if error:
                 raise RuntimeError(f"'wake' ended with an error {text!r}")
     raise RuntimeError(f"the guest does not answer {command!r}")
@@ -615,17 +598,17 @@ def run_guest_started_suspend(
         rootfs,
         "1G",
         "tmpfs",
-        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
+        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0", console_argument(private)),
         init_shell=True,
         engine=engine,
     ) as guest:
         guest.boot_to_shell(180)
-        directory = private / f"uml-kern{guest.process_id}"
+        console = GuestConsole(private)
         guest.check_command(DIRTY_SETUP, 60)
         guest.check_command("cat /sys/power/sync_on_suspend", 30, expected="1")
         for attempt, delay in enumerate(delays):
-            awake_command(guest, directory, 4000 + attempt * 10, REDIRTY)
-            awake_command(guest, directory, 5000 + attempt * 10, "rm -f /tmp/self-suspend-rc")
+            awake_command(guest, console, 4000 + attempt * 10, REDIRTY)
+            awake_command(guest, console, 5000 + attempt * 10, "rm -f /tmp/self-suspend-rc")
             entries = guest.output().count(SUSPEND_ENTRY)
             begun = len(guest.output())
             guest._write(SELF_SUSPEND)
@@ -639,14 +622,14 @@ def run_guest_started_suspend(
             time.sleep(delay)
             try:
                 started = time.monotonic()
-                error, text = exchange(guest, directory, 1000 + attempt, "suspend")
+                error, text = exchange(guest, console, 1000 + attempt, "suspend")
                 answered = time.monotonic() - started
-                wakes = wake_until_alive(guest, directory, 2000 + attempt * 10)
+                wakes = wake_until_alive(guest, console, 2000 + attempt * 10)
             except GuestGone as gone:
                 raise gone_report(guest, gone, attempt) from None
             check_clean(guest)
             status, more = awake_command(
-                guest, directory, 3000 + attempt * 10, "sleep 1; cat /tmp/self-suspend-rc"
+                guest, console, 3000 + attempt * 10, "sleep 1; cat /tmp/self-suspend-rc"
             )
             wakes += more
             status = status.strip().splitlines()[-1] if status.strip() else ""
