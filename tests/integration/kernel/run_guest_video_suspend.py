@@ -56,6 +56,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 
 # The directory of this script is first on sys.path.
 from run_guest_suspend_holds import (  # noqa: E402
@@ -235,7 +236,7 @@ def run_arm(arguments, private: pathlib.Path, arm: str) -> list[str]:
         arguments.rootfs,
         "1G",
         "tmpfs",
-        ("--video", "--video-encoder", f"ncpus={VCPUS}"),
+        ("--video", "--video-encoder", f"ncpus={VCPUS}", console_argument(private)),
         overlay_shell=True,
         engine=arguments.engine,
         payloads=payloads,

@@ -47,6 +47,7 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 from run_guest_page_cache_trim import (  # noqa: E402
     ManagementConsole,
     number,
@@ -213,7 +214,7 @@ def run(
         rootfs,
         MEMORY,
         "tmpfs",
-        (f"ncpus={VCPUS}",),
+        (f"ncpus={VCPUS}", console_argument(private)),
         init_shell=True,
         engine=engine,
         environment=environment,
