@@ -473,7 +473,7 @@ public final class SpeechSession {
         switch chunk.startClass {
         case .warm: limit = 0.150
         case .afterStop: limit = 0.303
-        case .cold, .coldAfterStop: limit = 0.333
+        case .cold, .coldAfterStop: limit = 0.600
         }
         let counts = chunk.startClass == .warm || chunk.startClass == .afterStop
         if time > submitted + limit {

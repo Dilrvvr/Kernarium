@@ -248,11 +248,52 @@ struct SpeechSessionTests {
         let session = try paired(rig, work: work)
         for request in UInt32(1)...3 {
             try speak(request, session)
-            rig.now += 0.334
+            rig.now += 0.601
             try input(.stop, session, request: request)
         }
         #expect(work.voices.select("en-US") == voice)
         #expect(rig.fake.replacements == 2)
+    }
+
+    /// Cold starts of a voice take up to 600 ms to the first sound and then count as no miss. The wait for a start
+    /// after a stop on a warm voice stays 303 ms, and a miss of it still replaces the synthesizer.
+    @Test func coldStartsWaitSixHundredMillisecondsAndWarmOnesDoNot() throws {
+        func replacements(first: TimeInterval, second: TimeInterval, warm: Bool) throws -> Int {
+            let rig = Environment()
+            rig.voiceList = [FakeSpeechVoices.english]
+            if warm { rig.fake.warmVoiceIDs.insert(FakeSpeechVoices.english.identifier) }
+            let session = try paired(rig)
+            try speak(1, session)
+            rig.now += first
+            try input(.stop, session, request: 1)
+            // The second request follows the stop: cold after a stop, or warm after a stop.
+            try speak(2, session)
+            rig.now += second
+            try input(.stop, session, request: 2)
+            return rig.fake.replacements
+        }
+        // Cold, then cold after a stop: both wait 600 ms.
+        #expect(try replacements(first: 0.600, second: 0.600, warm: false) == 0)
+        #expect(try replacements(first: 0.600, second: 0.601, warm: false) == 1)
+        #expect(try replacements(first: 0.450, second: 0.450, warm: false) == 0)
+        // A warm voice after a stop waits 303 ms.
+        #expect(try replacements(first: 0.100, second: 0.303, warm: true) == 0)
+        #expect(try replacements(first: 0.100, second: 0.304, warm: true) == 1)
+    }
+
+    /// An earlier Android release gives up after 333 ms on a start that this host still waits for, and sends STOP.
+    @Test func aGuestThatGivesUpAt333MillisecondsLeavesTheHostReady() throws {
+        let rig = Environment()
+        let session = try paired(rig)
+        try speak(1, session)
+        rig.now += 0.340
+        try input(.stop, session, request: 1)
+        #expect(rig.sent.contains { $0.body == .done(.stopped, sentSamples: 0) })
+        #expect(!rig.closed && session.isPaired)
+        rig.sent.removeAll()
+        try speak(2, session)
+        #expect(rig.sent.map(\.body).first == .accepted(.coldAfterStop))
+        #expect(!rig.closed)
     }
 
     @Test func sessionLimitSurvivesRePairing() throws {
