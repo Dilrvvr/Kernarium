@@ -83,7 +83,7 @@ index 2077d73f72c27204b93422f3af2bdf154f2023b8..09d8248138aad089767c18f95948c120
      C2ConstGraphicBlock getGraphicBlock();
  
 diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
-index e2752f2f978f14ef8b72a1fbacaae7fddd943b93..6a0818b412dbdac86d8b82d91bae0a00d5e08495 100644
+index fb674dad71e51eea7effd540405283ba477d46d0..435a4650e158880f702684e257eea1821ab5f129 100644
 --- a/v4l2/V4L2Decoder.cpp
 +++ b/v4l2/V4L2Decoder.cpp
 @@ -343,6 +343,7 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
@@ -94,7 +94,7 @@ index e2752f2f978f14ef8b72a1fbacaae7fddd943b93..6a0818b412dbdac86d8b82d91bae0a00
      mVisibleRect = getVisibleRect(mCodedSize);
  
      ALOGI("Need %zu output buffers. coded size: %s, visible rect: %s", *numOutputBuffers,
-@@ -982,6 +983,19 @@ void V4L2Decoder::onVideoFrameReady(
+@@ -990,6 +991,19 @@ void V4L2Decoder::onVideoFrameReady(
          return;
      }
  
@@ -153,7 +153,7 @@ index 48b0611c3cfa5bb0aafe6e2743bba4623738d0dc..07b91758dec06f9d249b3cf16a1a5cda
          // TODO(crbug.com/901264): The way to pass an offset within a DMA-buf is not defined
          // in V4L2 specification, so we abuse data_offset for now. Fix it when we have the
 diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
-index 0e5b61ed774ecb0988418e1ce000f0099e9e089b..ccff9964ca0eaa130954b43b86306ba90a9ea965 100644
+index cb90dc694a55595c721a0b8a8bd2840631c77673..84341a9ad07f96bc340f2cd45817949369fac957 100644
 --- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
 +++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
 @@ -151,6 +151,8 @@ private:
@@ -163,5 +163,5 @@ index 0e5b61ed774ecb0988418e1ce000f0099e9e089b..ccff9964ca0eaa130954b43b86306ba9
 +    // The distance in bytes between the rows of the first plane that the device writes.
 +    uint32_t mOutputRowPitch = 0;
  
-     // Currently enqueued frame at the deocder device, mapped using V4L2 buffer ID.
-     std::map<size_t, std::unique_ptr<VideoFrame>> mFrameAtDevice;
+     // The input buffers queued to the device, mapped using V4L2 buffer ID. The device reads the
+     // dma-buf of one after VIDIOC_QBUF has returned, so its block is held until the buffer is
