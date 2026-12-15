@@ -1022,6 +1022,8 @@ void replacementStormTests()
 {
     __block int heardByLast = 0;
     const int onSound = blocksReleasedOnASoundThread.load();
+    /* Events wait only while a handler is set, whichever row ran before this one. */
+    kernarium_runtime_loader_set_audio_activity_handler(^(int, int) {});
     std::atomic<bool> replacing {true};
     std::mutex reportedMutex;
     std::condition_variable reportedChanged;
