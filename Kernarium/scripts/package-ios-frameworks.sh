@@ -223,7 +223,11 @@ SIMULATOR_GPU_FRAMEWORKS="$GL_FRAMEWORKS Lavapipe"
 # runtime links that prefix's libraries, and the frameworks packaged beside it
 # must come from the same one. KERNARIUM_DEVICE_GPU_PREFIX and
 # KERNARIUM_SIMULATOR_GPU_PREFIX may only repeat it, and trees configured with
-# different prefixes fail, rather than package a mix of two builds.
+# different prefixes fail, rather than package a mix of two builds. A tree's
+# configuration says what its next link uses, not what a runtime linked: each
+# packaged runtime must also carry the record its build made of the prefix it
+# linked (Kernarium/Runtime/GpuPrefixRecord.cmake), and a runtime linked with
+# another prefix, or with none recorded, fails.
 gpu_canonical() {
 	# shellcheck disable=SC1007 # Match the repository's CDPATH audit.
 	(CDPATH= cd -- "$1" 2>/dev/null && pwd -P) || printf '%s\n' "${1%/}"
@@ -256,6 +260,16 @@ gpu_prefix() {
 		fail "$gpu_environment is $gpu_requested but $gpu_first was configured with the GPU prefix $gpu_configured (UML_APPLE_GPU_DEPENDENCY_PREFIX)"
 	fi
 	eval "$gpu_variable=\$gpu_configured"
+}
+# gpu_linked_with PREFIX TREE FRAMEWORK
+gpu_linked_with() {
+	gpu_record="$ROOT_DIR/.build/$2/Kernarium/Runtime/$3.framework.gpu-prefix"
+	gpu_linked=
+	[ ! -f "$gpu_record" ] || gpu_linked=$(sed -n 1p "$gpu_record")
+	[ -n "$gpu_linked" ] ||
+		fail "$3 in $2 has no record of the GPU prefix it was linked with; rebuild it: cmake --build .build/$2"
+	[ "$(gpu_canonical "$gpu_linked")" = "$(gpu_canonical "$1")" ] ||
+		fail "$3 in $2 was linked with the GPU prefix $gpu_linked, not $1; rebuild it: cmake --build .build/$2"
 }
 # The trees of an SDK that is not packaged are not read.
 DEVICE_GPU_TREES=
@@ -302,11 +316,15 @@ if has_sdk device; then
 	if [ "$RUNTIMES" = x86_64 ]; then
 		[ -d "$DEVICE_RUNTIME_X86_64" ] ||
 			fail "missing framework slice: $DEVICE_RUNTIME_X86_64"
+		gpu_linked_with "$DEVICE_GPU_PREFIX" "$X86_64_TREE" "$RUNTIME_X86_64_4K"
 	else
 		[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
 			fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
 		[ "$RUNTIMES" = android ] || [ -d "$DEVICE_RUNTIME_4K" ] ||
 			fail "missing framework slice: $DEVICE_RUNTIME_4K"
+		gpu_linked_with "$DEVICE_GPU_PREFIX" "$ANDROID_TREE" "$RUNTIME_ANDROID_4K"
+		[ "$RUNTIMES" = android ] ||
+			gpu_linked_with "$DEVICE_GPU_PREFIX" "$RUNTIME_TREE" "$RUNTIME_4K"
 		[ -f "$HOST_BATTERY" ] || fail "missing host battery archive: $HOST_BATTERY"
 		# The encoder archive is a static library of the runtime tree; it is
 		# built here when the runtime itself has not linked it yet.
@@ -323,11 +341,15 @@ if has_sdk simulator; then
 	if [ "$RUNTIMES" = x86_64 ]; then
 		[ -d "$SIMULATOR_RUNTIME_X86_64" ] ||
 			fail "missing framework slice: $SIMULATOR_RUNTIME_X86_64"
+		gpu_linked_with "$SIMULATOR_GPU_PREFIX" "$SIMULATOR_X86_64_TREE" "$RUNTIME_X86_64_4K"
 	else
 		[ -d "$SIMULATOR_RUNTIME_ANDROID" ] ||
 			fail "missing framework slice: $SIMULATOR_RUNTIME_ANDROID"
 		[ "$RUNTIMES" = android ] || [ -d "$SIMULATOR_RUNTIME_4K" ] ||
 			fail "missing framework slice: $SIMULATOR_RUNTIME_4K"
+		gpu_linked_with "$SIMULATOR_GPU_PREFIX" "$SIMULATOR_ANDROID_TREE" "$RUNTIME_ANDROID_4K"
+		[ "$RUNTIMES" = android ] ||
+			gpu_linked_with "$SIMULATOR_GPU_PREFIX" "$SIMULATOR_RUNTIME_TREE" "$RUNTIME_4K"
 	fi
 	for framework in $SIMULATOR_GPU_FRAMEWORKS; do
 		[ -d "$SIMULATOR_GPU/$framework.framework" ] ||

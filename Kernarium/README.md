@@ -346,8 +346,10 @@ Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
 re-run the full set after `--runtimes android` before building Kernarium;
 it packages the GPU prefix its runtime trees were configured with
-(`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`, also for a rebuild of a tag) and fails
+(`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`, also for a rebuild of a tag), fails
 on a `KERNARIUM_DEVICE_GPU_PREFIX` or `KERNARIUM_SIMULATOR_GPU_PREFIX` that
-names another; and `audio-interrupter.py build` signs using
+names another, and fails on a runtime whose build did not record that prefix
+as the one it linked (a configure alone relinks nothing: build the tree
+again); and `audio-interrupter.py build` signs using
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.

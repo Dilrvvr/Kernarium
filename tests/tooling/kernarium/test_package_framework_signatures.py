@@ -14,7 +14,9 @@ Each SDK has its own Vulkan driver: KosmicKrisp in the device slice alone and
 Lavapipe in the Simulator slice alone, in a run for either SDK or for both.
 
 The GPU prefix of an SDK is the one its runtime trees were configured with. A
-variable that names another, or trees configured with two, fail the run.
+variable that names another, or trees configured with two, fail the run. A
+runtime must also have been linked with that prefix: the record its build made
+of the prefix it linked (Kernarium/Runtime/GpuPrefixRecord.cmake) has to agree.
 """
 
 from __future__ import annotations
@@ -54,6 +56,12 @@ HEADERS = (
     "darwin/platform/video_decoder.hpp",
 )
 RUNTIME = "KRuntime_Android_6_18_4K"
+# The Linux runtime, which a run for all runtimes packages beside the Android one.
+LINUX_RUNTIME = "KRuntime_6_18_4K"
+# The x86-64 runtime, which a run for that runtime alone packages.
+X86_64_RUNTIME = "KRuntime_X86_64_6_18_4K"
+# The step after a runtime's link records the prefix it linked, beside the framework.
+GPU_RECORD_SCRIPT = "Kernarium/Runtime/GpuPrefixRecord.cmake"
 # The runtime API version of the fixture's header, of the stamp its runtime carries and of the bundle
 # version of every fixture framework (scripts/check-runtime-api-version.py reads all three).
 API_VERSION = 1
@@ -320,12 +328,44 @@ class Fixture:
             self.compile(sdk, obj, f"int {archive}(void) {{ return 0; }}\n", "-c")
             run_checked(["xcrun", "libtool", "-static", "-o", output, obj])
 
-    def build_runtime(self, sdk: Sdk, *drivers: str, carries_kernel: bool = True):
-        """The runtime of `sdk`, loading the named Vulkan driver frameworks, each of either SDK. It
-        records its SDK's kernel release and, unless told not to, embeds that kernel's banner."""
-        tree = self.checkout / ".build" / sdk.tree
+    def configured_prefix(self, tree: str) -> str:
+        """The GPU prefix the CMake cache of `tree` names: what a link of the tree uses."""
+        cache = self.checkout / ".build" / tree / "CMakeCache.txt"
+        for line in cache.read_text().splitlines():
+            if line.startswith("UML_APPLE_GPU_DEPENDENCY_PREFIX:"):
+                return line.split("=", 1)[1]
+        raise AssertionError(f"{cache} names no GPU prefix")
+
+    def record_link(self, tree: str, runtime: Path):
+        """The step after a successful link: the build's own script records the prefix the tree is
+        configured with, beside the framework."""
+        run_checked(
+            [
+                shutil.which("cmake"),
+                f"-DPREFIX={self.configured_prefix(tree)}",
+                f"-DRECORD={runtime}.gpu-prefix",
+                "-P",
+                ROOT / GPU_RECORD_SCRIPT,
+            ]
+        )
+
+    def build_runtime(
+        self,
+        sdk: Sdk,
+        *drivers: str,
+        carries_kernel: bool = True,
+        name: str = RUNTIME,
+        tree_name: str | None = None,
+    ):
+        """The runtime `name` of `sdk` in its tree (`tree_name`, the Android tree unless named),
+        loading the named Vulkan driver frameworks, each of either SDK. It records its SDK's kernel
+        release and, unless told not to, embeds that kernel's banner. A link of the build leaves
+        the record of the GPU prefix the tree is configured with. Only the Android runtime links the
+        AOT framework."""
+        links_aot = name == RUNTIME
+        tree = self.checkout / ".build" / (tree_name or sdk.tree)
         runtime_directory = tree / "Kernarium/Runtime"
-        aot = tree / "lib" / f"{AOT}.framework"
+        aot = self.checkout / ".build" / sdk.tree / "lib" / f"{AOT}.framework"
         shutil.rmtree(runtime_directory, ignore_errors=True)
         # The runtime links the AOT framework, carries the kernel's symbols only in its dSYM, and names the
         # silent audio setting only on the Simulator.
@@ -334,9 +374,9 @@ class Fixture:
             if sdk is SIMULATOR
             else ""
         )
-        loaded = []
-        calls = "uml_aot_entry()"
-        declarations = ""
+        loaded = [aot / AOT] if links_aot else []
+        calls = "uml_aot_entry()" if links_aot else "0"
+        declarations = "extern int uml_aot_entry(void);\n" if links_aot else ""
         for driver in drivers:
             # The runtime is linked with a stand-in of the same install name, so it may name the other
             # SDK's driver.
@@ -359,8 +399,7 @@ class Fixture:
         runtime = self.framework(
             sdk,
             runtime_directory,
-            RUNTIME,
-            "extern int uml_aot_entry(void);\n"
+            name,
             f"{declarations}"
             "__attribute__((used)) static int __uml_kernel_symbols = 1;\n"
             f'__attribute__((used)) const char runtime_api_stamp[] = "kernarium-runtime-api-version={API_VERSION}U";\n'
@@ -368,13 +407,13 @@ class Fixture:
             "-Wl,-rpath,@loader_path/..",
             "-x",
             "none",
-            aot / AOT,
             *loaded,
             *kernel,
             info={KERNEL_RELEASE_KEY: sdk.kernel_release},
         )
-        self.make_symbols(runtime, runtime_directory / f"{RUNTIME}.framework.dSYM")
-        run_checked(["xcrun", "strip", "-x", runtime / RUNTIME])
+        self.make_symbols(runtime, runtime_directory / f"{name}.framework.dSYM")
+        run_checked(["xcrun", "strip", "-x", runtime / name])
+        self.record_link(tree_name or sdk.tree, runtime)
 
     def package(
         self,
@@ -616,7 +655,9 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         others = {}
         for sdk in (DEVICE, SIMULATOR):
             others[sdk] = self.other_gpu_prefix(sdk)
+            self.addCleanup(self.fixture.build_runtime, sdk, sdk.vulkan_driver)
             self.configure_until_the_test_ends(sdk.tree, others[sdk])
+            self.fixture.build_runtime(sdk, sdk.vulkan_driver)
             original = self.gpu_prefix(sdk)
             hidden = original.with_name(f"{original.name}-hidden")
             original.rename(hidden)
@@ -688,11 +729,173 @@ class PackageFrameworkSignatureTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         output, result = self.package_again("default", sdks=(DEVICE,))
         self.assertNotEqual(result.returncode, 0)
+        # The default prefix is the one selected: the runtime was not linked with it.
         self.assertIn(
-            ".build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64/Frameworks/",
-            result.stderr,
+            ".build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64;", result.stderr
         )
         self.assertFalse(output.exists())
+
+    # The prefix a tree is configured with says what its next link uses, not what a runtime linked.
+
+    @staticmethod
+    def linux_tree(sdk: Sdk) -> str:
+        return {
+            DEVICE: "kernarium-runtime-ios-device",
+            SIMULATOR: "kernarium-runtime-ios-simulator",
+        }[sdk]
+
+    @staticmethod
+    def x86_64_tree(sdk: Sdk) -> str:
+        return {
+            DEVICE: "kernarium-runtime-ios-device-x86_64-4k",
+            SIMULATOR: "kernarium-runtime-ios-simulator-x86_64-4k",
+        }[sdk]
+
+    def build_runtime_until_the_test_ends(self, sdk: Sdk, name: str, tree: str):
+        """A runtime `name` in the tree `tree` beside the Android one, linked with the prefix
+        the tree is configured with; the tree goes with the test."""
+        self.addCleanup(shutil.rmtree, self.fixture.checkout / ".build" / tree, True)
+        self.fixture.configure(tree, self.gpu_prefix(sdk))
+        self.fixture.build_runtime(sdk, sdk.vulkan_driver, name=name, tree_name=tree)
+
+    def record_of(self, sdk: Sdk, tree: str | None = None, name: str = RUNTIME) -> Path:
+        return (
+            self.fixture.checkout
+            / ".build"
+            / (tree or sdk.tree)
+            / "Kernarium/Runtime"
+            / f"{name}.framework.gpu-prefix"
+        )
+
+    def assert_refused_as_unlinked_with(self, result, output: Path, *parts: str):
+        """The run failed on one line that names what a reader needs to rebuild the runtime."""
+        self.assertNotEqual(result.returncode, 0)
+        (line,) = result.stderr.strip().splitlines()
+        for part in ("linked with the GPU prefix", "rebuild it: cmake --build .build/", *parts):
+            self.assertIn(part, line)
+        self.assertFalse(output.exists())
+
+    def test_a_runtime_linked_with_another_prefix_than_its_tree_names_now_fails_packaging(self):
+        # A configure for another valid prefix relinks nothing, and a build that is interrupted before
+        # its link leaves the runtime as it was: the caches agree with the selected prefix, the
+        # runtime does not.
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                other = self.other_gpu_prefix(sdk)
+                self.addCleanup(self.fixture.build_runtime, sdk, sdk.vulkan_driver)
+                self.configure_until_the_test_ends(sdk.tree, other)
+                output, result = self.package_again("unlinked", sdks=(sdk,))
+                self.assert_refused_as_unlinked_with(
+                    result,
+                    output,
+                    sdk.tree,
+                    RUNTIME,
+                    os.path.realpath(self.gpu_prefix(sdk)),
+                    str(other),
+                )
+                # The build that links it again records the prefix of the tree, and the package passes.
+                self.fixture.build_runtime(sdk, sdk.vulkan_driver)
+                output, result = self.package_again("relinked", sdks=(sdk,))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_run_for_all_runtimes_refuses_an_android_runtime_left_linked_with_the_other_prefix(
+        self,
+    ):
+        # run-ios-mac.sh builds the Linux runtime alone by default. After an interrupted switch of the
+        # Android tree from an alternate prefix to the default, both caches name the default and the
+        # Android runtime is still the one linked with the alternate.
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                other = self.other_gpu_prefix(sdk)
+                self.build_runtime_until_the_test_ends(sdk, LINUX_RUNTIME, self.linux_tree(sdk))
+                self.addCleanup(self.fixture.build_runtime, sdk, sdk.vulkan_driver)
+                self.configure_until_the_test_ends(sdk.tree, other)
+                self.fixture.build_runtime(sdk, sdk.vulkan_driver)
+                self.fixture.configure(sdk.tree, self.gpu_prefix(sdk))
+                output, result = self.package_again("switch", sdks=(sdk,), runtimes="all")
+                self.assert_refused_as_unlinked_with(
+                    result, output, sdk.tree, RUNTIME, str(self.gpu_prefix(sdk))
+                )
+                self.assertIn(os.path.realpath(other), result.stderr)
+                # Linked again with the default, the same layout packages both runtimes.
+                self.fixture.build_runtime(sdk, sdk.vulkan_driver)
+                output, result = self.package_again("switched", sdks=(sdk,), runtimes="all")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((output / f"{LINUX_RUNTIME}.xcframework").is_dir())
+
+    def test_a_run_for_all_runtimes_refuses_a_linux_runtime_linked_with_the_other_prefix(self):
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                tree = self.linux_tree(sdk)
+                self.build_runtime_until_the_test_ends(sdk, LINUX_RUNTIME, tree)
+                other = self.other_gpu_prefix(sdk)
+                self.configure_until_the_test_ends(tree, other)
+                self.fixture.build_runtime(
+                    sdk, sdk.vulkan_driver, name=LINUX_RUNTIME, tree_name=tree
+                )
+                self.fixture.configure(tree, self.gpu_prefix(sdk))
+                output, result = self.package_again("linux", sdks=(sdk,), runtimes="all")
+                self.assert_refused_as_unlinked_with(
+                    result, output, tree, LINUX_RUNTIME, os.path.realpath(other)
+                )
+
+    def test_a_run_for_the_x86_64_runtime_refuses_one_linked_with_the_other_prefix(self):
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                tree = self.x86_64_tree(sdk)
+                self.build_runtime_until_the_test_ends(sdk, X86_64_RUNTIME, tree)
+                other = self.other_gpu_prefix(sdk)
+                # A configure of the tree for the other prefix, and no link.
+                self.configure_until_the_test_ends(tree, other)
+                output, result = self.package_again("x86", sdks=(sdk,), runtimes="x86_64")
+                self.assert_refused_as_unlinked_with(
+                    result, output, tree, X86_64_RUNTIME, str(other)
+                )
+
+    def test_a_runtime_without_a_record_of_its_prefix_fails_packaging(self):
+        record = self.record_of(DEVICE)
+        saved = record.read_bytes()
+        self.addCleanup(record.write_bytes, saved)
+        for content in (None, b"", b"\n"):
+            with self.subTest(content):
+                if content is None:
+                    record.unlink()
+                else:
+                    record.write_bytes(content)
+                output, result = self.package_again("unrecorded", sdks=(DEVICE,))
+                self.assertNotEqual(result.returncode, 0)
+                (line,) = result.stderr.strip().splitlines()
+                for part in (
+                    RUNTIME,
+                    DEVICE.tree,
+                    "no record of the GPU prefix",
+                    f"rebuild it: cmake --build .build/{DEVICE.tree}",
+                ):
+                    self.assertIn(part, line)
+                self.assertFalse(output.exists())
+
+    def test_a_record_that_names_the_prefix_through_a_link_is_accepted(self):
+        # The record is canonical when a build writes it; a spelling through a symbolic link still
+        # names the selected prefix.
+        record = self.record_of(DEVICE)
+        saved = record.read_bytes()
+        self.addCleanup(record.write_bytes, saved)
+        link = self.fixture.root / "device-record-link"
+        link.symlink_to(self.gpu_prefix(DEVICE))
+        self.addCleanup(link.unlink)
+        record.write_text(f"{link}/\n")
+        output, result = self.package_again("link-record", sdks=(DEVICE,))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_record_of_a_runtime_stays_beside_the_framework_and_out_of_the_package(self):
+        for sdk in (DEVICE, SIMULATOR):
+            with self.subTest(sdk.name):
+                framework = self.runtime_tree_framework(sdk)
+                self.assertEqual(
+                    self.record_of(sdk).read_text(), f"{os.path.realpath(self.gpu_prefix(sdk))}\n"
+                )
+                self.assertFalse(list(framework.rglob("*.gpu-prefix")))
+        self.assertEqual(list(self.output.rglob("*.gpu-prefix")), [])
 
     def test_the_packaged_aot_framework_verifies_as_a_bundle_in_each_slice(self):
         for sdk in (DEVICE, SIMULATOR):
