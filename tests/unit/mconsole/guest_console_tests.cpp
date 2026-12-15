@@ -1889,6 +1889,74 @@ void aSocketIsReplacedOnlyAfterAnUnansweredRequestsTime()
 	(void)::close(server);
 }
 
+/* The console hears "trim on" from `request`'s caller and never answers it;
+ * the request after it is answered `delay` later with `text`. */
+void serveAfterASilentTrim(int server, std::chrono::milliseconds delay,
+	std::string_view expected, std::string_view text, std::thread &console)
+{
+	console = std::thread {[=] {
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "trim on", client, length);
+		expectRequest(server, expected, client, length);
+		std::this_thread::sleep_for(delay);
+		(void)sendReply(server, client, length, 0U, text);
+	}};
+	require(::uml::device::set_guest_page_cache_trim_nowait(true) ==
+		::uml::device::GuestRequest::sent);
+}
+
+/* A request that waits for its reply, sent on the socket that replaced one
+ * that went unanswered for its whole time, has the short wait of its own that
+ * the earlier wait did not leave it: it is not left without one, and it does
+ * not get its caller's whole wait again. A request that asked for no wait asks
+ * for none after a replacement either. */
+void aRequestSentAfterAReplacementHasAWaitOfItsOwn()
+{
+	using namespace std::chrono_literals;
+	using Clock = std::chrono::steady_clock;
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	std::thread console;
+
+	/* A reply well inside the floor is waited for. */
+	serveAfterASilentTrim(server, 100ms, "sync", "synced in 1 ms", console);
+	auto started = Clock::now();
+	require(::uml::device::request_guest_writeback(2000ms, 0U) ==
+		::uml::device::GuestWriteback::done,
+		"a request sent on a replaced socket was not given its reply");
+	auto took = Clock::now() - started;
+	console.join();
+	require(took >= 1900ms && took < 2400ms, "the earlier reply's time was cut");
+
+	/* A reply beyond it is not waited for as the whole of the caller's wait. */
+	serveAfterASilentTrim(server, 600ms, "sync", "synced in 1 ms", console);
+	started = Clock::now();
+	require(::uml::device::request_guest_writeback(2000ms, 0U) ==
+		::uml::device::GuestWriteback::unanswered);
+	took = Clock::now() - started;
+	console.join();
+	require(took >= 2100ms && took < 2700ms,
+		"the wait after a replacement is not the floor");
+
+	/* A request that waits for nothing still waits for nothing. */
+	serveAfterASilentTrim(server, 400ms, "mem",
+		"total=8 available=4 free=2", console);
+	std::this_thread::sleep_for(2100ms);
+	auto query = ::uml::device::GuestMemoryQuery::start();
+	require(query.has_value(), "the request was not sent after the replacement");
+	::uml::device::GuestMemoryFigures figures;
+	started = Clock::now();
+	require(query->await(0ms, figures) ==
+		::uml::device::GuestMemoryResult::unanswered);
+	require(Clock::now() - started < 100ms, "a no-wait request waited");
+	require(query->await(5000ms, figures) ==
+		::uml::device::GuestMemoryResult::done);
+	console.join();
+	require(holdsTheConsoleAndOneSocket());
+	(void)::close(server);
+}
+
 /* A suspend aborted with no proof of sleep may still be sending its reply: the
  * wake that aborts it and the one at the resume go from its socket. */
 void anAbortedSuspendsSocketStays()
@@ -2028,7 +2096,7 @@ struct StressCounts final {
 };
 
 /* A guest's console that answers in turn, on one thread. `answered` counts the
- * requests it is done with. */
+ * requests whose reply's send has returned. */
 void serveStress(int server, const std::atomic_bool &done,
 	std::atomic<std::uint64_t> &answered, StressCounts &counts)
 {
@@ -2076,8 +2144,8 @@ std::size_t openDescriptors()
  * socket beyond the one it keeps.
  *
  * One thread makes every call, each call waits for its reply, and the next one
- * starts once the console is done with it, so that every reply is checked
- * against the request it belongs to.
+ * starts only once the console has left the send of that reply, which a
+ * Darwin host needs.
  */
 void suspendCyclesAmongOtherRequests()
 {
@@ -2219,6 +2287,8 @@ int main(int argc, char **argv)
 			aConsoleBoundAgainGetsANewSocket();
 			aRunsBoundariesCloseTheSocket();
 		});
+	} else if (selected == "reply-floor") {
+		runPrivately(aRequestSentAfterAReplacementHasAWaitOfItsOwn);
 	} else if (selected == "suspend-stress") {
 		runPrivately(suspendCyclesAmongOtherRequests);
 	} else if (selected == "suspend-statement") {

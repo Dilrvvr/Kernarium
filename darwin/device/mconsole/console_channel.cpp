@@ -69,6 +69,11 @@ constexpr std::chrono::milliseconds sendRetryPause {2};
 /* A thread polls the socket for this long at most before it looks again, so
  * that a socket about to be replaced is soon left. */
 constexpr std::chrono::milliseconds readSlice {1000};
+/* A request that asked for a reply and was sent on a socket that had just been
+ * replaced for an unanswered one waits at least this long for it, or as long as
+ * its caller allowed if that is less: the wait for the earlier reply took what
+ * its caller allowed, and none of it was spent on this request. */
+constexpr std::chrono::milliseconds replyFloor {250};
 
 /* A client socket's identifier is this many hexadecimal digits, so the widest
  * reply path is known before any request is sent. */
@@ -111,6 +116,9 @@ struct ConsoleChannel::Pending final {
 	/* Until then the reply is waited for before anything else is sent on a
 	 * socket without identifiers. */
 	Deadline window {};
+	/* The reply is waited for until then at least, whatever deadline a
+	 * receive is given; unset when there is no such floor. */
+	Deadline reply_by {};
 	/* The parts of the reply that have arrived, and whether any carried the
 	 * error flag. */
 	std::string partial;
@@ -235,10 +243,12 @@ int ConsoleChannel::descriptor() const noexcept
 }
 
 /* The guest's greeting on the pair, which it sends once it serves it. Until
- * then nothing is sent there. */
+ * then nothing is sent there. A run that has opened its path client stays on
+ * the path: a greeting that comes after is not taken, so that no request is
+ * owed on the one socket while the other is read. */
 void ConsoleChannel::take_greeting() noexcept
 {
-	if (paired_ || pair_host_ < 0)
+	if (paired_ || pair_host_ < 0 || path_)
 		return;
 	for (int count = 0; count < 16; ++count) {
 		Datagram datagram {};
@@ -390,6 +400,7 @@ ConsoleResult ConsoleChannel::receive(Pending &request, std::string &response,
 	Deadline deadline)
 {
 	std::unique_lock lock {mutex_};
+	deadline = std::max(deadline, request.reply_by);
 	for (;;) {
 		/* The thread that polls reads for every request. */
 		if (!reading_)
@@ -463,10 +474,11 @@ ConsoleChannel::Sent ConsoleChannel::send(const GuestConsoleLocation &location,
 {
 	if (command.size() >= maximumData)
 		return {ConsoleResult::not_sent, nullptr};
+	const auto entered = Clock::now();
 	std::unique_lock lock {mutex_};
 	take_greeting();
 	return paired_ ? send_pair(lock, command, deadline) :
-		send_path(lock, location, command, deadline);
+		send_path(lock, location, command, deadline, entered);
 }
 
 ConsoleChannel::Sent ConsoleChannel::send_pair(
@@ -498,7 +510,7 @@ ConsoleChannel::Sent ConsoleChannel::send_pair(
 
 ConsoleChannel::Sent ConsoleChannel::send_path(
 	std::unique_lock<std::mutex> &lock, const GuestConsoleLocation &location,
-	std::string_view command, Deadline deadline)
+	std::string_view command, Deadline deadline, Deadline entered)
 {
 	struct stat console {};
 	if (::lstat(location.console.c_str(), &console) != 0 ||
@@ -509,6 +521,7 @@ ConsoleChannel::Sent ConsoleChannel::send_path(
 	if (!path_ && !connect_path(location))
 		return {ConsoleResult::not_sent, nullptr};
 	const bool wake = command == "wake";
+	bool replaced = false;
 	for (;;) {
 		if (!reading_)
 			(void)drain();
@@ -526,6 +539,7 @@ ConsoleChannel::Sent ConsoleChannel::send_path(
 			drop_path(lock);
 			if (!connect_path(location))
 				return {ConsoleResult::not_sent, nullptr};
+			replaced = true;
 			break;
 		}
 		if (now >= deadline)
@@ -535,6 +549,20 @@ ConsoleChannel::Sent ConsoleChannel::send_path(
 	auto request = std::make_shared<Pending>();
 	request->suspend = command == "suspend";
 	request->wake = wake;
+	/* The wait for the earlier reply may have taken all that the caller
+	 * allowed. A request that asked to wait for its reply is then still given
+	 * the floor after the replacement; one that asked for no wait has an
+	 * allowance of none, and so a floor of none. */
+	if (replaced) {
+		const auto allowed =
+			std::max(deadline - entered, Clock::duration::zero());
+		const auto floor = Clock::now() +
+			std::min<Clock::duration>(allowed, replyFloor);
+		if (floor > deadline) {
+			request->reply_by = floor;
+			deadline = floor;
+		}
+	}
 	request->window = std::max(deadline, Clock::now() + console_reply_wait);
 	Request datagram {consoleMagic, untaggedVersion,
 		static_cast<std::uint32_t>(command.size()), {}};

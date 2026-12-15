@@ -21,13 +21,20 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
 using uml::testing::PairGuest;
+using uml::testing::awaitRequest;
+using uml::testing::bindServer;
+using uml::testing::receiveRequest;
 using uml::testing::require;
+using uml::testing::sendReply;
 using uml::testing::waitUntil;
 using ::uml::device::GuestConsoleRun;
 using ::uml::device::GuestMemoryFigures;
@@ -308,6 +315,60 @@ void aSilentSuspendOnThePairIsUnconfirmed()
 	require(aborted >= 9500ms && aborted < 11000ms);
 }
 
+/* A run that has opened its client at the console's path stays on the path: a
+ * greeting that comes after is not taken. The reply that a thread waits for on
+ * the path is still read, the next request goes where the last one went, and
+ * the guest's end of the pair hears nothing. */
+void aGreetingAfterTheFallbackLeavesTheRunOnItsPath()
+{
+	const GuestConsoleRun run {true};
+	const PairGuest guest {run};
+	const int server = bindServer(processLocation().console);
+	std::atomic_bool greeted {false};
+	std::vector<std::string> heard;
+	std::thread console {[&] {
+		sockaddr_un client {};
+		socklen_t length {};
+		for (int count = 0; count < 2; ++count) {
+			if (!awaitRequest(server, 10000))
+				return;
+			length = sizeof(client);
+			const auto command = receiveRequest(server, client, length);
+			heard.push_back(command);
+			if (command != "mem") {
+				(void)sendReply(server, client, length, 0U, "running");
+				continue;
+			}
+			/* The reply comes once the greeting has. */
+			(void)waitUntil([&] { return greeted.load(); }, 10s);
+			(void)sendReply(server, client, length, 0U,
+				"total=64 available=32 free=16");
+		}
+	}};
+	/* No greeting yet: the request goes to the console at the path. */
+	auto query = GuestMemoryQuery::start();
+	require(query.has_value(), "the console at the path was not reached");
+	GuestMemoryFigures figures;
+	GuestMemoryResult result {};
+	std::thread waiter {[&] {
+		result = query->await(10s, figures);
+	}};
+	/* The waiter is reading the path when the greeting arrives. */
+	std::this_thread::sleep_for(150ms);
+	guest.greet();
+	greeted = true;
+	require(::uml::device::wake_guest(),
+		"the wake after the greeting was not answered");
+	waiter.join();
+	console.join();
+	require(result == GuestMemoryResult::done && figures.total_bytes == 64,
+		"the reply on the path was not read");
+	require(heard == std::vector<std::string> {"mem", "wake"});
+	require(!guest.ask(100ms).has_value(),
+		"a request went to the pair after the fallback");
+	(void)::close(server);
+}
+
 void runPrivately(void (*group)())
 {
 	const uml::testing::PrivateTemporaryDirectory temporary {
@@ -330,6 +391,7 @@ int main(int argc, char **argv)
 			aWakeGoesPastAnOutstandingRequest();
 			partsOfTwoRepliesStayApart();
 			aGuestThatNeverAnswersIsWaitedForNoLonger();
+			aGreetingAfterTheFallbackLeavesTheRunOnItsPath();
 		});
 	} else if (selected == "suspend") {
 		runPrivately([] {

@@ -43,7 +43,9 @@ enum class ConsoleResult {
  * A kernel that takes the socket pair made by open_pair() says so over it, and
  * then every request carries an identifier that its reply echoes (protocol 3),
  * so requests may be outstanding together and a late reply names the request it
- * answers.
+ * answers. A run stays on the pair once a kernel has greeted on it, and on the
+ * path once the host has opened a client there: a greeting that comes after is
+ * not taken.
  *
  * Any other kernel binds its console at the location's path (protocol 2, which
  * has no identifier). There the host keeps one bound and connected socket and
@@ -51,7 +53,8 @@ enum class ConsoleResult {
  * exception: the wake that aborts a suspend, whose reply ("running") no reply
  * to a suspend can be. The socket is replaced only when a reply has not come in
  * its time, or when the console at the path is no longer the one it was made
- * for.
+ * for. A request that asked to wait for its reply, sent on a socket replaced
+ * after the wait for the earlier one, is still waited for a short while.
  *
  * send() is for one thread at a time. receive() may run beside it and beside
  * other receive() calls.
@@ -106,7 +109,7 @@ private:
 		std::string_view command, Deadline deadline);
 	[[nodiscard]] Sent send_path(std::unique_lock<std::mutex> &lock,
 		const GuestConsoleLocation &location, std::string_view command,
-		Deadline deadline);
+		Deadline deadline, Deadline entered);
 	[[nodiscard]] bool connect_path(const GuestConsoleLocation &location);
 	/* Closes the path socket; nothing owed to it can arrive any more. */
 	void drop_path(std::unique_lock<std::mutex> &lock) noexcept;

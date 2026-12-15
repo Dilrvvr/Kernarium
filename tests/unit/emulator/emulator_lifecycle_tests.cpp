@@ -108,6 +108,8 @@ public:
 	int syncsAnsweredBeforeSilence {-1};
 	/* A kernel whose SysRq mask is off refuses SysRq 's'. */
 	bool sysrqDisabled {false};
+	/* A guest that answers "sync" this long after it hears it. */
+	std::chrono::milliseconds syncDelay {0};
 	/* How the guest answers "mem": with its figures, as a kernel that lacks
 	 * the command does, with a line that is not the figures, or not at all. */
 	enum class Memory { figures, unknown, malformed, silent };
@@ -231,6 +233,7 @@ private:
 		    syncsHeard_++ >= syncsAnsweredBeforeSilence)
 			return command;
 		if (command == "sync") {
+			std::this_thread::sleep_for(syncDelay);
 			switch (sync) {
 			case Sync::synced:
 				text = "synced in 1 ms";
@@ -2998,6 +3001,29 @@ void aQuiesceWithNothingAheadWaitsTheWholeTrimWait()
 	require(took < std::chrono::seconds {8});
 }
 
+/* On a kernel without the socket pair a quiesce that follows a trim change the
+ * guest never answered waits out that request's time and then sends its sync on
+ * a replaced socket, with nothing left of its own wait. The guest answers the
+ * sync a moment later, as one that was only slow does: the sync is confirmed,
+ * and the quiesce still trims before it suspends. */
+void aQuiesceBehindAnExpiredTrimChangeStillTrims()
+{
+	using ::uml::runtime::TrimKind;
+	using ::uml::runtime::TrimOutcome;
+	using uml::emulator::testing::trim_for_memory_pressure;
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	console.silentToggles = true;
+	console.syncDelay = std::chrono::milliseconds {100};
+	require(console.requests(4U, [&] {
+		require(trim_for_memory_pressure(emulator.get(), TrimKind::gradual_on) ==
+			TrimOutcome::sent);
+		require(uml_emulator_quiesce(emulator.get(), nullptr) == 0);
+	}) == Requests {"trim on", "sync", "trim once", "suspend"});
+	require(console.requests(1U, [&] { uml_emulator_resume(emulator.get()); })
+		== Requests {"wake"});
+}
+
 /* The wait for the reply is outside the lifecycle mutex, so a quiesce that
  * starts after the request was sent is not held up by it for longer than the
  * reply takes. A kernel without the socket pair takes one request at a time,
@@ -3158,6 +3184,10 @@ int main(int argc, char **argv)
 		aSyncBesideALongLifecycleCallIsUnconfirmed();
 		return EXIT_SUCCESS;
 	}
+	if (selected == "quiesce-expired-toggle") {
+		aQuiesceBehindAnExpiredTrimChangeStillTrims();
+		return EXIT_SUCCESS;
+	}
 	if (selected == "quiesce-spent-wait") {
 		aQuiesceBesideAPressureTrimThatSpentTheWaitSendsNoSecondTrim();
 		return EXIT_SUCCESS;
@@ -3219,6 +3249,7 @@ int main(int argc, char **argv)
 	aPressureEndMetByAQuiesceThatLeavesTheGuestRunningIsSentWhenItEnds();
 	aPressureTrimBesideATrimChangeIsBusyThenSent();
 	aQuiesceBesideAMemoryRequestWaitsForItsReply();
+	aQuiesceBehindAnExpiredTrimChangeStillTrims();
 	aResetLeftOnTheConsoleIsNoRequest();
 	aQuiesceBesideAPressureTrimThatSpentTheWaitSendsNoSecondTrim();
 	aQuiesceBesideAPressureTrimWaitsForWhatIsLeft();

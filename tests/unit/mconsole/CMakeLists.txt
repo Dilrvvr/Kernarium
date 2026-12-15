@@ -49,6 +49,13 @@ uml_add_unit_test(NAME guest-console-socket
     COMMAND uml_guest_console_tests socket
     LABELS console
 )
+# A request that waits for its reply and goes out on the socket that replaced an
+# unanswered one is not left without a wait of its own.
+uml_add_unit_test(NAME guest-console-reply-floor
+    COMMAND uml_guest_console_tests reply-floor
+    LABELS console
+    TIMEOUT 60
+)
 # Suspends and resumes for a few seconds with other console requests in between,
 # one at a time, and prints what it counted.
 uml_add_unit_test(NAME guest-console-suspend-stress
