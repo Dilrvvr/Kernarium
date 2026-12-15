@@ -634,9 +634,10 @@ FORBIDDEN_APP_DIRECTORIES = {
     "F-DroidPrivilegedExtension",
     "Gallery2",
     "Jelly",
-    # In-tree test applications (tests/integration/android/{gamepad,keymouse,location,motion,sms,webgl,storage}):
-    # `m <module>` leaves them in the shared product output, and none belongs
+    # In-tree test applications (tests/integration/android/{biometric,gamepad,keymouse,location,motion,sms,webgl,
+    # storage}): `m <module>` leaves them in the shared product output, and none belongs
     # in an image, whichever partition or DATA/app path it would reach.
+    "AndariumBiometricProbe",
     "AndariumGamepadProbe",
     "AndariumKeyMouseProbe",
     "AndariumLocationProbe",
@@ -1324,6 +1325,18 @@ def check_apex_payload_filesystem(archive: zipfile.ZipFile, info: zipfile.ZipInf
                         fail(
                             f"APEX {info.filename} overrides a Settings page that needs Bluetooth: only "
                             f"{BLUETOOTH_SETTINGS_FILE} does"
+                        )
+                    # The same for the fingerprint feature and the Settings pages that the sensor decides: only
+                    # the files of the biometric permission directory may state them.
+                    if FINGERPRINT_FEATURE_DECLARATION.search(window):
+                        fail(
+                            f"APEX {info.filename} declares the fingerprint feature: only "
+                            f"{FINGERPRINT_PERMISSION_DIRECTORY} does"
+                        )
+                    if FINGERPRINT_COMPONENT_OVERRIDE.search(window):
+                        fail(
+                            f"APEX {info.filename} overrides a Settings page that the fingerprint sensor decides: "
+                            f"only {FINGERPRINT_SETTINGS_FILE} does"
                         )
                     carry = window[-512:]
                     chunk = source.read(1 << 20)
@@ -3230,8 +3243,12 @@ SERVICES_JAR_MARKERS = (
         "the fingerprint topic that bounds the HAL lookups and the registration",
     ),
     (
-        b"Refusing to enroll user ",
+        b"Not reconciling user ",
         "the fingerprint topic that reconciles a user's records before use",
+    ),
+    (
+        b"Rejecting the authentication: template ",
+        "the fingerprint topic that checks each template against the credential",
     ),
     (
         b"KernariumSecureUserId",
@@ -3452,6 +3469,28 @@ def check_adbd_launch_properties(
             f"{ADBD_APEX} holds an adbd without the key rule of route p0011 "
             f"({ADBD_REFUSAL_MARKER.decode()!r} is not in bin/adbd): it would offer every "
             "key a prompt while debugging is off"
+        )
+
+
+# The non-secure KeyMint process serves the private token calls of the fingerprint sensor on a biometric
+# boot (route p0005). The payload hints store its binary uncompressed, so the name of the service that it
+# registers is in the payload's bytes: a build without the topics would leave the sensor with nothing to
+# ask, and no other check would notice.
+KEYMINT_APEX = "VENDOR/apex/com.android.hardware.keymint.rust_nonsecure.apex"
+KEYMINT_BINARY = "bin/hw/android.hardware.security.keymint-service.nonsecure"
+KEYMINT_TOKENS_SERVICE = b"kernarium.fingerprint.IFingerprintTokens/default"
+
+
+def check_keymint_token_service(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
+) -> None:
+    payload = read_apex_payload(archive, infos, KEYMINT_APEX, "the software KeyMint")
+    check_payload_regular_file(payload, KEYMINT_BINARY, KEYMINT_APEX, "the KeyMint service")
+    if KEYMINT_TOKENS_SERVICE not in payload:
+        fail(
+            f"{KEYMINT_APEX} holds a KeyMint service that does not register "
+            f"{KEYMINT_TOKENS_SERVICE.decode()}: the p0005 topics are missing from the build, or the "
+            "payload hints no longer store the service uncompressed"
         )
 
 
@@ -5735,6 +5774,7 @@ def check_selinux_policy(
         build_variant,
         speech_profile,
     )
+    check_fingerprint_policy(app_policies)
     check_speech_policy(
         app_policies, seapp_files, check_speech_app(archive, infos, speech_profile), speech_profile
     )
@@ -8510,6 +8550,84 @@ def check_speech_rules(
             )
 
 
+# The fingerprint sensor (overlay/biometric) is the one process that holds vsock port 706. A port below
+# 1024 needs CAP_NET_BIND_SERVICE, which no other domain that may bind a vsock socket holds, so that
+# the sensor alone can take it. It reaches KeyMint's private token service (a vendor type that the platform's
+# wildcard finders can look up, and that the service itself limits to the framework's uid) through a
+# binder call that its own rule allows, and the KeyMint process alone may publish that service.
+FINGERPRINT_DOMAIN = "hal_fingerprint_default"
+FINGERPRINT_KEYMINT_DOMAIN = "hal_keymint_default"
+FINGERPRINT_TOKENS_SERVICE = "kernarium_fingerprint_tokens_service"
+
+
+def check_fingerprint_policy(policies: tuple[bytes, ...]) -> None:
+    """The policy rules the fingerprint sensor's isolation rests on: only its domain holds
+    net_bind_service among the domains that may bind a vsock socket; the token service is a service
+    type that only the KeyMint process may add and the sensor may find; the sensor may call the
+    KeyMint process. Every grant counts, through attributes and set expressions."""
+    sets = CilSets(policies)
+
+    def rules_of(
+        object_class: str,
+    ) -> list[tuple[frozenset[str], frozenset[str] | None, frozenset[str]]]:
+        wanted = object_class.encode()
+        return [
+            (
+                sets.members(cil_type_name(source)),
+                None if target == b"self" else sets.members(cil_type_name(target)),
+                frozenset(permission.decode() for permission in permissions),
+            )
+            for policy in policies
+            for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE)
+            if rule_class == wanted
+        ]
+
+    def holders(object_class: str, wanted: str) -> set[str]:
+        found: set[str] = set()
+        for sources, targets, permissions in rules_of(object_class):
+            if wanted in permissions:
+                found |= sources if targets is None else sources & targets
+        return found
+
+    binders = holders("vsock_socket", "bind")
+    capable = holders("capability", "net_bind_service") | holders("cap_userns", "net_bind_service")
+    if FINGERPRINT_DOMAIN not in binders or FINGERPRINT_DOMAIN not in capable:
+        fail(
+            f"{FINGERPRINT_DOMAIN} lacks vsock bind or net_bind_service: it could not take port 706"
+        )
+    if binders & capable != {FINGERPRINT_DOMAIN}:
+        fail(
+            f"{sorted((binders & capable) - {FINGERPRINT_DOMAIN})} may bind a vsock socket and hold "
+            f"net_bind_service: only {FINGERPRINT_DOMAIN} may, since it must be the one to take port 706"
+        )
+    if FINGERPRINT_TOKENS_SERVICE not in sets.members("service_manager_type"):
+        fail(f"{FINGERPRINT_TOKENS_SERVICE} is not a service_manager_type")
+    for permission, allowed in (("add", {FINGERPRINT_KEYMINT_DOMAIN}), ("find", None)):
+        found: set[str] = set()
+        for sources, targets, permissions in rules_of("service_manager"):
+            if (
+                permission in permissions
+                and targets is not None
+                and FINGERPRINT_TOKENS_SERVICE in targets
+            ):
+                found |= sources
+        if allowed is not None and found != allowed:
+            fail(
+                f"{sorted(found)} may {permission} {FINGERPRINT_TOKENS_SERVICE}: only "
+                f"{sorted(allowed)} may"
+            )
+        if allowed is None and FINGERPRINT_DOMAIN not in found:
+            fail(f"{FINGERPRINT_DOMAIN} may not {permission} {FINGERPRINT_TOKENS_SERVICE}")
+    if not any(
+        FINGERPRINT_DOMAIN in sources
+        and targets is not None
+        and FINGERPRINT_KEYMINT_DOMAIN in targets
+        and "call" in permissions
+        for sources, targets, permissions in rules_of("binder")
+    ):
+        fail(f"{FINGERPRINT_DOMAIN} may not call {FINGERPRINT_KEYMINT_DOMAIN}'s binder")
+
+
 def check_sms_policy(
     contexts: list[str],
     policies: tuple[bytes, ...],
@@ -10602,6 +10720,7 @@ def main() -> None:
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)
         check_adbd_launch_properties(archive, infos)
+        check_keymint_token_service(archive, infos)
         check_adb_root_service(archive, infos)
         check_lmkd_gpu_reclaim(archive, infos)
         check_services_jar(archive, infos)

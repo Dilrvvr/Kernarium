@@ -987,6 +987,27 @@ def sms_policy_fixture(
     vendor = camera_rule
     if variant == "clipboard-camera-repeated-outside-vendor":
         ext += camera_rule
+    # The fingerprint sensor's rules (overlay/sepolicy/vendor/hal_fingerprint_default.te) as the compiler writes
+    # them: the capability that port 706 needs, which the sensor alone holds among the types that may bind a vsock
+    # socket; the private token service of the KeyMint process, a service type that only that process may add and the
+    # sensor may find; and the sensor's binder call to that process.
+    if variant != "fingerprint-no-capability":
+        vendor += "(allow hal_fingerprint_default self (capability (net_bind_service)))\n"
+        vendor += "(allow hal_fingerprint_default self (cap_userns (net_bind_service)))\n"
+    if variant == "fingerprint-capability-for-another-binder":
+        vendor += "(allow kernarium_gamepad self (capability (net_bind_service)))\n"
+    if variant != "fingerprint-token-service-not-a-service-type":
+        vendor += "(typeattributeset service_manager_type (kernarium_fingerprint_tokens_service))\n"
+    if variant != "fingerprint-token-service-not-found":
+        vendor += "(allow hal_fingerprint_default kernarium_fingerprint_tokens_service (service_manager (find)))\n"
+    if variant != "fingerprint-token-service-not-added":
+        vendor += "(allow hal_keymint_default kernarium_fingerprint_tokens_service (service_manager (add find)))\n"
+    if variant == "fingerprint-token-service-added-by-another":
+        vendor += (
+            "(allow system_server kernarium_fingerprint_tokens_service (service_manager (add)))\n"
+        )
+    if variant != "fingerprint-no-binder-call":
+        vendor += "(allow hal_fingerprint_default hal_keymint_default (binder (call transfer)))\n"
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += (
         "\n".join(
@@ -3183,6 +3204,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             wallpaper_variant: str | None = None,
             cas_hal_variant: str | None = None,
             adbd_variant: str | None = None,
+            keymint_variant: str | None = None,
             services_jar_variant: str | None = None,
             oldapp_variant: str | None = None,
             input_flinger_variant: str | None = None,
@@ -6174,7 +6196,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             + (
                                 b""
                                 if services_jar_variant == "no-fingerprint-reconcile-marker"
-                                else b"Refusing to enroll user \x00"
+                                else b"Not reconciling user \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-template-marker"
+                                else b"Rejecting the authentication: template \x00"
                             )
                             + (
                                 b""
@@ -6354,6 +6381,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     archive.writestr(
                         "VENDOR/apex/com.android.hardware.cas.apex",
                         synthetic_apex("erofs", cas_content, files=cas_files),
+                    )
+                # The software KeyMint, packaged the same way: its service registers the private token
+                # service of the fingerprint sensor, whose name is in the binary the payload hints store
+                # uncompressed.
+                keymint_binary = "bin/hw/android.hardware.security.keymint-service.nonsecure"
+                if keymint_variant != "missing-apex":
+                    archive.writestr(
+                        "VENDOR/apex/com.android.hardware.keymint.rust_nonsecure.apex",
+                        synthetic_apex(
+                            "erofs",
+                            b"\x00" * 8
+                            + (
+                                b""
+                                if keymint_variant == "no-token-service"
+                                else b"kernarium.fingerprint.IFingerprintTokens/default\x00"
+                            ),
+                            files=("etc/init.rc",)
+                            if keymint_variant == "no-binary"
+                            else (keymint_binary,),
+                        ),
                     )
                 if cas_hal_variant != "no-plugin64":
                     archive.writestr(
@@ -9176,6 +9223,21 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "vendor-soc-same-as-odm-cause",
                 {"soc_variant": "vendor-same"},
                 "VENDOR/build.prop sets ro.soc.manufacturer=Kernarium: the SoC identity is the ODM",
+            ),
+            (
+                "missing-keymint-apex-cause",
+                {"keymint_variant": "missing-apex"},
+                "com.android.hardware.keymint.rust_nonsecure.apex is missing: the product needs the software KeyMint",
+            ),
+            (
+                "keymint-apex-without-binary-cause",
+                {"keymint_variant": "no-binary"},
+                "does not hold the KeyMint service bin/hw/android.hardware.security.keymint-service.nonsecure",
+            ),
+            (
+                "keymint-without-the-token-service-cause",
+                {"keymint_variant": "no-token-service"},
+                "does not register kernarium.fingerprint.IFingerprintTokens/default",
             ),
             (
                 "missing-adbd-apex-cause",
@@ -13157,6 +13219,30 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "declares a Bluetooth feature",
             ),
             (
+                "fingerprint-feature-in-an-apex",
+                {
+                    "entries": {
+                        "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                            content=b'<permissions><feature name="android.hardware.fingerprint"/></permissions>'
+                        )
+                    }
+                },
+                "declares the fingerprint feature",
+            ),
+            (
+                "fingerprint-settings-override-in-an-apex",
+                {
+                    "entries": {
+                        "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                            content=b'<component-override package="com.android.settings">'
+                            b'<component class=".Settings$FingerprintSettingsActivity" enabled="true"/>'
+                            b"</component-override>"
+                        )
+                    }
+                },
+                "overrides a Settings page that the fingerprint sensor decides",
+            ),
+            (
                 "services-jar-without-the-bluetooth-property",
                 {"services_jar_variant": "no-bluetooth-marker"},
                 "lacks the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth",
@@ -13180,6 +13266,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "services-jar-without-the-fingerprint-reconciliation",
                 {"services_jar_variant": "no-fingerprint-reconcile-marker"},
                 "lacks the fingerprint topic that reconciles a user's records before use",
+            ),
+            (
+                "services-jar-without-the-fingerprint-template-check",
+                {"services_jar_variant": "no-fingerprint-template-marker"},
+                "lacks the fingerprint topic that checks each template against the credential",
             ),
             (
                 "services-jar-without-the-fingerprint-credential-check",
@@ -13497,6 +13588,41 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "sms-listener-through-an-attribute",
                 {"sms_policy_variant": "listener-through-attribute"},
                 "vsock socket are not the reviewed ones \\(unreviewed: \\['untrusted_app",
+            ),
+            (
+                "fingerprint-sensor-without-net-bind-service",
+                {"sms_policy_variant": "fingerprint-no-capability"},
+                "hal_fingerprint_default lacks vsock bind or net_bind_service",
+            ),
+            (
+                "fingerprint-capability-held-by-another-vsock-binder",
+                {"sms_policy_variant": "fingerprint-capability-for-another-binder"},
+                "\\['kernarium_gamepad'\\] may bind a vsock socket and hold net_bind_service",
+            ),
+            (
+                "fingerprint-token-service-not-a-service-type",
+                {"sms_policy_variant": "fingerprint-token-service-not-a-service-type"},
+                "kernarium_fingerprint_tokens_service is not a service_manager_type",
+            ),
+            (
+                "fingerprint-token-service-not-added-by-keymint",
+                {"sms_policy_variant": "fingerprint-token-service-not-added"},
+                "\\[\\] may add kernarium_fingerprint_tokens_service: only \\['hal_keymint_default'\\] may",
+            ),
+            (
+                "fingerprint-token-service-added-by-another",
+                {"sms_policy_variant": "fingerprint-token-service-added-by-another"},
+                "\\['hal_keymint_default', 'system_server'\\] may add kernarium_fingerprint_tokens_service",
+            ),
+            (
+                "fingerprint-sensor-cannot-find-the-token-service",
+                {"sms_policy_variant": "fingerprint-token-service-not-found"},
+                "hal_fingerprint_default may not find kernarium_fingerprint_tokens_service",
+            ),
+            (
+                "fingerprint-sensor-cannot-call-keymint",
+                {"sms_policy_variant": "fingerprint-no-binder-call"},
+                "hal_fingerprint_default may not call hal_keymint_default's binder",
             ),
             (
                 "sms-vsock-creator-by-name",
@@ -14554,6 +14680,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 "unneeded built-in application payload is forbidden: SYSTEM/app/AndariumKeyMouseProbe",
+            ),
+            (
+                "biometric-probe-left-in-the-image",
+                {
+                    "entries": {
+                        "SYSTEM/app/AndariumBiometricProbe/AndariumBiometricProbe.apk": synthetic_apk(
+                            debuggable=False
+                        )
+                    }
+                },
+                "unneeded built-in application payload is forbidden: SYSTEM/app/AndariumBiometricProbe",
             ),
             (
                 "sms-probe-left-in-the-image",
@@ -17009,10 +17146,11 @@ def verify_erofs_board(android_root: Path) -> None:
         "0 .*\\.rc$",
         "0 .*\\.xml$",
         "0 .*bin/adbd$",
+        "0 .*bin/hw/android\\.hardware\\.security\\.keymint-service\\.nonsecure$",
     ]:
         fail(
             "erofs_apex_payload_hints.txt is not the rules that store init scripts, VINTF "
-            "fragments and the adb daemon uncompressed"
+            "fragments, the adb daemon and the non-secure KeyMint service uncompressed"
         )
 
 
