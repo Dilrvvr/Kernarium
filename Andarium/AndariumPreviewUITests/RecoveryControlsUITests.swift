@@ -8,6 +8,8 @@ import XCTest
 final class RecoveryControlsUITests: XCTestCase {
     /// The largest text size iOS offers.
     private static let largestText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    /// The largest of the ordinary sizes, which the app's text rule is measured at.
+    private static let largestOrdinaryText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
 
     override func setUp() {
         continueAfterFailure = false
@@ -237,5 +239,53 @@ final class RecoveryControlsUITests: XCTestCase {
             "recovery-settings-adb-local", switchOn: true, line: networkLine, arguments: Self.largestText, listsAll: false)
         let who = element("settings-recovery-adb-who", in: XCUIApplication())
         XCTAssertGreaterThan(who.frame.height, 60, "the line did not wrap at the largest text size")
+    }
+
+    // MARK: Commands to type
+
+    private let commandScreens = [
+        "recovery-settings-adb-commands", "recovery-settings-adb-local-commands", "settings-adb-commands",
+    ]
+
+    /// The height of each command the screen shows, by its text. A command row is its text with
+    /// 16 pt of padding: the heights tell its lines apart (one, two, or more).
+    @MainActor
+    private func commandHeights(_ screen: String, _ arguments: [String] = []) -> [String: CGFloat] {
+        let app = launch(screen, arguments)
+        XCTAssertTrue(
+            app.staticTexts["In an app on this device, run:"].waitForExistence(timeout: 20), "\(screen) shows no commands")
+        let predicate = NSPredicate(format: "label BEGINSWITH 'adb connect' OR label BEGINSWITH 'iproxy'")
+        let rows = app.staticTexts.matching(predicate).allElementsBoundByIndex
+        XCTAssertFalse(rows.isEmpty, "\(screen) shows no command")
+        return Dictionary(rows.map { ($0.label, $0.frame.height) }, uniquingKeysWith: max)
+    }
+
+    /// Every command of each screen is shorter than `limit`, which is more than the lines it may have
+    /// and less than the lines it may not.
+    @MainActor
+    private func checkCommands(_ arguments: [String], shorterThan limit: CGFloat, _ what: String) {
+        for screen in commandScreens {
+            let heights = commandHeights(screen, arguments)
+            XCTAssertNotNil(heights["adb connect 127.0.0.1:5555"], "\(screen) lacks the device command: \(heights)")
+            for (command, height) in heights {
+                XCTAssertLessThan(height, limit, "\(screen): `\(command)` \(what) (\(height) pt)")
+            }
+        }
+    }
+
+    /// A command is read to be typed, so it stands on one line at the default size, on a phone too.
+    @MainActor func testACommandStandsOnOneLineAtTheDefaultTextSize() {
+        checkCommands([], shorterThan: 60, "is on more than one line")
+    }
+
+    /// At the largest ordinary size a command is on one line, or two: its verb over its target.
+    @MainActor func testACommandHasAtMostTwoLinesAtTheLargestOrdinaryTextSize() {
+        checkCommands(Self.largestOrdinaryText, shorterThan: 100, "is on more than two lines")
+    }
+
+    /// At the largest accessibility size a target too wide for its line shrinks: it does not break
+    /// inside the address, which would make a third line.
+    @MainActor func testACommandHasAtMostTwoLinesAtTheLargestTextSize() {
+        checkCommands(Self.largestText, shorterThan: 180, "is on more than two lines")
     }
 }

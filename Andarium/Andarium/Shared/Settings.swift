@@ -546,16 +546,17 @@ struct SessionSettingsSheet: View {
             }
             if session.adb {
                 // One heading for each place a command is run, and the commands for it.
+                let port = AdbNetworkBridge.defaultPort
                 if recoverySession, session.recoveryAdbScope == .loopbackOnly {
                     connectCommands(
                         [
-                            "iproxy \(AdbNetworkBridge.defaultPort) \(AdbNetworkBridge.defaultPort)",
-                            "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
+                            ConnectCommand(verb: "iproxy", target: "\(port) \(port)"),
+                            ConnectCommand(verb: "adb connect", target: "127.0.0.1:\(port)"),
                         ],
                         place: "usb", heading: "Over USB from a computer, run:")
                 } else if let address = session.adbAddress {
                     connectCommands(
-                        ["adb connect \(address):\(AdbNetworkBridge.defaultPort)"],
+                        [ConnectCommand(verb: "adb connect", target: "\(address):\(port)")],
                         place: "network", heading: "On a computer on the same network, run:")
                 } else {
                     Text("Only apps on this device can connect until this device joins Wi-Fi.")
@@ -565,7 +566,7 @@ struct SessionSettingsSheet: View {
                 }
                 // The listener is open to the device's own apps with or without Wi-Fi.
                 connectCommands(
-                    ["adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)"],
+                    [ConnectCommand(verb: "adb connect", target: "127.0.0.1:\(port)")],
                     place: "device", heading: "In an app on this device, run:")
             }
         } header: {
@@ -628,10 +629,11 @@ struct SessionSettingsSheet: View {
         .accessibilityIdentifier("settings-text-message")
     }
 
-    /// The commands to type, under the line that says where, each with a button that copies it. A
-    /// command wraps at its spaces at a large text size: it is read to be typed. `place` tells the
-    /// places apart: the same command can stand under two headings.
-    private func connectCommands(_ commands: [String], place: String, heading: LocalizedStringKey) -> some View {
+    /// The commands to type, under the line that says where, each with a button that copies it.
+    /// `place` tells the places apart: the same command can stand under two headings.
+    private func connectCommands(
+        _ commands: [ConnectCommand], place: String, heading: LocalizedStringKey
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(heading)
                 .font(.subheadline)
@@ -641,18 +643,36 @@ struct SessionSettingsSheet: View {
             }
         }
         .padding(.vertical, 4)
+        .id("adb-commands-\(place)")
     }
 
-    private func connectCommand(_ command: String, place: String) -> some View {
-        let key = CopiedCommand(place: place, command: command)
+    private func connectCommand(_ command: ConnectCommand, place: String) -> some View {
+        let key = CopiedCommand(place: place, command: command.text)
         return HStack(spacing: 10) {
-            Text(command)
-                .font(.system(.callout, design: .monospaced).weight(.medium))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            Spacer(minLength: 0)
+            // It is read to be typed: on one line, in a smaller size if it must be; where that is
+            // too wide, the verb over the target, and a target too wide for its line shrinks
+            // before it breaks. (The choice is by ideal size, which a scale factor does not change:
+            // the smaller size is a size of its own.)
+            ViewThatFits(in: .horizontal) {
+                Text(command.text)
+                    .lineLimit(1)
+                Text(command.text)
+                    .font(.system(.footnote, design: .monospaced).weight(.medium))
+                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(command.verb)
+                    Text(command.target)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.3)
+            }
+            .font(.system(.callout, design: .monospaced).weight(.medium))
+            .textSelection(.enabled)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityRepresentation { Text(verbatim: command.text) }
             Button {
-                UIPasteboard.general.string = command
+                UIPasteboard.general.string = command.text
                 withAnimation(.snappy) { copied = key }
                 // The feedback of an earlier press does not end this one's.
                 copyReset?.cancel()
@@ -670,7 +690,7 @@ struct SessionSettingsSheet: View {
             .buttonStyle(.borderless)
             .accessibilityLabel(copied == key ? "Copied" : "Copy command")
             // The rows that have this button: the command tells them apart.
-            .accessibilityValue(command)
+            .accessibilityValue(command.text)
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -817,6 +837,14 @@ struct SessionSettingsSheet: View {
             .foregroundStyle(.secondary)
             .contentTransition(.numericText())
     }
+}
+
+/// A command to type, in the two parts it may break between.
+private struct ConnectCommand: Hashable {
+    let verb: String
+    let target: String
+
+    var text: String { "\(verb) \(target)" }
 }
 
 /// The command a press of Copy last copied, and the place it stands in: the same command can stand

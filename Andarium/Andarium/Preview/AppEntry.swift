@@ -233,6 +233,7 @@ struct AppEntry {
         "settings-feedback": "diagnostics",
         "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
+        "settings-adb-commands": "adb-commands-network",
         "settings-accessibility": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
@@ -615,7 +616,8 @@ struct AppEntry {
                 model.sessionPreset = SessionPreset(guestScreen: .search)
             }
             model.previewTextMessage(screen)
-        case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
+        case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb",
+             "settings-adb-commands", "settings-stats",
              "settings-side-keys", "settings-feedback",
              "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
@@ -631,7 +633,7 @@ struct AppEntry {
              "settings-port-forwarding", "settings-port-forwarding-page":
             let session = model.session
             switch screen {
-            case "settings-adb":
+            case "settings-adb", "settings-adb-commands":
                 session.adb = true
                 session.adbAddress = SessionState.previewAddress
             case "settings-adb-no-address":
@@ -696,7 +698,8 @@ struct AppEntry {
             model.sessionPreset = SessionPreset(leftEdge: screen == "recovery-open-left")
             model.phase = .running(.recovery)
         case "recovery-settings", "recovery-settings-adb", "recovery-settings-adb-off", "recovery-settings-adb-local",
-            "recovery-settings-adb-local-off", "recovery-confirm-reboot", "recovery-confirm-reboot-recovery",
+            "recovery-settings-adb-local-off", "recovery-settings-adb-commands", "recovery-settings-adb-local-commands",
+            "recovery-confirm-reboot", "recovery-confirm-reboot-recovery",
             "recovery-confirm-power-off", "recovery-confirm-force-stop":
             // Recovery's Settings: its own section, ADB over network (on or off) on the device alone or
             // on the local network, and each control's confirmation.
@@ -707,7 +710,9 @@ struct AppEntry {
             }
             var recoveryPreset = SessionPreset(
                 settings: true, settingsLarge: true,
-                settingsScroll: screen.hasPrefix("recovery-settings-adb") ? "developer" : nil)
+                settingsScroll: !screen.hasPrefix("recovery-settings-adb") ? nil
+                    : !screen.hasSuffix("-commands") ? "developer"
+                    : screen.hasPrefix("recovery-settings-adb-local") ? "adb-commands-network" : "adb-commands-usb")
             if screen.hasPrefix("recovery-confirm-") {
                 recoveryPreset.recoveryConfirm = String(screen.dropFirst("recovery-confirm-".count))
             }
