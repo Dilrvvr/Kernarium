@@ -106,6 +106,10 @@ call. The runtime offers it to an application as
   queue, and the picture is copied and encoded off the draw path.
 - **Memory:** a capture's readback buffer and draw target are released when it
   ends, whichever way it ends.
+- **Stop:** `MetalPresentation::shutdown` ends the capture in flight as `failed`
+  and waits for the capture thread, so no capture of that display allocates,
+  encodes or commits anything once it returns. A stop made from the capture
+  thread itself (a completion that stops the display) does not wait for it.
 
 - **Geometries:** `scanout` is the frame at its own size and way up, whatever
   the view's rotation. `presented` is the picture the display view shows: the
@@ -131,5 +135,5 @@ call. The runtime offers it to an application as
 
 `ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
 `ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.
-`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|service-capture-hold)$'`
+`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-shutdown|service-capture-hold)$'`
 holds the capture contract.

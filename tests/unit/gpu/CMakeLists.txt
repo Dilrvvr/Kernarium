@@ -1538,6 +1538,28 @@ if(TARGET uml_gpu_display)
         )
         set_tests_properties(gpu-metal-capture-failure PROPERTIES SKIP_RETURN_CODE 77)
 
+        # A capture ends with its display: once the presentation's shutdown
+        # has returned, no capture allocates or commits anything, whichever
+        # step its own thread had reached. Links the test variant of the
+        # display library, whose capture steps a test can hold.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-shutdown
+            uml_gpu_metal_capture_shutdown_tests
+            metal_capture_shutdown_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-shutdown PROPERTIES SKIP_RETURN_CODE 77)
+
         # The windowless display (DisplayMode::offscreen) that measurement
         # runs use for the memory a view and Picture in Picture take on an
         # iPad. It skips on a host without a Metal device or without

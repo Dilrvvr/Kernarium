@@ -7,6 +7,10 @@
 #include "metal_readback.hpp"
 #include "metal_scanout_shader.hpp"
 
+#if UML_GPU_VNC_STARTUP_TESTING
+#include "vnc_display_testing.hpp"
+#endif
+
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
@@ -111,6 +115,7 @@ struct MetalPresentationState final :
             "uml.gpu.capture",
             dispatch_queue_attr_make_with_qos_class(
                 DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        dispatch_queue_set_specific(captureWork, &captureQueueTag, this, nullptr);
 
         pipelines = makeScanoutPipelines(device, MTLPixelFormatBGRA8Unorm);
     }
@@ -417,6 +422,10 @@ struct MetalPresentationState final :
      * copied under the same locks the draw takes, and the render target and
      * the texture of a CPU frame are its own. */
 
+    /* The readback of a scanout capture, in a heap box made when the capture
+     * began (see releaseReadback). */
+    using ReadbackBox = std::unique_ptr<std::shared_ptr<MetalReadback>>;
+
     [[nodiscard]] std::optional<PresentedGeometry> presentedGeometry(
         DisplaySize drawable) const noexcept
     {
@@ -470,11 +479,19 @@ struct MetalPresentationState final :
         }
     }
 
-    /* Whether `serial` is still the capture that waits for a result. */
+    /* Whether `serial` is still the capture that waits for a result, on a
+     * display that has not been shut down. A capture that finds this false
+     * begins nothing more: no allocation, no encoding, no commit. */
     [[nodiscard]] bool captureCurrent(std::uint32_t serial) noexcept
     {
         std::lock_guard lock(captureMutex);
-        return serial == captureSerial && captureDone != nullptr;
+        return serial == captureSerial && captureDone != nullptr &&
+            running.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool onCaptureQueue() const noexcept
+    {
+        return dispatch_get_specific(&captureQueueTag) == this;
     }
 
     /* The permission to begin GPU work (CaptureAdmission): true with the
@@ -499,7 +516,7 @@ struct MetalPresentationState final :
         std::uint32_t serial, CaptureStatus status, CaptureFrame frame) noexcept
     {
         FrameCaptureCompletion done;
-        std::shared_ptr<MetalReadback> readback;
+        ReadbackBox readback;
         {
             std::lock_guard lock(captureMutex);
             if (serial != captureSerial || !captureDone)
@@ -517,20 +534,18 @@ struct MetalPresentationState final :
 
     /* Lets go of a capture's readback, and with it the buffer and the draw
      * target it holds, on a host queue: a readback waits for its own callback
-     * to return when it goes, which this thread may be inside of. */
-    static void releaseReadback(std::shared_ptr<MetalReadback> readback) noexcept
+     * to return when it goes, which this thread may be inside of. The box was
+     * made when the capture began, so that nothing here can fail and leave
+     * the readback to be destroyed on this thread. */
+    static void releaseReadback(ReadbackBox readback) noexcept
     {
         if (!readback)
             return;
-        try {
-            auto* held = new std::shared_ptr<MetalReadback>(std::move(readback));
-            dispatch_async_f(
-                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), held,
-                [](void* context) {
-                    delete static_cast<std::shared_ptr<MetalReadback>*>(context);
-                });
-        } catch (...) {
-        }
+        dispatch_async_f(
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), readback.release(),
+            [](void* context) {
+                delete static_cast<std::shared_ptr<MetalReadback>*>(context);
+            });
     }
 
     void armCaptureDeadline(std::uint32_t serial) noexcept
@@ -659,16 +674,21 @@ struct MetalPresentationState final :
                                 generation, CaptureStatus::failed, {});
                         }
                     }});
+        auto box = std::make_unique<std::shared_ptr<MetalReadback>>(readback);
         {
             std::lock_guard lock(captureMutex);
             if (serial != captureSerial || !captureDone ||
                 !running.load(std::memory_order_acquire)) {
                 return;
             }
-            captureReadback = readback;
+            captureReadback = std::move(box);
         }
+#if UML_GPU_VNC_STARTUP_TESTING
+        testing::captureStep(testing::CaptureStep::beginning);
+#endif
         /* Not under captureMutex: the readback may publish before it
-         * returns. */
+         * returns. A shutdown that has taken the box in the meantime has shut
+         * the readback down, and it refuses the request. */
         const auto outcome = readback->present(
             scanout,
             ReadbackTarget {
@@ -713,6 +733,13 @@ struct MetalPresentationState final :
         CaptureFrame cpuFrame,
         bool cpu)
     {
+#if UML_GPU_VNC_STARTUP_TESTING
+        testing::captureStep(testing::CaptureStep::beginning);
+#endif
+        /* A display that was shut down while this waited for its turn on the
+         * capture's queue allocates and commits nothing. */
+        if (!captureCurrent(serial))
+            return;
         if (drawable.width == 0 || drawable.height == 0 ||
             drawable.width > maximumCaptureDimension ||
             drawable.height > maximumCaptureDimension) {
@@ -787,13 +814,25 @@ struct MetalPresentationState final :
         [encoder endEncoding];
         auto state = shared_from_this();
         [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+#if UML_GPU_VNC_STARTUP_TESTING
+            testing::captureStep(testing::CaptureStep::completed);
+#endif
             if (finished.status != MTLCommandBufferStatusCompleted) {
                 state->finishCapture(serial, CaptureStatus::failed, {});
                 return;
             }
+            /* The display may have stopped, or the capture ended, while the
+             * GPU worked: there is nothing left to copy the picture for. */
+            if (!state->captureCurrent(serial))
+                return;
             /* This runs on a thread the GPU's other completions share: the
              * copy of the picture is the capture's own thread's. */
             dispatch_async(state->captureWork, ^{
+                if (!state->captureCurrent(serial))
+                    return;
+#if UML_GPU_VNC_STARTUP_TESTING
+                testing::captureStep(testing::CaptureStep::copying);
+#endif
                 CaptureFrame frame;
                 try {
                     frame.rowBytes = static_cast<std::size_t>(target.width) *
@@ -815,22 +854,45 @@ struct MetalPresentationState final :
                     serial, CaptureStatus::captured, std::move(frame));
             });
         }];
+        if (!captureCurrent(serial))
+            return;
+#if UML_GPU_VNC_STARTUP_TESTING
+        testing::captureStep(testing::CaptureStep::committing);
+#endif
         [buffer commit];
     }
 
-    /* Ends the capture a shutdown finds in flight, and the readback it used. */
+    /* Ends the capture a shutdown finds in flight, and keeps every capture of
+     * this display from allocating, encoding or committing anything once this
+     * returns:
+     *  - the readback of a scanout capture is shut down, so a request that
+     *    has not reached it yet is refused, and one in flight is waited for;
+     *  - the capture is completed, so that the checks of what runs on the
+     *    capture's queue (captureCurrent) find nothing to do;
+     *  - the capture's queue is drained, which waits for the block that runs
+     *    on it at the moment (a capture that had passed those checks), and
+     *    makes every later block find the display stopped.
+     * The caller holds none of the locks the queue's blocks take
+     * (captureMutex, presentationMutex and the framebuffer's lock in that
+     * order, the readback's mutex, and the request gate's mutex while the
+     * capture enters it), and no block waits for the caller's thread, the
+     * main thread among them: the drawable's size is read before the capture
+     * is booked. A shutdown made on the capture's own queue (a completion that
+     * stops the display) does not drain it. */
     void shutdownCapture() noexcept
     {
-        std::shared_ptr<MetalReadback> readback;
+        ReadbackBox readback;
         std::uint32_t serial = 0;
         {
             std::lock_guard lock(captureMutex);
             readback = std::move(captureReadback);
             serial = captureSerial;
         }
-        /* Waits for a readback in flight, whose callback may still deliver. */
-        readback.reset();
+        if (readback)
+            (*readback)->shutdown();
         finishCapture(serial, CaptureStatus::failed, {});
+        if (!onCaptureQueue())
+            dispatch_sync(captureWork, ^{});
     }
 
     void drawableSizeChanged() noexcept
@@ -1366,11 +1428,12 @@ struct MetalPresentationState final :
     std::uint32_t captureSerial {};
     /* The readback of the scanout capture in flight; the capture ends with
      * it. */
-    std::shared_ptr<MetalReadback> captureReadback;
+    ReadbackBox captureReadback;
     /* The capture's own queue for GPU work and thread for everything else,
-     * apart from the view's draws. */
+     * apart from the view's draws. Its tag tells a block that runs on it. */
     id<MTLCommandQueue> captureCommandQueue;
     dispatch_queue_t captureWork;
+    char captureQueueTag {};
     std::mutex callbackMutex;
     std::function<void()> redrawCallback;
     mutable std::mutex presentationMutex;

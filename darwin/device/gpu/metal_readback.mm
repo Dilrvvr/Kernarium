@@ -459,6 +459,9 @@ struct MetalReadbackState final :
                 }];
                 activeCommands = commands;
                 inFlight = true;
+#if UML_GPU_VNC_STARTUP_TESTING
+                testing::captureStep(testing::CaptureStep::committing);
+#endif
                 [commands commit];
                 return true;
             } catch (...) {
