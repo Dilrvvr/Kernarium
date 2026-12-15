@@ -154,11 +154,21 @@ struct KeyBarNavigationTests {
                 + "delete) \(note): > '\(url("setting").path)';; esac; }"
         }
 
-        /// Runs the exchange once, and answers what it printed.
-        func exchange() throws -> String {
+        /// Runs the exchange once, and answers what it printed. The shell is waited for on a dispatch
+        /// thread, so that a test does not hold one of the test runner's own while the shell runs.
+        func exchange() async throws -> String {
+            let script = "\(stubs); \(KeyBarNavigation.command)"
+            return try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(with: Result { try Self.run(script) })
+                }
+            }
+        }
+
+        private static func run(_ script: String) throws -> String {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", "\(stubs); \(KeyBarNavigation.command)"]
+            process.arguments = ["-c", script]
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = FileHandle.nullDevice
@@ -181,9 +191,9 @@ struct KeyBarNavigationTests {
 
     // MARK: The first switch
 
-    @Test func theFirstShowRecordsTheAttemptAndThenSwitchesToGestures() throws {
+    @Test func theFirstShowRecordsTheAttemptAndThenSwitchesToGestures() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
-        let answer = try android.exchange()
+        let answer = try await android.exchange()
         #expect(KeyBarNavigation.isSettled(answer), "\(answer)")
         #expect(android.enabled == navbar + "gestural")
         #expect(android.setting == "1")
@@ -191,123 +201,123 @@ struct KeyBarNavigationTests {
         #expect(android.changes == [record, enter])
     }
 
-    @Test func androidsDefaultWithNoOverlayIsSwitchedToo() throws {
+    @Test func androidsDefaultWithNoOverlayIsSwitchedToo() async throws {
         let android = try Android()
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "gestural")
         #expect(android.setting == "1")
     }
 
-    @Test func withTheSettingThereNothingHappens() throws {
+    @Test func withTheSettingThereNothingHappens() async throws {
         let android = try Android(enabled: "\(navbar)twobutton", setting: "1")
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes.isEmpty)
         #expect(android.enabled == navbar + "twobutton")
     }
 
-    @Test func aPersonsLaterChoiceOfButtonsIsKeptForEverAfter() throws {
+    @Test func aPersonsLaterChoiceOfButtonsIsKeptForEverAfter() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.enabled == navbar + "gestural")
         // The person picks the buttons in Android's Settings, and the bar shows again, run after run.
         try android.person(chooses: "threebutton")
-        for _ in 0..<3 { #expect(KeyBarNavigation.isSettled(try android.exchange())) }
+        for _ in 0..<3 { #expect(KeyBarNavigation.isSettled(try await android.exchange())) }
         #expect(android.enabled == navbar + "threebutton")
         #expect(android.changes == [record, enter])
         // Buttons, then gestures again: still no change, and still no switch of anything back.
         try android.person(chooses: "gestural")
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.enabled == navbar + "gestural")
         #expect(android.changes == [record, enter])
     }
 
-    @Test func gesturesTheNextShowFindsAlreadyInForceAreOnlyRecorded() throws {
+    @Test func gesturesTheNextShowFindsAlreadyInForceAreOnlyRecorded() async throws {
         // The person had gestures: nothing is switched, and the record is all there is to write.
         let android = try Android(enabled: "\(navbar)gestural")
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes == [record])
         #expect(android.enabled == navbar + "gestural")
     }
 
-    @Test func gesturesWithAnotherSensitivityCountAsGestures() throws {
+    @Test func gesturesWithAnotherSensitivityCountAsGestures() async throws {
         let android = try Android(enabled: "\(navbar)gestural_wide_back")
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "gestural_wide_back")
         #expect(android.changes == [record])
     }
 
-    @Test func aReplyThatWasLostIsMetByAskingAgainWithNothingChangedTwice() throws {
+    @Test func aReplyThatWasLostIsMetByAskingAgainWithNothingChangedTwice() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         // The switch and the record both happened; the answer never got back. The host asks again.
-        _ = try android.exchange()
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        _ = try await android.exchange()
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.switches == 1)
         #expect(android.changes.filter { $0.hasPrefix("settings ") } == [record])
     }
 
     // MARK: An answer that failed or is not understood (N1)
 
-    @Test func aReadOfTheSettingThatFailsChangesNothing() throws {
+    @Test func aReadOfTheSettingThatFailsChangesNothing() async throws {
         // The person chose the buttons after the bar's switch; the read of the value fails as the shell
         // has no memory to run in. Not being told "1" is not being told "null": nothing is switched.
         let android = try Android(enabled: "\(navbar)threebutton", setting: "1")
         android.readFails = .always
-        let answer = try android.exchange()
+        let answer = try await android.exchange()
         #expect(!KeyBarNavigation.isSettled(answer), "\(answer)")
         #expect(android.changes.isEmpty, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
         // Asked again once the read works, it is met by the record.
         android.readFails = .never
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes.isEmpty)
     }
 
-    @Test func aReadOfTheSettingThatSaysNothingChangesNothing() throws {
+    @Test func aReadOfTheSettingThatSaysNothingChangesNothing() async throws {
         let android = try Android(enabled: "\(navbar)threebutton", setting: "1")
         android.readIsEmpty = .always
-        #expect(!KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(!KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes.isEmpty, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
     }
 
-    @Test func aFirstReadThatFailsIsNotAnUnsetValue() throws {
+    @Test func aFirstReadThatFailsIsNotAnUnsetValue() async throws {
         // Nothing was ever recorded here, but the read that would say so did not answer.
         let android = try Android(enabled: "\(navbar)threebutton")
         android.readFails = .calls([1])
-        #expect(!KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(!KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes.isEmpty, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "gestural")
     }
 
-    @Test func aListThatFailsIsNotNoGestures() throws {
+    @Test func aListThatFailsIsNotNoGestures() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         android.listFails = .always
-        #expect(!KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(!KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes.isEmpty, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
         // A person who has gestures is not told anything, or recorded, while the list does not answer.
         let gestures = try Android(enabled: "\(navbar)gestural")
         gestures.listFails = .always
-        #expect(!KeyBarNavigation.isSettled(try gestures.exchange()))
+        #expect(!KeyBarNavigation.isSettled(try await gestures.exchange()))
         #expect(gestures.changes.isEmpty)
     }
 
-    @Test func aListThatEndsInFailureIsNotAList() throws {
+    @Test func aListThatEndsInFailureIsNotAList() async throws {
         // It named the overlays, and then the command failed: what it said is not relied on.
         let android = try Android(enabled: "\(navbar)threebutton")
         android.listing = .failsAfterTheList
-        #expect(!KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(!KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.changes.isEmpty, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
     }
 
-    @Test func aListThatSaysNothingOrNothingItsOwnIsNotNoGestures() throws {
+    @Test func aListThatSaysNothingOrNothingItsOwnIsNotNoGestures() async throws {
         for listing in [Listing.empty, .unknown] {
             let android = try Android(enabled: "\(navbar)threebutton")
             android.listing = listing
-            #expect(!KeyBarNavigation.isSettled(try android.exchange()))
+            #expect(!KeyBarNavigation.isSettled(try await android.exchange()))
             #expect(android.changes.isEmpty, "\(listing): \(android.changes)")
             #expect(android.enabled == navbar + "threebutton")
         }
@@ -315,105 +325,105 @@ struct KeyBarNavigationTests {
 
     // MARK: A switch that may or may not have happened (N2)
 
-    @Test func aRecordThatCannotBeWrittenSwitchesNothing() throws {
+    @Test func aRecordThatCannotBeWrittenSwitchesNothing() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         android.putFails = .always
-        #expect(!KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(!KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.switches == 0, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
         // Asked again once it can be written, it is the first switch.
         android.putFails = .never
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "gestural")
         #expect(android.switches == 1)
     }
 
-    @Test func aRecordThatCannotBeReadBackSwitchesNothing() throws {
+    @Test func aRecordThatCannotBeReadBackSwitchesNothing() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         // The first read says null; the read that checks the record does not answer.
         android.readFails = .calls([2])
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.switches == 0, "\(android.changes)")
         #expect(android.enabled == navbar + "threebutton")
         // The record may be there; whatever it is, a later choice by a person is not undone by a second try.
         try android.person(chooses: "twobutton")
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.switches == 0)
         #expect(android.enabled == navbar + "twobutton")
     }
 
-    @Test func aCrashAfterTheRecordGivesUpTheSwitchRatherThanRiskItTwice() throws {
+    @Test func aCrashAfterTheRecordGivesUpTheSwitchRatherThanRiskItTwice() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         android.enable = .crashes
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.setting == "1")
         #expect(android.enabled == navbar + "threebutton")
         // The person picks a navigation, and the bar shows in the next run: nothing is switched over it.
         android.enable = .takes
         try android.person(chooses: "threebutton")
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "threebutton")
         #expect(android.switches == 1, "\(android.changes)")
     }
 
-    @Test func aSwitchWhoseReplyWasLostIsNotMadeAgainOverAPersonsLaterChoice() throws {
+    @Test func aSwitchWhoseReplyWasLostIsNotMadeAgainOverAPersonsLaterChoice() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         android.enable = .takesThenCrashes
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.enabled == navbar + "gestural")
         try android.person(chooses: "threebutton")
         android.enable = .takes
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "threebutton")
         #expect(android.switches == 1, "\(android.changes)")
     }
 
-    @Test func aSwitchThatCannotBeVerifiedIsNotMadeAgainOverAPersonsLaterChoice() throws {
+    @Test func aSwitchThatCannotBeVerifiedIsNotMadeAgainOverAPersonsLaterChoice() async throws {
         // The overlay went in; the list that would show it does not answer; the person then picks buttons.
         let android = try Android(enabled: "\(navbar)threebutton")
         android.listFails = .calls([2])
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.enabled == navbar + "gestural")
         try android.person(chooses: "threebutton")
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "threebutton")
         #expect(android.switches == 1, "\(android.changes)")
     }
 
-    @Test func aSwitchThatSucceedsAndShowsNothingIsNotMadeAgain() throws {
+    @Test func aSwitchThatSucceedsAndShowsNothingIsNotMadeAgain() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         android.enable = .swallows
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.setting == "1")
-        for _ in 0..<2 { _ = try android.exchange() }
+        for _ in 0..<2 { _ = try await android.exchange() }
         #expect(android.switches == 1, "\(android.changes)")
     }
 
-    @Test func aRefusalThatIsCertainTakesTheRecordBackAndIsTriedAgain() throws {
+    @Test func aRefusalThatIsCertainTakesTheRecordBackAndIsTriedAgain() async throws {
         let android = try Android(enabled: "\(navbar)threebutton")
         android.enable = .refuses
-        let answer = try android.exchange()
+        let answer = try await android.exchange()
         #expect(!KeyBarNavigation.isSettled(answer), "\(answer)")
         #expect(android.setting == nil)
         #expect(android.enabled == navbar + "threebutton")
         #expect(android.changes == [record, enter, forget])
         // The next exchange tries again, and once Android takes it the record stays.
         android.enable = .takes
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.enabled == navbar + "gestural")
         #expect(android.setting == "1")
     }
 
-    @Test func aRefusalThatCannotBeConfirmedKeepsTheRecord() throws {
+    @Test func aRefusalThatCannotBeConfirmedKeepsTheRecord() async throws {
         // The command failed, but the list that would show gestures not in force does not answer.
         let android = try Android(enabled: "\(navbar)threebutton")
         android.enable = .refuses
         android.listFails = .calls([2])
-        #expect(KeyBarNavigation.isSettled(try android.exchange()))
+        #expect(KeyBarNavigation.isSettled(try await android.exchange()))
         #expect(android.setting == "1")
         #expect(!android.changes.contains(forget), "\(android.changes)")
         android.enable = .takes
-        _ = try android.exchange()
+        _ = try await android.exchange()
         #expect(android.switches == 1)
     }
     #endif
