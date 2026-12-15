@@ -1730,6 +1730,240 @@ class LintCases(RepoCase):
         self.stage_and_commit("List genuine drop", ".git-blame-ignore-revs")
         self.linter("python", text="0 new, 0 stale")
 
+    def spawned(self, run):
+        """The commands `run` started, as lists of words, in the order they began."""
+        real = subprocess.run
+        commands = []
+
+        def record(command, *args, **kwargs):
+            commands.append([os.path.basename(str(command[0])), *map(str, command[1:])])
+            return real(command, *args, **kwargs)
+
+        with patch.object(subprocess, "run", record):
+            run()
+        return commands
+
+    def test_the_baseline_of_every_revision_of_a_history_is_read_in_one_process(self):
+        self.put("one.py", "import math\n")
+        before_enrollment = self.commit("Add a source before the baseline", "one.py")
+        self.enroll()
+        revisions = [before_enrollment]
+        for number in range(6):
+            self.put("one.py", f"import math\n# {number}\n")
+            revisions.append(self.commit(f"Change the source {number}", "one.py"))
+        oids = None
+
+        def read():
+            nonlocal oids
+            oids = LINT["committed_baseline_oids"](self.repo, revisions, self.BASELINE)
+
+        commands = self.spawned(read)
+        # One read of every baseline directory, and one `git ls-tree` for the revision that has none.
+        self.assertEqual(
+            [command[:2] for command in commands], [["git", "cat-file"], ["git", "ls-tree"]]
+        )
+        # Each as the one revision at a time reads it, a revision before the entry included.
+        self.assertEqual(
+            oids,
+            {
+                rev: LINT["committed_baseline_oid"](self.repo, rev, self.BASELINE)
+                for rev in revisions
+            },
+        )
+        self.assertIsNone(oids[before_enrollment])
+        self.assertIsNotNone(oids[revisions[-1]])
+        # A directory that names a missing tree is the revision-by-revision read's error.
+        tree = self.git("rev-parse", f"{revisions[-1]}:tools/style/baselines")
+        (self.repo / ".git/objects" / tree[:2] / tree[2:]).unlink()
+        for read_oids in (
+            lambda: LINT["committed_baseline_oids"](self.repo, revisions, self.BASELINE),
+            lambda: LINT["committed_baseline_oid"](self.repo, revisions[-1], self.BASELINE),
+        ):
+            with self.assertRaises(ValueError):
+                read_oids()
+
+    REKEY_SOURCE = "def f( ):\n    x=1\n    return 0\n"
+
+    def sweep_of_python_sources(self, count):
+        """(the commit before, the commit after) a formatting sweep of COUNT sources."""
+        paths = [f"module_{number}.py" for number in range(count)]
+        for number, path in enumerate(paths):
+            self.put(path, self.REKEY_SOURCE + f"value_{number} = {number}\n")
+        before = self.commit("Add unformatted sources", *paths)
+        self.run_cli(
+            FORMAT["main"],
+            FORMATTER,
+            ("--language", "python", "--mode", "fix", "--scope", "paths", "--paths", *paths),
+            0,
+            None,
+        )
+        return before, self.commit("Format the sources", *paths)
+
+    def test_the_python_sources_of_a_sweep_are_formatted_in_one_ruff_run(self):
+        before, after = self.sweep_of_python_sources(6)
+        results = {}
+
+        def rekey(name):
+            results[name] = LINT["rekey_transitions"](
+                self.repo, fixture_tools(), "python", before, after
+            )
+
+        formatted = lambda commands: [c for c in commands if c[:2] == ["ruff", "format"]]  # noqa: E731
+        together = formatted(self.spawned(lambda: rekey("together")))
+        # The same sweep, each source formatted on its own as it was.
+        scope = LINT["rekey_transitions"].__globals__
+        with patch.dict(scope, format_python_together=lambda *arguments: None):
+            one_by_one = formatted(self.spawned(lambda: rekey("one by one")))
+        self.assertEqual(len(together), 1, together)
+        self.assertEqual(len(one_by_one), 6, one_by_one)
+        self.assertTrue(results["together"])
+        self.assertEqual(results["together"], results["one by one"])
+
+    def test_python_sources_that_cannot_be_formatted_together_are_formatted_one_by_one(self):
+        sources = {"a.py": b"value=1\n", "b.py": b"def f( ):\n    return 1\n"}
+
+        def together(sources, scratch_name="scratch"):
+            jobs = [(path, "python", None) for path in sources]
+            selection = type("Selection", (), {"read": lambda self, path: sources[path]})()
+            scratch = self.root / scratch_name
+            scratch.mkdir()
+            config = self.repo / "ruff.toml"
+            return LINT["format_python_together"](
+                selection, fixture_tools(), jobs, str(config), scratch
+            )
+
+        formatted, originals = together(sources)
+        self.assertEqual(formatted, {"a.py": b"value = 1\n", "b.py": b"def f():\n    return 1\n"})
+        self.assertEqual(originals, sources)
+        # A source Ruff cannot parse, or two paths that one directory entry would hold.
+        self.assertIsNone(together({**sources, "broken.py": b"def (:\n"}, "unparsable"))
+        self.assertIsNone(together({"Case.py": b"value=1\n", "case.py": b"value=2\n"}, "case"))
+        self.assertIsNone(together({"cafe\u0301.py": b"a=1\n", "caf\u00e9.py": b"a=2\n"}, "form"))
+
+    def test_only_a_python_snapshot_makes_the_directories_of_the_tree(self):
+        self.put("scripts/deep/one.py", self.REKEY_SOURCE)
+        self.put("scripts/deep/one.sh", "#!/bin/sh\nif true;then\n  echo hi\nfi\n")
+        before = self.commit(
+            "Add unformatted sources", "scripts/deep/one.py", "scripts/deep/one.sh"
+        )
+        for language, path in (("python", "one.py"), ("shell", "one.sh")):
+            self.run_cli(
+                FORMAT["main"],
+                FORMATTER,
+                (
+                    "--language",
+                    language,
+                    "--mode",
+                    "fix",
+                    "--scope",
+                    "paths",
+                    "--paths",
+                    f"scripts/deep/{path}",
+                ),
+                0,
+                None,
+            )
+        after = self.commit("Format the sources", "scripts/deep/one.py", "scripts/deep/one.sh")
+        scope = LINT["rekey_transitions"].__globals__
+        write_snapshot = scope["write_snapshot"]
+        for language, expected in (
+            ("python", ["scripts", "scripts/deep", "tools", "tools/style"]),
+            ("shell", []),
+        ):
+            written = []
+
+            def record(work_root, config_name, config_data, directories, blobs, written=written):
+                written.append(sorted(directories))
+                return write_snapshot(work_root, config_name, config_data, directories, blobs)
+
+            with self.subTest(language=language), patch.dict(scope, write_snapshot=record):
+                LINT["rekey_transitions"](self.repo, fixture_tools(), language, before, after)
+                self.assertTrue(written)
+                self.assertEqual(written, [expected] * len(written))
+
+    def kept_results(self):
+        return sorted((self.repo / ".build/style-cache").glob("rekey-python-*.json"))
+
+    def sweep_transitions_of(self, before, after, tools=None):
+        return LINT["sweep_transitions"](
+            self.repo, tools or fixture_tools(), "python", before, after
+        )
+
+    def test_a_sweep_that_was_linted_once_is_not_linted_again(self):
+        before, after = self.sweep_of_python_sources(3)
+        (self.repo / ".build").mkdir()
+        results = []
+        first = self.spawned(lambda: results.append(self.sweep_transitions_of(before, after)))
+        self.assertTrue([command for command in first if command[0] == "ruff"])
+        self.assertEqual(len(self.kept_results()), 1)
+        second = self.spawned(lambda: results.append(self.sweep_transitions_of(before, after)))
+        self.assertEqual(second, [])
+        direct = LINT["rekey_transitions"](self.repo, fixture_tools(), "python", before, after)
+        self.assertTrue(direct)
+        # The same transitions in the same order, which the allowances they carry depend on.
+        for result in (*results, direct):
+            self.assertEqual(
+                [[list(old.items()), list(new.items())] for old, new in result],
+                [[list(old.items()), list(new.items())] for old, new in direct],
+            )
+
+    def test_a_kept_result_is_used_only_for_the_tools_and_code_that_made_it(self):
+        before, after = self.sweep_of_python_sources(3)
+        (self.repo / ".build").mkdir()
+        linted = lambda commands: [c for c in commands if c[0] == "ruff"]  # noqa: E731
+
+        def again(tools=None):
+            return linted(self.spawned(lambda: self.sweep_transitions_of(before, after, tools)))
+
+        self.assertTrue(again())
+        self.assertEqual(again(), [])
+        # Tools of another receipt: the same executables, as another prefix holds them.
+        tools = fixture_tools()
+        other = self.root / "other-tools"
+        (other / "bin").mkdir(parents=True)
+        for tool in tools.iterdir():
+            (other / "bin" / tool.name).symlink_to(tool)
+        receipt = (tools.parent / "receipt.env").read_text()
+        (other / "receipt.env").write_text(receipt + "TOOL_RUFF_VERSION='another'\n")
+        self.assertTrue(again(other / "bin"))
+        self.assertTrue(again())
+        self.assertEqual(again(), [])
+        # Other code.
+        scope = LINT["sweep_transitions"].__globals__
+        with patch.dict(scope, code_identity=lambda: "another"):
+            self.assertTrue(again())
+        self.assertTrue(again())
+        self.assertEqual(again(), [])
+
+    def test_a_kept_result_that_cannot_be_read_is_made_again(self):
+        before, after = self.sweep_of_python_sources(3)
+        (self.repo / ".build").mkdir()
+        expected = self.sweep_transitions_of(before, after)
+        (entry,) = self.kept_results()
+        for damage in (
+            "not json",
+            "[]",
+            json.dumps({"key": "x"}),
+            '{"key": null, "transitions": 1}',
+        ):
+            entry.write_text(damage)
+            with self.subTest(damage=damage):
+                self.assertEqual(self.sweep_transitions_of(before, after), expected)
+                self.assertEqual(json.loads(entry.read_text())["transitions"][0][0][0][0], "F841")
+        # A key that holds with transitions of another shape is not trusted either.
+        kept = json.loads(entry.read_text())
+        kept["transitions"] = [[[["F841", "00", 0]], []]]
+        entry.write_text(json.dumps(kept))
+        self.assertEqual(self.sweep_transitions_of(before, after), expected)
+
+    def test_a_tree_without_a_build_directory_keeps_no_result(self):
+        before, after = self.sweep_of_python_sources(2)
+        result = self.sweep_transitions_of(before, after)
+        self.assertEqual(
+            result, LINT["rekey_transitions"](self.repo, fixture_tools(), "python", before, after)
+        )
+        self.assertFalse((self.repo / ".build").exists())
+
 
 class BranchCases(RepoCase):
     def test_diverged_overlapping_history_keeps_both_refs_and_scope(self):
@@ -1815,6 +2049,16 @@ LINT_SWEEP_CASES = {
     "test_rekey_accepts_formatter_dropped_rows_and_refuses_added_rows",
     "test_rekey_passes_across_languages_and_blocks_later_additions",
 }
+LINT_BATCH_CASES = {
+    "test_the_baseline_of_every_revision_of_a_history_is_read_in_one_process",
+    "test_the_python_sources_of_a_sweep_are_formatted_in_one_ruff_run",
+    "test_python_sources_that_cannot_be_formatted_together_are_formatted_one_by_one",
+    "test_only_a_python_snapshot_makes_the_directories_of_the_tree",
+    "test_a_sweep_that_was_linted_once_is_not_linted_again",
+    "test_a_kept_result_is_used_only_for_the_tools_and_code_that_made_it",
+    "test_a_kept_result_that_cannot_be_read_is_made_again",
+    "test_a_tree_without_a_build_directory_keeps_no_result",
+}
 
 
 def lint_cases(group):
@@ -1822,8 +2066,9 @@ def lint_cases(group):
     listed = {
         "runner-lint-rekey-fixtures": LINT_REKEY_CASES,
         "runner-lint-sweep-fixtures": LINT_SWEEP_CASES,
+        "runner-lint-batch-fixtures": LINT_BATCH_CASES,
     }
-    unknown = (LINT_REKEY_CASES | LINT_SWEEP_CASES) - set(names)
+    unknown = (LINT_REKEY_CASES | LINT_SWEEP_CASES | LINT_BATCH_CASES) - set(names)
     if unknown:
         raise ValueError(f"no such lint case: {sorted(unknown)}")
     if group in listed:
