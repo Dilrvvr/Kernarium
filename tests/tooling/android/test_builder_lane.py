@@ -14959,7 +14959,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-without-home",
@@ -14970,7 +14970,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
+            ),
+            (
+                "side-key-layout-without-overview",
+                {
+                    "entries": {
+                        input_device_files["Vendor_1af4_Product_0002.kl"]: side_key_layout.replace(
+                            "key 580   APP_SWITCH\n", ""
+                        ).encode()
+                    }
+                },
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-with-another-label",
@@ -14981,7 +14992,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-with-a-flag",

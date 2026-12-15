@@ -388,7 +388,7 @@ Virtio battery reports host level and charging state (5% steps on iOS).
 
 Host input exposes permanent Virtio-input identities (`1af4:0003` Hardware
 Keyboard, `1af4:0004` Mouse, `1af4:0005` Pointer, hot-plugged on demand, plus
-always-present `1af4:0002` side keys with a five-key layout, and `1af4:0006`
+always-present `1af4:0002` side keys with a six-key layout, and `1af4:0006`
 Stylus (an Apple Pencil on iPads, absent on other hosts); config in
 `overlay/input/` and host contract in
 [`../../darwin/device/input/README.md`](../../darwin/device/input/README.md)).

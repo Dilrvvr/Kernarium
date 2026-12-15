@@ -6661,7 +6661,14 @@ def check_oldapp_switch_policy(
 # follows the display's orientation and wakes it too. The three have no key layout or character map
 # of their own: Android's keyboard layout choice belongs to the user.
 INPUT_SIDE_KEY_LAYOUT = "VENDOR/usr/keylayout/Vendor_1af4_Product_0002.kl"
-INPUT_SIDE_KEYS = {116: "POWER", 115: "VOLUME_UP", 114: "VOLUME_DOWN", 158: "BACK", 172: "HOME"}
+INPUT_SIDE_KEYS = {
+    116: "POWER",
+    115: "VOLUME_UP",
+    114: "VOLUME_DOWN",
+    158: "BACK",
+    172: "HOME",
+    580: "APP_SWITCH",
+}
 INPUT_DEVICE_CONFIGURATIONS = {
     "VENDOR/usr/idc/Vendor_1af4_Product_0003.idc": {"device.internal": "0"},
     "VENDOR/usr/idc/Vendor_1af4_Product_0004.idc": {"device.internal": "0"},
@@ -6705,7 +6712,7 @@ def check_input_device_configuration(
         keys[int(fields[1])] = fields[2]
     if keys != INPUT_SIDE_KEYS:
         fail(
-            f"{INPUT_SIDE_KEY_LAYOUT} must map the five side keys alone ({INPUT_SIDE_KEYS}), so that "
+            f"{INPUT_SIDE_KEY_LAYOUT} must map the six side keys alone ({INPUT_SIDE_KEYS}), so that "
             f"Android does not count the side-key keyboard as a full keyboard: {keys}"
         )
     for path, expected in INPUT_DEVICE_CONFIGURATIONS.items():
