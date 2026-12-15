@@ -2877,6 +2877,8 @@ final class AppModel {
                     style: .warning)
             },
             { _ in
+                // A restart or the run's end may have taken the operation over before it began.
+                try Task.checkCancellation()
                 driver.stopGuest()
                 try await Task.sleep(for: wait)
             }

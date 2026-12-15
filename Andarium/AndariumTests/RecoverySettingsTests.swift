@@ -186,6 +186,17 @@ struct RecoverySettingsTests {
         #expect(model.busy == nil)
     }
 
+    @Test func aForceStopOvertakenByARestartStopsNothing() async throws {
+        let (model, maybeDriver) = makeModel()
+        let driver = try #require(maybeDriver)
+        model.forceStopRecovery()
+        // Before the operation's task runs.
+        model.restart()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(driver.guestStops == 0)
+        #expect(model.busy == nil)
+    }
+
     /// Once a reboot or a power off is on the wire nothing can recall it: the card has no Cancel and the
     /// other controls stay held until the restart or stop event, or the "Result unknown" card.
     @Test(arguments: [false, true])
