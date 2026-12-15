@@ -429,6 +429,12 @@ show the end screen and require reopening the app.
   device's speech check passed and while Android's choice is unset; one set up
   by an earlier version keeps its engine. Speech has no app controls, and
   speech text is kept in memory for its chunk and absent from logs and records.
+  Voices rank by the nearness of their tag to the text's language and script,
+  then by quality; the system's choice for a language decides between voices
+  that tie. The engine loads while the guest boots only for a machine whose
+  Android engine paired in an earlier run, which a marker beside the machine's
+  own files records (read at start, renewed by a pairing, gone after a
+  restore); an install on eSpeak renders nothing before the guest asks.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate
