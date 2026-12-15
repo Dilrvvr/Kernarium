@@ -173,6 +173,22 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES_EXCLUDE += \
     device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml
 
+# A fingerprint sensor exists only on a device whose host approves scans: the
+# host selects the "biometric" ODM SKU at boot ("haptics_biometric" together
+# with haptics), the ODM manifest of that SKU (BoardConfig.mk) alone declares
+# the fingerprint HAL, and its init script (overlay/biometric) alone starts it.
+# SystemConfig (route p0007) reads this directory only for those two SKUs. It
+# holds the feature that makes the framework start the fingerprint service and
+# the component override that enables the Settings page (and disables the
+# Identity Check promotions), so a boot of any other SKU has no sensor, no
+# process, no port and no setting. The inherited virtual fingerprint HAL and
+# its feature file stay excluded below.
+PRODUCT_PACKAGES += \
+    android.hardware.biometrics.fingerprint-service.andarium \
+    kernarium_biometric_settings.xml
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.fingerprint.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml
+
 PRODUCT_NAME := lineage_andarium
 PRODUCT_DEVICE := andarium
 PRODUCT_BRAND := Andarium

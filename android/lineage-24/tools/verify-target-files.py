@@ -304,6 +304,12 @@ REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.vibrator-service.andarium",
     "VENDOR/etc/init/android.hardware.vibrator-service.andarium.rc",
     "ODM/etc/vintf/manifest_haptics.xml",
+    "ODM/etc/vintf/manifest_biometric.xml",
+    "ODM/etc/vintf/manifest_haptics_biometric.xml",
+    "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
+    "VENDOR/etc/init/android.hardware.biometrics.fingerprint-service.andarium.rc",
+    "VENDOR/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml",
+    "VENDOR/etc/permissions/kernarium_biometric/kernarium_biometric_settings.xml",
     "VENDOR/bin/hw/android.hardware.gnss-service.andarium",
     "VENDOR/etc/init/android.hardware.gnss-service.andarium.rc",
     "VENDOR/etc/vintf/manifest/android.hardware.gnss-service.andarium.xml",
@@ -539,6 +545,7 @@ FORBIDDEN_STATIC_ENTRIES = {
     "SYSTEM_EXT/etc/permissions/privapp-permissions-com.android.threadnetwork.demoapp.xml",
     "SYSTEM_EXT/priv-app/ThreadNetworkDemoApp/ThreadNetworkDemoApp.apk",
     "SYSTEM/bin/wificond",
+    "VENDOR/apex/com.android.hardware.biometrics.fingerprint.virtual.apex",
     "VENDOR/apex/com.android.hardware.boot.apex",
     "VENDOR/apex/com.android.hardware.contexthub.apex",
     "VENDOR/apex/com.android.hardware.gnss.apex",
@@ -711,12 +718,11 @@ def camera_layout_files() -> frozenset[str]:
     return frozenset(camera_layouts.installed())
 
 
-# The Bluetooth features are not in this set: they are declared in one directory of their own
-# and nowhere else (BLUETOOTH_FEATURES).
+# The Bluetooth features and the fingerprint feature are not in this set: each is declared in one
+# directory of its own and nowhere else (BLUETOOTH_FEATURES, FINGERPRINT_FEATURE).
 FORBIDDEN_FEATURE_NAMES = {
     "android.hardware.context_hub",
     "android.hardware.ethernet",
-    "android.hardware.fingerprint",
     "android.hardware.telephony",
     "android.hardware.usb.accessory",
     "android.hardware.usb.host",
@@ -1274,6 +1280,7 @@ def reject_nonstatic_payload(path: PurePosixPath) -> None:
         path.name in FORBIDDEN_FEATURE_DECLARATIONS
         and "permissions" in path.parts
         and canonical not in BLUETOOTH_FEATURE_FILES
+        and canonical != FINGERPRINT_FEATURE_FILE
     ):
         fail(f"absent hardware feature declaration is forbidden: {path}")
 
@@ -3759,13 +3766,17 @@ def check_motion_properties_in_init(
                 )
 
 
-# The vibrator HAL exists only on a device with haptics. The host passes the "haptics" ODM SKU for
-# one; the SKU's manifest is the one place that declares a vibrator, and the service's init script
-# starts it for that SKU alone. Cuttlefish's vibrator (an APEX of the AOSP example HAL) is not
-# installed, and no other manifest, fragment or APEX declares the HAL.
+# The host chooses one of three ODM SKUs at boot: "haptics" (a vibrator), "biometric" (a fingerprint
+# sensor whose scans the host approves) and "haptics_biometric" (both). The manifest of a SKU is the
+# one place that declares the HALs of that SKU, and the init script of each service starts it for the
+# SKUs that have it alone. Cuttlefish's vibrator and fingerprint HALs (APEXes of the AOSP example HALs)
+# are not installed, and no other manifest, fragment or APEX declares either HAL.
 VIBRATOR_HAL_NAME = "android.hardware.vibrator"
-VIBRATOR_SKU = "haptics"
-VIBRATOR_SKU_MANIFEST = f"ODM/etc/vintf/manifest_{VIBRATOR_SKU}.xml"
+FINGERPRINT_HAL_NAME = "android.hardware.biometrics.fingerprint"
+ODM_SKUS = ("haptics", "biometric", "haptics_biometric")
+VIBRATOR_SKUS = ("haptics", "haptics_biometric")
+FINGERPRINT_SKUS = ("biometric", "haptics_biometric")
+ODM_SKU_MANIFESTS = {sku: f"ODM/etc/vintf/manifest_{sku}.xml" for sku in ODM_SKUS}
 VIBRATOR_SERVICE = "android.hardware.vibrator-service.andarium"
 VIBRATOR_INTERFACE = "android.hardware.vibrator.IVibrator/default"
 # The file_contexts line itself is a regular expression, so the check looks for its text.
@@ -3773,6 +3784,11 @@ VIBRATOR_FILE_CONTEXT = re.compile(
     re.escape(rb"/(vendor|system/vendor)/bin/hw/android\.hardware\.vibrator-service\.andarium")
     + rb"\s+u:object_r:hal_vibrator_default_exec:s0"
 )
+# What each SKU's manifest declares, per HAL: (name, version, interface).
+ODM_SKU_HALS = {
+    VIBRATOR_HAL_NAME: ("4", "IVibrator/default"),
+    FINGERPRINT_HAL_NAME: ("5", "IFingerprint/default"),
+}
 
 
 def declared_hals(root: ET.Element) -> list[tuple[str | None, str | None, list[str]]]:
@@ -3789,7 +3805,10 @@ def declared_hals(root: ET.Element) -> list[tuple[str | None, str | None, list[s
     return hals
 
 
-def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+def check_odm_sku_manifests(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The ODM SKU manifests and the HALs they alone declare: the vibrator for the haptics SKUs and the
+    fingerprint sensor for the biometric ones; no other manifest in any partition declares either."""
+    sku_manifests = set(ODM_SKU_MANIFESTS.values())
     for name, info in infos.items():
         path = PurePosixPath(name)
         if (
@@ -3798,47 +3817,74 @@ def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.Zi
             or path.parts[0] not in TARGET_PARTITIONS
             or path.parts[1:3] != ("etc", "vintf")
             or not (path.name.startswith("manifest") or "manifest" in path.parts)
-            or name == VIBRATOR_SKU_MANIFEST
+            or name in sku_manifests
         ):
             continue
         try:
             root = ET.fromstring(read_small(archive, info))
         except ET.ParseError as error:
             fail(f"cannot parse VINTF manifest {name}: {error}")
-        if any(hal_name == VIBRATOR_HAL_NAME for hal_name, _, _ in declared_hals(root)):
-            fail(
-                f"{name} declares a vibrator HAL: only {VIBRATOR_SKU_MANIFEST} may, so that a "
-                "device without haptics has none"
+        for hal_name, _, _ in declared_hals(root):
+            if hal_name == VIBRATOR_HAL_NAME:
+                fail(
+                    f"{name} declares a vibrator HAL: only the manifests of the haptics SKUs "
+                    f"({', '.join(ODM_SKU_MANIFESTS[sku] for sku in VIBRATOR_SKUS)}) may, so that a "
+                    "device without haptics has none"
+                )
+            if hal_name == FINGERPRINT_HAL_NAME:
+                fail(
+                    f"{name} declares a fingerprint HAL: only the manifests of the biometric SKUs "
+                    f"({', '.join(ODM_SKU_MANIFESTS[sku] for sku in FINGERPRINT_SKUS)}) may, so that a "
+                    "device whose host does not approve scans has none"
+                )
+    for sku, manifest_name in ODM_SKU_MANIFESTS.items():
+        try:
+            manifest = ET.fromstring(read_small(archive, infos[manifest_name]))
+        except ET.ParseError as error:
+            fail(f"cannot parse {manifest_name}: {error}")
+        expected = [
+            hal_name
+            for hal_name, skus in (
+                (VIBRATOR_HAL_NAME, VIBRATOR_SKUS),
+                (FINGERPRINT_HAL_NAME, FINGERPRINT_SKUS),
             )
-    try:
-        manifest = ET.fromstring(read_small(archive, infos[VIBRATOR_SKU_MANIFEST]))
-    except ET.ParseError as error:
-        fail(f"cannot parse {VIBRATOR_SKU_MANIFEST}: {error}")
-    hals = declared_hals(manifest)
-    if (
-        len(hals) != 1
-        or hals[0][0] != VIBRATOR_HAL_NAME
-        or hals[0][1] != "4"
-        or hals[0][2] != ["IVibrator/default"]
-        or any(hal.get("format") != "aidl" for hal in manifest.iter("hal"))
-    ):
-        fail(
-            f"{VIBRATOR_SKU_MANIFEST} must declare exactly the AIDL IVibrator/default at version 4: {hals}"
-        )
+            if sku in skus
+        ]
+        hals = declared_hals(manifest)
+        if (
+            sorted(hal[0] or "" for hal in hals) != sorted(expected)
+            or any(
+                hal[1] != ODM_SKU_HALS[hal[0] or ""][0] or hal[2] != [ODM_SKU_HALS[hal[0] or ""][1]]
+                for hal in hals
+            )
+            or any(hal.get("format") != "aidl" for hal in manifest.iter("hal"))
+        ):
+            wanted = " and ".join(
+                f"the AIDL {ODM_SKU_HALS[name][1]} at version {ODM_SKU_HALS[name][0]}"
+                for name in expected
+            )
+            fail(f"{manifest_name} must declare exactly {wanted}: {hals}")
     skus = sorted(
         PurePosixPath(name).name
         for name in infos
         if re.fullmatch(r"ODM/etc/vintf/manifest_[^/]+\.xml", name)
     )
-    if skus != [PurePosixPath(VIBRATOR_SKU_MANIFEST).name]:
-        fail(f"the ODM SKU manifests must be exactly the {VIBRATOR_SKU} one: {skus}")
+    if skus != sorted(PurePosixPath(name).name for name in sku_manifests):
+        fail(f"the ODM SKU manifests must be exactly the {', '.join(ODM_SKUS)} ones: {skus}")
     skus_line = [
         line
         for line in read_small(archive, infos["META/misc_info.txt"]).decode("utf-8").splitlines()
         if line.startswith("vintf_odm_manifest_skus=")
     ]
-    if skus_line != [f"vintf_odm_manifest_skus={VIBRATOR_SKU}"]:
-        fail(f"META/misc_info.txt must name only the {VIBRATOR_SKU} ODM manifest SKU: {skus_line}")
+    if len(skus_line) != 1 or sorted(skus_line[0].split("=", 1)[1].split()) != sorted(ODM_SKUS):
+        fail(
+            f"META/misc_info.txt must name exactly the ODM manifest SKUs {', '.join(ODM_SKUS)}: "
+            f"{skus_line}"
+        )
+
+
+def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    check_odm_sku_manifests(archive, infos)
     script = read_small(archive, infos[f"VENDOR/etc/init/{VIBRATOR_SERVICE}.rc"]).decode(
         "utf-8", errors="strict"
     )
@@ -3855,17 +3901,20 @@ def check_haptics_vibrator(archive: zipfile.ZipFile, infos: dict[str, zipfile.Zi
     for required in (f"interface aidl {VIBRATOR_INTERFACE}", "disabled"):
         if required not in lines:
             fail(
-                f"the vibrator service must carry '{required}': it starts for the haptics SKU alone"
+                f"the vibrator service must carry '{required}': it starts for the haptics SKUs alone"
             )
     name = service[0].split()[1]
-    trigger = f"on boot && property:ro.boot.product.hardware.sku={VIBRATOR_SKU}"
-    if trigger not in lines:
-        fail(f"the vibrator service must start on '{trigger}'")
-    after = lines[lines.index(trigger) + 1 :]
-    if after[:2] != [f"enable {name}", f"start {name}"]:
-        fail(f"'{trigger}' must enable and start {name}")
-    if any(line.startswith("on ") for line in lines if line != trigger):
-        fail("the vibrator init script may have no trigger but the haptics SKU's boot trigger")
+    triggers = [f"on boot && property:ro.boot.product.hardware.sku={sku}" for sku in VIBRATOR_SKUS]
+    for trigger in triggers:
+        if trigger not in lines:
+            fail(f"the vibrator service must start on '{trigger}'")
+        after = lines[lines.index(trigger) + 1 :]
+        if after[:2] != [f"enable {name}", f"start {name}"]:
+            fail(f"'{trigger}' must enable and start {name}")
+    if any(line.startswith("on ") for line in lines if line not in triggers):
+        fail(
+            "the vibrator init script may have no trigger but the boot triggers of the haptics SKUs"
+        )
     if not VIBRATOR_FILE_CONTEXT.search(
         read_small(archive, infos["VENDOR/etc/selinux/vendor_file_contexts"])
     ):
@@ -4492,6 +4541,275 @@ def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo])
             for element in other.iter()
         ):
             fail(f"a Bluetooth feature is declared or taken away in the sysconfig file {name}")
+
+
+# The fingerprint sensor (overlay/biometric) exists only on a device whose host approves scans: the
+# host passes the "biometric" ODM SKU (or "haptics_biometric" with haptics), the manifest of the SKU
+# alone declares the HAL (check_odm_sku_manifests), and the service's init script alone starts it.
+# SystemConfig (route p0007) reads one permission directory for those SKUs alone: the fingerprint feature,
+# which makes the framework start its fingerprint service, and a component override that enables the
+# fingerprint settings page and disables the Identity Check promotions. The service's code is
+# the one place that answers the framework's HAL calls, and it runs as system with the one capability that
+# its vsock port needs; the init script gives it no interface line (it registers itself once the port
+# is bound).
+FINGERPRINT_SERVICE = "android.hardware.biometrics.fingerprint-service.andarium"
+FINGERPRINT_BINARY = f"VENDOR/bin/hw/{FINGERPRINT_SERVICE}"
+FINGERPRINT_RC = f"VENDOR/etc/init/{FINGERPRINT_SERVICE}.rc"
+FINGERPRINT_FEATURE = "android.hardware.fingerprint"
+FINGERPRINT_PERMISSION_DIRECTORY = "VENDOR/etc/permissions/kernarium_biometric"
+FINGERPRINT_FEATURE_FILE = f"{FINGERPRINT_PERMISSION_DIRECTORY}/{FINGERPRINT_FEATURE}.xml"
+FINGERPRINT_SETTINGS_FILE = f"{FINGERPRINT_PERMISSION_DIRECTORY}/kernarium_biometric_settings.xml"
+FINGERPRINT_SETTINGS_PACKAGE = "com.android.settings"
+# The Settings components of a device with a sensor: the fingerprint page is disabled by the manifest
+# and enabled here; Identity Check (a watch and a primary-device state that this device never sets) is
+# enabled by the manifest and disabled here, so its Safety Center source and promotion screens offer
+# nothing that cannot work.
+FINGERPRINT_SETTINGS_COMPONENTS = {
+    "com.android.settings.Settings$FingerprintSettingsActivity": "true",
+    "com.android.settings.safetycenter.IdentityCheckSafetySource": "false",
+    "com.android.settings.biometrics.IdentityCheckPromoCardActivity": "false",
+    "com.android.settings.biometrics.IdentityCheckNotificationPromoCardActivity": "false",
+}
+FINGERPRINT_COMPONENT_OVERRIDE = re.compile(
+    rb"<component(?:"
+    + XML_ATTRIBUTE
+    + rb")*?\s+class\s*=\s*[\"'](?:"
+    + b"|".join(
+        re.escape(spelling.encode())
+        for name in sorted(FINGERPRINT_SETTINGS_COMPONENTS)
+        for spelling in (name, name[len(FINGERPRINT_SETTINGS_PACKAGE) :])
+    )
+    + rb")[\"']"
+)
+FINGERPRINT_FEATURE_DECLARATION = re.compile(
+    rb"<(?:unavailable-)?feature(?:"
+    + XML_ATTRIBUTE
+    + rb")*?\s+name\s*=\s*[\"']android\.hardware\.fingerprint[\"']"
+)
+FINGERPRINT_BOOT_TRIGGERS = [
+    ["on", "boot", "&&", f"property:ro.boot.product.hardware.sku={sku}"] for sku in FINGERPRINT_SKUS
+]
+# The options of the service block, and no others (init's order is free, a repeated one is a second option).
+FINGERPRINT_SERVICE_OPTIONS = (
+    ("capabilities", "NET_BIND_SERVICE"),
+    ("class", "hal"),
+    ("disabled",),
+    ("group", "system"),
+    ("oneshot",),
+    ("user", "system"),
+)
+FINGERPRINT_MODE = 0o755
+FINGERPRINT_FILE_CONTEXT = re.compile(
+    re.escape(
+        rb"/(vendor|system/vendor)/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.andarium"
+    )
+    + rb"\s+u:object_r:hal_fingerprint_default_exec:s0"
+)
+
+
+def overrides_fingerprint_settings(raw: bytes) -> bool:
+    """True when an XML file overrides the enabled state of a Settings component that the sensor decides: a
+    <component-override> of the Settings package with a <component> of one of them. A file that does not
+    parse is read as raw bytes, since SystemConfig applies what it has read before an error."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return FINGERPRINT_COMPONENT_OVERRIDE.search(raw) is not None
+    return any(
+        (FINGERPRINT_SETTINGS_PACKAGE + name if name.startswith(".") else name)
+        in FINGERPRINT_SETTINGS_COMPONENTS
+        for override in root.iter("component-override")
+        if override.get("package") == FINGERPRINT_SETTINGS_PACKAGE
+        for component in override.iter("component")
+        for name in [component.get("class") or ""]
+    )
+
+
+def check_fingerprint_sensor(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    # The service starts for the biometric SKUs alone, for no one else, and runs as the system user
+    # with the one capability its port needs and no interface line.
+    script = read_small(archive, infos[FINGERPRINT_RC]).decode("utf-8", errors="strict")
+    commands = init_commands(script)
+    services = [command for command in commands if command[:1] == ["service"]]
+    if (
+        len(services) != 1
+        or len(services[0]) != 3
+        or services[0][2] != (f"/vendor/bin/hw/{FINGERPRINT_SERVICE}")
+    ):
+        fail(
+            "the fingerprint init script must define one service that runs the Andarium fingerprint HAL"
+        )
+    service_name = services[0][1]
+    first = commands.index(services[0])
+    last = next(
+        (
+            index
+            for index in range(first + 1, len(commands))
+            if commands[index][:1] in (["service"], ["on"], ["import"])
+        ),
+        len(commands),
+    )
+    if sorted(tuple(command) for command in commands[first + 1 : last]) != sorted(
+        FINGERPRINT_SERVICE_OPTIONS
+    ):
+        fail(
+            f"the fingerprint service must have exactly the options "
+            f"{[' '.join(option) for option in FINGERPRINT_SERVICE_OPTIONS]}: "
+            f"{[' '.join(command) for command in commands[first + 1 : last]]}"
+        )
+    expected_actions = [
+        command
+        for trigger in FINGERPRINT_BOOT_TRIGGERS
+        for command in (trigger, ["enable", service_name], ["start", service_name])
+    ]
+    if commands[last:] != expected_actions or commands[:first]:
+        fail(
+            "the fingerprint init script must be the service and one action per biometric SKU "
+            f"({', '.join(' '.join(trigger) for trigger in FINGERPRINT_BOOT_TRIGGERS)}) that enables and "
+            f"starts {service_name}, and nothing else"
+        )
+    if not FINGERPRINT_FILE_CONTEXT.search(
+        read_small(archive, infos["VENDOR/etc/selinux/vendor_file_contexts"])
+    ):
+        fail(
+            "vendor_file_contexts does not give the fingerprint HAL its hal_fingerprint_default_exec label"
+        )
+
+    # The binary is a program: an AArch64 ELF with content, runnable by its mode in the image's own
+    # filesystem configuration (a listing that is too short to be the image's says nothing of it).
+    binary = infos[FINGERPRINT_BINARY]
+    prefix = None if binary.is_dir() or binary.file_size == 0 else read_elf_prefix(archive, binary)
+    if prefix is None:
+        fail(f"{FINGERPRINT_BINARY} is empty or not an ELF file: the HAL would not start")
+    elf_type, machine = struct.unpack_from("<HH", prefix, 16)
+    if elf_type != ET_DYN or machine != android_image.EM_AARCH64:
+        fail(f"{FINGERPRINT_BINARY} is not an AArch64 executable (ET_DYN)")
+    records, listed = filesystem_config(archive, infos)
+    record = records.get(f"vendor/bin/hw/{FINGERPRINT_SERVICE}")
+    if record is None and listed >= FILESYSTEM_CONFIG_COMPLETE:
+        fail(
+            f"the filesystem configuration ({listed} records) has no record of {FINGERPRINT_BINARY}"
+        )
+    if record is not None and record[2] != FINGERPRINT_MODE:
+        fail(
+            f"{FINGERPRINT_BINARY} has mode {record[2]:04o} in the filesystem configuration, "
+            f"not {FINGERPRINT_MODE:04o}"
+        )
+
+    # No other init file starts, enables or defines the service: it would run for a host that does not
+    # approve scans.
+    interface_trigger = ("ctl.start", "ctl.restart", "ctl.interface_start")
+    for name in sorted(infos):
+        if name == FINGERPRINT_RC or infos[name].is_dir() or not name.endswith(".rc"):
+            continue
+        for command in init_commands(
+            read_small(archive, infos[name]).decode("utf-8", errors="replace")
+        ):
+            if command[:1] in (["start"], ["enable"], ["restart"]) and service_name in command[1:2]:
+                fail(
+                    f"{name} runs '{' '.join(command)}': only the fingerprint HAL's own boot actions start it"
+                )
+            if command[:1] == ["service"] and (
+                command[1:2] == [service_name]
+                or f"/vendor/bin/hw/{FINGERPRINT_SERVICE}" in command[2:3]
+            ):
+                fail(f"{name} defines the fingerprint HAL's service again: {' '.join(command)}")
+            if (
+                command[:1] == ["setprop"]
+                and len(command) >= 3
+                and command[1] in interface_trigger
+                and (service_name in command[2] or FINGERPRINT_HAL_NAME in command[2])
+            ):
+                fail(
+                    f"{name} sets {command[1]}: only the fingerprint HAL's own boot actions start it"
+                )
+
+    # The permission directory: the feature, and the Settings override of the device with a sensor.
+    feature_file = infos[FINGERPRINT_FEATURE_FILE]
+    try:
+        root = ET.fromstring(read_small(archive, feature_file))
+    except ET.ParseError as error:
+        fail(f"cannot parse {FINGERPRINT_FEATURE_FILE}: {error}")
+    children = list(root)
+    if (
+        root.tag != "permissions"
+        or len(children) != 1
+        or children[0].tag != "feature"
+        or children[0].attrib != {"name": FINGERPRINT_FEATURE}
+        or any(element.tag.rsplit("}", 1)[-1] == "unavailable-feature" for element in root.iter())
+    ):
+        fail(
+            f'{FINGERPRINT_FEATURE_FILE} is not one <feature name="{FINGERPRINT_FEATURE}"/> in <permissions>'
+        )
+    try:
+        settings_root = ET.fromstring(read_small(archive, infos[FINGERPRINT_SETTINGS_FILE]))
+    except ET.ParseError as error:
+        fail(f"cannot parse {FINGERPRINT_SETTINGS_FILE}: {error}")
+    overrides = list(settings_root)
+    listed_components = (
+        [(component.attrib, len(component)) for component in overrides[0]]
+        if len(overrides) == 1 and overrides[0].tag == "component-override"
+        else []
+    )
+    if (
+        settings_root.tag != "permissions"
+        or len(overrides) != 1
+        or overrides[0].tag != "component-override"
+        or overrides[0].attrib != {"package": FINGERPRINT_SETTINGS_PACKAGE}
+        or any(component.tag != "component" for component in overrides[0])
+        or any(
+            attrib.keys() != {"class", "enabled"} or children
+            for attrib, children in listed_components
+        )
+        or len(listed_components) != len(FINGERPRINT_SETTINGS_COMPONENTS)
+        or {attrib["class"]: attrib["enabled"] for attrib, _ in listed_components}
+        != FINGERPRINT_SETTINGS_COMPONENTS
+    ):
+        fail(
+            f'{FINGERPRINT_SETTINGS_FILE} must be one <component-override package="{FINGERPRINT_SETTINGS_PACKAGE}"> '
+            f"in <permissions> with exactly these components (class: enabled) {FINGERPRINT_SETTINGS_COMPONENTS}"
+        )
+    allowed_in_directory = {FINGERPRINT_FEATURE_FILE, FINGERPRINT_SETTINGS_FILE}
+    for name in sorted(infos):
+        if (
+            name.startswith(f"{FINGERPRINT_PERMISSION_DIRECTORY}/")
+            and name not in allowed_in_directory
+        ):
+            fail(
+                f"{name} is in {FINGERPRINT_PERMISSION_DIRECTORY}, which holds the fingerprint feature "
+                "and the Settings component override alone"
+            )
+        path = PurePosixPath(name)
+        if (
+            name in allowed_in_directory
+            or infos[name].is_dir()
+            or path.suffix != ".xml"
+            or not ("permissions" in path.parts or "sysconfig" in path.parts)
+        ):
+            continue
+        # SystemConfig applies a component override from every directory it reads, whatever the flags, and
+        # reads a feature or an unavailable-feature of a sysconfig directory for every launch.
+        raw = read_small(archive, infos[name])
+        if overrides_fingerprint_settings(raw):
+            fail(
+                f"{name} overrides a Settings component that the fingerprint sensor decides: only "
+                f"{FINGERPRINT_SETTINGS_FILE} does, for a device with a sensor"
+            )
+        try:
+            other = ET.fromstring(raw)
+        except ET.ParseError as error:
+            if FINGERPRINT_FEATURE_DECLARATION.search(raw):
+                fail(f"{name} does not parse ({error}) and declares the fingerprint feature")
+            continue
+        if any(
+            element.tag.rsplit("}", 1)[-1] in ("feature", "unavailable-feature")
+            and element.attrib.get("name") == FINGERPRINT_FEATURE
+            for element in other.iter()
+        ):
+            fail(
+                f"the fingerprint feature is declared or taken away in {name}: only "
+                f"{FINGERPRINT_FEATURE_FILE} declares it, for a device with a sensor"
+            )
 
 
 # The host's cameras (overlay/camera; routes p0030 and p0031). The camera device gives the guest V4L2
@@ -5153,6 +5471,12 @@ def check_hardware_features(archive: zipfile.ZipFile, infos: dict[str, zipfile.Z
                     f"the Bluetooth feature {feature} is declared outside {BLUETOOTH_PERMISSION_DIRECTORY} "
                     f"in {name}: only a host that offers Bluetooth has an adapter, and SystemConfig reads "
                     "that directory for such a host alone"
+                )
+            if feature == FINGERPRINT_FEATURE and name != FINGERPRINT_FEATURE_FILE:
+                fail(
+                    f"the fingerprint feature is declared outside {FINGERPRINT_PERMISSION_DIRECTORY} in "
+                    f"{name}: only a device whose host approves scans has a sensor, and SystemConfig reads "
+                    "that directory for such a device alone"
                 )
             if feature == COMPASS_FEATURE and name != COMPASS_FEATURE_FILE:
                 fail(
@@ -7262,6 +7586,7 @@ VSOCK_SOCKET_TYPES = frozenset(
         "early_virtmgr_vendor",
         "hal_bluetooth_default",
         "hal_camera_default",
+        "hal_fingerprint_default",
         "hal_graphics_composer_default",
         "hal_light_cuttlefish",
         "hal_sensors_default",
@@ -10236,6 +10561,7 @@ def main() -> None:
         check_hardware_features(archive, infos)
         check_motion_sensors(archive, infos)
         check_haptics_vibrator(archive, infos)
+        check_fingerprint_sensor(archive, infos)
         check_gnss_hal(archive, infos)
         check_discrete_ops(archive, infos)
         check_default_wallpaper(archive, infos)

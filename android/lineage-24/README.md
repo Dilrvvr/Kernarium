@@ -88,10 +88,12 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
   Bluetooth developer/pairing/hearing/media-output, telephony, biometric, USB,
   hotspot, wireless display, and System update. Connected devices and Bluetooth
-  appear only when the host passes Bluetooth LE ([Bluetooth](#bluetooth)).
+  appear only when the host passes Bluetooth LE ([Bluetooth](#bluetooth)), and
+  the fingerprint page only with the host's sensor ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
-  Thread, biometric, secure element, USB, and Trusty; Bluetooth, haptics, and
-  cameras appear only when the host enables them. SecureElement is kept
+  Thread, face and iris biometrics, secure element, USB, and Trusty; Bluetooth,
+  haptics, the fingerprint sensor, and cameras appear only when the host enables
+  them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
@@ -276,6 +278,36 @@ enables GATT only. `BluetoothComponentReset` (`p0009`) resets the seven
 Settings components to default on `PRE_BOOT_COMPLETED` after image updates;
 pairing, device picker, hearing, audio sharing, media output, Bluetooth
 developer pages, and the "Pair new device" rows stay unavailable.
+
+### Fingerprint
+
+A fingerprint sensor exists only when the host passes
+`androidboot.product.hardware.sku=biometric` (`haptics_biometric` on a device
+that also has haptics). The SKU selects ODM manifest
+`overlay/biometric/manifest_biometric.xml`, starts the vendor AIDL `IFingerprint`
+v5 HAL (`overlay/biometric/`, user `system`), and makes `SystemConfig` (`p0007`)
+read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
+feature, the component override that enables the fingerprint settings page, and
+the overrides that turn off the Identity Check promotions). Any other SKU has no
+sensor, process, port, KeyMint service, or fingerprint setting, and starts as
+it does without this feature.
+
+The HAL stands in for hardware: one rear, strong sensor with ID 1, one template
+per user, interaction detect supported. The host application approves each
+enrolment and scan over vsock port 706 (the guest listens; the host, CID 2,
+connects once per boot; wire in `biometric_wire.hpp` and link rules in
+`host_protocol.hpp`, pinned by `tests/unit/andarium/fixtures/biometric-golden-frames.txt`;
+decisions in `sensor_core.hpp`). Without a host link every enrolment and scan
+fails at once and the PIN is unaffected. Each user's record (secure user id,
+template id, authenticator id, pairing nonce and tag, failed scans, lockout) is
+one file in `/data/vendor_de/<user>/fpdata`, replaced atomically. Five failed
+scans lock the sensor for five minutes, again at ten and fifteen, and the twentieth
+locks it until the password is entered.
+
+The private service `kernarium.fingerprint.IFingerprintTokens` of the KeyMint
+process (`p0005`; registered only for these SKUs) verifies the password token of an
+enrolment or lockout reset and mints the token of a scan. The sensor and that
+service answer the framework's uid alone.
 
 ### Camera
 

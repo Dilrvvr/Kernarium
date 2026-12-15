@@ -440,8 +440,12 @@ PRODUCT_PACKAGES=" $(get_build_var PRODUCT_PACKAGES) "
 	fail "the init file that sets the stack to Low Energy GATT alone for a host that offers Bluetooth is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_bluetooth_settings.xml "* ]] ||
 	fail "the component overrides that enable the Settings pages of a host that offers Bluetooth are absent"
-[[ "$(get_build_var ODM_MANIFEST_SKUS)" == haptics ]] ||
-	fail "ODM_MANIFEST_SKUS must be exactly haptics: the vibrator HAL exists only in that SKU's manifest"
+[[ "$PRODUCT_PACKAGES" == *" android.hardware.biometrics.fingerprint-service.andarium "* ]] ||
+	fail "the Andarium fingerprint service is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_biometric_settings.xml "* ]] ||
+	fail "the component overrides that enable the fingerprint settings page of a device with a sensor are absent"
+[[ "$(get_build_var ODM_MANIFEST_SKUS)" == "haptics biometric haptics_biometric" ]] ||
+	fail "ODM_MANIFEST_SKUS must be exactly haptics biometric haptics_biometric: each HAL exists only in the manifests of its SKUs"
 for package in \
 	android.hardware.health-service.example \
 	android.hardware.health-service.example_recovery \
