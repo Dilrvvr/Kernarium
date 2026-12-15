@@ -27,9 +27,7 @@ __import__("sys").dont_write_bytecode = True
 from collections.abc import Mapping
 from dataclasses import dataclass
 import pathlib
-import plistlib  # noqa: E402
 import re
-from xml.parsers.expat import ExpatError  # noqa: E402
 
 import aot_start
 import ios_device
@@ -115,16 +113,8 @@ def require_automation_app(app: pathlib.Path) -> None:
 
 
 def require_launched_identifier(app: pathlib.Path) -> None:
-    """Refuse an application the run would not launch: one of another
-    identifier installs beside the one the runner launches, and the run would
-    measure that one."""
-    try:
-        with (app / "Info.plist").open("rb") as stream:
-            identifier = plistlib.load(stream).get("CFBundleIdentifier")
-    except (OSError, ValueError, ExpatError, AttributeError) as error:
-        raise AndariumError(f"cannot read the Info.plist of {app}: {error}") from None
-    if identifier != BUNDLE_ID:
-        raise AndariumError(f"{app} is {identifier!r}, but the runner launches {BUNDLE_ID!r}")
+    """Refuse an application the run would not launch (see ios_device)."""
+    ios_device.require_bundle_identifier(app, BUNDLE_ID, AndariumError)
 
 
 def application_is_active(transcript: str) -> bool:

@@ -2161,7 +2161,11 @@ private:
             frozen_ = !mutedNow() &&
                 (keeps ||
                     (held_ && OutputRest::armed(effective_, confirmed)));
-            if (frozen_) {
+            // An interruption that no turn of the device thread saw a stream
+            // to mute (it came under the paused mode, which ended before this
+            // command) owns the session: the engine the thread started does
+            // not run over it. The player keeps its queue for the next start.
+            if (frozen_ || interrupted_) {
                 @try {
                     [engine_ pause];
                 } @catch (NSException*) {
@@ -2948,7 +2952,6 @@ private:
             in.running = running_ && mayStart;
 #if TARGET_OS_IPHONE
             in.interrupted = interrupted_;
-            in.otherAudioPlaying = session::otherAudioPlaying();
             in.endPending = std::exchange(endPending_, false);
             in.resumeAdvised = endAdvice_;
 #endif
@@ -3008,6 +3011,14 @@ private:
             return sink.interrupted_;
 #else
             return looked;
+#endif
+        }
+        bool otherAudioPlaying() override
+        {
+#if TARGET_OS_IPHONE
+            return session::otherAudioPlaying();
+#else
+            return false;
 #endif
         }
 
