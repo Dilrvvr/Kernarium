@@ -785,10 +785,10 @@ struct SessionPlanHousingTests {
         }
     }
 
-    /// The open keys come out of the same edge, a group 112 points wide (Android) or 52 (Recovery) beside it,
-    /// and never rest on the camera or the block the system keeps beside it, or in a rounded corner, wherever
-    /// a drag or VoiceOver's moves took the closed keys they came from. The camera and its block are the
-    /// reading's own.
+    /// The open keys come out of the same edge, a group 112 points wide beside it (Settings beside Power in
+    /// Recovery, and Settings, Back and Home beside Power and volume in Android), and never rest on the camera
+    /// or the block the system keeps beside it, or in a rounded corner, wherever a drag or VoiceOver's moves
+    /// took the closed keys they came from. The camera and its block are the reading's own.
     @Test func theOpenKeysStayClearOfTheCameraAndTheCornersWhereverTheyComeFrom() throws {
         for statusBarHidden in [true, false] {
             let read = reading(.cover, statusBarHidden: statusBarHidden)
@@ -884,7 +884,7 @@ struct SessionPlanHousingTests {
                     #expect(closed.size == CGSize(width: 36, height: 124))
                     for recovery in [false, true] {
                         let open = OpenKeysPlacement.frame(in: size, leading: leading, recovery: recovery, fraction: fraction)
-                        let width: CGFloat = recovery ? 52 : 112
+                        let width: CGFloat = 112
                         #expect(open.midX == (leading ? 8 + width / 2 : size.width - 8 - width / 2), "\(size), \(leading), \(recovery)")
                         #expect(open.midY == min(max(118, size.height * fraction), max(118, size.height - 118)), "\(size), \(fraction)")
                         #expect(open.size == CGSize(width: width, height: 196))

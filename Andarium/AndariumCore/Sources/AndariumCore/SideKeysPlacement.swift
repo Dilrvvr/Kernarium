@@ -52,11 +52,12 @@ public enum OpenKeysPlacement {
     /// from its top below the clearance.
     public static let verticalKeep: CGFloat = 118
 
-    /// The group: a column of Power, then the rocker (two keys), and in Android
-    /// a second column of Settings and Back and Home beside it.
-    public static func size(recovery: Bool) -> CGSize {
+    /// The group: a column of Power, then the rocker (two keys), and a second
+    /// column beside it — Settings across from Power in Recovery, and Settings
+    /// above Back and Home in Android.
+    public static func size(recovery _: Bool = false) -> CGSize {
         CGSize(
-            width: recovery ? keyWidth : keyWidth * 2 + columnGap,
+            width: keyWidth * 2 + columnGap,
             height: keyHeight * 3 + rowGap)
     }
 

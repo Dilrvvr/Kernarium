@@ -22,7 +22,43 @@ struct SessionSettingsSheet: View {
     /// The command whose copy button was pressed last, until its feedback ends.
     @State private var copied: String?
     @State private var copyReset: Task<Void, Never>?
+    private enum RecoveryAction: Equatable {
+        case rebootSystem, rebootRecovery, powerOff, forceStop
+
+        var dialogTitle: String {
+            switch self {
+            case .rebootSystem: String(localized: "Reboot to Android?")
+            case .rebootRecovery: String(localized: "Reboot to Recovery?")
+            case .powerOff: String(localized: "Power off Recovery?")
+            case .forceStop: String(localized: "Force stop Recovery?")
+            }
+        }
+
+        var buttonTitle: String {
+            switch self {
+            case .rebootSystem: String(localized: "Reboot to Android")
+            case .rebootRecovery: String(localized: "Reboot to Recovery")
+            case .powerOff: String(localized: "Power off")
+            case .forceStop: String(localized: "Force stop")
+            }
+        }
+
+        var role: ButtonRole? {
+            self == .forceStop ? .destructive : nil
+        }
+
+        var message: String {
+            switch self {
+            case .rebootSystem, .rebootRecovery, .powerOff:
+                String(localized: "An update in progress will be interrupted.")
+            case .forceStop:
+                String(localized: "Stops the virtual machine at once. An update in progress will be interrupted.")
+            }
+        }
+    }
+
     @State private var confirmingStop = false
+    @State private var confirmingRecoveryAction: RecoveryAction?
     @State private var filesBarInset: CGFloat = 0
     @State private var filesBarHeight: CGFloat = 0
     @State private var detent: PresentationDetent
@@ -47,6 +83,7 @@ struct SessionSettingsSheet: View {
             ScrollViewReader { proxy in
                 List {
                     if offersInstall { apps }
+                    if offersRecoveryActions { recoveryControls }
                     if normalSession, model.capabilities.guestFiles, model.fileBrowser != nil { files }
                     if model.capabilities.statistics { stats(session) }
                     sideKeys
@@ -57,8 +94,11 @@ struct SessionSettingsSheet: View {
                     if normalSession,
                        model.capabilities.adbOverNetwork || model.capabilities.textMessages || model.offersPortForwarding {
                         developer(session)
+                    } else if recoverySession, model.capabilities.adbOverNetwork {
+                        adbOverNetwork(session)
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
+                    if offersRecoveryLog { recoveryDiagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
                     background
                 }
@@ -146,6 +186,27 @@ struct SessionSettingsSheet: View {
             }
             Button("Keep Going", role: .cancel) {}
         }
+        .confirmationDialog(
+            confirmingRecoveryAction?.dialogTitle ?? "",
+            isPresented: Binding(
+                get: { confirmingRecoveryAction != nil },
+                set: { if !$0 { confirmingRecoveryAction = nil } }),
+            titleVisibility: .visible,
+            presenting: confirmingRecoveryAction
+        ) { action in
+            Button(action.buttonTitle, role: action.role) {
+                dismiss()
+                switch action {
+                case .rebootSystem: model.rebootRecovery(to: .system)
+                case .rebootRecovery: model.rebootRecovery(to: .recovery)
+                case .powerOff: model.powerOffRecovery()
+                case .forceStop: model.forceStopRecovery()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { action in
+            Text(action.message)
+        }
         // A browser wants the room.
         .onChange(of: model.fileBrowser?.browsing) { _, browsing in
             if browsing == true { detent = .large }
@@ -191,9 +252,13 @@ struct SessionSettingsSheet: View {
         }
     }
 
-    /// Recovery runs no adb: its operations are for a normal session.
     private var normalSession: Bool {
         if case .running(.normal) = model.phase { return true }
+        return false
+    }
+
+    private var recoverySession: Bool {
+        if case .running(.recovery) = model.phase { return true }
         return false
     }
 
@@ -202,6 +267,16 @@ struct SessionSettingsSheet: View {
     private var offersInstall: Bool {
         guard case .running(let mode) = model.phase else { return false }
         return model.capabilities.offersApkInstall(in: mode)
+    }
+
+    private var offersRecoveryActions: Bool {
+        guard case .running(let mode) = model.phase else { return false }
+        return model.capabilities.offersRecoveryActions(in: mode)
+    }
+
+    private var offersRecoveryLog: Bool {
+        guard case .running(let mode) = model.phase else { return false }
+        return model.capabilities.offersRecoveryLog(in: mode)
     }
 
     // MARK: Background
@@ -328,6 +403,79 @@ struct SessionSettingsSheet: View {
         .id("diagnostics")
     }
 
+    // MARK: Recovery
+
+    private var recoveryControls: some View {
+        Section("Recovery") {
+            Button {
+                confirmingRecoveryAction = .rebootSystem
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "arrow.clockwise")
+                    Text("Reboot to Android")
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("settings-recovery-reboot-system")
+
+            Button {
+                confirmingRecoveryAction = .rebootRecovery
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "arrow.counterclockwise", color: .orange)
+                    Text("Reboot to Recovery")
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("settings-recovery-reboot-recovery")
+
+            Button {
+                confirmingRecoveryAction = .powerOff
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "power", color: .secondary)
+                    Text("Power off")
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("settings-recovery-power-off")
+
+            Button(role: .destructive) {
+                confirmingRecoveryAction = .forceStop
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "xmark.octagon.fill", color: .red)
+                    Text("Force stop\u{2026}")
+                        .foregroundStyle(Color.red)
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("settings-recovery-force-stop")
+        }
+        .id("recovery")
+    }
+
+    private var recoveryDiagnostics: some View {
+        Section("Diagnostics") {
+            Button {
+                dismiss()
+                model.saveRecoveryLog()
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "doc.text.magnifyingglass")
+                    Text("Save recovery log\u{2026}")
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("settings-save-recovery-log")
+        }
+        .id("diagnostics")
+    }
+
     // MARK: Apps
 
     private var apps: some View {
@@ -388,27 +536,52 @@ struct SessionSettingsSheet: View {
                 }
             }
             .disabled(!session.adb && !model.adbOverNetworkAvailable)
-            if session.adb {
-                if let address = session.adbAddress {
-                    connectCommand(
-                        "adb connect \(address):\(AdbNetworkBridge.defaultPort)",
-                        heading: "On a computer on the same network, run:")
-                } else {
-                    Text("Only apps on this device can connect until this device joins Wi-Fi.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
+            if recoverySession {
+                Picker("Access", selection: Binding(
+                    get: { session.recoveryAdbScope },
+                    set: { model.setRecoveryAdbScope($0) })) {
+                    Text("USB and this device").tag(AdbBindScope.loopbackOnly)
+                    Text("Local network").tag(AdbBindScope.allInterfaces)
                 }
-                // The listener is open to the device's own apps with or without Wi-Fi.
-                connectCommand(
-                    "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
-                    heading: "In an app on this device, run:")
+                .accessibilityIdentifier("settings-recovery-adb-scope")
+            }
+            if session.adb {
+                if recoverySession, session.recoveryAdbScope == .loopbackOnly {
+                    connectCommand(
+                        "iproxy \(AdbNetworkBridge.defaultPort) \(AdbNetworkBridge.defaultPort)",
+                        heading: "Over USB from a computer, run:")
+                    connectCommand(
+                        "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
+                        heading: "Then connect, or run on this device:")
+                } else {
+                    if let address = session.adbAddress {
+                        connectCommand(
+                            "adb connect \(address):\(AdbNetworkBridge.defaultPort)",
+                            heading: "On a computer on the same network, run:")
+                    } else {
+                        Text("Only apps on this device can connect until this device joins Wi-Fi.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                    }
+                    // The listener is open to the device's own apps with or without Wi-Fi.
+                    connectCommand(
+                        "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
+                        heading: "In an app on this device, run:")
+                }
             }
         } header: {
             Text("Developer")
         } footer: {
             if let problem = session.adbProblem {
                 Text(problem).foregroundStyle(.red)
+            } else if recoverySession {
+                if session.recoveryAdbScope == .loopbackOnly {
+                    Text("Accepts connections over USB or from this device only. Turns off when Recovery restarts or stops.")
+                } else {
+                    Text("Any device on your network can connect without confirmation. Turns off when Recovery restarts or stops.")
+                        .foregroundStyle(.orange)
+                }
             } else if session.adb {
                 Text("Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off.")
             } else if !model.adbOverNetworkAvailable {
@@ -582,10 +755,12 @@ struct SessionSettingsSheet: View {
             } label: {
                 rowLabel("VRAM", symbol: "cube")
             }
-            LabeledContent {
-                value(session.readout.fpsText)
-            } label: {
-                rowLabel("Frame rate", symbol: "speedometer")
+            if !recoverySession {
+                LabeledContent {
+                    value(session.readout.fpsText)
+                } label: {
+                    rowLabel("Frame rate", symbol: "speedometer")
+                }
             }
             Toggle(isOn: $session.showStats.animation(.snappy)) {
                 rowLabel("Show on screen", symbol: "rectangle.topthird.inset.filled")

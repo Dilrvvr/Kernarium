@@ -1893,6 +1893,50 @@
         }
       }
     },
+    "Accepts connections over USB or from this device only. Turns off when Recovery restarts or stops." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USBまたはこのデバイスからの接続のみを受け入れます。リカバリが再起動または終了するとオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅接受通过USB或来自此设备的连接。恢复模式重启或停止时会自动关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅接受透過USB或來自此裝置的連線。復原模式重新啟動或停止時會自動關閉。"
+          }
+        }
+      }
+    },
+    "Access" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问方式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存取方式"
+          }
+        }
+      }
+    },
     "Accessibility" : {
       "localizations" : {
         "es" : {
@@ -2536,6 +2580,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "先前的簡訊可能未送達Android。再次傳送前請先查看。"
+          }
+        }
+      }
+    },
+    "An update in progress will be interrupted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "進行中のアップデートは中断されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在进行的更新将会中断。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在進行的更新將會中斷。"
           }
         }
       }
@@ -4264,6 +4330,28 @@
         }
       }
     },
+    "Any device on your network can connect without confirmation. Turns off when Recovery restarts or stops." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じネットワーク上のすべてのデバイスが確認なしで接続できます。リカバリが再起動または終了するとオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一网络上的任何设备都可以未经确认直接连接。恢复模式重启或停止时会自动关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一網路上的任何裝置都可以未經確認直接連線。復原模式重新啟動或停止時會自動關閉。"
+          }
+        }
+      }
+    },
     "App" : {
       "localizations" : {
         "es" : {
@@ -5961,6 +6049,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉「新功能」"
+          }
+        }
+      }
+    },
+    "Collecting logs from Recovery…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリからログを収集中…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在从恢复模式收集日志…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在從復原模式收集日誌…"
           }
         }
       }
@@ -8146,6 +8256,72 @@
         }
       }
     },
+    "Force stop" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制終了"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "强制停止"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制停止"
+          }
+        }
+      }
+    },
+    "Force stop Recovery?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリを強制終了しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要强制停止恢复模式吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要強制停止復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Force stop…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制終了…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "强制停止…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制停止…"
+          }
+        }
+      }
+    },
     "Frame rate" : {
       "localizations" : {
         "es" : {
@@ -10045,6 +10221,28 @@
         }
       }
     },
+    "Leave Apply from ADB on the Recovery screen first, or use Force stop." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先にリカバリ画面の“Apply from ADB”を終了するか、“強制終了”を使ってください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在恢复模式屏幕上退出“Apply from ADB”，或使用“强制停止”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在復原模式畫面上退出「Apply from ADB」，或使用「強制停止」。"
+          }
+        }
+      }
+    },
     "Lets a computer on your network, or an app on this device, connect with adb." : {
       "localizations" : {
         "es" : {
@@ -10240,6 +10438,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "載入復原系統"
+          }
+        }
+      }
+    },
+    "Local network" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地网络"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "區域網路"
           }
         }
       }
@@ -12820,6 +13040,28 @@
         }
       }
     },
+    "Opens Power, Up, Down and Settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源、上、下、設定を開きます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开电源、向上、向下和设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開電源、向上、向下和設定"
+          }
+        }
+      }
+    },
     "Opens Power, volume, Back, Home and Settings" : {
       "localizations" : {
         "es" : {
@@ -12985,6 +13227,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "其他裝置可以從此裝置所在的任何網路（包括VPN和個人熱點）連線到Android中的此連接埠。"
+          }
+        }
+      }
+    },
+    "Over USB from a computer, run:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB接続したコンピュータで次を実行："
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在通过USB连接的电脑上运行："
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在透過USB連線的電腦上執行："
           }
         }
       }
@@ -13514,6 +13778,72 @@
         }
       }
     },
+    "Power off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源オフ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關機"
+          }
+        }
+      }
+    },
+    "Power off Recovery?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリの電源をオフにしますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要关闭恢复模式吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要關閉復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Powering off Recovery" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリの電源をオフにしています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在关闭恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在關閉復原模式"
+          }
+        }
+      }
+    },
     "Precise Location is off, so Android sees only your area. Turn it on for Andarium in Settings." : {
       "localizations" : {
         "es" : {
@@ -13823,6 +14153,160 @@
         }
       }
     },
+    "Reboot to Android" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至Android"
+          }
+        }
+      }
+    },
+    "Reboot to Android?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重启到Android吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重新啟動至Android嗎？"
+          }
+        }
+      }
+    },
+    "Reboot to Recovery" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリに再起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至復原模式"
+          }
+        }
+      }
+    },
+    "Reboot to Recovery?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリに再起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重启到恢复模式吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重新啟動至復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Reboot, ADB, stats and options" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動、ADB、統計情報、オプション"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启、ADB、统计和选项"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動、ADB、統計資訊和選項"
+          }
+        }
+      }
+    },
+    "Rebooting to Android" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重启到Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新啟動至Android"
+          }
+        }
+      }
+    },
+    "Rebooting to Recovery" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリに再起動中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重启到恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新啟動至復原模式"
+          }
+        }
+      }
+    },
     "Recovery" : {
       "localizations" : {
         "es" : {
@@ -13851,30 +14335,200 @@
         }
       }
     },
-    "Recovery is running. The side keys have Up and Down to move, and Power to choose." : {
+    "Recovery command failed" : {
       "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El modo de recuperación está activo. Usa los botones laterales Arriba y Abajo para desplazarte y Encendido para seleccionar."
-          }
-        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリモードが動作中です。サイドキーの“上”と“下”で移動し、“電源”で選択します。"
+            "value" : "リカバリコマンドに失敗しました"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "恢复模式正在运行。侧边按键中的“向上”和“向下”用于移动，“电源”用于选择。"
+            "value" : "恢复模式命令失败"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "復原模式正在執行。側邊按鍵中的「向上」和「向下」用於移動，「電源」用於選擇。"
+            "value" : "復原模式命令失敗"
+          }
+        }
+      }
+    },
+    "Recovery couldn’t carry out the command." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリはコマンドを実行できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式无法执行该命令。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式無法執行該命令。"
+          }
+        }
+      }
+    },
+    "Recovery didn’t power off in time. Check the Recovery screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリの電源が時間内にオフになりませんでした。リカバリ画面を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式未能在规定时间内关机。请检查恢复模式屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式未能在時間內關機。請檢查復原模式畫面。"
+          }
+        }
+      }
+    },
+    "Recovery didn’t restart in time. Check the Recovery screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリが時間内に再起動しませんでした。リカバリ画面を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式未能在规定时间内重启。请检查恢复模式屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式未能在時間內重新啟動。請檢查復原模式畫面。"
+          }
+        }
+      }
+    },
+    "Recovery didn’t stop in time." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリが時間内に停止しませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式未能在规定时间内停止。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式未能在時間內停止。"
+          }
+        }
+      }
+    },
+    "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが動作中です。サイドキーの“上”と“下”で移動し、“電源”で選択、そして“設定”があります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式正在运行。侧边按键中的“向上”和“向下”用于移动，“电源”用于选择，还有“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式正在執行。側邊按鍵中的「向上」和「向下」用於移動，「電源」用於選擇，還有「設定」。"
+          }
+        }
+      }
+    },
+    "Recovery isn’t answering yet. Try again in a moment." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリがまだ応答していません。しばらくしてからやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式尚未响应。请稍后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式尚未回應。請稍後再試。"
+          }
+        }
+      }
+    },
+    "Recovery log not saved" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリログを保存できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未保存恢复模式日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未儲存復原模式日誌"
+          }
+        }
+      }
+    },
+    "Recovery stopped responding while carrying out the command." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドの実行中にリカバリが応答しなくなりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行命令时恢复模式停止响应。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "執行命令時復原模式停止回應。"
           }
         }
       }
@@ -14444,6 +15098,28 @@
         }
       }
     },
+    "Result unknown" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "結果が不明です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果未知"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "結果未知"
+          }
+        }
+      }
+    },
     "Resume" : {
       "localizations" : {
         "es" : {
@@ -14754,6 +15430,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存"
+          }
+        }
+      }
+    },
+    "Save recovery log…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリログを保存…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存恢复模式日志…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存復原模式日誌…"
+          }
+        }
+      }
+    },
+    "Saving recovery log" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリログを保存中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在保存恢复模式日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在儲存復原模式日誌"
           }
         }
       }
@@ -17099,6 +17819,50 @@
         }
       }
     },
+    "Stopping Recovery" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリを停止中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止復原模式"
+          }
+        }
+      }
+    },
+    "Stopping the virtual machine…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを停止中…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止虚拟机…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止虛擬機器…"
+          }
+        }
+      }
+    },
     "Stopping…" : {
       "comment" : "The slow-start notice's Stop button after it was chosen, until the virtual machine has stopped.",
       "localizations" : {
@@ -17124,6 +17888,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在停止…"
+          }
+        }
+      }
+    },
+    "Stops the virtual machine at once. An update in progress will be interrupted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを直ちに停止します。進行中のアップデートは中断されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即停止虚拟机。正在进行的更新将会中断。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即停止虛擬機器。正在進行的更新將會中斷。"
           }
         }
       }
@@ -17809,6 +18595,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的相機受到限制。開啟此開關會說明原因。"
+          }
+        }
+      }
+    },
+    "The connection closed before Recovery replied. Check the Recovery screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリの応答前に接続が閉じられました。リカバリ画面を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式响应前连接已关闭。请检查恢复模式屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式回應前連線已關閉。請檢查復原模式畫面。"
           }
         }
       }
@@ -19467,6 +20275,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法讀取虛擬機器的設定：%@"
+          }
+        }
+      }
+    },
+    "Then connect, or run on this device:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次に接続するか、このデバイスで実行："
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "然后连接，或在此设备上运行："
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "然後連線，或在此裝置上執行："
           }
         }
       }
@@ -21563,6 +22393,28 @@
         }
       }
     },
+    "USB and this device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USBとこのデバイス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB和此设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB與此裝置"
+          }
+        }
+      }
+    },
     "Use the pointer as touch" : {
       "comment" : "Switch: clicks of a mouse or trackpad are touches of the screen.",
       "localizations" : {
@@ -21870,6 +22722,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待中"
+          }
+        }
+      }
+    },
+    "Waiting for Recovery…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリを待機中…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待恢复模式…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待復原模式…"
           }
         }
       }

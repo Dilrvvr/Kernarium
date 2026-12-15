@@ -198,9 +198,9 @@ struct SideKeysOverlay: View {
                     HStack(alignment: .top, spacing: KeyMetrics.columnGap) {
                         if leading {
                             powerColumn
-                            if !recoveryMode { guestColumn }
+                            if recoveryMode { recoveryColumn } else { guestColumn }
                         } else {
-                            if !recoveryMode { guestColumn }
+                            if recoveryMode { recoveryColumn } else { guestColumn }
                             powerColumn
                         }
                     }
@@ -211,7 +211,7 @@ struct SideKeysOverlay: View {
                 }
                 .position(x: group.midX, y: group.midY)
             } else {
-                ClosedKeys(space: keysSpace, leading: leading, opacity: closedOpacity)
+                ClosedKeys(space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity)
                     .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
                         if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                         guard !fade.keepsKeysOpaque else { return }
@@ -285,6 +285,20 @@ struct SideKeysOverlay: View {
                 removal: .opacity.animation(.easeOut(duration: 0.12))
             )
         )
+    }
+
+    private var recoveryColumn: some View {
+        SettingsKey(recovery: true, action: openSettings)
+            .frame(height: OpenKeysPlacement.size(recovery: true).height, alignment: .top)
+            .foregroundStyle(.primary)
+            .transition(
+                .asymmetric(
+                    insertion: .scale(scale: 0.6, anchor: leading ? .leading : .trailing)
+                        .combined(with: .opacity)
+                        .animation(.spring(duration: 0.34, bounce: 0.25).delay(0.04)),
+                    removal: .opacity.animation(.easeOut(duration: 0.12))
+                )
+            )
     }
 
     private func pressed(_ action: () -> Void) {
@@ -364,6 +378,7 @@ enum KeyMetrics {
 struct ClosedKeys: View {
     let space: Namespace.ID
     let leading: Bool
+    var recovery = false
     /// How much of the keys shows ("Side keys opacity when idle"). Only what
     /// is drawn fades: the keys take their touches where they are.
     var opacity: Double = 1
@@ -383,7 +398,8 @@ struct ClosedKeys: View {
         .contentShape(Rectangle())
         .accessibilityElement()
         .accessibilityLabel("Side keys")
-        .accessibilityHint("Opens Power, volume, Back, Home and Settings")
+        .accessibilityHint(
+            recovery ? "Opens Power, Up, Down and Settings" : "Opens Power, volume, Back, Home and Settings")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("side-keys")
     }
@@ -484,6 +500,7 @@ struct GuestKeys: View {
 
 /// Settings: Andarium's own, opened from the keys.
 struct SettingsKey: View {
+    var recovery = false
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let action: () -> Void
 
@@ -497,7 +514,8 @@ struct SettingsKey: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityLabel("Settings")
-        .accessibilityHint("Install apps, ADB, stats and options")
+        .accessibilityHint(
+            recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
     }
 }
 
@@ -571,8 +589,8 @@ struct KeyRail: View {
                 bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), { pressed(actions.volumeDown) }),
                 keyHeight: key.height
             )
+            SettingsKey(recovery: recovery, size: key, action: actions.settings)
             if !recovery {
-                SettingsKey(size: key, action: actions.settings)
                 KeyPair(
                     top: ("arrowtriangle.backward.fill", String(localized: "Back"), { pressed(actions.back) }),
                     bottom: ("circle.fill", String(localized: "Home"), { pressed(actions.home) }),
@@ -616,11 +634,11 @@ struct KeyDeck: View {
                     glyphSize: 16, axis: .horizontal
                 )
                 Spacer(minLength: 16)
-                SettingsKey(size: KeyMetrics.deckKey, action: actions.settings)
-                Spacer(minLength: 16)
             } else {
                 Spacer(minLength: 0)
             }
+            SettingsKey(recovery: recovery, size: KeyMetrics.deckKey, action: actions.settings)
+            Spacer(minLength: 16)
             KeyPair(
                 top: (recovery ? "chevron.up" : "minus", recovery ? String(localized: "Up") : String(localized: "Volume down"),
                       { pressed(recovery ? actions.volumeUp : actions.volumeDown) }),

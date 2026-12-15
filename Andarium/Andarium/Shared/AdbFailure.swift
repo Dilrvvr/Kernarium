@@ -11,6 +11,8 @@ nonisolated enum AdbActivity {
     case files
     /// Turning Android’s screen reader on or off.
     case screenReader
+    /// Rebooting or powering off Recovery.
+    case recoveryControl
 
     /// Each sentence is whole for each activity, so a language is free to
     /// order the words of the activity as it needs.
@@ -20,6 +22,7 @@ nonisolated enum AdbActivity {
         case .bugReport: String(localized: "The virtual machine isn\u{2019}t ready to make a bug report. Try again in a moment.")
         case .files: String(localized: "The virtual machine isn\u{2019}t ready to open its files. Try again in a moment.")
         case .screenReader: String(localized: "The virtual machine isn\u{2019}t ready yet. Try again in a moment.")
+        case .recoveryControl: String(localized: "Recovery isn\u{2019}t answering yet. Try again in a moment.")
         }
     }
 
@@ -29,6 +32,7 @@ nonisolated enum AdbActivity {
         case .bugReport: String(localized: "The virtual machine stopped responding while making the bug report.")
         case .files: String(localized: "The virtual machine stopped responding while copying the files.")
         case .screenReader: String(localized: "The virtual machine stopped responding while changing Android\u{2019}s screen reader.")
+        case .recoveryControl: String(localized: "Recovery stopped responding while carrying out the command.")
         }
     }
 
@@ -38,6 +42,7 @@ nonisolated enum AdbActivity {
         case .bugReport: String(localized: "The virtual machine couldn\u{2019}t make the bug report.")
         case .files: String(localized: "The virtual machine couldn\u{2019}t copy the file.")
         case .screenReader: String(localized: "The virtual machine couldn\u{2019}t change Android\u{2019}s screen reader.")
+        case .recoveryControl: String(localized: "Recovery couldn\u{2019}t carry out the command.")
         }
     }
 }
@@ -100,5 +105,25 @@ nonisolated enum AdbNetworkMessages {
                 comment: "The ADB over network port, written as plain digits (5555), never grouped.")
         }
         return String(localized: "ADB over network could not start.")
+    }
+}
+
+/// Recovery-specific failure wording.
+nonisolated enum RecoveryMessages {
+    static func presented(_ error: Error, activity: AdbActivity) -> Error {
+        if error is CancellationError { return error }
+        if let cocoa = error as? CocoaError, cocoa.code == .userCancelled { return CancellationError() }
+        if let recovery = error as? RecoveryOperationError {
+            return AdbFailure(message: message(for: recovery))
+        }
+        guard let adb = error as? AdbError else { return error }
+        return adb == .cancelled ? CancellationError() : AdbFailure(adb, activity: activity)
+    }
+
+    static func message(for error: RecoveryOperationError) -> String {
+        switch error {
+        case .sideloadActive:
+            String(localized: "Leave Apply from ADB on the Recovery screen first, or use Force stop.")
+        }
     }
 }

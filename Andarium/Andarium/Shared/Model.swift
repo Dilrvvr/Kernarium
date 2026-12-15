@@ -72,6 +72,9 @@ enum GuestScreen: Equatable {
 final class SessionState {
     /// ADB over network is on: the listener runs.
     var adb = false
+    /// In Recovery, whether ADB forwarding binds to `127.0.0.1` only (USB `iproxy`
+    /// & this device) or all IPv4 interfaces (`0.0.0.0`). Defaults to loopback-only.
+    var recoveryAdbScope: AdbBindScope = .loopbackOnly
     /// The device's address on the local network while `adb` is on; nil
     /// without one.
     var adbAddress: String?
@@ -1098,6 +1101,10 @@ final class AppModel {
     /// it says the start ended.
     @ObservationIgnored var previewBootGate: (@MainActor (BootKind) async -> Bool)?
     #endif
+    /// How long Recovery reboot or power-off waits for a restart or stop event
+    /// once ADB accepts or drops the command.
+    @ObservationIgnored var recoveryControlWaitLimit: Duration = .seconds(15)
+    @ObservationIgnored var recoveryDropWaitLimit: Duration = .seconds(5)
     /// The preview's frozen boot screen shows the start's own clock, which runs.
     @ObservationIgnored var previewClockRuns = false
     #if ANDARIUM_PREVIEW
@@ -2091,10 +2098,12 @@ final class AppModel {
 
     // MARK: ADB over network
 
-    /// ADB over network may be switched on: the guest's USB debugging is on.
-    /// The preview has no guest to ask and says yes unless a screen says no.
+    /// ADB over network may be switched on: in a normal boot the guest's USB
+    /// debugging must be on; in Recovery Andarium authenticates incoming peers
+    /// with its host key directly.
     var adbOverNetworkAvailable: Bool {
-        driver == nil ? session.usbDebugging != false : session.usbDebugging == true
+        if case .running(.recovery) = phase { return capabilities.adbOverNetwork }
+        return driver == nil ? session.usbDebugging != false : session.usbDebugging == true
     }
 
     /// The file browser may list and move files: Android has its storage up.
@@ -2106,8 +2115,9 @@ final class AppModel {
     }
 
     /// The toggle in Settings. Turning it on opens the listener on the
-    /// device's network addresses, which the guest's USB debugging being on
-    /// allows; turning it off, USB debugging going off, or the run ending
+    /// device's network addresses (when USB debugging is on in a normal run,
+    /// or directly in Recovery using host-key authentication); turning it off,
+    /// USB debugging going off in a normal run, or the run ending or restarting
     /// closes it. It lasts for this run only.
     func setAdbOverNetwork(_ on: Bool) {
         guard capabilities.adbOverNetwork else { return }
@@ -2115,9 +2125,16 @@ final class AppModel {
             stopAdbOverNetwork()
             return
         }
-        guard !session.adb, case .running(.normal) = phase, adbOverNetworkAvailable else { return }
+        let isRecovery: Bool
+        switch phase {
+        case .running(.normal): isRecovery = false
+        case .running(.recovery): isRecovery = true
+        default: return
+        }
+        guard !session.adb, adbOverNetworkAvailable else { return }
+        let loopbackOnly = isRecovery && session.recoveryAdbScope == .loopbackOnly
         do {
-            try driver?.startAdbOverNetwork()
+            try driver?.startAdbOverNetwork(authenticateWithHostKey: isRecovery, loopbackOnly: loopbackOnly)
         } catch {
             session.adbProblem = AdbNetworkMessages.cannotStart(error)
             return
@@ -2125,21 +2142,36 @@ final class AppModel {
         withAnimation(.snappy) {
             session.adb = true
             session.adbProblem = nil
-            session.adbAddress = driver?.localNetworkAddress() ?? (driver == nil ? SessionState.previewAddress : nil)
+            session.adbAddress = loopbackOnly
+                ? nil
+                : (driver?.localNetworkAddress() ?? (driver == nil ? SessionState.previewAddress : nil))
         }
         watchAdbOverNetwork()
     }
 
+    /// Switches Recovery's ADB forwarding between loopback-only (`127.0.0.1`)
+    /// and local network (`0.0.0.0`), restarting any active listener so the
+    /// bind address and existing connections update immediately.
+    func setRecoveryAdbScope(_ scope: AdbBindScope) {
+        guard session.recoveryAdbScope != scope else { return }
+        let wasOn = session.adb
+        if wasOn { stopAdbOverNetwork() }
+        session.recoveryAdbScope = scope
+        if wasOn, case .running(.recovery) = phase {
+            setAdbOverNetwork(true)
+        }
+    }
+
     /// The listener ended on its own, which iOS can do to a listening socket
-    /// while the application is suspended: while the switch is on and Android
-    /// runs, it is opened again once the application is active, with the
+    /// while the application is suspended: while the switch is on and the
+    /// guest runs, it is opened again once the application is active, with the
     /// connections already made. When that cannot be done the switch goes off
     /// and says why, as a start that failed does. The driver decides whether
     /// the run still lives and its guest is awake, in the one step that opens
     /// the listener: the model's own phase is told of a run's end later than
     /// the runtime's thread publishes it.
     func reopenAdbListenerIfLost() {
-        guard session.adb, applicationActive, case .running(.normal) = phase, let driver, !driver.adbListening
+        guard session.adb, applicationActive, case .running = phase, let driver, !driver.adbListening
         else { return }
         do {
             _ = try driver.reopenAdbOverNetwork()
@@ -2165,6 +2197,7 @@ final class AppModel {
     /// holds for the next one.
     private func endAdbOverNetwork() {
         stopAdbOverNetwork()
+        session.recoveryAdbScope = .loopbackOnly
         session.usbDebugging = nil
         session.storageReady = nil
         session.adbProblem = nil
@@ -2175,6 +2208,10 @@ final class AppModel {
     /// The preview keeps the one it was given.
     func refreshAdbAddress() {
         guard session.adb, let driver else { return }
+        if case .running(.recovery) = phase, session.recoveryAdbScope == .loopbackOnly {
+            if session.adbAddress != nil { session.adbAddress = nil }
+            return
+        }
         let address = driver.localNetworkAddress()
         if session.adbAddress != address { session.adbAddress = address }
     }
@@ -2265,6 +2302,7 @@ final class AppModel {
     /// `finished` does not run for a cancelled operation.
     func runOperation<Output: Sendable>(
         _ state: BusyState, failure: String,
+        cancellable: Bool = true,
         ending: ((Output) -> BusyWords)? = nil,
         failed: (@MainActor (String) -> Void)? = nil,
         _ work: @escaping @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> Output,
@@ -2275,7 +2313,9 @@ final class AppModel {
         let epoch = operationEpoch
         operationCancelled = false
         var state = state
-        state.cancel = BusyCancel { [weak self] in self?.cancelOperation() }
+        if cancellable {
+            state.cancel = BusyCancel { [weak self] in self?.cancelOperation() }
+        }
         busy = state
         operation = Task { [weak self] in
             guard let self else { return }
@@ -2737,6 +2777,173 @@ final class AppModel {
         }
         update(BusyUpdate(detail: String(localized: "The virtual machine is installing the app\u{2026}"), cancellable: false))
         try await Task.sleep(for: .milliseconds(1200))
+    }
+
+    // MARK: Recovery operations
+
+    static let recoveryActionFailure = String(localized: "Recovery command failed")
+    static let recoveryLogFailure = String(localized: "Recovery log not saved")
+
+    /// Reboots Recovery to Android or back into Recovery.
+    func rebootRecovery(to target: RecoveryRebootTarget) {
+        guard busy == nil, case .running(.recovery) = phase,
+              capabilities.offersRecoveryActions(in: .recovery)
+        else { return }
+        guard let driver else {
+            restart()
+            if target == .recovery { bootTracker.noteRecovery() }
+            return
+        }
+        let controlWait = recoveryControlWaitLimit
+        let dropWait = recoveryDropWaitLimit
+        let title = target == .system
+            ? String(localized: "Rebooting to Android")
+            : String(localized: "Rebooting to Recovery")
+        runOperation(
+            BusyState(title: title, detail: String(localized: "Waiting for Recovery\u{2026}"), progress: nil),
+            failure: Self.recoveryActionFailure,
+            ending: { (outcome: RecoveryControlOutcome) in
+                let detail = outcome == .connectionDropped
+                    ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
+                    : String(localized: "Recovery didn\u{2019}t restart in time. Check the Recovery screen.")
+                return BusyWords(title: String(localized: "Result unknown"), detail: detail, style: .warning)
+            },
+            { _ in
+                let outcome = try await driver.rebootFromRecovery(to: target)
+                try await Task.sleep(for: outcome == .connectionDropped ? dropWait : controlWait)
+                return outcome
+            }
+        )
+    }
+
+    /// Powers off the Recovery session via ADB.
+    func powerOffRecovery() {
+        guard busy == nil, case .running(.recovery) = phase,
+              capabilities.offersRecoveryActions(in: .recovery)
+        else { return }
+        guard let driver else {
+            powerOff()
+            return
+        }
+        let controlWait = recoveryControlWaitLimit
+        let dropWait = recoveryDropWaitLimit
+        runOperation(
+            BusyState(
+                title: String(localized: "Powering off Recovery"),
+                detail: String(localized: "Waiting for Recovery\u{2026}"),
+                progress: nil),
+            failure: Self.recoveryActionFailure,
+            ending: { (outcome: RecoveryControlOutcome) in
+                let detail = outcome == .connectionDropped
+                    ? String(localized: "The connection closed before Recovery replied. Check the Recovery screen.")
+                    : String(localized: "Recovery didn\u{2019}t power off in time. Check the Recovery screen.")
+                return BusyWords(title: String(localized: "Result unknown"), detail: detail, style: .warning)
+            },
+            { _ in
+                let outcome = try await driver.powerOffFromRecovery()
+                try await Task.sleep(for: outcome == .connectionDropped ? dropWait : controlWait)
+                return outcome
+            }
+        )
+    }
+
+    /// Force-stops a hung Recovery session immediately.
+    func forceStopRecovery() {
+        guard busy == nil, case .running(.recovery) = phase,
+              capabilities.offersRecoveryActions(in: .recovery)
+        else { return }
+        sessionSettingsOpen = false
+        guard let driver else {
+            runEnded(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: nil)
+            return
+        }
+        let wait = recoveryControlWaitLimit
+        runOperation(
+            BusyState(
+                title: String(localized: "Stopping Recovery"),
+                detail: String(localized: "Stopping the virtual machine\u{2026}"),
+                progress: nil),
+            failure: Self.recoveryActionFailure,
+            cancellable: false,
+            ending: { (_: Void) in
+                BusyWords(
+                    title: String(localized: "Result unknown"),
+                    detail: String(localized: "Recovery didn\u{2019}t stop in time."),
+                    style: .warning)
+            },
+            { _ in
+                driver.stopGuest()
+                try await Task.sleep(for: wait)
+            }
+        )
+    }
+
+    /// Collects masked host and Recovery logs into a text file and shares it.
+    func saveRecoveryLog() {
+        guard busy == nil, case .running(.recovery) = phase,
+              capabilities.offersRecoveryLog(in: .recovery)
+        else { return }
+        let appVersion = system.appVersion
+        let systemInfo = system
+        let containers = diagnosticsContainers
+        let identifiers = driver?.guestIdentifiers() ?? .none
+        let hostRecordText = currentRecoverySessionRecordText()
+        runOperation(
+            BusyState(
+                title: String(localized: "Saving recovery log"),
+                detail: String(localized: "Collecting logs from Recovery\u{2026}"),
+                progress: nil),
+            failure: Self.recoveryLogFailure,
+            { [driver] _ in
+                let guestLogs = if let driver {
+                    await driver.recoveryGuestLogs()
+                } else {
+                    RecoveryGuestLogs(
+                        commandLine: "console=ttyAMA0 kernarium.recovery=1",
+                        lastInstall: "/cache/recovery/last_install",
+                        recoveryLog: "Starting recovery...\nReady.")
+                }
+                let report = RecoveryLogReport.text(
+                    appVersion: appVersion, system: systemInfo, sessionRecord: hostRecordText,
+                    guestLogs: guestLogs, containers: containers, identifiers: identifiers)
+                try FileManager.default.createDirectory(at: BugReportStaging.directory, withIntermediateDirectories: true)
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.dateFormat = "yyyyMMdd-HHmmss"
+                let file = BugReportStaging.directory.appendingPathComponent(
+                    "recovery-log-\(formatter.string(from: Date())).txt")
+                try Data(report.utf8).write(to: file, options: .atomic)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: file)
+                    throw CancellationError()
+                }
+                return file
+            },
+            finished: { [weak self] file in self?.share(file) }
+        )
+    }
+
+    private func currentRecoverySessionRecordText() -> String? {
+        guard let bootRecord else { return nil }
+        if let diagnosticsDirectory {
+            let file = diagnosticsDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
+            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               size > 0, size <= SessionRecord.maximumBytes,
+               let data = try? Data(contentsOf: file),
+               data.count <= SessionRecord.maximumBytes,
+               let text = String(data: data, encoding: .utf8),
+               let record = SessionRecord(text: text),
+               bootRecord.current(.present(record)).record != nil {
+                return text
+            }
+        }
+        guard let record = driver?.currentSessionRecord(),
+              bootRecord.current(.present(record)).record != nil
+        else { return nil }
+        if let kernelOutput = record.kernelOutput, !kernelOutput.isEmpty {
+            return "\(record.summary)\n\n\(kernelOutput)"
+        }
+        return record.summary
     }
 
     /// Starts the guest in `mode`. Start on an update that did not finish

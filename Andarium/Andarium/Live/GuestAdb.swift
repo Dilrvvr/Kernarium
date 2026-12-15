@@ -444,4 +444,54 @@ nonisolated struct AdbGuestOperations: Sendable {
             }
         }
     }
+
+    // MARK: Recovery
+
+    /// Asks Recovery to reboot to Android or back into Recovery.
+    func rebootFromRecovery(to target: RecoveryRebootTarget) async throws -> RecoveryControlOutcome {
+        do {
+            return try await AdbOperationRunner.run(
+                identity: identity, clock: clock, connector: connector, connectLimit: .seconds(10)
+            ) { session in
+                try session.run { connection in
+                    session.watchdog.arm(idle: .seconds(15), overall: .seconds(15))
+                    return try RecoveryRebootTarget.reboot(target, on: connection)
+                }
+            }
+        } catch {
+            throw RecoveryMessages.presented(error, activity: .recoveryControl)
+        }
+    }
+
+    /// Asks Recovery to power off via ADB shell.
+    func powerOffFromRecovery() async throws -> RecoveryControlOutcome {
+        do {
+            return try await AdbOperationRunner.run(
+                identity: identity, clock: clock, connector: connector, connectLimit: .seconds(10)
+            ) { session in
+                try session.run { connection in
+                    session.watchdog.arm(idle: .seconds(15), overall: .seconds(15))
+                    return try RecoveryPowerOff.powerOff(on: connection)
+                }
+            }
+        } catch {
+            throw RecoveryMessages.presented(error, activity: .recoveryControl)
+        }
+    }
+
+    /// Best-effort read of Recovery's logs over ADB shell.
+    func recoveryGuestLogs() async -> RecoveryGuestLogs {
+        do {
+            return try await AdbOperationRunner.run(
+                identity: identity, clock: clock, connector: connector, connectLimit: .seconds(4)
+            ) { session in
+                try session.run { connection in
+                    session.watchdog.arm(idle: .seconds(8), overall: .seconds(8))
+                    return RecoveryGuestLogs.collect(on: connection)
+                }
+            }
+        } catch {
+            return RecoveryGuestLogs()
+        }
+    }
 }
