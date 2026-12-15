@@ -1919,6 +1919,36 @@ uml_add_integration_test(
     RESOURCE_GROUPS cpus:2
 )
 
+# The public lifecycle calls against a real guest's management console, on the
+# socket the host passes in where the kernel takes one and on the kernel's own
+# socket otherwise; one guest has its freezer held, so its suspend is aborted.
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_CONSOLE_HOST_INIT
+    guest-console-host-init
+    kernel/console_host_init.cpp
+    COMMENT "Building the freestanding arm64 init of the console host test"
+    ARCH_OPTIONS -march=armv8-a
+)
+add_executable(uml_console_host_tests kernel/console_host_tests.cpp)
+target_link_libraries(uml_console_host_tests PRIVATE UML::BootInitramfs UML::Emulator)
+target_link_options(
+    uml_console_host_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_console_host_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+add_dependencies(integration-test-binaries uml_console_host_tests)
+uml_add_integration_test(
+    NAME guest-console-host
+    COMMAND uml_console_host_tests
+        ${_uml_vhost_user_round_trips_kernel}
+        ${UML_GUEST_CONSOLE_HOST_INIT}
+        ${CMAKE_CURRENT_BINARY_DIR}/console-host
+    LABELS guest;kernel
+    TIMEOUT 300
+    PROCESSORS 2
+    RESOURCE_GROUPS cpus:2
+)
+
 uml_add_guest_payload(
     UML_GUEST_SAMPLER_WORKLOAD
     guest-sampler-workload

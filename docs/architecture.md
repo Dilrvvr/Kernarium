@@ -501,7 +501,12 @@ suspended apps holding file locks. Confirmed suspension holds guest threads and
 releases locks; resume and stop reacquire and verify disk identity and metadata,
 aborting the process on mismatch. The management console binds under a per-run
 `0700` `uml-kern<pid>` directory (`uml_dir=`) cleaned up on exit and next launch,
-refusing paths that exceed Darwin's `sun_path`.
+refusing paths that exceed Darwin's `sun_path`. The host passes the guest one
+end of a datagram socket pair (`mconsole.fd=`), and reaches a kernel that does
+not take it over the path on one connected socket, one request at a time
+(`darwin/device/mconsole`; a wake that aborts a suspend is the exception). A
+caller that names `uml_dir=` itself owns the console, and the host sends the
+guest nothing on it.
 
 ### Statistics
 
