@@ -30,9 +30,9 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  drivers/gpu/drm/virtio/virtgpu_drv.h     |  6 ++++++
  drivers/gpu/drm/virtio/virtgpu_ioctl.c   | 18 ++++++++++++++++++
  drivers/gpu/drm/virtio/virtgpu_kms.c     |  8 ++++++--
- drivers/gpu/drm/virtio/virtgpu_submit.c  |  5 +++++
+ drivers/gpu/drm/virtio/virtgpu_submit.c  | 10 ++++++++++
  drivers/gpu/drm/virtio/virtgpu_uml.h     | 21 ++++++++++++++++++---
- 7 files changed, 56 insertions(+), 5 deletions(-)
+ 7 files changed, 61 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_debugfs.c b/drivers/gpu/drm/virtio/virtgpu_debugfs.c
 index 853dd9aa397eb8903e84e20197fcc29ad8c2284e..1836fcfbbbca5631652d161ab409541ad63c4f20 100644
@@ -140,14 +140,19 @@ index 49e78b6d35659384a07d8e3d2b83508f07eac1a0..1e4cb858e4c0594c600acf0d965d594b
  		DRM_INFO("features: %ccolor %cscanout_10bit\n",
  			 vgdev->has_uml_color ? '+' : '-',
 diff --git a/drivers/gpu/drm/virtio/virtgpu_submit.c b/drivers/gpu/drm/virtio/virtgpu_submit.c
-index 3ee876cb004ba0516b020f113ebe0c05f7abb93f..1feee04be160ef772e792a47cf8d59bef3fce5a5 100644
+index 3ee876cb004ba0516b020f113ebe0c05f7abb93f..073896d92456dd201c308b1c41dbe7dfd32aaaf7 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_submit.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_submit.c
-@@ -505,6 +505,11 @@ int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
+@@ -505,6 +505,16 @@ int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
  
  	virtio_gpu_create_context(dev, file);
  
-+	/* The context's own timeline, when it has one and no ring is named. */
++	/*
++	 * The context's own timeline, when it has one and no ring is named.
++	 * It is set under context_lock before context_created, and
++	 * virtio_gpu_create_context() has just taken that lock, so the read
++	 * is ordered after the write.
++	 */
 +	if (!(exbuf->flags & VIRTGPU_EXECBUF_RING_IDX) &&
 +	    vfpriv->implicit_fence_ctx)
 +		fence_ctx = vfpriv->implicit_fence_ctx;
