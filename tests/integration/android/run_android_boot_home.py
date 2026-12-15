@@ -42,6 +42,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import contextlib  # noqa: E402
 import dataclasses
 import importlib.util
 import os
@@ -169,8 +170,17 @@ def zygotes_of(ps_text: str) -> list[str]:
     )
 
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
-    """Boots the release on a fresh data disk (no helper skips the wizard) and waits for sys.boot_completed."""
+def start_guest(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    on_start: Callable[[subprocess.Popen, str], None] | None = None,
+    spawning: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext,
+) -> Guest:
+    """Boots the release on a fresh data disk (no helper skips the wizard) and waits for sys.boot_completed.
+
+    A caller that stops the guest on a signal passes `spawning`, a context that holds the signal back, and
+    `on_start`, which is told of the launcher's process inside it: no signal can then leave a process unknown."""
     private.mkdir(parents=True, exist_ok=True)
     instance = private / "instance"
     boot_options = boot_android.parse_arguments(
@@ -191,6 +201,7 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
             "null",
             "--engine",
             options.engine,
+            *(["--root"] if getattr(options, "root", False) else []),
         ]
     )
     emulator = boot_android.resolve_executable(boot_options.emulator)
@@ -206,24 +217,28 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
         boot_android.data_capacity(boot_options, identity),
     )
     log = private / "emulator.log"
-    with log.open("wb") as stream:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=stream,
-            start_new_session=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
     serial = f"127.0.0.1:{options.adb_port}"
+    process = None
     try:
+        with spawning(), log.open("wb") as stream:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=stream,
+                start_new_session=True,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            if on_start is not None:
+                on_start(process, serial)
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
     except BaseException:
-        boot_android.disconnect_adb(adb, serial)
-        boot_android.stop_guest(process)
+        if process is not None:
+            boot_android.disconnect_adb(adb, serial)
+            boot_android.stop_guest(process)
         raise
     return Guest(adb, serial, process, log)
 

@@ -743,7 +743,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--guest-samples")
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
-    parser.add_argument("--memory", default="8G")
+    parser.add_argument("--memory", default="4G")
     parser.add_argument(
         "--keep-setup-wizard",
         action="store_true",

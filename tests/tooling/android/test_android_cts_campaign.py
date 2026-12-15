@@ -67,9 +67,21 @@ def module(
     flags=(),
     filters=(),
     group_set="core",
+    memory="",
+    reason="",
 ):
     return cts_list.Module(
-        name, abi, variant, group_set, group, minutes, where, tuple(flags), tuple(filters)
+        name,
+        abi,
+        variant,
+        group_set,
+        group,
+        minutes,
+        where,
+        tuple(flags),
+        tuple(filters),
+        memory,
+        reason,
     )
 
 
@@ -231,6 +243,22 @@ class TrackedLists(unittest.TestCase):
             path.write_text(header + ("\t".join(good) + "\n") * 2)
             with self.assertRaises(cts_list.ListError):
                 cts_list.load_modules(path)
+            # A row's own memory is a size and why, on a Mac row only.
+            path.write_text(header + "\t".join([*good, "8G it needs it"]) + "\n")
+            found = cts_list.load_modules(path).modules[0]
+            self.assertEqual((found.memory, found.memory_reason), ("8G", "it needs it"))
+            device = [*good[:6], "device:camera", "camera", "-"]
+            for row in (
+                [*good, "8G"],
+                [*good, "8G "],
+                [*good, "8192M why"],
+                [*good, "why 8G"],
+                [*good, "8G why", "-"],
+                [*device, "8G why"],
+            ):
+                path.write_text(header + "\t".join(row) + "\n")
+                with self.assertRaises(cts_list.ListError, msg=row[6:]):
+                    cts_list.load_modules(path)
             known = pathlib.Path(directory) / "known.tsv"
             for line in (
                 "a\tM\tc#t\tr",
@@ -274,6 +302,30 @@ class Planner(unittest.TestCase):
                 self.assertEqual(list(share), [m for m in self.release if m in share])
         with self.assertRaises(ValueError):
             cts_plan.shard(self.release, 3, 2)
+
+    def test_a_row_s_own_memory_stays_with_every_job_of_it(self):
+        big = module("B", memory="8G", reason="it needs it")
+        jobs = cts_plan.plan_main((module("A"), big, module("C")), True)
+        # The others share a guest; the row with its own memory does not.
+        self.assertEqual(
+            [([u["module"] for u in j["units"]], j.get("memory")) for j in jobs],
+            [(["A", "C"], None), (["B"], "8G")],
+        )
+        stopped = xml_module("B", [("c#a", "fail", "wrong"), ("c#b", "SKIPPED")], done=False)
+        records = {jobs[0]["id"]: ok(), jobs[1]["id"]: ok(*parsed(xml_report(stopped)))}
+        follow = cts_plan.followups(jobs, records, {})
+        self.assertEqual({j["kind"] for j in follow}, {"continuation"})
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("B", [("c#b", "pass")]))))
+        alone = cts_plan.followups(jobs, records, {})
+        later = list(alone)
+        for _ in range(cts_plan.ROUNDS):
+            jobs += alone
+            records.update({j["id"]: ok(report("B", {"c#a": "F"})) for j in alone})
+            alone = cts_plan.followups(jobs, records, {})
+            later += alone
+        self.assertEqual([j["kind"] for j in later], ["solo", "solo", "diagnose"])
+        self.assertEqual({j["memory"] for j in follow + later}, {"8G"})
 
 
 class Estimate(unittest.TestCase):
@@ -553,6 +605,39 @@ class Unfinished(unittest.TestCase):
         records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("M", tests))))
         self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS")
 
+    def test_a_parameter_variant_without_tests_does_not_hold_the_row_open(self):
+        for empty, full in (("M", "M[instant]"), ("M[instant]", "M")):
+            xml = xml_report(xml_module(empty, []), xml_module(full, [("c#a", "pass")]))
+            jobs, records, follow = self.main(xml)
+            self.assertEqual(follow, [])
+            self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS", empty)
+
+    def test_a_row_that_reports_no_test_does_not_pass(self):
+        for done, names in ((True, ("M",)), (True, ("M", "M[instant]")), (False, ("M",))):
+            xml = xml_report(*(xml_module(name, [], done=done) for name in names))
+            jobs, records, _ = self.main(xml)
+            self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE", names)
+
+    def test_a_variant_not_reported_done_holds_the_row_open_though_it_has_no_tests(self):
+        xml = xml_report(
+            xml_module("M", [("c#a", "pass")]), xml_module("M[instant]", [], done=False)
+        )
+        jobs, records, follow = self.main(xml)
+        # The row's own flag: a follow-up due keeps the verdict from passing
+        # whatever the row says of itself.
+        self.assertFalse(verdict(self.modules, jobs, records)["modules"][0]["complete"])
+        # Once more, with the same report: nothing is due, and the row alone
+        # holds the verdict.
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml))
+        self.assertEqual(cts_plan.followups(jobs, records, {}), [])
+        result = verdict(self.modules, jobs, records)
+        self.assertFalse(result["modules"][0]["complete"])
+        self.assertEqual(
+            (result["verdict"], result["reasons"]),
+            ("INCOMPLETE", ["1 module row(s) not finished"]),
+        )
+
     def test_a_summary_that_counts_a_module_the_report_lacks_finishes_none(self):
         one = xml_module("M", [("c#a", "pass")])
         self.assertTrue(parsed(xml_report(one))[0]["done"])
@@ -670,6 +755,12 @@ class Rows(unittest.TestCase):
         lost = {good[0][0]["id"]: {"status": "guest-lost", "modules": [], "sigill": []}}
         found = cts_verdict.evaluate(modules, [("macos", good[0], lost), ("macos", *good)], {})
         self.assertEqual(found["verdict"], "INCOMPLETE")
+
+    def test_a_row_s_own_memory_is_kept_whichever_share_ran_it(self):
+        rows = (module("A", memory="8G", reason="why"), module("B"))
+        folders = [("macos", cts_plan.plan_main((row,), True), {}) for row in rows]
+        result = cts_verdict.evaluate(rows, folders, {})
+        self.assertEqual([row["memory"] for row in result["modules"]], ["8G", ""])
 
     def test_a_row_two_folders_ran_is_refused(self):
         modules = (module("M"), module("Cam", where="device:camera", flags=("camera",)))
@@ -984,6 +1075,33 @@ class Resume(unittest.TestCase):
             report_text = (pathlib.Path(directory) / "report.md").read_text()
             self.assertIn("INCOMPLETE", report_text)
 
+    def test_a_folder_is_not_resumed_with_another_memory_of_a_row(self):
+        plain = self.modules
+        big = (plain[0], module("N", group="other", memory="8G", reason="why"))
+        bigger = (plain[0], module("N", group="other", memory="12G", reason="why"))
+        for first, others in ((plain, (big,)), (big, (plain, bigger))):
+            with tempfile.TemporaryDirectory() as directory:
+
+                def start(modules):
+                    return runner.Campaign(pathlib.Path(directory), self.identity(), modules, {})
+
+                campaign = start(first)
+                campaign.finish(campaign.claim(), self.attempt())
+                stored = pathlib.Path(directory) / "campaign.json"
+                before = stored.read_text()
+                for other in others:
+                    with self.assertRaisesRegex(
+                        runner.CampaignError, f"another memory of N/{ARM64};"
+                    ):
+                        start(other)
+                self.assertEqual(stored.read_text(), before)
+                self.assertEqual(start(first).claim()["units"][0]["module"], "N")
+                text = (pathlib.Path(directory) / "report.md").read_text()
+                self.assertEqual(
+                    [line for line in text.splitlines() if "guest memory" in line],
+                    [f"- guest memory of `N/{ARM64}`: 8G, its own"] if first == big else [],
+                )
+
     def test_an_interrupted_job_runs_again_and_an_error_twice(self):
         with tempfile.TemporaryDirectory() as directory:
             campaign = self.campaign(directory)
@@ -1076,6 +1194,16 @@ class Resume(unittest.TestCase):
                 pathlib.Path(directory), self.identity(modules=["x"]), modules, {}
             )
             self.assertIsNone(campaign.claim())
+
+    def test_guests_default_to_4_gib_and_a_row_states_its_own(self):
+        options = runner.parse_arguments(["--dry-run"])
+        self.assertEqual(options.memory, "4G")
+        rows = (module("A"), module("B", memory="8G", reason="it needs it"))
+        text = runner.describe_plan(options, cts_list.Suite("S", "1", "0" * 64, rows), "R")
+        self.assertEqual(
+            [line for line in text.splitlines() if "8G" in line],
+            ["  mac           main-002-B: B/arm64-v8a (1 min, 8G: it needs it)"],
+        )
 
     def test_the_dry_run_and_options(self):
         suite = cts_list.load_modules()
@@ -1271,6 +1399,29 @@ class Host(StandIns):
     def attempt(self):
         worker = self.worker()
         return worker.attempt(worker.campaign.claim())
+
+    def test_a_row_s_own_memory_gets_a_guest_of_that_size(self):
+        worker = self.worker()
+        plain = cts_plan.plan_main((module("M"),), False)[0]
+        own = cts_plan.plan_main((module("N", memory="8G", reason="why"),), False)[0]
+        for job, memory, other in ((plain, "1G", own), (own, "8G", plain)):
+            guest = worker.new_guest(self.state / "session", job)
+            self.assertEqual(guest.spec.memory, memory)
+            arguments = cts_guest.boot_arguments(guest.spec, self.state / "instance")
+            self.assertEqual(arguments[arguments.index("--memory") + 1], memory)
+            self.assertTrue(worker.fits(guest, job))
+            self.assertFalse(worker.fits(guest, other))
+
+    def test_a_running_guest_of_another_size_is_replaced(self):
+        worker = self.worker()
+        plain, own = (
+            cts_plan.plan_main((found,), False)[0]
+            for found in (module("M"), module("N", memory="8G", reason="why"))
+        )
+        first = worker.guest_for(plain)
+        self.assertIs(worker.guest_for(plain), first)
+        second = worker.guest_for(own)
+        self.assertEqual((second.spec.memory, first.alive()), ("8G", False))
 
     def test_a_clean_job_passes(self):
         self.write("dropbox", "SYSTEM_BOOT (text, 319 bytes)\n")

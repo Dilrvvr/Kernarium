@@ -1318,7 +1318,6 @@ class Overlay(unittest.TestCase):
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
         self.assertNotIn("kernarium-gamepad.service", text.splitlines())
 
-    @unittest.skipUnless(shutil.which("c++"), "a C++ compiler is unavailable")
     def test_the_shared_relay_actually_compiles_with_the_linux_compatibility_headers(self) -> None:
         shared = ROOT / "android/lineage-24/overlay/gamepad"
         compat = ROOT / PRODUCER / "relay/compat"

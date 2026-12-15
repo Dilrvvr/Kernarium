@@ -273,7 +273,8 @@ def fnv(words: list[int]) -> int:
 
 
 def render_digest_header(model: tm.Model) -> str:
-    """A test-support function hashing an Operands the same way."""
+    """Test-support functions that hash an Operands the same way and compare
+    two of them."""
     lines = [
         "// SPDX-License-Identifier: GPL-2.0-or-later",
         render.GENERATED,
@@ -299,6 +300,18 @@ def render_digest_header(model: tm.Model) -> str:
     lines += [
         "\tmix(static_cast<std::uint64_t>(ops.carry_flags));",
         "\treturn digest;",
+        "}",
+        "",
+        "/* Whether two Operands hold the same value in every member. */",
+        "[[nodiscard]] inline bool operands_equal(const Operands &a, const Operands &b) noexcept",
+        "{",
+    ]
+    names = [member.name for member in model.member_list] + ["carry_flags"]
+    for index, name in enumerate(names):
+        prefix = "\treturn " if index == 0 else "\t\t&& "
+        suffix = ";" if index == len(names) - 1 else ""
+        lines.append(f"{prefix}a.{name} == b.{name}{suffix}")
+    lines += [
         "}",
         "",
         f"}} // namespace {render.NAMESPACE}",

@@ -112,7 +112,7 @@ index 62b5c169bddbb46e83c9e16f5f648a6a3446fca8..5ed5683ae98f5d92c36c8da34478e6ea
  		return result;
  	}
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index 5a0c3b28f9cfef9e38a5014c87efde6f510b7cc8..5fc5a60835ab307a691943899b6c53893ab2762d 100644
+index 5c0fe15127642c2980827ab4688a7da32503911a..61bdb5da86d679cc983ad3b6788630cecc7ac829 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -246,6 +246,15 @@ int um_suspend_wake_requested(void)

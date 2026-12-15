@@ -10,7 +10,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from jdk_requirement import find_jdk
+from jdk_requirement import require_jdk
 from speech_platform_stubs import write_stubs
 
 HERE = Path(__file__).resolve().parent
@@ -181,6 +181,37 @@ MUTANTS = {
         "SpeechCheckpoint.java",
         "MARKER_MARGIN_MILLIS = 100",
         "MARKER_MARGIN_MILLIS = 0",
+    ),
+    "skip the first words of a shared position": (
+        "SpeechCheckpoint.java",
+        "offset = Math.min(offset, marker.start());",
+        "offset = offset == Long.MAX_VALUE ? marker.start() : Math.max(offset, marker.start());",
+    ),
+    "skip a word placed after the one that follows it": (
+        "SpeechCheckpoint.java",
+        "marker.sample() >= reached",
+        "marker.sample() == reached",
+    ),
+    "start of audio taken as no position": (
+        "SpeechCheckpoint.java",
+        "offset = Math.min(offset, marker.start());",
+        "offset = offset == 0 || offset == Long.MAX_VALUE\n"
+        "                        ? marker.start() : Math.min(offset, marker.start());",
+    ),
+    "one word per position holds the resume point": (
+        "SpeechCheckpoint.java",
+        "            moved = false;\n"
+        "            for (var marker : markers) {\n"
+        "                if (marker.start() < offset",
+        "            moved = false;\n"
+        "            var seen = new java.util.HashSet<Long>();\n"
+        "            for (var marker : markers) {\n"
+        "                if (seen.add(marker.sample()) && marker.start() < offset",
+    ),
+    "resume inside a word": (
+        "SpeechCheckpoint.java",
+        "marker.start() < offset && offset < marker.end()",
+        "false",
     ),
     "inner readiness gates the host": (
         ENGINE_SOURCE,
@@ -635,10 +666,8 @@ def run(tools: dict[str, str], root: Path) -> None:
 
 
 def main() -> int:
+    tools = require_jdk("speech engine")
     try:
-        tools = find_jdk("speech engine", 17)
-        if tools is None:
-            return 77
         manifest()
         engine_page()
         assert all("elapsedRealtime" not in path.read_text() for path in JAVA.glob("*.java"))

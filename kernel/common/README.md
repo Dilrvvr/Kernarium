@@ -263,6 +263,9 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   (`darwin_net_kern.guest_wake=0` disables it); Virtio input is not a wake
   source (the host sends an explicit wake with forwarded keys). `virt_wifi`
   stays associated across suspend via wake-on-WLAN.
+- A client that closes while its reply is being sent leaves `ECONNRESET` on
+  the console socket. It is no wake, and it does not cost the next reply
+  (`kernel-darwin-irq-edge`, `kernel-darwin-mconsole-suspend`).
 - A wake request arriving during or queued ahead of a host-requested suspend
   cancels it (`Suspend failed: -16`), and `-EBUSY` retries up to three times
   (assuming `CONFIG_PREEMPT_NONE=y`; `guest-suspend-holds`,

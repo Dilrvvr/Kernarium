@@ -570,8 +570,9 @@ is built (`UML_BUILD_ANDROID17_CLI=ON` with `UML_KERNEL_PRODUCT=android-17`, as
 the Linux kernel cannot boot Android's init). `tests/integration/android/CMakeLists.txt`
 owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
-matching `android17-*` tooling tests run without a guest; JVM tooling tests and
-`run_android_orientation.py` skip or require a JDK).
+matching `android17-*` tooling tests run without a guest; the Java ones need the
+[host JDK](../dependencies/README.md#host-prerequisites), and
+`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`).
 
 The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
 the Android suites without the Linux launcher or its rootfs.
@@ -629,6 +630,19 @@ SHA-256, through the checked-in workload script with `--no-upload` and
 qualification of speed and memory use is judged and bound to its commit by
 [`qualify_judge.py`](../tests/perf/README.md#release-qualification). GPU
 capabilities and unsupported Vulkan work are in [`graphics.md`](graphics.md).
+
+The guest timer latency proof compares two Android launchers, each carrying a
+kernel:
+[`run_android_timer_latency.py`](../tests/integration/android/run_android_timer_latency.py)
+boots them by turns in paired blocks, each guest rooted for the kernel's timer
+trace events, and
+[`timer_latency.py`](../tests/integration/android/timer_latency.py) judges how
+long after its programmed deadline each timer expires. A comparison passes when
+no required statistic of any timer in any planned cell grows by more than 1 ms,
+and is inconclusive rather than passed where the evidence is short. A pass does
+not establish when a woken program runs again, that the guest's clock is right,
+or how an unrooted boot behaves. Its rows of record need an otherwise idle
+host.
 
 ## Graphics conformance campaigns
 

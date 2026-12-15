@@ -30,7 +30,7 @@ bridge header names the sync.sh that copies it.
  5 files changed, 22 insertions(+), 28 deletions(-)
 
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index 42e182b9b98cf5986f7cd0db62deeb2ede8a542a..43fbd97f093c987887068cdeb8850299e1e39c17 100644
+index 9ca7fec1c56d6fef129ee6a85cd209bdf092c12d..4bef3314a23c05195b3ea66095b60209d871be26 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -297,10 +297,8 @@ extern int darwin_uml_vm_sync_from_backing(unsigned long address);

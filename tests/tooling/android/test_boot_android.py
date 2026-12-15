@@ -108,7 +108,7 @@ class BootAndroidTests(unittest.TestCase):
         self.assertIn("--video", command)
         self.assertIn("--video-encoder", command)
         self.assertIn("ncpus=10", command)
-        self.assertIn("mem=8G", command)
+        self.assertIn("mem=4G", command)
         self.assertIn("--android-boot-mode=auto", command)
         self.assertIn("--android-data-disk=/tmp/instance/data.img", command)
         self.assertFalse(any(value.startswith("--android-disk") for value in command))
@@ -456,7 +456,7 @@ class BootAndroidTests(unittest.TestCase):
                 self.assertEqual(options.memory, value)
                 command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
                 self.assertIn(f"mem={value}", command)
-        self.assertEqual(boot_android.parse_arguments([]).memory, "8G")
+        self.assertEqual(boot_android.parse_arguments([]).memory, "4G")
 
     def test_memory_is_read_as_the_kernel_reads_it(self) -> None:
         for text, size, has_unit in (
@@ -1071,25 +1071,61 @@ class BootAndroidTests(unittest.TestCase):
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
     def test_guest_that_leads_no_group_is_still_stopped(self) -> None:
+        # No group has the emulator's ID, or (macOS) the group holds only the
+        # emulator, ended and not yet reaped.
+        for refusal in (ProcessLookupError, PermissionError):
+            with self.subTest(refusal.__name__):
+                guest = mock.Mock()
+                guest.pid = 123
+                guest.poll.return_value = None
+                guest.wait.side_effect = (
+                    subprocess.TimeoutExpired("guest", 10),
+                    subprocess.TimeoutExpired("guest", 5),
+                    0,
+                )
+                with mock.patch.object(boot_android.os, "killpg", side_effect=refusal):
+                    boot_android.stop_guest(guest)
+                self.assertEqual(
+                    guest.send_signal.call_args_list,
+                    [
+                        mock.call(boot_android.signal.SIGINT),
+                        mock.call(boot_android.signal.SIGTERM),
+                        mock.call(boot_android.signal.SIGKILL),
+                    ],
+                )
+                self.assertEqual(guest.wait.call_count, 3)
+
+    def test_an_emulator_that_ended_before_the_signal_is_reaped(self) -> None:
+        guest = subprocess.Popen(["/usr/bin/true"], start_new_session=True)
+        try:
+            # Nothing waits for it, so its group holds an ended process alone.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(guest.pid, 0)
+                except PermissionError:
+                    break
+                time.sleep(0.01)
+            boot_android.signal_guest(guest, signal.SIGINT)
+        finally:
+            status = guest.wait(timeout=5)
+        self.assertEqual(status, 0)
+
+    def test_a_guest_that_sigkill_does_not_end_is_reported_not_waited_for(self) -> None:
         guest = mock.Mock()
         guest.pid = 123
         guest.poll.return_value = None
-        guest.wait.side_effect = (
-            subprocess.TimeoutExpired("guest", 10),
-            subprocess.TimeoutExpired("guest", 5),
-            0,
-        )
-        with mock.patch.object(boot_android.os, "killpg", side_effect=ProcessLookupError):
+        guest.wait.side_effect = subprocess.TimeoutExpired("guest", 1)
+        with (
+            mock.patch.object(boot_android.os, "killpg"),
+            mock.patch.object(boot_android, "remove_emulator_run_directories") as remove,
+            self.assertRaisesRegex(boot_android.LauncherError, "after SIGKILL"),
+        ):
             boot_android.stop_guest(guest)
         self.assertEqual(
-            guest.send_signal.call_args_list,
-            [
-                mock.call(boot_android.signal.SIGINT),
-                mock.call(boot_android.signal.SIGTERM),
-                mock.call(boot_android.signal.SIGKILL),
-            ],
+            guest.wait.call_args_list[-1], mock.call(timeout=boot_android.GUEST_KILL_SECONDS)
         )
-        self.assertEqual(guest.wait.call_count, 3)
+        remove.assert_not_called()
 
     def test_a_killed_emulator_leaves_no_run_directories(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:

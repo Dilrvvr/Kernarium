@@ -10,8 +10,8 @@ with holder_test.cpp, and runs the scenarios there: the handoff socket as init m
 the vsock port as a unix socket at a path of the test, the property set, the peer's user and domain. What it
 holds that no review catches: the holder must listen on the handoff socket itself, and stays in its loop.
 Whether the holder's idle window is the service's (a session that ends with a connection waiting before it lasted a
-window is an early end) is read from both sources and judged first, on every host. The scenarios are skipped
-(status 77) where the host has no C++ compiler.
+window is an early end) is read from both sources and judged first, on every host. It fails where the host has
+no C++ compiler.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ SERVICE = (
     / "HostService.java"
 )
 SUPPORT = HERE / "sms" / "holder"
-SKIP = 77
 SCENARIOS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12")
 
 
@@ -95,8 +94,8 @@ def main() -> int:
         return 1
     clang = compiler()
     if clang is None:
-        print("SKIP: no C++ compiler (clang++) on PATH")
-        return SKIP
+        print("FAIL: no C++ compiler (clang++, Apple Command Line Tools) on PATH", file=sys.stderr)
+        return 1
     flags = [
         "-std=c++20",
         "-Wall",

@@ -18,7 +18,6 @@ import io
 import json
 import os
 import random
-import shutil
 import struct
 import subprocess
 import sys
@@ -28,6 +27,8 @@ import zipfile
 import zlib
 from pathlib import Path
 from unittest import mock
+
+import jdk_requirement  # noqa: E402
 
 SCRIPT = (
     Path(__file__).resolve().parents[2] / "integration/android/run_android_installation_identity.py"
@@ -805,7 +806,6 @@ class WifiDerivationTests(unittest.TestCase):
                 runner.derive_wifi_mac(runner.format_mac(runner.mac_from_bits(before))),
             )
 
-    @unittest.skipUnless(shutil.which("c++"), "no C++ compiler")
     def test_a_differential_run_of_the_header_agrees_with_the_port(self) -> None:
         macs = random_macs(5000, 5) + [
             "00:00:00:00:00:00",
@@ -1278,8 +1278,8 @@ class PropertyProbeApplicationTests(unittest.TestCase):
             f"{self.PACKAGE}/{runner.property_probe_apk.RECEIVER}",
         )
 
-    @unittest.skipUnless(shutil.which("keytool") and shutil.which("jarsigner"), "needs a JDK")
     def test_the_package_holds_the_manifest_and_the_code_and_is_signed(self) -> None:
+        jdk_requirement.find_jdk()
         with tempfile.TemporaryDirectory() as directory:
             apk = runner.property_probe_apk.build_apk(
                 Path(directory) / "probe.apk",

@@ -171,6 +171,10 @@ enum class GuestWriteback {
  * decides: "suspended" is system. After the wake, a refusal is none (the guest
  * is known to run), and "suspended" or silence is unconfirmed. None also means
  * no request reached the console.
+ *
+ * Unless the result is none, the reply socket of the request is kept open until
+ * a wake is answered (resume_guest or wake_guest) or the GuestConsoleRun ends:
+ * its close would otherwise race the guest's send of the reply.
  */
 [[nodiscard]] GuestSuspension suspend_guest(
 	GuestSuspendSync *sync = nullptr) noexcept;
