@@ -104,6 +104,20 @@ struct SpeechVoiceFollowerTests {
         #expect(SpeechVoiceFollower.plan(voices: many, phoneLanguage: "en-US")?.candidates.count == 16)
     }
 
+    @Test func aChinesePhoneIsSearchedAmongItsMandarinAndCantoneseVoices() throws {
+        let limu = Self.voice("limu", "zh-CN", quality: .enhanced)
+        let meijia = Self.voice("meijia", "zh-TW")
+        let sinji = Self.voice("sinji", "yue_HK")
+        let voices = [samantha, sinji, meijia, limu, tingting]
+        // The phone names its language "cmn-CN" or "zh-Hans-JP" where the voices say "zh-CN".
+        for phone in ["cmn-CN", "zh-Hans-JP", "zh_CN", "zh-HK"] {
+            let plan = try #require(SpeechVoiceFollower.plan(voices: voices, phoneLanguage: phone), "\(phone)")
+            #expect(plan.candidates == ["tingting", "limu", "meijia", "sinji"], "\(phone)")
+            #expect(plan.reference == "samantha", "\(phone)")
+        }
+        #expect(SpeechVoiceFollower.plan(voices: [samantha, limu], phoneLanguage: "en-US")?.reference == "limu")
+    }
+
     @Test func matchingIgnoresLevelAndNothingElse() {
         let wave: [Float] = (0..<500).map { sin(Float($0) * 0.3) + 0.4 * sin(Float($0) * 0.9) }
         #expect(SpeechVoiceFollower.matches(wave, wave))

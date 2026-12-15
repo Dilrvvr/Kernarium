@@ -92,7 +92,11 @@ final class SpeechVoiceFollower {
     }
 
     static func plan(voices: [SpeechVoice], phoneLanguage: String) -> Plan? {
-        func language(_ tag: String) -> String { tag.split(separator: "-").first.map { $0.lowercased() } ?? "" }
+        // A Chinese phone calls its language "cmn-CN" while its voices say "zh-CN"; Cantonese voices belong to it.
+        func language(_ tag: String) -> String {
+            let word = SpeechVoices.language(of: tag)
+            return word == "yue" ? "zh" : word
+        }
         let home = language(phoneLanguage)
         let usable = voices.filter { !$0.isEloquence }
         let candidates = usable.filter { language($0.tag) == home }.sorted {

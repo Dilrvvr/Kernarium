@@ -199,6 +199,16 @@ struct SpeechPolicyTests {
         #expect(voices.select("es-ES") == other)
     }
 
+    @Test func aTagNamesItsLanguageWhateverItsSpellingOrScript() {
+        #expect(SpeechVoices.language(of: "cmn-CN") == "zh")
+        #expect(SpeechVoices.language(of: "zh-Hans-JP") == "zh")
+        #expect(SpeechVoices.language(of: "ZH_tw") == "zh")
+        #expect(SpeechVoices.language(of: "zh-HK") == "yue")
+        #expect(SpeechVoices.language(of: "yue_HK") == "yue")
+        #expect(SpeechVoices.language(of: "en-US") == "en")
+        #expect(SpeechVoices.language(of: "") == "")
+    }
+
     @Test func advertisedTagsAreReducedAndBounded() {
         var voices = SpeechVoices()
         let inventory = (0..<300).map { index in

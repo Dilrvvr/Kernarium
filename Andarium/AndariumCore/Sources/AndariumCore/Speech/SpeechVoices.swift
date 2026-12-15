@@ -109,4 +109,9 @@ public struct SpeechVoices {
         }
         return subtags.first ?? ""
     }
+
+    /// The language a tag speaks, as a lowercase word: "cmn-CN" and "zh-Hans-JP" are "zh"; Cantonese is "yue".
+    public static func language(of tag: String) -> String {
+        String(language(tag.lowercased().replacingOccurrences(of: "_", with: "-")))
+    }
 }
