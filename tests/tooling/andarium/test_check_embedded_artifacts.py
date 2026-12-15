@@ -57,6 +57,10 @@ RELEASE_ID = "20261201-los24-r99"
 AOT_SYSTEM_SHA256 = "bb" * 32
 KERNEL_ID = "20261201-6.18.99-ks99"
 KERNEL_RELEASE = "6.18.99-gfeedface0000"
+# The host/kernel ABI of the fixtures' trees, and the file that tracks it.
+ABI_IDENTITY = "kernel/common/abi/identity.env"
+ABI_VERSION = "1"
+ABI_FINGERPRINT = "0x0000000000000001"
 DISK = b"disk-bytes" * 100
 TREE = "a" * 40
 OTHER_TREE = "b" * 40
@@ -215,6 +219,19 @@ def runtime_info(executable: str, recorded: str | None = KERNEL_RELEASE) -> byte
     return plistlib.dumps(info)
 
 
+def abi_identity(version: str = ABI_VERSION, fingerprint: str = ABI_FINGERPRINT) -> str:
+    """kernel/common/abi/identity.env as the tree tracks it."""
+    return f"DARWIN_UML_ABI_VERSION={version}\nDARWIN_UML_ABI_FINGERPRINT='{fingerprint}'\n"
+
+
+def abi_record(version: str = ABI_VERSION, fingerprint: str = ABI_FINGERPRINT) -> str:
+    """The lines of an accepted kernel descriptor that record the ABI it was built for."""
+    return (
+        f"UML_KERNEL_ARTIFACT_ABI_VERSION={version}\n"
+        f"UML_KERNEL_ARTIFACT_ABI_FINGERPRINT='{fingerprint}'\n"
+    )
+
+
 class Fixture:
     """A repository at a commit whose artifacts are current, with a staged system and an app."""
 
@@ -297,8 +314,9 @@ class Fixture:
             KERNEL_DESCRIPTOR,
             f"UML_KERNEL_ARTIFACT_RELEASE_ID='{KERNEL_ID}'\n"
             f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
-            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{kernel_tree}'\n",
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{kernel_tree}'\n" + abi_record(),
         )
+        write(self.repo, ABI_IDENTITY, abi_identity())
         git(self.repo, "add", "-A")
         if git(self.repo, "status", "--porcelain"):
             commit(self.repo, "accept the artifacts")
@@ -2519,6 +2537,149 @@ class BuildPhaseTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
 
+KERNARIUM_PROJECT = REPOSITORY / "Kernarium/Kernarium.xcodeproj/project.pbxproj"
+ARM64_FRAMEWORK = "KRuntime_6_18_4K"
+ARM64_DESCRIPTOR = "kernel/mainline-6.18/artifacts/accepted-4k.env"
+ARM64_ID = "20261201-6.18.99-ks98"
+ARM64_RELEASE = "6.18.99-g0a0a0a0a0a0a"
+ARM64_CONFIG = CONFIG + "CONFIG_ARM64_FIXTURE=y\n"
+
+
+def kernarium_phase() -> str:
+    """The script of the Kernarium target's "Check embedded artifacts" phase (a project in the
+    old property list format, which plutil reads)."""
+    converted = subprocess.run(
+        ["plutil", "-convert", "json", "-o", "-", str(KERNARIUM_PROJECT)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    objects = json.loads(converted.stdout)["objects"]
+    target = next(
+        o
+        for o in objects.values()
+        if o.get("isa") == "PBXNativeTarget" and o.get("name") == "Kernarium"
+    )
+    found = [
+        objects[phase]["shellScript"]
+        for phase in target["buildPhases"]
+        if objects[phase].get("name") == "Check embedded artifacts"
+    ]
+    if len(found) != 1:
+        raise AssertionError(f"expected one build phase named Check embedded artifacts: {found}")
+    return found[0]
+
+
+class KernariumBuildPhaseTests(unittest.TestCase):
+    """Kernarium's archive holds both runtimes it embeds to their accepted kernel bundles, as
+    Andarium's holds its Android one."""
+
+    BUILDS = BuildPhaseTests.BUILDS
+    CHECKED = (("Release", "install"),)
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.script = kernarium_phase()
+        self.fixture = Fixture(self.root)
+        repo = self.fixture.repo
+        write(repo, "kernel/mainline-6.18/config/mainline.fragment", "CONFIG_ARM64_FIXTURE=y\n")
+        write(
+            repo,
+            ARM64_DESCRIPTOR,
+            f"UML_KERNEL_ARTIFACT_RELEASE_ID='{ARM64_ID}'\n"
+            f"UML_KERNEL_ARTIFACT_RELEASE='{ARM64_RELEASE}'\n"
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{TREE}'\n" + abi_record(),
+        )
+        commit(repo, "accept the arm64 kernel")
+        self.app = self.fixture.app
+        self.embed(ARM64_FRAMEWORK)
+
+    def embed(self, name: str, release: str = ARM64_RELEASE, config: str = ARM64_CONFIG) -> None:
+        directory = self.app / "Frameworks" / f"{name}.framework"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+        (directory / name).write_bytes(macho({"__uml_elf": kernel_image(release, config)}))
+        (directory / "Info.plist").write_bytes(runtime_info(name, release))
+
+    def run_phase(self, configuration: str, action: str):
+        # The phase's own text, with the checker named by path and the repository the
+        # fixture's, as an archive's work tree is.
+        command = self.script.replace(
+            '"$SRCROOT/../scripts/check-embedded-artifacts.py"',
+            f'"{SCRIPT}" --repository "{self.fixture.repo}"',
+        )
+        self.assertIn(str(SCRIPT), command)
+        return subprocess.run(
+            ["/bin/sh", "-c", command],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "CONFIGURATION": configuration,
+                "ACTION": action,
+                "SRCROOT": str(REPOSITORY / "Kernarium"),
+                "TARGET_BUILD_DIR": str(self.app.parent),
+                "WRAPPER_NAME": self.app.name,
+            },
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def assert_only_a_release_archive_refuses(self, message: str) -> None:
+        for build in self.BUILDS:
+            with self.subTest(build):
+                result = self.run_phase(*build)
+                if build in self.CHECKED:
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+
+    def test_the_phase_names_the_application_and_both_kernels_it_embeds(self) -> None:
+        self.assertIn('--app "$TARGET_BUILD_DIR/$WRAPPER_NAME"', self.script)
+        self.assertIn("--kernel arm64", self.script)
+        self.assertIn("--kernel android", self.script)
+        # Kernarium embeds no Android system image and no AOT framework, and no x86_64 runtime.
+        for name in ("--android-release", "--aot", "--kernel x86_64"):
+            self.assertNotIn(name, self.script)
+
+    def test_the_accepted_kernels_pass_the_phase_in_every_build(self) -> None:
+        for build in self.BUILDS:
+            with self.subTest(build):
+                result = self.run_phase(*build)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_linux_runtime_that_is_not_the_accepted_kernel_stops_a_release_archive_only(
+        self,
+    ) -> None:
+        self.embed(ARM64_FRAMEWORK, release="6.18.98-gdeadbeef0000")
+        self.assert_only_a_release_archive_refuses(
+            f"the kernel in {ARM64_FRAMEWORK} is not the one"
+        )
+
+    def test_an_android_runtime_that_is_not_the_accepted_kernel_stops_a_release_archive_only(
+        self,
+    ) -> None:
+        self.embed(FRAMEWORK, release="6.18.98-gdeadbeef0000", config=CONFIG)
+        self.assert_only_a_release_archive_refuses(f"the kernel in {FRAMEWORK} is not the one")
+
+    def test_a_missing_runtime_stops_a_release_archive_only(self) -> None:
+        shutil.rmtree(self.app / "Frameworks" / f"{ARM64_FRAMEWORK}.framework")
+        self.assert_only_a_release_archive_refuses(f"the application embeds no {ARM64_FRAMEWORK}")
+
+    def test_a_kernel_behind_its_series_stops_a_release_archive_only(self) -> None:
+        # A patch the accepted bundle lacks: the archive would carry a kernel older than the commit.
+        repo = self.fixture.repo
+        write(repo, "kernel/common/patches/0002-new.patch", "new\n")
+        write(repo, METADATA, f"UML_KERNEL_FINAL_TREE='{OTHER_TREE}'\n")
+        commit(repo, "change the series")
+        self.assert_only_a_release_archive_refuses("is behind its patch series")
+
+
 X86_FRAMEWORK = "KRuntime_X86_64_6_18_4K"
 X86_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
 X86_METADATA = "kernel/mainline-6.18/slices/x86_64/patches/metadata.env"
@@ -2801,6 +2962,160 @@ class X86KernelTests(unittest.TestCase):
                         )
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class KernelAbiTests(unittest.TestCase):
+    """An accepted kernel bundle was built for one host/kernel ABI. The tree's is the tracked
+    identity, and a bundle accepted for another fails every archive, whatever is decided."""
+
+    # The identity of the tree and the values that differ from it, written out here.
+    VERSION, FINGERPRINT = "31", "0x1234abcd5678ef90"
+    DESCRIPTORS = {
+        "arm64": (ARM64_DESCRIPTOR, METADATA, ARM64_ID),
+        "android": (KERNEL_DESCRIPTOR, METADATA, KERNEL_ID),
+        "x86_64": (X86_DESCRIPTOR, X86_METADATA, "20261201-6.18.99-ks97"),
+    }
+    ARGUMENTS = ("--kernel", "arm64", "--kernel", "android", "--kernel", "x86_64")
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", ".")
+        write(self.repo, ".gitignore", "/.build/\n")
+        write(self.repo, ABI_IDENTITY, abi_identity(self.VERSION, self.FINGERPRINT))
+        for name in self.DESCRIPTORS:
+            self.accept(name)
+        commit(self.repo, "accept the kernels")
+
+    def accept(self, name: str, abi: str | None = None) -> None:
+        """The accepted descriptor of a kernel, which records the tree's ABI unless ABI says
+        what it records (the lines of the record)."""
+        descriptor, metadata, release_id = self.DESCRIPTORS[name]
+        write(self.repo, metadata, f"UML_KERNEL_FINAL_TREE='{TREE}'\n")
+        write(
+            self.repo,
+            descriptor,
+            f"UML_KERNEL_ARTIFACT_RELEASE_ID='{release_id}'\n"
+            f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{TREE}'\n"
+            + (abi_record(self.VERSION, self.FINGERPRINT) if abi is None else abi),
+        )
+
+    def run_check(self, *arguments: str, decision: str | None = None):
+        environment = {
+            key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"
+        }
+        if decision is not None:
+            environment["PENDING_INPUTS_DECISION"] = decision
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo), *arguments],
+            env=environment,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def test_bundles_accepted_for_the_tracked_abi_pass(self) -> None:
+        result = self.run_check(*self.ARGUMENTS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        for name, (_, _, release_id) in self.DESCRIPTORS.items():
+            self.assertIn(f"the {name} kernel bundle {release_id}", result.stdout)
+
+    def test_a_bundle_accepted_for_another_abi_fails_whatever_the_decision(self) -> None:
+        differing = {
+            "version": (abi_record("30", self.FINGERPRINT), "ABI version: 30 accepted, 31 in"),
+            "fingerprint": (
+                abi_record(self.VERSION, "0x0000000000000030"),
+                f"ABI fingerprint: 0x0000000000000030 accepted, {self.FINGERPRINT} in",
+            ),
+            "both": (abi_record("30", "0x0000000000000030"), "ABI version: 30 accepted"),
+        }
+        all_ids = " ".join(ids for _, _, ids in self.DESCRIPTORS.values())
+        for name, (_, _, release_id) in self.DESCRIPTORS.items():
+            for what, (record, expected) in differing.items():
+                with self.subTest(kernel=name, differs=what):
+                    self.accept(name, record)
+                    commit(self.repo, f"accept {name} for another ABI")
+                    results = [
+                        self.run_check(*self.ARGUMENTS, decision=decision)
+                        for decision in (None, release_id, all_ids, f"{release_id},{all_ids}")
+                    ]
+                    self.accept(name)
+                    commit(self.repo, f"accept {name} again")
+                    for result in results:
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn(
+                            f"the {name} kernel bundle {release_id} was built for another "
+                            "host/kernel ABI than this tree's",
+                            result.stderr,
+                        )
+                        self.assertIn(expected, result.stderr)
+                        self.assertIn(ABI_IDENTITY, result.stderr)
+                        self.assertEqual(result.stderr.count("another host/kernel ABI"), 1)
+                    # And the decision names a release with no pending change.
+                    self.assertIn("covers nothing", results[1].stderr)
+
+    def test_the_rule_holds_for_each_kernel_asked_for_alone(self) -> None:
+        for name, (_, _, release_id) in self.DESCRIPTORS.items():
+            with self.subTest(name):
+                self.accept(name, abi_record("30", self.FINGERPRINT))
+                commit(self.repo, f"accept {name} for another ABI")
+                result = self.run_check("--kernel", name)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(release_id, result.stderr)
+                for other in self.DESCRIPTORS:
+                    if other != name:
+                        self.assertEqual(self.run_check("--kernel", other).returncode, 0)
+                self.accept(name)
+                commit(self.repo, f"accept {name} again")
+
+    def test_a_decision_covers_what_is_pending_and_not_the_abi(self) -> None:
+        # The line is behind its series, which the user may decide to ship; the same descriptor
+        # was accepted for another ABI, which nobody may.
+        self.accept("arm64", abi_record("30", self.FINGERPRINT))
+        commit(self.repo, "accept the arm64 kernel for another ABI")
+        write(self.repo, "kernel/common/patches/0002-three.patch", "three\n")
+        write(self.repo, METADATA, f"UML_KERNEL_FINAL_TREE='{OTHER_TREE}'\n")
+        commit(self.repo, "kernel: add a shared topic")
+        result = self.run_check("--kernel", "arm64", decision=ARM64_ID)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("was built for another host/kernel ABI", result.stderr)
+        self.assertIn("behind its patch series; the archive will not carry it", result.stderr)
+        # With the ABI right, the same decision lets the archive go on.
+        self.accept("arm64")
+        commit(self.repo, "accept the arm64 kernel again")
+        write(self.repo, METADATA, f"UML_KERNEL_FINAL_TREE='{OTHER_TREE}'\n")
+        commit(self.repo, "kernel: the tree moved")
+        self.assertEqual(self.run_check("--kernel", "arm64", decision=ARM64_ID).returncode, 0)
+
+    def test_a_descriptor_that_records_no_abi_or_a_tree_that_tracks_none_fails(self) -> None:
+        for name in self.DESCRIPTORS:
+            for record in ("", abi_record(self.VERSION, self.FINGERPRINT).splitlines(True)[0]):
+                with self.subTest(kernel=name, record=record):
+                    self.accept(name, record)
+                    commit(self.repo, f"accept {name} without its ABI")
+                    result = self.run_check("--kernel", name)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("the tracked ABI identity is unreadable", result.stderr)
+                    self.accept(name)
+                    commit(self.repo, f"accept {name} again")
+        git(self.repo, "rm", "-q", ABI_IDENTITY)
+        commit(self.repo, "remove the identity")
+        result = self.run_check(*self.ARGUMENTS)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("the tracked ABI identity is unreadable", result.stderr)
+        self.assertIn(ABI_IDENTITY, result.stderr)
+
+    def test_an_uncommitted_identity_is_not_the_one_an_archive_is_checked_against(self) -> None:
+        write(self.repo, ABI_IDENTITY, abi_identity("32", self.FINGERPRINT))
+        result = self.run_check("--kernel", "arm64")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("have uncommitted changes", result.stderr)
+        self.assertIn(ABI_IDENTITY, result.stderr)
 
 
 if __name__ == "__main__":

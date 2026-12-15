@@ -324,6 +324,15 @@ add_custom_command(
     VERBATIM
 )
 
+# Which GPU prefix this runtime linked, for packaging (GpuPrefixRecord.cmake).
+# The record is the last step of the build, after the symbols.
+include("${CMAKE_CURRENT_SOURCE_DIR}/GpuPrefixRecord.cmake")
+kernarium_record_gpu_prefix(
+    KernariumRuntime
+    "${UML_APPLE_GPU_DEPENDENCY_PREFIX}"
+    "${CMAKE_CURRENT_BINARY_DIR}/${KERNARIUM_RUNTIME_FRAMEWORK_NAME}.framework.gpu-prefix"
+)
+
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
     add_custom_target(KernariumRuntimeMeasurements DEPENDS KernariumRuntime)
 endif()

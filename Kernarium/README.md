@@ -40,10 +40,13 @@ ELF in signed Mach-O `__TEXT`
 the accepted bundle's manifest; applications name the kernel from it.
 Packaging refuses a runtime that records another release than the kernel it
 embeds, and `scripts/check-embedded-artifacts.py` holds the record to the
-accepted bundle. Packaging bundles each runtime's dSYM in its XCFramework
-(enriched with kernel ELF symbols by `scripts/kernel-dsym-symbols.py`) and strips
-the framework binary with `strip -S` so build-host debug-map paths do not ship
-while keeping the matching UUID.
+accepted bundle: a Release archive runs it for both runtimes (the "Check
+embedded artifacts" build phase) and stops on a kernel that is not the
+accepted one or is behind its patch series. Packaging bundles each runtime's
+dSYM in its XCFramework (enriched with kernel ELF symbols by
+`scripts/kernel-dsym-symbols.py`) and strips the framework binary with
+`strip -S` so build-host debug-map paths do not ship while keeping the matching
+UUID.
 
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the
@@ -351,9 +354,14 @@ the host and sees its heartbeat advance. Status reports the time since the
 last inferred human approval for that device.
 Reload the watch with no manual start in flight.
 
-Script options live in each script's `--help` or header. Two non-obvious rules:
-`package-ios-frameworks.sh` overwrites one shared output directory, so re-run
-the full set after `--runtimes android` before building Kernarium; and
-`audio-interrupter.py build` signs using
+Script options live in each script's `--help` or header. Three non-obvious
+rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
+re-run the full set after `--runtimes android` before building Kernarium;
+it packages the GPU prefix its runtime trees were configured with
+(`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`, also for a rebuild of a tag), fails
+on a `KERNARIUM_DEVICE_GPU_PREFIX` or `KERNARIUM_SIMULATOR_GPU_PREFIX` that
+names another, and fails on a runtime whose build did not record that prefix
+as the one it linked (a configure alone relinks nothing: build the tree
+again); and `audio-interrupter.py build` signs using
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.
