@@ -3,6 +3,7 @@
 import AndariumCore
 import AVFoundation
 import Foundation
+import UIKit
 
 /// A run's connector, renderer and availability inputs. Each socket gets its
 /// own session and writer; callbacks from an earlier socket cannot send.
@@ -18,6 +19,7 @@ final class SpeechBridge {
     private let renderer: any SpeechRendering
     private let startupTags: @MainActor () -> [String]
     private let warmup: SpeechEngineWarmup
+    private let follower: SpeechVoiceFollower?
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
     private var session: SpeechSession?
@@ -37,20 +39,26 @@ final class SpeechBridge {
          now: @escaping @MainActor () -> TimeInterval = SpeechClock.now,
          recording: @escaping @MainActor () -> Bool = { AVAudioSession.sharedInstance().category == .playAndRecord },
          voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
-         startupTags: @escaping @MainActor () -> [String] = { [] }) {
+         startupTags: @escaping @MainActor () -> [String] = { [] },
+         follow: SpeechVoiceFollower.Environment? = nil) {
         self.opener = opener
         let renderer = renderer ?? SpeechRenderer()
         let work = work ?? SpeechHostResources()
-        self.renderer = renderer
+        let watch = SpeechRequestWatch(renderer)
+        self.renderer = watch
         self.work = work
         self.startupTags = startupTags
         warmup = SpeechEngineWarmup(work: work, renderer: renderer, now: now)
+        follower = follow.map(SpeechVoiceFollower.init)
+        if let follow { work.followAllowed = follow.voiceOverRunning }
         self.center = center
         self.clock = now
         self.readRecording = recording
         inventory = SpeechVoiceInventory(enumerate: voiceList)
         inventory.onChange = { [weak self] list in self?.voicesChanged(list) }
         warmup.onChange = { [weak self] in self?.schedule() }
+        follower?.onChange = { [weak self] identifier in self?.followed(identifier) }
+        watch.onRequest = { [weak self] in self?.follower?.abandon() }
     }
 
     /// The phone's language and English: the voices a guest's first sentences most likely need.
@@ -71,6 +79,14 @@ final class SpeechBridge {
                 center.addObserver(forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
                                    object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.inventory.refresh() }
+                },
+                center.addObserver(forName: UIAccessibility.voiceOverStatusDidChangeNotification,
+                                   object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.followRefresh() }
+                },
+                center.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                   object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.followRefresh() }
                 },
             ]
         }
@@ -109,6 +125,7 @@ final class SpeechBridge {
         guard !ended else { return }
         ended = true
         warmup.cancel()
+        follower?.stop()
         for observer in observers { center.removeObserver(observer) }
         observers.removeAll()
         session?.close()
@@ -130,6 +147,7 @@ final class SpeechBridge {
             work.counters.record(.connected)
             warmup.cancel()
             session = SpeechSession(generation: generation, work: work, environment: Environment(owner: self, epoch: epoch))
+            followRefresh()
         case .frame(let epoch, let bytes):
             if connection.epoch == epoch { session?.receive(bytes) }
         case .attemptFailed:
@@ -137,6 +155,7 @@ final class SpeechBridge {
         case .closed:
             session?.close()
             session = nil
+            follower?.stop()
         }
         schedule()
     }
@@ -163,6 +182,21 @@ final class SpeechBridge {
             work.updateVoices(list, renderer: renderer)
             warmup.begin(tags: startupTags())
         }
+        followRefresh()
+        schedule()
+    }
+
+    /// The voice a person chose in VoiceOver is looked for only while a guest can ask for speech, as no other
+    /// request would use it.
+    private func followRefresh() {
+        guard session != nil else { return }
+        follower?.refresh(voices: work.voices.eligible)
+    }
+
+    private func followed(_ identifier: String?) {
+        work.voices.follow(identifier)
+        guard let identifier, let voice = work.voices.eligible.first(where: { $0.identifier == identifier }) else { return }
+        session?.voiceFollowChanged(tag: voice.tag)
         schedule()
     }
 
@@ -213,4 +247,31 @@ final class SpeechBridge {
         func protocolError() { owner?.connection.drop(epoch: epoch) }
         func schedule() { owner?.schedule() }
     }
+}
+
+/// Tells the bridge that a request for the renderer arrived, whichever request it is.
+@MainActor
+private final class SpeechRequestWatch: SpeechRendering {
+    private let renderer: any SpeechRendering
+    var onRequest: (@MainActor () -> Void)?
+
+    init(_ renderer: any SpeechRendering) { self.renderer = renderer }
+
+    func prepare(voice: SpeechVoice, token: UInt64, prewarm: Bool) -> SpeechProtocol.StartClass? {
+        onRequest?()
+        return renderer.prepare(voice: voice, token: token, prewarm: prewarm)
+    }
+
+    func render(_ text: String, rate: SpeechRate, token: UInt64, room: SpeechPCMRoom?,
+                submitted: @escaping @MainActor () -> Void,
+                receive: @escaping @MainActor (UInt64, SpeechRenderEvent) -> Void) {
+        renderer.render(text, rate: rate, token: token, room: room, submitted: submitted, receive: receive)
+    }
+
+    func firstBufferTime(token: UInt64) -> TimeInterval? { renderer.firstBufferTime(token: token) }
+    func stop(token: UInt64) { renderer.stop(token: token) }
+    func cancelPrewarm(token: UInt64) { renderer.cancelPrewarm(token: token) }
+    func replaceAfterStopTimeout(token: UInt64) { renderer.replaceAfterStopTimeout(token: token) }
+    func retainVoices(_ identifiers: Set<String>) { renderer.retainVoices(identifiers) }
+    func release() { renderer.release() }
 }

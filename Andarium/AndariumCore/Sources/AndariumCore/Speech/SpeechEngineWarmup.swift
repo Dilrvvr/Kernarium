@@ -48,7 +48,7 @@ public final class SpeechEngineWarmup {
 
     private func next() {
         while active == nil, !queue.isEmpty {
-            guard let voice = work.voices.select(queue.removeFirst()) else { continue }
+            guard let voice = work.select(queue.removeFirst()) else { continue }
             let token = work.nextToken()
             guard renderer.prepare(voice: voice, token: token, prewarm: true) != nil else { continue }
             active = (token, now() + Self.timeout)

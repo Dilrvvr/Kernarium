@@ -597,6 +597,45 @@ struct SpeechSessionTests {
         #expect(work.voices.select("en-US") == nil)
     }
 
+    @Test func theFollowedVoiceSpeaksWhileVoiceOverRunsAndTheSystemsVoiceSpeaksOtherwise() throws {
+        let rig = Environment()
+        let limu = SpeechVoice(identifier: "limu", tag: "zh-CN", quality: .standard)
+        let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        rig.voiceList = [FakeSpeechVoices.english, tingting, limu]
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        func speakChinese(_ request: UInt32) throws {
+            try input(.speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic.")), session,
+                      request: request, chunk: 1)
+            try input(.stop, session, request: request, chunk: 0)
+        }
+        try speakChinese(1)
+        work.voices.follow("limu")
+        try speakChinese(2)
+        work.followAllowed = { false }
+        try speakChinese(3)
+        work.followAllowed = { true }
+        try speakChinese(4)
+        #expect(rig.fake.selected.map(\.identifier) == ["tingting", "limu", "tingting", "limu"])
+        #expect(rig.fake.selected.map(\.systemChoice) == [true, false, true, false])
+    }
+
+    @Test func aNewFollowedVoiceWarmsOnBothSynthesizersWithoutDisturbingSpeech() throws {
+        let rig = Environment()
+        let limu = SpeechVoice(identifier: "limu", tag: "zh-CN", quality: .standard)
+        rig.voiceList = [FakeSpeechVoices.english, limu]
+        let work = SpeechHostResources()
+        let session = try paired(rig, work: work)
+        work.voices.follow("limu")
+        try speak(1, session)
+        session.voiceFollowChanged(tag: "zh-CN")
+        // A request is being served, so nothing else renders.
+        #expect(rig.fake.tokens == [1])
+        try input(.stop, session, request: 1, chunk: 0)
+        session.voiceFollowChanged(tag: "zh-CN")
+        #expect(rig.fake.selected.map(\.identifier) == ["english", "limu", "limu"])
+    }
+
     @Test func readerKeepsResourcesUntilItTurnsOff() throws {
         let rig = Environment()
         let session = try paired(rig)

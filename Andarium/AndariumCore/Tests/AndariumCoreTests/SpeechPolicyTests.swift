@@ -86,6 +86,55 @@ struct SpeechPolicyTests {
         #expect(voices.select("zh-HK") == nil)
     }
 
+    @Test func theVoiceAPersonChoseInVoiceOverOutranksOthersForItsOwnLanguageAndScript() {
+        let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        let limu = SpeechVoice(identifier: "limu", tag: "zh-CN", quality: .standard)
+        let meijia = SpeechVoice(identifier: "meijia", tag: "zh-TW", quality: .standard, systemChoice: true)
+        let samantha = SpeechVoice(identifier: "samantha", tag: "en-US", quality: .standard, systemChoice: true)
+        let premium = SpeechVoice(identifier: "premium", tag: "zh-CN", quality: .premium)
+        var voices = SpeechVoices()
+        voices.update([tingting, limu, meijia, samantha, premium])
+        #expect(voices.select("zh-CN") == premium)
+        voices.follow("limu")
+        // Quality, the system's choice and the identifier give way, and the voice speaks as itself.
+        let followed = voices.select("zh-CN")
+        #expect(followed?.identifier == "limu" && followed?.systemChoice == false)
+        voices.follow("tingting")
+        let choice = voices.select("zh-CN")
+        #expect(choice?.identifier == "tingting" && choice?.systemChoice == false)
+        voices.follow("limu")
+        // Another script and another language keep the voices they had.
+        #expect(voices.select("zh-TW") == meijia)
+        #expect(voices.select("en-US") == samantha)
+        #expect(voices.select("zh-CN", following: false) == premium)
+        #expect(voices.select("zh-CN", silentCheck: true) == premium)
+        // The choice survives an inventory change while the voice is installed, and lapses without it.
+        voices.update([premium, limu, tingting])
+        #expect(voices.select("zh-CN")?.identifier == "limu")
+        voices.update([premium, tingting])
+        #expect(voices.select("zh-CN") == premium)
+        voices.update([premium, limu, tingting])
+        voices.follow(nil)
+        #expect(voices.select("zh-CN") == premium)
+    }
+
+    @Test func aFollowedVoiceThatFailsIsSetAsideLikeAnyOther() {
+        let enhanced = SpeechVoice(identifier: "enhanced", tag: "en-US", quality: .enhanced)
+        let samantha = SpeechVoice(identifier: "samantha", tag: "en-US", quality: .standard, systemChoice: true)
+        var voices = SpeechVoices()
+        voices.update([enhanced, samantha])
+        voices.follow("enhanced")
+        #expect(voices.select("en-US")?.identifier == "enhanced")
+        for _ in 0..<3 { _ = voices.missedFirstOutput(enhanced) }
+        #expect(voices.select("en-US") == samantha)
+    }
+
+    @Test func onlyEloquenceIdentifiersAreEloquence() {
+        #expect(SpeechVoice(identifier: "com.apple.eloquence.en-US.Reed", tag: "en-US", quality: .standard).isEloquence)
+        #expect(!SpeechVoice(identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
+                             quality: .standard).isEloquence)
+    }
+
     @Test func systemChoiceOutranksIdentifierOrderOnlyAmongEqualVoices() {
         let eddy = SpeechVoice(identifier: "com.apple.eloquence.en-US.Eddy", tag: "en-US", quality: .standard)
         let samantha = SpeechVoice(identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",

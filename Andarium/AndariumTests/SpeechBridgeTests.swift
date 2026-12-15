@@ -83,6 +83,85 @@ final class SpeechBridgeTests {
         #expect(renderer.tokens == [1])
     }
 
+    @Test func theVoiceAPersonChoseInVoiceOverSpeaksItsLanguageOnlyWhileVoiceOverRuns() async throws {
+        let guest = FakeSpeechGuest()
+        let renderer = FakeSpeechRenderer()
+        renderer.onRender = { [weak renderer] text, _, _ in
+            if text == "1." {
+                renderer?.emit(.pcm(Data([1, 0]), nonSilent: true))
+                renderer?.emit(.finished)
+            }
+        }
+        let work = SpeechHostResources()
+        let notifications = NotificationCenter()
+        let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        let limu = SpeechVoice(identifier: "limu", tag: "zh-CN", quality: .standard)
+        let synth = VoiceOverSynthesizer(chosen: "limu")
+        var running = true
+        let bridge = SpeechBridge(
+            opener: guest, renderer: renderer, work: work, center: notifications, recording: { false },
+            voiceList: { [FakeSpeechVoices.english, tingting, limu] },
+            follow: .init(makeSynthesizer: { synth }, voiceOverRunning: { running }, phoneLanguage: { "zh-CN" },
+                          sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        try await until { work.voices.followed == "limu" }
+        // The guest's own pre-warm already warms the voice that will speak.
+        try peer.send(Frame(generation: generation, body: .prewarm(["zh-CN"])))
+        try await until { renderer.selected.count >= 2 }
+        #expect(Set(renderer.selected.map(\.identifier)) == ["limu"])
+
+        func speakChinese(_ request: UInt32) async throws {
+            try peer.send(Frame(generation: generation, request: request, chunk: 1,
+                                body: .speak(.init(rate: 100, pitch: 100, tag: "zh-CN", text: "Synthetic."))))
+            _ = try await peer.read()
+            try peer.send(Frame(generation: generation, request: request, chunk: 0, body: .stop))
+            _ = try await peer.read()
+        }
+        try await speakChinese(1)
+        #expect(renderer.selected.last?.identifier == "limu" && renderer.selected.last?.systemChoice == false)
+        running = false
+        notifications.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        try await until { work.voices.followed == nil }
+        try await speakChinese(2)
+        #expect(renderer.selected.last?.identifier == "tingting")
+        // The follower never touched the renderer's synthesizers: it renders on its own.
+        #expect(Set(synth.writes.map(\.assistive)) == [true, false])
+    }
+
+    @Test func aRequestForSpeechStopsTheSearchForTheVoiceWithoutDelayingIt() async throws {
+        let guest = FakeSpeechGuest()
+        let renderer = FakeSpeechRenderer()
+        renderer.onRender = { [weak renderer] text, _, _ in
+            if text == "1." {
+                renderer?.emit(.pcm(Data([1, 0]), nonSilent: true))
+                renderer?.emit(.finished)
+            }
+        }
+        let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        let synth = VoiceOverSynthesizer(chosen: "tingting")
+        synth.hold = true
+        let bridge = SpeechBridge(
+            opener: guest, renderer: renderer, recording: { false },
+            voiceList: { [FakeSpeechVoices.english, tingting] },
+            follow: .init(makeSynthesizer: { synth }, voiceOverRunning: { true }, phoneLanguage: { "zh-CN" },
+                          sleep: { _ in }, utterance: VoiceOverSynthesizer.utterance))
+        bridge.setAskable(true)
+        bridge.guestWillStart()
+        defer { bridge.end() }
+        let peer = try await connect(guest)
+        let generation = try await pair(peer)
+        try await until { !synth.writes.isEmpty }
+        let stops = synth.stops
+        try peer.send(Frame(generation: generation, body: .prewarm(["en-US"])))
+        // The request reaches the renderer at once, and the search yields to it.
+        try await until { renderer.tokens.count == 2 && synth.stops > stops }
+        #expect(renderer.selected.map(\.tag) == ["en-US", "en-US"])
+    }
+
     @Test func aBridgeWithoutStartupTagsRendersNothingBeforeTheGuest() async throws {
         let renderer = FakeSpeechRenderer()
         let bridge = SpeechBridge(opener: FakeSpeechGuest(), renderer: renderer, recording: { false },

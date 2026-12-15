@@ -421,8 +421,10 @@ show the end screen and require reopening the app.
   Android's own autosuspend raises no signal and is not covered.
 - **Speech.** An Android release that offers speech protocol version 1 can
   render speech with installed host voices over vsock 5564, speaking each
-  language with the voice the system picks for it. The app sends the
-  synthesized samples back to Android for playback. A new virtual machine
+  language with the voice the system picks for it, or with the voice a
+  person chose in VoiceOver for text in that voice's language. Android's
+  rate stays in charge. The app sends the synthesized samples back to
+  Android for playback. A new virtual machine
   gets that engine as Android's default, once, shortly after a boot, after the
   device's speech check passed and while Android's choice is unset; one set up
   by an earlier version keeps its engine. Speech has no app controls, and

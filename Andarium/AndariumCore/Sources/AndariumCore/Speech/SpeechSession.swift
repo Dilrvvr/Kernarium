@@ -12,6 +12,8 @@ public final class SpeechHostResources {
     fileprivate var hasVoiceInventory = false
     /// The first render of a launch loads the speech engine, which takes longer than the ones after it.
     public internal(set) var engineLoaded = false
+    /// Whether the voice a person chose in VoiceOver still applies: it does only while VoiceOver runs.
+    public var followAllowed: @MainActor () -> Bool = { true }
     private var holds: [SpeechProtocol.Unavailable] = []
     public private(set) var memoryUntil: TimeInterval?
     private var lastToken: UInt64 = 0
@@ -23,6 +25,8 @@ public final class SpeechHostResources {
         voices.update(list)
         renderer.retainVoices(Set(voices.eligible.map(\.identifier)))
     }
+
+    func select(_ tag: String) -> SpeechVoice? { voices.select(tag, following: followAllowed()) }
 
     func nextToken() -> UInt64 {
         lastToken += 1
@@ -360,7 +364,7 @@ public final class SpeechSession {
 
     private func submit(_ admission: Admission, canRetry: Bool) {
         let id = admission.id
-        guard let voice = work.voices.select(admission.tag) else { refuse(.noVoice, id: id); return }
+        guard let voice = work.select(admission.tag) else { refuse(.noVoice, id: id); return }
         let token = work.nextToken()
         guard let start = env.renderer.prepare(voice: voice, token: token, prewarm: false) else {
             if canRetry {
@@ -401,7 +405,7 @@ public final class SpeechSession {
         guard prewarm == nil, active == nil, awaitingVoice == nil, isAvailable else { return }
         while !queuedPrewarm.isEmpty {
             let tag = queuedPrewarm.removeFirst()
-            guard let voice = work.voices.select(tag) else { continue }
+            guard let voice = work.select(tag) else { continue }
             let token = work.nextToken()
             guard env.renderer.prepare(voice: voice, token: token, prewarm: true) != nil else { continue }
             prewarm = (token, env.now + (work.engineLoaded ? Self.prewarmTimeout : Self.firstPrewarmTimeout), tag)
@@ -421,6 +425,13 @@ public final class SpeechSession {
         usedTags.removeAll { $0 == tag }
         usedTags.insert(tag, at: 0)
         if usedTags.count > Self.usedTagLimit { usedTags.removeLast() }
+    }
+
+    /// The voice for a language changed under the guest, so the new voice warms before a request needs it.
+    public func voiceFollowChanged(tag: String) {
+        guard prewarm == nil, active == nil, awaitingVoice == nil, isAvailable else { return }
+        queuedPrewarm = Self.bothSlots([tag])
+        startPrewarm()
     }
 
     private func cancelPrewarm() {

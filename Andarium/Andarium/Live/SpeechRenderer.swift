@@ -66,11 +66,13 @@ final class SpeechRenderer: SpeechRendering {
          makeSynthesizer: (@MainActor () -> any SpeechSynthesizing)? = nil) {
         self.alternate = alternate
         self.now = now
-        self.makeSynthesizer = makeSynthesizer ?? {
-            let synth = AVSpeechSynthesizer()
-            Self.configureAudioSession(onMac: onMac) { synth.usesApplicationAudioSession = $0 }
-            return synth
-        }
+        self.makeSynthesizer = makeSynthesizer ?? { Self.makeDefaultSynthesizer(onMac: onMac) }
+    }
+
+    static func makeDefaultSynthesizer(onMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac) -> any SpeechSynthesizing {
+        let synth = AVSpeechSynthesizer()
+        configureAudioSession(onMac: onMac) { synth.usesApplicationAudioSession = $0 }
+        return synth
     }
 
     nonisolated static func availableVoices() -> [SpeechVoice] {
