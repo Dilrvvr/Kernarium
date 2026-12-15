@@ -240,8 +240,8 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   - With `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`, a DRM file whose Virgl context
     names no rings has its own fence timeline for its `EXECBUFFER` fences, so
     a client's fence is not signalled with, or after, another client's earlier
-    one; an implicit wait on another file's fence happens in the ioctl, and a
-    Venus context keeps its rings
+    one; a submission that takes another file's fence as an input waits for it
+    in the ioctl, and a Venus context keeps its rings
     ([`gpu/README.md`](gpu/README.md#virgl-fence-timelines-virtio_gpu_f_uml_virgl_ctx_fence);
     `guest-virtgpu-fence-timeline`).
   - Pre-context handles attach on context creation; the primary plane accepts
