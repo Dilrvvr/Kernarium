@@ -589,22 +589,26 @@ struct SessionSettingsSheet: View {
     }
 
     /// Under Access, who can connect with the choice made: nothing asks before a connection in
-    /// Recovery. The warning of the local network is orange, with its sign; the sign is the
-    /// sentence's first baseline and says nothing more to VoiceOver.
+    /// Recovery. The warning of the local network has an orange sign and its sentence in the text
+    /// colour (orange text is too faint on the row); the sign is the sentence's first baseline and
+    /// says nothing more to VoiceOver.
     private func recoveryAdbWho(_ scope: AdbBindScope) -> some View {
         let network = scope == .allInterfaces
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: network ? "exclamationmark.triangle.fill" : "info.circle")
+                .foregroundStyle(network ? Color.orange : Color.secondary)
                 .accessibilityHidden(true)
-            if network {
-                Text("Any device on your network can connect without confirmation.")
-            } else {
-                Text("A computer over USB or an app on this device can connect without confirmation.")
+            Group {
+                if network {
+                    Text("Any device on your network can connect without confirmation.")
+                } else {
+                    Text("A computer over USB or an app on this device can connect without confirmation.")
+                }
             }
+            .foregroundStyle(network ? Color.primary : Color.secondary)
             Spacer(minLength: 0)
         }
         .font(.subheadline)
-        .foregroundStyle(network ? Color.orange : Color.secondary)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("settings-recovery-adb-who")
