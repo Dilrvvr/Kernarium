@@ -8,13 +8,7 @@ repository or a recorded command list.
 
 from __future__ import annotations
 
-import re
-import select
-
-__import__("sys").dont_write_bytecode = True
-
 import calendar
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
 import errno
@@ -24,19 +18,23 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+import re
+import select
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
-from threading import Event, local
 import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event, local
 from unittest import mock
 
+__import__("sys").dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 PRODUCER = "tools/rootfs/steam-x86_64"
@@ -49,11 +47,11 @@ sys.path.insert(0, str(ROOT / PRODUCER))
 sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arch_repo  # noqa: E402
-from arch_archive_fixture import FakeArchive, sha  # noqa: E402
-from arch_list_fixture import desc, write_list  # noqa: E402
 import kernarium_markers  # noqa: E402
 import patch_series  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
+from arch_archive_fixture import FakeArchive, sha  # noqa: E402
+from arch_list_fixture import desc, write_list  # noqa: E402
 
 
 def load_tool(name: str, relative: str):

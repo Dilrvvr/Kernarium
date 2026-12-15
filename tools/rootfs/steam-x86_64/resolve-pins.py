@@ -16,19 +16,19 @@ them.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import csv
 import datetime
 import json
 import lzma
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+__import__("sys").dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arch_repo  # noqa: E402

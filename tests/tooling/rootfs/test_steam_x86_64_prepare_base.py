@@ -9,19 +9,18 @@ pacman is run and with what, what the sealed archives hold, and when a kept root
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import hashlib
 import io
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from pathlib import Path
 
+__import__("sys").dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "tools/rootfs/steam-x86_64/prepare-base.sh"
