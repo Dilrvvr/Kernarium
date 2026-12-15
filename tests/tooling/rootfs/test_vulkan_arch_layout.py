@@ -289,6 +289,47 @@ class ArchProfile(unittest.TestCase):
             ["--source", "s", "--receipt", "r", "--root", "t"]).layout)
 
 
+class LoaderCache(unittest.TestCase):
+    """The Vulkan-Loader configure cache that the stage check reads."""
+
+    HEADERS = Path("/graphics/work/stage/vulkan-headers")
+
+    def cache(self, libdir_entry: str) -> str:
+        return "\n".join((
+            "BUILD_TESTS:BOOL=OFF",
+            "CMAKE_BUILD_TYPE:STRING=Release",
+            libdir_entry,
+            "CMAKE_INSTALL_PREFIX:PATH=/usr",
+            "UPDATE_DEPS:BOOL=OFF",
+            f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={self.HEADERS}",
+        )) + "\n"
+
+    def missing(self, layout: str, libdir_entry: str) -> str | None:
+        profile = sealer.architecture_profile("amd64", layout)
+        return sealer.loader_cache_missing(self.cache(libdir_entry), profile, self.HEADERS)
+
+    def test_a_typed_or_an_untyped_command_line_value_is_recorded(self) -> None:
+        for layout, libdir in (("arch", "lib"), ("debian", f"lib/{TRIPLET}")):
+            for kind in ("PATH", "UNINITIALIZED"):
+                with self.subTest(layout=layout, kind=kind):
+                    self.assertIsNone(self.missing(layout, f"CMAKE_INSTALL_LIBDIR:{kind}={libdir}"))
+
+    def test_another_library_directory_is_refused(self) -> None:
+        self.assertEqual(self.missing("arch", f"CMAKE_INSTALL_LIBDIR:PATH=lib/{TRIPLET}"),
+                         "CMAKE_INSTALL_LIBDIR:PATH=lib")
+        self.assertEqual(self.missing("arch", "CMAKE_INSTALL_LIBDIR:PATH=lib64"),
+                         "CMAKE_INSTALL_LIBDIR:PATH=lib")
+        self.assertEqual(self.missing("debian", "CMAKE_INSTALL_LIBDIR:PATH=lib"),
+                         f"CMAKE_INSTALL_LIBDIR:PATH=lib/{TRIPLET}")
+
+    def test_a_missing_option_is_named(self) -> None:
+        profile = sealer.architecture_profile("amd64", "arch")
+        cache = self.cache("CMAKE_INSTALL_LIBDIR:UNINITIALIZED=lib").replace(
+            "UPDATE_DEPS:BOOL=OFF\n", "")
+        self.assertEqual(sealer.loader_cache_missing(cache, profile, self.HEADERS),
+                         "UPDATE_DEPS:BOOL=OFF")
+
+
 class ToolchainRecord(unittest.TestCase):
     def record(self, layout: str | None, os_release: str) -> dict[str, str]:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -702,6 +702,30 @@ class RuntimeStages(NamedTuple):
     loader_build_id: str
 
 
+def loader_cache_missing(
+    cache: str, profile: dict[str, Any], headers_install: Path
+) -> str | None:
+    """The first Vulkan-Loader option that the CMake cache does not record."""
+    lines = set(cache.splitlines())
+    libdir = profile["libdir"]
+    for alternatives in (
+        ("BUILD_TESTS:BOOL=OFF",),
+        ("CMAKE_BUILD_TYPE:STRING=Release",),
+        # GNUInstallDirs retypes the command-line value to PATH for some
+        # directories only; an untyped -D leaves it UNINITIALIZED.
+        (
+            f"CMAKE_INSTALL_LIBDIR:PATH={libdir}",
+            f"CMAKE_INSTALL_LIBDIR:UNINITIALIZED={libdir}",
+        ),
+        ("CMAKE_INSTALL_PREFIX:PATH=/usr",),
+        ("UPDATE_DEPS:BOOL=OFF",),
+        (f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={headers_install}",),
+    ):
+        if not lines.intersection(alternatives):
+            return alternatives[0]
+    return None
+
+
 def verify_runtime_stages(
     work_root: Path,
     headers_tree: Path,
@@ -742,16 +766,9 @@ def verify_runtime_stages(
     loader_cache = (loader_build_root / "CMakeCache.txt").read_text(
         encoding="utf-8"
     )
-    for exact in (
-        "BUILD_TESTS:BOOL=OFF",
-        "CMAKE_BUILD_TYPE:STRING=Release",
-        f"CMAKE_INSTALL_LIBDIR:PATH={profile['libdir']}",
-        "CMAKE_INSTALL_PREFIX:PATH=/usr",
-        "UPDATE_DEPS:BOOL=OFF",
-        f"VULKAN_HEADERS_INSTALL_DIR:UNINITIALIZED={headers_install}",
-    ):
-        if exact not in loader_cache:
-            fail(f"Vulkan-Loader configuration cache lacks {exact}")
+    missing = loader_cache_missing(loader_cache, profile, headers_install)
+    if missing:
+        fail(f"Vulkan-Loader configuration cache lacks {missing}")
     loader_inventory = {
         path.relative_to(loader_stage).as_posix()
         for path in loader_stage.rglob("*")
