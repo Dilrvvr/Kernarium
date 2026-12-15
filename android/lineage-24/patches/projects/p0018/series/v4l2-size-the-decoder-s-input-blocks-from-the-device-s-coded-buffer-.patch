@@ -292,7 +292,7 @@ index d6f38114093a185430a5b64389c08c8764193b42..3835e0fbc7e5b390a6aa1f3ab7ec2b6f
                                                           ::base::Unretained(this)),
                                     ::base::BindRepeating(&V4L2DecodeComponent::onOutputFrameReady,
 diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
-index 83fad685e1cd020046159a7ee54f6605c593c0e4..e2752f2f978f14ef8b72a1fbacaae7fddd943b93 100644
+index 1361108c504645239766ac5ccb08fa7b0727d525..fb674dad71e51eea7effd540405283ba477d46d0 100644
 --- a/v4l2/V4L2Decoder.cpp
 +++ b/v4l2/V4L2Decoder.cpp
 @@ -69,13 +69,13 @@ bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec
@@ -422,7 +422,7 @@ index 0f9c4a19c2c8661ffa78b71a6810f64461448cd1..fccc79ca30abfe299d631a4d463ac3ba
  SupportedCapabilities V4L2Device::queryEncodingCapabilities(VideoCodec codec) {
      SupportedCapabilities caps;
 diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
-index 3a35831e9e86fcaa7edd51202e47429cefda64c3..0e5b61ed774ecb0988418e1ce000f0099e9e089b 100644
+index 598dd354c44d985879f2ad6f810bf2f0ac82009e..cb90dc694a55595c721a0b8a8bd2840631c77673 100644
 --- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
 +++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
 @@ -40,8 +40,9 @@ class V4L2Decoder : public VideoDecoder {
