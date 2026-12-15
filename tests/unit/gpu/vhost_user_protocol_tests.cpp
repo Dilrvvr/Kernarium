@@ -1228,9 +1228,27 @@ public:
     /* The device asks to be told when the gate closes. */
     void wantsNotice(bool wanted) { wantsNotice_ = wanted; }
     [[nodiscard]] bool wantsHoldNotice() const noexcept override { return wantsNotice_; }
-    void holdBegun() noexcept override
+    [[nodiscard]] bool holdBegun(
+        std::chrono::steady_clock::time_point deadline) noexcept override
     {
         holdsBegun_.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::lock_guard lock(mutex_);
+            noticeDeadlines_.push_back(deadline);
+        }
+        const auto delay = noticeDelay_.load(std::memory_order_acquire);
+        if (delay.count() != 0)
+            std::this_thread::sleep_for(delay);
+        return noticeSettles_.load(std::memory_order_acquire);
+    }
+    /* What the device reports to the closing: whether it settled what it had
+     * in flight, and how long that takes it. */
+    void noticeSettles(bool settles) { noticeSettles_.store(settles, std::memory_order_release); }
+    void noticeTakes(std::chrono::milliseconds delay) { noticeDelay_.store(delay, std::memory_order_release); }
+    [[nodiscard]] std::vector<std::chrono::steady_clock::time_point> noticeDeadlines() const
+    {
+        std::lock_guard lock(mutex_);
+        return noticeDeadlines_;
     }
     [[nodiscard]] unsigned holdsBegun() const noexcept
     {
@@ -1291,6 +1309,9 @@ private:
     std::vector<unsigned> noticesAtOffers_;
     bool wantsNotice_ {};
     std::atomic_uint holdsBegun_ {};
+    std::atomic_bool noticeSettles_ {true};
+    std::atomic<std::chrono::milliseconds> noticeDelay_ {std::chrono::milliseconds {0}};
+    std::vector<std::chrono::steady_clock::time_point> noticeDeadlines_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<std::uint8_t> calls_;
@@ -1912,6 +1933,75 @@ void aDeviceIsToldOfEachClosingOnlyWhenItAsks()
             gate->release();
         });
     }
+}
+
+/* A closing the device asked to be told of is not done until the device has
+ * settled what it had in flight, on the server's thread, within the hold's
+ * budget: the hold returns when the device says so, false when it says it
+ * could not, and false at the budget when it is still at it. The device is
+ * given the hold's own deadline.
+ * Mutant: the gate counts a closing done once no call is running, or the
+ * server does not report what the device said, or gives it no deadline. */
+void aHoldWaitsForTheDevicesNotice()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->wantsNotice(true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {0};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        (void)channels;
+
+        /* The device takes its time, and the hold waits for it. */
+        recorder->noticeTakes(std::chrono::milliseconds {200});
+        auto began = std::chrono::steady_clock::now();
+        require(gate->hold(std::chrono::seconds {20}),
+                "the hold gave up on a device that settled");
+        require(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds {190},
+                "the hold was done before the device had settled");
+        require(recorder->holdsBegun() == 1);
+        {
+            const auto deadlines = recorder->noticeDeadlines();
+            require(deadlines.size() == 1 && deadlines.front() > began &&
+                        deadlines.front() <= began + std::chrono::seconds {21},
+                    "the device was not given the hold's deadline");
+        }
+        gate->release();
+
+        /* A device that could not settle makes the hold say so. */
+        recorder->noticeTakes(std::chrono::milliseconds {0});
+        recorder->noticeSettles(false);
+        require(!gate->hold(std::chrono::seconds {20}),
+                "a device that could not settle was taken for settled");
+        require(recorder->holdsBegun() == 2);
+        gate->release();
+
+        /* One still at it when the budget ends. */
+        recorder->noticeSettles(true);
+        recorder->noticeTakes(std::chrono::milliseconds {600});
+        began = std::chrono::steady_clock::now();
+        require(!gate->hold(std::chrono::milliseconds {100}),
+                "a hold was done while the device was still settling");
+        require(std::chrono::steady_clock::now() - began < std::chrono::milliseconds {550},
+                "the hold waited past its budget");
+        awaitCondition([&] { return recorder->holdsBegun() == 3; });
+        gate->release();
+        /* Its late answer, after the release, is no answer to the next closing:
+         * the hold that follows waits for the device's own. */
+        recorder->noticeTakes(std::chrono::milliseconds {400});
+        began = std::chrono::steady_clock::now();
+        require(gate->hold(std::chrono::seconds {20}));
+        require(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds {750},
+                "a late notice of an earlier closing settled the next");
+        require(recorder->holdsBegun() == 4);
+        gate->release();
+    });
 }
 
 /* A front end that publishes one chain in every available entry of a ring,
@@ -3495,6 +3585,7 @@ void runVhostUserProtocolTests()
     aRestartedRingHasNoParkedListBehindIt();
     aGateWakesTheServerAtAClosingOnlyWhenAsked();
     aDeviceIsToldOfEachClosingOnlyWhenItAsks();
+    aHoldWaitsForTheDevicesNotice();
     aRingParksNoMoreThanItsSize();
     aRingParksNoMoreBytesThanItsBound();
     aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered();

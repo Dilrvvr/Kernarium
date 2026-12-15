@@ -63,6 +63,17 @@ on its timeline is still pending is held the same way, so an answer never
 passes an older one; an answer held this way never asks the renderer. A Venus
 fence keeps the queue gate either way.
 
+## Holding the host's GPU still
+
+The host holds the GPU still for a suspended or backgrounded app in three
+steps: the gate stops admitting requests, the deferred fences complete, and
+the renderer quiesces, which waits for every GL context to submit and finish
+what it queued, within the hold's own deadline. A hold that has not drained
+by then reports that the host is not quiet. A device reset quiesces the
+renderer the same way before it releases a resource, so no context's queue
+reads memory that has gone. The gate asks the device (`holdBegun`) once for
+each hold on a served connection and the hold waits for the answer.
+
 ## Colour description
 
 The device always offers `VIRTIO_GPU_F_UML_COLOR`

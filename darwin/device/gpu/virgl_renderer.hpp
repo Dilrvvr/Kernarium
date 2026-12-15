@@ -282,6 +282,13 @@ public:
      * (ContextIdleTracker::fencesAnswered). Calls nothing of the host's GPU. */
     void noteFencesAnswered() noexcept;
 
+    /* Waits up to `timeout` for the work of every guest GL context to have
+     * reached the host GPU and finished, including what a context's driver
+     * thread has queued and not yet submitted. 0 when nothing is left,
+     * ETIMEDOUT when something is. Submits nothing; the thread that drives
+     * the renderer calls it. */
+    [[nodiscard]] int quiesce(std::chrono::milliseconds timeout) noexcept;
+
 private:
     static void* createGlContext(
         void* cookie,

@@ -198,6 +198,13 @@ public:
     /* A renderer that keeps no account of outstanding fences has nothing to
      * forget. */
     virtual void noteFencesAnswered() noexcept {}
+    /* A renderer with no work of its own on other threads is always quiet:
+     * 0, or ETIMEDOUT when work is still in flight after `timeout`. */
+    [[nodiscard]] virtual int quiesce(
+        std::chrono::milliseconds /* timeout */) noexcept
+    {
+        return 0;
+    }
     [[nodiscard]] virtual int contextFenceStatus(
         std::uint32_t contextId,
         std::uint32_t ringIndex,

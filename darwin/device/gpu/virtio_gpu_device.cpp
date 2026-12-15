@@ -36,6 +36,11 @@
 namespace uml::gpu {
 namespace {
 
+/* How long a reset waits for the guest contexts' work to leave the host GPU
+ * before it releases their resources: a driver that does not finish in that
+ * time is stuck, not slow. */
+constexpr std::chrono::milliseconds resetQuiesceTimeout {10'000};
+
 [[nodiscard]] constexpr std::uint64_t alignHostVisibleSize(
     std::uint64_t size) noexcept
 {
@@ -1295,6 +1300,17 @@ void VirtioGpuDevice::reset() noexcept
     clearedMemoryGeneration_ = 0;
     memoryEventsRaised_ = 0;
     releaseBlobScanout();
+    /* A context's driver thread may still be reading what a resource keeps
+     * on the host, which the unrefs below release and the destruction of the
+     * contexts only follows. Let that work finish first, as long as a stuck
+     * driver is worth waiting for. */
+    if (!quiesceRenderer(resetQuiesceTimeout)) {
+        std::fprintf(
+            stderr,
+            "GPU reset: guest contexts still had work on the host GPU after "
+            "%lld ms; releasing their resources anyway\n",
+            static_cast<long long>(resetQuiesceTimeout.count()));
+    }
     for (auto& [resourceId, resource] : virglResources_) {
         if (!resource.vectors.empty())
             UML_GPU_RENDERER.detachBacking(resourceId);
@@ -2219,6 +2235,12 @@ void VirtioGpuDevice::trimIdleContexts() noexcept
 void VirtioGpuDevice::noteFencesAnswered() noexcept
 {
     UML_GPU_RENDERER.noteFencesAnswered();
+}
+
+bool VirtioGpuDevice::quiesceRenderer(
+    std::chrono::milliseconds timeout) noexcept
+{
+    return UML_GPU_RENDERER.quiesce(timeout) == 0;
 }
 
 int VirtioGpuDevice::contextFenceStatus(

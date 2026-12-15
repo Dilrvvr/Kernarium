@@ -163,11 +163,24 @@ public:
     {
         return calls_.load(std::memory_order_acquire);
     }
+    /* What the renderer answers when asked to settle the work of its contexts
+     * (a hold, or a reset): 0, or ETIMEDOUT, after `delay`. */
+    void setQuiesce(int result, std::chrono::milliseconds delay = {})
+    {
+        quiesceResult_.store(result, std::memory_order_release);
+        quiesceDelay_.store(delay.count(), std::memory_order_release);
+    }
+    /* The time each of those calls was given. */
+    [[nodiscard]] std::vector<std::chrono::milliseconds> quiesceTimeouts() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return quiesceTimeouts_;
+    }
     /* What the device did on the renderer, in order, one entry for each of the
      * creations, submissions, releases and attachments: "createContext 3",
      * "submit 3", "createResource3d 11", "unref 11", "attachResource 3 11",
      * "detachResource 3 11", "attachBacking 11", "detachBacking 11",
-     * "destroyContext 3", "transfer 11", "fence 3". */
+     * "destroyContext 3", "transfer 11", "fence 3", "quiesce". */
     [[nodiscard]] std::vector<std::string> events() const
     {
         const std::lock_guard lock {logMutex_};
@@ -566,6 +579,20 @@ public:
         touch();
         record("unref " + std::to_string(resourceId));
     }
+    [[nodiscard]] int quiesce(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        touch();
+        record("quiesce");
+        {
+            const std::lock_guard lock {logMutex_};
+            quiesceTimeouts_.push_back(timeout);
+        }
+        const auto delay = quiesceDelay_.load(std::memory_order_acquire);
+        if (delay != 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds {delay});
+        return quiesceResult_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] int attachBacking(
         std::uint32_t resourceId, std::span<iovec> vectors) noexcept override
     {
@@ -655,6 +682,9 @@ private:
     std::atomic_uint submissions_ {};
     std::atomic_uint retirementsRead_ {};
     std::atomic<std::int64_t> submitDelay_ {};
+    std::atomic<int> quiesceResult_ {};
+    std::atomic<std::int64_t> quiesceDelay_ {};
+    std::vector<std::chrono::milliseconds> quiesceTimeouts_;
     mutable std::mutex logMutex_;
     std::size_t fencesCreated_ {};
     Clock::time_point lastFenceCreated_;

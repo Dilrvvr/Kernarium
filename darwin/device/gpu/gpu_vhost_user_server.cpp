@@ -597,8 +597,12 @@ public:
      * readback or compute data for it), and a layer the job was to draw that
      * iOS dropped stays missing until the guest draws it again. Host memory is
      * safe: the commands that end what the job uses are kept and run after
-     * it, and the host's GPU is idle again when the gate opens. */
-    void holdBegun() noexcept override
+     * it. The job is waited for, with whatever the contexts' driver threads
+     * had queued, within the time the hold has: nothing of the guest's
+     * reaches the host's GPU after the hold is done, and one that cannot be
+     * waited for makes the hold report that it is not. */
+    [[nodiscard]] bool holdBegun(
+        std::chrono::steady_clock::time_point deadline) noexcept override
     {
         const ScopedGraphicsCall call(
             waitFiguresOfGpu(), GraphicsActivity::hold);
@@ -615,7 +619,16 @@ public:
          * owes runs once the gate opens, as the event source is not read
          * before that. */
         gpu_.noteFencesAnswered();
+        /* What the guest's contexts handed to their driver threads has not
+         * all reached the host GPU, and no call of the device is running
+         * that would show it: the hold is not quiet until it has, or says
+         * so when the time it has runs out. */
+        const auto now = std::chrono::steady_clock::now();
+        const bool settled = gpu_.quiesceRenderer(
+            std::chrono::ceil<std::chrono::milliseconds>(
+                std::max(deadline - now, std::chrono::steady_clock::duration::zero())));
         armIdleTrimTimer();
+        return settled;
     }
 
     [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override

@@ -298,6 +298,10 @@ public:
     /* Every held fence has been answered without the renderer, so the idle
      * trim stops waiting for them (VirglRenderer::noteFencesAnswered). */
     void noteFencesAnswered() noexcept;
+    /* Waits up to `timeout` until nothing the guest's contexts started is
+     * still on its way to the host GPU, or running on it. Whether that
+     * happened. The thread that drives the renderer calls it. */
+    [[nodiscard]] bool quiesceRenderer(std::chrono::milliseconds timeout) noexcept;
     [[nodiscard]] int contextFenceStatus(
         const DeferredFence& fence) noexcept;
     [[nodiscard]] std::optional<SharedMemoryAction>

@@ -1396,6 +1396,18 @@ void VirglRenderer::noteFencesAnswered() noexcept
     }
 }
 
+int VirglRenderer::quiesce(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0)
+        return EIO;
+    return result;
+}
+
 void VirglRenderer::noteResourceReleased() noexcept
 {
     try {

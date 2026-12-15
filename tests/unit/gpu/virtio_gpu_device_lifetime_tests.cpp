@@ -586,6 +586,16 @@ public:
         ++unrefResourceCount;
     }
 
+    [[nodiscard]] int quiesce(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++quiesceCount;
+        quiesceTimeouts.push_back(timeout);
+        unrefsAtQuiesce = unrefResourceCount;
+        destroysAtQuiesce = destroyContextCount;
+        return quiesceResult;
+    }
+
     [[nodiscard]] std::uint64_t resourceStorageBytes(
         std::uint32_t) noexcept override
     {
@@ -694,6 +704,13 @@ public:
     unsigned createContextCount {};
     std::uint32_t lastContextFlags {};
     unsigned destroyContextCount {};
+    /* The renderer's settling of the contexts' work: how often it was asked,
+     * for how long, what had been released by then, and its answer. */
+    unsigned quiesceCount {};
+    std::vector<std::chrono::milliseconds> quiesceTimeouts;
+    unsigned unrefsAtQuiesce {};
+    unsigned destroysAtQuiesce {};
+    int quiesceResult {};
     unsigned submitCount {};
     unsigned createResourceCount {};
     unsigned transferCount {};
@@ -2749,6 +2766,47 @@ void resetRetiresEachExternalOwnerExactlyOnce()
     requireOk(device, requestBytes(first));
 }
 
+/* The renderer's contexts may still be reading what a resource keeps on the
+ * host (their driver threads run behind the guest's calls), and the reset
+ * releases the resources and then the contexts: it waits for that work first,
+ * for a bounded time, and goes on when the work does not finish.
+ * Mutant: the reset settles after the releases, or not at all, or waits
+ * without a bound. */
+void resetLetsTheContextsWorkFinishBeforeReleasingResources()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    const auto context = createContext(811);
+    const auto first = create3d(812);
+    requireOk(device, requestBytes(context));
+    requireOk(device, requestBytes(first));
+
+    device.reset();
+    require(dependencies.quiesceCount == 1);
+    require(dependencies.unrefsAtQuiesce == 0 && dependencies.destroysAtQuiesce == 0,
+            "the reset released the contexts' resources before their work "
+            "was settled");
+    require(dependencies.unrefResourceCount == 1 &&
+                dependencies.destroyContextCount == 1);
+    require(dependencies.quiesceTimeouts.front() > std::chrono::seconds {1} &&
+                dependencies.quiesceTimeouts.front() <= std::chrono::seconds {60},
+            "the wait for the contexts' work has no sensible bound");
+
+    /* Work that does not finish does not keep the guest's resources: the
+     * reset goes on and says so. */
+    dependencies.quiesceResult = ETIMEDOUT;
+    requireOk(device, requestBytes(context));
+    requireOk(device, requestBytes(first));
+    device.reset();
+    require(dependencies.quiesceCount == 2);
+    require(dependencies.unrefResourceCount == 2 &&
+                dependencies.destroyContextCount == 2 &&
+                dependencies.resources.empty() && dependencies.contexts.empty(),
+            "a renderer that did not settle kept the reset from releasing");
+}
+
 void resetIsPristineAndAllocationRetryIsAtomic()
 {
     FakeGpuDependencies dependencies;
@@ -4698,6 +4756,7 @@ int main()
     deferredCommandsAllocateBeforeTheDeviceCommits();
     theFenceTimerKeepsItsKnote();
     resetRetiresEachExternalOwnerExactlyOnce();
+    resetLetsTheContextsWorkFinishBeforeReleasingResources();
     resetIsPristineAndAllocationRetryIsAtomic();
     rendererBackingAttachIsRetryableAfterAllocationFailure();
     backingRangesAndAttachStateAreValidated();
