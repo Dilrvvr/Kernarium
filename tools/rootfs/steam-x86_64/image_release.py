@@ -500,8 +500,9 @@ def parse_audit(receipt: dict) -> dict:
     require_integer(inventory["binaries"], "audit binaries", minimum=1)
     require_string(receipt["extractor"], "audit extractor")
     if schema == AUDIT_SCHEMA:
-        components = require_exact_keys(receipt["direct_licences"], licences.DIRECT_COMPONENTS,
-                                        "audit direct licences")
+        carried = receipt["direct_licences"]
+        legacy = licences.LEGACY_COMPONENTS & carried.keys() if isinstance(carried, dict) else frozenset()
+        components = require_exact_keys(carried, licences.DIRECT_COMPONENTS | legacy, "audit direct licences")
         for name, component in components.items():
             require_exact_keys(component, {"version", "licences", "notice_sha256"}, f"audit licence for {name}")
             require_string(component["version"], f"audit licence version for {name}")

@@ -54,6 +54,10 @@ Deckarium image release (--deckarium-image):
 Kernel bundle (--kernel android|arm64|x86_64):
   - the tracked final tree of the line (UML_KERNEL_FINAL_TREE) equals the one
     the accepted descriptor records, which is every patch of the series;
+  - the descriptor's host/kernel ABI version and fingerprint equal the tracked
+    kernel/common/abi/identity.env. A bundle accepted for another ABI fails,
+    whatever the decision: the archive's host would pair with a kernel that
+    speaks another bridge;
   - with --app, the kernel in the packaged runtime framework is the kernel the
     descriptor names (the release in its Linux banner), the framework's
     Info.plist records that release, which the applications show, its banner
@@ -119,8 +123,9 @@ a build setting or an environment value, names the release IDs (space or comma
 separated) of the artifacts whose pending changes that decision covers. A
 decision that names another release ID, or the ID of a release that is current,
 covers nothing, so it cannot carry over to a later release. A dirty input, a
-staged or packaged artifact that is not the accepted one and a kernel that is
-not the descriptor's are never covered.
+staged or packaged artifact that is not the accepted one, a kernel that is
+not the descriptor's and a kernel accepted for another host/kernel ABI are
+never covered.
 
 Deckarium runs it for every archive. Andarium runs it for Release archives.
 """
@@ -242,6 +247,16 @@ KERNELS = {
         "framework": "KRuntime_X86_64_6_18_4K",
     },
 }
+
+
+# The host/kernel ABI the tree is at and the one an accepted kernel bundle was built for. A
+# bundle accepted for another is an error no decision covers: the archive would pair a host
+# with a kernel that speaks another bridge.
+ABI_IDENTITY = "kernel/common/abi/identity.env"
+ABI_FIELDS = (
+    ("version", "UML_KERNEL_ARTIFACT_ABI_VERSION", "DARWIN_UML_ABI_VERSION"),
+    ("fingerprint", "UML_KERNEL_ARTIFACT_ABI_FINGERPRINT", "DARWIN_UML_ABI_FINGERPRINT"),
+)
 
 
 class Report:
@@ -1423,12 +1438,31 @@ def check_kernel(repo, report, name, app):
         accepted_tree = descriptor["UML_KERNEL_ARTIFACT_FINAL_TREE"]
         accepted_release = descriptor["UML_KERNEL_ARTIFACT_RELEASE"]
         tracked_tree = metadata["UML_KERNEL_FINAL_TREE"]
+        identity = contract_checks.parse_assignments(repo / ABI_IDENTITY)
+        abi = [
+            (what, descriptor[recorded], identity[tracked])
+            for what, recorded, tracked in ABI_FIELDS
+        ]
     except (ValueError, KeyError) as error:
         report.error(
-            f"the {name} kernel descriptor or its tracked metadata is unreadable", str(error)
+            f"the {name} kernel descriptor, its tracked metadata or the tracked ABI identity "
+            "is unreadable",
+            str(error),
         )
         return
     label = f"the {name} kernel bundle {release_id}"
+
+    differing = [(what, built, tracked) for what, built, tracked in abi if built != tracked]
+    if differing:
+        report.error(
+            f"{label} was built for another host/kernel ABI than this tree's",
+            *(
+                f"ABI {what}: {built} accepted, {tracked} in {ABI_IDENTITY}"
+                for what, built, tracked in differing
+            ),
+            "build and accept the kernel bundle again for the tracked ABI; "
+            f"no {DECISION_ENV} covers it",
+        )
 
     if tracked_tree != accepted_tree:
         details = [
@@ -1695,6 +1729,7 @@ def main(argv=None):
         covered += [
             kernel["descriptor"],
             kernel["metadata"],
+            ABI_IDENTITY,
             *kernel["series"],
             *kernel["fragments"],
         ]

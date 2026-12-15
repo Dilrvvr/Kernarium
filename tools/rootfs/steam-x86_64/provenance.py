@@ -54,7 +54,7 @@ def consumed_inputs(repository: Path, listed: Path) -> dict[str, str]:
 def settled_inputs(repository: Path, listed: Path, sampled: dict[str, str]) -> dict[str, str]:
     """The inputs as they are now, which must be the ones sampled before the build copied any of them.
 
-    The build copies sources into its roots (the overlay, the splash renderer, the VA-API backend)
+    The build copies sources into its roots (the overlay, the relay, the VA-API backend)
     long before it writes this record. An input that is not the sampled one now was changed during
     the build, so the record would describe sources the image was not built from.
     """

@@ -6,8 +6,10 @@ A device guest is Andarium on a connected iOS device, started with a test
 guest of its own (never the ordinary virtual machine) by the harness settings
 of tests/integration/support/andarium.py. The campaign's worker holds the
 device lease for as long as it runs, checks before every guest that the device
-is unlocked, has a free report slot and is at thermal state nominal, launches
-the installed build, reaches the guest's adbd through a loopback tunnel on the
+is unlocked, has a free report slot and is at thermal state nominal (after a
+guest ended, held without a break for NOMINAL_HOLD_SECONDS, and read nominal
+again as the launch is prepared, or held again), launches the
+installed build, reaches the guest's adbd through a loopback tunnel on the
 shared adb server, and ends the guest with its test guest erased on every path.
 A row the device cannot take is NOT RUN, with the reason (DeviceUnavailable).
 
@@ -53,6 +55,10 @@ THERMAL_STATES = ("nominal", "fair", "serious", "critical")
 LSOF = shutil.which("lsof") or "/usr/sbin/lsof"
 # How often an erase of a test guest is tried before it is left for the next run.
 ERASE_ATTEMPTS = 3
+# How long the device must read thermal nominal without a break after a guest
+# ended before the next guest boots, and the least a run may set: the state
+# lags a guest's heat, so one nominal reading right after the end proves nothing.
+NOMINAL_HOLD_SECONDS = 10 * 60
 # The line the Android runtime prints when it has composed the guest's cameras;
 # a switch that is off, and an iOS access that is denied, both say "blocked".
 CAMERA_LINE = re.compile(
@@ -104,10 +110,15 @@ class DeviceSpec:
     lease_wait_seconds: float = 2 * 3600
     thermal: tuple[str, ...] = ()
     lock_wait_seconds: float = 15 * 60
+    # How long a device above nominal is waited for before a guest; after a
+    # guest ended, the nominal hold comes on top.
     cooldown_seconds: float = 15 * 60
     # The least time between two guest boots, and how long the device must show
     # nominal after a boot before the first job's tests start.
     boot_gap_seconds: float = 5 * 60
+    # After a guest ended, the next boot waits until the device has read nominal
+    # without a break for this long (a reading above nominal starts it again).
+    nominal_hold_seconds: float = NOMINAL_HOLD_SECONDS
     quiet_seconds: float = 3 * 60
     launch_seconds: float = 10 * 60
     boot_seconds: float = cts_guest.BOOT_TIMEOUT
@@ -124,7 +135,8 @@ class DeviceSpec:
     cool_poll_seconds: float = 30
     # How long a guest serves jobs: then it is ended, and the row it was on
     # continues in a new guest, so that a long row loses at most this much.
-    # `clock` is what the time a guest has served is read from.
+    # `clock` is what the time a guest has served and the waits before a boot
+    # are read from.
     guest_seconds: float = 2 * 3600
     clock: Callable[[], float] = time.monotonic
     # The campaign's options, which carry the device-report ones; a spec with
@@ -357,8 +369,15 @@ class DeviceControl:
     def __init__(self, spec: DeviceSpec, note: Callable[[str], None]) -> None:
         self.spec, self.note = spec, note
         self.lease = Lease(spec.lease, spec.label, spec.lease_wait_seconds, note)
-        # When the last guest was started, on the monotonic clock.
+        # When the last guest was started, on the spec's clock.
         self.last_boot: float | None = None
+        # Whether a guest ended since the device last held nominal for the
+        # spec's hold: then the next boot waits for the hold.
+        self.cooling = False
+        # Whether the hold just completed is for the guest being prepared: the
+        # check made right before its launch keeps it only while the device
+        # still reads nominal.
+        self.hold_completed = False
         self._redact: Any = None
 
     @property
@@ -673,23 +692,53 @@ class DeviceGuest(cts_guest.Guest):
     def wait_unlocked(self, stop: threading.Event) -> None:
         wait_unlocked(self.control, self.spec, stop)
 
-    def wait_cool(self, stop: threading.Event) -> None:
+    def wait_cool(self, stop: threading.Event, *, final: bool = False) -> None:
         """At most one boot in `boot_gap_seconds`, and none unless the device is
-        at nominal: at fair it waits, for a bounded time, and then refuses."""
-        last = self.control.last_boot
+        at nominal. After a guest ended it must have read nominal without a
+        break for `nominal_hold_seconds`: a reading above nominal starts the
+        hold again, and a device that does not manage it in time is refused.
+        The `final` check, made as the launch is prepared, keeps a hold that
+        completed before the preparation only while the device still reads
+        nominal: a first reading of anything else (the device warmed while the
+        guest was prepared) starts the hold again, within a bound of its own."""
+        control, spec = self.control, self.spec
+        last = control.last_boot
         if last is not None:
-            self.wait(stop, max(0.0, last + self.spec.boot_gap_seconds - time.monotonic()))
-        deadline = time.monotonic() + self.spec.cooldown_seconds
-        state = self.command(self.control.thermal)
-        while state is not None and state != "nominal":
-            if time.monotonic() >= deadline:
+            self.wait(stop, max(0.0, last + spec.boot_gap_seconds - spec.clock()))
+        kept = final and control.hold_completed
+        control.hold_completed = False
+        hold = spec.nominal_hold_seconds if control.cooling else 0.0
+        started = spec.clock()
+        deadline = started + spec.cooldown_seconds + hold
+        since: float | None = None
+        while True:
+            state = self.command(control.thermal)
+            now = spec.clock()
+            if kept and state != "nominal":
+                control.cooling = True
+                hold = spec.nominal_hold_seconds
+                deadline = started + spec.cooldown_seconds + hold
+            if state == "nominal":
+                since = now if since is None else since
+                if now - since >= hold:
+                    control.cooling = False
+                    control.hold_completed = hold > 0 and not final
+                    return
+            else:
+                since = None
+            if now >= deadline:
+                bound = int((deadline - started) / 60)
+                if hold:
+                    raise DeviceUnavailable(
+                        f"the device did not hold thermal state nominal for {int(hold / 60)} min "
+                        f"after the last guest ended within {bound} min (last reading {state}); "
+                        "no guest was started"
+                    )
                 raise DeviceUnavailable(
-                    f"the device was at thermal state {state} for "
-                    f"{int(self.spec.cooldown_seconds / 60)} min; no guest was started"
+                    f"the device was at thermal state {state} for {bound} min; no guest was started"
                 )
             self.check_lease()
-            self.wait(stop, self.spec.cool_poll_seconds)
-            state = self.command(self.control.thermal)
+            self.wait(stop, spec.cool_poll_seconds)
 
     # -- the console ------------------------------------------------------
 
@@ -854,9 +903,10 @@ class DeviceGuest(cts_guest.Guest):
         self.launched = self.command(control.pids)
         console = self.command(control.run_device_console, settings, self.log_path)
         # All that takes time before the launch is done: the device is asked
-        # once more that it is at nominal.
-        self.wait_cool(stop)
-        control.last_boot = time.monotonic()
+        # once more that it is at nominal, and a hold made before it is void
+        # unless it still reads nominal.
+        self.wait_cool(stop, final=True)
+        control.last_boot = spec.clock()
         self.command(console.__enter__)
         self.console = console
         tunnel = self.command(control.tunnel, port, self.directory / "iproxy.log")
@@ -1000,6 +1050,9 @@ class DeviceGuest(cts_guest.Guest):
                 if console.running():
                     self.end_application()
         finally:
+            if console is not None:
+                # The guest's heat outlasts it: the next boot waits for the hold.
+                self.control.cooling = True
             tunnel = self.tunnel or tunnel
             self.console = self.tunnel = None
             with contextlib.suppress(ios_device.DeviceError, OSError):

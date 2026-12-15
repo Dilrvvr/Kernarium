@@ -32,10 +32,12 @@ LOCAL_NOTICE_SOURCES = {IMAGE_NOTICE: "LICENSE", RELAY_NOTICE: "LICENSES/Apache-
 # Program outputs also use this list in the image audit.
 LOCAL_COMPONENTS = {
     "deckarium-image-files": (None, IMAGE_NOTICE, "GPL-2.0-or-later"),
-    "kernarium-screen": ("usr/local/libexec/kernarium-screen", IMAGE_NOTICE, "GPL-2.0-or-later"),
     "uml-va-v4l2": ("usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so", IMAGE_NOTICE, "GPL-2.0-or-later"),
     "kernarium-gamepad": ("usr/local/libexec/kernarium-gamepad", RELAY_NOTICE, "Apache-2.0"),
 }
+# A program that earlier images carried and this one does not. A release that was built with it keeps
+# verifying, with the row in its inventory, until no accepted release carries it.
+LEGACY_COMPONENTS = frozenset({"kernarium-screen"})
 DIRECT_COMPONENTS = {*LOCAL_COMPONENTS, *(name for _, _, name, *_ in GRAPHICS)}
 PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"

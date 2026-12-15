@@ -23,13 +23,12 @@ import tempfile
 import time
 import uuid
 
-from kernarium_markers import emit
+from kernarium_markers import DISK_ERRORS, emit
 
 IMAGE = Path("/usr/share/uml-steam")
 DATA = Path("/userdata")
 DBUS_STATE = Path("/var/lib/dbus")
 RUNTIME = Path("/run")
-STATUS = RUNTIME / "kernarium-progress.status"
 MOUNTINFO = Path("/proc/self/mountinfo")
 DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
@@ -54,22 +53,35 @@ LOOKUP_ATTEMPTS = 3
 LOOKUP_PAUSE = 0.5
 
 
-def status(message: str, fraction: float | None = None) -> None:
-    temporary = STATUS.with_suffix(".new")
-    temporary.write_text(f"{fraction if fraction is not None else -1}\n{message.replace(chr(10), chr(32))}\n")
-    temporary.replace(STATUS)
-
-
 def run(*args: str, timeout: int = 120) -> None:
     subprocess.run(args, check=True, timeout=timeout)
 
 
-class DiskUnreadable(RuntimeError):
+class Refusal(RuntimeError):
+    """The boot stops with this message, and the app is told `reason` (one of the disk errors it knows).
+
+    A failure that carries no reason of its own leaves the disk preserved and needing repair.
+    """
+
+    reason = "disk-repair"
+
+
+class OldDisk(Refusal):
+    reason = "old-disk"
+
+
+class NewerDisk(Refusal):
+    reason = "newer-disk"
+
+
+class DiskUnreadable(Refusal):
     """A lookup on the data disk failed for a reason other than "not there": it cannot be read right now.
 
     Nothing was changed, and nothing may be inferred from it (an empty home, an older layout), so the boot
     stops with this message.
     """
+
+    reason = "disk-unreadable"
 
 
 def lookup(path: Path) -> os.stat_result | None:
@@ -110,7 +122,7 @@ def read_record(path: Path) -> str:
                          "Nothing on it was changed. Restart to try again.")
 
 
-def seed_tree(source: Path, destination: Path, caption: str) -> None:
+def seed_tree(source: Path, destination: Path) -> None:
     """Copy `source` to the absent `destination`, owner and mode kept, atomically."""
     if present(destination):
         return
@@ -121,17 +133,11 @@ def seed_tree(source: Path, destination: Path, caption: str) -> None:
             temporary.unlink()
         else:
             shutil.rmtree(temporary)
-    files = [p for p in source.rglob("*") if p.is_file() and not p.is_symlink()]
-    total = sum(p.stat().st_size for p in files)
-    copied = 0
 
     def copy(src: str, dst: str) -> str:
-        nonlocal copied
         with open(src, "rb") as incoming, open(dst, "wb") as outgoing:
             while chunk := incoming.read(4 << 20):
                 outgoing.write(chunk)
-                copied += len(chunk)
-                status(caption, copied / max(total, 1))
         shutil.copystat(src, dst)
         info = os.stat(src)
         os.chown(dst, info.st_uid, info.st_gid)
@@ -139,7 +145,6 @@ def seed_tree(source: Path, destination: Path, caption: str) -> None:
 
     temporary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, temporary, symlinks=True, copy_function=copy)
-    status("Finishing initial setup")
     for base, directories, names in os.walk(source):
         for entry in [Path(base), *(Path(base) / name for name in directories + names)]:
             target = temporary / entry.relative_to(source)
@@ -175,21 +180,24 @@ def check_filesystem(device: Path) -> bool:
             try:
                 checked_geometry(device)
             except (RuntimeError, ValueError) as error:
-                raise DiskUnreadable(str(error)) from error
+                print(f"Kernarium: data disk check refused: {error}", flush=True)
+                raise RuntimeError(REPAIR_MESSAGE) from error
             unfinished = probe_layout(device)
         run("blockdev", "--setrw", str(device), timeout=15)
-    except (DiskUnreadable, OSError, subprocess.SubprocessError) as error:
+    except DiskUnreadable:
+        # A read that kept failing says nothing about the filesystem: the app is told the disk
+        # is unreadable, not that it needs repair.
+        raise
+    except (OSError, subprocess.SubprocessError) as error:
         print(f"Kernarium: data disk check refused: {error}", flush=True)
         raise RuntimeError(REPAIR_MESSAGE) from error
 
     if new:
-        status("Creating your data partition")
         # Write the layout during mkfs so even the first mount knows the layout.
         with tempfile.TemporaryDirectory(dir=RUNTIME) as template:
             (Path(template) / LAYOUT_FILE).write_text(f"{DATA_LAYOUT}\n")
             run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", DISK_LABEL, "-d", template,
                 "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
-    status("Checking your data")
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
     if checked.returncode not in (0, 1):
         raise RuntimeError(REPAIR_MESSAGE)
@@ -321,15 +329,15 @@ def disk_layout(data: Path) -> int:
 
 def require_layout(data: Path, found: int) -> None:
     if found > DATA_LAYOUT:
-        raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
+        raise NewerDisk("This data disk is from a newer version. Update the app to use it.")
     if found in (1, 2):
-        raise RuntimeError(OLD_DISK_MESSAGE)
+        raise OldDisk(OLD_DISK_MESSAGE)
     home = data / "home"
     if present(home):
         real_directory(home)
         old_home = lookup(home / OLD_USER_NAME)
         if old_home is not None and stat.S_ISDIR(old_home.st_mode):
-            raise RuntimeError(OLD_DISK_MESSAGE)
+            raise OldDisk(OLD_DISK_MESSAGE)
         if old_home is not None:
             raise RuntimeError(REPAIR_MESSAGE)
     if found != DATA_LAYOUT:
@@ -573,7 +581,7 @@ def prepare_home(data: Path) -> bool:
         print(f"Kernarium: the home was not made on the data disk: {error}", flush=True)
         return False
     try:
-        seed_tree(IMAGE / "home-skel" / USER_NAME, home / USER_NAME, "Preparing your home")
+        seed_tree(IMAGE / "home-skel" / USER_NAME, home / USER_NAME)
     except OSError as error:
         print(f"Kernarium: the home skeleton was not placed on the data disk: {error}", flush=True)
         return False
@@ -617,13 +625,12 @@ def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/
 
 
 def prepare() -> None:
-    status("Preparing your storage")
     device = Path("/dev/ubdb1")
     deadline = time.monotonic() + 30
     try:
         while not device.exists():
             if time.monotonic() >= deadline:
-                raise RuntimeError("User-data disk is missing. Attach the Kernarium data disk and restart.")
+                raise DiskUnreadable("User-data disk is missing. Attach the Kernarium data disk and restart.")
             time.sleep(0.1)
         if device_mounts(device):
             print("Kernarium: the data disk is already mounted", flush=True)
@@ -644,7 +651,6 @@ def prepare() -> None:
     bind_user_var(DATA)
     bind_persistent(DATA)
     emit("stage game-disk-ready")
-    status("Starting Steam")
 
 
 def boot_refusal() -> None:
@@ -661,19 +667,19 @@ def boot_refusal() -> None:
     os.execv(SYSTEMD, [SYSTEMD, f"--unit={REFUSAL_TARGET}"])
 
 
+def refusal_reason(error: Exception) -> str:
+    """The reason the app is told for a refused boot; a failure with none of its own needs repair."""
+    reason = getattr(error, "reason", "disk-repair")
+    return reason if reason in DISK_ERRORS else "disk-repair"
+
+
 def main() -> None:
-    status("Starting Kernarium")
-    cache = RUNTIME / "kernarium-cache"
-    cache.mkdir(exist_ok=True)
-    splash = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--framebuffer"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              env={**os.environ, "XDG_CACHE_HOME": str(cache)})
-    (RUNTIME / "kernarium-splash.pid").write_text(str(splash.pid))
     try:
         prepare()
     except Exception as error:
-        status(str(error))
+        # The English line is for the console log; the app shows its own words for the reason.
         print(f"Kernarium boot failed: {error}", flush=True)
+        emit(f"boot-error {refusal_reason(error)}")
         boot_refusal()
     else:
         os.execv(SYSTEMD, [SYSTEMD])

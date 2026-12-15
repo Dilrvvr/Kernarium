@@ -143,6 +143,18 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# The kernels Kernarium embeds are held to its archive the same way, and an
+# accepted kernel built for another host/kernel ABI than the tree's fails every
+# archive, whatever is decided.
+uml_add_tooling_test(
+    NAME andarium-embedded-artifacts-kernels
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+        KernariumBuildPhaseTests KernelAbiTests
+    LABELS andarium;kernarium;package
+    TIMEOUT 240
+)
+
 # The x86_64 kernel is held to the application that embeds its runtime, which
 # is Deckarium, the same way.
 uml_add_tooling_test(
