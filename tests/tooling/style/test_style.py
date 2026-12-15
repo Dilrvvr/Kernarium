@@ -1930,10 +1930,115 @@ class LintCases(RepoCase):
         self.assertEqual(again(), [])
         # Other code.
         scope = LINT["sweep_transitions"].__globals__
-        with patch.dict(scope, code_identity=lambda: "another"):
+        with patch.dict(scope, code_identity=lambda: "another", CODE_AT_START="another"):
             self.assertTrue(again())
         self.assertTrue(again())
         self.assertEqual(again(), [])
+
+    CHECKER_FILES = (
+        "scripts/check-lint.py",
+        "scripts/check-formatting.py",
+        "tools/style/sync-excludes.py",
+    )
+
+    def loaded_checker(self):
+        """The linter as a process loads it from a copy of the files its identity reads, and
+        the copy: a save is a write to the copy."""
+        copy = self.root / "checker"
+        shutil.rmtree(copy, ignore_errors=True)
+        for name in self.CHECKER_FILES:
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, copy / name)
+        return runpy.run_path(str(copy / "scripts/check-lint.py")), copy
+
+    @staticmethod
+    def saved(path):
+        path.write_text(path.read_text() + "\n# saved\n")
+
+    def swept_by(self, lint, before, after):
+        """(the ruff commands, the transitions) of a sweep by a linter loaded from a copy."""
+        result = []
+        commands = self.spawned(
+            lambda: result.append(
+                lint["sweep_transitions"](self.repo, fixture_tools(), "python", before, after)
+            )
+        )
+        return [c for c in commands if c[0] == "ruff"], result[0]
+
+    def test_a_checker_saved_after_it_loaded_neither_reads_nor_writes_a_kept_result(self):
+        before, after = self.sweep_of_python_sources(3)
+        (self.repo / ".build").mkdir()
+        direct = LINT["rekey_transitions"](self.repo, fixture_tools(), "python", before, after)
+
+        def items(transitions):
+            return [[list(old.items()), list(new.items())] for old, new in transitions]
+
+        for name in self.CHECKER_FILES:
+            with self.subTest(name):
+                shutil.rmtree(self.repo / ".build/style-cache", ignore_errors=True)
+                # A save between loading the linter and its first sweep.
+                lint, copy = self.loaded_checker()
+                self.saved(copy / name)
+                self.assertTrue(self.swept_by(lint, before, after)[0])
+                self.assertEqual(self.kept_results(), [])
+                lint, copy = self.loaded_checker()
+                self.assertTrue(self.swept_by(lint, before, after)[0])
+                self.assertEqual(len(self.kept_results()), 1)
+                self.assertEqual(self.swept_by(lint, before, after)[0], [])
+                # A save that leaves the file as it was changes nothing.
+                (copy / name).write_bytes((copy / name).read_bytes())
+                self.assertEqual(self.swept_by(lint, before, after)[0], [])
+                kept = self.kept_results()[0].read_bytes()
+                # A save that changes it, after the linter loaded: the second sweep does not read
+                # the result the first kept, writes none of its own, and answers as the code it
+                # runs does.
+                self.saved(copy / name)
+                commands, transitions = self.swept_by(lint, before, after)
+                self.assertTrue(commands)
+                self.assertEqual(items(transitions), items(direct))
+                self.assertEqual(self.kept_results()[0].read_bytes(), kept)
+                shutil.rmtree(self.repo / ".build/style-cache")
+                self.assertTrue(self.swept_by(lint, before, after)[0])
+                self.assertEqual(self.kept_results(), [])
+                # The result of a process that loaded the saved file is not read by the one that
+                # did not, and is not replaced by it.
+                fresh = runpy.run_path(str(copy / "scripts/check-lint.py"))
+                self.assertTrue(self.swept_by(fresh, before, after)[0])
+                made = self.kept_results()[0].read_bytes()
+                self.assertTrue(self.swept_by(lint, before, after)[0])
+                self.assertEqual(self.kept_results()[0].read_bytes(), made)
+                self.assertEqual(self.swept_by(fresh, before, after)[0], [])
+
+    def test_a_checker_saved_during_a_sweep_keeps_no_result_of_it(self):
+        before, after = self.sweep_of_python_sources(3)
+        (self.repo / ".build").mkdir()
+        for name in self.CHECKER_FILES:
+            with self.subTest(name):
+                lint, copy = self.loaded_checker()
+                scope = lint["sweep_transitions"].__globals__
+                rekey = scope["rekey_transitions"]
+
+                def saving(*arguments, rekey=rekey, name=name, copy=copy):
+                    transitions = rekey(*arguments)
+                    self.saved(copy / name)
+                    return transitions
+
+                with patch.dict(scope, rekey_transitions=saving):
+                    commands, transitions = self.swept_by(lint, before, after)
+                self.assertTrue(commands)
+                self.assertTrue(transitions)
+                self.assertEqual(self.kept_results(), [])
+
+    def test_a_checker_file_that_is_gone_keeps_and_reads_no_result(self):
+        before, after = self.sweep_of_python_sources(3)
+        (self.repo / ".build").mkdir()
+        lint, copy = self.loaded_checker()
+        self.assertTrue(self.swept_by(lint, before, after)[0])
+        self.assertEqual(self.swept_by(lint, before, after)[0], [])
+        (copy / "tools/style/sync-excludes.py").unlink()
+        commands, transitions = self.swept_by(lint, before, after)
+        self.assertTrue(commands)
+        self.assertTrue(transitions)
 
     def test_a_kept_result_that_cannot_be_read_is_made_again(self):
         before, after = self.sweep_of_python_sources(3)
@@ -2056,6 +2161,9 @@ LINT_BATCH_CASES = {
     "test_only_a_python_snapshot_makes_the_directories_of_the_tree",
     "test_a_sweep_that_was_linted_once_is_not_linted_again",
     "test_a_kept_result_is_used_only_for_the_tools_and_code_that_made_it",
+    "test_a_checker_saved_after_it_loaded_neither_reads_nor_writes_a_kept_result",
+    "test_a_checker_saved_during_a_sweep_keeps_no_result_of_it",
+    "test_a_checker_file_that_is_gone_keeps_and_reads_no_result",
     "test_a_kept_result_that_cannot_be_read_is_made_again",
     "test_a_tree_without_a_build_directory_keeps_no_result",
 }

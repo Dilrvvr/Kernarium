@@ -27,6 +27,24 @@ git = FORMAT["git"]
 git_blobs = FORMAT["git_blobs"]
 
 
+def code_identity():
+    """The digest of the sources that compute a re-key result."""
+    digest = hashlib.sha256()
+    for path in (
+        Path(__file__),
+        Path(__file__).with_name("check-formatting.py"),
+        FORMAT["SOURCE"] / "tools/style/sync-excludes.py",
+    ):
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+# The checker as this process loaded it. A kept re-key result is read and written only while the
+# files on disk are still these: a file saved since is code this process does not run.
+CODE_AT_START = code_identity()
+
+
 def git_batch(root, queries):
     """The raw `git cat-file --batch` answer to each query, in order."""
     return invoke(
@@ -547,21 +565,9 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
 
 # What the re-key result of a formatting sweep is kept as, below `.build`: it is
 # a function of the two commits, of the tools that linted them and of the code
-# below, so a sweep that was checked once is not linted again by every run.
+# `code_identity` reads, as this process loaded it, so a sweep that was checked
+# once is not linted again by every run.
 CACHE_SCHEMA = "1"
-
-
-def code_identity():
-    """The digest of the sources that compute a re-key result."""
-    digest = hashlib.sha256()
-    for path in (
-        Path(__file__),
-        Path(__file__).with_name("check-formatting.py"),
-        FORMAT["SOURCE"] / "tools/style/sync-excludes.py",
-    ):
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
 
 
 def dump_transitions(transitions):
@@ -608,13 +614,16 @@ def load_transitions(data):
 def sweep_transitions(root, tools, language, before_rev, after_rev):
     """rekey_transitions of a commit and its parent, from the result an earlier run
     kept when the tools and the code are the ones that made it. Only a result is
-    kept (never an error), and only below an existing `.build`."""
+    kept (never an error), and only below an existing `.build`. Once a file of the
+    checker differs from the one this process loaded, no kept result is read or
+    written: the code that runs is not the code on disk."""
     build = root / ".build"
     if not build.is_dir() or not all(
         re.fullmatch(r"[0-9a-f]{40,64}", rev) for rev in (before_rev, after_rev)
     ):
         return rekey_transitions(root, tools, language, before_rev, after_rev)
     try:
+        current = code_identity()
         digest = hashlib.sha256()
         for part in (
             CACHE_SCHEMA,
@@ -623,12 +632,14 @@ def sweep_transitions(root, tools, language, before_rev, after_rev):
             after_rev,
             (tools.parent / "receipt.env").read_bytes().decode(),
             FORMAT["SWIFT_VERSION"].decode(),
-            code_identity(),
+            CODE_AT_START,
         ):
             digest.update(part.encode() + b"\0")
         key = digest.hexdigest()
         entry = build / "style-cache" / f"rekey-{language}-{after_rev[:16]}.json"
     except (OSError, UnicodeError):
+        return rekey_transitions(root, tools, language, before_rev, after_rev)
+    if current != CODE_AT_START:
         return rekey_transitions(root, tools, language, before_rev, after_rev)
     try:
         kept = json.loads(entry.read_bytes())
@@ -641,6 +652,8 @@ def sweep_transitions(root, tools, language, before_rev, after_rev):
         return transitions
     transitions = rekey_transitions(root, tools, language, before_rev, after_rev)
     try:
+        if code_identity() != CODE_AT_START:
+            return transitions
         entry.parent.mkdir(exist_ok=True)
         scratch = entry.with_name(f"{entry.name}.{os.getpid()}.tmp")
         scratch.write_text(json.dumps({"key": key, "transitions": dump_transitions(transitions)}))
