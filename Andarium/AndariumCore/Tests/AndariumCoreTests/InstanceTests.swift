@@ -1059,6 +1059,96 @@ struct SpeechDefaultMarkerTests {
     }
 }
 
+/// The hint that Android's speech engine paired in an earlier run (`InstanceFiles.speechUsedMarker`): a run reads
+/// it once, a pairing writes it, and what replaces the data or deletes the guest takes it away.
+struct SpeechUsedMarkerTests {
+    private struct Refused: Error {}
+
+    @Test func aRunReadsTheHintOnceAndAPairingWritesItAgain() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        // A guest whose Android never paired has none.
+        #expect(!files.speechUsedBefore && !files.takeSpeechUsed())
+        files.noteSpeechUsed()
+        #expect(files.speechUsedBefore)
+        // The run that reads it takes it away, and its own pairing renews it.
+        #expect(files.takeSpeechUsed() && !files.speechUsedBefore)
+        // A run without a pairing leaves none for the next.
+        #expect(!files.takeSpeechUsed())
+        files.noteSpeechUsed()
+        files.noteSpeechUsed()
+        #expect(try Data(contentsOf: files.speechUsed).isEmpty)
+    }
+
+    @Test func aHintThatCannotBeRemovedCountsForNothingSoItNeverRepeatsAndNoteIsBestEffort() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        InstanceFiles(directory: root).noteSpeechUsed()
+        var refusing = SnapshotFileOperations.live
+        refusing.remove = { _ in throw Refused() }
+        refusing.write = { _, _ in throw Refused() }
+        let files = InstanceFiles(directory: root, io: refusing)
+        // The file stays, and no start counts it, so none loads the engine for it however often it comes back.
+        for _ in 0..<3 { #expect(!files.takeSpeechUsed()) }
+        #expect(files.speechUsedBefore)
+        // Forgetting is best effort too, and so is a write that fails: nothing is thrown.
+        files.forgetSpeechUsed()
+        #expect(files.speechUsedBefore)
+        try FileManager.default.removeItem(at: files.speechUsed)
+        files.noteSpeechUsed()
+        #expect(!files.speechUsedBefore)
+    }
+
+    @Test func forgettingTheHintLeavesNoneUntilAPairingWritesItAgain() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        files.noteSpeechUsed()
+        files.forgetSpeechUsed()
+        #expect(!files.speechUsedBefore && !files.takeSpeechUsed())
+        files.forgetSpeechUsed()
+        files.noteSpeechUsed()
+        #expect(files.takeSpeechUsed())
+    }
+
+    @Test func anEraseAndANewDataDiskTakeTheHintAndAnUpdateKeepsIt() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root)
+        // The identity's prefix is what every version's erase and new data disk delete by.
+        #expect(InstanceFiles.speechUsedMarker.hasPrefix(InstanceFiles.identityFile))
+        let first = release()
+        try files.apply(files.decide(for: first), release: first)
+        try Data("data".utf8).write(to: files.data)
+        try files.apply(files.decide(for: first), release: first)
+        files.noteSpeechUsed()
+        let newer = release("rel-b", build: 200)
+        try files.apply(files.decide(for: newer), release: newer)
+        #expect(files.speechUsedBefore)
+        try files.apply(files.decide(for: newer, flags: InstanceFlags(reset: true)), release: newer)
+        #expect(!files.speechUsedBefore)
+        files.noteSpeechUsed()
+        try files.removeAll()
+        #expect(!files.speechUsedBefore)
+    }
+
+    @Test func aRestoreOfAnUpdatesSnapshotTakesTheHint() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root.appendingPathComponent("Guest"))
+        let first = release("rel-a", build: 100, sha: String(repeating: "a", count: 64))
+        try files.apply(files.decide(for: first), release: first)
+        try Data("android data".utf8).write(to: files.data)
+        let second = release("rel-b", build: 200)
+        try files.apply(try files.decide(for: second), release: second)
+        files.noteSpeechUsed()
+        let restore = try files.decide(for: second, flags: InstanceFlags(restoreSnapshot: true))
+        try files.apply(restore, release: second)
+        #expect(!files.speechUsedBefore)
+    }
+}
+
 /// Whether a guest's first Android boot has been seen to complete, which the
 /// slow-start notice reads to give a first boot its longer time: a persisted
 /// fact, since the plan from the files says only that the data disk exists.

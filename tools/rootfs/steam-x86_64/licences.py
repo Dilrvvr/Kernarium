@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 from collections import deque
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -32,7 +33,7 @@ LOCAL_NOTICE_SOURCES = {IMAGE_NOTICE: "LICENSE", RELAY_NOTICE: "LICENSES/Apache-
 # Program outputs also use this list in the image audit.
 LOCAL_COMPONENTS = {
     "deckarium-image-files": (None, IMAGE_NOTICE, "GPL-2.0-or-later"),
-    "uml-va-v4l2": ("usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so", IMAGE_NOTICE, "GPL-2.0-or-later"),
+    "uml-va-v4l2": ("usr/lib/dri/uml_drv_video.so", IMAGE_NOTICE, "GPL-2.0-or-later"),
     "kernarium-gamepad": ("usr/local/libexec/kernarium-gamepad", RELAY_NOTICE, "Apache-2.0"),
 }
 # A program that earlier images carried and this one does not. A release that was built with it keeps
@@ -46,9 +47,38 @@ CANDIDATE_MANIFEST = "common/candidate-manifest.json"
 INSTALLER_ROW = "steam-client-installer"
 DEP5 = re.compile(r"https?://(?:www\.)?debian\.org/doc/packaging-manuals/copyright-format/1\.0/?")
 LICENCE_REF = re.compile(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*")
+PACMAN_LOCAL = "var/lib/pacman/local"
+LICENCE_DIRECTORY = "usr/share/licenses"
+SPDX_DIRECTORY = f"{LICENCE_DIRECTORY}/spdx"
+DECLARED = "Declared licence: "
+FILE_PIECE = "== package file "
+SPDX_PIECE = "== SPDX text "
+EXCEPTION_PIECE = "== SPDX exception text "
+MAX_NOTICE_FILE = 1 << 20
 # Keep the names emitted by the producer to reviewed, current SPDX identifiers.
-# Debian-local aliases and unfamiliar terms still have their original notice.
+# A package's declared licence that is not made of them (an alias such as GPL3,
+# a deprecated identifier, `custom` and `LicenseRef-` terms) still has its
+# original notice, and the release lists the package as pending until a
+# reviewed identifier replaces the declaration.
 CANONICAL_NAMES = frozenset("""
+0BSD AFL-2.0 AFL-2.1 Apache-1.1 Apache-2.0 Artistic-1.0 Artistic-1.0-Perl Artistic-2.0
+BSD-1-Clause BSD-2-Clause BSD-2-Clause-Darwin BSD-2-Clause-Patent BSD-3-Clause BSD-3-Clause-Attribution
+BSD-3-Clause-Clear BSD-3-Clause-Modification BSD-4-Clause BSD-4-Clause-UC BSL-1.0 CC-BY-3.0 CC-BY-4.0
+CC-BY-SA-3.0 CC-BY-SA-4.0 CC0-1.0 CDDL-1.0 curl FSFAP FSFULLR FTL GFDL-1.1-only GFDL-1.1-or-later
+GFDL-1.2-only GFDL-1.2-or-later GFDL-1.3-only GFDL-1.3-or-later GPL-1.0-only
+GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later HPND HPND-doc HPND-doc-sell
+HPND-sell-variant ICU IJG ISC LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only
+LGPL-3.0-or-later libpng-2.0 libtiff MIT MIT-0 MIT-CMU MIT-open-group MPL-1.1 MPL-2.0 NAIST-2003 NTP OFL-1.1
+OLDAP-2.8 OpenSSL PSF-2.0 SGI-B-2.0 SISSL Sleepycat SMLNJ TCL Unicode-DFS-2016 Unicode-3.0 Unlicense X11
+X11-distribute-modifications-variant Zlib ZPL-2.1
+""".split())
+CANONICAL_EXCEPTIONS = frozenset("""
+Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
+GCC-exception-3.1 LLVM-exception Linux-syscall-note PCRE2-exception
+""".split())
+# The vocabulary of the earlier Debian images' notices. A machine-readable Debian copyright is read with it,
+# so a row of an accepted release keeps the terms it was accepted with when the Arch vocabulary grows.
+DEBIAN_NAMES = frozenset("""
 0BSD AFL-2.0 AFL-2.1 Apache-1.1 Apache-2.0 Artistic-1.0 Artistic-2.0
 BSD-1-Clause BSD-2-Clause BSD-3-Clause BSD-3-Clause-Attribution
 BSD-3-Clause-Clear BSD-4-Clause BSL-1.0 CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0
@@ -59,10 +89,22 @@ ISC LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-onl
 LGPL-3.0-or-later MIT MIT-0 MIT-CMU MPL-1.1 MPL-2.0 OFL-1.1 OLDAP-2.8
 PSF-2.0 TCL Unicode-DFS-2016 Unicode-3.0 Unlicense X11 Zlib ZPL-2.1
 """.split())
-CANONICAL_EXCEPTIONS = frozenset("""
+DEBIAN_EXCEPTIONS = frozenset("""
 Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
 LLVM-exception Linux-syscall-note
 """.split())
+# Identifiers whose reviewed text is a template that names no holder: the licence stands on the notice of the
+# package's own licence file, which has to carry a copyright statement. The standard text of the others
+# (the GNU licences, the Mozilla licences, Apache-2.0, CC0-1.0 ...) is complete as the licences package ships it.
+ATTRIBUTION_NAMES = frozenset("""
+0BSD AFL-2.0 AFL-2.1 Apache-1.1 BSD-1-Clause BSD-2-Clause BSD-2-Clause-Darwin BSD-2-Clause-Patent BSD-3-Clause
+BSD-3-Clause-Attribution BSD-3-Clause-Clear BSD-3-Clause-Modification BSD-4-Clause BSD-4-Clause-UC BSL-1.0
+CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0 CC-BY-SA-4.0 curl FSFAP FSFULLR FTL HPND HPND-doc HPND-doc-sell
+HPND-sell-variant ICU IJG ISC libpng-2.0 libtiff MIT MIT-0 MIT-CMU MIT-open-group NAIST-2003 NTP OFL-1.1
+OLDAP-2.8 OpenSSL PSF-2.0 SGI-B-2.0 SISSL Sleepycat SMLNJ TCL Unicode-3.0 Unicode-DFS-2016 X11
+X11-distribute-modifications-variant Zlib ZPL-2.1
+""".split())
+COPYRIGHT_STATEMENT = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
 
 
 def digest(data: bytes) -> str:
@@ -128,19 +170,78 @@ def verify_graphics_notices(receipt: Path, sources: Path) -> None:
             raise ValueError(f"{name}: notice differs from the pinned source")
 
 
-def installed_packages(root: Path) -> set[tuple[str, str, str]]:
-    packages = set()
-    for paragraph in (root / "var/lib/dpkg/status").read_text(encoding="utf-8").split("\n\n"):
-        fields = dict(re.findall(r"^([A-Za-z-]+): (.*)$", paragraph, re.M))
-        if fields.get("Status", "").endswith(" installed"):
-            package = (fields["Package"], fields["Version"], fields["Architecture"])
-            if package in packages:
-                raise ValueError(f"duplicate installed package: {package}")
-            packages.add(package)
+@dataclass(frozen=True)
+class Installed:
+    """One package of the root's pacman database."""
+
+    name: str
+    version: str
+    architecture: str
+    licences: tuple[str, ...]
+    files: tuple[str, ...]
+
+
+def database_sections(text: str, where: str) -> dict[str, list[str]]:
+    """The `%NAME%` sections of a pacman database file, each as its lines."""
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in text.split("\n"):
+        if re.fullmatch(r"%[A-Z0-9]+%", line):
+            current = line.strip("%")
+            if current in sections:
+                raise ValueError(f"{where}: repeats the section {current}")
+            sections[current] = []
+        elif line and current is not None:
+            sections[current].append(line)
+        elif line:
+            raise ValueError(f"{where}: text before the first section")
+    return sections
+
+
+def installed_database(root: Path) -> list[Installed]:
+    """The packages the root's pacman database records, read as the database wrote them."""
+    local = root / PACMAN_LOCAL
+    if local.is_symlink() or not local.is_dir():
+        raise ValueError("the root has no pacman database")
+    packages = []
+    for directory in sorted(local.iterdir()):
+        if directory.name == "ALPM_DB_VERSION":
+            continue
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(f"unexpected entry in the pacman database: {directory.name}")
+        for member in ("desc", "files"):
+            if (directory / member).is_symlink() or not (directory / member).is_file():
+                raise ValueError(f"{directory.name}/{member} is not a regular file")
+        desc = database_sections((directory / "desc").read_text(encoding="utf-8"), f"{directory.name}/desc")
+        files = database_sections((directory / "files").read_text(encoding="utf-8"), f"{directory.name}/files")
+        try:
+            (name,), (version,), (architecture,) = desc["NAME"], desc["VERSION"], desc["ARCH"]
+        except (KeyError, ValueError):
+            raise ValueError(f"{directory.name}: name, version or architecture is missing or repeated") from None
+        if directory.name != f"{name}-{version}":
+            raise ValueError(f"{directory.name}: the entry does not match the package {name} {version}")
+        if steam_inputs.PACKAGE_NAME.fullmatch(name) is None:
+            raise ValueError(f"invalid package name: {name!r}")
+        packages.append(Installed(name, version, architecture, tuple(desc.get("LICENSE", ())),
+                                  tuple(files.get("FILES", ()))))
+    names = [package.name for package in packages]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate installed package")
     return packages
 
 
-def canonical_expression(value: str) -> str:
+def installed_packages(root: Path) -> set[tuple[str, str, str]]:
+    return {(package.name, package.version, package.architecture) for package in installed_database(root)}
+
+
+def write_packages(root: Path, output: Path) -> None:
+    """The root's package inventory: what the licence inventory is checked against."""
+    rows = sorted(installed_packages(root))
+    output.write_text(PACKAGE_HEADER + "\n" + "".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def canonical_expression(value: str, names: frozenset[str] = CANONICAL_NAMES,
+                         exceptions: frozenset[str] = CANONICAL_EXCEPTIONS) -> str:
     tokens = re.findall(r"[()]|[^\s()]+", value)
     result = []
     depth = 0
@@ -149,11 +250,11 @@ def canonical_expression(value: str) -> str:
         operator = token.upper()
         if state == "term" and token == "(":
             depth += 1
-        elif state == "term" and token in CANONICAL_NAMES:
+        elif state == "term" and token in names:
             state = "after-name"
         elif state == "after-name" and operator == "WITH":
             state, token = "exception", operator
-        elif state == "exception" and token in CANONICAL_EXCEPTIONS:
+        elif state == "exception" and token in exceptions:
             state = "after-term"
         elif state in ("after-name", "after-term") and token == ")" and depth:
             state, depth = "after-term", depth - 1
@@ -167,8 +268,83 @@ def canonical_expression(value: str) -> str:
     return " ".join(result).replace("( ", "(").replace(" )", ")")
 
 
+def identifiers(expression: str) -> set[str]:
+    """The licence identifiers of an SPDX expression, without its operators and exception names."""
+    names = set()
+    previous = ""
+    for token in re.findall(r"[()]|[^\s()]+", expression):
+        if token not in ("(", ")") and token.upper() not in ("AND", "OR", "WITH") and previous.upper() != "WITH":
+            names.add(token)
+        previous = token
+    return names
+
+
+def notice_pieces(text: str) -> list[tuple[str, str, str]]:
+    """The labelled pieces after the declared-licence line of an Arch notice, as (kind, label, text) with
+    the kind `file`, `spdx` or `exception`."""
+    pieces: list[list] = []
+    for line in text.split("\n")[1:]:
+        for kind, marker in (("file", FILE_PIECE), ("spdx", SPDX_PIECE), ("exception", EXCEPTION_PIECE)):
+            if line.startswith(marker) and line.endswith(" =="):
+                pieces.append([kind, line[len(marker):-3], []])
+                break
+        else:
+            if pieces:
+                pieces[-1][2].append(line)
+    return [(kind, label, "\n".join(body)) for kind, label, body in pieces]
+
+
+def declared_evidence(data: bytes) -> tuple[str, list[str]]:
+    """The canonical terms an Arch notice declares and what it lacks of the evidence they stand on.
+
+    A package's terms are recorded as reviewed SPDX terms only when nothing is missing: every term is a
+    reviewed identifier; an identifier whose text is a template without a holder (ATTRIBUTION_NAMES) has a
+    licence file of the package that carries a copyright statement; any other identifier has its SPDX text in
+    the notice; and every exception of a WITH clause has its SPDX exception text. Otherwise the package is
+    pending, and the list says what to supply.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "", ["the notice is not UTF-8 text"]
+    first = text.partition("\n")[0]
+    elements = [element.strip() for element in first.removeprefix(DECLARED).split(";")]
+    names = [canonical_expression(element) for element in elements]
+    if "" in names:
+        bad = "; ".join(element for element, name in zip(elements, names, strict=True) if not name)
+        return "", [f"declared term is not a reviewed SPDX expression: {bad}"]
+    pieces = notice_pieces(text)
+    texts = {label for kind, label, _ in pieces if kind == "spdx"}
+    exceptions = {label for kind, label, _ in pieces if kind == "exception"}
+    files = [body for kind, _, body in pieces if kind == "file"]
+    attributed = any(COPYRIGHT_STATEMENT.search(body) for body in files)
+    missing = set()
+    for element in elements:
+        for name in sorted(identifiers(element)):
+            if name in ATTRIBUTION_NAMES:
+                if not attributed:
+                    missing.add(f"{name}: no licence file of the package with a copyright statement"
+                                + ("" if files else " (the package installs no licence file)"))
+            elif name not in texts:
+                missing.add(f"{name}: no SPDX text in the image")
+        for exception in re.findall(r"\bWITH\s+(\S+)", element):
+            if exception not in exceptions:
+                missing.add(f"exception {exception}: no SPDX exception text in the image")
+    return "; ".join(sorted(set(names))), sorted(missing)
+
+
+def declared_names(data: bytes) -> str:
+    """Canonical terms of a notice that begins with the package's declared licence, empty if a term is not a
+    reviewed identifier or the notice lacks the evidence for one (see declared_evidence)."""
+    names, missing = declared_evidence(data)
+    return "" if missing else names
+
+
 def licence_names(data: bytes) -> str:
-    """Read canonical short names from machine-readable Debian copyright fields."""
+    """Read canonical short names from the declared licence of an Arch notice, or from the
+    machine-readable fields of a Debian copyright file (the releases an earlier image carried)."""
+    if data.startswith(DECLARED.encode()):
+        return declared_names(data)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -178,7 +354,7 @@ def licence_names(data: bytes) -> str:
     if not format_field or not DEP5.fullmatch(format_field[1]):
         return ""
     declared = re.findall(r"^License:[ \t]*([^\n]*)$", text, re.M)
-    names = {canonical_expression(value) for value in declared}
+    names = {canonical_expression(value, DEBIAN_NAMES, DEBIAN_EXCEPTIONS) for value in declared}
     return "; ".join(sorted(names)) if "" not in names else ""
 
 
@@ -192,33 +368,88 @@ def read_tsv(path: Path, header: str, width: int) -> list[tuple[str, ...]]:
     return rows
 
 
-def package_notice(root: Path, package: str) -> bytes:
-    # Resolve Debian's shared documentation links inside the image, including
-    # absolute links, without following them into the build host.
-    parts = deque(("usr", "share", "doc", package, "copyright"))
+def confined(root: Path, relative: str, label: str) -> Path:
+    """The path `relative` names inside `root`, following links within the image and never leaving it."""
+    parts = deque(PurePosixPath(relative).parts)
     path = root
     links = 0
     while parts:
         part = parts.popleft()
         if part == "..":
             if path == root:
-                raise ValueError(f"{package}: copyright link leaves the image")
+                raise ValueError(f"{label}: link leaves the image")
             path = path.parent
-        elif part not in (".", ""):
+        elif part not in (".", "", "/"):
             path = path / part
             if path.is_symlink():
                 links += 1
                 if links > 40:
-                    raise ValueError(f"{package}: copyright link loop")
+                    raise ValueError(f"{label}: link loop")
                 target = PurePosixPath(os.readlink(path))
                 path = root if target.is_absolute() else path.parent
                 parts.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
-    if not path.is_file():
-        raise ValueError(f"{package}: no copyright file")
+    return path
+
+
+def read_text(path: Path, label: str) -> str:
     data = path.read_bytes()
-    if not data.strip():
-        raise ValueError(f"{package}: empty copyright file")
-    return data
+    if len(data) > MAX_NOTICE_FILE:
+        raise ValueError(f"{label}: licence file is larger than {MAX_NOTICE_FILE} bytes")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+def package_files(root: Path, package: Installed) -> list[tuple[str, str]]:
+    """The licence files the package installs: its own entries below usr/share/licenses, with any link
+    followed inside the image, as (path, text) in path order."""
+    found: dict[str, str] = {}
+    for entry in package.files:
+        relative = entry.rstrip("/")
+        if (not relative.startswith(LICENCE_DIRECTORY + "/") or relative.startswith(SPDX_DIRECTORY + "/")
+                or relative == SPDX_DIRECTORY):
+            continue
+        path = confined(root, relative, package.name)
+        if path.is_dir():
+            candidates = sorted(item for item in path.rglob("*") if item.is_file() and not item.is_symlink())
+        elif path.is_file():
+            candidates = [path]
+        else:
+            continue
+        for item in candidates:
+            found[item.relative_to(root).as_posix()] = read_text(item, f"{package.name}: {relative}")
+    return sorted(found.items())
+
+
+def package_notice(root: Path, package: Installed) -> bytes:
+    """What the image carries of a package's licence: the declared terms, the licence files the package
+    installs and the SPDX text of each declared identifier that the licences package provides."""
+    declared = "; ".join(package.licences) or "none declared"
+    if "\n" in declared:
+        raise ValueError(f"{package.name}: the declared licence spans lines")
+    pieces = [f"{DECLARED}{declared}\n"]
+    for path, text in package_files(root, package):
+        pieces.append(f"{FILE_PIECE}{path} ==\n{text}")
+    wanted: dict[str, str] = {}
+    for element in package.licences:
+        names = identifiers(element)
+        for name in sorted(names):
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", name):
+                wanted[name] = f"{SPDX_DIRECTORY}/{name}.txt"
+        for exception in re.findall(r"\bWITH\s+(\S+)", element):
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", exception):
+                wanted[f"exception:{exception}"] = f"{SPDX_DIRECTORY}/exceptions/{exception}.txt"
+    for name, relative in sorted(wanted.items()):
+        path = confined(root, relative, package.name)
+        if path.is_file() and not path.is_symlink():
+            if name.startswith("exception:"):
+                pieces.append(f"{EXCEPTION_PIECE}{name.removeprefix('exception:')} ==\n{read_text(path, relative)}")
+            else:
+                pieces.append(f"{SPDX_PIECE}{name} ==\n{read_text(path, relative)}")
+    if len(pieces) == 1:
+        pieces.append("The package installs no licence file and the image carries no SPDX text for it.\n")
+    return "\n".join(piece if piece.endswith("\n") else piece + "\n" for piece in pieces).encode("utf-8")
 
 
 def local_rows(root: Path, *, tracked: bool = False) -> list[tuple[str, str, str, str, bytes]]:
@@ -242,8 +473,10 @@ def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, di
 
 def inventory(root: Path, packages_path: Path) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
-    if len(set(packages)) != len(packages) or set(packages) != installed_packages(root):
-        raise ValueError("package inventory differs from the installed dpkg status")
+    database = installed_database(root)
+    if len(set(packages)) != len(packages) or set(packages) != {
+            (package.name, package.version, package.architecture) for package in database}:
+        raise ValueError("package inventory differs from the installed pacman database")
     rows = []
     notices = {}
 
@@ -252,14 +485,21 @@ def inventory(root: Path, packages_path: Path) -> tuple[list[tuple[str, ...]], d
         notices[checksum] = data
         rows.append((name, version, architecture, terms, checksum))
 
-    for package, version, architecture in packages:
-        if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", package):
-            raise ValueError(f"invalid dpkg package name: {package!r}")
+    for package in sorted(database, key=lambda item: (item.name, item.version, item.architecture)):
         data = package_notice(root, package)
-        append(package, version, architecture, licence_names(data), data)
+        append(package.name, package.version, package.architecture, licence_names(data), data)
     for row in direct_rows(root):
         append(*row)
     return rows, notices
+
+
+def pending_names(rows: list[tuple[str, ...]]) -> list[str]:
+    """The installed packages whose licence the producer could not put in reviewed SPDX terms, by name.
+
+    Their rows carry no terms: the notice is still in the inventory, and the release lists the package as
+    pending until a reviewed identifier replaces the declared licence.
+    """
+    return sorted({row[0] for row in rows if row[2] != "-" and not row[3]})
 
 
 def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], notices: dict[str, bytes]) -> None:
@@ -327,6 +567,8 @@ def main() -> None:
     stages.add_argument("--verify-graphics", nargs=2, type=Path, metavar=("RECEIPT", "SOURCES"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--packages", type=Path)
+    parser.add_argument("--write-packages", type=Path, metavar="OUTPUT",
+                        help="write the package inventory of --root and stop")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--copyrights", type=Path)
     parser.add_argument("--candidate-manifest", type=Path)
@@ -337,6 +579,10 @@ def main() -> None:
         elif options.verify_graphics:
             verify_graphics_notices(*options.verify_graphics)
             print("Graphics notices match the pinned sources")
+        elif options.write_packages:
+            if options.root is None:
+                parser.error("--write-packages needs --root")
+            write_packages(options.root, options.write_packages)
         else:
             if None in (options.root, options.packages, options.output, options.copyrights, options.candidate_manifest):
                 parser.error("--root, --packages, --output, --copyrights and --candidate-manifest are required")
@@ -344,12 +590,12 @@ def main() -> None:
             write_inventory(options.output, options.copyrights, rows, notices)
             verify_inventory(options.packages, options.output, options.copyrights,
                              direct_records(direct_rows(options.root)))
-            options.candidate_manifest.write_text(json.dumps({"pending_licences": []}, indent=2) + "\n",
+            pending = pending_names(rows)
+            options.candidate_manifest.write_text(json.dumps({"pending_licences": pending}, indent=2) + "\n",
                                                   encoding="utf-8")
             package_rows = [row for row in rows if row[2] != "-"]
-            review = sum(not row[3] for row in package_rows)
-            print(f"Package licence names: {len(package_rows) - review}/{len(package_rows)} "
-                  f"({review} for catalogue review)")
+            print(f"Package licence names: {len(package_rows) - len(pending)}/{len(package_rows)} "
+                  f"({len(pending)} pending: {', '.join(pending) or 'none'})")
             print(f"Copyright archive: {options.copyrights.stat().st_size} bytes ({len(notices)} notices)")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
         parser.exit(1, f"licences.py: {error}\n")

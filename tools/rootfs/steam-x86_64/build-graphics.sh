@@ -33,12 +33,15 @@ inputs=$(realpath "$inputs")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
 mkdir -p "$work_dir" "$(dirname "$output")"
 work_dir=$(realpath "$work_dir")
+# The roots this runtime is built in, taken before either archive is extracted: the receipt names them, so a build
+# whose toolchain is not the prepared one cannot pass as one that is (build.sh compares them before it imports).
+python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --write-identity "$work_dir/prepared-roots.json"
 builder=$work_dir/builder
 mkdir -p "$builder"
-sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
+sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/builder.tar.zst" -C "$builder"
 # The closure root is a writable copy of the base root the image is made from.
 sudo -n mkdir -p "$builder/graphics/closure" "$builder/graphics/in" "$builder/opt/uml"
-sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$builder/graphics/closure"
+sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$builder/graphics/closure"
 # Copy only the pinned sources and build-only archive that --verify checked.
 sources=$(python3 -B "$here/prepare-inputs.py" --root "$inputs" --list-graphics-directories)
 [ -n "$sources" ] || fail "the lock names no graphics source"
@@ -66,7 +69,7 @@ done
 	tests/integration/gpu/opengl_cts_plan.py dependencies/patches/mesa \
 	dependencies/patches/virglrenderer) | sudo -n tar -xf - -C "$builder/opt/uml"
 "$here/run-in-root.sh" "$builder" env "${identity[@]}" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py \
-	--architecture amd64 --sources /graphics/in --work-root /graphics/work \
+	--architecture amd64 --layout arch --sources /graphics/in --work-root /graphics/work \
 	--metadata-root /opt/uml/tools/rootfs/vulkan --outer-root /opt/uml \
 	--closure-root /graphics/closure --runtime-root /graphics/runtime \
 	--receipt /graphics/runtime.receipt.json
@@ -76,6 +79,8 @@ sudo -n cp -a "$builder/graphics/runtime" "$stage/runtime"
 sudo -n cp "$builder/graphics/runtime.receipt.json" "$stage/runtime.receipt.json"
 sudo -n python3 -B "$here/licences.py" --measure-graphics "$stage/runtime.receipt.json" \
 	"$builder/graphics/work/sources"
+sudo -n python3 -B "$here/graphics_inputs.py" --bind "$stage/runtime.receipt.json" \
+	--identity "$work_dir/prepared-roots.json"
 python3 -B "$here/licences.py" --verify-graphics "$stage/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
 chmod -R u+rwX "$stage"

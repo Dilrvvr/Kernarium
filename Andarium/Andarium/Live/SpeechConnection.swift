@@ -11,6 +11,9 @@ final class SpeechConnection {
         case attemptFailed
         case opened(UInt64)
         case frame(UInt64, Data)
+        /// The guest's end of an open connection ended it, or the transport failed; `closed` follows at once.
+        /// A close the app makes is only `closed`.
+        case lost(UInt64)
         case closed(UInt64)
     }
 
@@ -98,6 +101,7 @@ final class SpeechConnection {
             close()
             backOff()
         case .lost:
+            deliver(.lost(epoch))
             close()
             backOff()
         }

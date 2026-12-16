@@ -65,9 +65,10 @@ SOFTFLOAT = "include/SoftFloat-3e/softfloat.h"
 FEX = NOTICE_DIR + "fex/LICENSE"
 CEPHES = NOTICE_DIR + "fex/cephes-LICENSE"
 
-# These are the row identifiers for the non-dpkg outputs of build.sh. The
-# Deckarium files row covers the overlay and Deckarium's own built programs.
-# The Vulkan importer installs its own Mesa and Vulkan Loader outside dpkg.
+# These are the row identifiers for the outputs of build.sh that no package
+# database lists. The Deckarium files row covers the overlay and Deckarium's own
+# built programs. The Vulkan importer installs its own Mesa and Vulkan Loader
+# beside the distribution's packages of the same names.
 GRAPHICS_ROWS = {"mesa": "mesa", "vulkan-loader": "vulkan_loader"}
 MAIL_TRANSPORT_FIELDS = frozenset(
     {
@@ -284,7 +285,7 @@ def named_licence(expression: str, licences: set[str], exceptions: set[tuple[str
 
 
 def package_name(value: str) -> str:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", value):
+    if not image_release.PACKAGE_NAME_RE.fullmatch(value):
         raise ack.Problem(f"invalid x86-64 package name {value!r}")
     return value
 
@@ -313,7 +314,7 @@ def installed_packages(data: bytes, schema4: bool) -> dict[tuple[str, str], str]
         arch = fields[2] if schema4 else ""
         # Legacy dpkg-query binary:Package can append :amd64 for Multi-Arch.
         name = package_name(package if schema4 else package.removesuffix(":amd64"))
-        if schema4 and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", arch):
+        if schema4 and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", arch):
             raise ack.Problem(f"{PACKAGES}: invalid installed architecture {arch!r}")
         key = name, arch
         if key in packages:
@@ -346,7 +347,7 @@ def image_component_versions(
     manifest: dict, graphics: dict, has_notice_archive: bool, legacy: frozenset[str] = frozenset()
 ) -> dict[str, str | None]:
     versions = {"deckarium-image-files": "-"}
-    if manifest["schema_version"] < image_release.SCHEMA_VERSION:
+    if manifest["schema_version"] < image_release.NO_INSTALLER_SCHEMA:
         versions[INSTALLER_ROW] = manifest["installer"]["manifest_version"]
     if has_notice_archive:
         versions.update(dict.fromkeys((*IMAGE_PROGRAMS, *sorted(legacy)), "-"))
@@ -371,7 +372,7 @@ def copyright_notices(manifest: dict, location: Path, rows: list[list[str]]) -> 
     if manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
         pending = [row[0] for row in rows if pending_installer(row)]
     if manifest.get("pending_licences", []) != pending:
-        raise ack.Problem(f"{INVENTORY}: pending installer row differs from the manifest")
+        raise ack.Problem(f"{INVENTORY}: the pending licences differ from the manifest's")
     remaining = {row[4] for row in rows if not (pending and pending_installer(row))}
     if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in remaining):
         raise ack.Problem(f"{INVENTORY}: invalid notice SHA-256")
@@ -433,7 +434,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         manifest, graphics, has_notice_archive, legacy_programs(rows)
     )
 
-    if schema == image_release.SCHEMA_VERSION and any(row[0] == INSTALLER_ROW for row in rows):
+    if schema >= image_release.NO_INSTALLER_SCHEMA and any(row[0] == INSTALLER_ROW for row in rows):
         raise ack.Problem(f"{INVENTORY}: current image carries an installer licence row")
     copyrights = copyright_notices(manifest, location, rows) if has_notice_archive else {}
     missing_packages = packages.copy()
@@ -528,7 +529,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
     # An image inventory has individual package holders and terms. The
     # aggregate project has no single holder.
     texts = sorted(notices, key=lambda notice: notice["title"])
-    if schema == image_release.SCHEMA_VERSION:
+    if schema >= image_release.NO_INSTALLER_SCHEMA:
         texts.insert(0, {"text": CLIENT_DOWNLOAD_NOTICE})
     project = ack.project_entry(
         id=IMAGE_PROJECT,
