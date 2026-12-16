@@ -285,7 +285,8 @@ read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
 feature, the component override that enables the fingerprint settings page, and
 the overrides that turn off the Identity Check promotions). Any other SKU has no
 sensor, process, port, KeyMint service, or fingerprint setting, and starts as
-it does without this feature. A release whose image carries the HAL binary names
+it does without this feature. A recovery boot is never passed it, by either
+host (`kernarium::hostfeatures::forBoot`). A release whose image carries the HAL binary names
 the `biometric` boot option in its manifest, which is how the host application
 knows that the release has the sensor; Andarium offers Face ID in Android for
 no other release.
