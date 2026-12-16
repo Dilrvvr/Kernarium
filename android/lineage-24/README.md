@@ -567,7 +567,11 @@ lacks is skipped for the next of the person's, never given another script.
 [`GuestLanguageTable.swift`](../../Andarium/AndariumCore/Sources/AndariumCore/GuestLanguageTable.swift)
 lists, for each such language and script, the regions of Android's language
 list. A language the Setup Wizard has no text in still counts: its pages show
-English and the rest of Android the language. `tools/guest_language_table.py`
+English and the rest of Android the language. A row without a script serves the
+language's usual script only, so a tag whose region implies another (Kazakh in
+China is Arabic) is skipped too, and the generator takes a region's resources
+for such a row only where the list gives that region for it.
+`tools/guest_language_table.py`
 generates the table from a release's `framework-res.apk`, and
 `verify-target-files.py` fails a release whose table differs. The hint has a
 property type of its own, `kernarium_language_boot_prop`, that only the script

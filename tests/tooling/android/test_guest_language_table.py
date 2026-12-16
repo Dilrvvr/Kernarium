@@ -114,6 +114,28 @@ def cases(tool) -> int:
         {"pt": ["PT", "BR", "AO"]},
     )
 
+    # A region can mean another script than the key's: the list's plain Kazakh is Cyrillic, and
+    # its resources for China are Arabic.
+    kazakh = ["kk-KZ", "de-DE"]
+    check(
+        "resources of a region that is not the key's are not the key's",
+        kazakh,
+        [de, ("kk", "", "CN")],
+        {"de": ["DE"]},
+    )
+    check(
+        "a region the list gives for the key is the key's",
+        kazakh,
+        [de, ("kk", "", "KZ")],
+        {"de": ["DE"], "kk": ["KZ"]},
+    )
+    check(
+        "resources without a region are the key's",
+        kazakh,
+        [de, ("kk", "", ""), ("kk", "", "CN")],
+        {"de": ["DE"], "kk": ["KZ"]},
+    )
+
     # Scripts follow the resources' defaults, and a region can change them.
     scripted = [
         "sr-Cyrl-RS", "sr-Latn-RS", "sr-Latn-ME", "zh-Hans-CN", "zh-Hans-SG", "zh-Hant-TW", "zh-Hant-HK",

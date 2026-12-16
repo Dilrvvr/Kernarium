@@ -252,8 +252,12 @@ def listed_regions(tags: list[str]) -> dict[str, list[str]]:
     return rows
 
 
-def translated_keys(table: bytes, keys: set[str]) -> set[str]:
-    """The keys of the language list the resource table has a configuration for."""
+def translated_keys(table: bytes, listed: dict[str, list[str]]) -> set[str]:
+    """The keys of the language list the resource table has a configuration for. A configuration
+    that names a region and no script is for the key's script only where the list gives that
+    region for the key: the region can mean another script (kk-CN is Arabic, where the list's
+    plain kk is Cyrillic), and the tool has no data to tell."""
+    keys = set(listed)
     scripted: dict[str, set[str]] = {}
     for key in keys:
         if "-" in key:
@@ -273,7 +277,8 @@ def translated_keys(table: bytes, keys: set[str]) -> set[str]:
                 "list does not give: decide what it means in guest_language_table.py"
             )
         if language in keys:
-            found.add(language)
+            if not region or region in listed[language]:
+                found.add(language)
         elif language in scripted:
             choice = REGION_SCRIPTS.get((language, region)) or DEFAULT_SCRIPTS.get(language)
             if choice is None or f"{language}-{choice}" not in keys:
@@ -288,7 +293,7 @@ def translated_keys(table: bytes, keys: set[str]) -> set[str]:
 def rows(framework: bytes) -> list[tuple[str, list[str]]]:
     try:
         listed = listed_regions(string_array(framework, SUPPORTED_LOCALES))
-        translated = translated_keys(framework, set(listed))
+        translated = translated_keys(framework, listed)
     except (struct.error, IndexError) as error:
         raise TableError(f"a resource table is malformed: {error}") from error
     return [(key, listed[key]) for key in sorted(translated)]
