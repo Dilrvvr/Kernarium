@@ -70,7 +70,9 @@ DRIVE_SECONDS = 240
 CANCEL_SECONDS = 20
 #: The one line the note file of the probe's storage holds, from keys-make on.
 NOTE_LINE = "andarium-biometric-note-v1"
-FINGERPRINT_LINES = re.compile(r"fingerprint|biometric|andarium|kernarium", re.I)
+#: The lines of the platform and the sensor that name the feature; the product's other components carry the product's own
+#: names (kernarium_net_setup, kernarium_sms) and are no part of what a sensor can change.
+FINGERPRINT_LINES = re.compile(r"fingerprint|biometric", re.I)
 
 
 # ---- Checks and results.
