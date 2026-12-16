@@ -1024,12 +1024,12 @@ std::vector<CameraInfo> miniCameras()
     return {back, frontCameraOf(uml::testing::miniFrontFormats(), "mini-front")};
 }
 
-// Decision 2, what the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited
-// ones (the guest can ask for nothing larger and the host makes every size it is offered). The pixel array it is told
-// is the camera's full field of view, as it is for every camera: the guest's HAL takes it for the field of view and
-// the RAW size, not as a promise of a JPEG that large. That is how the 12 MP tier cap already treats a 48 MP back
-// camera, whose pixel array stays the sensor's while its JPEG sizes are capped; the two are shown side by side.
-void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
+// What the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited ones (the guest
+// can ask for nothing larger and the host makes every size it is offered). The pixel array it is told is scaled to the
+// area of the largest of them, in its own shape: a front camera has no Bayer still, so the guest states its largest
+// photo and its field of view in that array and the two must agree. The field of view is the sensor's, unchanged. A
+// back camera's pixel array stays the sensor's, as the 12 MP tier cap leaves it.
+void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
 {
     const auto infos = miniCameras();
     const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "tablet", CalibrationStore(), {});
@@ -1041,10 +1041,9 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     require(front.jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1920, 1440}}), "it offers 2016x1512 and 1920x1440, not 3088x2316");
     require(front.info.stillSizes == front.jpegSizes, "and its own list is the offer");
     for (const auto& size : front.jpegSizes) require(areaOfStill(size) <= uml::platform::frontStillMaximumPixels, "within the limit");
-    require(front.wire.pixel_array_width == 4032 && front.wire.pixel_array_height == 3024,
-            "the pixel array is the field of view's, as listed, as the back camera's");
-    // The same table as a back camera: 12 MP, and the same pixel array. The tier's 12 MP cap and the limit treat the
-    // pixel array alike.
+    require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512,
+            "the pixel array is that of its largest photo, in the shape of the sensor's");
+    // The same table as a back camera: 12 MP, and the sensor's pixel array. The tier's 12 MP cap leaves it alone.
     auto asBack = infos[1];
     asBack.position = CameraPosition::back;
     asBack.identifier = "mini-as-back";
@@ -1052,6 +1051,10 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 4032 &&
                 back[0].wire.pixel_array_height == 3024,
             "listed, the camera offers 3088x2316 and the same pixel array");
+    // The field of view the guest takes from the sensor's size and the focal length is the same.
+    const double frontView = double(front.wire.focal_length_um) / front.wire.sensor_width_um;
+    const double backView = double(back[0].wire.focal_length_um) / back[0].wire.sensor_width_um;
+    require(std::abs(frontView - backView) < 0.001, "the field of view of the front camera is the sensor's");
     CameraInfo big;
     big.identifier = "big-back";
     big.position = CameraPosition::back;
@@ -1178,7 +1181,7 @@ void testTheFrontStillLimitOnTheSecondRealFrontTable()
                 front.captureFormats[*camera.anchor].height == 1440,
             "in a 1920x1440 multi-camera format");
     require(camera.jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1920, 1440}}), "it offers 2016x1512 and 1920x1440");
-    require(camera.wire.pixel_array_width == 4032 && camera.wire.pixel_array_height == 3024, "the pixel array is the field of view's");
+    require(camera.wire.pixel_array_width == 2016 && camera.wire.pixel_array_height == 1512, "the pixel array is that of its largest photo");
     auto asBack = front;
     asBack.position = CameraPosition::back;
     asBack.identifier = "phone-front-as-back";
@@ -1289,7 +1292,7 @@ int main()
     testRates();
     testAnAnchoredCamerasRates();
     testLayout();
-    testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView();
+    testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem();
     testTheFrontStillLimitChangesNoConcurrency();
     testTheFrontStillLimitOnTheSecondRealFrontTable();
     testAFormatThatTheLimitLeavesWithNoPhotoMayStillBeTheAnchor();

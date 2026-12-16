@@ -27,7 +27,9 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   sets (`CameraUse::streams`), prioritizing primary back + front. Zoom ranges
   start at 1.0 up to the anchor format's recommended ceiling; sensor size and
   focal length reflect the camera's field of view (and physical focal length
-  once calibrated).
+  once calibrated); a picture's metadata states that same focal length, not the
+  platform's own. A front camera's pixel array has the area of its largest
+  (limited) photo, in the sensor's shape.
 - **Tiers and memory.** Small tier caps sessions at 1080p video, 12 MP stills
   and 4 buffers; large tier is 4K, 48 MP and 6 buffers (`camera_tiers.hpp`).
   Hosts are currently capped at `largestOfferedTier` (small); front stills are

@@ -211,6 +211,8 @@ struct CameraExposure {
     // The lens that made the exposure: an index of cameras().
     std::uint32_t activeCamera {};
     float aperture {};
+    // What the platform measured, where it did (a still's Exif). The device states the camera's own figure, as
+    // its characteristics do.
     float focalLengthMillimetres {};
     bool flashFired {};
     // Stills only.

@@ -139,6 +139,8 @@ struct RigOptions {
     std::optional<uml::platform::CameraStillSize> rawStillSize;
     /* The frames a torch the guest asks for takes to be lit (`SyntheticCameraOptions`). */
     std::uint32_t torchRampFrames {};
+    /* The focal length a still of the platform reports (`SyntheticCameraOptions`). */
+    float stillFocalLengthMillimetres {};
     /* How much older than the time the synthetic camera hands a frame over its timestamp is (`SyntheticCameraOptions`). */
     std::uint32_t latencyMilliseconds {};
     /* The application's statement of each camera's SENSOR_ORIENTATION, where a test is to state it. */
@@ -326,6 +328,7 @@ struct Rig final {
         synthetic.manualClock = true;
         synthetic.latencyMilliseconds = rigOptions.latencyMilliseconds;
         synthetic.torchRampFrames = rigOptions.torchRampFrames;
+        synthetic.stillFocalLengthMillimetres = rigOptions.stillFocalLengthMillimetres;
         synthetic.authorized = rigOptions.authorized;
         synthetic.frontPresentedAt90 = rigOptions.frontPresentedAt90;
         camera = makeSyntheticCamera(synthetic);
@@ -1680,6 +1683,29 @@ void testAPhotoWithAnExposureTheGuestChoseIsTakenWithoutMultiFrameProcessing()
     rig.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}}});
     require(rig.camera->cameras()[1].manualExposure, "a camera that sets its exposure");
     require(take(4).speedPrioritized, "an exposure set by the guest is kept");
+}
+
+/* A picture's metadata states the focal length the camera's characteristics state, whatever the platform's own JPEG says
+ * (iOS says a front camera's physical 3.0 mm, where the camera's description gives the figure of its field of view). */
+void testAStillStatesTheFocalLengthOfTheCameraNotOfItsExif()
+{
+    RigOptions options;
+    options.stillFocalLengthMillimetres = 3.0f;
+    Rig rig(options);
+    const auto described = rig.device->cameras()[1].wire.focal_length_um;
+    require(described > 0 && described != 3000, "a camera whose description differs from the platform's figure");
+    const auto size = rig.camera->cameras()[1].stillSizes.front();
+    rig.create(1, 1, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, size.width, size.height)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    rig.attach(1, 1, rig.params(1).plane_formats[0].plane_size);
+    rig.create(2, 1, metaKind);
+    rig.attach(2, 1, metaSize);
+    rig.queue(2, 1);
+    const auto still = rig.queue(1, 1);
+    rig.camera->pump(1, 0);
+    rig.step();
+    require(rig.done(still) && rig.result(still).base.flags == 0, "the still is taken");
+    require(metaOf(rig, 2, 1).focal_length_um == described, "and its record has the camera's focal length");
 }
 
 void testResetAndDestroy()
@@ -4629,6 +4655,7 @@ int main()
     testTheLightTheGuestAsksForIsTold();
     testAFrameSaysWhetherTheTorchIsFired();
     testAPhotoWithAnExposureTheGuestChoseIsTakenWithoutMultiFrameProcessing();
+    testAStillStatesTheFocalLengthOfTheCameraNotOfItsExif();
     testResetAndDestroy();
     testFrontCameraChoice();
     testCamerasJoin();

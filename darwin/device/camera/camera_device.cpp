@@ -946,8 +946,9 @@ public:
         const auto active = wireOfPlatform.find(exposure.activeCamera);
         meta.active_camera = active != wireOfPlatform.end() ? active->second : runtime.description.index;
         meta.aperture_x100 = std::uint32_t(std::lround(exposure.aperture * 100.0f));
-        meta.focal_length_um = exposure.focalLengthMillimetres > 0
-            ? std::uint32_t(std::lround(exposure.focalLengthMillimetres * 1000.0f)) : runtime.description.wire.focal_length_um;
+        // The camera's own focal length, as its characteristics state it: a picture's Exif figure (iOS gives a front
+        // camera's physical 3.0 mm where the description's nominal figure gives its field of view) would contradict them.
+        meta.focal_length_um = runtime.description.wire.focal_length_um;
         // Android's FLASH_STATE: unavailable (0), ready (2), fired (3), partial (4). A torch the guest has asked for that the
         // frame does not show lit is on its way (iOS lights it after the request, and ramps it): partial.
         const bool torchAsked = runtime.appliedValid && runtime.applied.torch && runtime.description.info.torch;

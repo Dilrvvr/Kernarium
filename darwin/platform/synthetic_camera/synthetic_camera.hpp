@@ -57,6 +57,9 @@ struct SyntheticCameraOptions {
     // The frames of a video that go by after the torch is asked for before it is lit (a real torch ramps up): they are
     // not reported fired.
     std::uint32_t torchRampFrames {};
+    // The focal length a still reports in its exposure, as a platform's own JPEG does (iOS says a front camera's
+    // physical 3.0 mm). Zero: none.
+    float stillFocalLengthMillimetres {};
     // The system has granted access. A session of a host that has not is null.
     bool authorized {true};
     // Every front camera that states 270 is a platform camera mounted at 90 that the host turns half around, as an

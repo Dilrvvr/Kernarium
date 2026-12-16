@@ -115,6 +115,22 @@ std::vector<VideoMode> videoModes(const CameraInfo& info, const CameraTierLimits
     return modes;
 }
 
+/* A front camera's photos are limited to a few megapixels (limitedStillFormats) while its sensor lists its full-resolution
+ * pixel array. The guest takes the pixel array for the array its field of view and its largest photo are stated in, and
+ * a front camera has no Bayer still to state it by, so the two must agree: the array is scaled, in its own shape, to the
+ * area of the largest photo offered. The field of view is unchanged (the focal length follows the sensor's size). */
+void fitPixelArrayToPhotos(CameraInfo& info)
+{
+    if (info.position != uml::platform::CameraPosition::front || info.rawStills) return;
+    std::uint64_t largest = 0;
+    for (const auto& size : info.stillSizes) largest = std::max(largest, std::uint64_t(size.width) * size.height);
+    const std::uint64_t array = std::uint64_t(info.pixelArrayWidth) * info.pixelArrayHeight;
+    if (largest == 0 || array <= largest) return;
+    const double scale = std::sqrt(double(largest) / double(array));
+    info.pixelArrayWidth = std::max<std::uint32_t>(1, std::uint32_t(std::lround(info.pixelArrayWidth * scale)));
+    info.pixelArrayHeight = std::max<std::uint32_t>(1, std::uint32_t(std::lround(info.pixelArrayHeight * scale)));
+}
+
 void fillWire(CameraDescription& camera)
 {
     const auto& info = camera.info;
@@ -354,6 +370,7 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
             camera.video = modesOf(entry.offer);
             camera.jpegSizes = entry.offer.stills;
             camera.info.stillSizes = entry.offer.stills;
+            fitPixelArrayToPhotos(camera.info);
             // The camera zooms up to the system's recommendation for the format it runs in, where the system gives
             // one; where it does not, up to what the format itself delivers, and never beyond the device's largest
             // (a front camera's other formats zoom further than the one it runs in); its range always holds 1.0.

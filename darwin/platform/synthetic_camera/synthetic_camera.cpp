@@ -1050,6 +1050,7 @@ private:
             auto outcome = this->outcome(camera, 0);
             outcome.scene.counter = ++state.stillCounter;
             outcome.exposure.flashFired = request.flash == CameraFlashMode::on && info.flash;
+            outcome.exposure.focalLengthMillimetres = core_.options_.stillFocalLengthMillimetres;
             result.exposure = outcome.exposure;
             if (request.jpegWidth != 0) {
                 const auto* size = stillSize(info, request.jpegWidth, request.jpegHeight);
