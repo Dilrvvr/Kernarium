@@ -99,16 +99,21 @@ A frame is shown in the colour space its description names. `FrameColour`
 (`frame_colour.hpp`) classifies it: no description or colorimetry `DEFAULT` is
 sRGB; SDR with `DCI_P3_RGB_D65` (11) is Display P3 (P3 primaries, D65 white,
 sRGB transfer); anything else (BT.2020, theatre P3, any HDR) is `other`. An
-sRGB or `other` frame takes the paths of an old kernel's frame, bit for bit,
-and costs nothing more: `DisplayStatistics::colourLayerWrites`,
-`colourTapWrites` and `convertedFrames` stay zero in an sRGB-only run.
+sRGB or `other` frame takes the paths of an old kernel's frame, bit for bit.
+It adds no pass, copy or write to the glass, the mirror, VNC or capture:
+`DisplayStatistics::colourLayerWrites`, `colourTapWrites` and `convertedFrames`
+stay zero in an sRGB-only run (a presentation prints them as `Native display
+colour:` under `UML_GPU_FRAME_STATS`). What an sRGB frame does carry is one
+comparison of its colour with the previous frame's in the VNC display, and, in
+an application's Picture in Picture window, one lookup of each of the three
+colour attachments of the mirror's buffer.
 
 | Path | A Display P3 frame |
 | --- | --- |
-| Glass | The view's layer is tagged Display P3 while frames are P3 and gets back the space it had when frames stop being P3; the system converts for a screen that cannot show P3, so a window on a second screen needs no pass of ours. The tag is the layer's, so the one frame that turns it can show for a frame in the other space. |
-| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer; a change of colour class re-sends the whole view, and the next CPU-fallback update is a full frame. A guest repaints the whole frame when its description changes. |
+| Glass | The view's layer takes the Display P3 colour space before the drawable is acquired, because a drawable keeps the space the layer had at that moment; the frame that turns the layer is therefore drawn into a drawable of its own colour with no synchronous present. A frame that is not P3 gives the layer back the space it had, a blank frame (the first after a resize) keeps the layer as it is, and a presentation that stops restores a layer it turned, on the main thread. The system converts for a screen that cannot show P3, so a window on a second screen needs no pass of ours. A CPU frame's pixels and colour are read together, in the claim that draws it. |
+| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`), so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
 | Capture | A P3 PNG with the Display P3 profile and the frame's own codes, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
-| Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. |
+| Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. A mirrored CPU frame is uploaded to a private texture of the mirror, so the glass's draw and the mirror never share one. The application remakes its sample format description when the attachment values change ([`KernariumRuntime.h`](../../../Kernarium/Runtime/KernariumRuntime.h)). |
 
 `gamut_map.hpp` is the one conversion of a P3 code to sRGB: sRGB decode, the
 P3-to-sRGB matrix, clamp to the sRGB gamut, nearest-code encode. Its
