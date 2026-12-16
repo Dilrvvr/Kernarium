@@ -47,6 +47,7 @@ namespace uml::gpu::testing::venus {
 // The Venus command type numbers the tests use.
 enum Cmd : std::uint32_t {
     createInstance = 0, enumeratePhysicalDevices = 2, getPhysicalDeviceProperties = 6,
+    getPhysicalDeviceMemoryProperties = 8,
     createDevice = 11, enumerateDeviceExtensionProperties = 14,
     allocateMemory = 21, bindBufferMemory = 28, bindImageMemory = 29,
     getBufferMemoryRequirements = 30, getImageMemoryRequirements = 31,

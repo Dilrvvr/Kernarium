@@ -1,0 +1,2056 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 06:52:17 +0900
+Subject: [PATCH] kosmickrisp: VK_KHR_acceleration_structure on GPUs with ray
+ tracing
+
+Advertise the extension, its feature and its limits where
+kk_get_ray_tracing_support says a device has ray tracing, and
+implement it over Metal's acceleration structures. Host commands,
+capture and replay, indirect builds and update after bind stay off.
+
+A structure is made in the application's own memory: when its buffer is
+bound to the device-only type, Metal places the structure in that
+memory's heap, at the first 1024 bytes where the application put it.
+Sizes reported by the size queries carry room for that alignment. A
+buffer bound to host-visible memory gets storage of the structure's own
+instead, charged to the memory pool, and one log line says so. Both
+vkCreateAccelerationStructureKHR and vkCreateAccelerationStructure2KHR
+work, and a structure's device address is its buffer's address plus its
+offset.
+
+Commands translate to Metal's encoders: builds of triangles in every
+vertex format Metal reads, with indices, transforms and boxes; updates
+of both levels; clone, compaction, serialization and deserialization;
+and queries of compacted size, size and serialization size. A top
+level build first converts the application's instances to Metal's,
+in a scratch tail ahead of Metal's own scratch, with a kernel compiled
+on its first use. The kernel finds each referenced structure's Metal
+identifier in a table of addresses that is created, and grows, with the
+first structure an application makes. A device that makes none holds
+nothing: no table, no kernel, no empty structure.
+
+A serialized structure holds the structure's bytes after a header with
+the driver and compatibility identifiers, which are valid in the
+process that made them. A top level restored from one keeps pointing at
+the bottom levels it had.
+
+The compute barrier of a ray tracing device orders Metal's
+acceleration structure stage as well.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../vulkan/kk_acceleration_structure.c        | 1028 +++++++++++++++++
+ .../vulkan/kk_acceleration_structure.h        |   73 ++
+ src/kosmickrisp/vulkan/kk_buffer_view.c       |    4 +
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   23 +-
+ src/kosmickrisp/vulkan/kk_device.c            |    7 +
+ src/kosmickrisp/vulkan/kk_device.h            |    7 +
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   20 +
+ src/kosmickrisp/vulkan/kk_query_pool.c        |   17 +
+ src/kosmickrisp/vulkan/kk_query_pool.h        |    9 +
+ src/kosmickrisp/vulkan/kk_rt_state.c          |  540 +++++++++
+ src/kosmickrisp/vulkan/kk_rt_state.h          |   56 +
+ src/kosmickrisp/vulkan/meson.build            |    4 +
+ 12 files changed, 1782 insertions(+), 6 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.c
+ create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.h
+ create mode 100644 src/kosmickrisp/vulkan/kk_rt_state.c
+ create mode 100644 src/kosmickrisp/vulkan/kk_rt_state.h
+
+diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..959664b796275d392ff8184eb957484dc9cf1930
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
+@@ -0,0 +1,1028 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kk_acceleration_structure.h"
++
++#include "kk_bo.h"
++#include "kk_buffer.h"
++#include "kk_cmd_buffer.h"
++#include "kk_device.h"
++#include "kk_device_memory.h"
++#include "kk_entrypoints.h"
++#include "kk_physical_device.h"
++#include "kk_query_pool.h"
++#include "kk_rt_state.h"
++
++#include "kosmickrisp/bridge/mtl_bridge.h"
++
++#include "util/log.h"
++#include "util/mesa-blake3.h"
++#include "util/os_time.h"
++#include "util/stack_array.h"
++#include "util/u_atomic.h"
++#include "util/u_math.h"
++
++#include "vk_alloc.h"
++#include "vk_buffer.h"
++
++#include <unistd.h>
++
++/* How an acceleration structure lives on this device.
++ *
++ * Metal builds a structure into an MTLAccelerationStructure it made, either in
++ * a heap of its own or in a placement heap the application's memory is. A
++ * ray tracing device gives the application a device-only memory type, whose
++ * heap is private and placed, and the structure Vulkan makes in a buffer
++ * bound to it is the Metal structure placed at the buffer's address.
++ *
++ * Metal places a structure at 1024 bytes in a heap and Vulkan at 256 in a
++ * buffer, so the Metal structure starts at the first 1024 from the address the
++ * application gave, and every size this driver reports has the room that
++ * takes added: `pad`. The size Metal is asked for is the size Vulkan reported
++ * less that, whatever the address, so two structures of one reported size are
++ * one size to Metal as well.
++ *
++ * An application that binds a structure's buffer to host-visible memory is
++ * handled too: the structure is made on storage of its own, which is charged
++ * to the device's pool, and the application's memory is left alone. It cannot
++ * be serialized. */
++
++/* A serialized structure starts with Vulkan's header. This driver keeps
++ * Metal's bytes as they are, which hold no address in the process (a bottom
++ * level structure's bytes are position independent; a top level one's name
++ * their structures by identifier, which is valid for as long as the process
++ * keeps those structures), and counts no handles. */
++#define KK_AS_SERIALIZE_HEADER_B 56u
++
++/* A top-level build converts the instances in front of Metal's scratch, and
++ * a refit in place needs none beyond it. */
++#define KK_AS_CONVERT_LOCAL_SIZE 64u
++
++/* The most primitives Metal takes without its extended limits. */
++#define KK_AS_PRIMITIVE_LIMIT (1ull << 28)
++
++/* The room a structure's address may lose to Metal's alignment. */
++static inline uint64_t
++kk_as_pad_B(const struct kk_physical_device *pdev)
++{
++   return pdev->info.as_heap_alignment > KK_AS_VA_ALIGNMENT
++             ? pdev->info.as_heap_alignment - KK_AS_VA_ALIGNMENT
++             : 0;
++}
++
++static inline struct kk_physical_device *
++kk_as_physical(struct kk_device *dev)
++{
++   return kk_device_physical(dev);
++}
++
++/* Where Metal's structure starts, and its size. */
++static inline uint64_t
++kk_as_aligned_va(const struct kk_physical_device *pdev, uint64_t va)
++{
++   return align64(va, pdev->info.as_heap_alignment);
++}
++
++static inline uint64_t
++kk_as_metal_size_B(const struct kk_physical_device *pdev, uint64_t vk_size_B)
++{
++   return vk_size_B - kk_as_pad_B(pdev);
++}
++
++/* ---- Creation and destruction ---- */
++
++struct kk_as_placement {
++   mtl_heap *heap;
++   uint64_t bo_gpu;
++   uint64_t bo_size_B;
++   bool is_private;
++   bool found;
++};
++
++/* Finds the memory an address range is in. The caller holds the address
++ * space's mutex. */
++static struct kk_as_placement
++kk_as_find_placement(struct kk_device *dev, uint64_t va, uint64_t size_B)
++{
++   struct kk_as_placement placement = {0};
++
++   list_for_each_entry(struct kk_device_memory, mem,
++                       &dev->address_space.allocations, address_space_link) {
++      if (!kk_device_address_range_contains(mem->bo->gpu, mem->vk.size, va,
++                                            size_B))
++         continue;
++      placement.heap = mem->bo->mtl_handle;
++      placement.bo_gpu = mem->bo->gpu;
++      placement.bo_size_B = mem->bo->size_B;
++      placement.is_private = mem->bo->is_private;
++      placement.found = true;
++      break;
++   }
++   return placement;
++}
++
++static void
++kk_as_free(struct kk_device *dev, struct kk_acceleration_structure *as,
++           const VkAllocationCallbacks *alloc)
++{
++   if (as->in_table) {
++      struct kk_rt_state *rt = kk_rt_state_get(dev);
++      if (rt != NULL)
++         kk_rt_table_remove(dev, rt, vk_acceleration_structure_get_va(&as->vk),
++                            as->resource_id);
++   }
++
++   if (as->registered) {
++      if (as->standalone)
++         kk_device_remove_buffer_from_residency_set(dev, as->mtl);
++      else
++         kk_device_remove_texture_for_validation(dev, as->mtl);
++   }
++   mtl_release(as->mtl);
++
++   vk_object_free(&dev->vk, alloc, as);
++}
++
++static VkResult
++kk_as_fail(const char *why)
++{
++   mesa_loge("kosmickrisp: %s", why);
++   return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++}
++
++static VkResult
++kk_as_create(struct kk_device *dev, const VkAllocationCallbacks *alloc,
++             struct kk_acceleration_structure *as, VkDeviceAddress requested_va)
++{
++   struct kk_physical_device *pdev = kk_as_physical(dev);
++   const uint64_t va = vk_acceleration_structure_get_va(&as->vk);
++   const uint64_t size_B = as->vk.size;
++   const uint64_t pad_B = kk_as_pad_B(pdev);
++
++   /* The address is the one the application was given, or asks to be given
++    * again: a capture and replay this device does not offer. */
++   if (requested_va != 0 && requested_va != va)
++      return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
++   if ((va & (KK_AS_VA_ALIGNMENT - 1)) != 0 || size_B <= pad_B)
++      return kk_as_fail("an acceleration structure's address or size is not "
++                        "one this device creates");
++
++   struct kk_rt_state *rt = kk_rt_state_get(dev);
++   if (rt == NULL)
++      return kk_as_fail("the ray tracing state could not be created");
++
++   const uint64_t metal_size_B = kk_as_metal_size_B(pdev, size_B);
++   const uint64_t aligned_va = kk_as_aligned_va(pdev, va);
++
++   /* The heap's reference is Metal's, from the structure placed in it. */
++   simple_mtx_lock(&dev->address_space.mutex);
++   const struct kk_as_placement placement =
++      kk_as_find_placement(dev, va, size_B);
++   if (!placement.found) {
++      simple_mtx_unlock(&dev->address_space.mutex);
++      return kk_as_fail("an acceleration structure is not in one memory "
++                        "allocation");
++   }
++   if (placement.is_private) {
++      const uint64_t offset_B = aligned_va - placement.bo_gpu;
++      if (aligned_va + metal_size_B > va + size_B ||
++          offset_B + metal_size_B > placement.bo_size_B) {
++         simple_mtx_unlock(&dev->address_space.mutex);
++         return kk_as_fail("an acceleration structure does not fit its "
++                           "memory once placed");
++      }
++      as->mtl = mtl_new_as_in_heap(placement.heap, metal_size_B, offset_B);
++   }
++   simple_mtx_unlock(&dev->address_space.mutex);
++
++   if (!placement.is_private) {
++      /* The structure's storage is the device's, since the application's
++       * memory is not one Metal places it in. The pool counts it once Metal
++       * does. */
++      if (!kk_device_pool_reserve(dev, metal_size_B))
++         return kk_as_fail("the device memory pool is full");
++      as->mtl = mtl_new_as_with_size(dev->mtl_handle, metal_size_B);
++      kk_device_pool_release(dev, metal_size_B);
++      if (as->mtl != NULL) {
++         as->standalone = true;
++         kk_device_add_buffer_to_residency_set(dev, as->mtl);
++         as->registered = true;
++         mesa_logi("kosmickrisp: an acceleration structure is bound to "
++                   "host-visible memory, so it has storage of its own (%" PRIu64
++                   " bytes)",
++                   metal_size_B);
++      }
++   } else if (as->mtl != NULL) {
++      as->registered = kk_device_add_texture_for_validation(dev, as->mtl);
++   }
++
++   if (as->mtl == NULL)
++      return kk_as_fail("Metal would not make the acceleration structure");
++
++   as->mtl_size_B = metal_size_B;
++   as->resource_id = mtl_as_get_resource_id(as->mtl);
++
++   VkResult result = kk_rt_table_insert(dev, rt, va, as->resource_id);
++   if (result != VK_SUCCESS)
++      return result;
++   as->in_table = true;
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++kk_CreateAccelerationStructureKHR(
++   VkDevice device, const VkAccelerationStructureCreateInfoKHR *pCreateInfo,
++   const VkAllocationCallbacks *pAllocator,
++   VkAccelerationStructureKHR *pAccelerationStructure)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++   VK_FROM_HANDLE(vk_buffer, buffer, pCreateInfo->buffer);
++
++   struct kk_acceleration_structure *as = vk_object_zalloc(
++      &dev->vk, pAllocator, sizeof(*as),
++      VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR);
++   if (as == NULL)
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   as->vk.buffer = buffer;
++   as->vk.offset = pCreateInfo->offset;
++   as->vk.size = pCreateInfo->size;
++
++   VkResult result = kk_as_create(dev, pAllocator, as, pCreateInfo->deviceAddress);
++   if (result != VK_SUCCESS) {
++      kk_as_free(dev, as, pAllocator);
++      return vk_error(dev, result);
++   }
++
++   *pAccelerationStructure = kk_acceleration_structure_to_handle(as);
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++kk_CreateAccelerationStructure2KHR(
++   VkDevice device, const VkAccelerationStructureCreateInfo2KHR *pCreateInfo,
++   const VkAllocationCallbacks *pAllocator,
++   VkAccelerationStructureKHR *pAccelerationStructure)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++
++   struct kk_acceleration_structure *as = vk_object_zalloc(
++      &dev->vk, pAllocator, sizeof(*as),
++      VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR);
++   if (as == NULL)
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   as->vk.addr = pCreateInfo->addressRange.address;
++   as->vk.size = pCreateInfo->addressRange.size;
++
++   VkResult result = kk_as_create(dev, pAllocator, as, 0);
++   if (result != VK_SUCCESS) {
++      kk_as_free(dev, as, pAllocator);
++      return vk_error(dev, result);
++   }
++
++   *pAccelerationStructure = kk_acceleration_structure_to_handle(as);
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_DestroyAccelerationStructureKHR(
++   VkDevice device, VkAccelerationStructureKHR accelerationStructure,
++   const VkAllocationCallbacks *pAllocator)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++   VK_FROM_HANDLE(kk_acceleration_structure, as, accelerationStructure);
++
++   if (as == NULL)
++      return;
++   kk_as_free(dev, as, pAllocator);
++}
++
++VKAPI_ATTR VkDeviceAddress VKAPI_CALL
++kk_GetAccelerationStructureDeviceAddressKHR(
++   UNUSED VkDevice device,
++   const VkAccelerationStructureDeviceAddressInfoKHR *pInfo)
++{
++   VK_FROM_HANDLE(kk_acceleration_structure, as, pInfo->accelerationStructure);
++
++   return vk_acceleration_structure_get_va(&as->vk);
++}
++
++/* ---- Translating a build ---- */
++
++static enum mtl_vertex_format
++kk_as_vertex_format(VkFormat format)
++{
++   switch (format) {
++   case VK_FORMAT_R32G32_SFLOAT:
++      return MTL_VERTEX_FORMAT_FLOAT2;
++   case VK_FORMAT_R32G32B32_SFLOAT:
++      return MTL_VERTEX_FORMAT_FLOAT3;
++   case VK_FORMAT_R32G32B32A32_SFLOAT:
++      return MTL_VERTEX_FORMAT_FLOAT4;
++   case VK_FORMAT_R16G16_SFLOAT:
++      return MTL_VERTEX_FORMAT_HALF2;
++   case VK_FORMAT_R16G16B16_SFLOAT:
++      return MTL_VERTEX_FORMAT_HALF3;
++   case VK_FORMAT_R16G16B16A16_SFLOAT:
++      return MTL_VERTEX_FORMAT_HALF4;
++   case VK_FORMAT_R16G16_SNORM:
++      return MTL_VERTEX_FORMAT_SHORT2_NORMALIZED;
++   case VK_FORMAT_R16G16B16A16_SNORM:
++      return MTL_VERTEX_FORMAT_SHORT4_NORMALIZED;
++   case VK_FORMAT_R16G16_UNORM:
++      return MTL_VERTEX_FORMAT_USHORT2_NORMALIZED;
++   case VK_FORMAT_R16G16B16A16_UNORM:
++      return MTL_VERTEX_FORMAT_USHORT4_NORMALIZED;
++   case VK_FORMAT_R8G8_SNORM:
++      return MTL_VERTEX_FORMAT_CHAR2_NORMALIZED;
++   case VK_FORMAT_R8G8B8A8_SNORM:
++      return MTL_VERTEX_FORMAT_CHAR4_NORMALIZED;
++   case VK_FORMAT_R8G8_UNORM:
++      return MTL_VERTEX_FORMAT_UCHAR2_NORMALIZED;
++   case VK_FORMAT_R8G8B8A8_UNORM:
++      return MTL_VERTEX_FORMAT_UCHAR4_NORMALIZED;
++   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
++      return MTL_VERTEX_FORMAT_UINT_1010102_NORMALIZED;
++   default:
++      return MTL_VERTEX_FORMAT_INVALID;
++   }
++}
++
++bool
++kk_as_vertex_format_supported(VkFormat format)
++{
++   return kk_as_vertex_format(format) != MTL_VERTEX_FORMAT_INVALID;
++}
++
++static enum mtl_as_usage
++kk_as_usage(VkBuildAccelerationStructureFlagsKHR flags, uint64_t primitives)
++{
++   enum mtl_as_usage usage = MTL_AS_USAGE_NONE;
++   if (flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR)
++      usage |= MTL_AS_USAGE_REFIT;
++   if (flags & VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
++      usage |= MTL_AS_USAGE_PREFER_FAST_INTERSECTION;
++   if (flags & VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR)
++      usage |= MTL_AS_USAGE_PREFER_FAST_BUILD;
++   if (flags & VK_BUILD_ACCELERATION_STRUCTURE_LOW_MEMORY_BIT_KHR)
++      usage |= MTL_AS_USAGE_MINIMIZE_MEMORY;
++   if (primitives >= KK_AS_PRIMITIVE_LIMIT)
++      usage |= MTL_AS_USAGE_EXTENDED_LIMITS;
++   return usage;
++}
++
++static inline const VkAccelerationStructureGeometryKHR *
++kk_as_geometry(const VkAccelerationStructureBuildGeometryInfoKHR *info,
++               uint32_t i)
++{
++   return info->pGeometries != NULL ? &info->pGeometries[i]
++                                    : info->ppGeometries[i];
++}
++
++static inline bool
++kk_as_is_top_level(const VkAccelerationStructureBuildGeometryInfoKHR *info)
++{
++   return info->type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR ||
++          (info->type == VK_ACCELERATION_STRUCTURE_TYPE_GENERIC_KHR &&
++           info->geometryCount > 0 &&
++           kk_as_geometry(info, 0)->geometryType ==
++              VK_GEOMETRY_TYPE_INSTANCES_KHR);
++}
++
++/* A fake address a size query gives a buffer Metal only needs to be present. */
++#define KK_AS_FAKE_ADDRESS 0x1000ull
++
++/* Fills in Metal's description of a bottom-level build. For the sizes a build
++ * needs, `ranges` is NULL and every buffer is a stand-in. Returns false, with
++ * `error` set, for what Metal cannot build. */
++static bool
++kk_as_translate_geometries(
++   const VkAccelerationStructureBuildGeometryInfoKHR *info,
++   const uint32_t *max_counts,
++   const VkAccelerationStructureBuildRangeInfoKHR *ranges,
++   struct mtl_as_geometry *out, uint64_t *total_primitives, VkResult *error)
++{
++   const bool sizes_only = ranges == NULL;
++   uint64_t total = 0;
++
++   for (uint32_t i = 0; i < info->geometryCount; i++) {
++      const VkAccelerationStructureGeometryKHR *geometry =
++         kk_as_geometry(info, i);
++      struct mtl_as_geometry *g = &out[i];
++      const uint32_t count =
++         sizes_only ? max_counts[i] : ranges[i].primitiveCount;
++      total += count;
++
++      *g = (struct mtl_as_geometry){
++         .opaque = (geometry->flags & VK_GEOMETRY_OPAQUE_BIT_KHR) != 0,
++         .allow_duplicate_intersection =
++            (geometry->flags &
++             VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR) == 0,
++         .primitive_count = count,
++      };
++
++      if (geometry->geometryType == VK_GEOMETRY_TYPE_TRIANGLES_KHR) {
++         const VkAccelerationStructureGeometryTrianglesDataKHR *t =
++            &geometry->geometry.triangles;
++
++         g->type = MTL_AS_GEOMETRY_TRIANGLES;
++         g->vertex_format = kk_as_vertex_format(t->vertexFormat);
++         if (g->vertex_format == MTL_VERTEX_FORMAT_INVALID) {
++            *error = VK_ERROR_FORMAT_NOT_SUPPORTED;
++            return false;
++         }
++         g->vertex_stride = t->vertexStride;
++         g->vertex_len = UINT64_MAX;
++         g->index_len = UINT64_MAX;
++
++         const bool indexed = t->indexType != VK_INDEX_TYPE_NONE_KHR;
++         if (indexed) {
++            if (t->indexType == VK_INDEX_TYPE_UINT16)
++               g->index_type = MTL_INDEX_TYPE_UINT16;
++            else if (t->indexType == VK_INDEX_TYPE_UINT32)
++               g->index_type = MTL_INDEX_TYPE_UINT32;
++            else {
++               *error = VK_ERROR_FEATURE_NOT_PRESENT;
++               return false;
++            }
++         }
++
++         if (sizes_only) {
++            g->vertex_addr = KK_AS_FAKE_ADDRESS;
++            g->index_addr = indexed ? KK_AS_FAKE_ADDRESS : 0;
++            g->transform_addr =
++               t->transformData.deviceAddress != 0 ? KK_AS_FAKE_ADDRESS : 0;
++         } else {
++            const VkAccelerationStructureBuildRangeInfoKHR *range = &ranges[i];
++            if (indexed) {
++               g->vertex_addr = t->vertexData.deviceAddress +
++                                (uint64_t)range->firstVertex * t->vertexStride;
++               g->index_addr = t->indexData.deviceAddress + range->primitiveOffset;
++            } else {
++               g->vertex_addr = t->vertexData.deviceAddress +
++                                range->primitiveOffset +
++                                (uint64_t)range->firstVertex * t->vertexStride;
++            }
++            if (t->transformData.deviceAddress != 0)
++               g->transform_addr =
++                  t->transformData.deviceAddress + range->transformOffset;
++         }
++      } else if (geometry->geometryType == VK_GEOMETRY_TYPE_AABBS_KHR) {
++         const VkAccelerationStructureGeometryAabbsDataKHR *a =
++            &geometry->geometry.aabbs;
++
++         g->type = MTL_AS_GEOMETRY_BOUNDING_BOXES;
++         g->box_stride = a->stride;
++         g->box_len = UINT64_MAX;
++         g->box_addr = sizes_only
++                          ? KK_AS_FAKE_ADDRESS
++                          : a->data.deviceAddress + ranges[i].primitiveOffset;
++      } else {
++         *error = VK_ERROR_FEATURE_NOT_PRESENT;
++         return false;
++      }
++   }
++
++   *total_primitives = total;
++   return true;
++}
++
++/* A bottom-level geometry Metal can build when the application gives none:
++ * no triangle. */
++static void
++kk_as_empty_geometry(struct mtl_as_geometry *g)
++{
++   *g = (struct mtl_as_geometry){
++      .type = MTL_AS_GEOMETRY_TRIANGLES,
++      .allow_duplicate_intersection = true,
++      .vertex_addr = KK_AS_FAKE_ADDRESS,
++      .vertex_len = UINT64_MAX,
++      .vertex_stride = 12,
++      .vertex_format = MTL_VERTEX_FORMAT_FLOAT3,
++   };
++}
++
++/* The part of a top-level build's scratch that holds the instances after
++ * their conversion. */
++static inline uint64_t
++kk_as_convert_size_B(uint64_t instances)
++{
++   return align64(instances * KK_MTL_INSTANCE_SIZE_B, KK_AS_SCRATCH_ALIGNMENT);
++}
++
++static inline uint64_t
++kk_as_metal_scratch_B(uint64_t metal_B)
++{
++   return align64(MAX2(metal_B, KK_AS_SCRATCH_ALIGNMENT),
++                  KK_AS_SCRATCH_ALIGNMENT);
++}
++
++/* ---- Sizes ---- */
++
++VKAPI_ATTR void VKAPI_CALL
++kk_GetAccelerationStructureBuildSizesKHR(
++   VkDevice device, VkAccelerationStructureBuildTypeKHR buildType,
++   const VkAccelerationStructureBuildGeometryInfoKHR *pBuildInfo,
++   const uint32_t *pMaxPrimitiveCounts,
++   VkAccelerationStructureBuildSizesInfoKHR *pSizeInfo)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++   struct kk_physical_device *pdev = kk_as_physical(dev);
++
++   uint64_t convert_B = 0;
++   mtl_as_descriptor *descriptor = NULL;
++
++   if (kk_as_is_top_level(pBuildInfo)) {
++      const uint32_t instances =
++         pBuildInfo->geometryCount > 0 ? pMaxPrimitiveCounts[0] : 0;
++      convert_B = kk_as_convert_size_B(instances);
++      descriptor = mtl_new_instance_as_descriptor(
++         KK_AS_FAKE_ADDRESS, (uint64_t)instances * KK_MTL_INSTANCE_SIZE_B,
++         instances, kk_as_usage(pBuildInfo->flags, 0));
++   } else {
++      const uint32_t count = MAX2(pBuildInfo->geometryCount, 1u);
++      STACK_ARRAY(struct mtl_as_geometry, geometries, count);
++      uint64_t total = 0;
++      VkResult error = VK_SUCCESS;
++
++      if (pBuildInfo->geometryCount == 0)
++         kk_as_empty_geometry(&geometries[0]);
++      else if (!kk_as_translate_geometries(pBuildInfo, pMaxPrimitiveCounts,
++                                           NULL, geometries, &total, &error))
++         kk_as_empty_geometry(&geometries[0]);
++
++      descriptor = mtl_new_primitive_as_descriptor(
++         geometries, error == VK_SUCCESS ? count : 1,
++         kk_as_usage(pBuildInfo->flags, total));
++      STACK_ARRAY_FINISH(geometries);
++   }
++
++   struct mtl_as_sizes sizes = {0};
++   uint64_t heap_size_B = 0;
++   if (descriptor != NULL) {
++      sizes = mtl_device_as_sizes(dev->mtl_handle, descriptor);
++      mtl_release(descriptor);
++      mtl_device_heap_as_size_and_align(dev->mtl_handle, sizes.as_size_B,
++                                        &heap_size_B, NULL);
++   }
++
++   pSizeInfo->accelerationStructureSize =
++      align64(MAX2(heap_size_B, sizes.as_size_B), KK_AS_VA_ALIGNMENT) +
++      kk_as_pad_B(pdev);
++   pSizeInfo->buildScratchSize =
++      convert_B + kk_as_metal_scratch_B(sizes.build_scratch_B);
++   pSizeInfo->updateScratchSize =
++      convert_B + kk_as_metal_scratch_B(sizes.refit_scratch_B);
++}
++
++/* ---- Compatibility and the header of a serialized structure ---- */
++
++static uint64_t
++kk_as_process_nonce(void)
++{
++   static uint64_t nonce;
++   uint64_t value = p_atomic_read(&nonce);
++   if (value == 0) {
++      value = (os_time_get_nano() ^ ((uint64_t)getpid() << 40)) | 1ull;
++      const uint64_t earlier = p_atomic_cmpxchg(&nonce, 0, value);
++      if (earlier != 0)
++         value = earlier;
++   }
++   return value;
++}
++
++/* What decides whether a serialized structure is one this device can take
++ * back: the same driver and GPU, and the same process, since a top-level
++ * structure's bytes name the identifiers of the structures that exist here. */
++static void
++kk_as_compatibility_uuid(const struct kk_physical_device *pdev,
++                         uint8_t out[VK_UUID_SIZE])
++{
++   blake3_hasher ctx;
++   _mesa_blake3_init(&ctx);
++   _mesa_blake3_update(&ctx, pdev->vk.properties.pipelineCacheUUID,
++                       VK_UUID_SIZE);
++   const uint32_t family = pdev->info.gpu_apple_family;
++   _mesa_blake3_update(&ctx, &family, sizeof(family));
++   const uint64_t nonce = kk_as_process_nonce();
++   _mesa_blake3_update(&ctx, &nonce, sizeof(nonce));
++   uint8_t digest[BLAKE3_OUT_LEN];
++   _mesa_blake3_final(&ctx, digest);
++   memcpy(out, digest, VK_UUID_SIZE);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_GetDeviceAccelerationStructureCompatibilityKHR(
++   VkDevice device, const VkAccelerationStructureVersionInfoKHR *pVersionInfo,
++   VkAccelerationStructureCompatibilityKHR *pCompatibility)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++   struct kk_physical_device *pdev = kk_as_physical(dev);
++
++   uint8_t expected[2 * VK_UUID_SIZE];
++   memcpy(expected, pdev->vk.properties.driverUUID, VK_UUID_SIZE);
++   kk_as_compatibility_uuid(pdev, expected + VK_UUID_SIZE);
++
++   *pCompatibility = memcmp(pVersionInfo->pVersionData, expected,
++                            sizeof(expected)) == 0
++                        ? VK_ACCELERATION_STRUCTURE_COMPATIBILITY_COMPATIBLE_KHR
++                        : VK_ACCELERATION_STRUCTURE_COMPATIBILITY_INCOMPATIBLE_KHR;
++}
++
++/* ---- Recording ---- */
++
++/* Everything an acceleration structure command touches is ordered against
++ * what came before and after it: the application's barriers name the stages
++ * Vulkan has, and this driver's own work in between has none to name. */
++static void
++kk_as_barrier(mtl_compute_encoder *encoder)
++{
++   const enum mtl_stages stages = MTL_STAGE_DISPATCH | MTL_STAGE_BLIT |
++                                  MTL_STAGE_ACCELERATION_STRUCTURE;
++   mtl_barrier_after_encoder_stages(encoder, stages, stages);
++}
++
++static void
++kk_as_barrier_dispatch_to_build(mtl_compute_encoder *encoder)
++{
++   mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
++                                    MTL_STAGE_ACCELERATION_STRUCTURE |
++                                       MTL_STAGE_DISPATCH);
++}
++
++/* Runs one of the ray tracing programs over `threads` items. */
++static void
++kk_as_dispatch(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
++               mtl_compute_pipeline_state *program, const void *args,
++               uint32_t args_size_B, uint32_t threads)
++{
++   struct kk_ptr data = kk_pool_upload(cmd, args, args_size_B, 8u);
++   if (unlikely(!data.gpu))
++      return;
++
++   mtl_set_address(cmd->argument_table, data.gpu, 0u);
++   mtl_compute_set_pipeline_state(encoder, program);
++   mtl_dispatch_threads(encoder, (struct mtl_size){threads, 1, 1},
++                        (struct mtl_size){KK_AS_CONVERT_LOCAL_SIZE, 1, 1});
++
++   /* Rebind the root the next command expects. */
++   mtl_set_address(cmd->argument_table, cmd->state.root_addr, 0u);
++}
++
++struct kk_convert_args {
++   uint64_t source;
++   uint64_t destination;
++   uint64_t control;
++   uint32_t count;
++   uint32_t pointers;
++};
++
++static void
++kk_as_build_bottom_level(
++   struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
++   const VkAccelerationStructureBuildGeometryInfoKHR *info,
++   const VkAccelerationStructureBuildRangeInfoKHR *ranges,
++   struct kk_acceleration_structure *dst, struct kk_acceleration_structure *src)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   const uint32_t count = MAX2(info->geometryCount, 1u);
++   STACK_ARRAY(struct mtl_as_geometry, geometries, count);
++   uint64_t total = 0;
++   VkResult error = VK_SUCCESS;
++
++   if (info->geometryCount == 0)
++      kk_as_empty_geometry(&geometries[0]);
++   else if (!kk_as_translate_geometries(info, NULL, ranges, geometries, &total,
++                                        &error)) {
++      vk_command_buffer_set_error(&cmd->vk, error);
++      STACK_ARRAY_FINISH(geometries);
++      return;
++   }
++
++   mtl_as_descriptor *descriptor = mtl_new_primitive_as_descriptor(
++      geometries, count, kk_as_usage(info->flags, total));
++   STACK_ARRAY_FINISH(geometries);
++   if (descriptor == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++      return;
++   }
++
++   const struct mtl_as_sizes sizes = mtl_device_as_sizes(dev->mtl_handle, descriptor);
++   const uint64_t scratch = info->scratchData.deviceAddress;
++
++   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
++      mtl_encode_as_refit(encoder, src->mtl, descriptor,
++                          src == dst ? NULL : dst->mtl, scratch,
++                          kk_as_metal_scratch_B(sizes.refit_scratch_B));
++   } else {
++      mtl_encode_as_build(encoder, dst->mtl, descriptor, scratch,
++                          kk_as_metal_scratch_B(sizes.build_scratch_B));
++   }
++   mtl_release(descriptor);
++}
++
++static void
++kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
++                      const VkAccelerationStructureBuildGeometryInfoKHR *info,
++                      const VkAccelerationStructureBuildRangeInfoKHR *ranges,
++                      struct kk_acceleration_structure *dst,
++                      struct kk_acceleration_structure *src)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   struct kk_rt_state *rt = kk_rt_state_get(dev);
++   const struct kk_rt_programs *programs =
++      rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
++   if (programs == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return;
++   }
++
++   const uint32_t instances = info->geometryCount > 0 ? ranges[0].primitiveCount : 0;
++   const uint64_t scratch = info->scratchData.deviceAddress;
++   const uint64_t convert_B = kk_as_convert_size_B(instances);
++
++   if (instances > 0) {
++      const VkAccelerationStructureGeometryInstancesDataKHR *data =
++         &kk_as_geometry(info, 0)->geometry.instances;
++      const struct kk_convert_args args = {
++         .source = data->data.deviceAddress + ranges[0].primitiveOffset,
++         .destination = scratch,
++         .control = kk_rt_control_address(rt),
++         .count = instances,
++         .pointers = data->arrayOfPointers != VK_FALSE,
++      };
++      kk_as_dispatch(cmd, encoder, programs->convert_instances, &args,
++                     sizeof(args), instances);
++      kk_as_barrier_dispatch_to_build(encoder);
++   }
++
++   mtl_as_descriptor *descriptor = mtl_new_instance_as_descriptor(
++      scratch, MAX2((uint64_t)instances, 1u) * KK_MTL_INSTANCE_SIZE_B, instances,
++      kk_as_usage(info->flags, 0));
++   if (descriptor == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++      return;
++   }
++
++   const struct mtl_as_sizes sizes =
++      mtl_device_as_sizes(dev->mtl_handle, descriptor);
++
++   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
++      mtl_encode_as_refit(encoder, src->mtl, descriptor,
++                          src == dst ? NULL : dst->mtl, scratch + convert_B,
++                          kk_as_metal_scratch_B(sizes.refit_scratch_B));
++   } else {
++      mtl_encode_as_build(encoder, dst->mtl, descriptor, scratch + convert_B,
++                          kk_as_metal_scratch_B(sizes.build_scratch_B));
++   }
++   mtl_release(descriptor);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdBuildAccelerationStructuresKHR(
++   VkCommandBuffer commandBuffer, uint32_t infoCount,
++   const VkAccelerationStructureBuildGeometryInfoKHR *pInfos,
++   const VkAccelerationStructureBuildRangeInfoKHR *const *ppBuildRangeInfos)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (encoder == NULL)
++      return;
++
++   for (uint32_t i = 0; i < infoCount; i++) {
++      const VkAccelerationStructureBuildGeometryInfoKHR *info = &pInfos[i];
++      VK_FROM_HANDLE(kk_acceleration_structure, dst,
++                     info->dstAccelerationStructure);
++      VK_FROM_HANDLE(kk_acceleration_structure, src,
++                     info->srcAccelerationStructure);
++
++      /* The builds of one command may run in any order, so each waits for
++       * the one before it. */
++      kk_as_barrier(encoder);
++
++      if (kk_as_is_top_level(info))
++         kk_as_build_top_level(cmd, encoder, info, ppBuildRangeInfos[i], dst,
++                               src);
++      else
++         kk_as_build_bottom_level(cmd, encoder, info, ppBuildRangeInfos[i], dst,
++                                  src);
++   }
++   kk_as_barrier(encoder);
++}
++
++/* ---- Copies ---- */
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdCopyAccelerationStructureKHR(
++   VkCommandBuffer commandBuffer, const VkCopyAccelerationStructureInfoKHR *pInfo)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_acceleration_structure, src, pInfo->src);
++   VK_FROM_HANDLE(kk_acceleration_structure, dst, pInfo->dst);
++
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (encoder == NULL)
++      return;
++
++   kk_as_barrier(encoder);
++   if (pInfo->mode == VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR)
++      mtl_encode_as_copy_and_compact(encoder, src->mtl, dst->mtl);
++   else
++      mtl_encode_as_copy(encoder, src->mtl, dst->mtl);
++   kk_as_barrier(encoder);
++}
++
++/* The bytes of a structure, as Vulkan's serialization holds them, and what
++ * gets them there. */
++static uint64_t
++kk_as_raw_size_B(const struct kk_physical_device *pdev,
++                 const struct kk_acceleration_structure *as)
++{
++   return kk_as_metal_size_B(pdev, as->vk.size);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdCopyAccelerationStructureToMemoryKHR(
++   VkCommandBuffer commandBuffer,
++   const VkCopyAccelerationStructureToMemoryInfoKHR *pInfo)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_acceleration_structure, src, pInfo->src);
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   struct kk_physical_device *pdev = kk_as_physical(dev);
++
++   if (src->standalone) {
++      mesa_loge("kosmickrisp: an acceleration structure with storage of its "
++                "own cannot be serialized");
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_FEATURE_NOT_PRESENT);
++      return;
++   }
++
++   const uint64_t raw_B = kk_as_raw_size_B(pdev, src);
++   const uint64_t aligned_va =
++      kk_as_aligned_va(pdev, vk_acceleration_structure_get_va(&src->vk));
++
++   struct kk_device_address from, to;
++   if (!kk_cmd_resolve_address(cmd, (VkDeviceAddressRangeKHR){aligned_va, raw_B},
++                               &from) ||
++       !kk_cmd_resolve_address(
++          cmd,
++          (VkDeviceAddressRangeKHR){pInfo->dst.deviceAddress,
++                                    KK_AS_SERIALIZE_HEADER_B + raw_B},
++          &to))
++      return;
++
++   uint8_t header[KK_AS_SERIALIZE_HEADER_B] = {0};
++   memcpy(header, pdev->vk.properties.driverUUID, VK_UUID_SIZE);
++   kk_as_compatibility_uuid(pdev, header + VK_UUID_SIZE);
++   const uint64_t serialized = KK_AS_SERIALIZE_HEADER_B + raw_B;
++   const uint64_t deserialized = src->vk.size;
++   memcpy(header + 32, &serialized, sizeof(serialized));
++   memcpy(header + 40, &deserialized, sizeof(deserialized));
++   /* header + 48 is the count of handles that follow, which is none. */
++
++   struct kk_ptr staged = kk_pool_upload(cmd, header, sizeof(header), 8u);
++   if (unlikely(!staged.gpu))
++      return;
++
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (encoder == NULL)
++      return;
++
++   kk_as_barrier(encoder);
++   mtl_copy_from_buffer_to_buffer(encoder, staged.buffer, staged.offset,
++                                  to.buffer, to.offset, sizeof(header));
++   mtl_copy_from_buffer_to_buffer(encoder, from.buffer, from.offset, to.buffer,
++                                  to.offset + sizeof(header), raw_B);
++   kk_as_barrier(encoder);
++}
++
++struct kk_copy_args {
++   uint64_t blob;
++   uint64_t destination;
++   uint64_t capacity;
++};
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdCopyMemoryToAccelerationStructureKHR(
++   VkCommandBuffer commandBuffer,
++   const VkCopyMemoryToAccelerationStructureInfoKHR *pInfo)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_acceleration_structure, dst, pInfo->dst);
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   struct kk_physical_device *pdev = kk_as_physical(dev);
++
++   if (dst->standalone) {
++      mesa_loge("kosmickrisp: an acceleration structure with storage of its "
++                "own cannot be deserialized into");
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_FEATURE_NOT_PRESENT);
++      return;
++   }
++
++   struct kk_rt_state *rt = kk_rt_state_get(dev);
++   const struct kk_rt_programs *programs =
++      rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
++   if (programs == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return;
++   }
++
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (encoder == NULL)
++      return;
++
++   /* How many bytes there are is the header's to say, and it is written by
++    * work the recording has not run yet, so the program reads it. */
++   const uint64_t capacity_B = kk_as_raw_size_B(pdev, dst);
++   const struct kk_copy_args args = {
++      .blob = pInfo->src.deviceAddress,
++      .destination =
++         kk_as_aligned_va(pdev, vk_acceleration_structure_get_va(&dst->vk)),
++      .capacity = capacity_B,
++   };
++   const uint64_t threads = DIV_ROUND_UP(capacity_B, 16u);
++   if (threads > UINT32_MAX) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return;
++   }
++
++   kk_as_barrier(encoder);
++   kk_as_dispatch(cmd, encoder, programs->copy_bytes, &args, sizeof(args),
++                  (uint32_t)threads);
++   kk_as_barrier(encoder);
++}
++
++/* ---- Queries ---- */
++
++struct kk_fixup_args {
++   uint64_t report;
++   uint64_t available;
++   uint64_t value;
++   uint32_t compacted;
++   uint32_t padding;
++};
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdWriteAccelerationStructuresPropertiesKHR(
++   VkCommandBuffer commandBuffer, uint32_t accelerationStructureCount,
++   const VkAccelerationStructureKHR *pAccelerationStructures,
++   VkQueryType queryType, VkQueryPool queryPool, uint32_t firstQuery)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   struct kk_physical_device *pdev = kk_as_physical(dev);
++
++   struct kk_rt_state *rt = kk_rt_state_get(dev);
++   const struct kk_rt_programs *programs =
++      rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
++   if (programs == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return;
++   }
++
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (encoder == NULL)
++      return;
++
++   for (uint32_t i = 0; i < accelerationStructureCount; i++) {
++      VK_FROM_HANDLE(kk_acceleration_structure, as, pAccelerationStructures[i]);
++      const uint32_t query = firstQuery + i;
++
++      struct kk_fixup_args args = {
++         .report = kk_query_pool_report_addr(dev, pool, query),
++         .available = kk_query_pool_available_addr(pool, query),
++      };
++
++      kk_as_barrier(encoder);
++      switch (queryType) {
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++         /* Metal writes the compacted size in a word of its own, and the
++          * program turns it into the size Vulkan reports. */
++         mtl_encode_as_write_compacted_size(encoder, as->mtl, args.report);
++         kk_as_barrier(encoder);
++         args.compacted = 1;
++         args.value = kk_as_pad_B(pdev);
++         break;
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++         args.value = as->vk.size;
++         break;
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++         args.value = KK_AS_SERIALIZE_HEADER_B + kk_as_raw_size_B(pdev, as);
++         break;
++      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++         args.value = 0;
++         break;
++      default:
++         UNREACHABLE("not an acceleration structure query");
++      }
++      kk_as_dispatch(cmd, encoder, programs->fixup_query, &args, sizeof(args), 1);
++   }
++   kk_as_barrier(encoder);
++}
+diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.h b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e7d5d63a3ffefb6702442a6cb5352f6764c4313
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_ACCELERATION_STRUCTURE_H
++#define KK_ACCELERATION_STRUCTURE_H 1
++
++#include "kk_private.h"
++
++#include "kosmickrisp/bridge/mtl_types.h"
++
++#include "vk_acceleration_structure.h"
++
++struct kk_device;
++struct kk_cmd_buffer;
++struct kk_physical_device;
++
++/* Metal places an acceleration structure at 1024 bytes in a heap, and Vulkan
++ * places one at 256 in a buffer, so every structure keeps room to start at
++ * the first 1024 from where the application put it. */
++#define KK_AS_VA_ALIGNMENT 256u
++
++/* The alignment the Vulkan interface asks of every scratch offset, and the
++ * granule the size of every acceleration structure is rounded up to. */
++#define KK_AS_SCRATCH_ALIGNMENT 256u
++
++/* VkAccelerationStructureInstanceKHR and the instance Metal builds from. */
++#define KK_VK_INSTANCE_SIZE_B 64u
++#define KK_MTL_INSTANCE_SIZE_B 72u
++
++/* What a ray tracing device asks of Metal, and keeps for every structure. */
++struct kk_acceleration_structure {
++   struct vk_acceleration_structure vk;
++
++   mtl_acceleration_structure *mtl;
++   /* Metal's identifier for the structure, which shaders reach it by. */
++   uint64_t resource_id;
++   /* The size Metal was asked for, which starts at the structure's address
++    * rounded up to Metal's alignment. */
++   uint64_t mtl_size_B;
++   /* The structure has storage of its own rather than being placed in the
++    * application's memory: the application bound its buffer to host-visible
++    * memory, which Metal cannot place a structure in. */
++   bool standalone;
++   bool in_table;
++   /* The structure is registered with the device for Metal's validation. */
++   bool registered;
++};
++
++VK_DEFINE_NONDISP_HANDLE_CASTS(kk_acceleration_structure, vk.base,
++                               VkAccelerationStructureKHR,
++                               VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR)
++
++/* A vertex format a triangle build reads. */
++bool kk_as_vertex_format_supported(VkFormat format);
++
++/* The queries that report a property of an acceleration structure. */
++static inline bool
++kk_query_type_is_acceleration_structure(VkQueryType type)
++{
++   switch (type) {
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++      return true;
++   default:
++      return false;
++   }
++}
++
++#endif /* KK_ACCELERATION_STRUCTURE_H */
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index 39de59a2595d8906c5513572ea843325dc36eec7..9b8bd563c6161b229926a08b15920e6a39070eea 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -7,6 +7,7 @@
+ 
+ #include "kk_buffer_view.h"
+ 
++#include "kk_acceleration_structure.h"
+ #include "kk_buffer.h"
+ #include "kk_descriptor_types.h"
+ #include "kk_device.h"
+@@ -57,6 +58,9 @@ kk_get_buffer_format_features(struct kk_physical_device *pdev,
+    if (kk_vbo_supports_format(p_format))
+       features |= VK_FORMAT_FEATURE_2_VERTEX_BUFFER_BIT;
+ 
++   if (pdev->info.ray_tracing && kk_as_vertex_format_supported(vk_format))
++      features |= VK_FORMAT_FEATURE_2_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
++
+    return features;
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index d28a3d23ba15ea80b1892c7a1bf4cb37c2ce6b6e..92015cd9a659f42bca726b490492c6118d1247d3 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -15,6 +15,7 @@
+ #include "kk_entrypoints.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
++#include "kk_physical_device.h"
+ #include "kk_queue.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -1035,6 +1036,17 @@ kk_dependency_exposes_draw_inputs(const VkDependencyInfo *dep)
+                  VK_ACCESS_2_MEMORY_READ_BIT);
+ }
+ 
++/* The Metal stages a compute barrier orders. The acceleration structure
++ * builds and copies of a ray tracing device run in their own stage. */
++static enum mtl_stages
++kk_compute_barrier_stages(struct kk_cmd_buffer *cmd)
++{
++   enum mtl_stages stages = MTL_STAGE_DISPATCH | MTL_STAGE_BLIT;
++   if (kk_device_physical(kk_cmd_buffer_device(cmd))->info.ray_tracing)
++      stages |= MTL_STAGE_ACCELERATION_STRUCTURE;
++   return stages;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+                        const VkDependencyInfo *pDependencyInfo)
+@@ -1065,9 +1077,8 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+       /* We chain encoders, so an intra-encoder barrier is enough here:
+        * no need to tear down and recreate the encoder.
+        */
+-      mtl_barrier_after_encoder_stages(cmd->metal.compute,
+-                                       MTL_STAGE_DISPATCH | MTL_STAGE_BLIT,
+-                                       MTL_STAGE_DISPATCH | MTL_STAGE_BLIT);
++      const enum mtl_stages stages = kk_compute_barrier_stages(cmd);
++      mtl_barrier_after_encoder_stages(cmd->metal.compute, stages, stages);
+    }
+ }
+ 
+@@ -1664,9 +1675,9 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
+     * we need the barrier. If we are mid render, we will queue it for when it is
+     * closed. */
+    if (cmd_buffer->metal.compute) {
+-      mtl_barrier_after_encoder_stages(cmd_buffer->metal.compute,
+-                                       MTL_STAGE_DISPATCH | MTL_STAGE_BLIT,
+-                                       MTL_STAGE_DISPATCH | MTL_STAGE_BLIT);
++      const enum mtl_stages stages = kk_compute_barrier_stages(cmd_buffer);
++      mtl_barrier_after_encoder_stages(cmd_buffer->metal.compute, stages,
++                                       stages);
+    }
+ 
+    write.value = pInfo->marker;
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 4544d27f5575bfbc4f038cda8a3fa95350786b9b..fbc52822cc7ccc71577580a414bdd7f55bcfb38a 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_device.h"
++#include "kk_rt_state.h"
+ 
+ #include "kk_buffer.h"
+ #include "kk_buffer_view.h"
+@@ -517,6 +518,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    simple_mtx_init(&dev->address_space.mutex, mtx_plain);
+    list_inithead(&dev->address_space.allocations);
+    simple_mtx_init(&dev->heap_lock, mtx_plain);
++   simple_mtx_init(&dev->rt_lock, mtx_plain);
+ 
+    if (pCreateInfo->queueCreateInfoCount > 0) {
+       result =
+@@ -565,6 +567,7 @@ fail_mem_cache:
+       dev->has_queue = false;
+    }
+ fail_vab_memory:
++   simple_mtx_destroy(&dev->rt_lock);
+    simple_mtx_destroy(&dev->heap_lock);
+    simple_mtx_destroy(&dev->address_space.mutex);
+    mtl_release(dev->residency_set.handle);
+@@ -611,6 +614,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
++   /* The structures the application made are destroyed by now. */
++   kk_rt_state_finish(dev);
++   simple_mtx_destroy(&dev->rt_lock);
++
+    /* Geometry heap. Every command buffer is freed by now, so the device holds
+     * the last reference, except for a replay that a stalled queue left behind:
+     * its pin keeps the heap, and the heap leaks with it. */
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 9d7778258ddf64fe165c1e397af7aea37c50f31f..70185c4a225ce7bc851873e7a7e76f9b7a00138d 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -29,6 +29,7 @@
+ 
+ struct kk_bo;
+ struct kk_physical_device;
++struct kk_rt_state;
+ struct vk_pipeline_cache;
+ 
+ struct kk_residency_set {
+@@ -235,6 +236,12 @@ struct kk_device {
+     * geometry heap is charged to, or all zero; see kk_device_memory_pool.h. */
+    VkDeviceMemoryPoolCreateInfoKK memory_pool;
+ 
++   /* What ray tracing keeps: created by the first acceleration structure an
++    * application makes, so a device that makes none holds nothing. rt_lock
++    * protects it; see kk_rt_state.h. */
++   struct kk_rt_state *rt;
++   simple_mtx_t rt_lock;
++
+    /* What the variants of dynamic vertex-input pipelines depend on besides
+     * their pipeline; the key of each starts from it (kk_shader.c). */
+    uint8_t variant_identity[32];
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index e82737192e8f7d41bc77985e61640afc15685b97..6cfbea883987a12f610b31ba4b174d54412dd341 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -7,6 +7,7 @@
+ 
+ #include "kk_physical_device.h"
+ 
++#include "kk_acceleration_structure.h"
+ #include "kk_debug.h"
+ #include "kk_entrypoints.h"
+ #include "kk_image.h"
+@@ -147,6 +148,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+       .EXT_vertex_attribute_divisor = true,
+ 
+       /* Optional extensions */
++      .KHR_acceleration_structure = pdev->info.ray_tracing,
+       .KHR_calibrated_timestamps = true,
+       .KHR_deferred_host_operations = true,
+       .KHR_device_address_commands = true,
+@@ -504,6 +506,10 @@ kk_get_device_features(
+       /* VK_EXT_custom_resolve */
+       .customResolve = true,
+ 
++      /* VK_KHR_acceleration_structure. Host commands, capture and replay and
++       * indirect builds stay off. */
++      .accelerationStructure = pdev->info.ray_tracing,
++
+       /* VK_KHR_device_address_commands */
+       .deviceAddressCommands = true,
+ 
+@@ -1054,6 +1060,20 @@ kk_get_device_properties(
+    /* We're a UMR so we can always map every kind of memory */
+    properties->identicalMemoryTypeRequirements = true;
+ 
++   /* VK_KHR_acceleration_structure */
++   if (pdev->info.ray_tracing) {
++      properties->maxGeometryCount = (1u << 24) - 1u;
++      properties->maxInstanceCount = (1u << 24) - 1u;
++      properties->maxPrimitiveCount = 1ull << 29;
++      properties->maxPerStageDescriptorAccelerationStructures = 16;
++      properties->maxDescriptorSetAccelerationStructures = 16;
++      properties->maxPerStageDescriptorUpdateAfterBindAccelerationStructures =
++         16;
++      properties->maxDescriptorSetUpdateAfterBindAccelerationStructures = 16;
++      properties->minAccelerationStructureScratchOffsetAlignment =
++         KK_AS_SCRATCH_ALIGNMENT;
++   }
++
+    /* VK_EXT_shader_module_identifier */
+    STATIC_ASSERT(sizeof(vk_shaderModuleIdentifierAlgorithmUUID) ==
+                  sizeof(properties->shaderModuleIdentifierAlgorithmUUID));
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index 146b3c8085276b129d164a486ad8c5e037f89ef5..1a6023bdd6e9e87c5875a6579df771b21c31bebe 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -42,6 +42,10 @@ kk_reports_per_query(struct kk_query_pool *pool)
+    switch (pool->vk.query_type) {
+    case VK_QUERY_TYPE_OCCLUSION:
+    case VK_QUERY_TYPE_TIMESTAMP:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
+       return 1;
+    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+       /* Primitives written and primitives needed. */
+@@ -102,6 +106,19 @@ kk_query_available_addr(struct kk_query_pool *pool, uint32_t query)
+    return pool->bo->gpu + query * sizeof(uint32_t);
+ }
+ 
++uint64_t
++kk_query_pool_report_addr(struct kk_device *dev, struct kk_query_pool *pool,
++                          uint32_t query)
++{
++   return kk_query_report_addr(dev, pool, query);
++}
++
++uint64_t
++kk_query_pool_available_addr(struct kk_query_pool *pool, uint32_t query)
++{
++   return kk_query_available_addr(pool, query);
++}
++
+ static struct kk_query_report *
+ kk_query_report_map(struct kk_device *dev, struct kk_query_pool *pool,
+                     uint32_t query)
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.h b/src/kosmickrisp/vulkan/kk_query_pool.h
+index 6f600249f728c38199b04fd8c8e54804564454a2..7d2696219bdafd94fbf5d2685e587f3166181471 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.h
++++ b/src/kosmickrisp/vulkan/kk_query_pool.h
+@@ -12,6 +12,8 @@
+ 
+ #include "vulkan/runtime/vk_query_pool.h"
+ 
++struct kk_device;
++
+ struct kk_ts_state {
+    /* Metal 4 counter heap backing VK_QUERY_TYPE_TIMESTAMP pools. Timestamps are
+     * sampled into this heap and later resolved into `bo` (see kk_query_pool.c).
+@@ -54,4 +56,11 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_query_pool, vk.base, VkQueryPool,
+ 
+ uint16_t *kk_pool_index_ptr(const struct kk_query_pool *pool);
+ 
++/* Where a query's result and its availability word are, for work on the GPU
++ * that writes them. */
++uint64_t kk_query_pool_report_addr(struct kk_device *dev,
++                                   struct kk_query_pool *pool, uint32_t query);
++uint64_t kk_query_pool_available_addr(struct kk_query_pool *pool,
++                                      uint32_t query);
++
+ #endif /* KK_QUERY_POOL_H */
+diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d3504fd28752fb431e7ad5e80c7e5a6f035de0c
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_rt_state.c
+@@ -0,0 +1,540 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kk_rt_state.h"
++
++#include "kk_bo.h"
++#include "kk_device.h"
++#include "kk_metallib.h"
++#include "kk_physical_device.h"
++
++#include "kosmickrisp/bridge/mtl_bridge.h"
++
++#include "util/log.h"
++#include "util/u_dynarray.h"
++#include "util/u_math.h"
++
++/* The table maps the address of an acceleration structure to the identifier
++ * Metal's shaders reach it by. The GPU reads it when it converts instances
++ * and when a shader traces; the CPU writes it when a structure is made or
++ * destroyed, while work that reads it may be running.
++ *
++ * A slot is a pair of 64-bit words, the address then the identifier. An
++ * address of zero is an empty slot and an address of all ones is a slot whose
++ * structure is gone. The CPU writes the identifier before the address, so a
++ * reader that finds the address finds the identifier. The slot an address
++ * starts at is a hash of it, and the next slots follow as far as it needs.
++ *
++ * Growing the table makes a new one, and the control block, whose address is
++ * the one every reader holds, points at it: the first word is the table's
++ * address, which is aligned to 4 KiB, with the table's size as a power of two
++ * in the low five bits. A reader that holds the old table keeps reading a
++ * table that is whole, only one entry short of a structure made since, and
++ * the old tables stay until the device is destroyed.
++ *
++ * The second word of the control block is the identifier of the structure that
++ * holds no instance, which stands in for a null structure. */
++#define KK_RT_CONTROL_B          4096u
++#define KK_RT_TABLE_ALIGN_B      4096u
++#define KK_RT_INITIAL_LOG2       10u
++#define KK_RT_TOMBSTONE          UINT64_MAX
++#define KK_RT_HASH_MULTIPLIER    0x9E3779B97F4A7C15ull
++
++/* The instance Metal builds the empty structure from, and the scratch it uses.
++ * The bridge's one-shot gives both a page of its own. */
++#define KK_RT_EMPTY_SCRATCH_B 3072u
++
++struct kk_rt_slot {
++   uint64_t address;
++   uint64_t identifier;
++};
++
++struct kk_rt_state {
++   /* The control block, then the first table. */
++   struct kk_bo *control_bo;
++   /* The current table: its storage, size, and the slots in use, those with
++    * an address and those whose structure is gone. */
++   struct kk_bo *table_bo;
++   struct kk_rt_slot *table;
++   uint32_t table_log2;
++   uint32_t live;
++   uint32_t used;
++   /* Earlier tables, kept until the device is destroyed. */
++   struct util_dynarray retired;
++
++   /* The structure that holds no instance. */
++   struct kk_bo *null_bo;
++   mtl_acceleration_structure *null_as;
++   uint64_t null_identifier;
++
++   bool programs_attempted;
++   struct kk_rt_programs programs;
++   bool programs_valid;
++};
++
++static uint32_t
++table_index(uint64_t address, uint32_t log2)
++{
++   return (uint32_t)(((address >> 8) * KK_RT_HASH_MULTIPLIER) >> (64 - log2));
++}
++
++static uint64_t
++table_header(const struct kk_bo *bo, uint64_t offset_B, uint32_t log2)
++{
++   return (bo->gpu + offset_B) | log2;
++}
++
++/* The control block is written by one thread at a time and read by the GPU
++ * and, for the null identifier, by nothing on the CPU. */
++static void
++control_publish(struct kk_rt_state *rt, uint64_t header)
++{
++   uint64_t *control = rt->control_bo->cpu;
++   __atomic_store_n(&control[0], header, __ATOMIC_RELEASE);
++}
++
++static void
++slot_store(struct kk_rt_slot *slot, uint64_t address, uint64_t identifier)
++{
++   __atomic_store_n(&slot->identifier, identifier, __ATOMIC_RELAXED);
++   __atomic_store_n(&slot->address, address, __ATOMIC_RELEASE);
++}
++
++/* Puts the entry where its address starts or after, replacing an entry for
++ * the same address. Returns whether it took a slot nobody had. The caller
++ * has made room: the table is never more than half in use. */
++static bool
++table_put(struct kk_rt_slot *table, uint32_t log2, uint64_t address,
++          uint64_t identifier, bool *took_tombstone)
++{
++   const uint32_t mask = (1u << log2) - 1u;
++   uint32_t i = table_index(address, log2);
++   uint32_t tombstone = UINT32_MAX;
++
++   for (uint32_t n = 0; n <= mask; n++, i = (i + 1u) & mask) {
++      const uint64_t slot_address = table[i].address;
++      if (slot_address == address) {
++         slot_store(&table[i], address, identifier);
++         *took_tombstone = false;
++         return false;
++      }
++      if (slot_address == KK_RT_TOMBSTONE && tombstone == UINT32_MAX)
++         tombstone = i;
++      if (slot_address == 0)
++         break;
++   }
++
++   if (tombstone != UINT32_MAX) {
++      slot_store(&table[tombstone], address, identifier);
++      *took_tombstone = true;
++      return true;
++   }
++   slot_store(&table[i], address, identifier);
++   *took_tombstone = false;
++   return true;
++}
++
++static struct kk_rt_state *
++rt_create(struct kk_device *dev)
++{
++   struct kk_rt_state *rt = vk_zalloc(&dev->vk.alloc, sizeof(*rt), 8,
++                                      VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (rt == NULL)
++      return NULL;
++   util_dynarray_init(&rt->retired, NULL);
++
++   const uint64_t first_table_B =
++      (uint64_t)sizeof(struct kk_rt_slot) << KK_RT_INITIAL_LOG2;
++   if (kk_alloc_bo(dev, &dev->vk.base, KK_RT_CONTROL_B + first_table_B,
++                   KK_RT_TABLE_ALIGN_B, &rt->control_bo) != VK_SUCCESS)
++      goto fail;
++
++   /* The header keeps the table's size in the low bits of its address. */
++   if ((rt->control_bo->gpu & (KK_RT_TABLE_ALIGN_B - 1)) != 0) {
++      mesa_loge("kosmickrisp: ray tracing table is not 4 KiB aligned");
++      goto fail;
++   }
++
++   memset(rt->control_bo->cpu, 0, KK_RT_CONTROL_B + first_table_B);
++   rt->table_bo = rt->control_bo;
++   rt->table = (struct kk_rt_slot *)((char *)rt->control_bo->cpu +
++                                     KK_RT_CONTROL_B);
++   rt->table_log2 = KK_RT_INITIAL_LOG2;
++   control_publish(rt, table_header(rt->control_bo, KK_RT_CONTROL_B,
++                                    KK_RT_INITIAL_LOG2));
++
++   /* The structure that holds no instance. Without it a null structure has no
++    * identifier, and a shader that is given one cannot be answered. */
++   mtl_as_descriptor *descriptor =
++      mtl_new_instance_as_descriptor(0, 0, 0, MTL_AS_USAGE_NONE);
++   if (descriptor != NULL) {
++      const struct mtl_as_sizes sizes =
++         mtl_device_as_sizes(dev->mtl_handle, descriptor);
++      mtl_release(descriptor);
++
++      uint64_t heap_size_B = 0, heap_align_B = 0;
++      mtl_device_heap_as_size_and_align(dev->mtl_handle, sizes.as_size_B,
++                                        &heap_size_B, &heap_align_B);
++      if (sizes.build_scratch_B <= KK_RT_EMPTY_SCRATCH_B && heap_size_B != 0 &&
++          kk_alloc_bo_private(dev, &dev->vk.base, heap_size_B,
++                              MAX2(heap_align_B, 1024), &rt->null_bo) ==
++             VK_SUCCESS) {
++         rt->null_as =
++            mtl_new_as_in_heap(rt->null_bo->mtl_handle, sizes.as_size_B, 0);
++         if (rt->null_as != NULL &&
++             mtl_build_empty_instance_as(dev->mtl_handle, rt->null_as,
++                                         rt->null_bo->mtl_handle)) {
++            rt->null_identifier = mtl_as_get_resource_id(rt->null_as);
++            uint64_t *control = rt->control_bo->cpu;
++            control[1] = rt->null_identifier;
++         } else {
++            mesa_logw("kosmickrisp: Metal would not build an empty "
++                      "acceleration structure");
++            mtl_release(rt->null_as);
++            rt->null_as = NULL;
++         }
++      }
++   }
++   return rt;
++
++fail:
++   if (rt->null_bo)
++      kk_destroy_bo(dev, rt->null_bo);
++   if (rt->control_bo)
++      kk_destroy_bo(dev, rt->control_bo);
++   util_dynarray_fini(&rt->retired);
++   vk_free(&dev->vk.alloc, rt);
++   return NULL;
++}
++
++struct kk_rt_state *
++kk_rt_state_get(struct kk_device *dev)
++{
++   struct kk_rt_state *rt = __atomic_load_n(&dev->rt, __ATOMIC_ACQUIRE);
++   if (likely(rt != NULL))
++      return rt;
++
++   simple_mtx_lock(&dev->rt_lock);
++   rt = dev->rt;
++   if (rt == NULL) {
++      rt = rt_create(dev);
++      __atomic_store_n(&dev->rt, rt, __ATOMIC_RELEASE);
++   }
++   simple_mtx_unlock(&dev->rt_lock);
++   return rt;
++}
++
++/* A bigger table, or one of the same size without the slots whose structure
++ * is gone. The lock is held. */
++static VkResult
++table_rebuild(struct kk_device *dev, struct kk_rt_state *rt)
++{
++   uint32_t log2 = rt->table_log2;
++   /* Keep the table at most a quarter full after a rebuild, so that it is not
++    * rebuilt again after a few insertions. */
++   while (((uint64_t)(rt->live + 1u) << 2) > (1ull << log2))
++      log2++;
++   if (log2 > 31u)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct kk_bo *bo = NULL;
++   const uint64_t table_B = (uint64_t)sizeof(struct kk_rt_slot) << log2;
++   VkResult result = kk_alloc_bo(dev, &dev->vk.base, table_B,
++                                 KK_RT_TABLE_ALIGN_B, &bo);
++   if (result != VK_SUCCESS)
++      return result;
++   if ((bo->gpu & (KK_RT_TABLE_ALIGN_B - 1)) != 0) {
++      kk_destroy_bo(dev, bo);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   struct kk_rt_slot *table = bo->cpu;
++   memset(table, 0, table_B);
++
++   uint32_t live = 0;
++   const uint32_t old_count = 1u << rt->table_log2;
++   for (uint32_t i = 0; i < old_count; i++) {
++      const uint64_t address = rt->table[i].address;
++      if (address == 0 || address == KK_RT_TOMBSTONE)
++         continue;
++      bool took_tombstone;
++      table_put(table, log2, address, rt->table[i].identifier, &took_tombstone);
++      live++;
++   }
++
++   /* The new table is whole before anything points at it. */
++   control_publish(rt, table_header(bo, 0, log2));
++
++   if (rt->table_bo != rt->control_bo)
++      util_dynarray_append(&rt->retired, rt->table_bo);
++   rt->table_bo = bo;
++   rt->table = table;
++   rt->table_log2 = log2;
++   rt->live = live;
++   rt->used = live;
++   return VK_SUCCESS;
++}
++
++VkResult
++kk_rt_table_insert(struct kk_device *dev, struct kk_rt_state *rt,
++                   uint64_t address, uint64_t resource_id)
++{
++   VkResult result = VK_SUCCESS;
++   simple_mtx_lock(&dev->rt_lock);
++
++   if (((uint64_t)(rt->used + 1u) << 1) > (1ull << rt->table_log2)) {
++      result = table_rebuild(dev, rt);
++      if (result != VK_SUCCESS)
++         goto out;
++   }
++
++   bool took_tombstone;
++   if (table_put(rt->table, rt->table_log2, address, resource_id,
++                 &took_tombstone)) {
++      rt->live++;
++      if (!took_tombstone)
++         rt->used++;
++   }
++
++out:
++   simple_mtx_unlock(&dev->rt_lock);
++   return result;
++}
++
++void
++kk_rt_table_remove(struct kk_device *dev, struct kk_rt_state *rt,
++                   uint64_t address, uint64_t resource_id)
++{
++   simple_mtx_lock(&dev->rt_lock);
++
++   const uint32_t mask = (1u << rt->table_log2) - 1u;
++   uint32_t i = table_index(address, rt->table_log2);
++   for (uint32_t n = 0; n <= mask; n++, i = (i + 1u) & mask) {
++      const uint64_t slot_address = rt->table[i].address;
++      if (slot_address == 0)
++         break;
++      if (slot_address == address) {
++         if (rt->table[i].identifier == resource_id) {
++            __atomic_store_n(&rt->table[i].address, KK_RT_TOMBSTONE,
++                             __ATOMIC_RELEASE);
++            rt->live--;
++         }
++         break;
++      }
++   }
++
++   simple_mtx_unlock(&dev->rt_lock);
++}
++
++uint64_t
++kk_rt_control_address(const struct kk_rt_state *rt)
++{
++   return rt->control_bo->gpu;
++}
++
++uint64_t
++kk_rt_null_identifier(const struct kk_rt_state *rt)
++{
++   return rt->null_identifier;
++}
++
++/* The programs are written in MSL here, rather than in the device library,
++ * and built by the first command that needs them: a device that never makes
++ * an acceleration structure never compiles them. They run one thread per
++ * item, from a single argument block bound at index zero. */
++static const char kk_rt_msl[] =
++   "#include <metal_stdlib>\n"
++   "using namespace metal;\n"
++   "\n"
++   "struct Slot { ulong address; ulong identifier; };\n"
++   "\n"
++   /* The table is read as the header says: its address and its size. */
++   "static ulong find_identifier(device const ulong *control, ulong address)\n"
++   "{\n"
++   "   ulong header = control[0];\n"
++   "   uint log2 = (uint)(header & 31ul);\n"
++   "   device const Slot *table = (device const Slot *)(header & ~4095ul);\n"
++   "   ulong mask = (1ul << log2) - 1ul;\n"
++   "   ulong i = ((address >> 8) * 0x9E3779B97F4A7C15ul) >> (64u - log2);\n"
++   "   for (ulong n = 0; n <= mask; n++) {\n"
++   "      ulong slot_address = table[i].address;\n"
++   "      if (slot_address == address)\n"
++   "         return table[i].identifier;\n"
++   "      if (slot_address == 0ul)\n"
++   "         return 0ul;\n"
++   "      i = (i + 1ul) & mask;\n"
++   "   }\n"
++   "   return 0ul;\n"
++   "}\n"
++   "\n"
++   "struct ConvertArgs {\n"
++   "   ulong source;\n"
++   "   ulong destination;\n"
++   "   ulong control;\n"
++   "   uint count;\n"
++   "   uint pointers;\n"
++   "};\n"
++   "\n"
++   /* A Vulkan instance is 64 bytes: the 3x4 transform, the custom index and
++    * the mask, the shader binding table offset and the flags, and the
++    * address of the structure. Metal's is 72: the transform, the options, the
++    * mask, the offset of its intersection function table, the user ID and the
++    * structure's identifier. An instance with no structure, or one the table
++    * does not know, has the mask of an inactive one. */
++   "kernel void kk_rt_convert_instances(device const ConvertArgs *args "
++   "[[buffer(0)]],\n"
++   "                                    uint gid [[thread_position_in_grid]])\n"
++   "{\n"
++   "   if (gid >= args->count)\n"
++   "      return;\n"
++   "   ulong source = args->source;\n"
++   "   if (args->pointers != 0u)\n"
++   "      source = ((device const ulong *)args->source)[gid];\n"
++   "   else\n"
++   "      source += (ulong)gid * 64ul;\n"
++   "   device const uint *s = (device const uint *)source;\n"
++   "   device uint *d = (device uint *)(args->destination + (ulong)gid * "
++   "72ul);\n"
++   "   for (uint i = 0; i < 12u; i++)\n"
++   "      d[i] = s[i];\n"
++   "   uint custom_and_mask = s[12];\n"
++   "   uint offset_and_flags = s[13];\n"
++   "   ulong reference = (ulong)s[14] | ((ulong)s[15] << 32);\n"
++   "   ulong identifier = 0ul;\n"
++   "   if (reference != 0ul)\n"
++   "      identifier = find_identifier((device const ulong *)args->control, "
++   "reference);\n"
++   "   d[12] = (offset_and_flags >> 24) & 15u;\n"
++   "   d[13] = identifier != 0ul ? (custom_and_mask >> 24) : 0u;\n"
++   "   d[14] = offset_and_flags & 0xFFFFFFu;\n"
++   "   d[15] = custom_and_mask & 0xFFFFFFu;\n"
++   "   d[16] = (uint)identifier;\n"
++   "   d[17] = (uint)(identifier >> 32);\n"
++   "}\n"
++   "\n"
++   "struct FixupArgs {\n"
++   "   ulong report;\n"
++   "   ulong available;\n"
++   "   ulong value;\n"
++   "   uint compacted;\n"
++   "   uint padding;\n"
++   "};\n"
++   "\n"
++   /* Metal writes a compacted size as one 32-bit word. The size Vulkan
++    * reports is that rounded up to the 256-byte alignment of a structure's
++    * address, and the room that placing the structure needs. */
++   "kernel void kk_rt_fixup_query(device const FixupArgs *args "
++   "[[buffer(0)]])\n"
++   "{\n"
++   "   ulong value = args->value;\n"
++   "   if (args->compacted != 0u) {\n"
++   "      ulong size = (ulong)(*(device const uint *)args->report);\n"
++   "      value += (size + 255ul) & ~255ul;\n"
++   "   }\n"
++   "   *(device ulong *)args->report = value;\n"
++   "   *(device uint *)args->available = 1u;\n"
++   "}\n"
++   "\n"
++   "struct CopyArgs {\n"
++   "   ulong blob;\n"
++   "   ulong destination;\n"
++   "   ulong capacity;\n"
++   "};\n"
++   "\n"
++   /* The blob's header says how many bytes follow it. */
++   "kernel void kk_rt_copy_bytes(device const CopyArgs *args [[buffer(0)]],\n"
++   "                             uint gid [[thread_position_in_grid]])\n"
++   "{\n"
++   "   ulong serialized = *(device const ulong *)(args->blob + 32ul);\n"
++   "   if (serialized < 56ul)\n"
++   "      return;\n"
++   "   ulong size = min(serialized - 56ul, args->capacity);\n"
++   "   ulong offset = (ulong)gid * 16ul;\n"
++   "   if (offset >= size)\n"
++   "      return;\n"
++   "   device const uchar *s = (device const uchar *)(args->blob + 56ul + "
++   "offset);\n"
++   "   device uchar *d = (device uchar *)(args->destination + offset);\n"
++   "   if (offset + 16ul <= size) {\n"
++   "      ((device ulong *)d)[0] = ((device const ulong *)s)[0];\n"
++   "      ((device ulong *)d)[1] = ((device const ulong *)s)[1];\n"
++   "   } else {\n"
++   "      for (ulong i = 0ul; offset + i < size; i++)\n"
++   "         d[i] = s[i];\n"
++   "   }\n"
++   "}\n";
++
++static mtl_compute_pipeline_state *
++build_program(struct kk_device *dev, mtl_library *library,
++              const char *entry_point)
++{
++   mtl_function_descriptor *function =
++      mtl_new_library_function_descriptor(library, entry_point);
++   mtl_compute_pipeline_state *pipeline =
++      mtl_new_compute_pipeline_state(dev->mtl_compiler_handle, function, 64);
++   mtl_release(function);
++   return pipeline;
++}
++
++const struct kk_rt_programs *
++kk_rt_get_programs(struct kk_device *dev, struct kk_rt_state *rt)
++{
++   struct kk_physical_device *pdev = kk_device_physical(dev);
++
++   simple_mtx_lock(&dev->rt_lock);
++   if (!rt->programs_attempted) {
++      rt->programs_attempted = true;
++
++      mtl_library *library = mtl_new_library(
++         dev->mtl_compiler_handle, kk_rt_msl, pdev->info.msl_version,
++         KK_DEVICE_LIB_MATH_MODE, KK_DEVICE_LIB_MATH_FP32_FUNCTIONS);
++      if (library != NULL) {
++         rt->programs.convert_instances =
++            build_program(dev, library, "kk_rt_convert_instances");
++         rt->programs.fixup_query =
++            build_program(dev, library, "kk_rt_fixup_query");
++         rt->programs.copy_bytes =
++            build_program(dev, library, "kk_rt_copy_bytes");
++         mtl_release(library);
++      }
++
++      rt->programs_valid = rt->programs.convert_instances != NULL &&
++                           rt->programs.fixup_query != NULL &&
++                           rt->programs.copy_bytes != NULL;
++      if (!rt->programs_valid)
++         mesa_loge("kosmickrisp: Metal would not build the ray tracing "
++                   "programs");
++   }
++   const bool valid = rt->programs_valid;
++   simple_mtx_unlock(&dev->rt_lock);
++
++   return valid ? &rt->programs : NULL;
++}
++
++void
++kk_rt_state_finish(struct kk_device *dev)
++{
++   struct kk_rt_state *rt = dev->rt;
++   if (rt == NULL)
++      return;
++
++   mtl_release(rt->programs.convert_instances);
++   mtl_release(rt->programs.fixup_query);
++   mtl_release(rt->programs.copy_bytes);
++
++   mtl_release(rt->null_as);
++   if (rt->null_bo)
++      kk_destroy_bo(dev, rt->null_bo);
++
++   util_dynarray_foreach (&rt->retired, struct kk_bo *, bo)
++      kk_destroy_bo(dev, *bo);
++   util_dynarray_fini(&rt->retired);
++   if (rt->table_bo != rt->control_bo)
++      kk_destroy_bo(dev, rt->table_bo);
++   kk_destroy_bo(dev, rt->control_bo);
++
++   vk_free(&dev->vk.alloc, rt);
++   dev->rt = NULL;
++}
+diff --git a/src/kosmickrisp/vulkan/kk_rt_state.h b/src/kosmickrisp/vulkan/kk_rt_state.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..961d19f9f77b5f17c3762c59304e5cac09bef4d2
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_rt_state.h
+@@ -0,0 +1,56 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_RT_STATE_H
++#define KK_RT_STATE_H 1
++
++#include "kk_private.h"
++
++#include "kosmickrisp/bridge/mtl_types.h"
++
++struct kk_device;
++struct kk_rt_state;
++
++/* The programs the commands of a ray tracing device run on the GPU. */
++struct kk_rt_programs {
++   /* Vulkan instances to the layout Metal builds a top-level structure from. */
++   mtl_compute_pipeline_state *convert_instances;
++   /* Turns what Metal wrote for a property query into Vulkan's value and
++    * makes the query available. */
++   mtl_compute_pipeline_state *fixup_query;
++   /* Copies the bytes of a serialized structure into a structure. */
++   mtl_compute_pipeline_state *copy_bytes;
++};
++
++/* What a device keeps once an application makes its first acceleration
++ * structure: the table that maps a structure's address to the identifier
++ * Metal's shaders reach it by, and a structure that holds no instance. The
++ * state is created by this call, and nothing exists before it. NULL when
++ * the device cannot hold it. */
++struct kk_rt_state *kk_rt_state_get(struct kk_device *dev);
++
++/* Records that the structure with the identifier answers to the address. */
++VkResult kk_rt_table_insert(struct kk_device *dev, struct kk_rt_state *rt,
++                            uint64_t address, uint64_t resource_id);
++/* Forgets the address, if the identifier is still the one it answers with. */
++void kk_rt_table_remove(struct kk_device *dev, struct kk_rt_state *rt,
++                        uint64_t address, uint64_t resource_id);
++
++/* The address of the block that points at the current table, which stays
++ * where it is while the table grows. */
++uint64_t kk_rt_control_address(const struct kk_rt_state *rt);
++
++/* The identifier of the structure that holds no instance, or zero if Metal
++ * would not build it. */
++uint64_t kk_rt_null_identifier(const struct kk_rt_state *rt);
++
++/* The programs, built by the first call. NULL when Metal refuses them. */
++const struct kk_rt_programs *kk_rt_get_programs(struct kk_device *dev,
++                                                struct kk_rt_state *rt);
++
++/* Releases everything the device holds for ray tracing. */
++void kk_rt_state_finish(struct kk_device *dev);
++
++#endif /* KK_RT_STATE_H */
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 4ecebdf4c3a43ed90f383d7a6bdb6bfe65a281e8..97098c8beec98f483bdd8fa5581f3a933ea3e57c 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -50,6 +50,8 @@ idep_kk_device_dispatch_table = declare_dependency(
+ )
+ 
+ kk_files = files(
++  'kk_acceleration_structure.h',
++  'kk_acceleration_structure.c',
+   'kk_bo.h',
+   'kk_bo.c',
+   'kk_buffer_view.h',
+@@ -120,6 +122,8 @@ kk_files = files(
+   'kk_physical_device.c',
+   'kk_query_pool.h',
+   'kk_query_pool.c',
++  'kk_rt_state.h',
++  'kk_rt_state.c',
+   'kk_query_table.h',
+   'kk_query_table.c',
+   'kk_rendering_defer.h',

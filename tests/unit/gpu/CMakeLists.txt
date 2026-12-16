@@ -347,6 +347,25 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
         VULKAN
     )
+    # Acceleration structures: built, updated, compacted, copied and
+    # serialized through the Vulkan interface with Metal's validation layer on,
+    # then traced from Metal until the driver traces itself. The extension is
+    # behind a switch that is off by default, which the test sets; a GPU
+    # without ray tracing hardware skips it.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-acceleration-structures
+        uml_gpu_kosmickrisp_acceleration_structure_tests
+        kosmickrisp_acceleration_structure_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
+    set_tests_properties(gpu-kosmickrisp-acceleration-structures PROPERTIES SKIP_RETURN_CODE 77)
+    # The same device without the switch advertises and allocates what it did
+    # before: one memory type, no extension.
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-tracing-off
+        COMMAND uml_gpu_kosmickrisp_acceleration_structure_tests off
+        LABELS gpu vulkan
+    )
     # The transform feedback pass guard counts the Metal command buffers and
     # encoders a chain of render passes costs, which is Objective-C++ as well.
     uml_add_gpu_unit_test(
@@ -538,6 +557,34 @@ if(TARGET uml_gpu_service)
         TIMEOUT 900
     )
     set_tests_properties(gpu-venus-required-handles PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A host with a device-only memory type, which a GPU with hardware ray
+    # tracing has behind its unified one, shows the guest that type, a
+    # device-local type and a host-visible type; a host with one type shows
+    # two. The memory type bits of buffers and images follow the layout, and a
+    # host copy image names the device-local type alone. The second run asks
+    # for ray tracing, which a host without the hardware skips.
+    uml_add_gpu_unit_test(
+        gpu-venus-memory-types
+        uml_gpu_venus_memory_types_tests
+        venus_memory_types_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-venus-memory-types PROPERTIES SKIP_RETURN_CODE 77)
+    uml_add_unit_test(NAME gpu-venus-memory-types-ray-tracing
+        COMMAND uml_gpu_venus_memory_types_tests
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-memory-types-ray-tracing
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-memory-types-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
 
     # A blob larger than the shared memory behind it is refused where it is
     # created, for Venus memory (POSIX shared memory and the unlinked files iOS

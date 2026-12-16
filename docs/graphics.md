@@ -247,6 +247,26 @@ Run-time guarantees of the patched host KosmicKrisp driver
 - A render pass's direct primitive restart draws are unrolled ahead of its
   encoder rather than between draws; where the command buffer may already have
   written what they read, only a long pass is split for it.
+- Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
+  family 9 or newer and `MESA_KK_EXPERIMENTAL=ray_tracing`, which is off by
+  default. With the gate closed the driver advertises no
+  `VK_KHR_acceleration_structure` and keeps its single memory type, and holds
+  nothing for either. With it open the device has a device-only memory type in
+  front of the unified one: Metal private storage in a placement heap, which
+  the CPU never maps, so `vkMapMemory` and host image copies refuse it, and
+  host-transfer and linear images use the unified type. Venus then shows the
+  guest three types, the device-only one, a device-local one and the
+  host-visible one. An acceleration structure lives in the guest's own buffer
+  memory at the buffer's address, so it costs no memory beyond that buffer;
+  one bound to host-visible memory gets storage of its own, which the pool
+  counts and the driver logs. A device that makes its first structure also
+  holds, counted by the pool, a 4 KiB control block, an address table of
+  16 KiB that doubles as structures are made (a replaced table is kept until
+  the device finishes) and an empty top-level structure, and its first
+  top-level build compiles three small Metal programs; a guest that makes no
+  structure holds none of it. Build scratch is the guest's memory, and a
+  top-level structure's scratch also holds its converted instances (72 bytes
+  each).
 
 ### Apple8 (A15) device behaviour
 
