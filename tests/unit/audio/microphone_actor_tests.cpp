@@ -70,6 +70,8 @@ struct World final {
     // What was closed and given back, in order: an engine is closed before the session it used is.
     std::vector<std::string> events;
     int otherAudioAsked{};
+    // Runs inside the question whether another app plays, as the system takes its time to answer it.
+    std::function<void()> inOtherAudio;
     std::function<void()> inBuild;
     std::function<void(EngineRecord&)> inStart;
 
@@ -150,6 +152,8 @@ public:
 
     bool otherAudioPlaying() noexcept override {
         ++world_.otherAudioAsked;
+        if (world_.inOtherAudio)
+            world_.inOtherAudio();
         return world_.otherAudio;
     }
 
@@ -387,6 +391,73 @@ void aTimelyAdviceOpensAndNoAdviceYieldsToAnotherApp() {
     require(rig.world.builds == 2 && rig.actor->engineUp());
 }
 
+/* R1 (second look). The end of the first interruption is being answered, the system is asked whether another app
+ * plays, and a second interruption begins while it thinks. The answer, no, comes back after it and ends only the
+ * interruption it was given for: the microphone stays closed, though both the version and the flag the second
+ * interruption set are what the first one's task finds when it goes on. */
+void anEndBeingAnsweredDoesNotEndASecondInterruption() {
+    Rig rig;
+    rig.start();
+    rig.drain();
+    rig.actor->interrupt();
+    rig.drain();
+    require(!rig.actor->engineUp() && rig.world.builds == 1);
+    const int acquires = rig.world.acquires;
+
+    rig.world.inOtherAudio = [&] { rig.actor->interrupt(); };
+    rig.actor->resume(false);
+    rig.drain();
+    rig.world.inOtherAudio = nullptr;
+    require(rig.world.otherAudioAsked == 1);
+    require(rig.world.builds == 1 && rig.world.acquires == acquires && !rig.world.needed,
+        "the first interruption's end opened the microphone during the second");
+    require(!rig.actor->engineUp());
+
+    // Nothing asks again before the second interruption ends.
+    rig.world.now += 5'000'000'000;
+    rig.actor->revive();
+    rig.drain();
+    require(rig.world.builds == 1, "revive opened the microphone during an interruption");
+
+    rig.actor->resume(true);
+    rig.drain();
+    require(
+        rig.world.builds == 2 && rig.actor->engineUp(), "the second interruption's end opens it");
+}
+
+/* A start with no stop before it ends the interruptions that began before it, though no advice came for them. */
+void aStartEndsEveryInterruptionBeforeIt() {
+    Rig rig;
+    rig.start();
+    rig.drain();
+    rig.actor->interrupt();
+    rig.actor->interrupt();
+    rig.drain();
+    require(!rig.actor->engineUp());
+    rig.start();
+    rig.drain();
+    require(rig.actor->engineUp() && rig.world.builds == 2,
+        "a new recording stayed closed behind interruptions that began before it");
+}
+
+/* An advice given before a start is answered after it: what the start ended stays ended, though the advice only
+ * knew of the interruptions before its own. */
+void anAdviceAnsweredAfterAStartDoesNotBringBackWhatTheStartEnded() {
+    Rig rig;
+    rig.start();
+    rig.drain();
+    rig.actor->interrupt();
+    rig.drain();
+    require(!rig.actor->engineUp());
+
+    rig.actor->resume(true);
+    rig.actor->interrupt();
+    rig.start();
+    rig.drain();
+    require(rig.actor->engineUp() && rig.world.builds == 2,
+        "an advice that came after a start brought an interruption back");
+}
+
 /* An advice with nothing wanted does nothing. */
 void anAdviceForAMicrophoneThatIsNotWantedDoesNothing() {
     Rig rig;
@@ -596,6 +667,9 @@ int main() {
     queuedTasksForOneVersionDoNothingTwice();
     anAdviceOvertakenByAnInterruptionIsVoid();
     aTimelyAdviceOpensAndNoAdviceYieldsToAnotherApp();
+    anEndBeingAnsweredDoesNotEndASecondInterruption();
+    aStartEndsEveryInterruptionBeforeIt();
+    anAdviceAnsweredAfterAStartDoesNotBringBackWhatTheStartEnded();
     anAdviceForAMicrophoneThatIsNotWantedDoesNothing();
     anEngineThatDoesNotStartIsClosedBeforeTheSessionIsGivenBack();
     anInterruptionDuringTheSessionCallAbandonsTheOpen();

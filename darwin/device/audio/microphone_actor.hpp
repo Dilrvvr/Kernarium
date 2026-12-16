@@ -73,8 +73,10 @@ public:
  *     start that were both made before the queue ran build a new engine, and
  *     nothing the old one captured while the microphone was off can reach the
  *     recording;
- *   - the advice to resume that an interruption's end brings counts only if no
- *     interruption, start or stop came after it;
+ *   - an interruption is a count, not a flag: the advice to resume that an
+ *     end brings ends the interruptions counted when it was given, and the one
+ *     that began while the system was asked whether another app plays is not
+ *     over; a start ends every interruption before it;
  *   - an open that was begun for an older version is abandoned at its next
  *     step, and the session's guard refuses its calls.
  * The gate is also what makes a stop final without waiting for the queue:
@@ -97,7 +99,8 @@ public:
     [[nodiscard]] bool start(std::uint8_t channelCount, CaptureRing& target) noexcept {
         channels_.store(channelCount, std::memory_order_relaxed);
         ring_.store(&target, std::memory_order_release);
-        interrupted_.store(false, std::memory_order_relaxed);
+        // A new recording is not held back by an interruption that began before it.
+        endInterruptions(began_.load(std::memory_order_seq_cst));
         wanted_.store(true, std::memory_order_seq_cst);
         lastAttempt_.store(system_->steadyNanoseconds(), std::memory_order_relaxed);
         (void)gate_->next();
@@ -119,7 +122,8 @@ public:
     void interrupt() noexcept {
         if (!wanted_.load(std::memory_order_acquire))
             return;
-        interrupted_.store(true, std::memory_order_seq_cst);
+        // Counted before the version moves, so that whatever reads the new version sees the interruption.
+        began_.fetch_add(1, std::memory_order_seq_cst);
         (void)gate_->next();
         settleLater();
     }
@@ -131,20 +135,21 @@ public:
      * settles that, and without the advice another app that plays keeps it. A
      * microphone left closed then starts again with the next recommendation or
      * the guest's next recording, and one whose reopen failed after the advice
-     * is opened again by revive(). An advice that an interruption, a start or
-     * a stop has overtaken since it was given is void: the interruption it
-     * ended is not the one that stands. */
+     * is opened again by revive(). An advice ends the interruptions that had
+     * begun when it was given, and no later one: the question to the system
+     * takes a while, and another app may interrupt during it. The count is
+     * all an advice needs to be overtaken safely: a stop since leaves nothing
+     * wanted, and a start has ended every interruption before it. */
     void resume(bool recommended) noexcept {
-        const std::uint64_t seen = gate_->version();
-        system_->post([self = shared_from_this(), seen, recommended] {
-            if (!self->wanted_.load(std::memory_order_acquire) || self->engine_ != nullptr ||
-                self->gate_->version() != seen)
+        const std::uint64_t began = began_.load(std::memory_order_seq_cst);
+        system_->post([self = shared_from_this(), began, recommended] {
+            if (!self->wanted_.load(std::memory_order_acquire) || self->engine_ != nullptr)
                 return;
             if (!recommended && self->system_->otherAudioPlaying())
                 return;
             // The interruption is over whether or not the engine opens now: if
             // it does not (the route is not back yet), revive() asks again.
-            self->interrupted_.store(false, std::memory_order_seq_cst);
+            self->endInterruptions(began);
             self->settle();
         });
     }
@@ -156,8 +161,7 @@ public:
      * engine again, at most once a second. A microphone that another app
      * interrupted waits for the system's advice instead. */
     void revive() noexcept {
-        if (!wanted_.load(std::memory_order_acquire) ||
-            interrupted_.load(std::memory_order_acquire) ||
+        if (!wanted_.load(std::memory_order_acquire) || interrupted() ||
             engineUp_.load(std::memory_order_acquire))
             return;
         const std::int64_t now = system_->steadyNanoseconds();
@@ -206,9 +210,23 @@ private:
         system_->post([self = shared_from_this()] { self->settle(); });
     }
 
+    // Whether an interruption stands: one has begun that no advice or start has ended.
+    [[nodiscard]] bool interrupted() const noexcept {
+        const std::uint64_t ended = ended_.load(std::memory_order_seq_cst);
+        return ended < began_.load(std::memory_order_seq_cst);
+    }
+
+    /* The interruptions up to the `through`th are over. Only raises: a late advice never takes back what a start
+     * ended. */
+    void endInterruptions(std::uint64_t through) noexcept {
+        std::uint64_t ended = ended_.load(std::memory_order_seq_cst);
+        while (ended < through &&
+            !ended_.compare_exchange_weak(ended, through, std::memory_order_seq_cst)) {
+        }
+    }
+
     [[nodiscard]] bool demanded() const noexcept {
-        return wanted_.load(std::memory_order_seq_cst) &&
-            !interrupted_.load(std::memory_order_seq_cst);
+        return wanted_.load(std::memory_order_seq_cst) && !interrupted();
     }
 
     /* The engine reports a change of its route or format (a headset connected
@@ -314,7 +332,9 @@ private:
 
     // What is wanted, from the transport thread and the notifications.
     std::atomic<bool> wanted_{};
-    std::atomic<bool> interrupted_{};
+    // The interruptions begun and the interruptions over; they stand while the second is behind the first.
+    std::atomic<std::uint64_t> began_{};
+    std::atomic<std::uint64_t> ended_{};
     std::atomic<std::uint8_t> channels_{};
     std::atomic<CaptureRing*> ring_{};
     std::atomic<bool> engineUp_{};
