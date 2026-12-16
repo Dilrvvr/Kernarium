@@ -66,16 +66,16 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   per scanout. It applies to the flushes that follow it on the control queue,
   waits behind pending fences like any scanout change, and goes to the display
   beside each presented frame (`FrameDescription` in `display.hpp`);
-  presentation, tagging and readback do not use it yet. The device hands the
-  display a frame's description in the call that publishes its pixels (a
-  readback that fails publishes neither), and the display keeps none between
-  frames, so a frame is never held under another's and a guest's first frame
-  does not inherit the last guest's description. No description, a device
-  reset and a new negotiation are sRGB SDR; a resume keeps the description,
-  which the requests kept across the suspend were made under. The log names
-  each change with the flush it applies from (after thirty-two, only every
-  power of two), and the first description after a connection, reset or
-  resume even when it changes nothing.
+  [Colour paths](#colour-paths) says what each display does with it. The
+  device hands the display a frame's description in the call that publishes
+  its pixels (a readback that fails publishes neither), and the display keeps
+  none between frames, so a frame is never held under another's and a guest's
+  first frame does not inherit the last guest's description. No description,
+  a device reset and a new negotiation are sRGB SDR; a resume keeps the
+  description, which the requests kept across the suspend were made under.
+  The log names each change with the flush it applies from (after
+  thirty-two, only every power of two), and the first description after a
+  connection, reset or resume even when it changes nothing.
 - **EDID:** `edid_colour.cpp` builds the base block and the CTA-861 extension.
   A capability of `{wide colour, extended range, headroom, transfer}` (all off
   in the product) adds the P3 chromaticities, the colorimetry block, and for
@@ -87,7 +87,34 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   negotiated.
 
 Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
-capability or offers the 10-bit feature (`colour_test_options.hpp`).
+capability or offers the 10-bit feature (`colour_test_options.hpp`). The
+guest's `androidboot.kernarium.wide_colour=` argument is the same lab switch:
+`uml::android::wideColourPrefix` (`android_boot.hpp`) is reserved by every
+product launcher and by the application runtime, and
+`product-colour-lab-unreachable` fails a product tree that names the switch.
+
+## Colour paths
+
+A frame is shown in the colour space its description names. `FrameColour`
+(`frame_colour.hpp`) classifies it: no description or colorimetry `DEFAULT` is
+sRGB; SDR with `DCI_P3_RGB_D65` (11) is Display P3 (P3 primaries, D65 white,
+sRGB transfer); anything else (BT.2020, theatre P3, any HDR) is `other`. An
+sRGB or `other` frame takes the paths of an old kernel's frame, bit for bit,
+and costs nothing more: `DisplayStatistics::colourLayerWrites`,
+`colourTapWrites` and `convertedFrames` stay zero in an sRGB-only run.
+
+| Path | A Display P3 frame |
+| --- | --- |
+| Glass | The view's layer is tagged Display P3 while frames are P3 and gets back the space it had when frames stop being P3; the system converts for a screen that cannot show P3, so a window on a second screen needs no pass of ours. The tag is the layer's, so the one frame that turns it can show for a frame in the other space. |
+| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer; a change of colour class re-sends the whole view, and the next CPU-fallback update is a full frame. A guest repaints the whole frame when its description changes. |
+| Capture | A P3 PNG with the Display P3 profile and the frame's own codes, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
+| Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. |
+
+`gamut_map.hpp` is the one conversion of a P3 code to sRGB: sRGB decode, the
+P3-to-sRGB matrix, clamp to the sRGB gamut, nearest-code encode. Its
+`gpu-gamut-map` test checks every case of an exact-arithmetic fixture
+(`tests/unit/gpu/fixtures/generate-p3-to-srgb.py`) and agrees with
+CoreGraphics within one code.
 
 ## Capture
 
@@ -117,9 +144,10 @@ call. The runtime offers it to an application as
   of the view's drawable. The pixels of `presented` are drawn on the GPU and
   only encoded by the writer.
 - **Encoding:** an 8-bit RGB PNG whose tag is the frame's encoding: sRGB with
-  an `sRGB` chunk, Display P3 with its profile. Every frame is 8-bit sRGB
-  today. The writer never changes a code, so another encoding is refused
-  (`unsupportedEncoding`).
+  an `sRGB` chunk, Display P3 with its profile. The encoding is decided with
+  the frame (`captureEncodingOf` in `frame_colour.hpp`) and travels with its
+  pixels; the writer never changes a code, so a frame in another colour space
+  is refused (`unsupportedEncoding`).
 - **Refusals:** `noGuest` (no display), `noFrame` (nothing drawn yet, or a
   cleared CPU display for `scanout`; a cleared CPU display is black for
   `presented`), `notOnScreen` (`presented` while the view is in no window,
