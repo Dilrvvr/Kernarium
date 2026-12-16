@@ -311,11 +311,10 @@ static_assert(::uml::memory::tlb_index_bits == UML_V2_TLB_INDEX_BITS);
 static_assert(sizeof(::uml::memory::TlbEntry) == 32);
 static_assert(offsetof(::uml::memory::TlbEntry, read_page) == 0);
 static_assert(offsetof(::uml::memory::TlbEntry, write_page) == 16);
-/* The thunk loads a half's key and delta with one LDP, and the table's first
- * record and its end with another (v2_trampolines.S). */
+/* The shared straddle check loads a half's key and its delta with one LDP
+ * (v2_trampolines.S). */
 static_assert(offsetof(::uml::memory::TlbEntry, read_data_minus_address) == 8);
 static_assert(offsetof(::uml::memory::TlbEntry, write_data_minus_address) == 24);
-static_assert(UML_V2_CTX_SITE_NEXT == UML_V2_CTX_SITE_BEGIN + 8);
 
 static_assert(offsetof(RuntimeContext, entries) == 0);
 static_assert(offsetof(RuntimeContext, flags) == UML_V2_CTX_FLAGS);

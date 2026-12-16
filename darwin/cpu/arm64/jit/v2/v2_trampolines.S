@@ -700,8 +700,8 @@ Lv2_mops_link:
  * The shared probe of a run's straddle (lower_straddle in v2_memory.cpp). A
  * run whose span may cross a page end is followed, after its unit's last
  * word, by each of its accesses again, and each of those calls the entry of
- * its direction and size (str x30 to the frame, bl, and ldr x30 back, which
- * is the label the access's site resumes at) with x26 = its address
+ * its direction and size (str x30 to the frame, bl, and ldr x30 back; the
+ * access's site resumes at the word after that) with x26 = its address
  * (untagged). The entry names the direction and the size in bytes, so that
  * neither is read from a record: it probes the TLB slot of the last byte for
  * the page of the first (a crossing access misses), and a hit returns with
