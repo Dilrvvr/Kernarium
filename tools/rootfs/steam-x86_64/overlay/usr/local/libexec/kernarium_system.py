@@ -18,6 +18,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 from contextlib import suppress
+import errno
 import os
 from pathlib import Path
 import re
@@ -75,22 +76,44 @@ def zone_file(zone: str, zoneinfo: Path = ZONEINFO) -> Path | None:
         return None
 
 
-def read_state(directory: Path, name: str) -> str | None:
-    """The text of the small regular file `name` of `directory`, or None. No link is followed."""
+# A file that cannot be opened for one of these reasons says nothing, now and until it changes. Any other
+# failure to read may pass, and is not taken for an absent choice.
+UNUSABLE = frozenset({
+    errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM, errno.EISDIR, errno.ENXIO,
+    errno.ENAMETOOLONG,
+})
+
+
+def read_file(directory: Path, name: str) -> str | None:
+    """The text of the small regular file `name` of `directory`. No link is followed.
+
+    None when there is nothing usable to read: the file is absent, not a regular file, too large or not
+    text. An OSError when the read itself failed, which a later one may not.
+    """
     try:
         descriptor = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
-        return None
+    except OSError as error:
+        if error.errno in UNUSABLE:
+            return None
+        raise
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_size > STATE_LIMIT:
             return None
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
             return stream.read(STATE_LIMIT + 1).decode("utf-8")
-    except (OSError, UnicodeError):
+    except UnicodeError:
         return None
     finally:
         os.close(descriptor)
+
+
+def read_state(directory: Path, name: str) -> str | None:
+    """`read_file`, with a read that failed taken for nothing to read."""
+    try:
+        return read_file(directory, name)
+    except OSError:
+        return None
 
 
 def write_state(directory: Path, name: str, text: str) -> bool:
@@ -111,19 +134,33 @@ def write_state(directory: Path, name: str, text: str) -> bool:
         with suppress(OSError):
             staged.unlink()
         raise
+    # The name is kept across a power cut only once the directory that holds it is.
+    folder = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
     return True
 
 
-def stored_zone(state: Path = STATE, zoneinfo: Path = ZONEINFO) -> str | None:
-    text = read_state(state, ZONE_FILE)
+def zone_of(text: str | None, zoneinfo: Path = ZONEINFO) -> str | None:
+    """The zone a choice file says, when it names one of this system's."""
     zone = text.strip() if text is not None else ""
     return zone if zone_file(zone, zoneinfo) is not None else None
 
 
-def stored_locale(state: Path = STATE) -> str | None:
-    text = read_state(state, LOCALE_FILE)
+def locale_of(text: str | None) -> str | None:
+    """The locale a choice file says, when it is one of this system's."""
     match = LANG_LINE.fullmatch(text.strip()) if text is not None else None
     return match[1] if match and match[1] in LOCALES else None
+
+
+def stored_zone(state: Path = STATE, zoneinfo: Path = ZONEINFO) -> str | None:
+    return zone_of(read_state(state, ZONE_FILE), zoneinfo)
+
+
+def stored_locale(state: Path = STATE) -> str | None:
+    return locale_of(read_state(state, LOCALE_FILE))
 
 
 def locale_for(language: str | None) -> str:
@@ -155,19 +192,31 @@ def point_link(path: Path, target: str) -> None:
     os.replace(staged, path)
 
 
-def apply(state: Path = STATE, run: Path = RUN, zoneinfo: Path = ZONEINFO) -> tuple[str, str]:
-    """Point the system at the stored choices (the defaults when there are none), and say which: (zone, locale)."""
-    zone = stored_zone(state, zoneinfo) or DEFAULT_ZONE
-    locale = stored_locale(state) or DEFAULT_LOCALE
+def choices(state: Path = STATE) -> tuple[str | None, ...]:
+    """What the two choice files say now: their text, None for one that is absent or unusable.
+
+    A read that fails for another reason raises, so that a failure that may pass is not taken for a choice.
+    """
+    return tuple(read_file(state, name) for name in (ZONE_FILE, LOCALE_FILE))
+
+
+def apply(
+    state: Path = STATE,
+    run: Path = RUN,
+    zoneinfo: Path = ZONEINFO,
+    snapshot: tuple[str | None, ...] | None = None,
+) -> tuple[str, str]:
+    """Point the system at the choices (the defaults for none), and say which: (zone, locale).
+
+    `snapshot` is what `choices` read; the choices are read once, and what is checked is what is applied.
+    """
+    zone_text, locale_text = choices(state) if snapshot is None else snapshot
+    zone = zone_of(zone_text, zoneinfo) or DEFAULT_ZONE
+    locale = locale_of(locale_text) or DEFAULT_LOCALE
     run.mkdir(parents=True, exist_ok=True)
     point_link(run / LOCALTIME, str(zoneinfo / zone))
     write_state(run, LOCALE_FILE, f"LANG={locale}\n")
     return zone, locale
-
-
-def choices(state: Path = STATE) -> tuple[str | None, ...]:
-    """What the two choice files say now (None for one that is absent or unusable)."""
-    return tuple(read_state(state, name) for name in (ZONE_FILE, LOCALE_FILE))
 
 
 def watch(
@@ -180,26 +229,25 @@ def watch(
 ) -> None:
     """Apply the choices at the start and whenever either file changes; `rounds` polls, forever when None.
 
-    What the files said is taken before the choices are applied, so a choice written while they are
-    applied differs from it at the next poll. A failed apply is tried again at the next poll, and
-    said once for as long as it fails the same way.
+    What the files said is what is applied, so a choice written while it is applied differs from it at the
+    next poll. What was applied is remembered only once it was: a failed read or apply is tried again at the
+    next poll, and said once for as long as it fails the same way.
     """
     seen = None
     failure = None
     polled = 0
     while rounds is None or polled < rounds:
-        current = choices(state)
-        if current != seen:
-            seen = current
-            try:
-                zone, locale = apply(state, run, zoneinfo)
-                failure = None
+        try:
+            current = choices(state)
+            if current != seen:
+                zone, locale = apply(state, run, zoneinfo, current)
+                seen = current
                 print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
-            except OSError as error:
-                seen = None
-                if str(error) != failure:
-                    print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
-                failure = str(error)
+            failure = None
+        except OSError as error:
+            if str(error) != failure:
+                print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
+            failure = str(error)
         polled += 1
         sleep(interval)
 
