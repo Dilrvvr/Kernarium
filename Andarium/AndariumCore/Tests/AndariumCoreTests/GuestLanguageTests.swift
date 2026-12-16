@@ -46,6 +46,19 @@ struct GuestLanguageTests {
             // Codes the platform, or an older iOS, spells differently from Android's own tags.
             ("iw", "he"), ("iw-IL", "he"), ("in", "id"), ("in-ID", "id"), ("id", "id"),
             ("nn", "nn"), ("nn-NO", "nn"),
+            // Languages Android has and the Setup Wizard shows in English: the guest starts in them, the
+            // wizard's own pages in English and the rest of Android in the language.
+            ("nb", "nb-NO"), ("nb-NO", "nb-NO"), ("nb-SJ", "nb-SJ"), ("no", "nb-NO"), ("no-NO", "nb-NO"),
+            ("fi", "fi"), ("fi-FI", "fi"), ("sv", "sv-SE"), ("sv-FI", "sv-FI"), ("hi", "hi"), ("hi-IN", "hi"),
+            ("th", "th"), ("th-TH", "th"), ("af", "af-ZA"), ("af-NA", "af-NA"), ("hr", "hr-HR"), ("hr-BA", "hr-BA"),
+            ("ur", "ur-PK"), ("ur-IN", "ur-IN"), ("kk", "kk"), ("lt", "lt"), ("lv", "lv"), ("gl", "gl"),
+            ("eu", "eu"), ("fil", "fil"), ("fil-PH", "fil"), ("tl", "fil"), ("tl-PH", "fil"),
+            ("bs", "bs-Latn"), ("bs-BA", "bs-Latn"), ("uz", "uz-Latn"), ("uz-UZ", "uz-Latn"),
+            ("pa", "pa-Guru"), ("pa-IN", "pa-Guru"), ("pa-Guru-IN", "pa-Guru"),
+            // Serbian has two scripts: the one iOS names or implies, with its region.
+            ("sr", "sr-Cyrl-RS"), ("sr-RS", "sr-Cyrl-RS"), ("sr-Cyrl", "sr-Cyrl-RS"), ("sr-Cyrl-ME", "sr-Cyrl-ME"),
+            ("sr-Latn", "sr-Latn-RS"), ("sr-Latn-RS", "sr-Latn-RS"), ("sr-ME", "sr-Latn-ME"),
+            ("sr-Latn-BA", "sr-Latn-BA"),
             // How the tag is written.
             ("en_US", "en-US"), ("EN-us", "en-US"), ("ja-JP@calendar=japanese", "ja"),
             ("en-US-u-nu-latn", "en-US"), ("ar-EG-u-nu-arab", "ar-EG"), ("de-DE-x-private", "de-DE"),
@@ -72,40 +85,44 @@ struct GuestLanguageTests {
         #expect(GuestLanguage.androidTag(for: tag) == nil)
     }
 
-    /// Languages and scripts Android's language list names and the wizard has no text in: it shows
-    /// them in English, so a guest started in one would be in English with that language chosen.
-    static let untranslated = [
-        "ga", "ga-IE", "yue", "yue-Hant-HK", "yue-Hans-CN", "ps", "ak", "agq", "chr", "ee", "kok", "ks", "sd",
-        // Android has resources for these, and the wizard's Welcome page is in English.
-        "hi", "hi-IN", "ur", "ur-PK", "fi", "fi-FI", "af", "sv", "sv-SE", "gl", "eu", "hr", "kk", "th", "lt", "lv",
-        "fil", "fil-PH", "tl", "tl-PH", "nb", "nb-NO", "no", "no-NO", "sr", "sr-Cyrl", "sr-Latn", "sr-RS", "sr-ME",
-        "bs", "uz", "pa", "pa-Guru", "pa-Guru-IN",
-        // The script is the one the wizard lacks, whatever it has for the language.
-        "pa-Arab", "pa-Arab-PK", "uz-Arab", "uz-Cyrl", "az-Cyrl", "bs-Cyrl", "hi-Latn",
+    /// Languages and scripts Android's language list names and its framework has no text in: a guest started
+    /// in one would be in English with that language chosen.
+    static let lacking = [
+        "ga", "ga-IE", "yue", "yue-Hant-HK", "yue-Hans-CN", "ps", "ps-AF", "ak", "agq", "chr", "ee", "kok", "ks", "sd",
+        // The script is the one the framework lacks, whatever it has for the language.
+        "pa-Arab", "pa-Arab-PK", "pa-PK", "uz-Arab", "uz-Cyrl", "az-Cyrl", "bs-Cyrl", "hi-Latn",
         // A language the table holds without a script, written in another script.
         "ja-Latn", "de-Cyrl", "ar-Latn", "ko-Arab",
     ]
 
-    @Test(arguments: untranslated)
-    func aLanguageOrScriptTheWizardLacksIsLeftOut(tag: String) {
+    @Test(arguments: lacking)
+    func aLanguageOrScriptAndroidLacksIsLeftOut(tag: String) {
         #expect(GuestLanguage.androidTag(for: tag) == nil, "\(tag)")
     }
 
-    @Test func aLanguageTheWizardLacksIsSkippedForTheNextOne() {
-        // Cantonese and Irish are in Android's `supported_locales`, and neither the framework nor the wizard
-        // has text for them: German is the first language the guest can start in.
+    @Test func aLanguageAndroidLacksIsSkippedForTheNextOne() {
+        // Cantonese and Irish are in Android's `supported_locales`, and its framework has no text for them:
+        // German is the first language the guest can start in.
         #expect(GuestLanguage.firstAndroidTag(in: ["yue-Hant-HK", "de-DE"]) == "de-DE")
         #expect(GuestLanguage.firstAndroidTag(in: ["ga-IE", "de-DE"]) == "de-DE")
+        #expect(GuestLanguage.firstAndroidTag(in: ["ps-AF", "yue-Hant-HK", "fi-FI"]) == "fi")
         // The script is never swapped for the language's other one.
         #expect(GuestLanguage.firstAndroidTag(in: ["pa-Arab", "uz-Cyrl", "en-US"]) == "en-US")
         #expect(GuestLanguage.firstAndroidTag(in: ["pa-Arab", "ga-IE"]) == nil)
-        // Bokmål and Serbian show English; a Norwegian with Bokmål first gets the next language.
-        #expect(GuestLanguage.firstAndroidTag(in: ["nb-NO", "sr-RS", "fi-FI", "de-DE"]) == "de-DE")
+    }
+
+    @Test func aLanguageTheWizardShowsInEnglishIsStillTheLanguageTheGuestStartsIn() {
+        // Bokmål, Serbian and Finnish are first in the person's list: the guest starts in the first of them.
+        #expect(GuestLanguage.firstAndroidTag(in: ["nb-NO", "sr-RS", "fi-FI", "de-DE"]) == "nb-NO")
+        #expect(GuestLanguage.firstAndroidTag(in: ["sr-Latn-RS", "en-US"]) == "sr-Latn-RS")
+        #expect(GuestLanguage.firstAndroidTag(in: ["hi-IN", "en-IN"]) == "hi")
+        #expect(
+            tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["fi-FI", "en-FI"]) == "fi")
     }
 
     @Test func theTableHoldsLanguagesAsTheirScriptAndRegionsAndNothingElse() {
         let rows = GuestLanguage.androidLanguages.split(separator: "\n").map { $0.split(separator: ":") }
-        #expect(rows.count > 30)
+        #expect(rows.count > 60)
         #expect(rows.allSatisfy { $0.count == 2 })
         let keys = rows.map { String($0[0]) }
         #expect(keys == keys.sorted() && Set(keys).count == keys.count, "one row per language, in order")
@@ -117,6 +134,14 @@ struct GuestLanguageTests {
         }
         // Every language Andarium itself is in.
         for key in ["en", "zh-Hans", "zh-Hant", "ja", "es"] { #expect(keys.contains(key), "\(key)") }
+        // The languages the Setup Wizard has no text in, which the framework has.
+        for key in [
+            "fi", "nb", "hi", "th", "sr-Latn", "sr-Cyrl", "af", "hr", "lt", "lv", "ur", "gl", "eu", "kk", "fil",
+        ] {
+            #expect(keys.contains(key), "\(key)")
+        }
+        // What the framework lacks.
+        for key in ["ga", "yue-Hant", "yue-Hans", "ps"] { #expect(!keys.contains(key), "\(key)") }
     }
 
     @Test func theFirstLanguageAndroidHasWins() {

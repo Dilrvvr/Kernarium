@@ -2,9 +2,9 @@
 
 import Foundation
 
-/// The language a new Android's Setup Wizard starts in: the first of the
-/// system's languages in iOS Settings that Android has, as the tag Android
-/// itself stores when the person chooses it in the wizard.
+/// The language a new Android starts in: the first of the system's languages
+/// in iOS Settings in which Android's framework is translated, as the tag
+/// Android itself stores when the person chooses it in the wizard.
 ///
 /// The runtime passes it on the kernel command line
 /// (`androidboot.kernarium.language`, `kernarium_runtime_boot.android_language`)
@@ -49,12 +49,14 @@ public enum GuestLanguage {
 
     /// The tag the wizard stores for the language iOS names with `languageTag`
     /// (`en`, `zh-Hans-CN`, `ja-JP`, `iw`, `es-419`, ...), or nil when the tag
-    /// is not one or the wizard has no text in that language: the language, its
+    /// is not one or Android's framework has no text in that language: the language, its
     /// script and its region as Android's list has them (`en-US`, `zh-Hant-TW`,
     /// `ar-EG`), and the language alone (`ja`, `he`, `id`) when Android lists
     /// it with one region, as the wizard goes on without asking for one. A
-    /// language the wizard shows in English (`ga`, `yue`) and a script it has
-    /// no text in (`pa-Arab`, `hi-Latn`) are nil, never another script's text.
+    /// language the framework lacks (`ga`, `yue`) and a script it has no text
+    /// in (`pa-Arab`, `hi-Latn`) are nil, never another script's text. A
+    /// language the Setup Wizard has no text in (`fi`, `nb`) is not: the wizard
+    /// shows English and Android the language.
     ///
     /// The language and its script come from the tag, the script completed
     /// from what the language usually uses (`zh-HK` is Traditional). The
@@ -189,7 +191,7 @@ public enum GuestLanguage {
         }
     }
 
-    /// The languages Android's Setup Wizard is translated in, with the regions
+    /// The languages Android's framework is translated in, with the regions
     /// its language list gives each (`GuestLanguageTable.swift`, made from a
     /// release by `android/lineage-24/tools/guest_language_table.py`).
     private static let table = Table(androidLanguages)
