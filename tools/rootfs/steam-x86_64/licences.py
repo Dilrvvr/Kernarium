@@ -105,6 +105,11 @@ OLDAP-2.8 OpenSSL PSF-2.0 SGI-B-2.0 SISSL Sleepycat SMLNJ TCL Unicode-3.0 Unicod
 X11-distribute-modifications-variant Zlib ZPL-2.1
 """.split())
 COPYRIGHT_STATEMENT = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
+# The licence of a package whose declaration is not made of reviewed identifiers, read by a person from the
+# notice itself: each row names the package, the digest of the notice that was read and the terms it states.
+# A package whose notice changes has another digest and is pending again until it is read again.
+REVIEWED = Path(__file__).resolve().parent / "metadata/reviewed-licences.tsv"
+REVIEWED_HEADER = "package\tnotice_sha256\tlicences"
 
 
 def digest(data: bytes) -> str:
@@ -241,7 +246,7 @@ def write_packages(root: Path, output: Path) -> None:
 
 
 def canonical_expression(value: str, names: frozenset[str] = CANONICAL_NAMES,
-                         exceptions: frozenset[str] = CANONICAL_EXCEPTIONS) -> str:
+                         exceptions: frozenset[str] = CANONICAL_EXCEPTIONS, *, references: bool = False) -> str:
     tokens = re.findall(r"[()]|[^\s()]+", value)
     result = []
     depth = 0
@@ -250,7 +255,7 @@ def canonical_expression(value: str, names: frozenset[str] = CANONICAL_NAMES,
         operator = token.upper()
         if state == "term" and token == "(":
             depth += 1
-        elif state == "term" and token in names:
+        elif state == "term" and (token in names or (references and LICENCE_REF.fullmatch(token))):
             state = "after-name"
         elif state == "after-name" and operator == "WITH":
             state, token = "exception", operator
@@ -471,8 +476,41 @@ def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, di
             for name, version, _, terms, data in rows}
 
 
-def inventory(root: Path, packages_path: Path) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
+def reviewed_licences(path: Path | None = None) -> dict[tuple[str, str], str]:
+    """The reviewed terms by (package, notice digest).
+
+    A row's terms are canonical: each declaration is an SPDX expression of reviewed identifiers and
+    `LicenseRef-` names, the declarations are sorted and separated by semicolons, and a package and a digest
+    appear once.
+    """
+    path = path or REVIEWED
+    rows = {}
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+    if not lines or lines[0] != REVIEWED_HEADER:
+        raise ValueError(f"wrong header in {path.name}")
+    for number, line in enumerate(lines[1:], 1):
+        fields = line.split("\t")
+        where = f"{path.name} row {number}"
+        if len(fields) != 3:
+            raise ValueError(f"{where}: malformed row")
+        package, checksum, terms = fields
+        if steam_inputs.PACKAGE_NAME.fullmatch(package) is None or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise ValueError(f"{where}: invalid package or notice digest")
+        elements = terms.split("; ")
+        if (not all(element and canonical_expression(element, references=True) == element
+                    for element in elements) or elements != sorted(set(elements))):
+            raise ValueError(f"{where}: the terms are not sorted reviewed expressions")
+        if (package, checksum) in rows:
+            raise ValueError(f"{where}: {package} is reviewed twice for one notice")
+        rows[package, checksum] = terms
+    return rows
+
+
+def inventory(root: Path, packages_path: Path,
+              reviewed: dict[tuple[str, str], str] | None = None) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
+    if reviewed is None:
+        reviewed = reviewed_licences()
     database = installed_database(root)
     if len(set(packages)) != len(packages) or set(packages) != {
             (package.name, package.version, package.architecture) for package in database}:
@@ -487,7 +525,8 @@ def inventory(root: Path, packages_path: Path) -> tuple[list[tuple[str, ...]], d
 
     for package in sorted(database, key=lambda item: (item.name, item.version, item.architecture)):
         data = package_notice(root, package)
-        append(package.name, package.version, package.architecture, licence_names(data), data)
+        terms = licence_names(data) or reviewed.get((package.name, digest(data)), "")
+        append(package.name, package.version, package.architecture, terms, data)
     for row in direct_rows(root):
         append(*row)
     return rows, notices
@@ -514,7 +553,10 @@ def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], no
 
 def verify_inventory(packages: Path, licences: Path, archive: Path,
                      components: dict[str, dict[str, str]],
-                     *, legacy_installer_version: str | None = None) -> None:
+                     *, legacy_installer_version: str | None = None,
+                     reviewed: dict[tuple[str, str], str] | None = None) -> None:
+    if reviewed is None:
+        reviewed = reviewed_licences()
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
     installed = [row[:3] for row in rows if row[2] != "-"]
@@ -542,7 +584,7 @@ def verify_inventory(packages: Path, licences: Path, archive: Path,
         if not re.fullmatch(r"[0-9a-f]{64}", checksum):
             raise ValueError(f"{name}: invalid notice digest")
         if arch != "-":
-            needed.setdefault(checksum, set()).add(terms)
+            needed.setdefault(checksum, set()).add((name, terms))
         else:
             needed.setdefault(checksum, set())
     with tarfile.open(archive, "r:gz") as tar:
@@ -553,9 +595,10 @@ def verify_inventory(packages: Path, licences: Path, archive: Path,
                 data = stream.read()
             if not data.strip() or digest(data) != member.name:
                 raise ValueError("copyright archive has an invalid notice")
-            terms = needed.pop(member.name)
-            if terms and terms != {licence_names(data)}:
-                raise ValueError("package licence terms differ from the notice")
+            read = licence_names(data)
+            for name, terms in needed.pop(member.name):
+                if terms and terms not in (read, reviewed.get((name, member.name))):
+                    raise ValueError("package licence terms differ from the notice")
     if needed:
         raise ValueError("copyright archive is missing a notice")
 

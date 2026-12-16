@@ -7211,6 +7211,108 @@ class Licences(unittest.TestCase):
         self.assertEqual(licences.pending_names(rows), ["a", "b"])
         self.assertEqual(licences.pending_names([]), [])
 
+    def reviewed_file(self, *rows: str, header: str = licences.REVIEWED_HEADER) -> Path:
+        path = self.root / "reviewed.tsv"
+        write(
+            path,
+            "# SPDX-License-Identifier: GPL-2.0-or-later\n"
+            + header
+            + "\n"
+            + "".join(f"{r}\n" for r in rows),
+        )
+        return path
+
+    def test_the_tracked_reviewed_terms_are_well_formed(self) -> None:
+        licences.reviewed_licences()
+
+    def test_reviewed_terms_are_sorted_canonical_expressions_by_package_and_digest(self) -> None:
+        digest = "ab" * 32
+        other = "cd" * 32
+        good = self.reviewed_file(
+            f"gap\t{digest}\tLicenseRef-gap; MIT OR Zlib",
+            f"gap\t{other}\tGPL-2.0-only WITH GCC-exception-3.1",
+        )
+        self.assertEqual(
+            licences.reviewed_licences(good),
+            {
+                ("gap", digest): "LicenseRef-gap; MIT OR Zlib",
+                ("gap", other): "GPL-2.0-only WITH GCC-exception-3.1",
+            },
+        )
+        for label, rows, header in (
+            ("another header", [], "package\tnotice_sha256"),
+            ("a short row", [f"gap\t{digest}"], licences.REVIEWED_HEADER),
+            ("a long row", [f"gap\t{digest}\tMIT\textra"], licences.REVIEWED_HEADER),
+            ("an upper-case digest", [f"gap\t{'AB' * 32}\tMIT"], licences.REVIEWED_HEADER),
+            ("a short digest", [f"gap\t{'ab' * 31}\tMIT"], licences.REVIEWED_HEADER),
+            ("a bad package name", [f"Gap\t{digest}\tMIT"], licences.REVIEWED_HEADER),
+            ("an alias", [f"gap\t{digest}\tGPL3"], licences.REVIEWED_HEADER),
+            ("custom", [f"gap\t{digest}\tcustom"], licences.REVIEWED_HEADER),
+            ("a bare reference", [f"gap\t{digest}\tLicenseRef-"], licences.REVIEWED_HEADER),
+            ("an empty term", [f"gap\t{digest}\t"], licences.REVIEWED_HEADER),
+            ("unsorted declarations", [f"gap\t{digest}\tZlib; MIT"], licences.REVIEWED_HEADER),
+            ("a repeated declaration", [f"gap\t{digest}\tMIT; MIT"], licences.REVIEWED_HEADER),
+            (
+                "an unlisted exception",
+                [f"gap\t{digest}\tMIT WITH Invented-exception"],
+                licences.REVIEWED_HEADER,
+            ),
+            (
+                "one notice twice",
+                [f"gap\t{digest}\tMIT", f"gap\t{digest}\tZlib"],
+                licences.REVIEWED_HEADER,
+            ),
+        ):
+            with self.subTest(label), self.assertRaises(ValueError):
+                licences.reviewed_licences(self.reviewed_file(*rows, header=header))
+        empty = self.root / "empty.tsv"
+        write(empty, "# only a comment\n")
+        with self.assertRaises(ValueError):
+            licences.reviewed_licences(empty)
+
+    def test_a_reviewed_package_has_its_terms_and_is_no_longer_pending(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        gap = hashlib.sha256(licences.package_notice(self.root, self.package("gap"))).hexdigest()
+        reviewed = {("gap", gap): "LicenseRef-gap-terms"}
+        rows, notices = licences.inventory(self.root, self.packages, reviewed)
+        self.assertEqual(next(row for row in rows if row[0] == "gap")[3], "LicenseRef-gap-terms")
+        self.assertEqual(licences.pending_names(rows), ["licenses"])
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(
+            self.packages, licence_tsv, archive, components, reviewed=reviewed
+        )
+        # The same rows are no verified inventory where the review is not recorded, or recorded for another
+        # package or another notice, or recorded with other terms.
+        for label, other in (
+            ("not recorded", {}),
+            ("another package", {("licenses", gap): "LicenseRef-gap-terms"}),
+            ("another notice", {("gap", "0" * 64): "LicenseRef-gap-terms"}),
+            ("other terms", {("gap", gap): "LicenseRef-other"}),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "differ from the notice"):
+                licences.verify_inventory(
+                    self.packages, licence_tsv, archive, components, reviewed=other
+                )
+
+    def test_a_review_of_another_package_or_notice_does_not_apply(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        gap = hashlib.sha256(licences.package_notice(self.root, self.package("gap"))).hexdigest()
+        for label, reviewed in (
+            ("another package", {("licenses", gap): "LicenseRef-x"}),
+            ("another notice", {("gap", "0" * 64): "LicenseRef-x"}),
+        ):
+            with self.subTest(label):
+                rows, _ = licences.inventory(self.root, self.packages, reviewed)
+                self.assertEqual(licences.pending_names(rows), ["gap", "licenses"])
+
+    def test_the_declared_terms_win_over_a_review_of_the_same_package(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        bash = hashlib.sha256(licences.package_notice(self.root, self.package("bash"))).hexdigest()
+        rows, _ = licences.inventory(self.root, self.packages, {("bash", bash): "MIT"})
+        self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "GPL-3.0-or-later")
+
     def test_the_package_inventory_is_written_sorted_from_the_database(self) -> None:
         output = self.root / "written.tsv"
         licences.write_packages(self.root, output)

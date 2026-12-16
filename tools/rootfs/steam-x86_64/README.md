@@ -168,7 +168,9 @@ list in `licences.py` accepts, and only where the notice holds the evidence:
 an identifier whose text names no holder (MIT, the BSD licences, ISC and the
 like) needs a licence file of the package with a copyright statement, any other
 identifier needs its SPDX text in the notice, and each `WITH` exception needs
-its SPDX exception text. A blank licence name means catalogue review is
+its SPDX exception text. `metadata/reviewed-licences.tsv` holds the terms read
+from the notice of a package whose declaration is not made of such identifiers,
+by package and notice digest. A blank licence name means catalogue review is
 pending and the row still names its original notice digest; the manifest lists
 the pending packages. In build output the three inventories are in `common/`
 with the same basenames. An accepted release has an empty pending licence list.

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The licence terms of the installed packages whose declaration is not made of
+# reviewed SPDX identifiers (an alias, `custom`, a `LicenseRef-` name, a compound
+# exception), read from each package's own notice. A row applies to the notice
+# whose digest it names, so a package whose notice changes is pending again.
+# licences.py describes the rules for the terms.
+package	notice_sha256	licences
