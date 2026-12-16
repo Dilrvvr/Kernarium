@@ -526,6 +526,8 @@ public:
     std::atomic<bool> oversizedStills {false};
     std::atomic<std::uint64_t> stillPadding {0};
     std::atomic<unsigned> stillsTaken {0};
+    mutable std::mutex requestMutex;  // guards stillRequests
+    std::vector<CameraStillRequest> stillRequests;
     // The system moved the anchored cameras out of their formats while the cameras were
     // interrupted; a session that opens puts them back by starting afresh.
     std::atomic<bool> movedOutOfAnchor {false};
@@ -609,6 +611,10 @@ public:
         applyPicks(camera, false, 0, 0, 0, picks);
         ++cameras_[camera].stillsOut;
         ++core_.stillsTaken;
+        {
+            std::lock_guard requests(core_.requestMutex);
+            core_.stillRequests.push_back(request);
+        }
         cameras_[camera].stills.push_back({request});
         wake_.notify_all();
         return true;
@@ -1329,6 +1335,11 @@ public:
     void oversizedStills(bool oversized) override { core_.oversizedStills = oversized; }
     void paddedStills(std::uint64_t bytes) override { core_.stillPadding = bytes; }
     unsigned stillsTaken() const noexcept override { return core_.stillsTaken; }
+    std::vector<CameraStillRequest> stillRequests() const override
+    {
+        std::lock_guard requests(core_.requestMutex);
+        return core_.stillRequests;
+    }
 
     void resume() override
     {

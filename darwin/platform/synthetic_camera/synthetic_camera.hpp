@@ -157,6 +157,8 @@ public:
     // The stills the sessions have been asked for and accepted since the object
     // was made, so a test sees how many captures the device had with the platform.
     [[nodiscard]] virtual unsigned stillsTaken() const noexcept = 0;
+    // The requests of those stills, oldest first, as the device made them.
+    [[nodiscard]] virtual std::vector<CameraStillRequest> stillRequests() const = 0;
 };
 
 [[nodiscard]] std::unique_ptr<SyntheticCamera> makeSyntheticCamera(const SyntheticCameraOptions& options = {});

@@ -52,7 +52,9 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   fps) so every offered stream and still can run; concurrency is dropped if
   multi-camera formats cannot match the anchor's best offer. Non-interruption
   still failures and platform camera presentation details report via
-  `onStillFailure` and `onCameraPresentation` for the session record.
+  `onStillFailure` and `onCameraPresentation` for the session record. A photo
+  with the exposure locked or set is taken without the platform's multi-frame
+  processing, which would take an exposure of its own.
 - **Metadata, interruptions and lost video.** Meta streams emit one
   `virtio_video_camera_meta` per exposure (including black frames), using zero
   for unknown optical/exposure fields. Blocked, resuming and interrupted

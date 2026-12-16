@@ -1651,6 +1651,37 @@ void testTheLightTheGuestAsksForIsTold()
     require(rig.lights[0].camera == rig.lights[2].camera, "of the same camera");
 }
 
+/* A photo taken with the exposure locked or set has the exposure the guest chose: it is taken without the platform's
+ * multi-frame processing, which would take its own. A photo with the exposure left to the camera is not held to that. */
+void testAPhotoWithAnExposureTheGuestChoseIsTakenWithoutMultiFrameProcessing()
+{
+    Rig rig;
+    // The front camera makes no RAW still, so nothing but the exposure decides.
+    require(!rig.camera->cameras()[1].rawStills && !rig.camera->cameras()[1].stillSizes.empty(), "a camera with JPEG stills only");
+    const auto size = rig.camera->cameras()[1].stillSizes.front();
+    rig.create(1, 1, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, size.width, size.height)) == VIRTIO_VIDEO_RESP_OK_NODATA,
+            "a size");
+    for (std::uint32_t resource = 1; resource <= 4; ++resource) rig.attach(1, resource, rig.params(1).plane_formats[0].plane_size);
+    const auto take = [&](std::uint32_t resource) {
+        const auto before = rig.camera->stillsTaken();
+        const auto still = rig.queue(1, resource);
+        require(rig.camera->stillsTaken() == before + 1, "the capture is asked for");
+        rig.camera->pump(1, 0);
+        rig.step();
+        require(rig.done(still), "and delivered");
+        return rig.camera->stillRequests().back();
+    };
+    require(!take(1).speedPrioritized, "an exposure the camera chooses: the platform's own processing");
+    rig.setOk(1, {{UML_V4L2_CID_3A_LOCK, UML_V4L2_LOCK_EXPOSURE, {}}});
+    require(take(2).speedPrioritized, "a locked exposure is kept");
+    rig.setOk(1, {{UML_V4L2_CID_3A_LOCK, 0, {}}});
+    require(!take(3).speedPrioritized, "and not once it is unlocked");
+    rig.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}}});
+    require(rig.camera->cameras()[1].manualExposure, "a camera that sets its exposure");
+    require(take(4).speedPrioritized, "an exposure set by the guest is kept");
+}
+
 void testResetAndDestroy()
 {
     Rig rig;
@@ -4597,6 +4628,7 @@ int main()
     testTorchHoldsTheSession();
     testTheLightTheGuestAsksForIsTold();
     testAFrameSaysWhetherTheTorchIsFired();
+    testAPhotoWithAnExposureTheGuestChoseIsTakenWithoutMultiFrameProcessing();
     testResetAndDestroy();
     testFrontCameraChoice();
     testCamerasJoin();

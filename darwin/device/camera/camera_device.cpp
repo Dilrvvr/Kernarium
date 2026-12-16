@@ -1565,6 +1565,10 @@ public:
             ++runtime.calibrationAttempts;
         }
         if (raw) request.speedPrioritized = true;
+        // A photo the guest took with its exposure locked or set must have that exposure: the platform's multi-frame
+        // processing would take its own, so such a photo is taken without it.
+        const bool exposureHeld = runtime.controls.settings(runtime.values).exposureMode != uml::platform::CameraExposureMode::continuousAuto;
+        if (exposureHeld) request.speedPrioritized = true;
         // A guest holds at most a pipeline's worth of captures with the platform.
         if (capturesInFlight(runtime.description.index) >= limits.buffers) refusal = 1;
         // A camera beyond the cameras the device lets hold a capture at once is refused.
@@ -1582,7 +1586,8 @@ public:
             if (!taken && calibrationRaw) {
                 // The colour data is a courtesy: the person's photo does not
                 // wait for it, so it is asked for again without it.
-                request.raw = request.speedPrioritized = false;
+                request.raw = false;
+                request.speedPrioritized = exposureHeld;
                 taken = session->takeStill(runtime.description.platformIndex, request);
             }
             if (!taken) refusal = 1;
