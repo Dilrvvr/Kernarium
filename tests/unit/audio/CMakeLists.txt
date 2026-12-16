@@ -42,6 +42,16 @@ uml_add_unit_test(NAME audio-capture-block-ring
     COMMAND uml_audio_capture_block_ring_tests LABELS audio
 )
 
+# So is the microphone's actor, over a fake system whose queue the test runs.
+add_executable(uml_audio_microphone_actor_tests microphone_actor_tests.cpp)
+target_include_directories(
+    uml_audio_microphone_actor_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/audio
+)
+uml_add_unit_test(NAME audio-microphone-actor
+    COMMAND uml_audio_microphone_actor_tests LABELS audio
+)
+
 # So is when the host output has run out of the guest's sound.
 add_executable(uml_audio_underrun_tests underrun_tests.cpp)
 target_include_directories(
