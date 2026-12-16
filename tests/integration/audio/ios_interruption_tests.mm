@@ -126,6 +126,11 @@ std::atomic<bool> routeDown {};
 // How many of the engines made next have no route, as one made late has none,
 // while the route is up for the engines after them.
 std::atomic<int> enginesToLose {};
+// How many reads of its output format miss on the engine made next, as one's
+// do before its route is there: the engine has the format after them, and
+// nothing about it is lost.
+std::atomic<int> formatReadsToMiss {};
+std::atomic<std::uint64_t> formatsMissed {};
 std::atomic<std::uint64_t> startsWithoutRoute {};
 std::atomic<std::uint64_t> enginesMade {};
 // How many of the next engine starts fail though the route is there.
@@ -190,6 +195,38 @@ bool madeWithoutRoute()
     while (left > 0 && !enginesToLose.compare_exchange_weak(left, left - 1)) {
     }
     return left > 0;
+}
+
+const char missKey = 0;
+std::mutex missLock;
+
+// Whether the read of an output format that returns to `caller` is the sink's
+// own, and not one AVAudioEngine makes inside its own calls (its `outputNode`
+// reads the format once itself).
+bool readBySink(const void* caller)
+{
+    static const void* const home = [] {
+        Dl_info info {};
+        return dladdr(reinterpret_cast<const void*>(&check), &info) != 0
+            ? info.dli_fbase
+            : nullptr;
+    }();
+    Dl_info info {};
+    return home != nullptr && dladdr(caller, &info) != 0 &&
+        info.dli_fbase == home;
+}
+
+// Whether this read of the engine's output format is one of those that miss.
+bool formatMisses(id engine, const void* caller)
+{
+    const std::lock_guard guard(missLock);
+    NSNumber* const left = objc_getAssociatedObject(engine, &missKey);
+    if (left == nil || left.intValue <= 0 || !readBySink(caller))
+        return false;
+    objc_setAssociatedObject(engine, &missKey, @(left.intValue - 1),
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ++formatsMissed;
+    return true;
 }
 
 // The app goes to the background and loses the route.
@@ -394,6 +431,10 @@ void installRouteHooks()
         }
         if (routeDown.load() || madeWithoutRoute())
             markLost(made);
+        if (const int misses = formatReadsToMiss.exchange(0); misses > 0) {
+            objc_setAssociatedObject(made, &missKey, @(misses),
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         return made;
     }));
 
@@ -447,7 +488,8 @@ void installRouteHooks()
     class_replaceMethod([AVAudioOutputNode class], @selector(outputFormatForBus:),
         imp_implementationWithBlock(
             ^AVAudioFormat*(AVAudioOutputNode* node, AVAudioNodeBus bus) {
-              if (lost(node.engine))
+              if (lost(node.engine) ||
+                  formatMisses(node.engine, __builtin_return_address(0)))
                   return nil;
               return formatOriginal(
                   node, @selector(outputFormatForBus:), bus);
@@ -2885,40 +2927,56 @@ void aStreamSetUpAgainInFrontPlaysOnAFreshEngine()
 
     // The engine made for the start has no route, as a fresh engine's can be
     // late: the start makes another at once, with no wait for the route, and
-    // the guest's first periods are heard. The Simulator's own route can be
-    // late for that other engine too, which is the case again, so a round
-    // that waited is taken back, up to three times.
+    // the guest's first periods are heard. The same when the route of that
+    // engine is there at the next look, but it was made without one and is not
+    // connected: it is replaced too, not started as it is. The Simulator's own
+    // route can be late for that other engine as well, which is the case
+    // again, so a round that waited is taken back, up to three times.
     constexpr auto routeNotice = "Audio muted: the output route is not available";
     constexpr std::uint64_t cue = 8;
-    std::string why = "no round ran";
-    bool clean = false;
-    for (int round = 0; round < 3 && !clean; ++round) {
-        stream.close();
-        const auto first = stream.handedIn() + 1;
-        check(stream.openUnstarted(), "the guest sets the stream up again");
-        stream.idle(200ms);
-        fresh = made();
-        check(fresh == 0, "the set up makes no engine of its own", text(fresh));
-        const auto waited = StderrCapture::count(lines.peek(), routeNotice);
-        enginesToLose = 1;
-        const auto from = std::chrono::steady_clock::now();
-        check(stream.startOpened(), "and starts it");
-        stream.untilReturned(first + cue - 1, 3000ms);
-        const auto lateOnes = enginesToLose.load();
-        enginesToLose = 0;
-        fresh = made();
-        const auto heard = stream.heardFrom(first, cue, from, 1500ms);
-        clean = lateOnes == 0 && fresh >= 2 && heard.empty() &&
-            StderrCapture::count(lines.peek(), routeNotice) == waited;
-        why = "the engine with no route " +
-            std::string(lateOnes == 0 ? "was made" : "was not made") + ", " +
-            text(fresh) + ", " +
-            (heard.empty() ? "the first periods were heard" : heard) + ", " +
-            std::to_string(StderrCapture::count(lines.peek(), routeNotice) - waited) +
-            " wait(s) for the route";
-    }
-    check(clean, "a fresh engine with no route is followed by another at once",
-        why);
+    const auto lateRoute = [&](std::atomic<int>& hook, int arm,
+                               std::uint64_t misses, const char* what) {
+        std::string why = "no round ran";
+        bool clean = false;
+        for (int round = 0; round < 3 && !clean; ++round) {
+            stream.close();
+            const auto first = stream.handedIn() + 1;
+            check(stream.openUnstarted(), "the guest sets the stream up again");
+            stream.idle(200ms);
+            fresh = made();
+            check(fresh == 0, "the set up makes no engine of its own", text(fresh));
+            const auto waited = StderrCapture::count(lines.peek(), routeNotice);
+            const auto missed = formatsMissed.load();
+            hook = arm;
+            const auto from = std::chrono::steady_clock::now();
+            check(stream.startOpened(), "and starts it");
+            stream.untilReturned(first + cue - 1, 3000ms);
+            const auto unused = hook.load();
+            hook = 0;
+            fresh = made();
+            const auto heard = stream.heardFrom(first, cue, from, 1500ms);
+            const auto looked = formatsMissed.load() - missed;
+            clean = unused == 0 && looked == misses && fresh >= 2 &&
+                heard.empty() &&
+                StderrCapture::count(lines.peek(), routeNotice) == waited;
+            why = std::string("the engine with ") + what +
+                (unused == 0 ? " was made, " : " was not made, ") +
+                std::to_string(looked) + " read(s) missed, " + text(fresh) + ", " +
+                (heard.empty() ? "the first periods were heard" : heard) + ", " +
+                std::to_string(StderrCapture::count(lines.peek(), routeNotice) - waited) +
+                " wait(s) for the route";
+        }
+        return std::make_pair(clean, why);
+    };
+    auto late = lateRoute(enginesToLose, 1, 0, "no route");
+    check(late.first, "a fresh engine with no route is followed by another at once",
+        late.second);
+    plays("it plays");
+    stream.close();
+    late = lateRoute(formatReadsToMiss, 2, 2, "a late route");
+    check(late.first,
+        "a fresh engine that was made with no route and finds one is replaced",
+        late.second);
     plays("it plays");
 
     stream.close();

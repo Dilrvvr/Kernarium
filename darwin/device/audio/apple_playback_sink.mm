@@ -401,16 +401,17 @@ enum class EngineStart : std::uint8_t {
 };
 
 /* Starts the engine of `output` with the session active. An engine that is to
- * be replaced (`stale`, or its output node has no route) is stopped and
- * dropped, and one made now takes its place; so is one that will not start
- * though it had a route, once, whether or not it is a fresh one. A planned
- * replacement (the engine it replaces had a route) whose engine has none is
- * followed by one more at once, before the wait for the route: the route of a
- * fresh engine can be late. `output` must hold the only references to the
- * old pair, or the old engine outlives its replacement. `replaced` is set when
- * `output` holds a fresh pair for the caller to adopt, and `epoch` is bumped
- * before the old player goes, so that the completion handlers of the buffers
- * it holds stand down. An engine whose output has no route is never started:
+ * be replaced (`stale`, its output node has no route, or it was made with
+ * none and is not connected) is stopped and dropped, and one made now takes
+ * its place; so is one that will not start though it had a route, once,
+ * whether or not it is a fresh one. A planned replacement (the engine it
+ * replaces had a route) whose engine has none is followed by one more at
+ * once, before the wait for the route: the route of a fresh engine can be
+ * late. `output` must hold the only references to the old pair, or the old
+ * engine outlives its replacement. `replaced` is set when `output` holds a
+ * fresh pair for the caller to adopt, and `epoch` is bumped before the old
+ * player goes, so that the completion handlers of the buffers it holds stand
+ * down. An engine whose output has no route is never started:
  * starting it fails and teaches nothing. It runs on the device thread and on
  * the thread that takes the session back, and touches nothing of the sink. */
 [[nodiscard]] EngineStart startEngine(Output& output, AVAudioFormat* format,
@@ -422,7 +423,9 @@ enum class EngineStart : std::uint8_t {
         bool retried = false;
         for (;;) {
             const bool routed = outputRouteUp(output.engine);
-            if (mustReplaceEngine(stale, routed)) {
+            // A fresh engine whose route was late was left unconnected, and
+            // whatever its output reports now it is replaced, not started.
+            if (mustReplaceEngine(stale, routed) || !output.connected) {
                 const bool planned = stale && routed;
                 epoch.fetch_add(1, std::memory_order_acq_rel);
                 if (output.observer != nil) {
