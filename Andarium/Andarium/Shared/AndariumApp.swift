@@ -211,7 +211,7 @@ struct RootView: View {
 /// The screens' alert (`AppModel.alert`). UIKit refuses it while a sheet is
 /// coming or going or another alert or a share sheet is up, and SwiftUI does
 /// not ask again: it is offered until it shows, and only its button puts it
-/// away. It waits while `AppModel.alertWaits`.
+/// away. It waits while `AppModel.alertOfferWaits`.
 private struct RootAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     /// The alert is taken away for a moment so that it is presented again.
@@ -221,17 +221,17 @@ private struct RootAlert: ViewModifier {
         content
             .alert(
                 model.alert?.title ?? "",
-                isPresented: Binding(get: { model.alert != nil && !model.alertWaits && !withdrawn }, set: { _ in }),
+                isPresented: Binding(get: { model.alert != nil && !model.alertOfferWaits && !withdrawn }, set: { _ in }),
                 presenting: model.alert
             ) { shown in
                 Button("OK", role: .cancel) { model.answerAlert(shown.id) }
             } message: { alert in
                 Text(alert.message.keepingTogether)
             }
-            .taskFollowingActive(id: model.alertWaits ? nil : model.alert?.id) { active in
+            .taskFollowingActive(id: model.alertOfferWaits ? nil : model.alert?.id) { active in
                 guard active else { return }
                 await PresentedAlert.offer(
-                    $withdrawn, while: { model.alert != nil && !model.alertWaits },
+                    $withdrawn, while: { model.alert != nil && !model.alertOfferWaits },
                     unless: { PresentedAlert.holdsTheScreen })
             }
     }

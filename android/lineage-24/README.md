@@ -247,7 +247,13 @@ users and profiles use eSpeak NG locally. The image advertises the
 protocol major through `ro.kernarium.speech` and the release manifest's
 `android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
 pins the protocol. The engine's settings button in Android opens a read-only
-page that describes it.
+page that describes it. Android's Text-to-speech settings page also asks the
+engine for its voice data and for a sample text: the engine lists every
+language eSpeak NG serves, those the host has offered, and the language the
+page will ask about (the person's choice for the engine, else the system's)
+where the engine serves it at all, so that the page enables Play before the host
+has answered. It sends no sample of its own, so that the page plays Android's
+sample for the language.
 
 The engine falls back to eSpeak NG for unsupported languages, an unavailable
 host, and unfinished speech. It sends eSpeak markup whole to the inner engine.

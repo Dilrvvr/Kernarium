@@ -137,6 +137,18 @@ final class SessionState {
     @ObservationIgnored var keyBarVolume: KeyBarVolume?
     /// The navigation exchange under way for the bar.
     @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
+    /// How many times the bar's focus state was asked to take VoiceOver's focus to its Settings key, as
+    /// Settings closed over it, where no element of the key was known to ask for (`AppModel.settingsDismissed`).
+    var keyBarSettingsFocusRequests = 0
+    /// The sentence that says what the keys are now, which the bar's coming up in this run owes the person,
+    /// held while an alert is up (`AppModel.followVoiceOver`).
+    @ObservationIgnored var keyBarSentenceWaiting: String?
+    /// The Settings key's element, as VoiceOver's notice of the person's landing on it named it, which the
+    /// request to take the focus back to it posts (`AppModel.voiceOverLanded`).
+    @ObservationIgnored weak var keyBarSettingsKey: AnyObject?
+    /// VoiceOver's focus is on the Volume key, by its own notice of where it landed or by an adjustment
+    /// made there: a level read as it landed is said only meanwhile.
+    @ObservationIgnored var keyBarFocusOnVolume = false
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -243,7 +255,10 @@ final class AppModel {
         }
     }
     var sheet: SheetKind? {
-        didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
+        didSet {
+            if sheet != nil { displayCovered() }
+            if oldValue == nil, sheet != nil, refusesSheets { sheet = nil }
+        }
     }
     var startBlocked = false
     /// Erase guest is asking to be confirmed.
@@ -990,7 +1005,10 @@ final class AppModel {
     }
     /// A long task the screens wait for.
     var busy: BusyState? {
-        didSet { if busy == nil { busyOverSheet = false } }
+        didSet {
+            if busy != nil { displayCovered() }
+            if busy == nil { busyOverSheet = false }
+        }
     }
     /// A sheet that stands over the screens draws the overlay of the task under
     /// way itself, and the screens do not: set for the task a sheet starts,
@@ -1047,6 +1065,7 @@ final class AppModel {
     var spacePause: SpacePause? {
         // The pause for space that held a request to open an Android app is over.
         didSet {
+            if spacePause != nil { displayCovered() }
             if oldValue != nil, spacePause == nil { androidAppsHoldEnded(.space) }
             if oldValue == nil, spacePause != nil { androidAppsSpacePaused() }
         }
@@ -1057,17 +1076,26 @@ final class AppModel {
     var alert: AppAlert? {
         get { alerts.first }
         set {
-            guard let newValue else { return alerts = [] }
+            guard let newValue else {
+                alerts = []
+                return alertsAnswered()
+            }
             guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
             alerts.append(newValue)
+            displayCovered()
             if alerts.count == 1, !alertWaits { closeSheets() }
         }
     }
     private var alerts: [AppAlert] = []
     /// The answer to `alert`: only the one that was on screen goes.
     func answerAlert(_ id: AppAlert.ID) {
-        if alerts.first?.id == id { alerts.removeFirst() }
+        guard alerts.first?.id == id else { return }
+        alerts.removeFirst()
+        if alerts.isEmpty { alertsAnswered() }
     }
+    /// The root does not offer the alert yet: it waits behind what `alertWaits` names, and behind a sentence of the run
+    /// that VoiceOver is still speaking, whose end its own title would cut.
+    var alertOfferWaits: Bool { alertWaits || session.reader.runStartAnnouncing }
     /// The alert is not offered yet, and closes nothing: a Send feedback sheet
     /// is open, with a draft and perhaps something of its own over it, or the
     /// share sheet of a bug report, whose closing deletes the report.
@@ -1267,7 +1295,14 @@ final class AppModel {
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false {
-        didSet { if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false } }
+        didSet {
+            if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false }
+            if sessionSettingsOpen, !oldValue {
+                displayCovered()
+            } else if oldValue, !sessionSettingsOpen {
+                settingsClosing()
+            }
+        }
     }
     /// The share sheet of a bug report is up over the session.
     var shareSheetUp = false
@@ -1419,6 +1454,10 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// Moves VoiceOver's focus to an element it has focused before; a test collects the asks.
+    @ObservationIgnored var settingsKeyFocuser: @MainActor (AnyObject) -> Void = {
+        UIAccessibility.post(notification: .layoutChanged, argument: $0)
+    }
     /// VoiceOver's state as the root last read it, which views and the guest's area
     /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
     var voiceOverIsOn = false

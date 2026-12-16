@@ -21,6 +21,9 @@ struct SideKeysBar: View {
 
     @Environment(AppModel.self) private var model: AppModel?
     @State private var keyPresses = 0
+    /// Where VoiceOver's focus is asked to go: the Settings key, as Settings closes
+    /// (`AppModel.settingsDismissed`), where the key's element is not known.
+    @AccessibilityFocusState private var focusedKey: KeyBar.Key?
 
     var body: some View {
         let pad = model?.keyBarPad ?? false
@@ -36,6 +39,23 @@ struct SideKeysBar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
+        .onChange(of: model?.session.keyBarSettingsFocusRequests) { _, requests in
+            if (requests ?? 0) > 0 { focusSettingsKey() }
+        }
+        // A landing is the system's own notice of the element it focused, which it posts for every
+        // landing; `@AccessibilityFocusState` did not change for a landing on a key.
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.elementFocusedNotification)) { note in
+            let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey]
+            model?.voiceOverLanded(on: element)
+            if KeyBarFocus.isVolumeKey(element) { volume?.refresh() }
+        }
+    }
+
+    /// The state is set anew each time, so that a key the state already names is asked for again; it is set
+    /// on the next turn of the main loop, after the nil has reached the view.
+    private func focusSettingsKey() {
+        focusedKey = nil
+        DispatchQueue.main.async { focusedKey = .settings }
     }
 
     @ViewBuilder
@@ -55,7 +75,7 @@ struct SideKeysBar: View {
         } else {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
-                press: { press(key) }, hold: actions.powerHold)
+                focus: $focusedKey, press: { press(key) }, hold: actions.powerHold)
         }
     }
 
@@ -76,6 +96,7 @@ struct SideKeysBar: View {
     /// VoiceOver's adjustment: through the channel that says Android's level back, or, where the
     /// guest has no shell to ask, the key device's volume key.
     private func adjust(up: Bool) {
+        model?.session.keyBarFocusOnVolume = true
         if let volume {
             volume.step(up: up)
         } else {
@@ -142,6 +163,7 @@ private struct BarKey: View {
     /// Without VoiceOver (a sighted person uses the bar the run kept) Power is held for
     /// Android's power menu, as the side keys' Power is; with VoiceOver the menu is an action.
     let holdsForMenu: Bool
+    let focus: AccessibilityFocusState<KeyBar.Key?>.Binding
     let press: () -> Void
     let hold: () -> Void
 
@@ -150,6 +172,7 @@ private struct BarKey: View {
             .accessibilityLabel(key.label)
             .power(key, recovery: recovery, hold: hold)
             .accessibilityIdentifier(key.identifier)
+            .accessibilityFocused(focus, equals: key)
     }
 
     @ViewBuilder
@@ -180,7 +203,6 @@ private struct BarVolumeKey: View {
     let slides: Bool
     let adjust: (_ up: Bool) -> Void
     let slide: (_ up: Bool) -> Void
-    @AccessibilityFocusState private var focused: Bool
     @State private var touch = KeyBarSlide()
 
     var body: some View {
@@ -188,11 +210,9 @@ private struct BarVolumeKey: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(KeyBar.Key.volume.label)
             .accessibilityValue(KeyBarWords.volumeValue(volume?.shown?.fraction))
-            .accessibilityFocused($focused)
             // Android's own volume can change meanwhile: it is read as the key appears and
-            // as VoiceOver comes to it.
+            // as VoiceOver comes to it (`SideKeysBar` sees the landing).
             .onAppear { volume?.refresh() }
-            .onChange(of: focused) { if focused { volume?.refresh() } }
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: adjust(true)
@@ -227,6 +247,36 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+/// What VoiceOver's focus notice (`UIAccessibility.elementFocusedNotification`) says of where it landed.
+enum KeyBarFocus {
+    /// Whether `element` is Android's screen, by its name: the display itself, or the direct-touch
+    /// element it holds while Android's screen reader is on.
+    static func isDisplay(_ element: Any?) -> Bool {
+        (element as? NSObject)?.accessibilityLabel == ScreenReaderWords.displayLabel
+    }
+
+    /// Whether `element`, the one VoiceOver focused, is the Volume key: by the identifier the key
+    /// carries, or by its name where the element reports none.
+    static func isVolumeKey(_ element: Any?) -> Bool {
+        if let identified = element as? UIAccessibilityIdentification,
+            let identifier = identified.accessibilityIdentifier, !identifier.isEmpty
+        {
+            return identifier == KeyBar.Key.volume.identifier
+        }
+        return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.volume.label
+    }
+
+    /// Whether `element` is the Settings key, by the identifier it carries or by its name.
+    static func isSettingsKey(_ element: Any?) -> Bool {
+        if let identified = element as? UIAccessibilityIdentification,
+            let identifier = identified.accessibilityIdentifier, !identifier.isEmpty
+        {
+            return identifier == KeyBar.Key.settings.identifier
+        }
+        return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.settings.label
     }
 }
 
