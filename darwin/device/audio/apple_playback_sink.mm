@@ -403,7 +403,10 @@ enum class EngineStart : std::uint8_t {
 /* Starts the engine of `output` with the session active. An engine that is to
  * be replaced (`stale`, or its output node has no route) is stopped and
  * dropped, and one made now takes its place; so is one that will not start
- * though it had a route, once. `output` must hold the only references to the
+ * though it had a route, once, whether or not it is a fresh one. A planned
+ * replacement (the engine it replaces had a route) whose engine has none is
+ * followed by one more at once, before the wait for the route: the route of a
+ * fresh engine can be late. `output` must hold the only references to the
  * old pair, or the old engine outlives its replacement. `replaced` is set when
  * `output` holds a fresh pair for the caller to adopt, and `epoch` is bumped
  * before the old player goes, so that the completion handlers of the buffers
@@ -416,8 +419,11 @@ enum class EngineStart : std::uint8_t {
 {
     @try {
         NSError* error = nil;
+        bool retried = false;
         for (;;) {
-            if (mustReplaceEngine(stale, outputRouteUp(output.engine))) {
+            const bool routed = outputRouteUp(output.engine);
+            if (mustReplaceEngine(stale, routed)) {
+                const bool planned = stale && routed;
                 epoch.fetch_add(1, std::memory_order_acq_rel);
                 if (output.observer != nil) {
                     [[NSNotificationCenter defaultCenter]
@@ -432,8 +438,12 @@ enum class EngineStart : std::uint8_t {
                 output = makeOutput(format, notifications);
                 replaced = true;
                 stale = false;
-                if (!outputRouteUp(output.engine))
-                    return EngineStart::noRoute;
+                if (!outputRouteUp(output.engine)) {
+                    if (!planned)
+                        return EngineStart::noRoute;
+                    // The next one is not planned: its old engine has no route.
+                    continue;
+                }
                 if (!output.connected)
                     return EngineStart::failed;
             }
@@ -444,8 +454,9 @@ enum class EngineStart : std::uint8_t {
                 return EngineStart::running;
             if (!outputRouteUp(output.engine))
                 return EngineStart::noRoute;
-            if (replaced)
+            if (retried)
                 return EngineStart::failed;
+            retried = true;
             stale = true;
         }
     } @catch (NSException*) {

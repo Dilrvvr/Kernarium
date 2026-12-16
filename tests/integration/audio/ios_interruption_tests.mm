@@ -123,6 +123,9 @@ std::atomic<bool> beginInsideNextProbe {};
 // when it goes, reports no format and cannot start for the rest of its life,
 // as CoreAudio's does; the route coming back changes nothing for it.
 std::atomic<bool> routeDown {};
+// How many of the engines made next have no route, as one made late has none,
+// while the route is up for the engines after them.
+std::atomic<int> enginesToLose {};
 std::atomic<std::uint64_t> startsWithoutRoute {};
 std::atomic<std::uint64_t> enginesMade {};
 // How many of the next engine starts fail though the route is there.
@@ -178,6 +181,15 @@ void markLost(id engine)
 bool lost(id engine)
 {
     return objc_getAssociatedObject(engine, &lostKey) != nil;
+}
+
+// Whether the engine made now is one of those that have no route.
+bool madeWithoutRoute()
+{
+    int left = enginesToLose.load();
+    while (left > 0 && !enginesToLose.compare_exchange_weak(left, left - 1)) {
+    }
+    return left > 0;
 }
 
 // The app goes to the background and loses the route.
@@ -380,7 +392,7 @@ void installRouteHooks()
             const std::lock_guard guard(enginesLock);
             [engines addObject:made];
         }
-        if (routeDown.load())
+        if (routeDown.load() || madeWithoutRoute())
             markLost(made);
         return made;
     }));
@@ -988,10 +1000,53 @@ public:
     struct Returned final {
         std::uint64_t request {};
         PlaybackOutcome outcome {};
+        // What the output's latency was when it came back (0 for a period the
+        // mute clock completed) and when the device thread took it.
+        std::uint32_t latencyBytes {};
+        std::chrono::steady_clock::time_point at {};
     };
     [[nodiscard]] const std::vector<Returned>& returned() const
     {
         return returned_;
+    }
+
+    // The periods from `first` on, `count` of them, came back played with the
+    // output's latency, each within `limit` of `from`: the guest's opening
+    // sound was heard, not completed by the mute clock. Empty when so, and
+    // what was seen when not.
+    [[nodiscard]] std::string heardFrom(std::uint64_t first, std::uint64_t count,
+        std::chrono::steady_clock::time_point from,
+        std::chrono::milliseconds limit) const
+    {
+        for (auto request = first; request < first + count; ++request) {
+            const auto period = std::find_if(returned_.begin(), returned_.end(),
+                [&](const Returned& each) { return each.request == request; });
+            const auto name = "period " + std::to_string(request);
+            if (period == returned_.end())
+                return name + " did not come back";
+            if (period->outcome != PlaybackOutcome::played)
+                return name + " was not played";
+            if (period->latencyBytes == 0)
+                return name + " was completed with no latency (not heard)";
+            const auto late = std::chrono::duration_cast<
+                std::chrono::milliseconds>(period->at - from);
+            if (late > limit)
+                return name + " came back after " +
+                    std::to_string(late.count()) + " ms";
+        }
+        return {};
+    }
+
+    // Until the period `request` came back, or `limit`.
+    void untilReturned(std::uint64_t request, std::chrono::milliseconds limit)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        const auto back = [&] {
+            return std::any_of(returned_.begin(), returned_.end(),
+                [&](const Returned& each) { return each.request == request; });
+        };
+        while (!back() && std::chrono::steady_clock::now() < deadline)
+            pump(20ms);
     }
     [[nodiscard]] std::uint64_t completed() const { return completed_; }
 
@@ -1246,7 +1301,8 @@ private:
                 longestWait_ = std::max(longestWait_, now - lastCompletion_);
             lastCompletion_ = now;
             ++completed_;
-            returned_.push_back({completion.requestId, completion.outcome});
+            returned_.push_back({completion.requestId, completion.outcome,
+                completion.latencyBytes, now});
             const bool dropped = completion.outcome == PlaybackOutcome::failed ||
                 (completion.outcome == PlaybackOutcome::discarded && !released);
             rejected_ += dropped ? 1 : 0;
@@ -2069,6 +2125,10 @@ void backgroundReturnWaitsForTheRoute()
     const auto withoutRoute = startsWithoutRoute.load();
     const auto made = enginesMade.load();
     check(stream.open(), "the guest restarts the stream before the route is back");
+    check(enginesMade.load() == made + 1,
+        "the start makes one engine for a route that is not there, not a second "
+        "at once",
+        std::to_string(enginesMade.load() - made) + " made");
     seen = stream.window(300ms, 1500ms);
     check(seen.muted(),
         "a stream that starts with no route plays muted at the guest's rate",
@@ -2783,6 +2843,7 @@ void aReleaseThatAStartFollowsKeepsTheEngineAndTheSession()
  * the media mode keep the engine they find. */
 void aStreamSetUpAgainInFrontPlaysOnAFreshEngine()
 {
+    StderrCapture lines;
     routeComesBack();
     otherAudioPlaying = false;
     const auto background = std::make_shared<AudioBackground>();
@@ -2822,15 +2883,43 @@ void aStreamSetUpAgainInFrontPlaysOnAFreshEngine()
     check(seen.playing() && fresh == 0,
         "a restart with no new set up keeps the engine", text(fresh));
 
-    stream.close();
-    check(stream.openUnstarted(), "the guest sets the stream up again");
-    stream.idle(200ms);
-    fresh = made();
-    check(fresh == 0, "the set up makes no engine of its own", text(fresh));
-    check(stream.startOpened(), "and starts it");
+    // The engine made for the start has no route, as a fresh engine's can be
+    // late: the start makes another at once, with no wait for the route, and
+    // the guest's first periods are heard. The Simulator's own route can be
+    // late for that other engine too, which is the case again, so a round
+    // that waited is taken back, up to three times.
+    constexpr auto routeNotice = "Audio muted: the output route is not available";
+    constexpr std::uint64_t cue = 8;
+    std::string why = "no round ran";
+    bool clean = false;
+    for (int round = 0; round < 3 && !clean; ++round) {
+        stream.close();
+        const auto first = stream.handedIn() + 1;
+        check(stream.openUnstarted(), "the guest sets the stream up again");
+        stream.idle(200ms);
+        fresh = made();
+        check(fresh == 0, "the set up makes no engine of its own", text(fresh));
+        const auto waited = StderrCapture::count(lines.peek(), routeNotice);
+        enginesToLose = 1;
+        const auto from = std::chrono::steady_clock::now();
+        check(stream.startOpened(), "and starts it");
+        stream.untilReturned(first + cue - 1, 3000ms);
+        const auto lateOnes = enginesToLose.load();
+        enginesToLose = 0;
+        fresh = made();
+        const auto heard = stream.heardFrom(first, cue, from, 1500ms);
+        clean = lateOnes == 0 && fresh >= 2 && heard.empty() &&
+            StderrCapture::count(lines.peek(), routeNotice) == waited;
+        why = "the engine with no route " +
+            std::string(lateOnes == 0 ? "was made" : "was not made") + ", " +
+            text(fresh) + ", " +
+            (heard.empty() ? "the first periods were heard" : heard) + ", " +
+            std::to_string(StderrCapture::count(lines.peek(), routeNotice) - waited) +
+            " wait(s) for the route";
+    }
+    check(clean, "a fresh engine with no route is followed by another at once",
+        why);
     plays("it plays");
-    fresh = made();
-    check(fresh >= 1, "on an engine made at the start", text(fresh));
 
     stream.close();
     check(stream.open(), "the guest sets it up a third time");
@@ -2876,6 +2965,72 @@ void aStreamSetUpAgainInFrontPlaysOnAFreshEngine()
     plays("it plays");
     fresh = made();
     check(fresh >= 1, "on a fresh engine", text(fresh));
+    stream.close();
+    stream.settleRelease();
+}
+
+/* A start the engine refuses though its route is there is tried once more, on
+ * an engine made for the retry: whether the one it began on was kept (a first
+ * set up) or was made for that very start (a stream set up again), a refusal
+ * still plays and two end the output, with two attempts and no third. */
+void aStartTheEngineRefusesIsTriedOnceMore()
+{
+    StderrCapture lines;
+    routeComesBack();
+    otherAudioPlaying = false;
+    startsToFail = 0;
+    Stream stream;
+    // The guest starts the stream that was set up; the next `refusals` starts
+    // of an engine fail, and the starts are counted from here.
+    const auto start = [&](const char* when, int refusals) {
+        engineStarts = 0;
+        startsToFail = refusals;
+        check(stream.startOpened(), when);
+    };
+
+    // The first set up: the engine is the one the sink made when it prepared.
+    check(stream.openUnstarted(), "the first stream is set up");
+    start("the first stream starts with one refusal", 1);
+    auto taken = stream.untilOutputPlayed(5000ms);
+    auto seen = stream.window(200ms, 600ms);
+    check(taken < 5000ms && seen.playing() && seen.outputLatency() &&
+            engineStarts == 2 && startsToFail == 0,
+        "a refusal on the engine it kept is tried again, and plays",
+        std::to_string(engineStarts.load()) + " starts, " + seen.text());
+
+    // The same stream set up again: the engine is made for the start, and its
+    // refusal is the retry's to answer too.
+    stream.close();
+    check(stream.openUnstarted(), "the stream is set up again");
+    stream.idle(200ms);
+    start("and starts with one refusal", 1);
+    taken = stream.untilOutputPlayed(5000ms);
+    seen = stream.window(200ms, 600ms);
+    check(taken < 5000ms && seen.playing() && seen.outputLatency() &&
+            engineStarts == 2 && startsToFail == 0,
+        "a refusal on the engine made for the start is tried again, and plays",
+        std::to_string(engineStarts.load()) + " starts, " + seen.text());
+    check(stream.healthy(), "and fails no period");
+
+    // Two refusals end the output, whichever engine they began on.
+    stream.close();
+    check(stream.openUnstarted(), "the stream is set up a third time");
+    stream.idle(200ms);
+    const auto reported =
+        StderrCapture::count(lines.peek(), "Audio output unavailable (");
+    start("and starts with two refusals and one to spare", 3);
+    stream.idle(1500ms);
+    check(engineStarts == 2 && startsToFail == 1,
+        "two refusals are two attempts and no third",
+        std::to_string(engineStarts.load()) + " starts, " +
+            std::to_string(startsToFail.load()) + " refusals left");
+    stream.forgetFailures();
+    seen = stream.window(100ms, 500ms);
+    check(!stream.healthy(), "and the sink discards what it is given");
+    check(StderrCapture::count(lines.peek(), "Audio output unavailable (") ==
+            reported + 1,
+        "and reports the failure once");
+    startsToFail = 0;
     stream.close();
     stream.settleRelease();
 }
@@ -5766,6 +5921,7 @@ int main(int argc, char** argv)
         {"theMediaModeKeepsTheSessionAcrossAStreamRelease", theMediaModeKeepsTheSessionAcrossAStreamRelease},
         {"aReleaseThatAStartFollowsKeepsTheEngineAndTheSession", aReleaseThatAStartFollowsKeepsTheEngineAndTheSession},
         {"aStreamSetUpAgainInFrontPlaysOnAFreshEngine", aStreamSetUpAgainInFrontPlaysOnAFreshEngine},
+        {"aStartTheEngineRefusesIsTriedOnceMore", aStartTheEngineRefusesIsTriedOnceMore},
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},

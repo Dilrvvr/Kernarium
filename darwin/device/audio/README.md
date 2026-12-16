@@ -71,7 +71,11 @@ device reset, so single-stream guests allocate only one audio-session client.
   and the set up itself makes none. A kept engine can stall at its first play
   after the session's category changes under it, as a recording that starts
   over reopened playback changes it. The first set up, a start with no new set
-  up (underrun recovery), any other mode and macOS keep the engine.
+  up (underrun recovery), any other mode and macOS keep the engine. An engine
+  that refuses to start with its route up is replaced and tried once more,
+  whether it was kept or made for that start. A replacement of an engine that
+  had its route, which finds none, is followed by one more engine at once,
+  before the wait for the route begins.
 
 ## Background
 
