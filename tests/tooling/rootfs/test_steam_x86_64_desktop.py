@@ -551,7 +551,7 @@ class BazaarIcon(unittest.TestCase):
     """kernarium-bazaar with its commands replaced: which one runs, in which order, and what is said."""
 
     def run_bazaar(
-        self, *, installed: bool, network: bool, install_ok: bool
+        self, *, installed: bool, network: bool, install_ok: bool, free_kb: int = 20_000_000
     ) -> tuple[int, list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -570,6 +570,7 @@ class BazaarIcon(unittest.TestCase):
                 "kdialog": 'echo "kdialog $*" >> "$LOG"\ncase "$*" in *--progressbar*) echo "org.kde.kdialog-1 /ProgressDialog" ;; esac\n',
                 "dbus-send": 'echo "dbus-send $*" >> "$LOG"\n',
                 "flock": "exit 0\n",
+                "df": 'echo "df $*" >> "$LOG"\necho Avail\necho " $FREE_KB"\n',
             }
             for name, body in scripts.items():
                 program = bin_directory / name
@@ -584,6 +585,7 @@ class BazaarIcon(unittest.TestCase):
                     "HOME": str(home),
                     "XDG_RUNTIME_DIR": str(home),
                     "LOG": str(log),
+                    "FREE_KB": str(free_kb),
                 },
             )
             return result.returncode, log.read_text().splitlines() if log.exists() else []
@@ -613,6 +615,20 @@ class BazaarIcon(unittest.TestCase):
         )
         self.assertEqual(lines[-1], "flatpak run io.github.kolunmi.Bazaar")
 
+    def test_the_window_of_the_install_offers_no_cancel_that_would_not_cancel(self) -> None:
+        _, lines = self.run_bazaar(installed=False, network=True, install_ok=True)
+        calls = [line for line in lines if line.startswith("dbus-send")]
+        self.assertEqual(len(calls), 2)
+        self.assertRegex(
+            calls[0],
+            r"--dest=org\.kde\.kdialog-1 /ProgressDialog "
+            r"org\.kde\.kdialog\.ProgressDialog\.showCancelButton boolean:false$",
+        )
+        self.assertTrue(calls[1].endswith("ProgressDialog.close"))
+        install = next(i for i, line in enumerate(lines) if line.startswith("flatpak install"))
+        self.assertLess(lines.index(calls[0]), install)
+        self.assertLess(install, lines.index(calls[1]))
+
     def test_the_store_does_not_keep_the_lock_of_the_install(self) -> None:
         text = BAZAAR.read_text()
         self.assertIn('exec flatpak run "$app" 9>&-', text)
@@ -634,6 +650,25 @@ class BazaarIcon(unittest.TestCase):
         )
         self.assertTrue(any("ProgressDialog.close" in line for line in lines))
         self.assertNotIn("flatpak run io.github.kolunmi.Bazaar", lines)
+
+    def test_a_failed_install_on_a_full_disk_says_the_disk_is_full(self) -> None:
+        code, lines = self.run_bazaar(
+            installed=False, network=True, install_ok=False, free_kb=300_000
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("--error" in line and "the disk is full" in line for line in lines),
+            lines,
+        )
+        self.assertTrue(
+            any(line.startswith("df ") and "/var/lib/flatpak" in line for line in lines)
+        )
+        self.assertFalse(any("Failed to install" in line for line in lines))
+
+    def test_the_installers_message_is_kept_in_memory_and_not_on_the_data_disk(self) -> None:
+        text = BAZAAR.read_text()
+        self.assertIn('log="${XDG_RUNTIME_DIR:-/tmp}/kernarium-bazaar.log"', text)
+        self.assertNotIn(".cache", text)
 
 
 class StoragePlace(unittest.TestCase):
