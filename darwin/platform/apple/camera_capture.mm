@@ -9,6 +9,7 @@
 #include "accelerated_nv12.hpp"
 #include "camera.hpp"
 #include "dng_color.hpp"
+#include "exposure_control.hpp"
 #include "frame_bytes.hpp"
 #include "key_path_observer.h"
 #include "photo_metadata.hpp"
@@ -221,6 +222,10 @@ AVCaptureVideoStabilizationMode stabilizationModeOf(VideoStabilization choice)
 }
 #endif
 
+// How long the frames after a change of the exposure mode (which the device takes without saying from which frame) are
+// reported as still searching: about three frames at 30 fps.
+[[maybe_unused]] constexpr std::uint64_t exposureModeSettleNanoseconds = 100'000'000;
+
 [[maybe_unused]] CameraControlState controlState(bool adjusting, bool locked)
 {
     if (adjusting) return CameraControlState::searching;
@@ -255,6 +260,9 @@ struct Entry {
     // What discovery noted of the camera, for the session record (camera_presentation.hpp); the camera's anchor joins it
     // when the session is given one.
     CameraPresentation discovered;
+    // Whether the exposure the camera reports has settled after the guest changed it (exposure_control.hpp); written by the
+    // session's queue and the device's handlers, read by the frames' callback.
+    std::shared_ptr<ExposureSettle> exposureSettle {std::make_shared<ExposureSettle>()};
 };
 
 [[maybe_unused]] BayerOrder bayerOrderOf(OSType format)
@@ -764,6 +772,7 @@ struct RunningCamera : StreamCache {
     std::shared_ptr<PressureWatch> watch;
     CameraSettings settings;
     std::uint32_t focusSerial {};
+    std::uint32_t focusStopSerial {};
     std::uint32_t focusDistanceSerial {};
     // Settings have been applied to the device at least once, so that a format
     // change (which reverts some of them) can put them back.
@@ -1267,66 +1276,116 @@ public:
         NSError* error = nil;
         if (![device lockForConfiguration:&error]) return;
 #if TARGET_OS_IOS
-        @try {
-            const CameraInfo& info = entry.info;
-            // A region is in the picture the camera delivers, which its video connection has turned (the square front
-            // camera's): the point of interest is in the device's own, so it is mapped back through that turn.
-            const auto pointOf = [&](const CameraRegion& region) {
-                const CameraRegion own = regionBeforeTurn(region, entry.mounting.connectionTurn);
-                return CGPointMake(own.x + own.width / 2, own.y + own.height / 2);
+        const CameraInfo& info = entry.info;
+        // Each setting is written alone: a value the device refuses in its current state (it raises) leaves that setting
+        // as it was, and the others are still written.
+        const auto each = [](auto&& write) {
+            @try {
+                write();
+            } @catch (NSException*) {
+            }
+        };
+        // A region is in the picture the camera delivers, which its video connection has turned (the square front
+        // camera's): the point of interest is in the device's own, so it is mapped back through that turn.
+        const auto pointOf = [&](const CameraRegion& region) {
+            const CameraRegion own = regionBeforeTurn(region, entry.mounting.connectionTurn);
+            return CGPointMake(own.x + own.width / 2, own.y + own.height / 2);
+        };
+        // Exposure. The point of interest comes first, as the focus's does: the device takes it up when the exposure
+        // mode is set, so a tap that moves only the region must not set the mode ahead of the point.
+        each([&] {
+            const auto settle = entry.exposureSettle;
+            // A change of the exposure takes effect some frames later, and the frames before it show the old setting:
+            // they are not reported converged (exposure_control.hpp). The device says where a bias or a manual exposure
+            // applies from; a mode it takes without saying is given the time of a few frames.
+            const bool changed = force || !running.applied || settings.exposureMode != running.settings.exposureMode ||
+                settings.exposureBiasStops != running.settings.exposureBiasStops ||
+                settings.exposureNanoseconds != running.settings.exposureNanoseconds || settings.iso != running.settings.iso ||
+                settings.aeRegion != running.settings.aeRegion;
+            const auto expect = [&](auto&& call) {
+                if (!changed) return call();
+                settle->written(hostNow());
+                @try {
+                    call();
+                } @catch (NSException*) {
+                    settle->reached(0);
+                    @throw;
+                }
             };
-            // Exposure. The point of interest comes first, as the focus's does: the device takes it up when the exposure
-            // mode is set, so a tap that moves only the region must not set the mode ahead of the point.
+            const auto reachedAtOnce = [&] {
+                if (changed) settle->reached(hostNow() + exposureModeSettleNanoseconds);
+            };
             if (settings.aeRegion && settings.aeRegion->weight > 0 && device.exposurePointOfInterestSupported)
                 device.exposurePointOfInterest = pointOf(*settings.aeRegion);
             if (settings.exposureMode == CameraExposureMode::manual && info.manualExposure) {
-                const CMTime duration = CMTimeMake(std::int64_t(settings.exposureNanoseconds), 1'000'000'000);
-                const float iso = std::clamp<float>(float(settings.iso), device.activeFormat.minISO, device.activeFormat.maxISO);
-                [device setExposureModeCustomWithDuration:duration ISO:iso completionHandler:nil];
-            } else if (settings.exposureMode == CameraExposureMode::locked) {
-                if ([device isExposureModeSupported:AVCaptureExposureModeLocked])
-                    device.exposureMode = AVCaptureExposureModeLocked;
-            } else if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
-                device.exposureMode = AVCaptureExposureModeContinuousAutoExposure;
-            }
-            if (settings.exposureMode != CameraExposureMode::manual)
-                [device setExposureTargetBias:std::clamp(settings.exposureBiasStops, device.minExposureTargetBias,
-                                                         device.maxExposureTargetBias)
-                            completionHandler:nil];
-            // Focus. The point of interest comes first: the device takes it up when the
-            // focus mode is set. A new trigger runs one scan in any mode (the device
-            // locks where it ends). Otherwise a manual lens goes to the distance only
-            // when the guest has written it anew, and holds from then on, as does a
-            // locked one (only a continuous focus is locked, so that a later apply
-            // does not abort a scan under way); the continuous mode is the rest. A
-            // format change reverts the focus, so `force` puts a written distance
-            // back.
-            if (info.autofocus) {
-                if (settings.afRegion && settings.afRegion->weight > 0 && device.focusPointOfInterestSupported)
-                    device.focusPointOfInterest = pointOf(*settings.afRegion);
-                const bool scan = settings.focusTriggerSerial != running.focusSerial;
-                const bool move = settings.focusDistanceSerial != running.focusDistanceSerial ||
-                    (force && settings.focusDistanceSerial != 0);
-                if (scan && [device isFocusModeSupported:AVCaptureFocusModeAutoFocus]) {
-                    device.focusMode = AVCaptureFocusModeAutoFocus;
-                } else if (settings.focusMode == CameraFocusMode::manual && info.manualFocus) {
-                    if (move) {
-                        [device setFocusModeLockedWithLensPosition:lensPositionOf(settings.focusDistanceDioptres,
-                                                                                  info.minimumFocusDistanceMillimetres)
-                                                 completionHandler:nil];
-                    } else if (device.focusMode == AVCaptureFocusModeContinuousAutoFocus &&
-                               [device isFocusModeSupported:AVCaptureFocusModeLocked]) {
-                        device.focusMode = AVCaptureFocusModeLocked;
-                    }
-                } else if (settings.focusMode != CameraFocusMode::continuousAuto) {
-                    if (device.focusMode == AVCaptureFocusModeContinuousAutoFocus &&
-                        [device isFocusModeSupported:AVCaptureFocusModeLocked])
-                        device.focusMode = AVCaptureFocusModeLocked;
-                } else if ([device isFocusModeSupported:AVCaptureFocusModeContinuousAutoFocus]) {
-                    device.focusMode = AVCaptureFocusModeContinuousAutoFocus;
+                // Within what the running format takes: a duration or sensitivity outside it raises.
+                AVCaptureDeviceFormat* format = device.activeFormat;
+                const auto manual = exposureWriteWithin(settings.exposureNanoseconds, float(settings.iso),
+                                                         CMTimeGetSeconds(format.minExposureDuration),
+                                                         CMTimeGetSeconds(format.maxExposureDuration), format.minISO, format.maxISO);
+                if (manual) {
+                    expect([&] {
+                        [device setExposureModeCustomWithDuration:CMTimeMakeWithSeconds(manual->seconds, 1'000'000'000)
+                                                              ISO:manual->iso
+                                                completionHandler:^(CMTime) { settle->reached(hostNow()); }];
+                    });
                 }
+            } else if (settings.exposureMode == CameraExposureMode::locked) {
+                if ([device isExposureModeSupported:AVCaptureExposureModeLocked]) {
+                    expect([&] { device.exposureMode = AVCaptureExposureModeLocked; });
+                    reachedAtOnce();
+                }
+            } else if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
+                expect([&] { device.exposureMode = AVCaptureExposureModeContinuousAutoExposure; });
+                reachedAtOnce();
             }
-            // White balance.
+            if (settings.exposureMode != CameraExposureMode::manual) {
+                const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
+                expect([&] {
+                    [device setExposureTargetBias:bias completionHandler:^(CMTime) { settle->reached(hostNow()); }];
+                });
+            }
+        });
+        // Focus. The point of interest comes first: the device takes it up when the
+        // focus mode is set. A new trigger runs one scan in any mode (the device
+        // locks where it ends), and a stop ends a scan that is under way, the lens
+        // holding where it is. Otherwise a manual lens goes to the distance only
+        // when the guest has written it anew, and holds from then on, as does a
+        // locked one (only a continuous focus is locked, so that a later apply
+        // does not abort a scan under way); the continuous mode is the rest. A
+        // format change reverts the focus, so `force` puts a written distance
+        // back.
+        each([&] {
+            if (!info.autofocus) return;
+            if (settings.afRegion && settings.afRegion->weight > 0 && device.focusPointOfInterestSupported)
+                device.focusPointOfInterest = pointOf(*settings.afRegion);
+            const bool scan = settings.focusTriggerSerial != running.focusSerial;
+            const bool stop = settings.focusStopSerial != running.focusStopSerial;
+            const bool move = settings.focusDistanceSerial != running.focusDistanceSerial ||
+                (force && settings.focusDistanceSerial != 0);
+            if (scan && [device isFocusModeSupported:AVCaptureFocusModeAutoFocus]) {
+                device.focusMode = AVCaptureFocusModeAutoFocus;
+            } else if (stop && [device isFocusModeSupported:AVCaptureFocusModeLocked]) {
+                device.focusMode = AVCaptureFocusModeLocked;
+            } else if (settings.focusMode == CameraFocusMode::manual && info.manualFocus) {
+                if (move) {
+                    [device setFocusModeLockedWithLensPosition:lensPositionOf(settings.focusDistanceDioptres,
+                                                                              info.minimumFocusDistanceMillimetres)
+                                             completionHandler:nil];
+                } else if (device.focusMode == AVCaptureFocusModeContinuousAutoFocus &&
+                           [device isFocusModeSupported:AVCaptureFocusModeLocked]) {
+                    device.focusMode = AVCaptureFocusModeLocked;
+                }
+            } else if (settings.focusMode != CameraFocusMode::continuousAuto) {
+                if (device.focusMode == AVCaptureFocusModeContinuousAutoFocus &&
+                    [device isFocusModeSupported:AVCaptureFocusModeLocked])
+                    device.focusMode = AVCaptureFocusModeLocked;
+            } else if ([device isFocusModeSupported:AVCaptureFocusModeContinuousAutoFocus]) {
+                device.focusMode = AVCaptureFocusModeContinuousAutoFocus;
+            }
+        });
+        // White balance.
+        each([&] {
             if (settings.whiteBalanceMode == CameraWhiteBalanceMode::manual && info.manualWhiteBalance) {
                 AVCaptureWhiteBalanceGains gains;
                 const float maximum = device.maxWhiteBalanceGain;
@@ -1340,26 +1399,29 @@ public:
             } else if ([device isWhiteBalanceModeSupported:AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance]) {
                 device.whiteBalanceMode = AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance;
             }
-            // Zoom.
+        });
+        // Zoom.
+        each([&] {
             const float factor = std::clamp(settings.zoomRatio / entry.zoomMultiplier, float(device.minAvailableVideoZoomFactor),
                                             float(device.maxAvailableVideoZoomFactor));
             if (std::fabs(device.videoZoomFactor - factor) > 1e-4f) device.videoZoomFactor = factor;
-            // Torch.
-            if (info.torch) {
-                if (settings.torch && device.torchMode != AVCaptureTorchModeOn)
-                    [device setTorchModeOnWithLevel:1.0f error:nil];
-                else if (!settings.torch && device.torchMode != AVCaptureTorchModeOff)
-                    device.torchMode = AVCaptureTorchModeOff;
-            }
-        } @catch (NSException*) {
-            // A value the device refuses in its current state leaves it as it was.
-        }
+        });
+        // Torch, at the brightest level the system allows now: a fixed full level is refused (the level is unavailable)
+        // while the device is warm, and the torch would stay out.
+        each([&] {
+            if (!info.torch) return;
+            if (settings.torch && device.torchMode != AVCaptureTorchModeOn)
+                [device setTorchModeOnWithLevel:AVCaptureMaxAvailableTorchLevel error:nil];
+            else if (!settings.torch && device.torchMode != AVCaptureTorchModeOff)
+                device.torchMode = AVCaptureTorchModeOff;
+        });
 #else
         (void)entry;
 #endif
         [device unlockForConfiguration];
         running.settings = settings;
         running.focusSerial = settings.focusTriggerSerial;
+        running.focusStopSerial = settings.focusStopSerial;
         running.focusDistanceSerial = settings.focusDistanceSerial;
         running.applied = true;
     }
@@ -1790,7 +1852,8 @@ public:
         exposure.awb = controlState(device.adjustingWhiteBalance, device.whiteBalanceMode == AVCaptureWhiteBalanceModeLocked);
         exposure.zoomRatio = float(device.videoZoomFactor) * entry.zoomMultiplier;
         exposure.aperture = device.lensAperture;
-        exposure.flashFired = false;
+        // A camera whose torch is lit shows it in its frames; one that has none, or whose torch is out or on its way, does not.
+        exposure.flashFired = entry.info.torch && device.torchActive;
         const CMTime duration = device.activeVideoMinFrameDuration;
         exposure.frameDurationNanoseconds = CMTIME_IS_VALID(duration) && duration.value > 0
             ? std::uint64_t(CMTimeGetSeconds(duration) * 1e9) : 0;
@@ -1802,6 +1865,13 @@ public:
     CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample) const
     {
         CameraExposure exposure = deviceExposureOf(camera);
+#if TARGET_OS_IOS
+        // A frame the guest's last change of exposure has not reached is not converged (exposure_control.hpp).
+        if (exposure.ae == CameraControlState::converged)
+            if (const auto taken = nanosecondsOf(CMSampleBufferGetPresentationTimeStamp(sample));
+                taken && *taken >= 0 && entries_[camera].exposureSettle->searching(std::uint64_t(*taken), hostNow()))
+                exposure.ae = CameraControlState::searching;
+#endif
         // The sample's own Exif attachment states what the exposure used.
         if (auto* exif = static_cast<CFDictionaryRef>(CMGetAttachment(sample, kCGImagePropertyExifDictionary, nullptr))) {
             double time = 0;
