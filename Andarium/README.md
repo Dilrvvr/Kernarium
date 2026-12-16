@@ -512,9 +512,15 @@ show the end screen and require reopening the app.
   Extend to bottom and Whole screen the shape with the bar is one more exchange
   with the helper, and when that fails the fallback above applies and the screen
   takes a second size. Volume is one adjustable key that steps Android's media volume through
-  the guest's shell one command at a time and says the level Android reports;
-  a swipe that Android does not carry out is reported once, never lost in
-  silence (`KeyBarVolume`). Without VoiceOver a slide up or down on it presses the key
+  the guest's shell one command at a time and says the level Android reports,
+  as VoiceOver lands on the key (the system's element-focused notification) and
+  after each step; swipes that Android does not carry out in time are reported
+  once, however many there were, and the level is read once more when the late
+  or the next answer arrives, so the key never keeps a level Android does not
+  have (`KeyBarVolume`). When Settings closes over the bar by any way, VoiceOver's
+  focus is on the Settings key, and Android's screen reader's direct-touch display
+  does not take it until something else covers the display. Without VoiceOver a
+  slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Overview reaches Android through the
   shell until the system image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`).
