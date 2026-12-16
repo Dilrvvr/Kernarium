@@ -57,6 +57,7 @@ public final class SpeechService extends TextToSpeechService {
     private AccessibilityManager accessibility;
     private volatile boolean touchExploring;
     private SpeechHost host;
+    private static volatile SpeechService running;
     private final AccessibilityManager.TouchExplorationStateChangeListener touchExploration = enabled -> {
         touchExploring = enabled;
         SpeechHost current = host;
@@ -84,6 +85,7 @@ public final class SpeechService extends TextToSpeechService {
     public void onCreate() {
         super.onCreate();
         storageContext = createDeviceProtectedStorageContext();
+        running = this;
         timers.setRemoveOnCancelPolicy(true);
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
@@ -224,6 +226,9 @@ public final class SpeechService extends TextToSpeechService {
 
     @Override
     public void onDestroy() {
+        if (running == this) {
+            running = null;
+        }
         unregisterReceiver(packages);
         super.onDestroy();
         engine.close();
@@ -315,16 +320,7 @@ public final class SpeechService extends TextToSpeechService {
 
     @Override
     protected int onIsLanguageAvailable(String lang, String country, String variant) {
-        Locale requested = SpeechVoices.requested(lang, country, variant);
-        Locale offered = SpeechVoices.hostMatch(requested, hostVoices());
-        int inner = SpeechVoices.availability(lang, country, variant);
-        if (offered == null) {
-            return inner;
-        }
-        int available = offered.equals(requested) ? TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
-                : offered.getCountry().equals(requested.getCountry()) ? TextToSpeech.LANG_COUNTRY_AVAILABLE
-                : TextToSpeech.LANG_AVAILABLE;
-        return Math.max(inner, available);
+        return SpeechVoices.availability(lang, country, variant, hostVoices());
     }
 
     @Override
@@ -375,6 +371,15 @@ public final class SpeechService extends TextToSpeechService {
 
     private List<Locale> hostVoices() {
         return host == null ? List.of() : host.voices();
+    }
+
+    /**
+     * The voices the host offers through the service that runs in this process; none where it does
+     * not run, as it does not before something binds it.
+     */
+    static List<Locale> offeredHostVoices() {
+        SpeechService service = running;
+        return service == null ? List.of() : service.hostVoices();
     }
 
     @Override

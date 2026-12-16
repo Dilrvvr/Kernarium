@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.MissingResourceException;
+import java.util.Set;
+import java.util.TreeSet;
 
 final class SpeechVoices {
     static final Locale DEFAULT = Locale.US;
@@ -173,6 +175,50 @@ final class SpeechVoices {
 
     static int availability(String language, String country, String variant) {
         return find(language, country, variant).availability();
+    }
+
+    /**
+     * What the engine answers to Android's question whether it serves a language: eSpeak NG's own
+     * answer, widened by the voices the host offers.
+     */
+    static int availability(String language, String country, String variant, List<Locale> host) {
+        Locale requested = requested(language, country, variant);
+        Locale offered = hostMatch(requested, host);
+        int inner = availability(language, country, variant);
+        if (offered == null) {
+            return inner;
+        }
+        int available = offered.equals(requested) ? 2 // LANG_COUNTRY_VAR_AVAILABLE
+                : offered.getCountry().equals(requested.getCountry()) ? 1 // LANG_COUNTRY_AVAILABLE
+                : 0; // LANG_AVAILABLE
+        return Math.max(inner, available);
+    }
+
+    /**
+     * The languages the engine serves, as Android's voice data check lists them: the ISO 3 language
+     * and, where the voice has one, the ISO 3 country.
+     */
+    static List<String> checkNames(List<Locale> host) {
+        var names = new TreeSet<String>();
+        for (Locale locale : LOCALES) {
+            checkName(locale, names);
+        }
+        for (Locale locale : host) {
+            checkName(locale, names);
+        }
+        return List.copyOf(names);
+    }
+
+    private static void checkName(Locale locale, Set<String> names) {
+        try {
+            String language = locale.getISO3Language();
+            if (language.isEmpty()) {
+                return;
+            }
+            names.add(locale.getCountry().isEmpty() ? language : language + "-" + locale.getISO3Country());
+        } catch (MissingResourceException unknown) {
+            // A tag Android has no codes for is not offered.
+        }
     }
 
     private record Match(Locale locale, int availability) {}

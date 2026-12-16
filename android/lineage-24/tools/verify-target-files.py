@@ -293,8 +293,14 @@ SPEECH_RELAY_BINARY = "/" + SPEECH_RELAY_ENTRY.lower()
 SPEECH_SOCKET = "/dev/socket/kernarium_speech"
 SPEECH_SOCKET_TYPE = "kernarium_speech_socket"
 SPEECH_PACKAGE = "android.kernarium.speech"
-# The engine's one activity: the page Android's speech settings open from the engine's metadata.
+# The page Android's speech settings open from the engine's metadata.
 SPEECH_PAGE = f"{SPEECH_PACKAGE}.SpeechAboutActivity"
+# The two activities that Android's Text-to-speech settings ask of an engine before they list its languages and play
+# a sample, each with the one action it answers.
+SPEECH_ANSWERS = {
+    f"{SPEECH_PACKAGE}.SpeechVoiceDataActivity": "android.speech.tts.engine.CHECK_TTS_DATA",
+    f"{SPEECH_PACKAGE}.SpeechSampleTextActivity": "android.speech.tts.engine.GET_SAMPLE_TEXT",
+}
 # The image has no Bluetooth: neither feature is declared, and the inherited product's exclusion file says so by
 # naming both as unavailable, which SystemConfig reads from etc/permissions.
 BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
@@ -6335,9 +6341,16 @@ def check_speech_app(
         ):
             fail(f"{SPEECH_APK}: unexpected {path[-1]} element")
     if speech_profile:
-        check_speech_page(
-            package, nodes, required("manifest/application/activity"), metadata["resource"]
-        )
+        activities = speech_activities(nodes)
+        classes = [manifest_component_class(SPEECH_PACKAGE, own.get("name")) for own, _ in activities]
+        wanted = {SPEECH_PAGE, *SPEECH_ANSWERS}
+        if len(classes) != len(wanted) or set(classes) != wanted:
+            fail(f"{SPEECH_APK}: expected the engine's activities {', '.join(sorted(wanted))}")
+        for (own, below), name in zip(activities, classes):
+            if name == SPEECH_PAGE:
+                check_speech_page(package, below, own, metadata["resource"])
+            else:
+                check_speech_answer(name, own, below)
     certificates = []
     for line in read_small(archive, infos[APKCERTS]).decode("utf-8", errors="strict").splitlines():
         fields = dict(re.findall(r'(\w+)="([^"]*)"', line))
@@ -6354,7 +6367,38 @@ def check_speech_app(
     return target_sdk
 
 
-def check_speech_page(package: bytes, nodes: list, page: dict, metadata_resource: int) -> None:
+def speech_activities(nodes: list) -> list[tuple[dict, list]]:
+    """The package's activities in manifest order, each with the elements below it (their paths from the activity)."""
+    activities: list[tuple[dict, list]] = []
+    for path, attributes in nodes:
+        if path == ("manifest", "application", "activity"):
+            activities.append((attributes, []))
+        elif activities and path[:3] == ("manifest", "application", "activity"):
+            activities[-1][1].append((path[3:], attributes))
+    return activities
+
+
+def check_speech_answer(name: str, activity: dict, below: list) -> None:
+    """An activity that answers Android's question of the engine: exported and Direct Boot aware, with one intent
+    filter for the one action it answers."""
+    if (
+        activity.get("exported") is not True
+        or activity.get("directBootAware") is not True
+        or activity.get("enabled", True) is not True
+    ):
+        fail(f"{SPEECH_APK}: expected {name} exported, enabled and Direct Boot aware")
+    for key in ("permission", "process", "label"):
+        if key in activity:
+            fail(f"{SPEECH_APK}: unexpected {key} attribute on {name}")
+    if below != [
+        (("intent-filter",), {}),
+        (("intent-filter", "action"), {"name": SPEECH_ANSWERS[name]}),
+        (("intent-filter", "category"), {"name": "android.intent.category.DEFAULT"}),
+    ]:
+        fail(f"{SPEECH_APK}: expected {name} to answer {SPEECH_ANSWERS[name]} alone")
+
+
+def check_speech_page(package: bytes, below: list, page: dict, metadata_resource: int) -> None:
     """The engine's read-only description page, and the speech-engine metadata that names it."""
     if (
         manifest_component_class(SPEECH_PACKAGE, page.get("name")) != SPEECH_PAGE
@@ -6367,9 +6411,8 @@ def check_speech_page(package: bytes, nodes: list, page: dict, metadata_resource
     for key in ("permission", "process", "label"):
         if key in page:
             fail(f"{SPEECH_APK}: unexpected {key} attribute on the engine page")
-    for path, _ in nodes:
-        if len(path) > 3 and path[:3] == ("manifest", "application", "activity"):
-            fail(f"{SPEECH_APK}: unexpected {path[-1]} element in the engine page")
+    for path, _ in below:
+        fail(f"{SPEECH_APK}: unexpected {path[-1]} element in the engine page")
     try:
         with zipfile.ZipFile(io.BytesIO(package)) as apk:
             member = resource_file(apk.read("resources.arsc"), metadata_resource, "xml")

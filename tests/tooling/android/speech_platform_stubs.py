@@ -9,7 +9,17 @@ public class Activity {
     public static java.util.Map<Integer, String> resources;
     public final android.widget.TextView paragraph = new android.widget.TextView();
     public int layout;
+    public android.content.Intent intent = new android.content.Intent();
+    public int resultCode = Integer.MIN_VALUE;
+    public android.content.Intent result;
+    public boolean finished;
     protected void onCreate(android.os.Bundle saved) {}
+    public android.content.Intent getIntent() { return intent; }
+    public final void setResult(int resultCode, android.content.Intent data) {
+        this.resultCode = resultCode;
+        result = data;
+    }
+    public void finish() { finished = true; }
     public void setContentView(int layout) { this.layout = layout; }
     public final CharSequence getText(int id) { return resources.get(id); }
     public final String getString(int id) { return resources.get(id); }
@@ -80,7 +90,19 @@ public class Intent {
     public static final String EXTRA_REPLACING = "replacing";
     private final String action;
     private boolean replacing;
+    private final java.util.Map<String, Object> extras = new java.util.HashMap<>();
+    public Intent() { this(null); }
     public Intent(String action) { this.action = action; }
+    public Intent putExtra(String name, String value) { extras.put(name, value); return this; }
+    public Intent putStringArrayListExtra(String name, java.util.ArrayList<String> value) {
+        extras.put(name, value);
+        return this;
+    }
+    public String getStringExtra(String name) { return (String) extras.get(name); }
+    @SuppressWarnings("unchecked")
+    public java.util.ArrayList<String> getStringArrayListExtra(String name) {
+        return (java.util.ArrayList<String>) extras.get(name);
+    }
     public Intent replacing() { replacing = true; return this; }
     public Intent setPackage(String packageName) { return this; }
     public String getAction() { return action; }
@@ -271,6 +293,9 @@ public final class TextToSpeech {
     public static final int LANG_AVAILABLE = 0, LANG_COUNTRY_AVAILABLE = 1, LANG_COUNTRY_VAR_AVAILABLE = 2;
     public static class Engine {
         public static final String INTENT_ACTION_TTS_SERVICE = "tts";
+        public static final int CHECK_VOICE_DATA_PASS = 1;
+        public static final String EXTRA_AVAILABLE_VOICES = "availableVoices";
+        public static final String EXTRA_UNAVAILABLE_VOICES = "unavailableVoices";
         public static final String KEY_PARAM_RATE = "rate", KEY_PARAM_PITCH = "pitch";
     }
     public interface OnInitListener { void onInit(int status); }
