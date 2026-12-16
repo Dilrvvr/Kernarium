@@ -39,7 +39,7 @@ REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved
 DATA_LAYOUT = 3
 LAYOUT_FILE = ".layout"
 REFUSAL_TARGET = "kernarium-storage-refused.target"
-SYSTEMD = "/lib/systemd/systemd"
+SYSTEMD = "/usr/lib/systemd/systemd"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.

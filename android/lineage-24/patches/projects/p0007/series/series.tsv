@@ -33,3 +33,10 @@ patch	TTS-Scope-stop-and-terminal-dispatch-to-the-synthesis-request.patch
 patch	media-lock-the-YCbCr-attempt-with-its-own-copy-of-the-fence.patch
 patch	TTS-Preserve-range-argument-order-for-file-synthesis.patch
 patch	media-give-an-RGBA-half-float-image-one-plane-of-8-bytes-a-pixel.patch
+patch	SystemConfig-read-the-fingerprint-files-only-for-a-biometric-product.patch
+patch	fingerprint-bound-the-HAL-lookups-and-the-registration.patch
+patch	fingerprint-reconcile-each-user-s-records-before-use.patch
+patch	fingerprint-check-the-credential-s-secure-user-id-for-enrollment.patch
+patch	fingerprint-check-each-user-s-templates-against-the-credential.patch
+patch	BiometricService-no-Identity-Check-for-the-guest-s-own-fingerprint-s.patch
+patch	BiometricService-authenticator-ids-of-the-credential-owner.patch

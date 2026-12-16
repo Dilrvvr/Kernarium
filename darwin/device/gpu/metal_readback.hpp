@@ -3,6 +3,7 @@
 
 #include "display.hpp"
 #include "display_geometry.hpp"
+#include "frame_colour.hpp"
 #include "protocol.hpp"
 
 #include <cstddef>
@@ -46,6 +47,10 @@ struct MetalReadbackFrame {
      * frame covers the scanout's whole view rather than only its damage. */
     std::uint32_t generation {};
     bool complete {};
+    /* What the scanout's description says these pixels are: a frame of
+     * Display P3 codes is the display's to convert, as a request after one of
+     * another colour read its whole view. */
+    FrameColour colour {FrameColour::srgb};
 };
 
 /* A guest scanout is the guest's own frame. A staged one is the display's CPU

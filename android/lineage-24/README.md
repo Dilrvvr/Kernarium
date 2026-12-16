@@ -88,10 +88,12 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
   Connected devices, Bluetooth (page, developer option, pairing, hearing, media
   output), telephony, biometric, USB, hotspot, wireless display, and System
-  update.
+  update; the fingerprint page appears only with the host's sensor
+  ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
-  Thread, biometric, secure element, USB, Bluetooth, and Trusty; haptics and
-  cameras appear only when the host enables them. SecureElement is kept
+  Thread, face and iris biometrics, secure element, USB, Bluetooth, and Trusty;
+  haptics, the fingerprint sensor, and cameras appear only when the host enables
+  them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
   Routes `p0007` and `p0009` still hold the topics that read an optional
   Bluetooth permission directory and reset the Settings overrides it would
@@ -201,7 +203,9 @@ only layers encoded as the screen's output is, and states each frame's colour
 space and HDR metadata to the host. Without the argument, colour handling is
 stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
-(`tests/integration/android/run_android_colour_policy.py`).
+(`tests/integration/android/run_android_colour_policy.py`), the application
+runtime reserves it so a release command-line file cannot set it, and
+`product-colour-lab-unreachable` checks the product trees.
 
 ### Display edges
 
@@ -260,6 +264,49 @@ listens on vsock port 5558 (CID 2; wire in `gamepad_protocol.hpp` and
 All controller descriptors and report semantics stay on the host; reconnecting
 recreates devices (`android-gamepad`,
 [`tests/integration/android/gamepad`](../../tests/integration/android/gamepad/README.md)).
+
+### Fingerprint
+
+A fingerprint sensor exists only when the host passes
+`androidboot.product.hardware.sku=biometric` (`haptics_biometric` on a device
+that also has haptics). The SKU selects ODM manifest
+`overlay/biometric/manifest_biometric.xml`, starts the vendor AIDL `IFingerprint`
+v5 HAL (`overlay/biometric/`, user `system`), and makes `SystemConfig` (`p0007`)
+read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
+feature, the component override that enables the fingerprint settings page, and
+the overrides that turn off the Identity Check promotions). Any other SKU has no
+sensor, process, port, KeyMint service, or fingerprint setting, and starts as
+it does without this feature.
+
+The HAL stands in for hardware: one rear, strong sensor with ID 1, one template
+per user, interaction detect supported. The host application approves each
+enrolment and scan over vsock port 706 (the guest listens; the host, CID 2,
+connects once per boot; wire in `biometric_wire.hpp` and link rules in
+`host_protocol.hpp`, pinned by `tests/unit/andarium/fixtures/biometric-golden-frames.txt`;
+decisions in `sensor_core.hpp`). Without a host link every enrolment and scan
+fails at once and the PIN is unaffected. Each user's record (secure user id,
+template id, authenticator id, pairing nonce and tag, failed scans, lockout) is
+one file in `/data/vendor_de/<user>/fpdata`, replaced atomically. Five failed
+scans lock the sensor for five minutes, again at ten and fifteen, and the twentieth
+locks it until the password is entered. A scan that the host has not answered ends
+after 60 seconds with error 3 (timeout). The sensor is declared as a rear sensor and
+ignores the operation context, so a lock screen with the display off asks the host for
+a scan without a touch: the host application shows its biometric request only after
+a person's action.
+
+The private service `kernarium.fingerprint.IFingerprintTokens` of the KeyMint
+process (`p0005`; registered only for these SKUs) verifies the password token of an
+enrolment or lockout reset and mints the token of a scan. The sensor and that
+service answer the framework's uid alone; the target-files verifier checks the
+service's label and that only the platform's reviewed domains find it or call the
+binder of either process.
+
+The framework (`p0007`) treats the HAL as hardware that can be slow or gone:
+its lookups and the registration are bounded by a deadline, so a sensor that
+does not answer never holds up the start, and a user's templates are reconciled
+with the sensor's record before use and with the credential's secure user id
+before enrolment. Identity Check is off for these SKUs, and the authenticator
+ids of a work profile are those of the credential owner.
 
 ### Camera
 
@@ -372,7 +419,7 @@ Virtio battery reports host level and charging state (5% steps on iOS).
 
 Host input exposes permanent Virtio-input identities (`1af4:0003` Hardware
 Keyboard, `1af4:0004` Mouse, `1af4:0005` Pointer, hot-plugged on demand, plus
-always-present `1af4:0002` side keys with a five-key layout, and `1af4:0006`
+always-present `1af4:0002` side keys with a six-key layout, and `1af4:0006`
 Stylus (an Apple Pencil on iPads, absent on other hosts); config in
 `overlay/input/` and host contract in
 [`../../darwin/device/input/README.md`](../../darwin/device/input/README.md)).

@@ -62,6 +62,9 @@ WIDE_LOG = INERT_LOG + (
     "from (/vendor/etc/init/init.kernarium.rc:35)\n"
 )
 RED = (255, 0, 0)
+# The patch's codes in a layer of Display P3, as the app draws and the composer encodes them. The VNC
+# display converts a Display P3 frame to sRGB, so the scanout shows RED under that description, and these
+# codes there mean a frame that was not converted.
 RED_P3 = (234, 51, 35)
 SPACES = {
     "srgb": [(SRGB, RED)],
@@ -169,9 +172,9 @@ def p3_boot() -> runner.Boot:
     wide = description(11)
     scenes = [
         make_scene("srgb", "DEVICE"),
-        make_scene("display-p3", "DEVICE", "DISPLAY_P3", [RED_P3], wide),
+        make_scene("display-p3", "DEVICE", "DISPLAY_P3", [RED], wide),
         make_scene("srgb", "DEVICE"),
-        make_scene("stack-display-p3", "CLIENT", "DISPLAY_P3", [RED_P3, RED_P3], wide),
+        make_scene("stack-display-p3", "CLIENT", "DISPLAY_P3", [RED, RED], wide),
         make_scene("srgb", "DEVICE"),
     ]
     boot = make_boot("p3", scenes)
@@ -322,27 +325,37 @@ class PatchTests(unittest.TestCase):
         boot.timeline = timeline
         return boot
 
-    def test_the_patch_follows_the_description_in_force(self) -> None:
+    def test_the_patch_is_srgb_red_over_vnc_under_either_description(self) -> None:
+        # The display converts a Display P3 frame to sRGB: sRGB red under both descriptions.
+        for value in (0, 11):
+            boot = self.boot_with([RED], [(0.0, description(value))])
+            self.assertEqual(runner.sentinel_problems(boot, boot.scenes[0], 0), [])
+        # The composer's own codes of a Display P3 frame are what a display that did not convert shows.
         boot = self.boot_with([RED_P3], [(0.0, description(11))])
-        self.assertEqual(runner.sentinel_problems(boot, boot.scenes[0], 0), [])
-        boot = self.boot_with([RED], [(0.0, description(11))])
         self.assertIn("3 of 3 frames", runner.sentinel_problems(boot, boot.scenes[0], 0)[0])
+        self.assertIn(
+            "(234, 51, 35) under colorimetry [11]",
+            runner.sentinel_problems(boot, boot.scenes[0], 0)[0],
+        )
         boot = self.boot_with([(253, 2, 2)], [])
         self.assertEqual(runner.sentinel_problems(boot, boot.scenes[0], 0), [])
         for off in ((252, 0, 0), (255, 3, 0)):
             boot = self.boot_with([off], [])
             self.assertTrue(runner.sentinel_problems(boot, boot.scenes[0], 0))
 
-    def test_a_change_allows_both_encodings_and_bt2020_is_not_compared(self) -> None:
-        # The change is read during the first frame's lead: either encoding will do for that frame only.
+    def test_a_change_makes_a_frame_ambiguous_and_bt2020_is_not_compared(self) -> None:
+        # The change is read during the first frame's lead: that frame was shown under either description
+        # and does not count as one under a single description.
         boot = self.boot_with([RED], [(0.0, description(0)), (9.5, description(11))])
-        self.assertIn("2 of 3 frames", runner.sentinel_problems(boot, boot.scenes[0], 0)[0])
-        boot = self.boot_with([RED_P3], [(0.0, description(0)), (10.2, description(11))])
-        boot.scenes[0].frames += [runner.Frame(13, 13.5, [RED_P3])]
+        self.assertEqual(runner.compare_patch(boot, boot.scenes[0], 0), ([], 2, 1))
+        boot = self.boot_with([RED_P3], [(0.0, description(0)), (9.5, description(11))])
+        self.assertIn("3 of 3 frames", runner.sentinel_problems(boot, boot.scenes[0], 0)[0])
+        boot = self.boot_with([RED], [(0.0, description(0)), (10.2, description(11))])
+        boot.scenes[0].frames += [runner.Frame(13, 13.5, [RED])]
         self.assertEqual(runner.compare_patch(boot, boot.scenes[0], 0), ([], 2, 2))
         self.assertEqual(runner.sentinel_problems(boot, boot.scenes[0], 0), [])
 
-    def test_frames_that_two_encodings_pass_or_none_is_compared_show_nothing(self) -> None:
+    def test_frames_under_two_descriptions_or_none_compared_show_nothing(self) -> None:
         boot = self.boot_with([RED], [(0.0, description(0)), (10.0, description(11))])
         boot.scenes[0].frames = [runner.Frame(10.6, 10.8, [RED])] * 3
         self.assertIn(
@@ -543,7 +556,7 @@ class RowCTests(unittest.TestCase):
         self.assertTrue(mutate(set_scene(1, description=description())))
         self.assertTrue(mutate(set_scene(2, mode="DISPLAY_P3")))
         self.assertTrue(mutate(set_scene(4, description=description(11))))
-        self.assertTrue(mutate(set_scene(1, frames=[runner.Frame(102, 103, [RED])] * 3)))
+        self.assertTrue(mutate(set_scene(1, frames=[runner.Frame(102, 103, [RED_P3])] * 3)))
         self.assertTrue(mutate(lambda boot: boot.boot_descriptions.append(description(11))))
         self.assertTrue(mutate(set_scene(2, description=None)))
         self.assertTrue(mutate(set_scene(1, decisions=[])))

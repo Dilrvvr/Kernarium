@@ -62,6 +62,11 @@ class DesktopLauncherColourOptionTests(unittest.TestCase):
             "quiet androidboot.kernarium.wide_colour=1",
             "quiet androidboot.kernarium.wide_colour",
             "x=y androidboot.kernarium.wide_colour=1 z",
+            # Quotes inside the key, and every ASCII white space between words.
+            'androidboot."kernarium".wide_colour=1',
+            "androidboot.kernarium.'wide_colour'",
+            'x=androidboot."kernarium".wide_colour=1',
+            *(f"quiet{separator}androidboot.kernarium.wide_colour=1" for separator in "\t\n\r\v\f"),
         ):
             with self.subTest(argument):
                 result = launcher(argument)

@@ -136,9 +136,11 @@ extension DisplayOptions {
 }
 
 /// The Linux key codes Andarium sends the guest for its side keys. Android's
-/// generic key layout maps each to the Android key of the same meaning.
+/// generic key layout maps each to the Android key of the same meaning; Overview's
+/// code, KEY_APPSELECT, needs a line of the key device's own layout (see
+/// `KeyBar.overviewByKey`).
 public enum GuestKey: RawRepresentable, CaseIterable, Sendable {
-    case power, volumeUp, volumeDown, back, home
+    case power, volumeUp, volumeDown, back, home, overview
 
     public init?(rawValue: UInt16) {
         guard let key = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
@@ -152,6 +154,7 @@ public enum GuestKey: RawRepresentable, CaseIterable, Sendable {
         case .volumeDown: LinuxKeyCode.volumeDown
         case .back: 158
         case .home: 172
+        case .overview: 580
         }
     }
 }

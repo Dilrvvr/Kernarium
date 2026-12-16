@@ -14,6 +14,8 @@ struct SideKeyActions {
     var back: () -> Void
     var home: () -> Void
     var settings: () -> Void
+    /// Android's Overview, which only the key bar has.
+    var overview: () -> Void = {}
 }
 
 /// Where VoiceOver goes as the keys open and close.
@@ -21,10 +23,11 @@ enum SideKeyFocus: Hashable {
     case closed, power
 }
 
-/// The screen edge the closed side keys are on. The words that tell a person
-/// where to touch to come back to VoiceOver name it (`ScreenReaderWords.wayBack`).
+/// Where the keys are that a person touches to come back to VoiceOver: the screen edge the
+/// closed side keys are on, or the bar of keys under Android's screen while VoiceOver runs
+/// (`KeyBar`). The words that tell a person where to touch name it (`ScreenReaderWords.wayBack`).
 enum KeysEdge: Equatable {
-    case left, right
+    case left, right, bottom
 }
 
 /// The side keys on the screen edge: closed they are a pair of slim glass

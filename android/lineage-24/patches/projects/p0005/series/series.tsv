@@ -10,3 +10,5 @@ patch	audio-keep-the-primary-input-s-frames-to-real-time.patch
 patch	audio-report-when-the-primary-input-s-last-frame-was-due.patch
 patch	audio-add-a-deep-buffer-output-to-the-primary-module.patch
 patch	audio-keep-the-primary-PCM-running-on-underrun.patch
+patch	keymint-declare-the-private-fingerprint-token-interface.patch
+patch	keymint-serve-the-private-fingerprint-token-calls-on-biometric-boots.patch
