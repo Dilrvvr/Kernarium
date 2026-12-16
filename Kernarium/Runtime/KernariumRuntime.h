@@ -19,8 +19,9 @@
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
  * to the boot request; 65 adds the image data layout mismatch result;
- * 66 adds capture_guest_frame at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 66U
+ * 66 adds capture_guest_frame at the end of the table; 67 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options. */
+#define KERNARIUM_RUNTIME_API_VERSION 67U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -110,6 +111,15 @@ enum {
      * without the bit it starts neither, as an image that has none does. The
      * bit is the run's: every boot of a run states it alike. */
     KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD = 1u << 5,
+    /* The application approves the guest's fingerprint sensor with the
+     * device's own Face ID or Touch ID (runtime API 67): it is the
+     * application's own, which the runtime neither starts nor reaches. The
+     * guest then runs the sensor, which waits for the application on a vsock
+     * port, and offers fingerprint settings; without the bit it has no sensor,
+     * as an image that has none. The bit goes with the SKU of the haptics
+     * feature as one argument, and is the run's: every boot of a run states it
+     * alike. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC = 1u << 6,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
