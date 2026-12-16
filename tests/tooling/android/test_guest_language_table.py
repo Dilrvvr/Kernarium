@@ -38,11 +38,12 @@ def framework(
     layout: str = "u32",
     compact: bool = False,
 ) -> bytes:
-    """A framework resource table: the default-configuration `supported_locales`, an array of the
-    same name in German that must be ignored, and a string in each configuration."""
+    """A framework resource table: the default-configuration `supported_locales` with a string
+    before it in the same type (compact, when asked), an array of the same name in German that must
+    be ignored, and a string in each configuration."""
     arrays = [
-        (("de", "", ""), [Entry("supported_locales", ["xx-YY"])]),
-        (("", "", ""), [Entry("supported_locales", supported)]),
+        (("de", "", ""), [Entry("before", "x"), Entry("supported_locales", ["xx-YY"])]),
+        (("", "", ""), [Entry("before", "x", compact), Entry("supported_locales", supported)]),
     ]
     strings = [(config, [Entry("app_name", "x", compact)]) for config in [("", "", ""), *configs]]
     return resource_table(strings=strings, arrays=arrays, layout=layout)
