@@ -333,7 +333,10 @@ class PatchTests(unittest.TestCase):
         # The composer's own codes of a Display P3 frame are what a display that did not convert shows.
         boot = self.boot_with([RED_P3], [(0.0, description(11))])
         self.assertIn("3 of 3 frames", runner.sentinel_problems(boot, boot.scenes[0], 0)[0])
-        self.assertIn("(234, 51, 35) under colorimetry [11]", runner.sentinel_problems(boot, boot.scenes[0], 0)[0])
+        self.assertIn(
+            "(234, 51, 35) under colorimetry [11]",
+            runner.sentinel_problems(boot, boot.scenes[0], 0)[0],
+        )
         boot = self.boot_with([(253, 2, 2)], [])
         self.assertEqual(runner.sentinel_problems(boot, boot.scenes[0], 0), [])
         for off in ((252, 0, 0), (255, 3, 0)):
