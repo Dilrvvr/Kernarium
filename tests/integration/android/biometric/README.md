@@ -72,6 +72,15 @@ never a pass. An illegal instruction in any log, or a launcher that dies of
 | 3 | No stage failed and at least one is `BLOCKED`. |
 | 2 | An option or an input is wrong. |
 
+`keys-make` and `keys-check` run on one instance (`--instance`, with the
+run's PIN): the keys and a note file in the probe's files are made once, then
+read back with no sensor, with the sensor and no host, with the host, after a
+restart and after `adb install -r` of the same probe. `pin-change`,
+`offline-removal` and `users` change the guest's credentials, enrolment and
+users, and leave the PIN and the users as they found them. They drive Settings
+and the shell as a person would, so a page or a command the release does not
+offer is `BLOCKED` with the words it showed.
+
 Two stages compare against another release and are `BLOCKED` without their
 input: `boot-time` against `--baseline-keyguard-seconds` (the keyguard time of
 a release without the sensor), and `off` against `--baseline-json` (the result

@@ -145,6 +145,8 @@ class Guest:
         self.adb_at: float | None = None
         self.booted_at: float | None = None
         self.sequence = 0
+        #: The Android user whose probe application the commands address (0, the owner, unless `as_user` says so).
+        self.user = 0
         self._host_log_offset = 0
 
     # -- adb
@@ -197,6 +199,21 @@ class Guest:
             raise SigillFound(f"the host log reports an illegal instruction: {found[0]}")
 
     # -- the probe application
+    @contextlib.contextmanager
+    def as_user(self, user: int):
+        """The probe commands, state reads and foregrounding inside the block are those of Android user `user`."""
+        before, self.user = self.user, user
+        try:
+            yield self
+        finally:
+            self.user = before
+
+    def user_flags(self) -> list[str]:
+        return ["--user", str(self.user)] if self.user else []
+
+    def run_as(self) -> str:
+        return " ".join(["run-as", PROBE_PACKAGE, *self.user_flags()])
+
     def broadcast(self, cmd: str, **extras: object) -> str:
         """Sends one command to the probe application with a fresh id, which comes back on the events it produces."""
         self.sequence += 1
@@ -204,6 +221,7 @@ class Guest:
         arguments = [
             "am",
             "broadcast",
+            *self.user_flags(),
             "-a",
             PROBE_ACTION,
             "-p",
@@ -231,39 +249,37 @@ class Guest:
     def state(self) -> dict:
         """Asks the probe application to write its state and reads it once its nonce comes back."""
         nonce = f"n{time.monotonic_ns()}"
-        self.shell(
-            " ".join(
-                shlex.quote(item)
-                for item in (
-                    "am",
-                    "broadcast",
-                    "-a",
-                    PROBE_ACTION,
-                    "-p",
-                    PROBE_PACKAGE,
-                    "--es",
-                    "cmd",
-                    "dump",
-                    "--es",
-                    "nonce",
-                    nonce,
-                )
+        dump = " ".join(
+            shlex.quote(item)
+            for item in (
+                "am",
+                "broadcast",
+                *self.user_flags(),
+                "-a",
+                PROBE_ACTION,
+                "-p",
+                PROBE_PACKAGE,
+                "--es",
+                "cmd",
+                "dump",
+                "--es",
+                "nonce",
+                nonce,
             )
         )
+        self.shell(dump)
         deadline = time.monotonic() + PROBE_SECONDS
         asked = time.monotonic()
         text = ""
         while time.monotonic() < deadline:
-            result = self.adb_run("exec-out", f"run-as {PROBE_PACKAGE} cat files/state.json")
+            result = self.adb_run("exec-out", f"{self.run_as()} cat files/state.json")
             text = result.stdout
             if result.returncode == 0 and f'"nonce":"{nonce}"' in text.replace(" ", ""):
                 return parsers.parse_probe_state(text)
             if time.monotonic() - asked > 4:
                 # The activity is recreated when the system changes its resources, which unregisters its receivers:
                 # a command that arrived then is asked again.
-                self.shell(
-                    f"am broadcast -a {PROBE_ACTION} -p {PROBE_PACKAGE} --es cmd dump --es nonce {nonce}"
-                )
+                self.shell(dump)
                 asked = time.monotonic()
             time.sleep(0.3)
         raise parsers.Failure(
@@ -322,6 +338,25 @@ class Guest:
 
     def availability(self) -> dict:
         return parsers.result_of(self.command("availability", "availability"))
+
+    def write_note(self, line: str) -> None:
+        """The note file in the probe's own storage, which a restart, a lock-screen change or an update keeps."""
+        self.shell(
+            f"{self.run_as()} sh -c {shlex.quote(f'echo {shlex.quote(line)} > files/note.txt')}"
+        )
+
+    def read_note(self) -> str | None:
+        """The note's one line, or None when the file is missing or unreadable."""
+        result = self.adb_run("exec-out", f"{self.run_as()} cat files/note.txt")
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def fingerprint_counts(self) -> dict[int, int]:
+        """The templates each user has in the platform's own records (`dumpsys fingerprint`)."""
+        return parsers.parse_fingerprint_counts(self.try_shell("dumpsys fingerprint", timeout=60))
+
+    def current_user(self) -> int | None:
+        text = self.try_shell("am get-current-user", timeout=30).strip()
+        return int(text) if text.isdigit() else None
 
     def prompt(
         self,
@@ -452,14 +487,18 @@ class Guest:
         while time.monotonic() < deadline:
             self.alive()
             try:
-                entry = parsers.pin_entry(self.ui())
+                nodes = self.ui()
             except parsers.Failure:
-                entry = None
-            if entry is not None:
+                nodes = []
+            if parsers.pin_entry(nodes) is not None:
                 time.sleep(PIN_SETTLE_SECONDS)
                 self.shell(f"input text {pin}")
                 self.key("KEYCODE_ENTER")
                 return
+            # The sheet of a key that takes a scan or the PIN shows the scan page first once a fingerprint is enrolled.
+            switch = parsers.find_words(nodes, parsers.USE_CREDENTIAL)
+            if switch:
+                self.tap(*switch[0].center)
             time.sleep(1)
         raise parsers.Failure(f"no PIN entry showed in {seconds:.0f} s")
 
@@ -467,7 +506,7 @@ class Guest:
         return parsers.parse_focus(self.try_shell("dumpsys window", timeout=60))
 
     def foreground_probe(self) -> None:
-        self.shell(f"am start -n {PROBE_ACTIVITY}")
+        self.shell(" ".join(["am", "start", *self.user_flags(), "-n", PROBE_ACTIVITY]))
         deadline = time.monotonic() + PROBE_SECONDS
         while time.monotonic() < deadline:
             self.alive()
@@ -773,6 +812,9 @@ class Session:
 
     def time_keyguard(self, guest: Guest, launched: float, record: BootRecord) -> float | None:
         """Seconds from the launch to the first reading that says the keyguard is showing."""
+        if guest.try_shell("locksettings get-disabled").strip() == "true":
+            record.notes.append("no lock screen: the instance has no credential yet")
+            return None
         limit = launched + float(self.options.keyguard_cap)
         while time.monotonic() < limit:
             guest.alive()

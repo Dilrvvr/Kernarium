@@ -14,9 +14,11 @@ that cannot be driven is a failure that names the page, never a pass.
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -41,9 +43,15 @@ ENROL_CANCEL = ("Cancel", "Stop", "Exit", "Stop setup")
 BIOMETRIC_SUCCESS = 0
 BIOMETRIC_ERROR_NONE_ENROLLED = 11
 BIOMETRIC_ERROR_NO_HARDWARE = 12
+#: BiometricPrompt's own errors: no scan can be processed (2), the sensor is locked out (7, 9) or none is enrolled (11).
+BIOMETRIC_ERROR_UNABLE_TO_PROCESS = 2
+BIOMETRIC_ERROR_LOCKOUT = 7
+BIOMETRIC_ERROR_LOCKOUT_PERMANENT = 9
 SCAN_SECONDS = 90
 DRIVE_SECONDS = 240
 CANCEL_SECONDS = 20
+#: The one line the note file of the probe's storage holds, from keys-make on.
+NOTE_LINE = "andarium-biometric-note-v1"
 FINGERPRINT_LINES = re.compile(r"fingerprint|biometric|andarium|kernarium", re.I)
 
 
@@ -150,15 +158,16 @@ def reauthenticate(session: guests.Session) -> None:
     guest.foreground_probe()
 
 
-def prepare(session: guests.Session, *, sensor: bool, connect: bool = True) -> None:
-    """The guest booted with the run's SKU, the PIN set and the screen unlocked, the probe in front; with `sensor`, the
-    SKU has a sensor and the responder is connected (a Blocked when not)."""
+def prepare(
+    session: guests.Session, *, sensor: bool, connect: bool = True, sku: str | None = None
+) -> None:
+    """The guest booted with the run's SKU (or `sku`), the PIN set and the screen unlocked, the probe in front; with
+    `sensor`, the SKU has a sensor and the responder is connected (a Blocked when not)."""
     options = session.options
-    if sensor and options.sku not in guests.SENSOR_SKUS:
-        raise guests.Blocked(
-            f"the SKU {options.sku} has no sensor (use biometric or haptics_biometric)"
-        )
-    session.ensure(options.sku, connect=connect and sensor)
+    target = sku or options.sku
+    if sensor and target not in guests.SENSOR_SKUS:
+        raise guests.Blocked(f"the SKU {target} has no sensor (use biometric or haptics_biometric)")
+    session.ensure(target, connect=connect and sensor)
     ensure_pin(session)
     ensure_unlocked(session)
     session.g.foreground_probe()
@@ -204,9 +213,11 @@ def drive_settings(
     seconds: float,
     label: str,
     words: tuple[str, ...] = ENROL_NEXT,
+    items: tuple[str, ...] = (),
 ) -> None:
     """Taps Settings' buttons (and types the PIN where Settings asks for it) until `until` is true; a Failure that
-    names what was tapped and what showed when it is not true in time."""
+    names what was tapped and what showed when it is not true in time. When no button of `words` shows, a list entry
+    that matches one of the regular expressions `items` is tapped."""
     guest = session.g
     deadline = time.monotonic() + seconds
     typed = 0.0
@@ -230,6 +241,8 @@ def drive_settings(
                 tapped.append("(PIN)")
         else:
             buttons = parsers.find_words(nodes, words, SETTINGS)
+            if not buttons and items:
+                buttons = parsers.find_matching(nodes, items, SETTINGS)
             if buttons:
                 x, y = buttons[0].center
                 guest.tap(x, y)
@@ -327,6 +340,9 @@ def plain_key_roundtrip(guest: guests.Guest, alias: str) -> dict:
 
 def stage_boot_time(session: guests.Session, checks: Checks) -> None:
     options = session.options
+    # A fresh instance has no credential and so no lock screen to time: the PIN is set on a boot of its own.
+    session.boot(options.sku, connect=False, probe=False, name="boot-time-setup")
+    ensure_pin(session)
     records = [
         session.boot(
             options.sku, connect=False, keyguard=True, probe=False, name=f"boot-time-{number}"
@@ -463,6 +479,14 @@ def stage_keys_make(session: guests.Session, checks: Checks) -> None:
         f"prompt {outcome.outcome}, {key_line(crypto)}",
         f"prompt {outcome.outcome}, {key_line(crypto) if crypto else 'no crypto result'}, events {outcome.kinds()}",
     )
+    guest.write_note(NOTE_LINE)
+    note = guest.read_note()
+    checks.expect(
+        "note-written",
+        note == NOTE_LINE,
+        "the note file holds its line",
+        f"the note file reads {note!r}",
+    )
     # The control: a key made now on this build answers the same way (the original keys' own claim is that of an older
     # build, so a failure of the original keys is told from a broken keystore by this).
     control = plain_key_roundtrip(guest, "ctl-plain")
@@ -475,18 +499,34 @@ def stage_keys_make(session: guests.Session, checks: Checks) -> None:
     )
 
 
-def stage_keys_check(session: guests.Session, checks: Checks) -> None:
+def check_originals(session: guests.Session, checks: Checks, label: str) -> None:
+    """The note, the PIN and every original key, in the state the guest is in now (`label` names it in each check)."""
     options = session.options
-    prepare(session, sensor=False)
     guest = session.g
-    aliases = [alias for alias, *_ in original_keys(options.timed_seconds)]
-    listed = guest.list_keys(aliases)
+
+    def named(text: str) -> str:
+        return f"{label} {text}"
+
+    note = guest.read_note()
+    checks.expect(
+        named("note"),
+        note == NOTE_LINE,
+        "the note file holds its line",
+        f"the note file reads {note!r}",
+    )
+    checks.expect(
+        named("pin-verified"),
+        pin_verify(session) is True,
+        "locksettings verifies the original PIN",
+        "locksettings does not verify the original PIN",
+    )
+    listed = guest.list_keys([alias for alias, *_ in original_keys(options.timed_seconds)])
     for alias, _algo, auth, seconds in original_keys(options.timed_seconds):
         item = listed.get(alias, {})
         present = bool(item.get("present"))
         wants_auth = auth != "none"
         checks.expect(
-            f"{alias}-present",
+            named(f"{alias}-present"),
             present
             and item.get("authRequired") is wants_auth
             and (seconds == 0 or item.get("validitySeconds") == seconds),
@@ -495,26 +535,29 @@ def stage_keys_check(session: guests.Session, checks: Checks) -> None:
         )
     plain = guest.use_key("orig-plain", "decrypt")
     checks.expect(
-        "orig-plain-answer", parsers.key_worked(plain), "the known plaintext", key_line(plain)
+        named("orig-plain-answer"),
+        parsers.key_worked(plain),
+        "the known plaintext",
+        key_line(plain),
     )
     reauthenticate(session)
     timed = guest.use_key("orig-pin-timed-aes", "decrypt")
     checks.expect(
-        "orig-pin-timed-aes-answer",
+        named("orig-pin-timed-aes-answer"),
         parsers.key_worked(timed),
         "the known plaintext after a PIN unlock",
         key_line(timed),
     )
     verified = guest.use_key("orig-pin-timed-ec", "verify")
     checks.expect(
-        "orig-pin-timed-ec-signature",
+        named("orig-pin-timed-ec-signature"),
         parsers.key_worked(verified),
         "the kept signature verifies",
         key_line(verified),
     )
     fresh = guest.use_key("orig-pin-timed-ec", "sign")
     checks.expect(
-        "orig-pin-timed-ec-sign",
+        named("orig-pin-timed-ec-sign"),
         parsers.key_worked(fresh),
         "signs after a PIN unlock",
         key_line(fresh),
@@ -523,19 +566,56 @@ def stage_keys_check(session: guests.Session, checks: Checks) -> None:
     assert isinstance(outcome, guests.PromptOutcome)
     crypto = outcome.crypto or {}
     checks.expect(
-        "orig-pin-peruse-aes-answer",
+        named("orig-pin-peruse-aes-answer"),
         outcome.outcome == "succeeded" and parsers.key_worked(crypto),
         f"the known plaintext through the PIN sheet ({outcome.outcome})",
         f"prompt {outcome.outcome}, {key_line(crypto) if crypto else 'no crypto result'}",
     )
     control = plain_key_roundtrip(guest, "ctl-plain")
     checks.expect(
-        "fresh-key-control",
+        named("fresh-key-control"),
         parsers.key_worked(control),
         "a fresh plain key seals and opens",
         key_line(control),
         control=True,
     )
+
+
+def stage_keys_check(session: guests.Session, checks: Checks) -> None:
+    """The original keys and the note in every state of the guest the sensor changes: off (no sensor in the SKU), on with
+    the host absent, on with the host attached, after a restart and after an update of the probe application."""
+    options = session.options
+    states = [("off", "none", False)]
+    if options.sku != "none":
+        states.append(("on-no-host", options.sku, False))
+    if options.sku in guests.SENSOR_SKUS:
+        if options.responder:
+            states.append(("on-host", options.sku, True))
+        else:
+            checks.block("on-host", "--no-responder: the host is never attached")
+    for label, sku, connect in states:
+        prepare(session, sensor=connect, connect=connect, sku=sku)
+        if connect:
+            # A scan must not answer the PIN sheet of a key that takes the credential.
+            session.r.scenario(default="hold")
+        check_originals(session, checks, label)
+    attached = options.responder and options.sku in guests.SENSOR_SKUS
+    session.reboot(connect=attached)
+    ensure_unlocked(session)
+    session.g.foreground_probe()
+    if attached:
+        session.r.scenario(default="hold")
+    check_originals(session, checks, "restart")
+    guest = session.g
+    update = guest.adb_run("install", "-r", str(options.probe_apk), timeout=guests.COMMAND_SECONDS)
+    checks.expect(
+        "app-update",
+        update.returncode == 0 and "Success" in update.stdout,
+        "the same APK was installed over itself",
+        f"the update failed: {update.stdout.strip()[-200:]}",
+    )
+    guest.foreground_probe()
+    check_originals(session, checks, "update")
 
 
 # ---- enrol
@@ -1349,6 +1429,688 @@ def fingerprint_in_settings(guest: guests.Guest) -> bool | None:
     return parsers.mentions(nodes, "fingerprint", SETTINGS)
 
 
+# ---- What the credential, lock-out and user stages share.
+
+#: The fingerprint list's own buttons and entries in Settings (English).
+DELETE_WORDS = ("Delete", "Remove")
+FINGERPRINT_ITEMS = (r"fingerprint \d+",)
+FINGERPRINT_SETTINGS = "android.settings.FINGERPRINT_SETTINGS"
+#: The seconds a user's stale templates have to be gone after the boot, and the penalty of a timed lock-out (the sensor
+#: re-arms it from each boot, so a scan made within this time of a boot has the lock-out to meet when the PIN did not end
+#: it).
+STALE_SECONDS = 180
+LOCKOUT_PENALTY_SECONDS = 300
+LOCKOUT_MARGIN_SECONDS = 270
+
+
+def other_pin(pin: str) -> str:
+    """A PIN of the same length that differs from `pin` in every digit."""
+    return "".join(str((int(digit) + 5) % 10) for digit in pin)
+
+
+@contextlib.contextmanager
+def pin_is(session: guests.Session, pin: str):
+    """Settings and the PIN sheet type `pin` inside the block: the PIN a stage changed the credential to."""
+    saved, session.options.pin = session.options.pin, pin
+    try:
+        yield
+    finally:
+        session.options.pin = saved
+
+
+def locksettings(
+    guest: guests.Guest, verb: str, *, user: int = 0, old: str | None = None, new: str | None = None
+) -> str:
+    """`locksettings` for one user (its own default is the foreground user, which a stage that switches users must not
+    rely on)."""
+    words = ["locksettings", verb, "--user", str(user)]
+    if old is not None:
+        words += ["--old", old]
+    if new is not None:
+        words.append(new)
+    return guest.try_shell(" ".join(words))
+
+
+def restore_pin(guest: guests.Guest, pin: str, others: list[str]) -> bool:
+    """The credential of user 0 is `pin` again, whatever a stage left it as (a change, a clear, nothing): the PIN already
+    is, or it is changed from one of `others`, or it is set where none is. At most one wrong PIN is tried for each."""
+    if parsers.parse_lock_verify(locksettings(guest, "verify", old=pin)):
+        return True
+    for old in others:
+        if parsers.parse_set_pin(locksettings(guest, "set-pin", old=old, new=pin)):
+            return True
+    return parsers.parse_set_pin(locksettings(guest, "set-pin", new=pin))
+
+
+def unlock(session: guests.Session, pin: str | None) -> float:
+    """The keyguard opened with `pin`, or dismissed when the user has no credential; the seconds it took (0 when it was
+    not showing)."""
+    guest = session.g
+    state = guest.keyguard()
+    if state is None or not state.showing:
+        return 0.0
+    if pin is not None:
+        return guest.unlock_with_pin(pin)
+    started = time.monotonic()
+    guest.key("KEYCODE_WAKEUP")
+    guest.shell("wm dismiss-keyguard")
+    guest.wait_keyguard(False, 30)
+    return time.monotonic() - started
+
+
+def driven(checks: Checks, name: str, action: Callable[[], None]) -> bool:
+    """Runs a step the guest may not let the runner drive; a Failure of it is a blocked check that names the step (an
+    illegal instruction is not that). Whether the step was done."""
+    try:
+        action()
+    except guests.SigillFound:
+        raise
+    except parsers.Failure as failure:
+        checks.block(name, f"could not be driven: {failure}")
+        return False
+    return True
+
+
+def wait_until(guest: guests.Guest, condition: Callable[[], bool], seconds: float) -> float | None:
+    """The seconds until `condition` was true, or None when it was not within `seconds`."""
+    started = time.monotonic()
+    while True:
+        guest.alive()
+        if condition():
+            return time.monotonic() - started
+        if time.monotonic() - started > seconds:
+            return None
+        time.sleep(4)
+
+
+def scan_ended(
+    session: guests.Session,
+    alias: str | None,
+    op: str = "encrypt",
+    limit: float = 45,
+    **arguments: object,
+) -> tuple[guests.PromptOutcome, str]:
+    """A scan prompt that is not meant to succeed, so it may not end by itself: its outcome, and whether it ended `by
+    itself` or `after a cancel` once `limit` seconds had gone."""
+    guest = session.g
+    command_id = guest.prompt(alias, op, "biometric", wait=False, **arguments)
+    assert isinstance(command_id, str)
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        guest.alive()
+        outcome = guests.PromptOutcome(guest.events(command_id))
+        if outcome.outcome != "open":
+            return outcome, "by itself"
+        time.sleep(1)
+    guest.broadcast("cancelprompt")
+    ended = guest.wait_for(
+        command_id,
+        "the cancelled prompt",
+        CANCEL_SECONDS,
+        lambda events: guests.PromptOutcome(events).outcome != "open",
+    )
+    return guests.PromptOutcome(ended), "after a cancel"
+
+
+def succeeded(outcome: guests.PromptOutcome) -> bool:
+    """A prompt that ended with its scan accepted and its key answering."""
+    return outcome.outcome == "succeeded" and parsers.key_worked(outcome.crypto or {})
+
+
+def prompt_line(outcome: guests.PromptOutcome) -> str:
+    return f"prompt {outcome.outcome}, error {outcome.error_code}, {key_line(outcome.crypto or {})}"
+
+
+# ---- pin-change
+
+
+def change_credential(
+    guest: guests.Guest, name: str, run_pin: str, other: str
+) -> tuple[str | None, str]:
+    """The round's change of the credential of user 0: the PIN it has after (None when cleared) and, when a command
+    did not do what it should, what it said. Changing the PIN with the old one keeps GateKeeper's secure user id
+    (LockSettingsService keeps the synthetic password); clearing drops it and setting a PIN again makes a new one."""
+    if name == "change":
+        said = locksettings(guest, "set-pin", old=run_pin, new=other)
+        return other, "" if parsers.parse_set_pin(said) else said
+    if name in ("reset", "clear"):
+        said = locksettings(guest, "clear", old=run_pin)
+        if not parsers.parse_clear_pin(said):
+            return run_pin, said
+        if name == "clear":
+            return None, ""
+        said = locksettings(guest, "set-pin", new=other)
+        return other, "" if parsers.parse_set_pin(said) else said
+    return run_pin, ""
+
+
+def credential_round(session: guests.Session, checks: Checks, name: str, run_pin: str) -> None:
+    """One change of the credential made while the guest has no sensor, then a boot with the sensor.
+
+    `control` changes nothing, `change` changes the PIN with the old one (the secure user id stays), `reset` clears the
+    PIN and sets another (a new secure user id) and `clear` clears it. The template of `control` and `change` is of the
+    credential still, and a scan opens the key made before; that of `reset` and `clear` is of a credential that is gone:
+    it is removed, no scan ever succeeds with it, and under `reset` a new enrolment works again."""
+    options = session.options
+    other = other_pin(run_pin)
+    bio = f"cc-{name}-bio"
+    stale = name in ("reset", "clear")
+    pair = name == "control"
+    prepare(session, sensor=True)
+    guest, responder = session.g, session.r
+    ensure_enrolled(session, checks)
+    make_keys(guest, checks, [(bio, "aes", "biometric", 0)], f"{name} ")
+    responder.scenario(default="match")
+    sealed = scan_prompt(session, bio, "encrypt", store=True)
+    if not checks.expect(
+        f"{name} scan-before",
+        succeeded(sealed),
+        "a scan opens the scan-only key before the restart",
+        prompt_line(sealed),
+    ):
+        return
+    session.boot("none", connect=False, name=f"credential-{name}-off")
+    guest = session.g
+    unlock(session, run_pin)
+    guest.foreground_probe()
+    off = guest.availability()
+    checks.expect(
+        f"{name} off-has-no-sensor",
+        off.get("featureFingerprint") is False
+        and off.get("canStrong") == BIOMETRIC_ERROR_NO_HARDWARE,
+        "the guest has no sensor while the credential changes",
+        f"availability {off}",
+    )
+    if name == "control":
+        shown = fingerprint_in_settings(guest)
+        if shown is None:
+            checks.block("control settings-off", "Settings' security page did not render")
+        else:
+            checks.expect(
+                "control settings-off",
+                shown is False,
+                "Settings shows no fingerprint while off",
+                "Settings shows a fingerprint entry while off",
+            )
+    current: str | None = run_pin
+    try:
+        current, said = change_credential(guest, name, run_pin, other)
+        if said:
+            checks.block(f"{name} credential-change", f"locksettings said: {said.strip()[-160:]}")
+            return
+        session.boot(options.sku, connect=True, name=f"credential-{name}-on")
+        guest, responder = session.g, session.r
+        seconds = unlock(session, current)
+        checks.timing(f"{name} pin unlock", seconds)
+        state = guest.keyguard()
+        checks.expect(
+            f"{name} pin-opens",
+            state is not None and not state.showing,
+            f"the {'new ' if current != run_pin else ''}PIN opens the keyguard in {seconds_text(seconds)}",
+            "the keyguard still shows after the PIN",
+        )
+        guest.foreground_probe()
+        if current not in (None, run_pin):
+            refused = parsers.parse_lock_verify(locksettings(guest, "verify", old=run_pin))
+            checks.expect(
+                f"{name} old-pin-refused",
+                refused is False,
+                "the old PIN is refused",
+                f"the old PIN gave {refused}",
+            )
+        mark = responder.mark()
+        if stale:
+            stale_round(session, checks, name, current, bio, mark)
+        else:
+            opened = scan_prompt(session, bio, "decrypt")
+            checks.expect(
+                f"{name} scan-after",
+                succeeded(opened),
+                "the scan opens the scan-only key made before the restart",
+                prompt_line(opened),
+                control=pair,
+            )
+            counts = guest.fingerprint_counts()
+            checks.expect(
+                f"{name} template-kept",
+                counts.get(0) == 1,
+                "the user keeps its template",
+                f"templates per user {counts}",
+                control=pair,
+            )
+            removals = parsers.stale_removals(guest.logcat())
+            checks.expect(
+                f"{name} nothing-removed",
+                not removals,
+                "the framework removed no template",
+                f"stale removals (count, user) {removals}",
+                control=pair,
+            )
+        plain = guest.use_key("cc-plain", "decrypt")
+        checks.expect(
+            f"{name} plain-key-answers",
+            parsers.key_worked(plain),
+            "the key that needs no authentication still answers",
+            key_line(plain),
+        )
+    finally:
+        with contextlib.suppress(parsers.Failure, OSError, subprocess.SubprocessError):
+            if not restore_pin(session.g, run_pin, [other]):
+                checks.fail(f"{name} restore-pin", "the run's PIN could not be set again")
+
+
+def stale_round(
+    session: guests.Session, checks: Checks, name: str, current: str | None, bio: str, mark: int
+) -> None:
+    """The boot with the sensor after the credential of the template is gone: the template is removed, whatever the
+    responder answers, and a scan never succeeds."""
+    guest, responder = session.g, session.r
+    first, how = scan_ended(session, None, nocrypto=True)
+    checks.expect(
+        f"{name} no-success-with-stale-template",
+        first.outcome != "succeeded",
+        f"the first scan ended {how}: {first.outcome}, error {first.error_code}",
+        f"a scan was accepted for a template of another credential: {prompt_line(first)}",
+    )
+    seconds = wait_until(guest, lambda: guest.fingerprint_counts().get(0) == 0, STALE_SECONDS)
+    checks.expect(
+        f"{name} stale-removed",
+        seconds is not None,
+        f"the user's templates were gone {seconds_text(seconds or 0)} after the first scan",
+        f"the user still has templates {STALE_SECONDS} s on: {guest.fingerprint_counts()}",
+    )
+    logcat = guest.logcat()
+    removals = [item for item in parsers.stale_removals(logcat) if item[1] == 0]
+    checks.expect(
+        f"{name} removal-logged",
+        bool(removals),
+        f"the framework logged its removal (count, user): {removals}",
+        "the framework's log has no removal of stale templates of user 0",
+    )
+    after, how = scan_ended(session, None, nocrypto=True)
+    checks.expect(
+        f"{name} never-succeeds",
+        after.outcome == "error"
+        and after.error_code in (BIOMETRIC_ERROR_UNABLE_TO_PROCESS, BIOMETRIC_ERROR_NONE_ENROLLED),
+        f"a scan ends {how} with error {after.error_code}",
+        f"a scan after the removal gave {prompt_line(after)} ({how})",
+    )
+    old = guest.use_key(bio, "encrypt")
+    checks.ok(f"{name} old-scan-key", f"the scan-only key made before answers {key_line(old)}")
+    checks.facts.setdefault("credential", {})[name] = {
+        "old_scan_key": key_line(old),
+        "auth_requests": len(responder.events(mark, "request", kind="auth")),
+        "log": parsers.log_lines_matching(logcat, parsers.CREDENTIAL_CHECK_LINES)[:8],
+    }
+    if name != "reset" or current is None:
+        return
+    with pin_is(session, current):
+        enrolled_again = driven(checks, "reset re-enrol", lambda: enrol_once(session, checks))
+    if not enrolled_again:
+        return
+    responder.scenario(default="match")
+    bio2 = f"{bio}2"
+    make_keys(guest, checks, [(bio2, "aes", "biometric", 0)], f"{name} ")
+    fresh = scan_prompt(session, bio2, "encrypt")
+    checks.expect(
+        f"{name} scan-after-reenrol",
+        succeeded(fresh),
+        "after the enrolment under the new PIN a scan opens a key made under it",
+        prompt_line(fresh),
+        control=True,
+    )
+    old_scan, how = scan_ended(session, bio, "decrypt")
+    checks.expect(
+        f"{name} old-key-not-opened",
+        old_scan.outcome != "succeeded",
+        f"the key of the old credential is not opened by a scan ({how}: {old_scan.outcome})",
+        f"a scan opened the key made under the old credential: {prompt_line(old_scan)}",
+    )
+
+
+def stage_pin_change(session: guests.Session, checks: Checks) -> None:
+    run_pin = session.options.pin
+    prepare(session, sensor=True)
+    guest = session.g
+    ensure_enrolled(session, checks)
+    make_keys(guest, checks, [("cc-plain", "aes", "none", 0)], "")
+    sealed = guest.use_key("cc-plain", "encrypt", store=True)
+    checks.expect("cc-plain-sealed", parsers.key_worked(sealed), key_line(sealed), key_line(sealed))
+    for name in ("control", "change", "reset", "clear"):
+        credential_round(session, checks, name, run_pin)
+
+
+# ---- offline-removal
+
+
+def delete_fingerprint(session: guests.Session) -> None:
+    """Removes the user's fingerprint in Settings with the PIN: Settings' own page, the PIN, the entry, its Delete."""
+    guest = session.g
+    guest.go_home()
+    opened = guest.adb_run("shell", f"am start -a {FINGERPRINT_SETTINGS}")
+    refusal = parsers.start_refusal(opened.stdout)
+    if opened.returncode != 0 or refusal:
+        raise parsers.Failure(
+            f"the fingerprint settings were not started: {refusal or opened.returncode}"
+        )
+    drive_settings(
+        session,
+        lambda: guest.fingerprint_counts().get(0) == 0,
+        DRIVE_SECONDS,
+        "the removal of the fingerprint",
+        words=DELETE_WORDS,
+        items=FINGERPRINT_ITEMS,
+    )
+    guest.go_home()
+    guest.foreground_probe()
+
+
+def provoke_lockout(session: guests.Session, checks: Checks, label: str) -> None:
+    """Misses until the sensor locks out (the fifth ends it), then a scan against a host that would match: the sensor
+    must refuse it without asking the host."""
+    responder = session.r
+    responder.scenario(default="miss")
+    mark = responder.mark()
+    first, how = scan_ended(session, None, limit=60, nocrypto=True)
+    misses = len(responder.events(mark, "answer", result="miss"))
+    checks.expect(
+        f"{label} misses",
+        1 <= misses <= 5,
+        f"{misses} misses, then the prompt ended {how}: {first.outcome}, error {first.error_code}",
+        f"{misses} misses answered (the sensor ends the run of misses with the fifth)",
+    )
+    responder.scenario(default="match")
+    mark = responder.mark()
+    refused, how = scan_ended(session, None, limit=45, nocrypto=True)
+    requests = responder.events(mark, "request", kind="auth")
+    checks.expect(
+        f"{label} lockout-refuses",
+        refused.outcome != "succeeded" and how == "by itself" and not requests,
+        f"a scan is refused at once (error {refused.error_code}) and the host is not asked",
+        f"a scan after the misses ended {how}: {refused.outcome}, error {refused.error_code}, "
+        f"{len(requests)} requests to the host",
+        control=True,
+    )
+
+
+def stage_offline_removal(session: guests.Session, checks: Checks) -> None:
+    options = session.options
+    prepare(session, sensor=True)
+    responder = session.r
+    ensure_enrolled(session, checks)
+    provoke_lockout(session, checks, "first")
+    # Restart with the host away: the PIN opens the keyguard without waiting for the sensor, and the user takes its
+    # fingerprint out in Settings with the PIN, with nothing to ask.
+    session.boot(options.sku, connect=False, name="offline-removal-away")
+    guest = session.g
+    checks.expect(
+        "host-away", not session.connected, "no responder is connected", "a responder is connected"
+    )
+    seconds = unlock(session, options.pin)
+    checks.timing("pin unlock, host away", seconds)
+    state = guest.keyguard()
+    checks.expect(
+        "pin-opens-host-away",
+        state is not None and not state.showing,
+        f"the PIN opens the keyguard in {seconds_text(seconds)} with the host away",
+        "the keyguard still shows after the PIN",
+    )
+    guest.foreground_probe()
+    before = guest.fingerprint_counts().get(0)
+    if checks.expect(
+        "enrolled-before-removal",
+        before == 1,
+        "the user has its template after the restart",
+        f"the user has {before} templates",
+    ) and driven(checks, "removal-in-settings", lambda: delete_fingerprint(session)):
+        counts = guest.fingerprint_counts()
+        checks.expect(
+            "removed-without-host",
+            counts.get(0) == 0 and not session.connected,
+            "Settings removed the fingerprint with the PIN and no host",
+            f"templates per user {counts}, host connected {session.connected}",
+        )
+        checks.expect(
+            "enumeration-after-removal",
+            enrolled(session) is False,
+            "the platform enumerates none",
+            "the platform still enumerates a fingerprint",
+        )
+    # The host attaches again; a new template is locked out, the guest restarts with the host away and the PIN is
+    # entered there: the lock-out is over for the next scan, which the host answers at once.
+    session.connect_responder()
+    if not driven(checks, "re-enrol", lambda: enrol_once(session, checks)):
+        return
+    make_keys(guest, checks, [("or-bio", "aes", "biometric", 0)], "")
+    responder.scenario(default="match")
+    sealed = scan_prompt(session, "or-bio", "encrypt", store=True)
+    checks.expect(
+        "scan-after-reenrol",
+        succeeded(sealed),
+        "a scan opens the scan-only key after the new enrolment",
+        prompt_line(sealed),
+        control=True,
+    )
+    provoke_lockout(session, checks, "second")
+    session.boot(options.sku, connect=False, name="offline-removal-away-2")
+    guest = session.g
+    unlock(session, options.pin)
+    guest.foreground_probe()
+    session.connect_responder()
+    responder.scenario(default="match")
+    mark = responder.mark()
+    admitted = scan_prompt(session, "or-bio", "decrypt")
+    requests = responder.events(mark, "request", kind="auth")
+    since_boot = time.monotonic() - (guest.booted_at or time.monotonic())
+    checks.timing("scan after the PIN of a restart", since_boot)
+    if since_boot > LOCKOUT_MARGIN_SECONDS:
+        checks.block(
+            "pin-ends-lockout",
+            f"the scan came {since_boot:.0f} s after boot completed, near the {LOCKOUT_PENALTY_SECONDS} s penalty "
+            "that a restart re-arms: the lock-out may have ended by itself",
+        )
+    else:
+        checks.expect(
+            "pin-ends-lockout",
+            succeeded(admitted) and bool(requests),
+            f"the PIN entered with the host away ended the lock-out: the scan came {seconds_text(since_boot)} "
+            f"after boot completed, inside the {LOCKOUT_PENALTY_SECONDS} s penalty, and the host was asked",
+            f"after the PIN a scan gave {prompt_line(admitted)}, {len(requests)} requests to the host, "
+            f"{seconds_text(since_boot)} after boot completed",
+        )
+
+
+# ---- users
+
+
+def switch_user(session: guests.Session, user: int, pin: str | None) -> None:
+    """Makes `user` the foreground user and opens its keyguard."""
+    guest = session.g
+    guest.try_shell(f"am switch-user -w {user}", timeout=180)
+    deadline = time.monotonic() + 60
+    while guest.current_user() != user:
+        guest.alive()
+        if time.monotonic() > deadline:
+            raise parsers.Failure(f"user {user} did not become the foreground user in 60 s")
+        time.sleep(2)
+    time.sleep(guests.PIN_SETTLE_SECONDS)
+    unlock(session, pin)
+
+
+def add_user(guest: guests.Guest, created: list[int], flags: str, name: str) -> int:
+    """Creates a user (or, with `--profileOf 0 --managed`, a work profile), starts it and gives it the probe."""
+    text = guest.try_shell(f"pm create-user {flags} {name}".replace("  ", " "), timeout=180)
+    user = parsers.parse_created_user(text)
+    if user is None:
+        raise parsers.Failure(f"pm create-user made no user: {text.strip()[-160:]}")
+    created.append(user)
+    guest.try_shell(f"am start-user -w {user}", timeout=180)
+    installed = guest.try_shell(f"pm install-existing --user {user} {guests.PROBE_PACKAGE}")
+    if "installed for user" not in installed:
+        raise parsers.Failure(
+            f"the probe was not installed for user {user}: {installed.strip()[-160:]}"
+        )
+    return user
+
+
+def second_user(session: guests.Session, checks: Checks, created: list[int]) -> None:
+    options = session.options
+    guest, responder = session.g, session.r
+    user = add_user(guest, created, "", "usertwo")
+    pin = other_pin(options.pin)
+    said = locksettings(guest, "set-pin", user=user, new=pin)
+    if not parsers.parse_set_pin(said):
+        raise parsers.Failure(f"locksettings gave user {user} no PIN: {said.strip()[-160:]}")
+    counts = guest.fingerprint_counts()
+    checks.expect(
+        "second-user-template-count",
+        counts.get(user) == 0 and counts.get(0) == 1,
+        f"user {user} has no template and user 0 keeps its own",
+        f"templates per user {counts}",
+    )
+    switch_user(session, user, pin)
+    try:
+        with guest.as_user(user):
+            guest.foreground_probe()
+            seen = guest.availability()
+            if seen.get("user") != user:
+                raise parsers.Failure(f"the probe answered as user {seen.get('user')}, not {user}")
+            checks.expect(
+                "second-user-sees-none",
+                enumeration(seen) is False
+                and seen.get("canStrong") == BIOMETRIC_ERROR_NONE_ENROLLED,
+                "the second user has no fingerprint enrolled (canAuthenticate 11)",
+                f"the second user's availability: {seen}",
+            )
+            make_keys(guest, checks, [("us-second-bio", "aes", "biometric", 0)], "second user ")
+            responder.scenario(default="match")
+            mark = responder.mark()
+            outcome, how = scan_ended(session, "us-second-bio", "encrypt")
+            requests = responder.events(mark, "request", kind="auth")
+            checks.expect(
+                "second-user-scan-opens-nothing",
+                outcome.outcome != "succeeded" and not requests,
+                f"the owner's matching scan does not open the second user's key ({how}: {outcome.outcome}, "
+                f"error {outcome.error_code}) and the host is not asked",
+                f"the second user's prompt gave {prompt_line(outcome)}, {len(requests)} requests to the host",
+            )
+    finally:
+        switch_user(session, 0, options.pin)
+    guest.foreground_probe()
+    again = scan_prompt(session, "us-owner-bio", "decrypt")
+    checks.expect(
+        "owner-key-opens-after",
+        succeeded(again),
+        "the owner's scan still opens the owner's key",
+        prompt_line(again),
+        control=True,
+    )
+
+
+def work_profile(session: guests.Session, checks: Checks, created: list[int]) -> None:
+    guest, responder = session.g, session.r
+    profile = add_user(guest, created, "--profileOf 0 --managed", "workprofile")
+    unified = parsers.unified_challenge(locksettings(guest, "verify", user=profile))
+    checks.facts["work_profile_unified_lock"] = unified
+    if not unified:
+        checks.block(
+            "work-profile-lock",
+            "the work profile has no lock tied to its parent's (locksettings does not call it unified)",
+        )
+        return
+    counts = guest.fingerprint_counts()
+    checks.expect(
+        "profile-template-count",
+        counts.get(profile) == 0 and counts.get(0) == 1,
+        f"the profile {profile} has no template of its own and user 0 keeps its own",
+        f"templates per user {counts}",
+    )
+    with guest.as_user(profile):
+        guest.foreground_probe()
+        seen = guest.availability()
+        if seen.get("user") != profile:
+            raise parsers.Failure(f"the probe answered as user {seen.get('user')}, not {profile}")
+        checks.facts["work_profile_availability"] = seen
+        checks.expect(
+            "profile-reads-parents-scan",
+            seen.get("canStrong") == BIOMETRIC_SUCCESS,
+            "with the unified lock the profile reads its parent's enrolment (canAuthenticate 0)",
+            f"the profile's availability: {seen}",
+        )
+        make_keys(guest, checks, [("us-profile-bio", "aes", "biometric", 0)], "profile ")
+        responder.scenario(default="match")
+        used = scan_prompt(session, "us-profile-bio", "encrypt", store=True)
+        checks.expect(
+            "profile-key-opens-with-parents-scan",
+            succeeded(used),
+            "the parent's scan opens the profile's scan-bound key",
+            prompt_line(used),
+        )
+    said = locksettings(guest, "set-pin", user=profile, new=other_pin(session.options.pin))
+    if parsers.unified_challenge(said) or not parsers.parse_set_pin(said):
+        checks.block(
+            "profile-separate-lock",
+            f"the shell cannot give the work profile a lock of its own: {said.strip()[-120:]}",
+        )
+        return
+    seen = driven_availability(guest, profile)
+    checks.expect(
+        "profile-own-enrolment",
+        seen.get("canStrong") == BIOMETRIC_ERROR_NONE_ENROLLED,
+        "with a lock of its own the profile has no fingerprint enrolled",
+        f"the profile's availability: {seen}",
+    )
+    with guest.as_user(profile):
+        make_keys(guest, checks, [("us-profile-bio-2", "aes", "biometric", 0)], "profile ")
+        mark = responder.mark()
+        outcome, how = scan_ended(session, "us-profile-bio-2", "encrypt")
+        checks.expect(
+            "profile-own-key-not-opened",
+            outcome.outcome != "succeeded" and not responder.events(mark, "request", kind="auth"),
+            f"the parent's scan does not open the profile's key ({how}: {outcome.outcome})",
+            f"the profile's prompt gave {prompt_line(outcome)}",
+        )
+
+
+def driven_availability(guest: guests.Guest, user: int) -> dict:
+    with guest.as_user(user):
+        guest.foreground_probe()
+        return guest.availability()
+
+
+def remove_users(session: guests.Session, created: list[int]) -> None:
+    """Back to user 0 and every user this stage made removed (a failure here is left to the stages that follow)."""
+    with contextlib.suppress(parsers.Failure, OSError, subprocess.SubprocessError):
+        guest = session.g
+        if guest.current_user() != 0:
+            switch_user(session, 0, session.options.pin)
+        for user in reversed(created):
+            guest.try_shell(f"pm remove-user -w {user}", timeout=180)
+        guest.foreground_probe()
+
+
+def stage_users(session: guests.Session, checks: Checks) -> None:
+    prepare(session, sensor=True)
+    guest, responder = session.g, session.r
+    ensure_enrolled(session, checks)
+    make_keys(guest, checks, [("us-owner-bio", "aes", "biometric", 0)], "owner ")
+    responder.scenario(default="match")
+    sealed = scan_prompt(session, "us-owner-bio", "encrypt", store=True)
+    checks.expect(
+        "owner-scan-before",
+        succeeded(sealed),
+        "the owner's scan opens the owner's key before another user exists",
+        prompt_line(sealed),
+        control=True,
+    )
+    created: list[int] = []
+    try:
+        driven(checks, "second-user", lambda: second_user(session, checks, created))
+        driven(checks, "work-profile", lambda: work_profile(session, checks, created))
+    finally:
+        remove_users(session, created)
+
+
 # ---- sigill
 
 
@@ -1420,6 +2182,21 @@ STAGES = (
     Stage("refusals", stage_refusals, "the authorized calls: a verified scan and its issued token"),
     Stage(
         "off", stage_off, "the same checks the other way on a boot with a sensor (--control-sku)"
+    ),
+    Stage(
+        "pin-change",
+        stage_pin_change,
+        "an unchanged PIN across the same off and on boots keeps the template, the scan-only key and the scan",
+    ),
+    Stage(
+        "offline-removal",
+        stage_offline_removal,
+        "a lock-out refuses a scan without asking the host; after the PIN the same scan is admitted",
+    ),
+    Stage(
+        "users",
+        stage_users,
+        "the owner's scan opens the owner's scan-only key before another user exists",
     ),
     Stage("sigill", stage_sigill, "a sample SIGILL tombstone line the scanner must find"),
 )

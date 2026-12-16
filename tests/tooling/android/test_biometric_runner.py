@@ -207,6 +207,64 @@ class Parsers(unittest.TestCase):
         self.assertIsNone(parsers.parse_lock_verify(""))
         self.assertIsNone(parsers.parse_lock_verify("Exception: no service"))
 
+    def test_the_users_and_credentials_the_stages_make_are_read_from_the_shell(self) -> None:
+        self.assertTrue(parsers.parse_clear_pin("Lock credential cleared"))
+        self.assertFalse(parsers.parse_clear_pin("Old password '1' didn't match"))
+        self.assertFalse(parsers.parse_clear_pin("Lock credential cleared\nError while executing"))
+        self.assertTrue(parsers.unified_challenge("Profile uses unified challenge"))
+        self.assertFalse(parsers.unified_challenge("Lock credential verified successfully"))
+        self.assertEqual(parsers.parse_created_user("Success: created user id 12\n"), 12)
+        for refused in (
+            "Error: couldn't create User.\n",
+            "",
+            "Error: java.lang.IllegalStateException",
+        ):
+            with self.subTest(refused):
+                self.assertIsNone(parsers.parse_created_user(refused))
+
+    def test_the_frameworks_removal_of_stale_templates_is_read_from_its_log(self) -> None:
+        log = (
+            "12-16 09:00:01.234  1021  1190 W FingerprintProvider/0: Removing 2 stale templates of user 0\n"
+            "12-16 09:00:02.000  1021  1190 W FingerprintProvider/0: User 10 stays unverified\n"
+            "12-16 09:00:03.000  1021  1190 D FingerprintProvider/0: Removing 0 stale templates elsewhere\n"
+        )
+        self.assertEqual(parsers.stale_removals(log), [(2, 0)])
+        self.assertEqual(parsers.stale_removals("nothing here"), [])
+        self.assertEqual(len(parsers.log_lines_matching(log, parsers.CREDENTIAL_CHECK_LINES)), 3)
+
+    def test_the_templates_each_user_has_are_read_from_the_fingerprint_dump(self) -> None:
+        dump = (
+            "Dumping for sensorId: 0, provider: FingerprintProvider\n"
+            "Fps state: 0\n"
+            '{"service":"FingerprintProvider/0","prints":[{"id":0,"count":1,"accept":4},'
+            '{"id":10,"count":0,"accept":0}]}\n'
+            "HAL deaths since last reboot: 0\n"
+        )
+        self.assertEqual(parsers.parse_fingerprint_counts(dump), {0: 1, 10: 0})
+        two = dump + '{"service":"FingerprintProvider/1","prints":[{"id":0,"count":2}]}\n'
+        self.assertEqual(parsers.parse_fingerprint_counts(two), {0: 3, 10: 0})
+        for text in (
+            "",
+            "Dumping for sensorId: 0\n",
+            '{"service":"x","prints":[{"id":0}]}',
+            '{"service":"x","prints":"none"}',
+        ):
+            with self.subTest(text), self.assertRaises(parsers.Failure):
+                parsers.parse_fingerprint_counts(text)
+
+    def test_list_entries_are_found_by_pattern_and_whole_text(self) -> None:
+        nodes = parsers.parse_ui_dump(
+            hierarchy(
+                ("com.android.settings", "Fingerprint", "", "", "[0,0][1,1]", False),
+                ("com.android.settings", "Fingerprint 2", "", "", "[2,2][4,4]", True),
+                ("com.android.settings", "Add fingerprint 3", "", "", "[5,5][7,7]", True),
+                ("com.android.systemui", "Fingerprint 1", "", "", "[8,8][9,9]", True),
+            )
+        )
+        found = parsers.find_matching(nodes, (r"fingerprint \d+",), parsers.SETTINGS_PACKAGE)
+        self.assertEqual([node.text for node in found], ["Fingerprint 2"])
+        self.assertEqual(len(parsers.find_matching(nodes, (r"fingerprint \d+",))), 2)
+
     def test_the_keyguard_is_read_from_the_policy_dump(self) -> None:
         text = "  KeyguardServiceDelegate\n    showing=true\n    occluded=false\n    secure=true\n"
         self.assertEqual(parsers.parse_keyguard(text), parsers.Keyguard(True, True, False))
@@ -884,6 +942,131 @@ class ResponderHandleTests(unittest.TestCase):
         self.assertGreaterEqual(seconds, 0)
         self.assertEqual(wire.decode(served[0], wire.HOST).kind, wire.READY)
         self.assertEqual([e["ev"] for e in handle.events(0)][:3], ["connect", "hello", "ready"])
+
+
+class RecordingGuest(guests.Guest):
+    """A guest whose adb records what it is asked and answers from `replies` (the output of the next calls, in order)."""
+
+    def __init__(self, *replies: str) -> None:
+        super().__init__("adb", "s", None, None, 1, "none")
+        self.sent: list[tuple[str, ...]] = []
+        self.replies = list(replies)
+
+    def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
+        self.sent.append(arguments)
+        reply = self.replies.pop(0) if self.replies else ""
+        return subprocess.CompletedProcess(list(arguments), 0, reply)
+
+    def shells(self) -> list[str]:
+        return [arguments[1] for arguments in self.sent if arguments[0] == "shell"]
+
+
+class UserRules(unittest.TestCase):
+    """The probe's commands go to the user the block names and to no other; the note file and the credential commands."""
+
+    def test_a_command_goes_to_the_owner_unless_a_block_names_a_user(self) -> None:
+        guest = RecordingGuest()
+        guest.broadcast("availability")
+        with guest.as_user(10):
+            self.assertEqual(guest.run_as(), f"run-as {guests.PROBE_PACKAGE} --user 10")
+            guest.broadcast("availability")
+        guest.broadcast("availability")
+        words = [shlex.split(command) for command in guest.shells()]
+        self.assertEqual([("--user" in each) for each in words], [False, True, False])
+        self.assertEqual(words[1][words[1].index("--user") + 1], "10")
+        self.assertEqual(words[1][:3], ["am", "broadcast", "--user"])
+        self.assertEqual(guest.run_as(), f"run-as {guests.PROBE_PACKAGE}")
+        self.assertEqual(guest.user, 0)
+
+    def test_the_user_is_given_back_when_a_block_fails(self) -> None:
+        guest = RecordingGuest()
+        with self.assertRaises(RuntimeError), guest.as_user(11):
+            raise RuntimeError("x")
+        self.assertEqual(guest.user, 0)
+
+    def test_the_note_is_one_line_in_the_probes_files_and_read_back_as_that_line(self) -> None:
+        guest = RecordingGuest()
+        guest.write_note(stages.NOTE_LINE)
+        words = shlex.split(guest.shells()[0])
+        self.assertEqual(words[:3], ["run-as", guests.PROBE_PACKAGE, "sh"])
+        self.assertEqual(shlex.split(words[4]), ["echo", stages.NOTE_LINE, ">", "files/note.txt"])
+        reader = RecordingGuest(f"{stages.NOTE_LINE}\n")
+        self.assertEqual(reader.read_note(), stages.NOTE_LINE)
+        self.assertIn("cat files/note.txt", reader.sent[0][1])
+
+    def test_locksettings_always_names_its_user_and_puts_the_options_before_the_credential(
+        self,
+    ) -> None:
+        guest = RecordingGuest("a", "b", "c")
+        stages.locksettings(guest, "set-pin", old="1111", new="2222")
+        stages.locksettings(guest, "verify", user=10)
+        stages.locksettings(guest, "clear", old="2222")
+        self.assertEqual(
+            guest.shells(),
+            [
+                "locksettings set-pin --user 0 --old 1111 2222",
+                "locksettings verify --user 10",
+                "locksettings clear --user 0 --old 2222",
+            ],
+        )
+
+    def test_the_other_pin_differs_in_every_digit_and_keeps_the_length(self) -> None:
+        for pin in ("135790", "0000", "98765432"):
+            with self.subTest(pin):
+                other = stages.other_pin(pin)
+                self.assertEqual(len(other), len(pin))
+                self.assertTrue(other.isdigit())
+                self.assertTrue(all(a != b for a, b in zip(pin, other, strict=True)))
+
+    def test_each_round_changes_the_credential_the_way_it_is_named(self) -> None:
+        cases = {
+            "control": ([], ("135790", "")),
+            "change": (
+                ["locksettings set-pin --user 0 --old 135790 680235"],
+                ("680235", ""),
+            ),
+            "reset": (
+                [
+                    "locksettings clear --user 0 --old 135790",
+                    "locksettings set-pin --user 0 680235",
+                ],
+                ("680235", ""),
+            ),
+            "clear": (["locksettings clear --user 0 --old 135790"], (None, "")),
+        }
+        for name, (commands, result) in cases.items():
+            with self.subTest(name):
+                guest = RecordingGuest("Lock credential cleared", "Pin set to '680235'")
+                if name == "change":
+                    guest = RecordingGuest("Pin set to '680235'")
+                self.assertEqual(stages.change_credential(guest, name, "135790", "680235"), result)
+                self.assertEqual(guest.shells(), commands)
+
+    def test_a_credential_command_that_did_not_work_is_said_so_and_leaves_the_pin_to_restore(
+        self,
+    ) -> None:
+        guest = RecordingGuest("Old password '135790' didn't match")
+        current, said = stages.change_credential(guest, "reset", "135790", "680235")
+        self.assertEqual(current, "135790")
+        self.assertIn("didn't match", said)
+        self.assertEqual(len(guest.shells()), 1)
+        guest = RecordingGuest(
+            "Lock credential cleared", "New credential doesn't satisfy admin policies"
+        )
+        current, said = stages.change_credential(guest, "reset", "135790", "680235")
+        self.assertIn("admin policies", said)
+
+
+class StageTable(unittest.TestCase):
+    def test_every_stage_is_named_once_with_a_control_and_in_the_runners_help(self) -> None:
+        names = [stage.name for stage in stages.STAGES]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(tuple(names), stages.STAGE_NAMES)
+        self.assertEqual(names[-1], "sigill")
+        for stage in stages.STAGES:
+            with self.subTest(stage.name):
+                self.assertTrue(stage.control.strip())
+                self.assertRegex(runner.__doc__ or "", rf"(?m)^- {re.escape(stage.name)}:")
 
 
 class ProbeCommands(unittest.TestCase):

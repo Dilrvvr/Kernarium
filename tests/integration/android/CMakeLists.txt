@@ -974,7 +974,8 @@ endif()
 # drives the platform's own keystore, BiometricPrompt, lock screen and Settings
 # through the probe application: the original keys, the enrolment, a scan per use
 # and per window, a held request, a cut link and the refusals of the two new
-# services. android-biometric runs every stage that needs no other release's
+# services, a changed or removed credential, a lock-out, and a second user and a
+# work profile. android-biometric runs every stage that needs no other release's
 # numbers; android-biometric-off (SKU none: no sensor, process, registration, port
 # or Settings entry, and the same processes and log as a baseline release's off
 # stage) and android-biometric-boot-time (the keyguard against a baseline
@@ -1019,9 +1020,10 @@ if(
     uml_add_integration_test(
         NAME android-biometric
         COMMAND ${_biometric_command}
-            --stages pin,keys-make,keys-check,enrol,prompt,hold,linkcut,refusals,sigill
+            --stages
+            pin,keys-make,keys-check,enrol,prompt,hold,linkcut,refusals,pin-change,offline-removal,users,sigill
         LABELS guest;boot;android
-        TIMEOUT 7200
+        TIMEOUT 14400
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4
     )

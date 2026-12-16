@@ -146,6 +146,57 @@ def parse_lock_verify(text: str) -> bool | None:
     return None
 
 
+def parse_clear_pin(text: str) -> bool:
+    """`locksettings clear`: whether the credential was cleared."""
+    return "Lock credential cleared" in text and "rror" not in text
+
+
+def unified_challenge(text: str) -> bool:
+    """`locksettings` refused a work profile whose lock is its parent's (it has no lock of its own to change)."""
+    return "Profile uses unified challenge" in text
+
+
+def parse_created_user(text: str) -> int | None:
+    """The id `pm create-user` printed, or None when it created nothing."""
+    found = re.search(r"Success: created user id (\d+)", text)
+    return int(found[1]) if found else None
+
+
+#: What the sensor's framework says of the templates it removes because their credential is gone.
+STALE_REMOVAL = re.compile(r"Removing (\d+) stale templates of user (\d+)")
+#: The framework's lines about the check of each user's templates against the credential.
+CREDENTIAL_CHECK_LINES = re.compile(
+    r"stale templates|stays unverified|Rejecting the authentication|Not reconciling|"
+    r"was not made ready|Refusing the request|credential of user"
+)
+
+
+def stale_removals(text: str) -> list[tuple[int, int]]:
+    """The (count, user) of every removal of stale templates a log reports."""
+    return [(int(count), int(user)) for count, user in STALE_REMOVAL.findall(text)]
+
+
+def parse_fingerprint_counts(text: str) -> dict[int, int]:
+    """The templates each user has, from `dumpsys fingerprint` (a JSON line with a `prints` list of `id` and `count`,
+    one per sensor). A dump with no such line is a Failure: it says nothing of any user."""
+    counts: dict[int, int] = {}
+    for line in text.splitlines():
+        start = line.find("{")
+        if start < 0 or '"prints"' not in line:
+            continue
+        try:
+            for item in json.loads(line[start:])["prints"]:
+                user = int(item["id"])
+                counts[user] = counts.get(user, 0) + int(item["count"])
+        except (ValueError, KeyError, TypeError) as problem:
+            raise Failure(
+                f"the fingerprint dump's prints do not parse: {problem}: {line[:200]!r}"
+            ) from problem
+    if not counts:
+        raise Failure(f"the fingerprint dump lists no prints: {text.strip()[:200]!r}")
+    return counts
+
+
 @dataclass(frozen=True)
 class Keyguard:
     showing: bool
@@ -268,6 +319,25 @@ def find_words(
     return sorted(found, key=lambda node: not node.clickable)
 
 
+def find_matching(
+    nodes: list[UiNode], patterns: tuple[str, ...], package: str | None = None
+) -> list[UiNode]:
+    """The nodes whose whole text or description matches one of the regular `patterns` (case folded), clickable first."""
+    wanted = [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
+    found = [
+        node
+        for node in nodes
+        if (package is None or node.package == package)
+        and any(
+            pattern.fullmatch(normalized(value))
+            for pattern in wanted
+            for value in (node.text, node.description)
+            if value
+        )
+    ]
+    return sorted(found, key=lambda node: not node.clickable)
+
+
 def mentions(nodes: list[UiNode], fragment: str, package: str | None = None) -> bool:
     """Whether any node's text or description contains `fragment` (case folded)."""
     wanted = normalized(fragment)
@@ -282,6 +352,8 @@ def mentions(nodes: list[UiNode], fragment: str, package: str | None = None) -> 
 #: The resource ids of the PIN entry of the lock screen, of Settings' confirm-credential page and of the credential
 #: view of the prompt's sheet.
 PIN_ENTRY_IDS = ("pinEntry", "password_entry", "lockPassword", "keyguard_pin_view", "pin_view")
+#: The prompt sheet's button from the scan page to the credential view.
+USE_CREDENTIAL = ("Use PIN", "Use password", "Use pattern")
 
 
 def pin_entry(nodes: list[UiNode]) -> UiNode | None:

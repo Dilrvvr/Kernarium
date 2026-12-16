@@ -19,8 +19,10 @@ The stages, in this order:
 
 - boot-time: the seconds from the launch to adb, to sys.boot_completed and to the keyguard, `--boots` times;
 - pin: set a PIN with `locksettings`, verify it, the keyguard shows, the PIN unlocks, the host absent;
-- keys-make: the original keys (plain, PIN-bound timed AES and EC, PIN-bound per-use) with a known plaintext;
-- keys-check: the same keys give their known answers (after a restart or an upgrade of the same instance);
+- keys-make: the original keys (plain, PIN-bound timed AES and EC, PIN-bound per-use) with a known plaintext and a
+  note file in the probe's files;
+- keys-check: the same keys and the note give their known answers on the same instance with no sensor, with the sensor
+  and no host, with the sensor and the host, after a restart and after `adb install -r` of the same probe;
 - enrol: drive Settings through a cancellation, an enrolment against the responder, a restart and the enumeration;
 - prompt: BiometricPrompt per-use AES, a delayed EC signature, a timed key and a second timed key, the keyguard opened
   by a scan, PIN alone refused on scan-only keys, an expired grant refused, one scan approved and the next rejected;
@@ -28,6 +30,14 @@ The stages, in this order:
 - linkcut: the link cut mid-request: nothing hangs, the PIN works, a retry after a fresh boot works;
 - refusals: the caller probes of the sensor and of the private KeyMint interface as the shell and as an application;
 - off: SKU none has no sensor, process, registration, port or Settings entry, the same processes as the baseline;
+- pin-change: a credential changed while the guest has no sensor: unchanged and changed with the old PIN the template
+  and the scan-only key still answer; cleared, or cleared and set again, the template is removed, no scan succeeds with
+  it and a new enrolment works;
+- offline-removal: a lock-out refuses a scan without asking the host; with the host away the PIN opens the keyguard
+  and Settings removes the fingerprint; after a new enrolment and a lock-out, the PIN entered with the host away ends
+  the lock-out of the next scan;
+- users: a second user and a work profile: the owner's scan opens the owner's key and nobody else's, a work profile with
+  the parent's lock reads the parent's enrolment, and the users it made are removed;
 - sigill: the kernel and process logs and the launcher's logs hold no illegal instruction.
 
 An illegal instruction in a log, or a launcher that dies of SIGILL, fails the run at once.

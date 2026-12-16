@@ -64,12 +64,13 @@ import javax.crypto.spec.GCMParameterSpec;
  * <li>"dump" (string "nonce"): write files/state.json, which carries the nonce.
  * <li>"availability": FingerprintManager (hardware detected, enrolled), BiometricManager.canAuthenticate for
  *     BIOMETRIC_STRONG, BIOMETRIC_STRONG|DEVICE_CREDENTIAL, BIOMETRIC_WEAK and DEVICE_CREDENTIAL, and the system
- *     features Settings checks (fingerprint, face, iris).
+ *     features Settings checks (fingerprint, face, iris), and the Android user the app runs as.
  * <li>"makekey" (strings "alias", "algo" of "aes" or "ec", "auth" of "none", "credential", "biometric" or "both",
  *     ints "seconds" (0: every use needs its own authentication)): create a key in AndroidKeyStore, never replacing
- *     one that exists; it survives a new enrolment. "aes" is AES-256-GCM, "ec" is a secp256r1 SHA-256 signing key. Examples: plain AES (auth none); PIN-bound timed AES and
- *     EC (credential, seconds 30); PIN-bound per-use AES (credential, seconds 0); scan-only per-use AES-GCM and
- *     EC (biometric, seconds 0); a timed scan-only key (biometric, seconds 30).
+ *     one that exists; it survives a new enrolment. "aes" is AES-256-GCM, "ec" is a secp256r1 SHA-256 signing key.
+ *     Examples: plain AES (auth none); PIN-bound timed AES and EC (credential, seconds 30); PIN-bound per-use AES
+ *     (credential, seconds 0); scan-only per-use AES-GCM and EC (biometric, seconds 0); a timed scan-only key
+ *     (biometric, seconds 30).
  * <li>"usekey" (strings "alias", "op" of "encrypt", "decrypt", "sign" or "verify", boolean "store"): use a key without
  *     a prompt and report where it failed ("init" or "final") and with which exception. "encrypt" and "sign" of the
  *     known plaintext keep their result with "store" true (files/vectors.json); "decrypt" and "verify" check the kept
@@ -234,6 +235,8 @@ public class BiometricActivity extends Activity {
     private void availability() throws JSONException {
         PackageManager packages = getPackageManager();
         JSONObject out = new JSONObject();
+        // The Android user this app runs as (the uid's user range), so that a harness tells which user's app answered.
+        out.put("user", android.os.Process.myUid() / 100000);
         out.put("featureFingerprint", packages.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT));
         out.put("featureFace", packages.hasSystemFeature(PackageManager.FEATURE_FACE));
         out.put("featureIris", packages.hasSystemFeature(PackageManager.FEATURE_IRIS));
