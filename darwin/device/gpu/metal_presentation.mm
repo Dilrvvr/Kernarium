@@ -218,6 +218,19 @@ struct MetalPresentationState final :
         ++latestPresentationGeneration;
     }
 
+    /* With presentationMutex held. The mirror's textures of the CPU
+     * framebuffer (tapCpuTexture) are display-sized and exist only for the
+     * frames the mirror takes from the CPU image. They go when nothing takes
+     * frames from it: a native frame replaces the image, a resize gives it
+     * another size, or the mirror stops. A frame still on the GPU keeps what
+     * it reads (Metal retains it), and the slot's next frame makes a new
+     * texture. */
+    void releaseTapCpuTexturesLocked() noexcept
+    {
+        for (auto& texture : tapCpuTexture)
+            texture = nil;
+    }
+
     /* The mirror (frame_tap.hpp): a second render of the latest guest
      * content into pool-backed IOSurface buffers, on its own thread, so that
      * it runs when there is no window to draw into. Nothing here runs while
@@ -234,6 +247,10 @@ struct MetalPresentationState final :
             return;
         FrameTapRegistry::instance().wake();
         tapThread.join();
+        {
+            std::lock_guard lock(presentationMutex);
+            releaseTapCpuTexturesLocked();
+        }
         /* A frame still on the GPU releases its texture into the cache and
          * its buffer into the pool from its completion handler, so neither
          * may go while one is in flight. A GPU that does not finish in five
@@ -280,15 +297,20 @@ struct MetalPresentationState final :
                 break;
             /* A new guest frame, or a second without one: a static display
              * is sent again so that its consumer sees a live stream. */
-            registry.wait(std::chrono::milliseconds(1000), [this] {
+            registry.wait(std::chrono::milliseconds(1000), [this, &registry] {
                 return tapDirty.load(std::memory_order_relaxed) ||
-                    !running.load(std::memory_order_relaxed);
+                    !running.load(std::memory_order_relaxed) ||
+                    !registry.armed();
             });
             if (!running.load(std::memory_order_acquire))
                 break;
             const auto armed = registry.snapshot();
-            if (!armed)
+            if (!armed) {
+                /* The mirror stopped: its textures of the CPU image go. */
+                std::lock_guard lock(presentationMutex);
+                releaseTapCpuTexturesLocked();
                 continue;
+            }
             const auto interval = std::chrono::milliseconds(
                 1000 / armed->options.framesPerSecond);
             const auto elapsed = clock::now() - lastFrame;
@@ -1093,6 +1115,7 @@ struct MetalPresentationState final :
                     std::lock_guard lock(presentationMutex);
                     framebuffer.resize(width, height);
                     fallbackTexture = nil;
+                    releaseTapCpuTexturesLocked();
                     contentWidth = width;
                     contentHeight = height;
                     latestTexture = nil;
@@ -1151,6 +1174,7 @@ struct MetalPresentationState final :
                  * scanout. The framebuffer keeps them, and every CPU draw
                  * uploads all of it, so the next one makes a new texture. */
                 fallbackTexture = nil;
+                releaseTapCpuTexturesLocked();
                 ++latestContentGeneration;
                 ++latestPresentationGeneration;
             }

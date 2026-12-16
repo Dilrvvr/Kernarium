@@ -836,6 +836,65 @@ void checkFrameTapCpu(MetalPresentation& presentation)
     uml::gpu::setFrameTap(nullptr, nullptr);
 }
 
+/* The mirror holds a display-sized texture of the CPU image while it takes
+ * frames from it, and not a byte longer: a guest's GPU scanout replaces the
+ * image, a new mode gives it another size, and the mirror's stop ends its
+ * use of it. Each is shown by the device's allocation, with no window
+ * drawing the image, so only the mirror's own copy is in it. */
+void checkMirrorReleasesItsCpuTextures(
+    MetalPresentation& presentation, Harness& harness)
+{
+    id<MTLDevice> device = (__bridge id<MTLDevice>)presentation.device();
+    constexpr std::uint32_t bigWidth = 2048;
+    constexpr std::uint32_t bigHeight = 1152;
+    constexpr std::size_t oneTexture = 8U << 20;
+    TapRecorder recorder;
+    uml::gpu::setFrameTap(
+        &TapRecorder::sink,
+        &recorder,
+        {.maximumWidth = 64, .framesPerSecond = 60});
+    /* A CPU image the mirror has sent a frame of, in the colour given. */
+    const auto mirrored = [&](const Pixel& colour) {
+        if (presentation.framebuffer().width() != bigWidth) {
+            require(presentation.resize(bigWidth, bigHeight),
+                "the CPU mode did not change");
+        }
+        writeCpuFrame(presentation, colour);
+        require(recorder.await([&](const TapRecorder::Frame& frame) {
+            return frame.is(0.5, 0.5, colour);
+        }), "the mirror did not deliver the CPU framebuffer");
+        return device.currentAllocatedSize;
+    };
+    const auto gaveBack = [&](std::uint64_t held) {
+        return uml::testing::waitUntil([&] {
+            return device.currentAllocatedSize + oneTexture < held;
+        }, std::chrono::seconds(5));
+    };
+
+    auto held = mirrored(green);
+    require(accepted(harness.present({
+                .width = sourceWidth, .height = sourceHeight})),
+        "a native frame after a CPU frame was refused");
+    require(gaveBack(held),
+        "a native frame left the mirror's texture of the CPU image");
+    presentation.publishCpuFrame();
+
+    held = mirrored(blue);
+    require(presentation.resize(framebufferWidth, framebufferHeight),
+        "the CPU mode did not return");
+    /* At once: the mirror's next frame would replace a texture of the wrong
+     * size, but the mode's change itself owes the memory back. */
+    require(device.currentAllocatedSize + oneTexture < held,
+        "a new mode left the mirror's texture of the old CPU image");
+
+    held = mirrored(white);
+    uml::gpu::setFrameTap(nullptr, nullptr);
+    require(gaveBack(held),
+        "a mirror that stopped kept its texture of the CPU image");
+    require(presentation.resize(framebufferWidth, framebufferHeight),
+        "the CPU mode did not return");
+}
+
 constexpr std::uint32_t displayP3Colorimetry = 11;
 constexpr std::uint32_t bt2020RgbColorimetry = 9;
 constexpr std::uint32_t theatreP3Colorimetry = 12;
@@ -1553,6 +1612,7 @@ int run()
     require(presentation->setRotation(DisplayRotation::upright),
         "rotation did not return");
     checkFrameTapCpu(*presentation);
+    checkMirrorReleasesItsCpuTextures(*presentation, harness);
 
     /* Everything above was sRGB: the run has written no colour state, on the
      * glass or the mirror. */
