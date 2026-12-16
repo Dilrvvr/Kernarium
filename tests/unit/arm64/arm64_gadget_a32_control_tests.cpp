@@ -25,7 +25,10 @@
  *   the conversions, VMAX, VMIN, VADD, VSUB and VMUL run in whichever
  *   environment is native exactly when their operands allow it, with the
  *   value, flags and environment left checked against the host's own
- *   instruction under the matching FPCR;
+ *   instruction under the matching FPCR, and Advanced SIMD floating point
+ *   that follows a saturating instruction after an exit (which activates the
+ *   environment for its QC flag alone) still running under the Standard
+ *   value;
  * - that no gadget writes the callee-saved halves of V8-V15 (the corpus
  *   runner checks them around every case), and that every writeback of a
  *   VLD1 or VST1 copy moves the bytes and the base inside a page and across
@@ -1650,6 +1653,94 @@ void vmax_and_vmin_switch_the_environment_only_for_nan_and_denormal_operands()
 			}
 		}
 	}
+}
+
+/* A saturating Advanced SIMD instruction needs the native environment only
+ * for FPSR.QC, so when an exit left it inactive the instruction activates it
+ * under the guest's FPCR, and a32_fp_standard must say that: the byte an
+ * earlier run left behind means nothing while the environment is inactive. A
+ * run that begins at a saturating instruction, after an earlier run of
+ * Advanced SIMD floating point that ended in an exit, then runs Advanced SIMD
+ * floating point under the Standard FPSCR value all the same: it flushes a
+ * denormal, makes a NaN the default one and raises the flags it should, and
+ * a VFP instruction after it keeps the guest's FPCR. */
+void a_saturating_instruction_after_an_exit_leaves_the_guest_environment_recorded()
+{
+	constexpr std::uint32_t vqadd_s8_d9_d10_d11 = 0xf20a'901bU;
+	constexpr std::uint32_t vqabs_s8_d9_d11 = 0xf3b0'970bU;
+	constexpr std::uint32_t vadd_f32_d3_d4_d5 = 0xf204'3d05U;
+	constexpr std::uint32_t vmul_f32_d3_d4_d5 = 0xf304'3d15U;
+	constexpr std::uint32_t vmla_f32_d3_d4_d5 = 0xf204'3d15U;
+	constexpr std::uint32_t vceq_f32_d3_d4_d5 = 0xf204'3e05U;
+	constexpr std::uint32_t vmax_f32_d3_d4_d5 = 0xf204'3f05U;
+	constexpr std::uint32_t vceq_f32_d0_d1_d2 = 0xf201'0e02U; /* not a guarded one */
+	constexpr std::uint32_t fpsr_qc = 1U << 27;
+	struct Case {
+		std::uint32_t word;
+		std::uint32_t n, m;
+		std::uint32_t result;
+		std::uint32_t flags; /* IDC IOC of FPSR */
+	};
+	/* Under the guest's FPCR (no flush, no default NaN) each of these gives
+	 * the other result and raises no flag. */
+	const Case cases[] = {
+		{vadd_f32_d3_d4_d5, 0x0000'0001U, 0x0000'0001U, 0x0000'0000U, 0x80},
+		{vadd_f32_d3_d4_d5, 0x7fc0'1234U, 0x3f80'0000U, 0x7fc0'0000U, 0},
+		{vmul_f32_d3_d4_d5, 0x0000'0001U, 0x3f80'0000U, 0x0000'0000U, 0x80},
+		{vmla_f32_d3_d4_d5, 0x0000'0001U, 0x3f80'0000U, 0x0000'0000U, 0x80},
+		{vceq_f32_d3_d4_d5, 0x0000'0001U, 0x0000'0000U, 0xffff'ffffU, 0x80},
+		{vmax_f32_d3_d4_d5, 0x7fc0'1234U, 0x3f80'0000U, 0x7fc0'0000U, 0},
+	};
+	unsigned long generation = 2200;
+	unsigned failures = 0;
+	for (const auto &item : cases) {
+		for (const auto saturating : {vqadd_s8_d9_d10_d11, vqabs_s8_d9_d11}) {
+			/* False: a run that starts at the saturating instruction with
+			 * no earlier run (the byte has its initial value); true: one
+			 * that an earlier run of Advanced SIMD floating point, which
+			 * ended at its SVC, preceded. */
+			for (const bool after_an_exit : {false, true}) {
+				Guest guest{generation++};
+				guest.a32(0, {vceq_f32_d0_d1_d2, a::svc, saturating,
+					      item.word, v::vadd_f32_s8_s2_s4, a::svc});
+				auto cpu = a32_state();
+				set_d(cpu, 1, 0x0000'0001'0000'0001ULL);
+				set_d(cpu, 2, 0x0000'0001'0000'0001ULL);
+				set_d(cpu, 4, std::uint64_t{item.n} << 32 | item.n);
+				set_d(cpu, 5, std::uint64_t{item.m} << 32 | item.m);
+				set_d(cpu, 10, 0x7f7f'7f7f'7f7f'7f7fULL);
+				set_d(cpu, 11, 0x8081'0101'0101'0101ULL);
+				if (after_an_exit) {
+					require(guest.run(cpu).reason == ExitReason::system_call);
+					require(!cpu.gadget_fp_active);
+					/* The flush of the first run's sum is its own flag. */
+					cpu.fpsr = 0;
+				} else {
+					cpu.pc = aarch32::a32_key(code_base + 8);
+				}
+				require(guest.run(cpu).reason == ExitReason::system_call);
+				const auto result = get_d(cpu, 3);
+				/* S8, the low word of D4, kept its denormal: 1 + 1. */
+				const bool vfp_kept = static_cast<std::uint32_t>(get_d(cpu, 4)) == 2U;
+				const bool right = result == (std::uint64_t{item.result} << 32 | item.result) &&
+					(cpu.fpsr & 0x9fU) == item.flags &&
+					(cpu.fpsr & fpsr_qc) != 0 && vfp_kept;
+				if (!right) {
+					std::fprintf(stderr,
+						"%s: %08x on %08x and %08x after %08x gave %016llx, "
+						"fpsr %08x, VFP %s\n",
+						after_an_exit ? "after an exit" : "from the start",
+						item.word, item.n, item.m, saturating,
+						static_cast<unsigned long long>(result), cpu.fpsr,
+						vfp_kept ? "kept" : "flushed");
+					++failures;
+				}
+			}
+		}
+	}
+	require(failures == 0,
+		"Advanced SIMD floating point after a saturating instruction did "
+		"not run under the Standard FPSCR value");
 }
 
 /* The host's calling convention keeps the low halves of v8 to v15 across the
@@ -3422,6 +3513,7 @@ int main()
 	the_fp_environment_follows_the_instruction_kind();
 	conversions_to_and_from_integers_run_in_the_active_environment();
 	vmax_and_vmin_switch_the_environment_only_for_nan_and_denormal_operands();
+	a_saturating_instruction_after_an_exit_leaves_the_guest_environment_recorded();
 	gadgets_leave_the_callee_saved_vector_registers_alone();
 	add_sub_and_mul_run_in_the_active_environment_for_ordinary_operands();
 	structure_loads_and_stores_move_the_elements_and_write_back();
