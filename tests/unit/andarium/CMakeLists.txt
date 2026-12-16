@@ -98,6 +98,50 @@ uml_add_unit_test(NAME andarium-gamepad-protocol
     LABELS andarium
 )
 
+# The guest's fingerprint sensor (android/lineage-24/overlay/biometric): the
+# wire format against the golden frames that the proof's responder reads too
+# (the fixture's path is the test's argument, so the file has one copy) with
+# the protocol state that judges the host's frames, the record file and a power
+# cut at each of its operations, the sensor's decisions behind fakes, and the
+# worker thread that runs them.
+add_executable(uml_andarium_biometric_wire_tests biometric_wire_tests.cpp)
+target_include_directories(
+    uml_andarium_biometric_wire_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
+)
+uml_add_unit_test(NAME andarium-biometric-wire
+    COMMAND uml_andarium_biometric_wire_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/biometric-golden-frames.txt
+    LABELS andarium
+)
+
+add_executable(uml_andarium_biometric_store_tests biometric_store_tests.cpp)
+target_include_directories(
+    uml_andarium_biometric_store_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
+)
+uml_add_unit_test(NAME andarium-biometric-store
+    COMMAND uml_andarium_biometric_store_tests LABELS andarium
+)
+
+add_executable(uml_andarium_biometric_core_tests biometric_core_tests.cpp)
+target_include_directories(
+    uml_andarium_biometric_core_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
+)
+uml_add_unit_test(NAME andarium-biometric-core
+    COMMAND uml_andarium_biometric_core_tests LABELS andarium
+)
+
+add_executable(uml_andarium_biometric_worker_tests biometric_worker_tests.cpp)
+target_include_directories(
+    uml_andarium_biometric_worker_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
+)
+uml_add_unit_test(NAME andarium-biometric-worker
+    COMMAND uml_andarium_biometric_worker_tests LABELS andarium
+)
+
 # The guest's camera HAL (android/lineage-24/overlay/camera/hal): its copy of the
 # camera device's records and controls against the wire header, the IDs and
 # stream tables that a host's cameras become, how a request's settings become
