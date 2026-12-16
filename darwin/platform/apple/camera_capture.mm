@@ -261,10 +261,10 @@ struct Entry {
     // What discovery noted of the camera, for the session record (camera_presentation.hpp); the camera's anchor joins it
     // when the session is given one.
     CameraPresentation discovered;
-    // Whether the exposure the camera reports has settled after the guest changed it (exposure_control.hpp); written by the
-    // session's queue and the device's handlers, read by the frames' callback. A session makes its own, so that nothing
-    // of an earlier one (a handler that never came) holds the exposure of a later one.
-    std::shared_ptr<ExposureSettle> exposureSettle {std::make_shared<ExposureSettle>()};
+    // What the camera states of its exposure, and whether it has settled after the guest changed it (exposure_control.hpp);
+    // written by the session's queue and the device's handlers, read by the frames' callback and the photos'. A session
+    // makes its own, so that nothing of an earlier one (a handler that never came) holds the exposure of a later one.
+    std::shared_ptr<ExposureTracker> exposureTracker {std::make_shared<ExposureTracker>()};
 };
 
 [[maybe_unused]] BayerOrder bayerOrderOf(OSType format)
@@ -1039,7 +1039,7 @@ public:
         : entries_(entries), delegate_(delegate), state_(std::make_shared<SessionState>())
     {
         state_->session = this;
-        for (Entry& entry : entries_) entry.exposureSettle = std::make_shared<ExposureSettle>();
+        for (Entry& entry : entries_) entry.exposureTracker = std::make_shared<ExposureTracker>();
 #if TARGET_OS_IOS
         if (AVCaptureMultiCamSession.multiCamSupported) {
             session_ = [[AVCaptureMultiCamSession alloc] init];
@@ -1227,7 +1227,7 @@ public:
             endPressureWatch(running);
             refusals_.reset(camera);
             // The open of the camera is over: nothing of its exposure is waited for afterwards.
-            entries_[camera].exposureSettle->reset();
+            entries_[camera].exposureTracker->reset();
         });
     }
 
@@ -1335,67 +1335,78 @@ public:
         // Exposure. The point of interest comes first, as the focus's does: the device takes it up when the exposure
         // mode is set, so a tap that moves only the region must not set the mode ahead of the point. Nothing of it is
         // written, nor waited for, when the exposure is the one the device holds (a write of the torch or the zoom alone).
-        if (exposureChanged(running.settings, settings, running.applied, force)) each([&] {
+        // The mode and the bias are written apart: a lock that comes with a bias does not write the bias again, and a bias
+        // alone does not write the mode, so that neither undoes the other.
+        const bool modeChanges = exposureModeChanged(running.settings, settings, running.applied, force);
+        const bool biasChanges = exposureBiasChanged(running.settings, settings, running.applied, force);
+        if (modeChanges || biasChanges) each([&] {
             // A change of the exposure takes effect some frames later, and the frames before it show the old setting:
             // they are not reported converged (exposure_control.hpp). The device says where a bias or a manual exposure
             // applies from, on its own clock, which the handler converts to the capture's; a mode it takes without
-            // saying is given the time of a few frames. Each write has its own ticket, which only its answer settles.
-            const std::shared_ptr<ExposureSettle> settle = entry.exposureSettle;
+            // saying is given the time of a few frames. Each device call has its own ticket, which only its answer settles.
+            const std::shared_ptr<ExposureTracker> tracker = entry.exposureTracker;
             const std::shared_ptr<const void> from = deviceClockOf(running);
             const std::shared_ptr<const void> to = heldClock(session_.synchronizationClock);
-            // The device's answer to one write, which settles that write's ticket. It comes later, on the device's queue,
+            // The device's answer to one call, which settles that call's ticket. It comes later, on the device's queue,
             // when this function has returned: the block owns what it uses (ownedBlock), as a block that names the locals
             // of these lambdas would not.
-            const auto settledBy = [&](ExposureSettle::Ticket ticket) {
-                return uml::platform::apple::ownedBlock<CMTime>([settle, ticket, from, to](CMTime syncTime) {
-                    settle->reached(ticket, exposureSettledAt(syncTime, from.get(), to.get()));
+            const auto settledBy = [&](ExposureTracker::Ticket ticket) {
+                return uml::platform::apple::ownedBlock<CMTime>([tracker, ticket, from, to](CMTime syncTime) {
+                    tracker->reached(ticket, exposureSettledAt(syncTime, from.get(), to.get()));
                 });
             };
-            const auto expect = [&](auto&& call) {
-                const ExposureSettle::Ticket ticket = settle->written(settleNow());
+            const CameraExposureMode kind = settings.exposureMode == CameraExposureMode::manual && !info.manualExposure
+                ? CameraExposureMode::continuousAuto : settings.exposureMode;
+            bool begun = false;
+            const auto expect = [&](std::optional<ExposureReading> asked, auto&& call) {
+                if (!begun) {
+                    begun = true;
+                    tracker->begin(kind, settleNow(), asked);
+                }
+                const ExposureTracker::Ticket ticket = tracker->call();
                 @try {
                     call(ticket);
                 } @catch (NSException*) {
-                    settle->reached(ticket, 0);
+                    tracker->reached(ticket, 0);
                     @throw;
                 }
             };
-            if (settings.aeRegion && settings.aeRegion->weight > 0 && device.exposurePointOfInterestSupported)
-                device.exposurePointOfInterest = pointOf(*settings.aeRegion);
-            if (settings.exposureMode == CameraExposureMode::manual && info.manualExposure) {
-                // Within what the running format takes: a duration or sensitivity outside it raises.
-                AVCaptureDeviceFormat* format = device.activeFormat;
-                const auto manual = exposureWriteWithin(settings.exposureNanoseconds, float(settings.iso),
-                                                         {format.minExposureDuration.value, format.minExposureDuration.timescale},
-                                                         {format.maxExposureDuration.value, format.maxExposureDuration.timescale},
-                                                         format.minISO, format.maxISO);
-                if (manual) {
-                    expect([&](ExposureSettle::Ticket ticket) {
-                        [device setExposureModeCustomWithDuration:CMTimeMake(manual->duration.value, manual->duration.timescale)
-                                                              ISO:manual->iso
-                                                completionHandler:settledBy(ticket)];
+            if (modeChanges) {
+                if (settings.aeRegion && settings.aeRegion->weight > 0 && device.exposurePointOfInterestSupported)
+                    device.exposurePointOfInterest = pointOf(*settings.aeRegion);
+                if (settings.exposureMode == CameraExposureMode::manual && info.manualExposure) {
+                    // Within what the running format takes: a duration or sensitivity outside it raises.
+                    AVCaptureDeviceFormat* format = device.activeFormat;
+                    const auto manual = exposureWriteWithin(settings.exposureNanoseconds, float(settings.iso),
+                                                             {format.minExposureDuration.value, format.minExposureDuration.timescale},
+                                                             {format.maxExposureDuration.value, format.maxExposureDuration.timescale},
+                                                             format.minISO, format.maxISO);
+                    if (manual) {
+                        // What the guest sees of the frames from the sync time on, once the device holds it.
+                        expect(ExposureReading {exposureNanosecondsFloor(manual->duration), std::uint32_t(std::lround(manual->iso))},
+                               [&](ExposureTracker::Ticket ticket) {
+                                   [device setExposureModeCustomWithDuration:CMTimeMake(manual->duration.value, manual->duration.timescale)
+                                                                         ISO:manual->iso
+                                                           completionHandler:settledBy(ticket)];
+                               });
+                    }
+                } else if (settings.exposureMode == CameraExposureMode::locked) {
+                    if ([device isExposureModeSupported:AVCaptureExposureModeLocked]) {
+                        expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
+                            device.exposureMode = AVCaptureExposureModeLocked;
+                            tracker->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
+                        });
+                    }
+                } else if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
+                    expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
+                        device.exposureMode = AVCaptureExposureModeContinuousAutoExposure;
+                        tracker->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
                     });
-                    // What the guest sees of the frames from now on, once the device holds it.
-                    settle->asked(ExposureReading {exposureNanosecondsFloor(manual->duration), std::uint32_t(std::lround(manual->iso))});
                 }
-            } else if (settings.exposureMode == CameraExposureMode::locked) {
-                if ([device isExposureModeSupported:AVCaptureExposureModeLocked]) {
-                    expect([&](ExposureSettle::Ticket ticket) {
-                        device.exposureMode = AVCaptureExposureModeLocked;
-                        settle->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
-                    });
-                    settle->asked(std::nullopt);
-                }
-            } else if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
-                expect([&](ExposureSettle::Ticket ticket) {
-                    device.exposureMode = AVCaptureExposureModeContinuousAutoExposure;
-                    settle->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
-                });
-                settle->asked(std::nullopt);
             }
-            if (settings.exposureMode != CameraExposureMode::manual) {
+            if (biasChanges && settings.exposureMode != CameraExposureMode::manual) {
                 const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
-                expect([&](ExposureSettle::Ticket ticket) {
+                expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
                     [device setExposureTargetBias:bias completionHandler:settledBy(ticket)];
                 });
             }
@@ -1875,11 +1886,19 @@ public:
         if (!started) failStill(camera, token);
     }
 
+    // What the device holds of its exposure, read once: the reading, the mode it is in and whether it is adjusting.
+    struct DeviceExposureState {
+        ExposureReading reading;
+        CameraExposureMode mode {CameraExposureMode::continuousAuto};
+        bool adjusting {};
+    };
+
     // The device's own state now: its 3A states, white balance, zoom, lens and
     // frame duration, and what the preview exposes with. What a frame or a photo
     // exposed with is read from that frame or photo (`exposureOf`, the photo
-    // delegate).
-    CameraExposure deviceExposureOf(std::size_t camera) const
+    // delegate); `state`, when given, is the exposure state this one read, which the
+    // caller decides with, so that a frame or a photo is stated from one reading.
+    CameraExposure deviceExposureOf(std::size_t camera, DeviceExposureState* state = nullptr) const
     {
         const Entry& entry = entries_[camera];
         CameraExposure exposure;
@@ -1888,6 +1907,14 @@ public:
 #if TARGET_OS_IOS
         exposure.exposureNanoseconds = std::uint64_t(std::max(0.0, CMTimeGetSeconds(device.exposureDuration)) * 1e9);
         exposure.iso = std::uint32_t(device.ISO);
+        const AVCaptureExposureMode deviceMode = device.exposureMode;
+        const bool adjusting = device.adjustingExposure;
+        if (state != nullptr) {
+            state->reading = {exposure.exposureNanoseconds, exposure.iso};
+            state->mode = deviceMode == AVCaptureExposureModeCustom ? CameraExposureMode::manual
+                : (deviceMode == AVCaptureExposureModeLocked ? CameraExposureMode::locked : CameraExposureMode::continuousAuto);
+            state->adjusting = adjusting;
+        }
         const auto gains = device.deviceWhiteBalanceGains;
         exposure.whiteBalanceGains = {gains.redGain, gains.greenGain, gains.blueGain};
         @try {
@@ -1900,7 +1927,7 @@ public:
         } @catch (NSException*) {
         }
         exposure.lensPositionDioptres = dioptresOf(device.lensPosition, entry.info.minimumFocusDistanceMillimetres);
-        exposure.ae = controlState(device.adjustingExposure, device.exposureMode == AVCaptureExposureModeLocked);
+        exposure.ae = controlState(adjusting, deviceMode == AVCaptureExposureModeLocked);
         exposure.af = entry.info.autofocus
             ? controlState(device.adjustingFocus, device.focusMode == AVCaptureFocusModeLocked) : CameraControlState::inactive;
         exposure.awb = controlState(device.adjustingWhiteBalance, device.whiteBalanceMode == AVCaptureWhiteBalanceModeLocked);
@@ -1915,40 +1942,45 @@ public:
             ? std::uint64_t(CMTimeGetSeconds(duration) * 1e9) : 0;
 #endif
         (void)device;
+        (void)state;
         return exposure;
     }
 
-    // The exposure of a frame or a photo as the guest sees it (exposure_control.hpp): the device's exact reading where it
-    // states what the attachment states in the camera's standard steps; the exposure the guest set by hand as it set it,
-    // once the device holds it; a locked exposure as the one it locked at.
-    ExposureReading statedExposure(std::size_t camera, ExposureReading attachment, ExposureReading device) const
+    // The exposure of a photo as the guest sees it (ExposureTracker::resolvePhoto): the target in force when it was
+    // captured states it, and nothing of the target is changed. `photoAt` is the photo's own timestamp on the capture's
+    // clock; `state` the device's exposure state, read with the device's other readings (deviceExposureOf).
+    CameraExposure photoExposureOf(std::size_t camera, CameraExposure exposure, ExposureReading attachment,
+                                   std::optional<std::int64_t> photoAt, const DeviceExposureState& state) const
     {
 #if TARGET_OS_IOS
-        const Entry& held = entries_[camera];
-        const AVCaptureExposureMode mode = held.device.exposureMode;
-        std::optional<ExposureReading> asked;
-        if (mode == AVCaptureExposureModeCustom) asked = held.exposureSettle->asked();
-        ExposureReading shown = frameExposureOf(attachment, device, asked);
-        if (mode == AVCaptureExposureModeLocked) shown = held.exposureSettle->held(shown);
-        return shown;
+        ExposureFrameInput input;
+        if (photoAt && *photoAt >= 0) input.captureNanoseconds = std::uint64_t(*photoAt);
+        input.nowNanoseconds = settleNow();
+        input.attachment = attachment;
+        input.device = state.reading;
+        input.deviceMode = state.mode;
+        input.deviceAdjusting = state.adjusting;
+        input.frameDurationNanoseconds = exposure.frameDurationNanoseconds;
+        const ExposureDecision decision = entries_[camera].exposureTracker->resolvePhoto(input);
+        exposure.exposureNanoseconds = decision.reading.nanoseconds;
+        exposure.iso = decision.reading.iso;
+        exposure.ae = decision.ae;
+        exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
 #else
         (void)camera;
-        (void)device;
-        return attachment;
+        (void)photoAt;
+        (void)state;
+        exposure.exposureNanoseconds = attachment.nanoseconds;
+        exposure.iso = attachment.iso;
 #endif
+        return exposure;
     }
 
     CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample) const
     {
-        CameraExposure exposure = deviceExposureOf(camera);
+        DeviceExposureState state;
+        CameraExposure exposure = deviceExposureOf(camera, &state);
         ExposureReading attachment;
-#if TARGET_OS_IOS
-        // A frame the guest's last change of exposure has not reached is not converged (exposure_control.hpp).
-        if (exposure.ae == CameraControlState::converged)
-            if (const auto taken = nanosecondsOf(CMSampleBufferGetPresentationTimeStamp(sample));
-                taken && *taken >= 0 && entries_[camera].exposureSettle->searching(std::uint64_t(*taken), settleNow()))
-                exposure.ae = CameraControlState::searching;
-#endif
         // The sample's own Exif attachment states what the exposure used.
         if (auto* exif = static_cast<CFDictionaryRef>(CMGetAttachment(sample, kCGImagePropertyExifDictionary, nullptr))) {
             double time = 0;
@@ -1962,9 +1994,27 @@ public:
                     attachment.iso = std::uint32_t(iso);
             }
         }
-        const ExposureReading shown = statedExposure(camera, attachment, {exposure.exposureNanoseconds, exposure.iso});
-        exposure.exposureNanoseconds = shown.nanoseconds;
-        exposure.iso = shown.iso;
+#if TARGET_OS_IOS
+        // The frame is stated from the one reading of the device, the frame's own attachment and its timestamp, by the
+        // camera's tracker (exposure_control.hpp): what the guest set or locked, once the frames have reached it.
+        ExposureFrameInput input;
+        if (const auto taken = nanosecondsOf(CMSampleBufferGetPresentationTimeStamp(sample)); taken && *taken >= 0)
+            input.captureNanoseconds = std::uint64_t(*taken);
+        input.nowNanoseconds = settleNow();
+        input.attachment = attachment;
+        input.device = state.reading;
+        input.deviceMode = state.mode;
+        input.deviceAdjusting = state.adjusting;
+        input.frameDurationNanoseconds = exposure.frameDurationNanoseconds;
+        const ExposureDecision decision = entries_[camera].exposureTracker->resolveFrame(input);
+        exposure.exposureNanoseconds = decision.reading.nanoseconds;
+        exposure.iso = decision.reading.iso;
+        exposure.ae = decision.ae;
+        exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
+#else
+        exposure.exposureNanoseconds = attachment.nanoseconds;
+        exposure.iso = attachment.iso;
+#endif
         return exposure;
     }
 
@@ -3345,6 +3395,9 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
     // The Exif orientation (1 to 8) of the processed photo the output gave; zero for none.
     uint8_t _exifOrientation;
     uml::platform::DngExposureData _dng;
+    // When the photo was captured, on the session's clock (AVCapturePhoto.timestamp): the exposure in force then is the
+    // photo's, whatever the guest wrote after.
+    std::optional<std::int64_t> _capturedAt;
 }
 
 - (instancetype)initWithCamera:(size_t)camera
@@ -3391,6 +3444,7 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
         noteStillFailure(_result.failure, uml::platform::CameraStillStage::missingData);
         return;
     }
+    if (!_capturedAt) _capturedAt = uml::platform::nanosecondsOf(photo.timestamp);
     if (_turnHalf) {
         [self takeTurnedPhoto:photo];
         return;
@@ -3547,19 +3601,13 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
     // zoom and lens are read from the session now, at delivery: they are what it
     // reports then, not what they were at the exposure, and on macOS the session
     // reports none of them, so they keep their defaults.
+    uml::platform::AppleSession::DeviceExposureState deviceState;
     _result.exposure = uml::platform::stillExposureOf(
-        session->deviceExposureOf(_camera), haveJpegReadings ? _jpegReadings : _rawReadings, flashResolved, _dng);
-#if TARGET_OS_IOS
+        session->deviceExposureOf(_camera, &deviceState), haveJpegReadings ? _jpegReadings : _rawReadings, flashResolved, _dng);
     // The exposure of a photo the device took with an exposure it holds (set by hand or locked) is stated as the frames'
-    // of that exposure are; a photo the device exposed for itself keeps its own.
-    if (_result.exposure.exposureNanoseconds != 0 && _result.exposure.iso != 0) {
-        const auto device = session->deviceExposureOf(_camera);
-        const auto stated = session->statedExposure(_camera, {_result.exposure.exposureNanoseconds, _result.exposure.iso},
-                                                    {device.exposureNanoseconds, device.iso});
-        _result.exposure.exposureNanoseconds = stated.nanoseconds;
-        _result.exposure.iso = stated.iso;
-    }
-#endif
+    // of that exposure are, from the target in force at its capture; a photo the device exposed for itself keeps its own.
+    _result.exposure = session->photoExposureOf(
+        _camera, _result.exposure, {_result.exposure.exposureNanoseconds, _result.exposure.iso}, _capturedAt, deviceState);
     session->deliverStill(_camera, std::move(_result));
 }
 

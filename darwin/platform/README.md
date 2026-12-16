@@ -96,9 +96,12 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   (`still_exposure.hpp`), with missing or implausible values reported as zero.
   Each setting is written to the device alone, so one the device refuses costs
   no other; a camera states the sensitivity and exposure range of its anchor
-  format, and a manual exposure is brought within the running format's range;
-  frames before a changed exposure applies are reported searching
-  (`exposure_control.hpp`). The torch is lit at the brightest level the system
+  format, and a manual exposure is brought within the running format's range.
+  One tracker (`exposure_control.hpp`) states the exposure of the frames and
+  the photos: frames before a changed exposure applies are searching, a manual
+  exposure is the one asked from the frame it applies at, a lock holds the
+  exposure it settled at until the next write, and a photo is read from the
+  write it was captured under. The torch is lit at the brightest level the system
   allows and is reported fired while it is active.
 - **Interruptions and recovery.** System interruptions deliver events without
   stopping the session; system pressure caps frame rates (20 fps serious, 15 fps
