@@ -301,9 +301,12 @@ SPEECH_ANSWERS = {
     f"{SPEECH_PACKAGE}.SpeechVoiceDataActivity": "android.speech.tts.engine.CHECK_TTS_DATA",
     f"{SPEECH_PACKAGE}.SpeechSampleTextActivity": "android.speech.tts.engine.GET_SAMPLE_TEXT",
 }
-# The image has no Bluetooth: neither feature is declared, and the inherited product's exclusion file says so by
-# naming both as unavailable, which SystemConfig reads from etc/permissions.
+# The image has no Bluetooth: no file of etc/permissions or etc/sysconfig declares either feature as available
+# (BLUETOOTH_FEATURES), and the inherited product's exclusion file, which SystemConfig reads from etc/permissions,
+# names the classic one as unavailable. The base's file carries that one entry; the image declares no Low Energy
+# feature, so nothing needs a second entry to cancel it.
 BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
+BLUETOOTH_EXCLUDED_FEATURE = "android.hardware.bluetooth"
 BLUETOOTH_EXCLUSION_FILE = "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml"
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
@@ -5108,8 +5111,8 @@ def check_default_display_config(
 
 
 def check_bluetooth_exclusion(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
-    """The inherited exclusion file is there and names both Bluetooth features as unavailable: a file that
-    names one alone, or neither, leaves the other for any file that declares it."""
+    """The inherited exclusion file is there and names the classic Bluetooth feature as unavailable. The ban on
+    declaring either feature as available is check_hardware_features'."""
     info = infos.get(BLUETOOTH_EXCLUSION_FILE)
     if info is None or info.is_dir():
         fail(
@@ -5124,11 +5127,11 @@ def check_bluetooth_exclusion(archive: zipfile.ZipFile, infos: dict[str, zipfile
         for element in root.iter()
         if element.tag.rsplit("}", 1)[-1] == "unavailable-feature"
     }
-    for feature in BLUETOOTH_FEATURES:
-        if feature not in unavailable:
-            fail(
-                f"{BLUETOOTH_EXCLUSION_FILE} does not name {feature} as unavailable: {sorted(unavailable)}"
-            )
+    if BLUETOOTH_EXCLUDED_FEATURE not in unavailable:
+        fail(
+            f"{BLUETOOTH_EXCLUSION_FILE} does not name {BLUETOOTH_EXCLUDED_FEATURE} as unavailable: "
+            f"{sorted(unavailable)}"
+        )
 
 
 def check_sysconfig_has_no_bluetooth(

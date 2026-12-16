@@ -40,7 +40,9 @@ a guest bundle.
 
 Every series uses [`scripts/patch_series.py`](../../scripts/patch_series.py)
 and is identified by its final tree. Never edit generated patch files; amend
-clean topic branches and run the matching regenerator under `tools/`.
+clean topic branches and run the matching regenerator under `tools/`. No host
+test compiles the composer (`p0017`), so its hwc3 service is built for both
+ABIs on the build host before a colour change merges.
 
 ## Android product
 
@@ -86,18 +88,15 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   and carrying Google's certificate metadata present that certificate; no
   setting or API is exposed.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
-  Connected devices, Bluetooth (page, developer option, pairing, hearing, media
-  output), telephony, biometric, USB, hotspot, wireless display, and System
-  update; the fingerprint page appears only with the host's sensor
-  ([Fingerprint](#fingerprint)).
+  Connected devices, Bluetooth (pages and their search entries, developer
+  option, pairing, hearing devices, media output), telephony, biometric, USB,
+  hotspot, wireless display, and System update; the fingerprint page appears
+  only with the host's sensor ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
   Thread, face and iris biometrics, secure element, USB, Bluetooth, and Trusty;
   haptics, the fingerprint sensor, and cameras appear only when the host enables
   them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
-  Routes `p0007` and `p0009` still hold the topics that read an optional
-  Bluetooth permission directory and reset the Settings overrides it would
-  carry; the image ships no such directory.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
 
@@ -285,7 +284,11 @@ read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
 feature, the component override that enables the fingerprint settings page, and
 the overrides that turn off the Identity Check promotions). Any other SKU has no
 sensor, process, port, KeyMint service, or fingerprint setting, and starts as
-it does without this feature.
+it does without this feature. A recovery boot is never passed it, by either
+host (`kernarium::hostfeatures::forBoot`). A release whose image carries the HAL binary names
+the `biometric` boot option in its manifest, which is how the host application
+knows that the release has the sensor; Andarium offers Face ID in Android for
+no other release.
 
 The HAL stands in for hardware: one rear, strong sensor with ID 1, one template
 per user, interaction detect supported. The host application approves each

@@ -341,6 +341,10 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
     /// of the controller queue that began in an earlier count reads states
     /// from before that transition, and `drain` does not pass them on.
     private var epoch: UInt64 = 0
+    /// Who has the Home button (`GamepadHomeClaim`), under `lock`.
+    private var homeClaim = GamepadHomeClaim()
+    private var homePressed: (@Sendable () -> Void)?
+    private var controllersChanged: (@Sendable (Bool) -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var batteryTimer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "guest-game-controllers", qos: .userInteractive)
@@ -425,6 +429,30 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
     /// connected to again.
     func restart() { session.restart() }
 
+    /// The application claims Home for a question on its screen (or gives it
+    /// back): a press that begins while it is claimed is not the guest's, and
+    /// `pressed` is called on the main queue for it, once. A claim made with
+    /// no handler takes presses and tells nobody.
+    func claimHome(_ claimed: Bool, pressed: (@Sendable () -> Void)? = nil) {
+        lock.withLock {
+            homeClaim.setClaimed(claimed)
+            homePressed = claimed ? pressed : nil
+        }
+    }
+
+    /// Whether a controller is connected, said on the main queue whenever that changes.
+    func onControllersChanged(_ handler: (@Sendable (Bool) -> Void)?) {
+        lock.withLock { controllersChanged = handler }
+    }
+
+    var hasControllers: Bool { !table.isEmpty }
+
+    private func announceControllers() {
+        let handler = lock.withLock { controllersChanged }
+        let present = hasControllers
+        if let handler { DispatchQueue.main.async { handler(present) } }
+    }
+
     // MARK: Looking
 
     private func startLooking() {
@@ -479,6 +507,7 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         }
         log("controller \(id) connected: \(name), \(family)")
         scheduleBatteryReads()
+        announceControllers()
     }
 
     /// A controller is gone: its device, its input handler and its slot.
@@ -489,8 +518,10 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         // the controller next, or the host application might use it itself.
         if takesSystemGestures { Self.setSystemGestures(.enabled, on: controller) }
         session.disconnect(id: entry.id)
+        lock.withLock { homeClaim.forget(controller: entry.id) }
         log("controller \(entry.id) disconnected")
         if table.isEmpty { cancelBatteryReads() }
+        announceControllers()
     }
 
     /// What iOS does with the buttons it keeps for its own gestures on a
@@ -516,7 +547,9 @@ nonisolated final class GuestGameControllers: @unchecked Sendable {
         while let state = readState(live) {
             lock.withLock {
                 guard epoch == read else { return }
-                session.submit(state, for: id)
+                let routed = homeClaim.route(state, controller: id)
+                session.submit(routed.state, for: id)
+                if routed.pressed, let handler = homePressed { DispatchQueue.main.async(execute: handler) }
             }
         }
     }

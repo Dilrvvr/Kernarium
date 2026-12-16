@@ -965,10 +965,13 @@ struct KeyBarVolumeTests {
         volume.step(up: true)
         // The step, the read that follows it, and a read after each pause.
         for retry in 1...KeyBarVolume.readRetries {
+            if retry == KeyBarVolume.readRetries { await android.hold() }
             await letThePauseRunOut(rig)
-            await rig.arrives(2 + retry)
+            await rig.arrives(3 + retry)
         }
-        await rig.arrives(3 + KeyBarVolume.readRetries)
+        await rig.until { rig.time.sleeping == [KeyBarVolume.deadline] }
+        await android.letGo()
+        await rig.until { !rig.time.sleeping.contains(KeyBarVolume.deadline) }
         await rig.giveTurns()
         #expect(rig.time.sleeping.isEmpty, "no pause is waited for once the tries are used up")
         #expect(await android.commands.count == 3 + KeyBarVolume.readRetries)
@@ -1073,9 +1076,13 @@ struct KeyBarVolumeTests {
         volume.step(up: true)
         #expect(volume.shown?.level == 9)
         await android.letGo()
-        await rig.until { await android.isIdle(at: 11) && volume.shown?.level == 11 && !volume.isUnanswered }
+        await rig.until { await android.isIdle(at: 11) }
+        await rig.atRest(commands: 5)
         // The sentence said the step was not carried out; the level that the two came to is said once.
         #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 11, maximum: 15))])
+        #expect(volume.shown?.level == 11)
+        #expect(!volume.isUnanswered)
+        await android.letGo()
     }
 
     // MARK: The run is over

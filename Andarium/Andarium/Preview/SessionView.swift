@@ -114,6 +114,7 @@ struct SessionView: View {
                 case nil: SessionNoticesOverlay()
                 }
             }
+            .overlay { FaceIDOverlay() }
             .overlay {
                 if !model.keyBarShown {
                     SideKeysOverlay(
@@ -146,7 +147,9 @@ struct SessionView: View {
             } else {
                 switch screen {
                 case .home:
-                    if let mock = NoticeMockScreen.stored {
+                    if let faceID = FaceIDPreview.androidScreen {
+                        faceID.view
+                    } else if let mock = NoticeMockScreen.stored {
                         mock.view
                     } else {
                         GuestHomeScreen(onSearch: { withAnimation(.easeOut(duration: 0.2)) { screen = .search } })

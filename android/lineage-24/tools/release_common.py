@@ -226,13 +226,16 @@ SPEECH_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # The boot options a release may name, each with the target-files entry that makes
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
-# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc).
+# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc);
+# "biometric" is the fingerprint sensor's HAL, which runs only where the host passes
+# the biometric SKU (overlay/biometric).
 # "edges" is code of the framework and has no file of its own: the product marks an
 # image whose overlay manager takes the shape of the screen the host states at boot
 # (androidboot.kernarium.edges) with the system_ext property below.
 BOOT_OPTION_ENTRIES = {
     "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
     "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
+    "biometric": "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
 }
 BOOT_OPTION_PROPERTIES = {
     "edges": "ro.kernarium.display_edges_boot",
