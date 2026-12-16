@@ -501,6 +501,90 @@ void adjacent_accesses_through_one_base_share_a_probe() {
     require(words_of({0xa940'9825U, 0xf840'1027U}).second == 2);
 }
 
+/* A run holds ordinary accesses of one base and direction, and no ordered,
+ * atomic or block form. Between two ordinary accesses that would make a
+ * straddling run of 33 bytes or more (the run is the shared probe's only
+ * caller), such a word leaves no run and no member's call; beside them the
+ * two are the one run, and the word is neither a member nor a call. The
+ * access of the ordered or atomic form keeps its own check, which its
+ * helper completes. */
+void an_ordered_atomic_or_block_access_is_never_a_member_of_a_run() {
+    constexpr std::uint32_t load_a = 0xf940'0025U;   // ldr x5, [x1]
+    constexpr std::uint32_t load_b = 0xf940'1426U;   // ldr x6, [x1, #40]
+    constexpr std::uint32_t store_a = 0xf900'0025U;  // str x5, [x1]
+    constexpr std::uint32_t store_b = 0xf900'1426U;  // str x6, [x1, #40]
+    struct Row final {
+        const char* name;
+        std::uint32_t word;
+        bool store;
+    };
+    const std::array rows{
+        Row{"ldar x5, [x1]", 0xc8df'fc25U, false},
+        Row{"ldapr x5, [x1]", 0xf8bf'c025U, false},
+        Row{"ldapur x5, [x1]", 0xd940'0025U, false},
+        Row{"stlr x5, [x1]", 0xc89f'fc25U, true},
+        Row{"stlur x5, [x1]", 0xd900'0025U, true},
+        Row{"ldadd x2, x5, [x1]", 0xf822'0025U, false},
+        Row{"swp x2, x5, [x1]", 0xf822'8025U, false},
+        Row{"cas x2, x5, [x1]", 0xc8a2'7c25U, false},
+        Row{"dc zva, x1", 0xd50b'7421U, true},
+    };
+    /* The two ordinary accesses with nothing between them make a run. */
+    for (const bool store : {false, true}) {
+        const std::vector<std::uint32_t> words{store ? store_a : load_a, store ? store_b : load_b};
+        v2::UnitBuilder unit{unit_pc, words.size()};
+        v2::lower_unit(unit, words);
+        require(unit.ok() && unit.sites().size() == 3);
+        require(unit.sites()[0].run && unit.sites()[1].call && unit.sites()[2].call);
+    }
+    for (const auto& row : rows) {
+        const auto first = row.store ? store_a : load_a;
+        const auto last = row.store ? store_b : load_b;
+        for (const auto placement : {0U, 1U, 2U}) {
+            /* Between the two accesses, before them, or after them. */
+            std::vector<std::uint32_t> words;
+            if (placement == 1U)
+                words.push_back(row.word);
+            words.push_back(first);
+            if (placement == 0U)
+                words.push_back(row.word);
+            words.push_back(last);
+            if (placement == 2U)
+                words.push_back(row.word);
+            const auto length = v2::unit_length(words, false, 0);
+            require(length >= 2);
+            v2::UnitBuilder unit{unit_pc, length};
+            v2::lower_unit(unit, std::span<const std::uint32_t>{words.data(), length});
+            if (!unit.ok()) {
+                std::fprintf(stderr, "%s (%u) did not lower\n", row.name, placement);
+                require(false);
+            }
+            /* Between them the two accesses are no longer adjacent, and
+	     * there is no run; beside them they are one run, and the word of
+	     * the other form is neither its member nor a call of its own. */
+            std::size_t runs = 0;
+            std::size_t calls = 0;
+            for (const auto& site : unit.sites()) {
+                runs += site.run ? 1U : 0U;
+                calls += site.call ? 1U : 0U;
+            }
+            if (runs != (placement == 0U ? 0U : 1U) || calls != (placement == 0U ? 0U : 2U)) {
+                std::fprintf(
+                    stderr, "%s (%u): %zu runs and %zu calls\n", row.name, placement, runs, calls);
+                require(false);
+            }
+        }
+        /* The words that are a form of a memory access are not run members. */
+        if (const auto form = v2::decode_memory(row.word)) {
+            const std::array<v2::RunMember, 2> before{v2::RunMember{row.word, *form, 0},
+                v2::RunMember{row.store ? store_b : load_b,
+                    *v2::decode_memory(row.store ? store_b : load_b), 1}};
+            const std::array<v2::RunMember, 2> after{before[1], before[0]};
+            require(v2::run_length(before) == 1 && v2::run_length(after) == 1);
+        }
+    }
+}
+
 /* The room a cold lowering after a unit's last word leaves for what
  * finish() emits: its words, its fixups and the stub of every access. */
 /* A builder that runs out of words, fixups or records of stubs says so, and a
@@ -1877,6 +1961,7 @@ int main() {
     each_straddle_span_has_an_entry_of_the_thunk_of_its_own();
     a_straddle_member_is_no_stub_for_the_room_finish_needs();
     adjacent_accesses_through_one_base_share_a_probe();
+    an_ordered_atomic_or_block_access_is_never_a_member_of_a_run();
     a_unit_reports_the_room_that_finish_needs();
     a_builder_out_of_room_is_exhausted_and_a_refusal_is_not();
     an_exclusive_run_is_a_unit_of_its_own();
