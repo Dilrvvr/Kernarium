@@ -13,17 +13,22 @@ between is not slept on, and that console, network and device events of a busy
 guest are all handled soon.
 """
 
-__import__("sys").dont_write_bytecode = True
-
-from pathlib import Path
+import importlib.util
 import platform
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "kernel/common/tooling"))
-import kernel_series  # noqa: E402
+_SERIES_SPEC = importlib.util.spec_from_file_location(
+    "kernel_series", ROOT / "kernel/common/tooling/kernel_series.py"
+)
+assert _SERIES_SPEC is not None and _SERIES_SPEC.loader is not None
+kernel_series = importlib.util.module_from_spec(_SERIES_SPEC)
+sys.modules[_SERIES_SPEC.name] = kernel_series
+_SERIES_SPEC.loader.exec_module(kernel_series)
 
 # The sources, and the private headers they include. Several topics change them.
 SOURCES = ("irq", "time", "smp")
