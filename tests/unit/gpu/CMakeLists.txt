@@ -1512,6 +1512,7 @@ if(TARGET uml_gpu_display)
                 uml_gpu_display
                 "-framework AppKit"
                 "-framework CoreVideo"
+                "-framework IOSurface"
                 "-framework Metal"
                 "-framework MetalKit"
                 "-framework QuartzCore"

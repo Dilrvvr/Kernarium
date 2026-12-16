@@ -169,24 +169,53 @@ struct MetalPresentationState final :
     {
         {
             std::lock_guard lock(presentationMutex);
-            if (description != nullptr)
-                latestCpuColour = frameColour(*description);
-            if (fallbackTexture != nil) {
-                std::lock_guard framebufferLock(framebuffer);
-                if (!framebuffer.hasStorage()) {
-                    // A clear may be superseded by a native frame before
-                    // draw() sees it. Its obsolete texture goes now; Metal
-                    // retains any resource an in-flight draw still uses.
-                    fallbackTexture = nil;
-                }
-            }
-            latestTexture = nil;
-            latestIsCpu = true;
-            ++latestContentGeneration;
-            ++latestPresentationGeneration;
+            publishCpuFrameLocked(description);
         }
         markTapDirty();
         requestRedraw();
+    }
+
+    /* The framebuffer's pixels and their description are one frame: `write`
+     * changes the pixels, and answers whether it did, with the presentation's
+     * lock held, so that no draw, mirror frame or capture reads the new
+     * pixels under the old description or the old pixels under the new one.
+     * (The framebuffer's own lock is taken inside, as every reader does after
+     * this one.) */
+    [[nodiscard]] bool updateCpuFrame(
+        const FrameDescription& description,
+        const std::function<bool(ScanoutFramebuffer&)>& write)
+    {
+        {
+            /* An exception of `write` (a malformed guest update) leaves the
+             * frame as it was and goes to the caller. */
+            std::lock_guard lock(presentationMutex);
+            if (!write(framebuffer))
+                return false;
+            publishCpuFrameLocked(&description);
+        }
+        markTapDirty();
+        requestRedraw();
+        return true;
+    }
+
+    /* With presentationMutex held. */
+    void publishCpuFrameLocked(const FrameDescription* description) noexcept
+    {
+        if (description != nullptr)
+            latestCpuColour = frameColour(*description);
+        if (fallbackTexture != nil) {
+            std::lock_guard framebufferLock(framebuffer);
+            if (!framebuffer.hasStorage()) {
+                // A clear may be superseded by a native frame before
+                // draw() sees it. Its obsolete texture goes now; Metal
+                // retains any resource an in-flight draw still uses.
+                fallbackTexture = nil;
+            }
+        }
+        latestTexture = nil;
+        latestIsCpu = true;
+        ++latestContentGeneration;
+        ++latestPresentationGeneration;
     }
 
     /* The mirror (frame_tap.hpp): a second render of the latest guest
@@ -337,6 +366,54 @@ struct MetalPresentationState final :
         colourTapWrites.fetch_add(1, std::memory_order_relaxed);
     }
 
+    /* One of the two textures a mirror frame of the CPU framebuffer samples
+     * (tapCpuTexture): busy from the frame's upload until the GPU has
+     * finished it, so no other upload (another frame of the mirror) can
+     * change the pixels a frame was tagged for. At most two frames are in
+     * flight, so one is free. Freed when the frame is given up, or by the
+     * completion that took it over (handOver). */
+    struct TapSlot final {
+        explicit TapSlot(MetalPresentationState& owner) noexcept
+            : state(owner)
+        {
+        }
+        ~TapSlot()
+        {
+            if (index >= 0) {
+                state.tapCpuBusy[static_cast<std::size_t>(index)].store(
+                    false, std::memory_order_release);
+            }
+        }
+        TapSlot(const TapSlot&) = delete;
+        TapSlot& operator=(const TapSlot&) = delete;
+
+        [[nodiscard]] bool reserve() noexcept
+        {
+            for (std::size_t candidate = 0; candidate < state.tapCpuBusy.size();
+                 ++candidate) {
+                if (!state.tapCpuBusy[candidate].load(
+                        std::memory_order_acquire)) {
+                    state.tapCpuBusy[candidate].store(
+                        true, std::memory_order_relaxed);
+                    index = static_cast<int>(candidate);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /* The slot is the GPU's now; the completion frees it. */
+        [[nodiscard]] int handOver() noexcept
+        {
+            const int taken = index;
+            index = -1;
+            return taken;
+        }
+
+        MetalPresentationState& state;
+        int index {-1};
+    };
+
     void renderTapFrame(const FrameTapRegistry::Armed& armed) noexcept
     {
         /* The GPU finishes a copy long before the next is due; a backlog
@@ -350,13 +427,19 @@ struct MetalPresentationState final :
                 DisplaySize content {};
                 DisplayRotation rotation = DisplayRotation::upright;
                 FrameColour colour = FrameColour::srgb;
+                /* The slot of the framebuffer's pixels for this frame, kept
+                 * until the GPU is done with them. */
+                TapSlot slot {*this};
                 {
                     std::lock_guard lock(presentationMutex);
                     rotation = displayRotation;
                     if (latestIsCpu) {
                         sampling = framebufferSampling(
                             contentWidth, contentHeight);
-                        source = uploadFallbackLocked();
+                        if (!slot.reserve())
+                            return;
+                        source = uploadFramebufferLocked(
+                            tapCpuTexture[slot.index]);
                         colour = latestCpuColour;
                     } else {
                         sampling = latestSampling;
@@ -442,6 +525,7 @@ struct MetalPresentationState final :
                 tapInFlight.fetch_add(1, std::memory_order_acq_rel);
                 const auto generation = armed.generation;
                 auto state = shared_from_this();
+                const int heldSlot = slot.handOver();
                 [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
                     if (finished.status == MTLCommandBufferStatusCompleted) {
                         (void)FrameTapRegistry::instance().deliver(
@@ -449,6 +533,10 @@ struct MetalPresentationState final :
                     }
                     CVPixelBufferRelease(pixelBuffer);
                     CFRelease(cvTexture);
+                    if (heldSlot >= 0) {
+                        state->tapCpuBusy[static_cast<std::size_t>(heldSlot)]
+                            .store(false, std::memory_order_release);
+                    }
                     state->tapInFlight.fetch_sub(
                         1, std::memory_order_acq_rel);
                 }];
@@ -1009,6 +1097,10 @@ struct MetalPresentationState final :
                     contentHeight = height;
                     latestTexture = nil;
                     latestIsCpu = true;
+                    /* The new mode has no pixels and so no colour of its
+                     * own: the description of the frame before is not its,
+                     * and a reader of the blank frame sees sRGB. */
+                    latestCpuColour = FrameColour::srgb;
                     ++latestContentGeneration;
                     ++latestPresentationGeneration;
                 }
@@ -1106,23 +1198,33 @@ struct MetalPresentationState final :
      * keeps the framebuffer at contentWidth by contentHeight. */
     [[nodiscard]] id<MTLTexture> uploadFallbackLocked() noexcept
     {
+        return uploadFramebufferLocked(fallbackTexture);
+    }
+
+    /* The same into a texture of the caller's own. The window's draw has
+     * fallbackTexture, which one draw at a time reads; each frame of the
+     * mirror has a slot (tapCpuTexture) that nothing else writes while the
+     * GPU may still read it. */
+    [[nodiscard]] id<MTLTexture> uploadFramebufferLocked(
+        __strong id<MTLTexture>& texture) noexcept
+    {
         std::lock_guard framebufferLock(framebuffer);
         if (!framebuffer.hasStorage()) {
             /* Cleared: the pass's clear is the whole picture. The texture
              * goes with the storage, and the first draw after the next
              * write makes another. */
-            fallbackTexture = nil;
+            texture = nil;
             return nil;
         }
-        if (fallbackTexture == nil ||
-            fallbackTexture.width != framebuffer.width() ||
-            fallbackTexture.height != framebuffer.height()) {
+        if (texture == nil ||
+            texture.width != framebuffer.width() ||
+            texture.height != framebuffer.height()) {
             /* Made here, under the same locks as the upload, so that the
              * framebuffer and its texture stay one snapshot. Creating it
              * costs far less than the upload this thread makes anyway. */
-            fallbackTexture = makeFallbackTexture(
+            texture = makeFallbackTexture(
                 framebuffer.width(), framebuffer.height());
-            if (fallbackTexture == nil) {
+            if (texture == nil) {
                 if (!fallbackFailureReported.exchange(
                         true, std::memory_order_relaxed)) {
                     std::fputs(
@@ -1133,13 +1235,13 @@ struct MetalPresentationState final :
                 return nil;
             }
         }
-        [fallbackTexture
+        [texture
             replaceRegion:MTLRegionMake2D(
                 0, 0, framebuffer.width(), framebuffer.height())
             mipmapLevel:0
             withBytes:framebuffer.pixels().data()
             bytesPerRow:framebuffer.rowBytes()];
-        return fallbackTexture;
+        return texture;
     }
 
     /* Display P3 as the system names it: the colour space a P3 frame's layer
@@ -1154,21 +1256,34 @@ struct MetalPresentationState final :
     /* The glass shows a frame in the colour space it was drawn in. A sRGB
      * frame, and one of any description that is neither sRGB nor Display P3,
      * is drawn into the layer as it always was, with the colour space the
-     * layer came with (a view's is sRGB, a layer of our own has none); a
-     * Display P3 frame turns the layer's colour space to Display P3 and the
-     * system converts it for the screen the window is on, a P3 screen's own,
-     * or an sRGB screen's with the system's gamut mapping, so the host adds no
-     * pass. The first frame of another colour gives the layer back what it
-     * had. The space is the layer's, not the drawable's: the frame the layer
-     * still shows when the tag changes is shown once in the new space, which
-     * the next frame replaces. Called by the one draw that holds the
-     * presentation, before it presents its drawable. A run that has shown no
-     * Display P3 frame writes nothing and reads nothing from the layer. */
+     * layer came with (a view's layer is sRGB, as is any layer once its pixel
+     * format is set); a Display P3 frame turns the layer's colour space to
+     * Display P3 and the system converts it for the screen the window is on,
+     * a P3 screen's own, or an sRGB screen's with the system's gamut mapping,
+     * so the host adds no pass. The first frame of another colour gives the
+     * layer back what it had.
+     *
+     * A drawable takes the layer's colour space when it is acquired, and a
+     * later write to the layer leaves it as it was (the same on macOS and in
+     * the Simulator: the drawable's surface carries the colour space of the
+     * layer at `nextDrawable`/`currentDrawable`). So the tag is written
+     * before the drawable is asked for, and a frame that changes the colour
+     * is drawn into a drawable of its own colour with no synchronous present.
+     * `nil` is a blank frame (the first after a resize), which has no colour
+     * and leaves the layer as it is. Called by the one draw that holds the
+     * presentation. A run that has shown no Display P3 frame writes nothing
+     * and reads nothing from the layer. */
     void tagLayerColour(
-        MTKView* view, CAMetalLayer* layer, FrameColour colour) noexcept
+        MTKView* view,
+        CAMetalLayer* layer,
+        std::optional<FrameColour> colour) noexcept
     {
-        const bool wide = colour == FrameColour::displayP3;
-        if (!wide && !layerTaggedWide)
+        if (!colour)
+            return;
+        /* A presentation that has stopped no longer owns the layer. */
+        const bool wide = *colour == FrameColour::displayP3 &&
+            running.load(std::memory_order_relaxed);
+        if (!wide && !layerTaggedWide.load(std::memory_order_acquire))
             return;
         CAMetalLayer* target = layer;
         if (target == nil && view != nil &&
@@ -1177,12 +1292,14 @@ struct MetalPresentationState final :
         }
         if (target == nil)
             return;
+        std::lock_guard lock(layerMutex);
         CGColorSpaceRef current = target.colorspace;
         if (wide) {
             CGColorSpaceRef space = displayP3Space();
             if (space == nullptr)
                 return;
-            if (!layerTaggedWide || taggedLayer != target) {
+            if (!layerTaggedWide.load(std::memory_order_relaxed) ||
+                taggedLayer != target) {
                 /* What this layer shows other frames in, to give back. */
                 CGColorSpaceRelease(layerBaseSpace);
                 layerBaseSpace = CGColorSpaceRetain(current);
@@ -1194,13 +1311,21 @@ struct MetalPresentationState final :
                 target.colorspace = space;
                 colourLayerWrites.fetch_add(1, std::memory_order_relaxed);
             }
-            layerTaggedWide = true;
+            layerTaggedWide.store(true, std::memory_order_release);
             return;
         }
-        layerTaggedWide = false;
+        layerTaggedWide.store(false, std::memory_order_release);
         /* A layer this presentation never tagged is not its to write. */
         if (taggedLayer != target)
             return;
+        giveBackLayerColourLocked(target, current);
+    }
+
+    /* With layerMutex held: the colour space the layer had before the first
+     * Display P3 frame, unless it already has it. */
+    void giveBackLayerColourLocked(
+        CAMetalLayer* target, CGColorSpaceRef current) noexcept
+    {
         const bool same = current == layerBaseSpace ||
             (current != nullptr && layerBaseSpace != nullptr &&
                 CFEqual(current, layerBaseSpace));
@@ -1208,6 +1333,32 @@ struct MetalPresentationState final :
             target.colorspace = layerBaseSpace;
             colourLayerWrites.fetch_add(1, std::memory_order_relaxed);
         }
+    }
+
+    /* The presentation stops: a layer it turned Display P3 goes back to what
+     * it was, for whoever shows the next run in the same view. Runs where the
+     * layer belongs (the main thread for a view), so a caller of another
+     * thread books it there; the layer is a weak reference, and one that is
+     * gone needs nothing. Nothing is written for a run that never tagged. */
+    void restoreLayerColour() noexcept
+    {
+        if (!layerTaggedWide.load(std::memory_order_acquire))
+            return;
+        auto state = shared_from_this();
+        auto restore = ^{
+            std::lock_guard lock(state->layerMutex);
+            if (!state->layerTaggedWide.exchange(
+                    false, std::memory_order_acq_rel)) {
+                return;
+            }
+            CAMetalLayer* target = state->taggedLayer;
+            if (target != nil)
+                state->giveBackLayerColourLocked(target, target.colorspace);
+        };
+        if ([NSThread isMainThread])
+            restore();
+        else
+            dispatch_async(dispatch_get_main_queue(), restore);
     }
 
     /* Draws the newest frame into the next drawable of a view, or, with no
@@ -1229,7 +1380,7 @@ struct MetalPresentationState final :
             std::optional<ScanoutSampling> activeSampling;
             DisplayRotation activeRotation = DisplayRotation::upright;
             bool useCpu = false;
-            FrameColour activeColour = FrameColour::srgb;
+            std::optional<FrameColour> activeColour;
             std::uint32_t cpuWidth = 0;
             std::uint32_t cpuHeight = 0;
             id<MTLTexture> sourceTexture;
@@ -1247,33 +1398,44 @@ struct MetalPresentationState final :
                     presentationGeneration = latestPresentationGeneration;
                     activeRotation = displayRotation;
                     useCpu = latestIsCpu;
-                    activeColour = useCpu ?
-                        latestCpuColour :
-                        frameColour(latestScanout.description);
+                    if (!useCpu)
+                        activeColour = frameColour(latestScanout.description);
                     cpuWidth = contentWidth;
                     cpuHeight = contentHeight;
                     activeSampling = useCpu ?
                         framebufferSampling(cpuWidth, cpuHeight) :
                         std::optional<ScanoutSampling> {latestSampling};
-                    /* A CPU frame finds its texture below, once the
-                     * framebuffer is locked; it may have none. */
-                    sourceTexture = useCpu ? nil : latestTexture;
-                    if (!activeSampling || (!useCpu && sourceTexture == nil))
+                    if (!activeSampling)
                         return DrawResult::done;
+                    sourceTexture = useCpu ? nil : latestTexture;
+                    if (!useCpu && sourceTexture == nil)
+                        return DrawResult::done;
+                    /* Acquiring a drawable can block until the display
+                     * releases one, and this runs on the thread that owns the
+                     * user interface. Claim the frame first so a redraw with
+                     * nothing new to show never pays for it. If the waits of
+                     * this frame's draws used up its budget, the frame stays
+                     * owed and nothing asks the layer. */
+                    if (!(budget.allowanceFor(presentationGeneration) > 0.0)) {
+                        return DrawOutcome {
+                            DrawResult::unavailable, 0.0,
+                            presentationGeneration};
+                    }
+                    /* A CPU frame's pixels are taken with its colour, in the
+                     * one section that holds both. A frame with no pixels (the
+                     * first after a resize or a clear) shows the pass's clear
+                     * alone, has no colour, and leaves the layer's tag as it
+                     * is, so that it does not flip a wide display twice. */
+                    if (useCpu) {
+                        sourceTexture = uploadFallbackLocked();
+                        if (sourceTexture != nil)
+                            activeColour = latestCpuColour;
+                    }
                     presentationInFlight = true;
                 }
-                /* Acquiring a drawable can block until the display releases
-                 * one, and this runs on the thread that owns the user
-                 * interface. Claim the frame first so a redraw with nothing
-                 * new to show never pays for it. */
-                if (!(budget.allowanceFor(presentationGeneration) > 0.0)) {
-                    /* The waits of this frame's draws used up its budget:
-                     * the frame stays owed and nothing asks the layer. */
-                    std::lock_guard lock(presentationMutex);
-                    presentationInFlight = false;
-                    return DrawOutcome {
-                        DrawResult::unavailable, 0.0, presentationGeneration};
-                }
+                /* The drawable takes the layer's colour space as it asks
+                 * for it (tagLayerColour). */
+                tagLayerColour(view, layer, activeColour);
                 /* One request, which is the only thing timed. The view's
                  * render pass is made from the drawable it holds, so it asks
                  * for no other. */
@@ -1311,8 +1473,6 @@ struct MetalPresentationState final :
                          * generation. */
                         current = contentWidth == cpuWidth &&
                             contentHeight == cpuHeight;
-                        if (current)
-                            sourceTexture = uploadFallbackLocked();
                     }
                     if (!current) {
                         finishPresentation(
@@ -1372,7 +1532,6 @@ struct MetalPresentationState final :
                         viewport);
                 }
                 [encoder endEncoding];
-                tagLayerColour(view, layer, activeColour);
                 [buffer presentDrawable:drawable];
                 /* The device's Metal headers declare the drawable's presentation
                  * handler; the Simulator's do not. */
@@ -1559,6 +1718,10 @@ struct MetalPresentationState final :
     std::uint32_t tapPoolWidth {};
     std::uint32_t tapPoolHeight {};
     std::uint64_t tapFrames {};
+    /* The pixels of the CPU framebuffer for the mirror's frames in flight,
+     * one texture each (see TapSlot). */
+    std::array<id<MTLTexture>, 2> tapCpuTexture;
+    std::array<std::atomic_bool, 2> tapCpuBusy {};
     id<MTLTexture> fallbackTexture;
     id<MTLTexture> latestTexture;
     ScanoutSampling latestSampling;
@@ -1591,11 +1754,14 @@ struct MetalPresentationState final :
     std::uint32_t contentHeight;
     DisplayRotation displayRotation {DisplayRotation::upright};
     bool latestIsCpu {true};
-    /* The colour of the CPU frame the framebuffer holds. */
+    /* The colour of the CPU frame the framebuffer holds, which is the frame's
+     * only together with its pixels (updateCpuFrame). */
     FrameColour latestCpuColour {FrameColour::srgb};
-    /* Whether the layer was last tagged Display P3, for the draw that holds
-     * the presentation; the layer, and the colour space it had before. */
-    bool layerTaggedWide {};
+    /* Whether the layer was last tagged Display P3 (read first by every draw,
+     * so that a run of sRGB frames takes no lock); the layer, and the colour
+     * space it had before, under layerMutex. */
+    std::atomic_bool layerTaggedWide {};
+    std::mutex layerMutex;
     __weak CAMetalLayer* taggedLayer;
     CGColorSpaceRef layerBaseSpace {};
     bool presentationInFlight {};
@@ -1685,6 +1851,13 @@ void MetalPresentation::publishCpuFrame(
     state_->publishCpuFrame(&description);
 }
 
+bool MetalPresentation::updateCpuFrame(
+    const FrameDescription& description,
+    const std::function<bool(ScanoutFramebuffer&)>& write)
+{
+    return state_->updateCpuFrame(description, write);
+}
+
 PresentOutcome MetalPresentation::present(
     const MetalScanout& scanout) noexcept
 {
@@ -1739,6 +1912,7 @@ void MetalPresentation::shutdown() noexcept
         return;
     }
     state_->reportFinal();
+    state_->restoreLayerColour();
     state_->stopTap();
     state_->shutdownCapture();
     std::lock_guard lock(state_->callbackMutex);

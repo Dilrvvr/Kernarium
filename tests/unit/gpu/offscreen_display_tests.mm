@@ -401,6 +401,19 @@ void checkDisplayP3Capture(Display& display, id<MTLDevice> device)
 
     require(layerWrites(3),
         "the windowless layer was not tagged for a Display P3 CPU frame");
+
+    /* The self-test pattern is an sRGB picture, whatever frame came before
+     * it. */
+    display.fillSelfTestPattern();
+    DisplayCapture patternCapture;
+    const auto& pattern = capture(patternCapture);
+    require(pattern.status == uml::gpu::CaptureStatus::captured &&
+            pattern.encoding == uml::gpu::CaptureEncoding {} &&
+            !hasChunk(pattern.png, "iCCP") && hasChunk(pattern.png, "sRGB"),
+        "the self-test pattern after a Display P3 frame was not an sRGB "
+        "picture");
+    require(layerWrites(4),
+        "the windowless layer was not given back for the self-test pattern");
 }
 
 /* The mode produces a display of the guest's size that takes no input, opens

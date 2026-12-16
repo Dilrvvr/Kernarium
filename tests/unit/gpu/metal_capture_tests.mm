@@ -902,6 +902,21 @@ void checkEncodings(MetalPresentation& presentation, id<MTLDevice> device, bool 
                 refused->frame().pixels.empty(),
             "a CPU frame whose colour a file cannot state was captured");
     }
+    /* A new mode is blank: no pixels, and so no colour of its own. Its
+     * picture is the black the view shows, in sRGB, not the colour a file
+     * cannot state that the frame before it described. */
+    require(presentation.resize(80, 45, false), "no resize");
+    presentation.publishCpuFrame();
+    auto blank = capture(presentation, CaptureGeometry::presented, {64, 36}, "blank picture");
+    require(blank->status() == CaptureStatus::captured &&
+            blank->frame().encoding == srgbEncoding && isOnlyBlack(blank->frame(), 0, 0, 64, 36),
+        "the blank frame of a new mode kept the colour of the frame before it");
+    require(presentation.resize(framebufferWidth, framebufferHeight, false), "no resize back");
+    /* A frame of a new mode with a description of its own is that. */
+    writeCpuFrame(presentation, wideGrey, &p3);
+    cpu = capture(presentation, CaptureGeometry::scanout, {}, "P3 CPU scanout after a resize");
+    require(cpu->status() == CaptureStatus::captured && cpu->frame().encoding == displayP3Encoding,
+        "a Display P3 CPU frame after a resize was not captured as Display P3");
     /* Clearing is a frame of no description. */
     presentation.framebuffer().clear();
     presentation.publishCpuFrame(none);

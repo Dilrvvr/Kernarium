@@ -18,11 +18,13 @@
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +43,7 @@ using uml::gpu::FrameDescription;
 using uml::gpu::MetalPresentation;
 using uml::gpu::MetalScanout;
 using uml::gpu::PresentOutcome;
+using uml::gpu::ScanoutFramebuffer;
 
 /* A layer that belongs to no window, which keeps the drawable it hands out so
  * that a test can read back what was drawn into it. */
@@ -71,8 +74,12 @@ using uml::gpu::PresentOutcome;
 
 - (void)drawInMTKView:(MTKView*)view
 {
-    self.drawable = view.currentDrawable;
+    /* The presentation asks the view for its drawable itself, and this is
+     * the one it drew into (a view hands out the same drawable for the whole
+     * draw). Asking first would bind the drawable's colour space before the
+     * presentation could set the layer's. */
     self.presentation->draw((__bridge void*)view);
+    self.drawable = view.currentDrawable;
 }
 @end
 
@@ -138,10 +145,81 @@ id<MTLTexture> makeQuadrantTexture(
     return texture;
 }
 
+/* The colour space the system recorded on a drawable's surface when it
+ * handed the drawable out, as the number of its own property (-1: the
+ * surface says none). The number is never compared with a constant: the
+ * tests compare it with what a drawable of a layer of a known colour space
+ * carries (drawableTags), so they state nothing about how it is numbered. */
+[[nodiscard]] int surfaceColourSpace(id<MTLTexture> texture)
+{
+    IOSurfaceRef surface = texture.iosurface;
+    if (surface == nullptr)
+        return -1;
+    int number = -1;
+    CFTypeRef value =
+        IOSurfaceCopyValue(surface, CFSTR("IOSurfaceColorSpace"));
+    if (value != nullptr) {
+        if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+            CFNumberGetValue(
+                static_cast<CFNumberRef>(value), kCFNumberIntType, &number);
+        }
+        CFRelease(value);
+    }
+    return number;
+}
+
+/* What a drawable of a layer in `space` carries: one handed out by a layer
+ * of its own, set before the drawable is asked for. */
+[[nodiscard]] int surfaceColourSpaceOf(
+    id<MTLDevice> device, CGColorSpaceRef space)
+{
+    CAMetalLayer* scratch = [CAMetalLayer layer];
+    scratch.device = device;
+    scratch.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    scratch.framebufferOnly = NO;
+    scratch.drawableSize = CGSizeMake(8, 8);
+    scratch.colorspace = space;
+    id<CAMetalDrawable> drawable = [scratch nextDrawable];
+    return drawable == nil ? -1 : surfaceColourSpace(drawable.texture);
+}
+
+/* The two tags a frame's drawable can carry here: the layer's own colour
+ * space (`base`) and Display P3. A host whose surfaces say nothing, or the
+ * same for both, cannot show which frame a drawable was drawn for, and the
+ * checks that read the tags are skipped with a note. */
+struct DrawableTags {
+    int base {-1};
+    int displayP3 {-1};
+
+    [[nodiscard]] bool distinguishes() const
+    {
+        return base != -1 && displayP3 != -1 && base != displayP3;
+    }
+};
+
+[[nodiscard]] DrawableTags drawableTags(
+    id<MTLDevice> device, CGColorSpaceRef base)
+{
+    CGColorSpaceRef displayP3 =
+        CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+    require(displayP3 != nullptr, "the system has no Display P3");
+    const DrawableTags tags {
+        .base = surfaceColourSpaceOf(device, base),
+        .displayP3 = surfaceColourSpaceOf(device, displayP3)};
+    CFRelease(displayP3);
+    if (!tags.distinguishes()) {
+        std::fputs(
+            "metal-presentation: no drawable tag distinguishes Display P3 "
+            "here; the tag checks are skipped\n",
+            stderr);
+    }
+    return tags;
+}
+
 class Harness final {
 public:
     Harness(MetalPresentation& presentation, id<MTLTexture> source)
-        : presentation_(presentation)
+        : presentation_(&presentation)
         , source_(source)
     {
         id<MTLDevice> device =
@@ -172,6 +250,32 @@ public:
 
     void useSource(id<MTLTexture> source) { source_ = source; }
 
+    /* The same view for another presentation, as a window's view is for the
+     * next run. */
+    void rebind(MetalPresentation& presentation)
+    {
+        presentation_ = &presentation;
+        delegate_.presentation = &presentation;
+        id<MTLDevice> device =
+            (__bridge id<MTLDevice>)presentation.device();
+        queue_ = [device newCommandQueue];
+    }
+
+    /* One draw of the view, with no wait for the frame to complete. */
+    void drawOnce()
+    {
+        delegate_.drawable = nil;
+        [view_ draw];
+    }
+
+    /* The drawable the last draw drew into, whose surface carries the colour
+     * space the layer had when it was handed out (-1: it says none). */
+    [[nodiscard]] int drawableSpace() const
+    {
+        return delegate_.drawable == nil ?
+            -1 : surfaceColourSpace(delegate_.drawable.texture);
+    }
+
     [[nodiscard]] PresentOutcome present(MetalScanout scanout)
     {
         scanout.texture = (__bridge void*)source_;
@@ -181,7 +285,7 @@ public:
             sourceHeight : scanout.sourceHeight;
         scanout.damageWidth = scanout.width;
         scanout.damageHeight = scanout.height;
-        return presentation_.present(scanout);
+        return presentation_->present(scanout);
     }
 
     /* Draws the newest frame and returns the drawable's pixels, or nothing
@@ -190,7 +294,7 @@ public:
      * completes. */
     [[nodiscard]] bool draw(std::vector<std::uint8_t>& pixels)
     {
-        const auto target = presentation_.statistics().presentedFrames + 1;
+        const auto target = presentation_->statistics().presentedFrames + 1;
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (std::chrono::steady_clock::now() < deadline) {
@@ -200,11 +304,11 @@ public:
                 return false;
             const auto frameDeadline = std::chrono::steady_clock::now() +
                 std::chrono::seconds(1);
-            while (presentation_.statistics().presentedFrames < target &&
+            while (presentation_->statistics().presentedFrames < target &&
                    std::chrono::steady_clock::now() < frameDeadline) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            if (presentation_.statistics().presentedFrames >= target) {
+            if (presentation_->statistics().presentedFrames >= target) {
                 readBack(delegate_.drawable.texture, pixels);
                 return true;
             }
@@ -224,7 +328,7 @@ private:
             framebufferWidth * 4U);
     }
 
-    MetalPresentation& presentation_;
+    MetalPresentation* presentation_;
     id<MTLTexture> source_;
     id<MTLCommandQueue> queue_;
     MTKView* view_;
@@ -795,6 +899,8 @@ void checkColourGlass(
     CGColorSpaceRef original = layer.colorspace;
     require(original != nullptr, "the view's layer came with no colour space");
     CFRetain(original);
+    const auto tags = drawableTags(
+        (__bridge id<MTLDevice>)presentation.device(), original);
     const auto writes = [&] {
         return presentation.statistics().colourLayerWrites;
     };
@@ -805,11 +911,20 @@ void checkColourGlass(
         require(showsWideCodes(pixels),
             "a described frame's codes changed on the way to the drawable");
     };
+    /* The layer, and the drawable the frame was drawn into: the colour space
+     * is the one of the frame itself, also on the frame that changes it (a
+     * drawable takes the layer's colour space as it is handed out). */
     const auto expect = [&](bool tagged, std::uint64_t written,
                             const char* message) {
         require(layerHolds(layer, tagged ? displayP3 : original) &&
                 writes() == written,
             message);
+        if (tags.distinguishes()) {
+            require(harness.drawableSpace() ==
+                    (tagged ? tags.displayP3 : tags.base),
+                "a frame was drawn into a drawable of another frame's "
+                "colour space");
+        }
     };
 
     show({});
@@ -913,6 +1028,13 @@ void checkColourLayer(MetalPresentation& presentation, Harness& harness)
     CGColorSpaceRef original = layer.colorspace;
     require(original != nullptr, "a new layer came with no colour space");
     CFRetain(original);
+    const auto tags = drawableTags(device, original);
+    /* The drawable the layer handed out for the last frame. */
+    const auto drawnAs = [&](bool wide) {
+        return !tags.distinguishes() ||
+            surfaceColourSpace(layer.lastDrawable.texture) ==
+            (wide ? tags.displayP3 : tags.base);
+    };
     const auto written = presentation.statistics().colourLayerWrites;
     const auto show = [&](const FrameDescription& description) {
         require(accepted(harness.present(scanoutDescribed(description))),
@@ -923,19 +1045,26 @@ void checkColourLayer(MetalPresentation& presentation, Harness& harness)
     };
         show({});
     require(layerHolds(layer, original) &&
-            presentation.statistics().colourLayerWrites == written,
+            presentation.statistics().colourLayerWrites == written &&
+            drawnAs(false),
         "an sRGB frame wrote a windowless layer");
     show(describedAs(displayP3Colorimetry));
     require(layerHolds(layer, displayP3) &&
             presentation.statistics().colourLayerWrites == written + 1,
         "a Display P3 frame did not tag a windowless layer");
+    require(drawnAs(true),
+        "a Display P3 frame was drawn into a drawable of the frame before's "
+        "colour space");
     show(describedAs(displayP3Colorimetry));
-    require(presentation.statistics().colourLayerWrites == written + 1,
+    require(presentation.statistics().colourLayerWrites == written + 1 &&
+            drawnAs(true),
         "a Display P3 frame tagged a windowless layer twice");
     show(describedAs(bt2020RgbColorimetry));
     require(layerHolds(layer, original) &&
             presentation.statistics().colourLayerWrites == written + 2,
         "a BT.2020 frame left a windowless layer tagged");
+    require(drawnAs(false),
+        "a BT.2020 frame was drawn into a Display P3 drawable");
     CFRelease(original);
     CFRelease(displayP3);
 }
@@ -1022,11 +1151,296 @@ void checkColourTap(MetalPresentation& presentation, Harness& harness)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
+    /* A new mode's first frame has no pixels and no description: it is not
+     * the Display P3 frame before it, so it is delivered untagged. (A black
+     * frame is neither of the colours the check below reads.) */
+    writeCpuFrame(presentation, wideGreen, &p3);
+    require(recorder.await([](const TapRecorder::Frame& frame) {
+        return frame.tag == TapRecorder::Tag::displayP3 &&
+            frame.is(0.5, 0.5, wideGreen);
+    }), "the mirror did not tag a Display P3 CPU frame before a resize");
+    {
+        std::lock_guard lock(recorder.mutex);
+        recorder.tagsExpected = false;
+    }
+    require(presentation.resize(framebufferWidth / 2, framebufferHeight / 2),
+        "the CPU framebuffer did not take a new mode");
+    presentation.publishCpuFrame();
+    require(recorder.await([](const TapRecorder::Frame& frame) {
+        return frame.tag == TapRecorder::Tag::none &&
+            frame.is(0.5, 0.5, black);
+    }, std::chrono::seconds(20)),
+        "the mirror's blank frame of a new mode carried the colour of the "
+        "frame before");
+    require(presentation.resize(framebufferWidth, framebufferHeight),
+        "the CPU framebuffer did not return to its mode");
+
     uml::gpu::setFrameTap(nullptr, nullptr);
     std::lock_guard lock(recorder.mutex);
     require(recorder.tagged != 0, "the mirror tagged no frame");
     require(recorder.inconsistent == 0,
         "a mirrored frame carried the tags of another description");
+}
+
+/* A frame with no pixels (the first of a new mode, or of a cleared display)
+ * is no colour: it leaves a layer that a Display P3 frame turned as it is, so
+ * that a wide display is not turned twice around a frame that shows only the
+ * clear, and the next frame of Display P3 finds the layer ready. */
+void checkBlankFrames(
+    MetalPresentation& presentation,
+    Harness& harness,
+    std::vector<std::uint8_t>& pixels)
+{
+    CGColorSpaceRef displayP3 =
+        CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+    CAMetalLayer* layer = harness.layer();
+    const auto p3 = describedAs(displayP3Colorimetry);
+    const auto showP3 = [&] {
+        require(accepted(harness.present(scanoutDescribed(p3))),
+            "a Display P3 scanout was refused");
+        require(harness.draw(pixels) && showsWideCodes(pixels),
+            "a Display P3 frame was not drawn");
+    };
+    showP3();
+    require(layerHolds(layer, displayP3),
+        "a Display P3 frame did not tag the layer");
+    const auto written = presentation.statistics().colourLayerWrites;
+
+    require(presentation.resize(framebufferWidth / 2, framebufferHeight / 2),
+        "the CPU framebuffer did not take a new mode");
+    presentation.publishCpuFrame();
+    require(harness.draw(pixels) && allOf(pixels, black),
+        "the first frame of a new mode was not black");
+    require(layerHolds(layer, displayP3) &&
+            presentation.statistics().colourLayerWrites == written,
+        "a blank frame turned a Display P3 layer back");
+    showP3();
+    require(layerHolds(layer, displayP3) &&
+            presentation.statistics().colourLayerWrites == written,
+        "a Display P3 frame after a blank frame wrote the layer again");
+
+    /* A clear is the same, and the description of a cleared display is
+     * sRGB's: the frame after it, a Display P3 one, tags the layer again. */
+    presentation.framebuffer().clear();
+    presentation.publishCpuFrame();
+    require(harness.draw(pixels) && allOf(pixels, black),
+        "a cleared display was not black");
+    require(layerHolds(layer, displayP3) &&
+            presentation.statistics().colourLayerWrites == written,
+        "a blank frame after a clear turned a Display P3 layer back");
+
+    /* An sRGB layer is not turned by a blank frame either. */
+    require(accepted(harness.present(scanoutDescribed({}))),
+        "an sRGB scanout was refused");
+    require(harness.draw(pixels) && showsWideCodes(pixels),
+        "an sRGB frame was not drawn");
+    require(!layerHolds(layer, displayP3) &&
+            presentation.statistics().colourLayerWrites == written + 1,
+        "an sRGB frame did not give the layer back");
+    require(presentation.resize(framebufferWidth, framebufferHeight),
+        "the CPU framebuffer did not return to its mode");
+    presentation.publishCpuFrame();
+    require(harness.draw(pixels) && allOf(pixels, black),
+        "the first frame of the old mode was not black");
+    require(!layerHolds(layer, displayP3) &&
+            presentation.statistics().colourLayerWrites == written + 1,
+        "a blank frame turned an sRGB layer");
+    CFRelease(displayP3);
+}
+
+/* Runs the main thread's loop, which a block booked there needs, until
+ * `done` holds. */
+[[nodiscard]] bool pumpMainUntil(const std::function<bool()>& done)
+{
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    }
+    return true;
+}
+
+/* A window's view outlives the presentation that drew into it: the next run
+ * (the same app's next guest) draws into the same layer. A presentation that
+ * stops gives the layer back what it had, from whatever thread stops it, so
+ * that the next run starts from the view's own colour space and takes the one
+ * it finds for its own base. */
+void checkShutdownGivesTheLayerBack()
+{
+    auto first = std::make_unique<MetalPresentation>(
+        framebufferWidth, framebufferHeight);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)first->device();
+    const Quadrants wide {wideOrange, wideGreen, wideBlue, wideGrey};
+    Harness harness {*first, makeQuadrantTexture(device, wide)};
+    CAMetalLayer* layer = harness.layer();
+    CGColorSpaceRef original = layer.colorspace;
+    require(original != nullptr, "the view's layer came with no colour space");
+    CFRetain(original);
+    CGColorSpaceRef displayP3 =
+        CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+    const auto tags = drawableTags(device, original);
+    std::vector<std::uint8_t> pixels;
+    const auto show = [&](const FrameDescription& description) {
+        require(accepted(harness.present(scanoutDescribed(description))),
+            "a described scanout was refused");
+        if (!harness.draw(pixels)) {
+            std::fputs(
+                "metal-presentation: skipped the view reuse checks: no "
+                "offscreen drawable\n",
+                stderr);
+            std::_Exit(skipped);
+        }
+        require(showsWideCodes(pixels),
+            "a described frame's codes changed on the way to the drawable");
+    };
+
+    show(describedAs(displayP3Colorimetry));
+    require(layerHolds(layer, displayP3),
+        "a Display P3 frame did not tag the view's layer");
+    first->shutdown();
+    require(layerHolds(layer, original),
+        "a presentation that stopped left the view's layer Display P3");
+
+    /* The same view for the next run, which starts from what it came with:
+     * an sRGB frame writes nothing and its drawable is sRGB. */
+    auto second = std::make_unique<MetalPresentation>(
+        framebufferWidth, framebufferHeight);
+    harness.rebind(*second);
+    harness.useSource(makeQuadrantTexture(
+        (__bridge id<MTLDevice>)second->device(), wide));
+    show(describedAs(0));
+    require(layerHolds(layer, original) &&
+            second->statistics().colourLayerWrites == 0,
+        "an sRGB frame of the next run found the layer Display P3");
+    require(!tags.distinguishes() || harness.drawableSpace() == tags.base,
+        "an sRGB frame of the next run was drawn into a Display P3 drawable");
+
+    /* And stopped from another thread: the layer is restored where it
+     * belongs, the main thread, whose loop this test runs. */
+    show(describedAs(displayP3Colorimetry));
+    require(layerHolds(layer, displayP3),
+        "a Display P3 frame of the next run did not tag the layer");
+    std::thread([&] { second->shutdown(); }).join();
+    require(pumpMainUntil([&] { return layerHolds(layer, original); }),
+        "a presentation stopped from another thread left the layer Display P3");
+    CFRelease(original);
+    CFRelease(displayP3);
+}
+
+/* A guest that repaints its framebuffer while the window draws it and the
+ * mirror copies it: each of the frames the two show is one frame of the
+ * guest, its pixels with its own description, never the pixels of one and
+ * the colour of the next. The frames alternate between Display P3 orange and
+ * sRGB blue, each in its own description, on a framebuffer big enough for a
+ * copy to take a while; the window's drawable and the mirror's buffer each say
+ * which they were drawn for (the colour space of the surface, the tags of
+ * the buffer) and the corner says which frame they hold. */
+void checkConcurrentCpuFrames()
+{
+    constexpr std::uint32_t bigWidth = 1920;
+    constexpr std::uint32_t bigHeight = 1080;
+    MetalPresentation presentation(bigWidth, bigHeight);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)presentation.device();
+    Harness harness {presentation, makeQuadrantTexture(device)};
+    const auto tags = drawableTags(device, harness.layer().colorspace);
+    const auto orange =
+        uml::gpu::testing::solidImage(wideOrange, bigWidth, bigHeight);
+    const auto blue =
+        uml::gpu::testing::solidImage(wideBlue, bigWidth, bigHeight);
+    const auto p3 = describedAs(displayP3Colorimetry);
+    const FrameDescription none {};
+    const auto update = [&](bool wide) {
+        const auto& image = wide ? orange : blue;
+        require(presentation.updateCpuFrame(
+                    wide ? p3 : none,
+                    [&](ScanoutFramebuffer& framebuffer) {
+                        const auto written = framebuffer.update(
+                            image,
+                            bigWidth,
+                            bigHeight,
+                            static_cast<std::size_t>(bigWidth) * 4U,
+                            uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm,
+                            0,
+                            0,
+                            0,
+                            0,
+                            bigWidth,
+                            bigHeight);
+                        return written.width != 0 && written.height != 0;
+                    }),
+            "the CPU framebuffer refused a whole-mode update");
+    };
+    update(false);
+
+    TapRecorder recorder;
+    recorder.tagsExpected = true;
+    uml::gpu::setFrameTap(
+        &TapRecorder::sink,
+        &recorder,
+        {.maximumWidth = 64, .framesPerSecond = 60});
+    std::atomic_bool stop {false};
+    std::thread writer([&] {
+        bool wide = false;
+        while (!stop.load(std::memory_order_acquire)) {
+            wide = !wide;
+            update(wide);
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+    });
+
+    std::vector<std::uint8_t> pixels;
+    std::uint64_t drawn = 0;
+    std::uint64_t drawnWide = 0;
+    std::uint64_t drawnPlain = 0;
+    std::uint64_t inconsistent = 0;
+    const auto nearTo = [&](const Pixel& expected) {
+        const auto* pixel = &pixels[(9 * framebufferWidth + 16) * 4];
+        for (std::size_t channel = 0; channel < expected.size(); ++channel) {
+            const int difference = static_cast<int>(pixel[channel]) -
+                static_cast<int>(expected[channel]);
+            if (difference < -3 || difference > 3)
+                return false;
+        }
+        return true;
+    };
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!harness.draw(pixels))
+            break;
+        ++drawn;
+        const bool wide = nearTo(wideOrange);
+        const bool plain = nearTo(wideBlue);
+        drawnWide += wide ? 1U : 0U;
+        drawnPlain += plain ? 1U : 0U;
+        if (tags.distinguishes()) {
+            const int space = harness.drawableSpace();
+            if (!(wide && space == tags.displayP3) &&
+                !(plain && space == tags.base)) {
+                ++inconsistent;
+            }
+        }
+    }
+    stop.store(true, std::memory_order_release);
+    writer.join();
+    uml::gpu::setFrameTap(nullptr, nullptr);
+
+    require(drawn >= 20 && drawnWide != 0 && drawnPlain != 0,
+        "the window drew too few frames of the guest's alternating colours");
+    require(inconsistent == 0,
+        "a frame of the window was drawn for another description than its "
+        "pixels");
+    std::lock_guard lock(recorder.mutex);
+    require(recorder.count >= 20 && recorder.tagged != 0 &&
+            recorder.tagged < recorder.count,
+        "the mirror delivered too few frames of the guest's alternating "
+        "colours");
+    require(recorder.inconsistent == 0,
+        "a mirrored frame carried the tags of another description than its "
+        "pixels");
+    presentation.shutdown();
 }
 
 int run()
@@ -1149,10 +1563,16 @@ int run()
     harness.useSource(makeQuadrantTexture(
         device, {wideOrange, wideGreen, wideBlue, wideGrey}));
     checkColourGlass(*presentation, harness, pixels);
+    checkBlankFrames(*presentation, harness, pixels);
     checkColourLayer(*presentation, harness);
     checkColourTap(*presentation, harness);
 
+    /* The presentations below are each the only one with a mirror to
+     * feed. */
     presentation->shutdown();
+    presentation.reset();
+    checkShutdownGivesTheLayerBack();
+    checkConcurrentCpuFrames();
     return EXIT_SUCCESS;
 }
 
