@@ -1818,6 +1818,43 @@ class DesktopSessionWatch(unittest.TestCase):
                 self.EARLIER["kernarium-return-to-gaming"],
             )
 
+    def test_the_text_of_the_other_earlier_launcher_is_not_a_launchers_own(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            self.desktop_with(
+                path,
+                {"kernarium-return-to-gaming": self.EARLIER["kernarium-bazaar"]},
+            )
+            self.run_to_the_end(path, marker=True)
+            self.assertEqual(
+                (path / "Desktop/kernarium-return-to-gaming.desktop").read_text(),
+                self.EARLIER["kernarium-bazaar"],
+            )
+
+    def test_only_a_regular_file_is_read_and_a_copy_that_cannot_be_moved_leaves_nothing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Desktop").mkdir()
+            os.mkfifo(path / "Desktop/kernarium-bazaar.desktop")
+            process = self.run_to_the_end(path, marker=True)
+            self.assertEqual(process.returncode, 3, "a pipe on the name does not stop the session")
+            self.assertTrue(
+                stat.S_ISFIFO((path / "Desktop/kernarium-bazaar.desktop").lstat().st_mode)
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            self.desktop_with(path, self.EARLIER)
+            process = self.run_to_the_end(path, marker=True, programs={"mv": "#!/bin/sh\nexit 1\n"})
+            self.assertEqual(process.returncode, 3)
+            self.assertEqual(
+                self.launchers(path),
+                ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
+                "no staged copy is left behind",
+            )
+            self.assertIn("was not refreshed", process.stderr.read())
+
     def test_a_launcher_that_is_current_is_left_alone_and_a_deleted_one_stays_deleted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -2011,6 +2048,7 @@ class BazaarIcon(unittest.TestCase):
         installed: bool,
         network: bool,
         install_ok: bool,
+        silent: bool = False,
         free_kb: int = 20_000_000,
         mounted: bool = True,
         bind_ok: bool = True,
@@ -2042,7 +2080,8 @@ class BazaarIcon(unittest.TestCase):
                     f'    info) echo seen >> "{home}/seen-info"; '
                     f'[ "{int(finished_by_holder)}" = 1 ] && [ "$(wc -l < "{home}/seen-info")" -gt 2 ] && exit 0; '
                     f"exit {info_ok} ;;\n"
-                    f'    install) echo "Installing org.example"; echo "error: Failed to install: no space"; exit {0 if install_ok else 1} ;;\n'
+                    f"    install) {'' if silent else 'echo Installing org.example; echo error: Failed to install: no space; '}"
+                    f"exit {0 if install_ok else 1} ;;\n"
                     f'    run) if ( : >&9 ) 2>/dev/null; then echo "the lock is still held by the store" >> "$LOG"; fi\n'
                     f'        echo $(( $(cat "{clock}") + {run_seconds} )) > "{clock}"; exit {run_status} ;;\n'
                     "esac\n"
@@ -2348,6 +2387,7 @@ class DesktopWords(unittest.TestCase):
             ("zh_SG.UTF-8", "zh_CN.UTF-8"),
             ("zh_TW", "zh_TW.UTF-8"),
             ("zh_HK.UTF-8", "zh_TW.UTF-8"),
+            ("zh_MO", "zh_TW.UTF-8"),
         ):
             with self.subTest(lang=lang):
                 self.assertEqual(self.words(lang), self.words(same))
@@ -2488,6 +2528,13 @@ class DesktopWords(unittest.TestCase):
                 )
                 self.assertIn(
                     f"kdialog --title Bazaar --error {words['MSG_BAZAAR_FAILED']}error: Failed to install: no space",
+                    self.dialogs(lines),
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False, network=True, install_ok=False, silent=True, lang=lang
+                )
+                self.assertIn(
+                    f"kdialog --title Bazaar --error {words['MSG_BAZAAR_FAILED']}{words['MSG_BAZAAR_TRY_LATER']}",
                     self.dialogs(lines),
                 )
                 _, lines = icon.run_bazaar(
