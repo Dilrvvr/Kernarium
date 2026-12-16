@@ -29,6 +29,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import biometric_guest as guests  # noqa: E402
 import biometric_parsers as parsers  # noqa: E402
+import host_probe  # noqa: E402
 
 PASS, FAIL, BLOCKED = "PASS", "FAIL", "BLOCKED"
 
@@ -1226,6 +1227,188 @@ def stage_linkcut(session: guests.Session, checks: Checks) -> None:
     )
 
 
+# ---- faceid
+
+
+def wait_for_held(session: guests.Session, host: host_probe.ProbeHandle, what: str) -> int:
+    """The number of the request the person leaves alone, once the sensor has asked."""
+    deadline = time.monotonic() + SCAN_SECONDS
+    while host.status().get("held") is None:
+        session.g.alive()
+        if time.monotonic() > deadline:
+            raise parsers.Failure(f"the sensor sent no AUTH request for {what}")
+        time.sleep(0.5)
+    return int(host.status()["held"])
+
+
+def finish_open_prompt(guest: guests.Guest, command_id: str) -> guests.PromptOutcome:
+    """Cancels a prompt that is still open and returns how it ended."""
+    if guests.PromptOutcome(guest.events(command_id)).outcome == "open":
+        guest.broadcast("cancelprompt")
+    return guests.PromptOutcome(
+        guest.wait_for(
+            command_id,
+            "the prompt ending",
+            CANCEL_SECONDS,
+            lambda events: guests.PromptOutcome(events).outcome != "open",
+        )
+    )
+
+
+def refused_scan(
+    session: guests.Session, host: host_probe.ProbeHandle, checks: Checks, name: str, why: str
+) -> list[dict]:
+    """One scan the host must not match: the prompt gives no key output, and the host's answers hold no match."""
+    mark = host.mark()
+    outcome = scan_prompt(session, "bio-peruse-aes", "encrypt", cancel_ms=8000, seconds=60)
+    answers = host.events(mark, "answer")
+    checks.expect(
+        f"{name}-no-key",
+        outcome.outcome != "succeeded" and outcome.crypto is None,
+        f"no key output ({why})",
+        f"{why}: prompt {outcome.outcome}, crypto {outcome.crypto}",
+    )
+    checks.expect(
+        f"{name}-no-match",
+        bool(answers) and all(answer.get("result") != "match" for answer in answers),
+        f"the host answered {[answer.get('result') for answer in answers]} ({why})",
+        f"{why}: the host answered {[answer.get('result') for answer in answers]}",
+    )
+    return answers
+
+
+def stage_faceid(session: guests.Session, checks: Checks) -> None:
+    """The application's own host code against the real sensor: what a person's tap and iOS's yes do, and every way a
+    scan must not be matched. Run with --host-probe; the last step retires the pairing, so it ends the run's use of the
+    enrolment."""
+    host = session.r
+    if not isinstance(host, host_probe.ProbeHandle):
+        raise guests.Blocked("this stage plays the application's host code: run with --host-probe")
+    prepare(session, sensor=True)
+    guest = session.g
+    ensure_enrolled(session, checks)
+    make_keys(guest, checks, [("bio-peruse-aes", "aes", "biometric", 0)], "")
+    reauthenticate(session)
+
+    # A person's tap and iOS's yes: the sensor's scan is matched, and only because the tag it holds is the
+    # application's own.
+    host.scenario(default="match")
+    mark = host.mark()
+    done = scan_prompt(session, "bio-peruse-aes", "encrypt")
+    checks.expect(
+        "tap-and-yes",
+        done.outcome == "succeeded" and parsers.key_worked(done.crypto or {}),
+        "a scan the person taps and iOS accepts opens the app's key",
+        f"prompt {done.outcome}, {key_line(done.crypto) if done.crypto else 'no crypto result'}",
+    )
+    verified = host.events(mark, "answer", result="match", tag_ok=True)
+    checks.expect(
+        "own-tag",
+        bool(verified) and bool(host.events(mark, "control", shown=True, kind="auth")),
+        f"the control showed and {len(verified)} AUTH answers followed a tag that is the application's own",
+        f"answers {host.events(mark, 'answer')}",
+    )
+
+    # Nobody taps: a request is shown and nothing is answered; the app's cancel ends it and reaches the host.
+    host.scenario(default="hold")
+    mark = host.mark()
+    command_id = guest.prompt("bio-peruse-aes", "encrypt", "biometric", wait=False)
+    assert isinstance(command_id, str)
+    held = wait_for_held(session, host, "the scan nobody taps")
+    time.sleep(4)
+    checks.expect(
+        "no-tap-no-scan",
+        not host.events(mark, "answer") and host.status().get("held") == held,
+        f"request {held} stayed unanswered while the control waited for a person",
+        f"the host answered {host.events(mark, 'answer')}",
+    )
+    ended = finish_open_prompt(guest, command_id)
+    checks.expect(
+        "left-to-the-sensor",
+        ended.crypto is None and bool(host.events(mark, "cancel", n=held)),
+        f"the app's cancel withdrew request {held} and nothing matched",
+        f"prompt {ended.outcome}, cancels {host.events(mark, 'cancel')}",
+    )
+
+    # A miss, then the sensor asks again at once and the next tap is a match.
+    host.scenario(default="hold", queue=["miss", "match"])
+    mark = host.mark()
+    retried = scan_prompt(session, "bio-peruse-aes", "encrypt")
+    results = [answer.get("result") for answer in host.events(mark, "answer")]
+    checks.expect(
+        "miss-then-match",
+        retried.outcome == "succeeded" and retried.failed_scans >= 1 and results[:2] == ["miss", "match"],
+        f"the first scan was rejected and the next opened the key (answers {results})",
+        f"prompt {retried.outcome}, rejected {retried.failed_scans}, answers {results}",
+    )
+
+    # The person closes the control: the sensor hears a cancel, nothing opens.
+    host.scenario(default="hold", queue=["cancel"])
+    mark = host.mark()
+    closed = scan_prompt(session, "bio-peruse-aes", "encrypt", cancel_ms=8000, seconds=60)
+    results = [answer.get("result") for answer in host.events(mark, "answer")]
+    checks.expect(
+        "person-cancel",
+        closed.outcome != "succeeded" and closed.crypto is None and results[:1] == ["cancel"],
+        f"the person's close was answered cancel and no key opened (prompt {closed.outcome})",
+        f"prompt {closed.outcome}, crypto {closed.crypto}, answers {results}",
+    )
+
+    # The application is not in front when the request comes: it is answered unavailable at once.
+    host.scenario(default="hold", queue=["unavailable"])
+    refused_scan(session, host, checks, "not-in-front", "the application was not in front")
+
+    # Changed faces make the old tag worthless; the person is told, and the same faces again work again.
+    host.scenario(default="match")
+    host.domain_change()
+    mark = host.mark()
+    refused_scan(session, host, checks, "changed-faces", "the device's faces are not the setup's")
+    checks.expect(
+        "faces-changed-said",
+        bool(host.events(mark, "faces-changed")),
+        "the application raised faces changed",
+        "the application did not raise faces changed",
+    )
+    host.domain_restore()
+    again = scan_prompt(session, "bio-peruse-aes", "encrypt")
+    checks.expect(
+        "faces-restored",
+        again.outcome == "succeeded" and parsers.key_worked(again.crypto or {}),
+        "with the setup's faces again the same tag works",
+        f"prompt {again.outcome}",
+        control=True,
+    )
+
+    # Another virtual machine (a copy, a backup restored, an import) must not answer with this one's tag. The sensor
+    # takes one connection per boot, so each machine is the application's for a restart of Android.
+    def restarted() -> None:
+        session.reboot(connect=True)
+        ensure_unlocked(session)
+        session.g.foreground_probe()
+        host.scenario(default="match")
+
+    host.machine("another-machine")
+    restarted()
+    refused_scan(session, host, checks, "another-machine", "the tag is another machine's")
+
+    # The machine is its own again, and a restart of Android: the machine connects again and the same tag still opens
+    # the key.
+    host.machine("probe-machine")
+    restarted()
+    mark = host.mark()
+    rebooted = scan_prompt(session, "bio-peruse-aes", "encrypt")
+    checks.expect(
+        "after-reboot",
+        rebooted.outcome == "succeeded" and bool(host.events(mark, "answer", result="match", tag_ok=True)),
+        "with the machine's own pairing after a restart the link is made again and the same tag works",
+        f"prompt {rebooted.outcome}, answers {host.events(mark, 'answer')}",
+    )
+
+    # Erase or delete: the generation is retired and the tag the guest still holds is worth nothing.
+    host.retire()
+    refused_scan(session, host, checks, "retired", "the machine's generation is retired")
+
+
 # ---- refusals
 
 
@@ -2381,6 +2564,11 @@ STAGES = (
         "users",
         stage_users,
         "the owner's scan opens the owner's scan-only key before another user exists",
+    ),
+    Stage(
+        "faceid",
+        stage_faceid,
+        "a scan with the setup's faces again, after a changed face and another machine's tag were refused",
     ),
     Stage("sigill", stage_sigill, "a sample SIGILL tombstone line the scanner must find"),
 )

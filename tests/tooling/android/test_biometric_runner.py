@@ -40,6 +40,7 @@ import biometric_guest as guests  # noqa: E402
 import biometric_parsers as parsers  # noqa: E402
 import biometric_stages as stages  # noqa: E402
 import biometric_wire as wire  # noqa: E402
+import host_probe  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "run_android_biometric", HOST / "run_android_biometric.py"
@@ -1045,6 +1046,95 @@ class ResponderHandleTests(unittest.TestCase):
         self.assertGreaterEqual(seconds, 0)
         self.assertEqual(wire.decode(served[0], wire.HOST).kind, wire.READY)
         self.assertEqual([e["ev"] for e in handle.events(0)][:3], ["connect", "hello", "ready"])
+
+
+FAKE_PROBE = """#!{python}
+import json, sys
+boots = 0
+def say(**fields):
+    print(json.dumps(fields), flush=True)
+say(ev="started", t=0.0)
+for line in sys.stdin:
+    words = line.split()
+    if words[0] == "scenario":
+        say(ev="scenario", default=words[1], queued=len(words[2].split(",")) if len(words) > 2 else 0, t=0.1)
+    elif words[0] == "boot":
+        boots += 1
+        say(ev="boot", port=int(words[1]), t=0.2)
+        if boots == 1 and {refuse_first}:
+            say(ev="connect", link=1, t=0.3)
+            say(ev="closed", reason="closed-before-hello", t=0.3)
+        else:
+            say(ev="connect", link=boots, t=0.3)
+            say(ev="hello", t=0.3)
+            say(ev="ready", t=0.3)
+            say(ev="request", n=7, kind="auth", outcome="hold", queued=0, user=0, template=1, t=0.4)
+    elif words[0] == "drop":
+        say(ev="closed", reason="peer-closed", t=0.5)
+    elif words[0] == "quit":
+        say(ev="quit", t=0.6)
+        break
+"""
+
+
+class ProbeHandleTests(unittest.TestCase):
+    """The application's own host code as the runner holds it: a process that takes commands and prints JSON lines in
+    the phone stand-in's shapes. The probe itself is a Swift tool; these use a script that speaks its protocol."""
+
+    def handle(self, refuse_first: bool = False) -> host_probe.ProbeHandle:
+        directory = tempfile.TemporaryDirectory(prefix="bio")
+        self.addCleanup(directory.cleanup)
+        script = Path(directory.name) / "andarium-faceid-probe"
+        script.write_text(FAKE_PROBE.format(python=sys.executable, refuse_first=refuse_first))
+        script.chmod(0o755)
+        handle = host_probe.ProbeHandle(Path(directory.name), script)
+        self.addCleanup(handle.stop)
+        return handle
+
+    def test_a_connect_makes_the_link_and_the_status_reads_the_log(self) -> None:
+        handle = self.handle()
+        handle.scenario(default="hold", queue=["miss", "match"])
+        self.assertEqual(handle.current, ("hold", ["miss", "match"]))
+        self.assertEqual(handle.events(0, "scenario")[0]["queued"], 2)
+        self.assertEqual(handle.status()["links"], 0)
+        self.assertGreaterEqual(handle.connect(4242, 10), 0)
+        self.assertEqual(handle.events(0, "boot")[0]["port"], 4242)
+        status = handle.status()
+        self.assertEqual(status["links"], 1)
+        self.assertTrue(status["connected"] and status["ready"])
+        self.assertIsNone(status["ended"])
+        self.assertEqual((status["held"], status["last_request"]), (7, 7))
+        mark = handle.mark()
+        handle.drop()
+        handle.wait_event(mark, "closed", 10)
+        status = handle.status()
+        self.assertEqual(status["ended"], "peer-closed")
+        self.assertFalse(status["connected"] or status["ready"])
+        self.assertIsNone(status["held"])
+
+    def test_a_forward_that_closed_before_hello_is_asked_again(self) -> None:
+        handle = self.handle(refuse_first=True)
+        handle.connect(4242, 30)
+        self.assertEqual(len(handle.events(0, "boot")), 2)
+        self.assertTrue(handle.status()["ready"])
+
+    def test_an_outcome_nobody_can_play_is_refused_and_the_log_is_kept_in_the_run_directory(self) -> None:
+        handle = self.handle()
+        for outcome in ("timeout", "bogus"):
+            with self.subTest(outcome), self.assertRaises(parsers.Failure):
+                handle.scenario(default=outcome)
+        handle.scenario(default="match")
+        self.assertEqual(
+            [json.loads(line)["ev"] for line in handle.log_path.read_text().splitlines()],
+            ["started", "scenario"],
+        )
+
+    def test_a_probe_that_has_exited_ends_a_wait_and_the_stop_leaves_no_process(self) -> None:
+        handle = self.handle()
+        handle.stop()
+        self.assertIsNotNone(handle.process.poll())
+        with self.assertRaises(parsers.Failure):
+            handle.wait_event(0, "ready", 5)
 
 
 class RecordingGuest(guests.Guest):

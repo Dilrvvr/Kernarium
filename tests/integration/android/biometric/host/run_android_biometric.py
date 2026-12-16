@@ -38,6 +38,10 @@ The stages, in this order:
   the lock-out of the next scan;
 - users: a second user and a work profile: the owner's scan opens the owner's key and nobody else's, a work profile with
   the parent's lock reads the parent's enrolment, and the users it made are removed;
+- faceid: with --host-probe, the application's own host code against the sensor: a person's tap and iOS's yes, a
+  request nobody taps, a miss and its retry, the person's close, an application not in front, changed faces, another
+  virtual machine's tag, a restart of Android, and a retired pairing; the last step ends the run's use of the
+  enrolment;
 - sigill: the kernel and process logs and the launcher's logs hold no illegal instruction.
 
 An illegal instruction in a log, or a launcher that dies of SIGILL, fails the run at once.
@@ -47,6 +51,7 @@ APK. The responder runs on threads of the runner's own process.
 
 usage: run_android_biometric.py --release DIR --probe-apk AndariumBiometricProbe.apk [--emulator uml-darwin-android17]
        [--sku none|haptics|biometric|haptics_biometric] [--engine gadgets|jit] [--stages pin,enrol,prompt]
+       [--host-probe andarium-faceid-probe]
        [--instance DIR] [--result-json FILE] [--log-dir DIR]
 """
 
@@ -164,6 +169,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-responder", action="store_true", help="the host is absent: no responder is started"
     )
     parser.add_argument(
+        "--host-probe",
+        type=pathlib.Path,
+        help="andarium-faceid-probe (swift build --product andarium-faceid-probe in Andarium/AndariumCore): the "
+        "application's own host code answers the sensor instead of the phone stand-in",
+    )
+    parser.add_argument(
         "--connect-seconds",
         type=float,
         default=120.0,
@@ -210,6 +221,10 @@ def check_options(options: argparse.Namespace) -> str | None:
         return "--release is required and must be an installed release directory"
     if not options.probe_apk or not options.probe_apk.is_file():
         return "--probe-apk is required and must be the built application"
+    if options.host_probe and not options.host_probe.is_file():
+        return "--host-probe must be the built andarium-faceid-probe"
+    if options.host_probe and options.no_responder:
+        return "--host-probe and --no-responder name opposite hosts"
     if options.boots < 1:
         return "--boots must be at least 1: a boot-time run with no boot measures nothing"
     if options.timed_seconds < 10:
