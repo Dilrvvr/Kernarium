@@ -19,10 +19,10 @@ image.
  1 file changed, 14 insertions(+)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 6a396bbf19391e34c6e015ab8a021eef7d22852e..f33007e2fa3a416857880e3285f659747c8523d6 100644
+index 5b324ff6dcb722ee8de08231563b2673b110c9fc..b7e17f58196a5488696c9cf9d15c2c3dfecc2f9d 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -2810,6 +2810,20 @@ int vrend_create_sampler_view(struct vrend_context *ctx,
+@@ -2812,6 +2812,20 @@ int vrend_create_sampler_view(struct vrend_context *ctx,
        view->u.tex.last_layer = (val0 >> 16) & 0xffff;
        view->u.tex.first_level = val1 & 0xff;
        view->u.tex.last_level = (val1 >> 8) & 0xff;
