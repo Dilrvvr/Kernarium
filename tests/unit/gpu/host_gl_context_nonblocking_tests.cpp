@@ -298,7 +298,10 @@ void switchesDoNotWaitForTheCompile(Rig& rig)
     glFinish();
 
     constexpr unsigned draws = 4;
-    constexpr unsigned rounds = 25;
+    // Each round queues one batch behind the compile on the first context:
+    // more than the eight a queue of ten holds, fewer than the twenty-two a
+    // queue of 24 holds.
+    constexpr unsigned rounds = 16;
     for (unsigned count = 0; count < draws; ++count)
         draw.queue();
     glFlush();
