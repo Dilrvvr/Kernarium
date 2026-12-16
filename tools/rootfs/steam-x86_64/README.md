@@ -257,8 +257,9 @@ package contents are trusted as the pinned day's packages installed them.
   language, time zone, network and update), the supervisor adds the client's
   test mode, the only way the client shows them on this platform, and records
   the end of the pages on the data disk (`~/.local/state/kernarium/first-start`)
-  when the client's web helper log says they are complete; a disk that holds
-  a signed-in client skips the pages. The image is no factory image
+  when the client's web helper log says they are complete, and starts the
+  client again without the test mode, as the client's own restart keeps it. A
+  disk that holds a signed-in client skips the pages. The image is no factory image
   (`/etc/steamos-oobe-image` stays absent). Where the client calls a handheld's
   tool it finds an answer: `steamos-update` reports that no update exists
   (system updates come with the app) and `steamos-select-branch` the one

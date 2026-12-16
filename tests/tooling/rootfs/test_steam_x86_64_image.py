@@ -2338,6 +2338,44 @@ class SessionLauncher(unittest.TestCase):
         )
         self.assertEqual(self.first_start_record.read_text(), "done\n")
 
+    def test_a_client_that_restarts_itself_when_the_pages_end_is_started_again_without_them(
+        self,
+    ) -> None:
+        # The client restarts inside its launcher with the options it has: it never ends by itself.
+        moments: list[float] = []
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "on_poll": {3: self.complete_pages, 4: lambda: moments.append(self.clock)},
+            },
+            {"visible_after": 1, "on_poll": {1: lambda: moments.append(self.clock)}},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.commands,
+            [
+                [session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"],
+                [session_launcher.STEAM_COMMAND, *self.DECK],
+            ],
+        )
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+        self.assertIn((1001, signal.SIGTERM), self.signalled, "the first client was taken down")
+        waited = moments[1] - moments[0]
+        self.assertGreaterEqual(waited, session_launcher.PAGES_END_SECONDS - 1)
+        self.assertLessEqual(waited, session_launcher.PAGES_END_SECONDS + 2)
+
+    def test_taking_the_client_down_after_the_pages_is_not_one_of_the_restarts_it_may_ask_for(
+        self,
+    ) -> None:
+        self.runs = [
+            *({"code": 42, "polls": 2} for _ in range(3)),
+            {"polls": 1000, "visible_after": 1, "on_poll": {2: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 1, 1, 1, 0])
+
     def test_the_pages_are_remembered_even_if_the_client_then_ends_without_a_restart(self) -> None:
         self.runs = [
             {"visible_after": 1, "polls": 4, "code": 0, "on_poll": {1: self.complete_pages}}

@@ -43,6 +43,10 @@ DECK_OPTIONS = ("-steamos3", "-steamdeck", "-gamepadui")
 # the record when the client says in its web helper log that the pages are complete.
 TEST_OOBE = "-testoobe"
 OOBE_COMPLETE = "SetOOBEComplete"
+# The client restarts itself when the pages end, inside its launcher and with the options it was started
+# with: it would show the pages again. The supervisor takes it down this long after the record and starts it
+# again without the test mode, so the restart is the one the person sees and the next page is the sign-in.
+PAGES_END_SECONDS = 10
 OOBE_LOG = "logs/webhelper_js.txt"
 # Relative to the session user's home, which is on the data disk.
 FIRST_START_RECORD = ".local/state/kernarium/first-start"
@@ -736,6 +740,8 @@ def run_session() -> int:
                 raise
             visible = False
             unparked_until = 0.0
+            pages_end = None
+            ended_pages = False
 
             def take(final: bool = False) -> None:
                 nonlocal unread
@@ -753,10 +759,15 @@ def run_session() -> int:
                     try:
                         record_first_start(home)
                         pages = None
+                        pages_end = time.monotonic() + PAGES_END_SECONDS
                     except OSError as error:
                         print(f"Kernarium: the first start was not recorded: {error}", flush=True)
                 if client.poll() is not None:
                     take(final=True)
+                    break
+                if pages_end is not None and time.monotonic() >= pages_end:
+                    take(final=True)
+                    ended_pages = True
                     break
                 if not visible and time.monotonic() >= startup.deadline:
                     reporter.error("timeout")
@@ -792,6 +803,10 @@ def run_session() -> int:
             # that completed update, but do not override a user's normal Quit.
             # Valve's steam.sh defines 42 as MAGIC_RESTART_EXITCODE. Gamescope
             # does not propagate that child status as its own service status.
+            if ended_pages:
+                # Not a restart the client asked for: it happens once, as the record is there.
+                reporter.phase("launch")
+                continue
             restart = client.returncode == 42 or (client.returncode == 0 and startup.updated and not visible)
             if not restart:
                 if not visible:
