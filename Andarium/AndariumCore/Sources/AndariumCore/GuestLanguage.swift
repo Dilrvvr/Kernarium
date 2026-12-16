@@ -67,8 +67,9 @@ public enum GuestLanguage {
         let script =
             parts.script
             ?? Locale.Language(identifier: parts.identifier).maximalIdentifier.split(separator: "-").dropFirst().first
-                .flatMap { $0.count == 4 ? String($0) : nil }
-        let key = script.map { "\(parts.language)-\($0)" }.flatMap { keys.contains($0) ? $0 : nil }
+            .flatMap { $0.count == 4 ? String($0) : nil }
+        let key =
+            script.map { "\(parts.language)-\($0)" }.flatMap { keys.contains($0) ? $0 : nil }
             ?? (keys.contains(parts.language) ? parts.language : keys[0])
         guard let regions = table.regions[key] else { return nil }
         // The wizard stores the language alone where Android lists one region for it.
@@ -157,7 +158,9 @@ public enum GuestLanguage {
                 script = text(next).prefix(1).uppercased() + text(next).dropFirst().lowercased()
                 rest = rest.dropFirst()
             }
-            if let next = rest.first, (next.count == 2 && next.allSatisfy(letter)) || (next.count == 3 && next.allSatisfy(digit)) {
+            if let next = rest.first,
+                (next.count == 2 && next.allSatisfy(letter)) || (next.count == 3 && next.allSatisfy(digit))
+            {
                 region = text(next).uppercased()
                 rest = rest.dropFirst()
             }
