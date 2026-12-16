@@ -114,6 +114,13 @@ $(call inherit-product, device/google/cuttlefish/vsoc_arm64_pgagnostic/phone/aos
 $(call inherit-product, hardware/interfaces/audio/aidl/default/audio_effects.mk)
 $(call inherit-product, vendor/lineage/config/common_full_tablet_wifionly.mk)
 
+# The inherited Cuttlefish phone configuration names its two property files, which hold the Bluetooth
+# profiles and the Bluetooth audio offload and nothing else. Of them, bluetooth.profile.asha.central.enabled
+# and bluetooth.profile.hap.client.enabled make SystemUI offer the Hearing devices tile, whose dialog
+# ends SystemUI on a product without a Bluetooth adapter. A product with no Bluetooth has neither file.
+TARGET_PRODUCT_PROP :=
+TARGET_VENDOR_PROP :=
+
 # The inherited desktop product installs the complete historical AOSP sound
 # library. Keep its compact alarm, notification, and UI defaults, but omit the
 # legacy ringtone banks: this product has no telephony stack and the files
