@@ -1026,9 +1026,9 @@ std::vector<CameraInfo> miniCameras()
 
 // What the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited ones (the guest
 // can ask for nothing larger and the host makes every size it is offered). The pixel array it is told is scaled to the
-// area of the largest of them, in its own shape: a front camera has no Bayer still, so the guest states its largest
-// photo and its field of view in that array and the two must agree. The field of view is the sensor's, unchanged. A
-// back camera's pixel array stays the sensor's, as the 12 MP tier cap leaves it.
+// area of the largest of them, in its own shape: a camera without a Bayer still states its largest photo and its field
+// of view in that array and the two must agree. The field of view is the sensor's, unchanged. A back camera's array is
+// the sensor's where the 12 MP tier cap leaves it.
 void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
 {
     const auto infos = miniCameras();
@@ -1043,14 +1043,14 @@ void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
     for (const auto& size : front.jpegSizes) require(areaOfStill(size) <= uml::platform::frontStillMaximumPixels, "within the limit");
     require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512,
             "the pixel array is that of its largest photo, in the shape of the sensor's");
-    // The same table as a back camera: 12 MP, and the sensor's pixel array. The tier's 12 MP cap leaves it alone.
+    // The same table as a back camera: no front limit, so 3088x2316 is offered, and the array agrees with it all the same.
     auto asBack = infos[1];
     asBack.position = CameraPosition::back;
     asBack.identifier = "mini-as-back";
     const auto back = arrangeCameras(std::vector<CameraInfo> {asBack}, {}, "tablet", CalibrationStore(), {});
-    require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 4032 &&
-                back[0].wire.pixel_array_height == 3024,
-            "listed, the camera offers 3088x2316 and the same pixel array");
+    require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 3088 &&
+                back[0].wire.pixel_array_height == 2316,
+            "listed, the camera offers 3088x2316 and the pixel array of that");
     // The field of view the guest takes from the sensor's size and the focal length is the same.
     const double frontView = double(front.wire.focal_length_um) / front.wire.sensor_width_um;
     const double backView = double(back[0].wire.focal_length_um) / back[0].wire.sensor_width_um;
@@ -1066,8 +1066,8 @@ void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
     big.stillSizes = {{8064, 6048}, {4032, 3024}};
     const auto capped = arrangeCameras(std::vector<CameraInfo> {big}, {}, "tablet", CalibrationStore(), optionsOf(CameraTier::small));
     require(capped.size() == 1 && capped[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) &&
-                capped[0].wire.pixel_array_width == 8064 && capped[0].wire.pixel_array_height == 6048,
-            "a 48 MP back camera under the 12 MP tier cap: capped JPEG sizes, the sensor's pixel array");
+                capped[0].wire.pixel_array_width == 4032 && capped[0].wire.pixel_array_height == 3024,
+            "a 48 MP back camera under the 12 MP tier cap: capped JPEG sizes, and the pixel array of the largest");
     // The wire's formats are the offer: the JPEG descriptors list the limited sizes only.
     const auto frontSummary = anchorSummary(front);
     require(frontSummary.find("offers stills 2016x1512 1920x1440") != std::string::npos, "and the log line shows them");
@@ -1087,6 +1087,44 @@ void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
     const auto control = arrangeCameras(std::vector<CameraInfo> {largeAsBack}, {}, "tablet", CalibrationStore(), {});
     require(control.size() == 1 && control[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) && sameVideo(control[0].video, large[0].video),
             "as a back camera it offers the 12 MP photo, and the same video");
+}
+
+// The pixel array agrees with the photos a camera offers whether or not the platform lists capture formats for it
+// (a host with one format per camera has none, so the camera has no anchor), and for a back camera as for a front one.
+// A camera with a Bayer still keeps the sensor's array: the guest states that camera's array by the still's own size.
+void testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos()
+{
+    CameraInfo front = tabletCamera();
+    front.identifier = "plain-front";
+    front.position = CameraPosition::front;
+    front.captureFormats.clear();
+    front.stillSizes = {{4032, 3024}, {2016, 1512}, {1008, 756}};
+    front.pixelArrayWidth = 4032;
+    front.pixelArrayHeight = 3024;
+    const auto plainFront = arrangeCameras(std::vector<CameraInfo> {front}, {}, "plain", CalibrationStore(), {});
+    require(plainFront.size() == 1 && !plainFront[0].anchor && plainFront[0].jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1008, 756}}),
+            "a front camera with no capture formats is offered the sizes within its limit");
+    require(plainFront[0].wire.pixel_array_width == 2016 && plainFront[0].wire.pixel_array_height == 1512,
+            "and a pixel array of its largest");
+
+    CameraInfo back = tabletCamera();
+    back.identifier = "plain-back";
+    back.captureFormats.clear();
+    back.rawStills = true;
+    back.rawStillSize = {2016, 1512};
+    back.stillSizes = {{8064, 6048}, {4032, 3024}, {2016, 1512}};
+    back.pixelArrayWidth = 8064;
+    back.pixelArrayHeight = 6048;
+    CalibrationStore store;
+    const auto uncalibrated = arrangeCameras(std::vector<CameraInfo> {back}, {}, "plain", store, {});
+    require(uncalibrated.size() == 1 && !uncalibrated[0].raw() && uncalibrated[0].jpegSizes.front() == CameraStillSize({4032, 3024}) &&
+                uncalibrated[0].wire.pixel_array_width == 4032 && uncalibrated[0].wire.pixel_array_height == 3024,
+            "a back camera whose RAW is not advertised takes the array of its largest photo, 12 MP under the cap");
+    require(store.save("plain", CalibrationStore::lensKey(back), colorOf(2016, 1512)), "calibrate the back camera");
+    const auto calibrated = arrangeCameras(std::vector<CameraInfo> {back}, {}, "plain", store, {});
+    require(calibrated.size() == 1 && calibrated[0].raw() && calibrated[0].wire.pixel_array_width == 8064 &&
+                calibrated[0].wire.pixel_array_height == 6048,
+            "with RAW advertised, the sensor's array is left as it is (the still's own size states it)");
 }
 
 // Decision 3, concurrency is unchanged from before the limit. Whether a camera keeps it is decided on the formats as
@@ -1293,6 +1331,7 @@ int main()
     testAnAnchoredCamerasRates();
     testLayout();
     testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem();
+    testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos();
     testTheFrontStillLimitChangesNoConcurrency();
     testTheFrontStillLimitOnTheSecondRealFrontTable();
     testAFormatThatTheLimitLeavesWithNoPhotoMayStillBeTheAnchor();
