@@ -185,7 +185,10 @@ On Release and AltStore install/archive actions, two gates run:
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and forbids anything of Bluetooth:
   usage texts, background modes, required-device capabilities, and a
   `CoreBluetooth` load command in the application's executable, the
-  executables of its embedded frameworks and the dylibs beside it.
+  executables of its embedded frameworks and the dylibs beside it. It
+  requires what Face ID in Android needs: `NSFaceIDUsageDescription` with the
+  project's text, and a `LocalAuthentication` load command in the
+  application's code.
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
