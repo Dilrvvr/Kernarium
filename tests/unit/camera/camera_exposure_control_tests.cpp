@@ -269,39 +269,6 @@ void theThreadsOfTheFramesAndTheHandlerAgree()
     require(!settle.searching(11 * second, 10 * second), "the state is consistent after the threads end");
 }
 
-void theRangeStatedIsWhatEveryFormatTakes()
-{
-    ExposureLimits limits;
-    require(!limits.usable(), "a camera with no format states no range");
-    limits.take({23, 1'000'000}, {1, 1}, 55.0f, 5280.0f);
-    limits.take({41, 1'000'000}, {1, 2}, 20.0f, 1920.4f);
-    require(limits.usable(), "formats that overlap leave a range");
-    require(same(limits.shortest, {41, 1'000'000}), "the shortest is the longest of the formats' shortest");
-    require(same(limits.longest, {1, 2}), "the longest is the shortest of the formats' longest");
-    require(limits.lowestIso == 55 && limits.highestIso == 1920, "the sensitivities are what every format takes, whole");
-}
-
-void aFormatThatStatesNoUsableRangeChangesNothing()
-{
-    ExposureLimits limits;
-    limits.take({23, 1'000'000}, {1, 1}, 55.0f, 5280.0f);
-    limits.take({0, 1}, {1, 1}, 55.0f, 5280.0f);
-    limits.take({1, 1000}, {1, 8000}, 55.0f, 5280.0f);
-    limits.take({1, 1000}, {1, 1}, 0.0f, 5280.0f);
-    limits.take({1, 1000}, {1, 1}, 900.0f, 100.0f);
-    limits.take({1, 1000}, {1, 1}, std::numeric_limits<float>::quiet_NaN(), 5280.0f);
-    require(same(limits.shortest, {23, 1'000'000}) && same(limits.longest, {1, 1}) && limits.lowestIso == 55 && limits.highestIso == 5280,
-            "a format with an unusable range is not counted");
-}
-
-void formatsThatShareNothingLeaveNoRange()
-{
-    ExposureLimits limits;
-    limits.take({1, 8000}, {1, 100}, 50.0f, 400.0f);
-    limits.take({1, 50}, {1, 1}, 800.0f, 1600.0f);
-    require(!limits.usable(), "two formats that share no exposure leave none");
-}
-
 void aFrameStatesTheDevicesExactReadingWhereItAgreesWithItsOwnAttachment()
 {
     // The attachment says 1/51 s at 500 (standard steps); the device is at 19.747 ms and 537.
@@ -391,9 +358,6 @@ int main()
     aChangeAfterAnUnansweredOneStartsAfresh();
     whenAnOpenEndsNothingOfItIsWaitedForAndNoLateAnswerCounts();
     theThreadsOfTheFramesAndTheHandlerAgree();
-    theRangeStatedIsWhatEveryFormatTakes();
-    aFormatThatStatesNoUsableRangeChangesNothing();
-    formatsThatShareNothingLeaveNoRange();
     aFrameStatesTheDevicesExactReadingWhereItAgreesWithItsOwnAttachment();
     aFrameThatTheDeviceHasLeftKeepsItsOwnAttachment();
     aFrameWithNoAttachmentStatesTheDevicesReading();

@@ -554,9 +554,9 @@ std::vector<Entry> discover()
         std::uint32_t pixelWidth = 0, pixelHeight = 0;
         float fieldOfView = 0;
 #if TARGET_OS_IOS
-        // The exposure range every format takes, as the device states each (exposure_control.hpp): the capture runs in one
-        // of them, and a guest's exposure at the edge of the range must be one the format takes.
-        ExposureLimits exposureLimits;
+        std::uint32_t isoMinimum = 0xffffffffu, isoMaximum = 0;
+        // The shortest and the longest duration any format takes, as the device states them (exposure_control.hpp).
+        ExposureDuration shortestExposure, longestExposure;
 #endif
         CameraStillSize largestPhoto;
         for (AVCaptureDeviceFormat* format in device.formats) {
@@ -585,8 +585,14 @@ std::vector<Entry> discover()
             fieldOfView = std::max(fieldOfView, pinned ? pinnedFieldOfView([format videoFieldOfViewForAspectRatio:AVCaptureAspectRatio3x4 geometricDistortionCorrected:NO],
                                                                          [format videoFieldOfViewForAspectRatio:AVCaptureAspectRatio4x3 geometricDistortionCorrected:NO])
                                                        : format.videoFieldOfView);
-            exposureLimits.take({format.minExposureDuration.value, format.minExposureDuration.timescale},
-                                {format.maxExposureDuration.value, format.maxExposureDuration.timescale}, format.minISO, format.maxISO);
+            isoMinimum = std::min<std::uint32_t>(isoMinimum, std::uint32_t(std::ceil(format.minISO)));
+            isoMaximum = std::max<std::uint32_t>(isoMaximum, std::uint32_t(std::floor(format.maxISO)));
+            const ExposureDuration least {format.minExposureDuration.value, format.minExposureDuration.timescale};
+            const ExposureDuration most {format.maxExposureDuration.value, format.maxExposureDuration.timescale};
+            if (exposureDurationUsable(least) && (!exposureDurationUsable(shortestExposure) || compareExposureDurations(least, shortestExposure) < 0))
+                shortestExposure = least;
+            if (exposureDurationUsable(most) && (!exposureDurationUsable(longestExposure) || compareExposureDurations(most, longestExposure) > 0))
+                longestExposure = most;
 #endif
             for (NSValue* value in format.supportedMaxPhotoDimensions) {
                 CMVideoDimensions photo;
@@ -633,12 +639,11 @@ std::vector<Entry> discover()
         info.horizontalFieldOfView = fieldOfView;
 
 #if TARGET_OS_IOS
-        // Formats that share no range leave the camera with none stated (and no manual exposure).
-        info.isoMinimum = exposureLimits.usable() ? exposureLimits.lowestIso : 0;
-        info.isoMaximum = exposureLimits.usable() ? exposureLimits.highestIso : 0;
+        info.isoMinimum = isoMinimum == 0xffffffffu ? 0 : isoMinimum;
+        info.isoMaximum = isoMaximum;
         // The range the guest is told lies inside the device's: its shortest rounded up, its longest rounded down.
-        info.exposureMinimumNanoseconds = exposureLimits.usable() ? exposureNanosecondsCeiling(exposureLimits.shortest) : 0;
-        info.exposureMaximumNanoseconds = exposureLimits.usable() ? exposureNanosecondsFloor(exposureLimits.longest) : 0;
+        info.exposureMinimumNanoseconds = exposureNanosecondsCeiling(shortestExposure);
+        info.exposureMaximumNanoseconds = exposureNanosecondsFloor(longestExposure);
         info.aperture = device.lensAperture;
         info.minimumFocusDistanceMillimetres = device.minimumFocusDistance > 0 ? float(device.minimumFocusDistance) : 0.0f;
         info.maximumWhiteBalanceGain = device.maxWhiteBalanceGain;

@@ -88,46 +88,6 @@ struct ExposureWrite {
         wanted.exposureNanoseconds != held.exposureNanoseconds || wanted.iso != held.iso || wanted.aeRegion != held.aeRegion;
 }
 
-// The exposure a camera states to the guest is the range every format of it takes, as the device states each (a
-// duration as a CMTime, a sensitivity as a float): the format a capture runs in is one of them, and the guest's request at
-// the edge of the range must be one the device can take, or its result would show the device's bound and not the request.
-// The range of a camera with no format that states a usable one stays empty.
-struct ExposureLimits {
-    ExposureDuration shortest;
-    ExposureDuration longest;
-    std::uint32_t lowestIso {};
-    std::uint32_t highestIso {};
-    bool any {};
-
-    // One more format: the range narrows to what it takes too. The sensitivities are as whole numbers the way a camera
-    // states them: the lowest rounded up, the highest rounded down. A format that states no usable range changes nothing.
-    void take(ExposureDuration least, ExposureDuration most, float lowIso, float highIso) noexcept
-    {
-        if (!exposureDurationUsable(least) || !exposureDurationUsable(most) || compareExposureDurations(most, least) < 0) return;
-        if (!std::isfinite(lowIso) || !std::isfinite(highIso) || lowIso <= 0.0f || highIso < lowIso) return;
-        const auto low = std::uint32_t(std::ceil(lowIso));
-        const auto high = std::uint32_t(std::floor(highIso));
-        if (!any) {
-            shortest = least;
-            longest = most;
-            lowestIso = low;
-            highestIso = high;
-            any = true;
-            return;
-        }
-        if (compareExposureDurations(least, shortest) > 0) shortest = least;
-        if (compareExposureDurations(most, longest) < 0) longest = most;
-        lowestIso = std::max(lowestIso, low);
-        highestIso = std::min(highestIso, high);
-    }
-
-    // Whether what the formats share is a range at all (two formats that share nothing leave none).
-    [[nodiscard]] bool usable() const noexcept
-    {
-        return any && compareExposureDurations(longest, shortest) >= 0 && highestIso >= lowestIso && lowestIso > 0;
-    }
-};
-
 // What a frame was exposed with: a time in nanoseconds and a sensitivity. Zero is a reading not given.
 struct ExposureReading {
     std::uint64_t nanoseconds {};
