@@ -216,18 +216,30 @@ extension AppModel {
     /// Turn On on the sheet: the switch is on and the sheet closes; the note
     /// under the switch says what to do next in Android.
     func confirmFaceIDOn() {
-        guest?.faceID = true
-        persistNow()
-        faceID.on = true
+        guard chooseFaceID(true) else { return }
         faceID.facesChanged = false
-        faceID.asking = nil
     }
 
     func confirmFaceIDOff() {
-        guest?.faceID = false
-        persistNow()
-        faceID.on = false
+        chooseFaceID(false)
+    }
+
+    /// The choice is saved before it is published, so that what the switch shows is what the file says (a failed
+    /// save tells the person and changes nothing), and only while Android is stopped: a run's consent is the one it
+    /// began with. A model with nothing to write to (a preview) holds it.
+    @discardableResult
+    private func chooseFaceID(_ on: Bool) -> Bool {
         faceID.asking = nil
+        switch phase {
+        case .booting, .running: return false
+        case .home, .failed: break
+        }
+        guard var candidate = guest else { return false }
+        candidate.faceID = on
+        if driver != nil, !persist(candidate) { return false }
+        guest?.faceID = on
+        faceID.on = on
+        return true
     }
 
     func cancelFaceIDQuestion() {

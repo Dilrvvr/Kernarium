@@ -93,6 +93,8 @@ public final class BiometricLinkRun {
     public func guestWillStart() { run { host.guestWillStart() } }
     /// Android completed its boot: the link opens.
     public func guestDidBoot() { run { host.guestDidBoot() } }
+    /// Android booted and the record of it could not be written: no link opens for this boot.
+    public func bootNotRecorded() { run { host.bootNotRecorded() } }
     /// The run ends, or the guest restarts: nothing arrives after it.
     public func guestDidStop() { run { host.guestDidStop() } }
 

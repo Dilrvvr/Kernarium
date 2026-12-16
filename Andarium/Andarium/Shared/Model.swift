@@ -1859,8 +1859,19 @@ final class AppModel {
     /// (`applyRootFallback`) does not go on as if it were saved.
     @discardableResult
     func persistNow() -> Bool {
+        guard let saved = guest else {
+            persistTask?.cancel()
+            return false
+        }
+        return persist(saved)
+    }
+
+    /// Writes `candidate` as the guest's choices, which the model holds as they are until it is written: a choice
+    /// that must outlast the process is published only once this says it was.
+    func persist(_ candidate: Guest) -> Bool {
         persistTask?.cancel()
-        guard let driver, var saved = guest else { return false }
+        guard let driver else { return false }
+        var saved = candidate
         if let held = rootHeldForJitDecision { saved.root = held }
         do {
             try driver.save(saved)

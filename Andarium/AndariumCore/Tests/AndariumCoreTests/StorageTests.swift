@@ -26,6 +26,22 @@ private func makeStorage(release: ReleaseIdentity = releaseIdentity()) throws ->
     return (storage, root)
 }
 
+/// A flag a `@Sendable` closure reads and a test sets.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return raised
+    }
+    func set() {
+        lock.lock()
+        raised = true
+        lock.unlock()
+    }
+}
+
 private let host = HostDevice(
     name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
 )
@@ -306,6 +322,33 @@ struct StorageTests {
         #expect(storage.startPlan() == .firstStart)
         let next = try await storage.create(Guest.fresh(on: host))
         #expect(next.cores == host.processorCount)
+    }
+
+    // MARK: An erase that is cut short leaves no consent behind
+
+    @Test func anEraseThatIsCutShortAfterItBeganLeavesNoOnSwitchForTheNextAndroid() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-core-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var io = SnapshotFileOperations.live
+        let cut = LockedFlag()
+        io.remove = { url in
+            if cut.value { throw POSIXError(.EIO) }
+            try FileManager.default.removeItem(at: url)
+        }
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: root.appendingPathComponent("Guest")),
+            release: releaseIdentity(), releaseDirectory: root.appendingPathComponent("andarium-system"),
+            snapshotIO: io)
+        var guest = Guest.fresh(on: host)
+        guest.faceID = true
+        _ = try await storage.create(guest)
+        try Data(repeating: 1, count: 4096).write(to: storage.locations.data)
+        cut.set()
+        await #expect(throws: (any Error).self) { try await storage.erase() }
+        // The settings are what the next launch loads: the old guest's switch is off in them.
+        #expect(try storage.load()?.faceID == false)
     }
 
     /// The serial number and eth0 address the runtime keeps beside the data disk

@@ -235,6 +235,8 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     func guestWillStart() { run.guestWillStart() }
     func guestDidBoot() { run.guestDidBoot() }
     func guestDidStop() { run.guestDidStop() }
+    /// Android booted and the guest's record could not say so: no link opens for this boot.
+    func bootNotRecorded() { run.bootNotRecorded() }
     func setGuestPaused(_ paused: Bool) { run.setGuestPaused(paused) }
     /// The application went to the background, or a cover came over the guest: what was shown is over.
     func presentationLost() { run.presentationLost() }

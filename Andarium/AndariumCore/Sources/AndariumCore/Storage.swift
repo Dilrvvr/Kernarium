@@ -335,9 +335,13 @@ public struct TwoDiskStorage: GuestStorage {
         return created
     }
 
+    /// The erase of the guest. What the next Android must not inherit goes before the first file does, so that a
+    /// cut-short erase leaves no old consent behind: the switch of Face ID is turned off in the settings, which are
+    /// removed last.
     public func erase(progress: @escaping @Sendable (Double) -> Void) async throws {
         try requireUsablePaths()
-        // The data goes first, with the record and any snapshot: a guest that
+        try withdrawFaceID()
+        // The data goes next, with the record and any snapshot: a guest that
         // cannot be read any more (an earlier layout) is erased the same way.
         // The choices go last, so a failure before them leaves the guest in
         // view for another try.
@@ -348,6 +352,16 @@ public struct TwoDiskStorage: GuestStorage {
             try manager.removeItem(at: locations.settings)
         }
         progress(1)
+    }
+
+    /// The Face ID switch of a guest whose settings can be read is turned off in them.
+    private func withdrawFaceID() throws {
+        guard FileManager.default.fileExists(atPath: locations.settings.path),
+            var guest = try? JSONDecoder().decode(Guest.self, from: Data(contentsOf: locations.settings)),
+            guest.faceID
+        else { return }
+        guest.faceID = false
+        try writeSettings(guest)
     }
 
     public func startPlan() -> StartPlan? {

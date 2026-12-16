@@ -139,6 +139,8 @@ final class LiveRuntime: RuntimeDriver {
     let clock: GuestRunClock
     /// `clock`'s reading when this boot first completed, which `SpeechDefaultWrite.attemptWindow` counts from.
     private var bootCompletedAt = Duration.zero
+    /// The boot under way is Android's Recovery, as its console said (`reached`): it has no sensor.
+    private var bootIsRecovery = false
     /// The clock stopped for the application's span in the background before
     /// the runtime ran.
     private var startClockHeld = false
@@ -575,12 +577,16 @@ final class LiveRuntime: RuntimeDriver {
                 snapshotRevision += 1
                 storageBusy = false
             }
+            // The next guest is a new one: no tag of the old one is made again. The generation is retired while the
+            // guest is still whole, so that an erase that stops after its data went leaves none for a new Android to
+            // find; one that cannot retire it leaves the guest as it was. The storage turns the switch off before
+            // it removes anything.
+            try retireFaceIDGeneration()
             try await storage.erase(progress: progress)
             partials.diskErased()
-            // The next guest is a new one: it boots with a key of its own, and no tag of the old one is made again.
+            // The next guest boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
-            retireFaceIDGeneration()
         }
     }
 
@@ -1041,6 +1047,7 @@ final class LiveRuntime: RuntimeDriver {
         let releasePath = storage.releaseDirectory.path
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
+        bootIsRecovery = run.mode == .recovery
         androidIsGoingDown = false
         edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
@@ -1087,7 +1094,7 @@ final class LiveRuntime: RuntimeDriver {
             receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: run.guest.clipboard) == true)
         beginSpeech()
         // The sensor exists for this run only when the release has it and the person turned Face ID on for this guest.
-        let biometricRequested = beginFaceID(for: run.guest, recovery: run.mode == .recovery)
+        let biometricRequested = beginFaceID(for: run.guest)
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested,
@@ -1752,6 +1759,7 @@ final class LiveRuntime: RuntimeDriver {
         // Before the milestones: the boot screen ends at `.ready` and shows
         // what the guest turned out to be.
         if recoveryStarted {
+            bootIsRecovery = true
             model.bootTracker.noteRecovery()
             // Recovery is told no shape (the runtime leaves the argument out): what a restart in place carried over
             // is not its, so the guest stands in the safe area and nothing is kept for the boot after it.
@@ -1768,7 +1776,6 @@ final class LiveRuntime: RuntimeDriver {
             reachedBootCompleted = true
             androidIsGoingDown = false
             clipboard?.guestDidBoot()
-            faceIDLink?.guestDidBoot()
             writeSpeechDefaultIfEligible()
             // First, so that the command is on its way before a player makes a track.
             audioHardening?.guestBooted(shell: audioHardeningShell())
@@ -1783,7 +1790,16 @@ final class LiveRuntime: RuntimeDriver {
             updateSpaceWatch()
             // An update counts as applied once its start has booted, whatever
             // happens to the application after that.
-            do { try storage.bootCompleted() } catch { print("Andarium: the guest's record was not updated: \(error.localizedDescription)") }
+            do {
+                try storage.bootCompleted()
+                // The sensor connects for a normal boot whose record says it booted, never before: until then the
+                // data is tentative, and a tag made on it would outlive an update that is restored. Recovery has no
+                // sensor, whatever its console says.
+                if !bootIsRecovery { faceIDLink?.guestDidBoot() }
+            } catch {
+                print("Andarium: the guest's record was not updated: \(error.localizedDescription)")
+                if !bootIsRecovery { faceIDLink?.bootNotRecorded() }
+            }
         }
         for milestone in milestones where model.bootTracker.reach(milestone, atSeconds: seconds) {
             print("Andarium: boot reached \(milestone) at \(seconds) s")
@@ -1818,6 +1834,8 @@ final class LiveRuntime: RuntimeDriver {
         // reaching sys.boot_completed itself, and its console is read afresh.
         let previousBootCompleted = reachedBootCompleted
         reachedBootCompleted = false
+        // The ramdisk of the boot that follows is picked again, so it is Recovery only if its console says so.
+        bootIsRecovery = false
         androidIsGoingDown = false
         // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
         edges.begin(told: toldToNextBoot)
@@ -2294,10 +2312,13 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: Face ID
 
     /// The run begins: its half of the sensor exists when the run asks for the sensor, and the answer is whether it
-    /// does (`biometric` in the product name). A recovery run has none: Android's recovery has no sensor.
-    private func beginFaceID(for guest: Guest, recovery: Bool) -> Bool {
+    /// does (`biometric` in the product name). The run's consent is what the guest says now, whatever mode the run
+    /// starts in: the runtime leaves the sensor out of every Recovery boot (`kernarium::hostfeatures::forBoot`), and
+    /// the link opens only for a normal boot that was recorded (`reached`), so the normal boot a person reboots into
+    /// from Recovery has the sensor the run asked for.
+    func beginFaceID(for guest: Guest) -> Bool {
         endFaceID()
-        guard !recovery, let model, model.faceIDRequested(for: guest), let generations = faceIDGenerations() else {
+        guard let model, model.faceIDRequested(for: guest), let generations = faceIDGenerations() else {
             return false
         }
         let sync = makeFaceIDLink(model, faceIDMachine, generations, { [weak self] in self?.faceIDSeat.read() })
@@ -2314,7 +2335,7 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     /// The run is over: the link, its timer and what a person had before them are gone.
-    private func endFaceID() {
+    func endFaceID() {
         guard let sync = faceIDLink else { return }
         sync.stop()
         detachFaceIDInputs()
@@ -2406,10 +2427,12 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
-    /// This virtual machine's tags end with its Android: the generation they were made under is retired.
-    private func retireFaceIDGeneration() {
-        guard let generations = faceIDGenerations() else { return }
-        _ = generations.retire(faceIDMachine)
+    /// This virtual machine's tags end with its Android: the generation they were made under is retired. Where it
+    /// cannot be (the store cannot be opened, the file cannot be removed) the erase does not go on.
+    private func retireFaceIDGeneration() throws {
+        guard let generations = faceIDGenerations(), generations.retire(faceIDMachine) else {
+            throw POSIXError(.EIO)
+        }
     }
 
     // MARK: Microphone

@@ -109,6 +109,27 @@ struct BiometricHostTests {
         #expect(env.closes == closes + 1, "a second connection is no part of the boot")
     }
 
+    @Test func aBootThatCouldNotBeRecordedOpensNoLinkAndTheLossIsReportedOnce() {
+        host.guestWillStart()
+        host.bootNotRecorded()
+        #expect(host.linkState == .over)
+        #expect(env.opens == 0, "the sensor is not connected to on tentative data")
+        #expect(env.lost == 1)
+        // Neither a later signal of the same boot nor the same news again opens or says anything more.
+        host.guestDidBoot()
+        host.bootNotRecorded()
+        #expect(env.opens == 0 && env.lost == 1)
+        // The next boot is another one.
+        host.guestWillStart()
+        host.guestDidBoot()
+        #expect(env.opens == 1 && host.linkState == .connecting)
+    }
+
+    @Test func aBootThatWasNeverAnnouncedHasNoRecordToFail() {
+        host.bootNotRecorded()
+        #expect(host.linkState == .idle && env.lost == 0)
+    }
+
     // MARK: The link ends
 
     @Test func aLinkThatIsLostAfterItWasUsedIsReportedOnceAndStaysOver() {

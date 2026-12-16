@@ -124,6 +124,8 @@ public final class BiometricHost {
     private var connectUntil: Int64 = 0
     private var retryAt: Int64?
     private var helloBy: Int64?
+    /// This boot's loss of the sensor has been told.
+    private var lossTold = false
 
     private struct Request {
         var number: UInt64
@@ -237,6 +239,7 @@ public final class BiometricHost {
         lastNumber = 0
         retryAt = nil
         helloBy = nil
+        lossTold = false
         linkState = .waitingForBoot
     }
 
@@ -246,6 +249,14 @@ public final class BiometricHost {
         linkState = .connecting
         connectUntil = runNow + Self.connectMilliseconds
         environment.openLink()
+    }
+
+    /// Android booted and the record of it could not be written (an update that is not recorded as applied is
+    /// still tentative): the sensor is not connected to for this boot, and the person is told once.
+    public func bootNotRecorded() {
+        guard linkState == .waitingForBoot else { return }
+        linkState = .over
+        tellLoss()
     }
 
     /// The guest stopped: the run ends, or it restarts.
@@ -578,7 +589,14 @@ public final class BiometricHost {
         end(notify: true)
         closeLink()
         linkState = .over
-        if reportable { environment.linkLost() }
+        if reportable { tellLoss() }
+    }
+
+    /// The person is told once for a boot that the sensor cannot be used in it.
+    private func tellLoss() {
+        guard !lossTold else { return }
+        lossTold = true
+        environment.linkLost()
     }
 
     private func closeLink() {
