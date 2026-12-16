@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+
+@testable import AndariumCore
+
+struct GuestLanguageTests {
+    struct Mapping: Sendable, CustomTestStringConvertible {
+        let ios: String
+        let android: String
+        var testDescription: String { "\(ios) -> \(android)" }
+    }
+
+    /// What iOS lists as a language, and the tag Android's own language list
+    /// has for it. The first rows are the languages Andarium itself speaks.
+    static let mappings: [Mapping] = ([
+        // Andarium's languages, as iOS spells them with and without a region.
+        ("en", "en-US"), ("en-US", "en-US"), ("en-GB", "en-GB"), ("en-AU", "en-AU"),
+        ("zh-Hans", "zh-Hans-CN"), ("zh-Hans-CN", "zh-Hans-CN"), ("zh-CN", "zh-Hans-CN"), ("zh", "zh-Hans-CN"),
+        ("zh-Hant", "zh-Hant-TW"), ("zh-Hant-TW", "zh-Hant-TW"), ("zh-TW", "zh-Hant-TW"),
+        ("ja", "ja"), ("ja-JP", "ja"),
+        ("es", "es-ES"), ("es-ES", "es-ES"),
+        // Chinese: the script decides, the region only when Android lists the pair.
+        ("zh-HK", "zh-Hant-HK"), ("zh-Hant-HK", "zh-Hant-HK"), ("zh-MO", "zh-Hant-MO"),
+        ("zh-Hans-SG", "zh-Hans-SG"), ("zh-Hans-HK", "zh-Hans-HK"), ("zh-SG", "zh-Hans-SG"),
+        ("zh-Hant-CN", "zh-Hant-TW"), ("zh-Hans-US", "zh-Hans-CN"), ("zh-Hant-US", "zh-Hant-TW"),
+        // The region of the person's Settings is not always one Android lists.
+        ("ja-US", "ja"), ("de-US", "de-DE"), ("fr-US", "fr-FR"), ("en-JP", "en-JP"), ("en-001", "en-US"),
+        ("en-150", "en-US"), ("en-DE", "en-DE"),
+        // Spanish and Portuguese.
+        ("es-419", "es-US"), ("es-MX", "es-MX"), ("es-US", "es-US"), ("es-AR", "es-AR"), ("es-JP", "es-ES"),
+        ("pt", "pt-BR"), ("pt-BR", "pt-BR"), ("pt-PT", "pt-PT"), ("pt-US", "pt-BR"),
+        // Other European languages with several regions.
+        ("de", "de-DE"), ("de-AT", "de-AT"), ("de-CH", "de-CH"), ("fr", "fr-FR"), ("fr-CA", "fr-CA"),
+        ("fr-CH", "fr-CH"), ("it", "it-IT"), ("it-CH", "it-CH"), ("nl-BE", "nl-BE"), ("ru", "ru-RU"),
+        ("ko", "ko-KR"), ("ko-KR", "ko-KR"), ("hi", "hi"), ("tr", "tr-TR"), ("vi", "vi"),
+        // Scripts of languages with more than one.
+        ("sr", "sr-Cyrl-RS"), ("sr-Cyrl", "sr-Cyrl-RS"), ("sr-Latn", "sr-Latn-RS"), ("sr-Latn-RS", "sr-Latn-RS"),
+        ("sr-RS", "sr-Cyrl-RS"), ("uz", "uz-Latn"), ("pa-Arab", "pa-Arab"), ("pa", "pa-Guru"),
+        ("hi-Latn", "hi-Latn"), ("yue-Hant-HK", "yue-Hant-HK"),
+        // Right-to-left languages.
+        ("ar", "ar-EG"), ("ar-AE", "ar-AE"), ("ar-SA", "ar-SA"), ("ar-US", "ar-EG"),
+        ("he", "he"), ("he-IL", "he"), ("fa", "fa-IR"), ("fa-IR", "fa-IR"), ("fa-AF", "fa-AF"),
+        ("ur", "ur-PK"), ("ur-IN", "ur-IN"), ("ps", "ps-AF"), ("ckb", "ckb-IQ"),
+        // Codes the platform, or an older iOS, spells differently from Android's own tags.
+        ("iw", "he"), ("iw-IL", "he"), ("in", "id"), ("in-ID", "id"), ("id", "id"),
+        ("tl", "fil"), ("tl-PH", "fil"), ("fil", "fil"), ("fil-PH", "fil"),
+        ("no", "nb-NO"), ("no-NO", "nb-NO"), ("nb", "nb-NO"), ("nb-NO", "nb-NO"), ("nn", "nn"),
+        // How the tag is written.
+        ("en_US", "en-US"), ("EN-us", "en-US"), ("ja-JP@calendar=japanese", "ja"),
+        ("en-US-u-nu-latn", "en-US"), ("ar-EG-u-nu-arab", "ar-EG"), ("de-DE-x-private", "de-DE"),
+        ("zh-Hant-TW@collation=stroke", "zh-Hant-TW"), ("sr-Latn-RS-u-ca-gregory", "sr-Latn-RS"),
+    ] as [(String, String)]).map { Mapping(ios: $0.0, android: $0.1) }
+
+    @Test(arguments: mappings)
+    func iOSLanguageMapsToAndroidsList(row: Mapping) {
+        #expect(GuestLanguage.androidTag(for: row.ios) == row.android)
+    }
+
+    @Test func atLeastThirtyCasesAndEveryOneIsAValidBootTag() {
+        #expect(Self.mappings.count >= 30)
+        for row in Self.mappings {
+            #expect(GuestLanguage.bootTag(row.android) == row.android, "\(row.android)")
+        }
+    }
+
+    @Test(arguments: ["tlh", "xx", "mul", "und", "zzz", "yi", "en-", "-", "", "!!!", "english", "e", "en US", "1234", "日本語"])
+    func aLanguageAndroidLacksHasNoTag(tag: String) {
+        #expect(GuestLanguage.androidTag(for: tag) == nil)
+    }
+
+    @Test func theFirstLanguageAndroidHasWins() {
+        #expect(GuestLanguage.firstAndroidTag(in: ["tlh", "ja-JP", "en-US"]) == "ja")
+        #expect(GuestLanguage.firstAndroidTag(in: ["ar-AE", "en-US"]) == "ar-AE")
+        #expect(GuestLanguage.firstAndroidTag(in: ["zh-Hant-TW", "ja-JP"]) == "zh-Hant-TW")
+        #expect(GuestLanguage.firstAndroidTag(in: ["xx", "yi-US", "es-419"]) == "es-US")
+        #expect(GuestLanguage.firstAndroidTag(in: ["tlh", "xx"]) == nil)
+        #expect(GuestLanguage.firstAndroidTag(in: []) == nil)
+    }
+
+    @Test func aTagNoOneCouldReadIsSkippedNotPassedOn() {
+        #expect(GuestLanguage.firstAndroidTag(in: ["", "en-US-x-a b", "de-CH"]) == "de-CH")
+        #expect(GuestLanguage.firstAndroidTag(in: ["en-US,ja-JP"]) == nil)
+        #expect(GuestLanguage.firstAndroidTag(in: [String(repeating: "a", count: 4096)]) == nil)
+    }
+
+    // MARK: The tag the boot request carries
+
+    /// The golden tags of the language contract (`tests/unit/andarium/fixtures/language-tags.txt`), which the host's
+    /// C++ test and the guest script's test read too.
+    struct Golden: Sendable, CustomTestStringConvertible {
+        let valid: Bool
+        let tag: String
+        var testDescription: String { "\(valid ? "valid" : "invalid") \(tag)" }
+    }
+
+    static let golden: [Golden] = {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        url.append(path: "tests/unit/andarium/fixtures/language-tags.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { fatalError("the language fixture") }
+        return text.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
+            guard !line.hasPrefix("#"), let tab = line.firstIndex(of: "\t") else { return nil }
+            let kind = line[..<tab]
+            precondition(kind == "valid" || kind == "invalid", "\(line)")
+            return Golden(valid: kind == "valid", tag: String(line[line.index(after: tab)...]))
+        }
+    }()
+
+    @Test(arguments: golden)
+    func everyGoldenTagIsJudgedAsTheFileSaysItIs(row: Golden) {
+        #expect((GuestLanguage.bootTag(row.tag) != nil) == row.valid)
+        #expect(GuestLanguage.bootTag(row.tag) == (row.valid ? row.tag : nil))
+    }
+
+    @Test func theFileHoldsBothKindsOfCase() {
+        #expect(Self.golden.filter(\.valid).count >= 12)
+        #expect(Self.golden.filter { !$0.valid }.count >= 40)
+    }
+
+    // What the file cannot hold: a newline, a NUL, a tab and other control characters, and text that is not ASCII.
+    @Test(arguments: [
+        "en-US\n", "en-US\0", "en\0US", "\0", "en-US\t", "en-US\r", "énUS", "en-Ü", "ja\u{200B}", "e\u{FFFD}n", "",
+        "en-US\u{0301}",
+    ])
+    func controlCharactersAndNonAsciiAreRefused(tag: String) {
+        #expect(GuestLanguage.bootTag(tag) == nil)
+    }
+
+    @Test func theLongestTagAndroidListsFits() {
+        // `yue-Hant-HK` and `kok-Deva-IN` are the longest; the bound has room for no more than a script and a region.
+        #expect("yue-Hant-HK".count <= GuestLanguage.maximumLength)
+        #expect(GuestLanguage.bootTag("yue-Hant-HK") != nil)
+        #expect(GuestLanguage.bootTag("abc-Abcd-AB-") == nil)
+        #expect(GuestLanguage.bootTag(String(repeating: "a", count: GuestLanguage.maximumLength + 1)) == nil)
+    }
+
+    // MARK: When a start carries it
+
+    private func tag(
+        kind: BootKind, mode: StartMode = .normal, firstBootPending: Bool, safeBoot: Bool = false,
+        systemLanguages: [String] = ["ja-JP", "en-US"]
+    ) -> String? {
+        GuestLanguage.forStart(
+            kind: kind, mode: mode, firstBootPending: firstBootPending, safeBoot: safeBoot,
+            systemLanguages: systemLanguages)
+    }
+
+    @Test func aNewGuestThatHasNotFinishedItsFirstStartIsGivenTheLanguage() {
+        #expect(tag(kind: .firstStart, firstBootPending: true) == "ja")
+    }
+
+    @Test func aGuestPastItsFirstStartIsNeverGivenOne() {
+        // Every other kind of start, with and without the marker: an app or Android update, a restored snapshot, a
+        // normal start and a restart of a set-up Android.
+        for kind in [BootKind.normal, .upgrade, .restart, .recovery] {
+            for pending in [true, false] {
+                #expect(tag(kind: kind, firstBootPending: pending) == nil, "\(kind) \(pending)")
+            }
+        }
+        // A first start with no marker: a guest an earlier version made, or one whose first start was seen to end.
+        #expect(tag(kind: .firstStart, firstBootPending: false) == nil)
+    }
+
+    @Test func recoveryAndSafeModeAreNeverGivenOne() {
+        #expect(tag(kind: .firstStart, mode: .recovery, firstBootPending: true) == nil)
+        #expect(tag(kind: .recovery, mode: .recovery, firstBootPending: true) == nil)
+        #expect(tag(kind: .firstStart, firstBootPending: true, safeBoot: true) == nil)
+    }
+
+    @Test func noLanguageAndroidHasMeansNothingIsPassed() {
+        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["tlh", "xx"]) == nil)
+        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: []) == nil)
+        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["tlh", "de-AT"]) == "de-AT")
+    }
+
+    @Test func theSystemsListBeatsTheOneWithAnAppLanguageFirst() {
+        // Settings can give Andarium a language of its own: the preferred languages then start with it.
+        let domain: [String: Any] = ["AppleLanguages": ["ja-JP", "en-US"]]
+        #expect(GuestLanguage.systemLanguages(globalDomain: domain, preferred: ["en-US", "ja-JP"]) == ["ja-JP", "en-US"])
+        var asked = false
+        _ = GuestLanguage.systemLanguages(globalDomain: domain, preferred: { asked = true; return [] }())
+        #expect(!asked, "the preferred languages are not read when the system has a list")
+    }
+
+    @Test func aPhoneWithoutASystemListGivesThePreferredLanguages() {
+        let preferred = ["de-DE", "en-US"]
+        #expect(GuestLanguage.systemLanguages(globalDomain: nil, preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(globalDomain: [:], preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(globalDomain: ["AppleLanguages": [String]()], preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(globalDomain: ["AppleLanguages": "ja-JP"], preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(globalDomain: ["AppleLanguages": [1, 2]], preferred: preferred) == preferred)
+    }
+
+    @Test func theSystemListIsReadInPreferenceOrder() {
+        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["ar-AE", "en-US"]) == "ar-AE")
+        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["zh-Hant-TW", "ja-JP"]) == "zh-Hant-TW")
+    }
+}
