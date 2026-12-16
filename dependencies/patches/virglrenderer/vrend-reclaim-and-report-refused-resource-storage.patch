@@ -23,7 +23,7 @@ An unrelated unknown ID still returns EINVAL.
  6 files changed, 375 insertions(+), 27 deletions(-)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 7c2d1945d5acc12609f14834e1d0a8602f3fe8c2..b98aaf7a98bd46580f61c6a863e02811537ecb4d 100644
+index 176092be968b4d6344661dc5201149c410f761f7..4a7f54a85288782fba7c0aea3670453bb679400d 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -118,9 +118,10 @@ static int virgl_renderer_resource_create_internal(struct virgl_renderer_resourc
@@ -39,7 +39,7 @@ index 7c2d1945d5acc12609f14834e1d0a8602f3fe8c2..b98aaf7a98bd46580f61c6a863e02811
  
     map_info = vrend_renderer_resource_get_map_info(pipe_res);
     res = virgl_resource_create_from_pipe(args->handle, pipe_res, iov, num_iovs);
-@@ -790,6 +791,39 @@ static int make_current_surfaceless(virgl_renderer_gl_context ctx)
+@@ -795,6 +796,39 @@ static int make_current_surfaceless(virgl_renderer_gl_context ctx)
     return 0;
  }
  
@@ -79,7 +79,7 @@ index 7c2d1945d5acc12609f14834e1d0a8602f3fe8c2..b98aaf7a98bd46580f61c6a863e02811
  static const struct vrend_if_cbs vrend_cbs = {
     ctx0_fence_retire,
     create_gl_context,
-@@ -799,6 +833,8 @@ static const struct vrend_if_cbs vrend_cbs = {
+@@ -804,6 +838,8 @@ static const struct vrend_if_cbs vrend_cbs = {
     create_gl_context_surfaceless,
     destroy_gl_context_surfaceless,
     make_current_surfaceless,
@@ -109,7 +109,7 @@ index 4a45f64140cb16c3c1f14a71b98ef56c3a2f5464..85c3b8c2d898c085c8093acafb5cfe5b
     blob->map_info = vrend_renderer_resource_get_map_info(blob->u.pipe_resource);
     return 0;
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 9166c5195c2d71699e4088a3b32ef92d9420d3fb..8f92b7ec94116972a4e4b3b3f824b7a64e56905a 100644
+index 705775cbab65df5d0ea59abbe6c9622172cd4e56..b857eae057000834aa7257e0d7ddeb5709552e53 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -31,6 +31,7 @@
@@ -660,7 +660,7 @@ index 9166c5195c2d71699e4088a3b32ef92d9420d3fb..8f92b7ec94116972a4e4b3b3f824b7a6
  }
  
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index d25944284cb2e95be5e83d57a367b108fac1d6fe..2b4df02c4d3fa4f5a2e54fa50098881644c9afbe 100644
+index f11905673e90056c1d5a70fa06d0540f41fae9bd..396541d2ec0f1f8200fd1f0ce0ddd4c9ce4c7580 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -256,6 +256,15 @@ struct vrend_if_cbs {
@@ -708,7 +708,7 @@ index d25944284cb2e95be5e83d57a367b108fac1d6fe..2b4df02c4d3fa4f5a2e54fa500988816
  int
  vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
 diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
-index eaaba2840b343f4a6624a2003f290f24aa585ff1..de533ced0543f0719594425e5c381e47c885c81e 100644
+index e453e47a6af0fa022c202e6d4ab9a70f83ebba1a..ebccdade4f285c6ddebbfc80e2fed240726017fb 100644
 --- a/src/vrend/vrend_winsys_egl.c
 +++ b/src/vrend/vrend_winsys_egl.c
 @@ -956,6 +956,26 @@ bool virgl_egl_trim_context(struct virgl_egl *egl)
@@ -739,7 +739,7 @@ index eaaba2840b343f4a6624a2003f290f24aa585ff1..de533ced0543f0719594425e5c381e47
  {
     return has_bit(egl->extension_bits, EGL_MESA_IMAGE_HOST_POINTER);
 diff --git a/src/vrend/vrend_winsys_egl.h b/src/vrend/vrend_winsys_egl.h
-index 1d5ef95f99008216aadc31b8686ce4314798cf2e..f155198abb4c8a55c6ac9d2b8c2dd27f70c47857 100644
+index ecda57e0b4ace4ad17ca90942a0634e59cda7373..cb8caba713a674897363c450b84f41ef08452701 100644
 --- a/src/vrend/vrend_winsys_egl.h
 +++ b/src/vrend/vrend_winsys_egl.h
 @@ -87,6 +87,7 @@ void *virgl_egl_aux_plane_image_from_gbm_bo(struct virgl_egl *egl, struct gbm_bo

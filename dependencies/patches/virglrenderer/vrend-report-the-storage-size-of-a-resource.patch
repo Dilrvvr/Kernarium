@@ -20,7 +20,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 56 insertions(+)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index a0ab0aa74968730c73293d22425c3beab71fbded..083774c3ffc08a6f511d0d83be0727b8076efac6 100644
+index bfaae008565ca353bb6a3f2068ab15e7bb17a8ce..dd02dce2a9e068da412b753d70ac834f6f269832 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -602,6 +602,19 @@ int virgl_renderer_resource_get_info(int res_handle,
@@ -44,10 +44,10 @@ index a0ab0aa74968730c73293d22425c3beab71fbded..083774c3ffc08a6f511d0d83be0727b8
                                           struct virgl_renderer_resource_info_ext *info_ext)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 972791a2f2dcf0e411cb1789c9cd5de0a4093634..9335e0ce538787484b4fc3257d6f0030ee5d8c17 100644
+index 05a5be041e4867fbdbf5c211e82dd7d6d71ab6e4..4f87119a0a1d47384f8130a85fedf74516c05a27 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -407,6 +407,14 @@ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+@@ -412,6 +412,14 @@ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
  VIRGL_EXPORT int virgl_renderer_resource_get_info_ext(int res_handle,
                                                        struct virgl_renderer_resource_info_ext *info);
  
@@ -63,7 +63,7 @@ index 972791a2f2dcf0e411cb1789c9cd5de0a4093634..9335e0ce538787484b4fc3257d6f0030
  
  /* reset the rendererer - destroy all contexts and resource */
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 8f92b7ec94116972a4e4b3b3f824b7a64e56905a..5e50fae54eee18a29fcf79ce9ebbd4e6388bcba8 100644
+index b857eae057000834aa7257e0d7ddeb5709552e53..d455f151c2e8304ccd711760d0f5d833a8a3021e 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -15247,6 +15247,37 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
@@ -105,7 +105,7 @@ index 8f92b7ec94116972a4e4b3b3f824b7a64e56905a..5e50fae54eee18a29fcf79ce9ebbd4e6
  vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_tex2d)
  {
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 2b4df02c4d3fa4f5a2e54fa50098881644c9afbe..e9172bbb1fb49b7d1d4aee5cd7e25cd1799b962b 100644
+index 396541d2ec0f1f8200fd1f0ce0ddd4c9ce4c7580..b50cdf10158697ae590d1dcbf33b64a8da4d07f9 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -647,6 +647,10 @@ struct vrend_blit_info {

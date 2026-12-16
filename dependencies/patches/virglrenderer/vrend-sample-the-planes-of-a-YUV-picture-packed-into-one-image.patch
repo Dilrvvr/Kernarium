@@ -341,7 +341,7 @@ index 91e24352f6d569f84c92ebe11e87de187f3731a3..67939c7dd35b8410ec418045e248e56b
 +
  #endif
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 00cec9392d9cca86a2b2a720eecd1e286ef114c4..5b22f281251f80063fe8fc205b7beff53dfbee11 100644
+index 3293619268d87e5122dc21caf43aa89752cb8ae4..28236d4c59034fb377059428d8efa56948bd4a41 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -928,6 +928,14 @@ static void vrend_apply_sampler_state(struct vrend_sub_context *sub_ctx,
@@ -1018,7 +1018,7 @@ index 00cec9392d9cca86a2b2a720eecd1e286ef114c4..5b22f281251f80063fe8fc205b7beff5
      * export has to wait for, and a wait only sees work that was flushed:
      * leaving the context in the middle of its own work does not flush it. */
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 25b553acf758a3f2f2b06161cae6dc53d30ce786..c03be1efb45c8040af21fa415456d17a68cb2c04 100644
+index 8f583b9b9e3cc6e391a59702a5d30fbfcb528fce..727aca1c6fa75df54bf9438cac2df7f6d321aef9 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -153,6 +153,32 @@ struct vrend_resource {

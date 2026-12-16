@@ -72,7 +72,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 205 insertions(+)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 7ccaafb649542ddecb4481f9dccaec2976429bfd..ef192f1e7e3dc1343523a8ebb34e756ff4467d4e 100644
+index 5d2a1d208ccddefe324636170e538191fdef20e5..8885e8c0758de78d7ccdaaa30aa5a687c063d8aa 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -9500,6 +9500,202 @@ vrend_resource_create(const struct vrend_renderer_resource_create_args *args)

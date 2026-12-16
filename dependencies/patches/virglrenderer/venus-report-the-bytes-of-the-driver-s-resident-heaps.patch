@@ -60,10 +60,10 @@ index da6106e3dc0098750896116d68e7208982c46b9a..580ec15ee195e4cd67de10e97029cf14
   * before a reclaim frees it: a device that is still recording takes it again
   * within a frame or two. */
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 083774c3ffc08a6f511d0d83be0727b8076efac6..7275c9767adb8ad34b8725e858fede04cbad3e5c 100644
+index dd02dce2a9e068da412b753d70ac834f6f269832..403dcb518c6f488deee62d5ba541873beb652b05 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1787,6 +1787,17 @@ virgl_renderer_get_imported_host_memory(void)
+@@ -1792,6 +1792,17 @@ virgl_renderer_get_imported_host_memory(void)
  #endif
  }
  
@@ -82,10 +82,10 @@ index 083774c3ffc08a6f511d0d83be0727b8076efac6..7275c9767adb8ad34b8725e858fede04
  virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 9335e0ce538787484b4fc3257d6f0030ee5d8c17..3ad1aa3a124dd81f25f7ddee93407cdf1a6d86d3 100644
+index 4f87119a0a1d47384f8130a85fedf74516c05a27..4ea65499237b896a3755a5c520f1625374bcd3b4 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -662,6 +662,18 @@ virgl_renderer_set_device_memory_pool(
+@@ -667,6 +667,18 @@ virgl_renderer_set_device_memory_pool(
  VIRGL_EXPORT uint64_t
  virgl_renderer_get_imported_host_memory(void);
  

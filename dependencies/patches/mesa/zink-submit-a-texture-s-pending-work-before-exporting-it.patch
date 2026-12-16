@@ -8,25 +8,88 @@ driver. The flush on every context switch used to submit the other
 contexts' work first; now it is asynchronous, so wait for the flush
 that ended the last context's epoch to have been handed to the driver.
 
+That wait can last as long as another context's shader compile, while
+the export holds the share group's mutex. A caller that cannot wait
+sets ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING in the flags the
+structure now has where it had a reserved word. The export then
+returns the structure with ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY and no
+texture while that flush is still queued or the last write is still
+running on the GPU, and the caller asks again later. A caller that sets
+no flag waits as before.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_resource.c | 6 ++++++
- 1 file changed, 6 insertions(+)
+ .../drivers/zink/zink_interop_public.h        | 12 ++++++++-
+ src/gallium/drivers/zink/zink_resource.c      | 26 ++++++++++++++++++-
+ 2 files changed, 36 insertions(+), 2 deletions(-)
 
+diff --git a/src/gallium/drivers/zink/zink_interop_public.h b/src/gallium/drivers/zink/zink_interop_public.h
+index 6eb378dd54a748d0a773b193641072ecc4de3272..895381407f86b06b763cca0d55d819b31187f546 100644
+--- a/src/gallium/drivers/zink/zink_interop_public.h
++++ b/src/gallium/drivers/zink/zink_interop_public.h
+@@ -24,10 +24,20 @@ extern "C" {
+  * not retained for the caller: it stays valid while the GL object keeps its
+  * current storage, so a caller that holds it longer retains it itself and
+  * asks again after anything that may have given the object new storage.
++ *
++ * flags is zero when the caller offers the structure, and the export then
++ * waits until the work other contexts queued on the object has been
++ * submitted. With ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING it never waits:
++ * while that work is still queued, or the last write is still running on the
++ * GPU, the export returns the structure with ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY
++ * set and no texture, and the caller asks again later.
+  */
++#define ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING (1u << 0)
++#define ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY (1u << 1)
++
+ struct zink_interop_metal_texture {
+    uint32_t version;
+-   uint32_t reserved;
++   uint32_t flags;
+    void *texture;
+ };
+ 
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..3071c546eb823952f4bb057655ee4db437823b23 100644
+index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..2cd62c024e8548dda10a577de78545bf7bf35233 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -4047,6 +4047,12 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+@@ -4047,6 +4047,30 @@ zink_interop_export_object(struct pipe_screen *pscreen,
         !res->obj->image || util_format_get_num_planes(pres->format) != 1)
        return 0;
  
 +   /* The consumer samples the image outside this driver: the work another
 +    * context queued on it must have been submitted first, as the flush on
-+    * every context switch used to guarantee.
++    * every context switch used to guarantee, and the last write must have
++    * finished.
 +    */
-+   threaded_context_resource_wait_submitted(pres);
++   if (info->flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING) {
++      /* A caller that cannot wait is told so instead: a context compiling a
++       * shader holds its queue, and the work that writes this image can be
++       * behind the compile for as long as that takes.
++       */
++      if (!threaded_context_resource_is_submitted(pres) ||
++          (!zink_resource_usage_is_unflushed_write(res) &&
++           !zink_resource_usage_check_completion_fast(screen, res, ZINK_RESOURCE_ACCESS_WRITE) &&
++           !zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))) {
++         info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;
++         info->flags = ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY;
++         info->texture = NULL;
++         *need_export_dmabuf = false;
++         return sizeof(*info);
++      }
++   } else {
++      threaded_context_resource_wait_submitted(pres);
++   }
 +
     VkExportMetalTextureInfoEXT texture = {
        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
        .image = res->obj->image,
+@@ -4061,7 +4085,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+       return 0;
+ 
+    info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;
+-   info->reserved = 0;
++   info->flags = 0;
+    info->texture = (void *)texture.mtlTexture;
+    *need_export_dmabuf = false;
+    return sizeof(*info);

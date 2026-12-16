@@ -232,7 +232,7 @@ index 214cc92fad41187f41186f01d6ae7c5d606a433e..0c2d1d5646b25388b74bfeecea4cacfe
 +   return true;
 +}
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 142cd14d1a59d8034fd1a057dde3dd7b7128904a..7ccaafb649542ddecb4481f9dccaec2976429bfd 100644
+index ba3ab9a884447b3a78fca81aefb8c26b2f3ee4fd..5d2a1d208ccddefe324636170e538191fdef20e5 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -64,6 +64,9 @@
@@ -521,7 +521,7 @@ index 142cd14d1a59d8034fd1a057dde3dd7b7128904a..7ccaafb649542ddecb4481f9dccaec29
              FREE(gr);
              return ret;
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 8b2ca94430c4d0a680a2dc13b4ffab0baa077286..25b553acf758a3f2f2b06161cae6dc53d30ce786 100644
+index ac4dc7416ca0f104d0a415616c6480dc7a6beccb..8f583b9b9e3cc6e391a59702a5d30fbfcb528fce 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -136,6 +136,13 @@ struct vrend_resource {

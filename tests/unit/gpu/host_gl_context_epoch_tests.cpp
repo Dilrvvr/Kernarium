@@ -23,12 +23,16 @@
 //    contexts of its share group hand their work to the GPU synchronously: a
 //    fence and a switch of context stay asynchronous.
 
+#include "host_gl_context_rig.hpp"
 #include "host_gl_test_support.hpp"
 #include "require.hpp"
 #include "watchdog.hpp"
 
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
+
+#include <GL/mesa_glinterop.h>
+#include <GL/zink_interop_public.h>
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -41,6 +45,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef EGL_HOST_POINTER_MESA
@@ -54,148 +59,12 @@
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-using uml::gpu::testing::colourTarget;
-using uml::gpu::testing::compileShader;
-using uml::gpu::testing::glContextParameters;
-using uml::gpu::testing::linkProgram;
+using namespace uml::gpu::testing::rig;
 using uml::gpu::testing::skip;
-using uml::gpu::testing::TextureStorage;
 using uml::testing::require;
-using namespace std::chrono_literals;
 
-constexpr GLsizei side = 64;
 constexpr GLsizeiptr bufferBytes = 4096;
 constexpr std::int32_t fourccAbgr8888 = 0x34324241;
-// A draw that is the first use of its fragment shader must hold the driver
-// thread this long, or the case would order nothing.
-constexpr auto compileAtLeast = 40ms;
-constexpr auto caseLimit = 90s;
-
-[[nodiscard]] double milliseconds(Clock::duration span) noexcept
-{
-    return std::chrono::duration<double, std::milli>(span).count();
-}
-
-/* One context's way to occupy its driver thread: a draw with a fragment shader
- * that has never run. The program and the target are made in the context that
- * draws. */
-class SlowDraw final {
-public:
-    SlowDraw()
-    {
-        target_ = colourTarget(side, side, TextureStorage::immutable);
-        require(target_.complete, "the target is not complete");
-        glGenVertexArrays(1, &array_);
-        glBindVertexArray(array_);
-        glViewport(0, 0, side, side);
-    }
-
-    SlowDraw(const SlowDraw&) = delete;
-    SlowDraw& operator=(const SlowDraw&) = delete;
-
-    /* Queues the draw; what the driver thread does with it is its own. */
-    void queue()
-    {
-        char constant[32];
-        std::snprintf(constant, sizeof(constant), "%.7f", ++variant_ * 1.0e-6);
-        // Long enough that the driver's compiler takes its time over it, and
-        // different from every earlier one in a constant it cannot fold away.
-        std::string body;
-        for (unsigned step = 0; step < 240; ++step) {
-            body += "   v = fract(sin(v * 12.9898 + " +
-                std::to_string(step % 17) + ".37) * 43758.5453) + c;\n";
-        }
-        const std::string fragment =
-            std::string("#version 460 core\n"
-                        "out vec4 colour;\n"
-                        "void main(void) {\n"
-                        "   float c = ") +
-            constant +
-            ";\n   float v = gl_FragCoord.x * c;\n" + body +
-            "   colour = vec4(v, 0.70, 0.15, 1.0);\n}\n";
-        const GLuint program = linkProgram({
-            compileShader(
-                GL_VERTEX_SHADER,
-                "#version 460 core\n"
-                "void main(void) {\n"
-                "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
-                "   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-                "}\n"),
-            compileShader(GL_FRAGMENT_SHADER, fragment.c_str())});
-        glBindFramebuffer(GL_FRAMEBUFFER, target_.framebuffer);
-        glUseProgram(program);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        require(glGetError() == GL_NO_ERROR, "the draw failed");
-        glDeleteProgram(program);
-    }
-
-    /* How long the driver thread takes over a fresh draw. */
-    [[nodiscard]] Clock::duration compile()
-    {
-        queue();
-        const auto begin = Clock::now();
-        glFinish();
-        return Clock::now() - begin;
-    }
-
-private:
-    static inline unsigned variant_ {};
-    uml::gpu::testing::ColourTarget target_;
-    GLuint array_ {};
-};
-
-/* Two contexts of one share group, driven by this thread one at a time. */
-class Rig final {
-public:
-    Rig()
-    {
-        if (provider_.display() == nullptr)
-            return;
-        auto parameters = glContextParameters(4, 6);
-        first_ = provider_.createContext(parameters);
-        parameters.shared = true;
-        second_ = first_ != nullptr ? provider_.createContext(parameters) : nullptr;
-    }
-
-    ~Rig()
-    {
-        (void)provider_.makeCurrent(nullptr);
-        if (second_ != nullptr)
-            provider_.destroyContext(second_);
-        if (first_ != nullptr)
-            provider_.destroyContext(first_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    [[nodiscard]] bool ready() const noexcept { return second_ != nullptr; }
-    [[nodiscard]] uml::gpu::HostGlProvider& provider() noexcept { return provider_; }
-    [[nodiscard]] void* display() noexcept { return provider_.display(); }
-
-    void useFirst() { require(provider_.makeCurrent(first_) == 0, "no first context"); }
-    void useSecond() { require(provider_.makeCurrent(second_) == 0, "no second context"); }
-
-private:
-    uml::gpu::HostGlProvider provider_;
-    void* first_ {};
-    void* second_ {};
-};
-
-/* The shader the first draw compiles is the slowest, so the case begins with
- * one nobody times. Returns what a fresh draw costs this driver thread. */
-[[nodiscard]] Clock::duration warmedCompile(SlowDraw& draw)
-{
-    (void)draw.compile();
-    auto best = draw.compile();
-    best = std::min(best, draw.compile());
-    std::fprintf(stderr, "a fresh draw holds the driver thread for %.0f ms\n",
-        milliseconds(best));
-    require(best >= compileAtLeast,
-        "a fresh draw was too quick for the case to order anything");
-    return best;
-}
 
 [[nodiscard]] std::array<std::uint8_t, bufferBytes> contents(std::uint8_t seed)
 {
@@ -445,6 +314,116 @@ void aHostPointerImageKeepsTheHandOverAsynchronous(Rig& rig)
     (void)eglDestroyImageKHR(display, image);
 }
 
+struct Exported {
+    bool offered {};
+    bool busy {};
+    void* texture {};
+};
+
+/* What the current context's export of `texture` to Metal answers: whether
+ * the driver offers the export at all, whether it says the texture is busy,
+ * and the Metal texture. */
+[[nodiscard]] Exported exportMetalTexture(Rig& rig, GLuint texture, std::uint32_t flags)
+{
+    using ExportObject = PFNMESAGLINTEROPEGLEXPORTOBJECTPROC;
+    const auto exportObject = reinterpret_cast<ExportObject>(
+        eglGetProcAddress("eglGLInteropExportObjectMESA"));
+    if (exportObject == nullptr)
+        return {};
+    zink_interop_metal_texture metal {.flags = flags};
+    mesa_glinterop_export_in in {};
+    in.version = 2;
+    in.target = GL_TEXTURE_2D;
+    in.obj = texture;
+    in.access = MESA_GLINTEROP_ACCESS_READ_ONLY;
+    in.out_driver_data_size = sizeof(metal);
+    in.out_driver_data = &metal;
+    mesa_glinterop_export_out out {};
+    out.version = 1;
+    out.dmabuf_fd = -1;
+    const int result = exportObject(
+        static_cast<EGLDisplay>(rig.display()), eglGetCurrentContext(), &in, &out);
+    if (out.dmabuf_fd >= 0)
+        ::close(out.dmabuf_fd);
+    if (result != MESA_GLINTEROP_SUCCESS ||
+        out.out_driver_data_written < sizeof(metal) || metal.version < 1) {
+        return {};
+    }
+    return {
+        .offered = true,
+        .busy = (metal.flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY) != 0,
+        .texture = metal.texture,
+    };
+}
+
+/* The first context's draw into a texture is queued behind a compile and its
+ * context is left; the second context exports the texture to Metal. An export
+ * that may not wait answers BUSY at once, with no texture, for as long as the
+ * work is queued or running, and then names the texture. One that does not
+ * say so waits until the first context has handed the work to the GPU, and
+ * then names it. */
+void anExportThatMayNotWaitSaysBusy(Rig& rig)
+{
+    rig.useFirst();
+    auto* const display = static_cast<EGLDisplay>(rig.display());
+    const char* const extensions = eglQueryString(display, EGL_EXTENSIONS);
+    if (extensions == nullptr ||
+        std::strstr(extensions, "EGL_MESA_gl_interop") == nullptr) {
+        std::fputs("the Metal texture export is not offered on this host\n", stderr);
+        return;
+    }
+    SlowDraw draw;
+    const auto compile = warmedCompile(draw);
+    glFinish();
+
+    draw.queue();
+    glFlush();
+    rig.useSecond();
+    const auto begin = Clock::now();
+    const auto first = exportMetalTexture(rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    const auto asked = Clock::now() - begin;
+    if (!first.offered) {
+        std::fputs("the driver offers no Metal texture export\n", stderr);
+        return;
+    }
+    std::fprintf(stderr, "a non-blocking export answered in %.0f ms of %.0f ms\n",
+        milliseconds(asked), milliseconds(compile));
+    require(first.busy && first.texture == nullptr,
+        "an export that may not wait did not say the texture was busy while "
+        "the first context's draw was behind a compile");
+    require(asked < compile / 3,
+        "an export that may not wait waited for the first context's work");
+
+    auto exported = first;
+    const auto limit = Clock::now() + 30s;
+    while (exported.busy && Clock::now() < limit) {
+        std::this_thread::sleep_for(2ms);
+        exported = exportMetalTexture(rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    }
+    require(!exported.busy && exported.texture != nullptr,
+        "the texture stayed busy after the first context's work was done");
+    std::fprintf(stderr, "the texture was named after %.0f ms\n",
+        milliseconds(Clock::now() - begin));
+
+    // The same draw, asked for with no flag: the export waits for it.
+    rig.useFirst();
+    draw.queue();
+    glFlush();
+    rig.useSecond();
+    const auto blockingBegin = Clock::now();
+    const auto blocking = exportMetalTexture(rig, draw.texture(), 0);
+    const auto waited = Clock::now() - blockingBegin;
+    std::fprintf(stderr, "a blocking export waited %.0f ms of %.0f ms\n",
+        milliseconds(waited), milliseconds(compile));
+    require(!blocking.busy && blocking.texture != nullptr,
+        "an export with no flag did not name the texture");
+    require(waited >= compile / 3,
+        "an export with no flag did not wait for the work queued on the texture");
+
+    rig.useFirst();
+    glFinish();
+}
+
 struct Case {
     const char* name;
     void (*run)(Rig&);
@@ -466,6 +445,7 @@ int main()
             aCopyWaitsForAnUnsynchronizedUnmap},
         {"a host-pointer image keeps the hand-over asynchronous",
             aHostPointerImageKeepsTheHandOverAsynchronous},
+        {"an export that may not wait says busy", anExportThatMayNotWaitSaysBusy},
     };
     for (const auto& test : cases) {
         uml::testing::Watchdog watchdog {test.name, caseLimit};

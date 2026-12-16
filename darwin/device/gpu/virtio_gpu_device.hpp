@@ -286,6 +286,19 @@ public:
      * releases once the GPU has passed it and which has no hurry. */
     [[nodiscard]] bool rendererHasPendingWork() noexcept;
     [[nodiscard]] bool rendererHasWaitingQueries() noexcept;
+    /* A flush of a Virgl scanout whose texture a context's driver thread has
+     * not finished producing does not wait for it: the display keeps the
+     * picture it has, and the flushed one is shown by the first
+     * pollPendingScanout() that finds the texture ready. The flushes that
+     * come meanwhile add to it, and a change of the scanout drops it. */
+    [[nodiscard]] bool hasPendingScanout() const noexcept
+    {
+        return pendingScanout_.has_value();
+    }
+    void pollPendingScanout() noexcept;
+    /* Work that waits for a guest-visible result and is polled in
+     * microseconds: a waiting query, or a pending scanout. */
+    [[nodiscard]] bool rendererNeedsQuickPoll() noexcept;
     /* Whether the context runs on the Venus render server, whose fences
      * retire per context, and not on the Virgl renderer, whose fences retire
      * together. */
@@ -502,7 +515,30 @@ private:
     [[nodiscard]] protocol::GpuResponse presentReadback(
         std::uint32_t resourceId,
         protocol::GpuFormat format,
-        const protocol::GpuRectangle& damage);
+        const protocol::GpuRectangle& damage,
+        const FrameDescription& description);
+    /* What a flush of a Virgl scanout shows: the resource's Metal texture, or
+     * a readback of it where the display takes none. */
+    struct VirglScanoutSource {
+        std::uint32_t width {};
+        std::uint32_t height {};
+        protocol::GpuFormat format {};
+        /* A Virgl context's blob, whose texture must also match the
+         * scanout's offset and format. */
+        bool blob {};
+    };
+    void holdPendingScanout(
+        std::uint32_t resourceId,
+        const protocol::GpuRectangle& damage,
+        const FrameDescription& description);
+    /* Shows `damage` of the resource. A texture that is not ready leaves the
+     * display as it is and records the flush as pending; the answer is then
+     * success, as for any frame that is shown later. */
+    [[nodiscard]] protocol::GpuResponse presentVirglScanout(
+        std::uint32_t resourceId,
+        const VirglScanoutSource& source,
+        const protocol::GpuRectangle& damage,
+        const FrameDescription& description);
     [[nodiscard]] std::span<std::uint32_t> blobMappingPages(
         std::uint64_t offset, std::uint64_t size) noexcept;
 
@@ -595,6 +631,12 @@ private:
     /* The scanout is a Virgl context's blob: each flush looks up the Metal
      * texture that stores it and reads it back only when there is none. */
     bool scanoutVirglBlob_ {};
+    struct PendingScanout {
+        std::uint32_t resourceId {};
+        protocol::GpuRectangle damage {};
+        FrameDescription description {};
+    };
+    std::optional<PendingScanout> pendingScanout_;
     void* scanoutMapping_ {};
     std::uint64_t scanoutMappingSize_ {};
 };

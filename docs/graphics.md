@@ -34,17 +34,23 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   texture's copy to its shared-memory segment rides the fence of the context
   that wrote it, so one client's export never waits behind another's draw, and
   the host memory of a released resource stays mapped until a fence on every
-  GL context has signalled. A query result or readback the caller waits for,
-  and a bindless residency change, still order only through the context's
-  whole queue. The iOS Simulator's llvmpipe and lavapipe have no driver
-  thread and run a context's work as it is submitted.
+  GL context has signalled. A query result the caller only polls is answered
+  "not yet" without waiting for the driver thread, and a context queues up to
+  32 batches, so one that fences and flushes while it compiles keeps going.
+  Naming a texture for display answers "busy" while the work that writes it has
+  not reached the GPU. A query result or readback the caller waits for, and a
+  bindless residency change, still order only through the context's whole
+  queue. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
+  run a context's work as it is submitted.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
   (`deferred_fences.hpp`) and non-blocking pending queue notifications; state
   mutations wait for deferred fences, and a refused command fails alone. AppKit
   and UIKit share the Metal presentation layer, presenting exported Metal
   textures directly when shapes match and using CPU readback otherwise (Venus
-  scanouts stay native Metal textures). iOS presents on guest flush at 60 Hz,
+  scanouts stay native Metal textures). A scanout whose texture is still busy
+  keeps the previous picture and is presented, with no readback, once the
+  texture is ready. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;

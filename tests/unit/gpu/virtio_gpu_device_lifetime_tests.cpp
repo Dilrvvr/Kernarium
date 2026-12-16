@@ -470,6 +470,11 @@ public:
         texture = {};
         if (!nativeResourceAvailable)
             return ENOTSUP;
+        /* A driver thread that has not come to the resource's commands. */
+        if (nativeTextureBusy) {
+            ++nativeTextureBusyCount;
+            return EAGAIN;
+        }
         /* A blob reports the GL texture its Virgl context created, which
          * the test describes; a classic resource reports its own. */
         const auto native = nativeTextures.find(resourceId);
@@ -724,6 +729,8 @@ public:
     const std::uint8_t* lastReadDestination {};
     std::uint8_t readResourceTag {0x5aU};
     unsigned resourceMetalTextureCount {};
+    bool nativeTextureBusy {};
+    unsigned nativeTextureBusyCount {};
     unsigned directPresentationCount {};
     unsigned directPresentationDropCount {};
     unsigned cpuFallbackFrameCount {};
@@ -2475,6 +2482,139 @@ void rendererExecutionFailuresPreserveDeviceState()
     const auto clearsBeforeUnref = dependencies.clearCount;
     requireOk(device, requestBytes(unref));
     require(dependencies.clearCount == clearsBeforeUnref + 1);
+}
+
+/* A flush of a Virgl scanout whose texture a context's driver thread has not
+ * finished (the renderer answers EAGAIN) neither waits nor reads the
+ * resource back: the display keeps the picture it has, the answer is
+ * success, and the device holds the flush as pending work that its poll
+ * shows once the texture is ready. Flushes that come meanwhile add their
+ * damage to it; a flush that finds the texture ready shows itself and ends
+ * it; a change of the scanout, a reset and the resource's removal drop it.
+ * The last picture is the newest one flushed, never an older one.
+ * Mutants: EAGAIN falls to the readback; the poll does not retry; the
+ * damage of a second flush replaces the first; a ready flush leaves the old
+ * flush pending, which a later poll then shows over it; a scanout change
+ * leaves it pending. */
+void aTextureNotYetReadyKeepsThePictureUntilItIs()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+
+    require(!device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(dependencies.resourceMetalTextureCount == 0 &&
+        dependencies.nativeTextureBusyCount == 0,
+        "a poll with nothing pending asked the renderer");
+
+    /* Busy: success for the guest, and nothing for the display. */
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 1);
+    require(dependencies.directPresentationCount == 0);
+    require(dependencies.readResourceCount == 0 &&
+        dependencies.displayUpdateCount == 0 &&
+        dependencies.cpuFallbackFrameCount == 0,
+        "a texture that was not ready was read back");
+    require(device.hasPendingScanout());
+    require(device.rendererHasPendingWork());
+    require(device.rendererNeedsQuickPoll());
+
+    /* Still busy at the poll: still held, and still nothing shown. */
+    device.pollPendingScanout();
+    require(dependencies.nativeTextureBusyCount == 2);
+    require(device.hasPendingScanout());
+    require(dependencies.directPresentationCount == 0);
+
+    /* Another flush meanwhile adds its damage. */
+    flush.rectangle = {.x = 8, .y = 8, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 3);
+    require(dependencies.directPresentationCount == 0);
+
+    /* Ready: the poll shows the picture, with both flushes' damage. */
+    dependencies.nativeTextureBusy = false;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1);
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the pending flush lost the damage of a flush that came meanwhile");
+    require(dependencies.readResourceCount == 0);
+    require(!device.hasPendingScanout());
+    require(!device.rendererNeedsQuickPoll());
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1,
+        "a flush that was shown was shown again");
+
+    /* A flush that finds the texture ready shows itself at once and ends
+     * what was pending: the older flush is not shown over it later. */
+    flush.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    dependencies.nativeTextureBusy = false;
+    flush.rectangle = {.x = 4, .y = 4, .width = 4, .height = 4};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.directPresentationCount == 2);
+    require(dependencies.lastMetalScanout.damageX == 4 &&
+        dependencies.lastMetalScanout.damageWidth == 4,
+        "the flush that found the texture ready did not show its own damage");
+    require(!device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 2,
+        "an older flush was shown over a newer one");
+
+    /* A new scanout, a cleared one and a reset each drop what is pending. */
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    requireOk(device, requestBytes(scanout));
+    require(!device.hasPendingScanout(),
+        "a scanout change left the old flush pending");
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    auto disable = scanout;
+    disable.resourceId = protocol::invalidResourceId;
+    requireOk(device, requestBytes(disable));
+    require(!device.hasPendingScanout());
+    requireOk(device, requestBytes(scanout));
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    device.reset();
+    require(!device.hasPendingScanout());
+    dependencies.nativeTextureBusy = false;
+    const auto presentsBeforeEnd = dependencies.directPresentationCount;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == presentsBeforeEnd,
+        "a dropped flush was shown");
+
+    /* A resource that cannot be shown as a texture is read back when it is
+     * not busy: the busy answer does not change that path. */
+    FakeGpuDependencies readbackDependencies;
+    VirtioGpuDevice readbackDevice {
+        readbackDependencies, noGuestReads, noGuestMappings};
+    requireOk(readbackDevice, requestBytes(resource));
+    requireOk(readbackDevice, requestBytes(scanout));
+    flush.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    requireOk(readbackDevice, requestBytes(flush));
+    require(readbackDependencies.readResourceCount == 1);
+    require(!readbackDevice.hasPendingScanout());
 }
 
 void softwareScanoutProgressesWhileRendererFenceIsPending()
@@ -4741,6 +4881,7 @@ int main()
     blobMapRefusesAFileShorterThanItsCharge();
     blobMapRefusesAFileThatCoversOnlyTheRequestedBytes();
     rendererExecutionFailuresPreserveDeviceState();
+    aTextureNotYetReadyKeepsThePictureUntilItIs();
     softwareScanoutProgressesWhileRendererFenceIsPending();
     deferredFencesUseHostTimelineAndMergedRetirement();
     ringFlaggedVirglFencesRetireByContext();

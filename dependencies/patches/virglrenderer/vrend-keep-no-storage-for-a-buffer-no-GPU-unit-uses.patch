@@ -68,7 +68,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 120 insertions(+), 6 deletions(-)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 4e612c56f7b4bad89c13a43a1dc54fbc91f6beb5..c5446b243f11394b2827ad4dcb1b991295da81e1 100644
+index adb8f10c99c58846f54d8a2301e4997b16f11ac0..4688497514405d3bef349855665e28fc1dcbc4a3 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -89,7 +89,7 @@ static struct global_state state;
@@ -126,7 +126,7 @@ index 4e612c56f7b4bad89c13a43a1dc54fbc91f6beb5..c5446b243f11394b2827ad4dcb1b9912
                                      (struct vrend_renderer_resource_info *)info);
  
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index a55178a59f58b8d0f73fa9fa061f8099df0da48c..4d5af37fa976b38a84873307a501bb388d9fd82a 100644
+index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21943ae4b3 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -367,6 +367,8 @@ struct global_renderer_state {
@@ -322,7 +322,7 @@ index a55178a59f58b8d0f73fa9fa061f8099df0da48c..4d5af37fa976b38a84873307a501bb38
        return pres->width0;
  
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index e9172bbb1fb49b7d1d4aee5cd7e25cd1799b962b..1632f9f0456310b20e23d4f96cfee22e5e5a9b5f 100644
+index b50cdf10158697ae590d1dcbf33b64a8da4d07f9..b5c8fe707868f526899d2a71c7a13ae43d878d7b 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -93,6 +93,11 @@ struct vrend_resource {

@@ -599,6 +599,20 @@ if(TARGET uml_gpu_service)
         TIMEOUT 180
     )
 
+    # What a caller can have from a context that is compiling without waiting
+    # for it: a query that is not ready says so, and one that nothing flushes
+    # becomes ready; a run of switches between contexts, each ending in a fence
+    # and a flush, queues behind the compile and does not wait.
+    uml_add_gpu_unit_test(
+        gpu-context-nonblocking-polls
+        uml_gpu_host_gl_context_nonblocking_tests
+        host_gl_context_nonblocking_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
     # The renderer reports the host memory the drivers hold by import, which
     # Metal counts in full and the device memory pool must not charge.
     uml_add_gpu_unit_test(
@@ -1416,6 +1430,22 @@ if(TARGET uml_gpu_service)
         gpu_fence_poll_tests.cpp
         LIBRARIES uml_gpu_server_device_test_variant
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
+    # A flush of a Virgl scanout whose texture a context's driver thread has
+    # not finished (a shader that another application compiles) does not wait
+    # for it: the display keeps its picture, and the device's poll shows the
+    # flushed one once the texture is ready.
+    uml_add_gpu_unit_test(
+        gpu-scanout-keep-last-while-compiling
+        uml_gpu_scanout_keep_last_tests
+        gpu_scanout_keep_last_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
 

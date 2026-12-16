@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:07:26 +0900
+Subject: [PATCH] u_threaded_context: skip a flush that has nothing to submit
+
+An asynchronous flush with no fence queued a call and ended a batch even
+when nothing had been queued since the last flush. A context that
+released, fenced and was flushed again used three of its batch slots
+for one piece of work, and a driver thread busy compiling left the
+caller waiting for a free slot.
+
+Track whether a call was queued, or the driver was used directly, since
+the last flush, and return at once from a plain asynchronous flush when
+neither happened and the open epoch stamped nothing. A flush with a
+fence, a deferred one and a synchronous one are never skipped.
+---
+ .../auxiliary/util/u_threaded_context.c       | 19 ++++++++++++++++++-
+ .../auxiliary/util/u_threaded_context.h       |  4 ++++
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index 93acfdb235888820c11721db6640e2f23592f20d..80117ba7d07036a9aec1038eab5b7d64bb1aa354 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -119,6 +119,8 @@ tc_debug_check(struct threaded_context *tc)
+ static void
+ tc_set_driver_thread(struct threaded_context *tc)
+ {
++   /* the driver is used without a queued call, and may have work to submit */
++   tc->unflushed_work = true;
+ #ifndef NDEBUG
+    tc->driver_thread = thrd_current();
+ #endif
+@@ -664,6 +666,7 @@ tc_add_sized_call(struct threaded_context *tc, enum tc_call_id id,
+ 
+    struct tc_call_base *call = (struct tc_call_base*)&next->slots[next->num_total_slots];
+    next->num_total_slots += num_slots;
++   tc->unflushed_work = true;
+ 
+ #if !defined(NDEBUG) && TC_DEBUG >= 1
+    call->sentinel = TC_SENTINEL;
+@@ -1632,6 +1635,7 @@ threaded_context_unwrap_sync(struct pipe_context *pipe)
+       return pipe;
+ 
+    tc_sync(threaded_context(pipe));
++   threaded_context(pipe)->unflushed_work = true;
+    return (struct pipe_context*)pipe->priv;
+ }
+ 
+@@ -4690,6 +4694,15 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+    bool async = flags & (PIPE_FLUSH_DEFERRED | PIPE_FLUSH_ASYNC);
+    bool deferred = (flags & PIPE_FLUSH_DEFERRED) > 0;
+ 
++   /* Nothing was queued since the last flush, and the open epoch stamped
++    * nothing: the flush would only fill a batch with a call that submits
++    * nothing, and a context that leaves, or fences, after a flush of its own
++    * would use up a batch slot of its driver thread's queue for it.
++    */
++   if (!fence && flags == PIPE_FLUSH_ASYNC && !tc->unflushed_work &&
++       !(tc->epoch && tc->epoch->touched))
++      return;
++
+    /* Drivers that don't report their flushes are asked again after every flush request. */
+    if (!tc->options.driver_calls_flush_notify)
+       p_atomic_set(&tc->num_busy_replies, 0);
+@@ -4740,6 +4753,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+       if (!deferred) {
+          /* the epoch ends with this flush, in the same batch */
+          tc_epoch_close(tc, true);
++         tc->unflushed_work = false;
+          /* non-deferred async flushes indicate completion of existing renderpass info */
+          tc_signal_renderpass_info_ready(tc);
+          tc_batch_flush(tc, false);
+@@ -4765,8 +4779,11 @@ out_of_memory:
+    pipe->flush(pipe, fence, flags);
+    tc_clear_driver_thread(tc);
+    tc->flushing = false;
+-   if (!deferred)
++   if (!deferred) {
+       tc_epoch_close(tc, false);
++      /* the driver was flushed directly, after its last use */
++      tc->unflushed_work = false;
++   }
+ }
+ 
+ ALWAYS_INLINE static void
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index ebb17b0b9d76799d9ef5a6f26da51321c2277e52..1419e45394612797a37d38f4114073a1958982fa 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -724,6 +724,10 @@ struct threaded_context {
+    bool query_ended;
+    /* whether pipe_context::flush has been called */
+    bool flushing;
++   /* whether a call was queued, or the driver was used directly, after the
++    * last flush that was queued
++    */
++   bool unflushed_work;
+ 
+    bool seen_streamout_buffers;
+    bool seen_shader_buffers[MESA_SHADER_MESH_STAGES];

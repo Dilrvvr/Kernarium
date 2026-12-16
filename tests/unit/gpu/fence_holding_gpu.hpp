@@ -484,18 +484,66 @@ public:
         std::uint32_t) override
     {
         touch();
+        readbacks_.fetch_add(1, std::memory_order_acq_rel);
         return EINVAL;
+    }
+    /* The renderer offers a Metal texture of `width` x `height` for every
+     * resource, as the host's GL driver does once its commands are through,
+     * and the display presents it. None by default. */
+    void offerMetalTexture(std::uint32_t width, std::uint32_t height)
+    {
+        metalHeight_.store(height, std::memory_order_release);
+        metalWidth_.store(width, std::memory_order_release);
+    }
+    /* The texture is still being produced by a driver thread that has not
+     * come to it: the renderer says so (EAGAIN) in place of waiting. */
+    void setMetalTextureBusy(bool busy)
+    {
+        metalBusy_.store(busy, std::memory_order_release);
+    }
+    /* How many times the device asked for the texture, how many frames the
+     * display was handed (what it was told to show), and how many times a
+     * resource was read back instead. */
+    [[nodiscard]] unsigned metalTextureLooks() const
+    {
+        return metalLooks_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] std::vector<MetalScanout> presentations() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return presentations_;
+    }
+    [[nodiscard]] unsigned readbacks() const
+    {
+        return readbacks_.load(std::memory_order_acquire);
     }
     [[nodiscard]] int resourceMetalTexture(
-        std::uint32_t, VirglRenderer::NativeTexture&) noexcept override
+        std::uint32_t, VirglRenderer::NativeTexture& texture) noexcept override
     {
         touch();
-        return EINVAL;
+        texture = {};
+        const auto width = metalWidth_.load(std::memory_order_acquire);
+        if (width == 0)
+            return EINVAL;
+        metalLooks_.fetch_add(1, std::memory_order_acq_rel);
+        if (metalBusy_.load(std::memory_order_acquire))
+            return EAGAIN;
+        texture = {
+            .texture = reinterpret_cast<void*>(std::uintptr_t {0x1000}),
+            .format = 1,
+            .width = width,
+            .height = metalHeight_.load(std::memory_order_acquire),
+        };
+        return 0;
     }
-    [[nodiscard]] PresentOutcome presentMetal(const MetalScanout&) noexcept override
+    [[nodiscard]] PresentOutcome presentMetal(const MetalScanout& scanout) noexcept override
     {
         touch();
-        return PresentOutcome::unsupported;
+        if (metalWidth_.load(std::memory_order_acquire) == 0)
+            return PresentOutcome::unsupported;
+        const std::lock_guard lock {logMutex_};
+        presentations_.push_back(scanout);
+        return PresentOutcome::presented;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override { return false; }
     void recordCpuFallbackFrame() noexcept override {}
@@ -706,6 +754,12 @@ private:
     std::atomic_uint trims_ {};
     std::atomic<std::int64_t> idleTrimDelayMicroseconds_ {-1};
     std::atomic_bool retired_ {};
+    std::atomic<std::uint32_t> metalWidth_ {};
+    std::atomic<std::uint32_t> metalHeight_ {};
+    std::atomic_bool metalBusy_ {};
+    std::atomic_uint metalLooks_ {};
+    std::atomic_uint readbacks_ {};
+    std::vector<MetalScanout> presentations_;
     std::atomic_uint destroyed_ {};
     std::atomic_uint fenceResets_ {};
     std::atomic_uint submissions_ {};

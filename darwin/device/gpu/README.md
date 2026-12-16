@@ -63,6 +63,17 @@ on its timeline is still pending is held the same way, so an answer never
 passes an older one; an answer held this way never asks the renderer. A Venus
 fence keeps the queue gate either way.
 
+## Scanout of a busy texture
+
+A flush of a Virgl scanout asks the renderer for the resource's Metal texture.
+While the context that writes it still has the work queued behind a shader
+compile, the renderer answers `EAGAIN`. The device then answers the flush as
+success, keeps the previous picture, and records the flush as pending: the
+resource, the union of the damage since, and the frame's description. The
+transport thread retries it every 500 µs for as long as one is pending
+(`pollPendingScanout`) and presents it as a flush would, with no readback. A
+scanout change, a removal of the resource and a reset drop it.
+
 ## Holding the host's GPU still
 
 The host holds the GPU still for a suspended or backgrounded app in three

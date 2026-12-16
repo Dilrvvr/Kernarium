@@ -23,9 +23,11 @@
 // context's fence retires with that context's own work, whatever another
 // context still has queued, and the copy of a texture to the shared-memory
 // segment of its importer is carried by the fence of the context that wrote it,
-// so one application's export is never queued behind another's work. A case
-// that leaves the writer's fence busy first requires it to be busy when the
-// reader submits, or it would order nothing.
+// so one application's export is never queued behind another's work. Naming
+// the Metal texture of a resource the writer's queued draw still has to write
+// answers "not yet" at once, because it comes from the thread that serves every
+// context. A case that leaves the writer's fence busy first requires it to be
+// busy when the reader submits, or it would order nothing.
 
 #include "host_gl_stream_support.hpp"
 #include "host_gl_test_support.hpp"
@@ -588,6 +590,49 @@ void exportsOfOthers(Env& env)
         "the writer's fence did not carry the copy of its texture");
 }
 
+/* The display asks for the Metal texture of a scanout while the writer's draw
+ * is still queued behind its compile. The answer is "not yet", at once: the
+ * request comes from the one thread that serves every guest context, so
+ * waiting for the compile would hold up all of them. Once the writer's fence
+ * has retired the texture is named. */
+void aTextureTheWriterHasNotSubmittedIsNotReady(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    const auto slow = scene.draw();
+    VirglRenderer::NativeTexture native;
+    const auto begin = std::chrono::steady_clock::now();
+    const int busy = env.renderer.resourceMetalTexture(scene.target(), native);
+    const auto asked = std::chrono::steady_clock::now() - begin;
+    std::fprintf(stderr, "a texture queued behind a compile answered %d in %lld ms\n",
+        busy,
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(asked).count()));
+    if (busy == ENOTSUP || busy == EINVAL) {
+        std::fputs("resource Metal texture: not named on this host\n", stderr);
+        scene.finish(slow);
+        return;
+    }
+    require(busy == EAGAIN,
+        "a texture the writer's queued draw would write was named or refused "
+        "for another reason");
+    require(asked < std::chrono::milliseconds {10},
+        "naming a texture waited for the writer's compile");
+    require(native.texture == nullptr, "a texture that is not ready was named");
+    require(fenceBusy(env, writerContext, slow),
+        "the writer's draw had run, so the case orders nothing");
+
+    scene.finish(slow);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds {5};
+    int named = EAGAIN;
+    while (named == EAGAIN && std::chrono::steady_clock::now() < end) {
+        named = env.renderer.resourceMetalTexture(scene.target(), native);
+        if (named == EAGAIN)
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+    }
+    require(named == 0 && native.texture != nullptr,
+        "the texture was not named after the writer's fence retired");
+}
+
 /* Polls the renderer until it holds no host memory it retired. */
 void awaitRetired(Env& env)
 {
@@ -846,6 +891,8 @@ int main()
         {"each context reading the other's", eachReadsTheOthers},
         {"fences retiring by context", fencesRetireByContext},
         {"exports of other contexts", exportsOfOthers},
+        {"a texture queued behind a compile is not ready",
+            aTextureTheWriterHasNotSubmittedIsNotReady},
         {"released memory outliving the writer's queue",
             releasedMemoryOutlivesTheWritersQueue},
         {"a quiesce ending at its time", quiesceEndsAtItsTime},

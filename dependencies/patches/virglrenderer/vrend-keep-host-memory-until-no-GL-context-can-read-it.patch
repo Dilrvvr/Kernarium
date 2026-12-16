@@ -36,10 +36,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 415 insertions(+), 86 deletions(-)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index a3c3edbb1a46279dd099a951471f96288c3362e1..a6f7bea4505f122a96fa90e2101c7c0cdb1eea93 100644
+index b479a0a66d59f4c007ead8bf2a799add8b0b47a9..7bfc03d3768a3710698a2a66cb87a42923534209 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -918,11 +918,23 @@ void virgl_renderer_poll(void)
+@@ -923,11 +923,23 @@ void virgl_renderer_poll(void)
     virgl_context_foreach(&args);
  }
  
@@ -64,7 +64,7 @@ index a3c3edbb1a46279dd099a951471f96288c3362e1..a6f7bea4505f122a96fa90e2101c7c0c
  {
     TRACE_FUNC();
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 122ef6c45d3c080bd08f3834c2ee4b1b32c25d5d..8b607bc8ea5b5c9f8fbc05779fc3d6b3ff054e1d 100644
+index fc4b956a851bf274bf29c826935d89ba64eeb144..38e3e80a5bc3d3da1b344693d9cae71737b2f433 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
 @@ -172,12 +172,28 @@ struct virgl_renderer_callbacks {
@@ -100,7 +100,7 @@ index 122ef6c45d3c080bd08f3834c2ee4b1b32c25d5d..8b607bc8ea5b5c9f8fbc05779fc3d6b3
  VIRGL_EXPORT void *virgl_renderer_get_cursor_data(uint32_t resource_id, uint32_t *width, uint32_t *height);
  
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cbb0050c20 100644
+index 9aa65eeeae435eb92aa4f637aef394b51cfeb45f..a33f00c2767a22e9c0b82945431161eaef3553c2 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -7633,6 +7633,12 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
@@ -658,7 +658,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cb
  
  #ifdef ENABLE_GBM
     if (res->egl_image) {
-@@ -13549,6 +13823,8 @@ void vrend_renderer_check_fences(void)
+@@ -13555,6 +13829,8 @@ void vrend_renderer_check_fences(void)
  
     if (queries)
        vrend_renderer_check_queries();
@@ -667,7 +667,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cb
  }
  
  static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
-@@ -13756,10 +14032,16 @@ static uint64_t vrend_monotonic_ns(void)
+@@ -13762,10 +14038,16 @@ static uint64_t vrend_monotonic_ns(void)
  
  /* Runs `fn` once for each GL context of every vrend context, with that GL
   * context current, and leaves current what was current when it was called.
@@ -686,7 +686,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cb
  
     list_for_each_entry(struct vrend_context, ctx, &vrend_state.contexts, all_head) {
        if (!ctx->sub || (ctx->ctx_id != 0 && ctx->in_error))
-@@ -13767,14 +14049,26 @@ static void vrend_for_each_gl_context(void (*fn)(void))
+@@ -13773,14 +14055,26 @@ static void vrend_for_each_gl_context(void (*fn)(void))
  
        struct vrend_sub_context *selected = ctx->sub;
        list_for_each_entry(struct vrend_sub_context, sub, &ctx->sub_ctxs, head) {
@@ -713,7 +713,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cb
  }
  
  static void vrend_reclaim_flush(void)
-@@ -13823,7 +14117,7 @@ static bool vrend_reclaim_host_memory(void)
+@@ -13829,7 +14123,7 @@ static bool vrend_reclaim_host_memory(void)
     vrend_for_each_gl_context(vrend_reclaim_flush);
     vrend_for_each_gl_context(vrend_reclaim_finish);
     vrend_for_each_gl_context(vrend_reclaim_trim);
@@ -722,7 +722,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cb
  #ifdef HAVE_EPOXY_EGL_H
     virgl_egl_release_cached_memory(egl);
  #endif
-@@ -15627,6 +15921,11 @@ void vrend_renderer_reset(void)
+@@ -15633,6 +15927,11 @@ void vrend_renderer_reset(void)
     vrend_free_fences();
     vrend_blitter_fini();
  
@@ -735,7 +735,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cb
  
     vrend_state.ctx0 = vrend_create_context(0, strlen("HOST"), "HOST");
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 1632f9f0456310b20e23d4f96cfee22e5e5a9b5f..b7ab0c12f3a27410253297dde941804d16577e37 100644
+index b5c8fe707868f526899d2a71c7a13ae43d878d7b..a49486e09d0b4dcdc10b5fea55ebaa4ca4ea2809 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -698,7 +698,9 @@ bool format_is_copy_compatible(enum virgl_formats src, enum virgl_formats dst,

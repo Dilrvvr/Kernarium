@@ -47,6 +47,10 @@ constexpr std::int64_t memoryRefusalTickMicroseconds = 1'000;
 /* How often the renderer is polled for host memory it retired and has not
  * freed, when no query waits and no fence of the guest's drives a poll. */
 constexpr std::intptr_t retiredMemoryPollMicroseconds = 10'000;
+/* How often a flushed scanout whose texture is not ready is looked at again:
+ * a frame shown within this of its texture's completion is on time at 60 Hz
+ * with room to spare, and each look costs a few atomic reads. */
+constexpr std::intptr_t pendingScanoutPollMicroseconds = 500;
 constexpr std::chrono::microseconds retiredMemoryPollInterval {
     retiredMemoryPollMicroseconds};
 
@@ -932,6 +936,7 @@ public:
             rendererPolledAt_ = DeferredFences::Clock::now();
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
+            gpu_.pollPendingScanout();
             if (gpu_.rendererHasPendingWork())
                 armRendererPoll();
             return;
@@ -1088,6 +1093,8 @@ private:
     {
         const ScopedGraphicsCall call(
             waitFiguresOfGpu(), GraphicsActivity::fencePoll);
+        /* A flushed scanout whose texture was not ready shares the tick. */
+        gpu_.pollPendingScanout();
         bool polledVirgl = false;
         fences_.forEachContext([this, &polledVirgl](std::uint32_t contextId) {
             if (!gpu_.isVenusContext(contextId)) {
@@ -1104,7 +1111,7 @@ private:
          * other kind came. A query is looked at at every poll; memory, which
          * a GPU that is busy elsewhere may hold for long, only so often. */
         if (!polledVirgl && gpu_.rendererHasPendingWork() &&
-            (gpu_.rendererHasWaitingQueries() ||
+            (gpu_.rendererNeedsQuickPoll() ||
              now - rendererPolledAt_ >= retiredMemoryPollInterval)) {
             rendererPolledAt_ = now;
             if (gpu_.pollRenderer() != 0)
@@ -1139,13 +1146,15 @@ private:
 
     /* The renderer has work that only a poll completes, and no fence of the
      * guest's drives one. A waiting query is a guest that spins on the buffer
-     * the renderer fills, and is polled within the first interval; retired
-     * host memory waits for a GPU that finishes in its own time, and is
-     * looked at every few milliseconds. */
+     * the renderer fills, and is polled within the first interval; a flushed
+     * scanout whose texture is not ready is looked at every half
+     * millisecond; retired host memory waits for a GPU that finishes in its
+     * own time, and is looked at every few milliseconds. */
     void armRendererPoll()
     {
         armPoll(
             gpu_.rendererHasWaitingQueries() ? fencePollSchedule.front()
+            : gpu_.hasPendingScanout()       ? pendingScanoutPollMicroseconds
                                              : retiredMemoryPollMicroseconds);
     }
 

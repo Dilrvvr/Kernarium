@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:07:35 +0900
+Subject: [PATCH] u_threaded_context: queue up to 32 batches
+
+A context that has queued ten batches makes its caller wait for the
+driver thread to free one, and a driver thread that is compiling a
+shader frees none for as long as the compile takes. With a host that
+serves every guest context from one thread that wait is every guest's.
+
+Allow 32 batches, and size the buffer list ring as twice that and eight
+more, which keeps the default driver flush interval within the limit the
+ring allows and adds about 360 KiB to each context.
+---
+ src/gallium/auxiliary/util/u_threaded_context.h | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 1419e45394612797a37d38f4114073a1958982fa..ca4d758524900828e83aa1472f728dca4b00dc6e 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -250,9 +250,12 @@ struct tc_epoch;
+  *
+  * Use a size as small as possible for low CPU L2 cache usage but large enough
+  * so that the queue isn't stalled too often for not having enough idle batch
+- * slots.
++ * slots. A context whose driver thread is compiling a shader keeps queuing
++ * for as long as the compile takes, and the application thread waits for a
++ * slot once they are all full; a host that runs many contexts from one thread
++ * lets one compile stall them all that way.
+  */
+-#define TC_MAX_BATCHES        10
++#define TC_MAX_BATCHES        32
+ 
+ /* The size of one batch. Non-trivial calls (i.e. not setting a CSO pointer)
+  * can occupy multiple call slots.
+@@ -264,9 +267,11 @@ struct tc_epoch;
+ 
+ /* The buffer list queue is much deeper than the batch queue because buffer
+  * lists need to stay around until the driver internally flushes its command
+- * buffer.
++ * buffer. Twice the batch count is the least the default driver flush
++ * interval allows (see below), and a few more keep the ring from being
++ * exactly full.
+  */
+-#define TC_MAX_BUFFER_LISTS   (TC_MAX_BATCHES * 4)
++#define TC_MAX_BUFFER_LISTS   (TC_MAX_BATCHES * 2 + 8)
+ 
+ /* The default and the maximum of threaded_context_options::driver_flush_interval.
+  *

@@ -480,6 +480,27 @@ std::optional<protocol::GpuRectangle> intersectRectangles(
     };
 }
 
+/* The smallest rectangle that holds both. */
+protocol::GpuRectangle unionRectangles(
+    const protocol::GpuRectangle& first,
+    const protocol::GpuRectangle& second)
+{
+    const auto left = std::min(first.x, second.x);
+    const auto top = std::min(first.y, second.y);
+    const auto right = std::max(
+        static_cast<std::uint64_t>(first.x) + first.width,
+        static_cast<std::uint64_t>(second.x) + second.width);
+    const auto bottom = std::max(
+        static_cast<std::uint64_t>(first.y) + first.height,
+        static_cast<std::uint64_t>(second.y) + second.height);
+    return protocol::GpuRectangle {
+        .x = left,
+        .y = top,
+        .width = static_cast<std::uint32_t>(right - left),
+        .height = static_cast<std::uint32_t>(bottom - top),
+    };
+}
+
 std::uint16_t physicalMillimeters(
     std::uint32_t pixels,
     std::uint32_t dotsPerInch)
@@ -783,6 +804,7 @@ void VirtioGpuDevice::releaseBlobScanout() noexcept
         scanoutTexture_ = nullptr;
     }
     scanoutVirglBlob_ = false;
+    pendingScanout_.reset();
     scanoutFormat_ = {};
     scanoutWidth_ = 0;
     scanoutHeight_ = 0;
@@ -803,11 +825,12 @@ void VirtioGpuDevice::clearScanout() noexcept
 protocol::GpuResponse VirtioGpuDevice::presentReadback(
     std::uint32_t resourceId,
     protocol::GpuFormat format,
-    const protocol::GpuRectangle& damage)
+    const protocol::GpuRectangle& damage,
+    const FrameDescription& description)
 {
     UML_GPU_DISPLAY.recordCpuFallbackFrame();
     const auto fallbackDamage =
-        UML_GPU_DISPLAY.needsFullCpuFallbackFor(description_) ?
+        UML_GPU_DISPLAY.needsFullCpuFallbackFor(description) ?
         scanoutRectangle_ : damage;
     const auto stagingBytes = pixelBufferSize(
         scanoutRectangle_.width, scanoutRectangle_.height);
@@ -847,13 +870,128 @@ protocol::GpuResponse VirtioGpuDevice::presentReadback(
             fallbackDamage.y - scanoutRectangle_.y,
             fallbackDamage.width,
             fallbackDamage.height,
-            description_);
+            description);
     } catch (const std::bad_alloc&) {
         return protocol::GpuResponse::errorOutOfMemory;
     } catch (...) {
         return protocol::GpuResponse::errorUnspecified;
     }
     return protocol::GpuResponse::okNoData;
+}
+
+void VirtioGpuDevice::holdPendingScanout(
+    std::uint32_t resourceId,
+    const protocol::GpuRectangle& damage,
+    const FrameDescription& description)
+{
+    if (pendingScanout_ && pendingScanout_->resourceId == resourceId) {
+        pendingScanout_->damage =
+            unionRectangles(pendingScanout_->damage, damage);
+        pendingScanout_->description = description;
+    } else {
+        pendingScanout_ = PendingScanout {
+            .resourceId = resourceId,
+            .damage = damage,
+            .description = description,
+        };
+    }
+}
+
+protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
+    std::uint32_t resourceId,
+    const VirglScanoutSource& source,
+    const protocol::GpuRectangle& damage,
+    const FrameDescription& description)
+{
+    /* The guest flushes a scanout only once the fence of the rendering it
+     * shows has retired, and a Virgl context fence retires only when the
+     * host GPU has finished that work. A context's driver thread may still
+     * have its commands for the texture queued, though, behind a shader it
+     * compiles for another application; the renderer then says so at once,
+     * and the display keeps its picture until the poll finds it ready. */
+#if !UML_GPU_SOFTWARE_RENDERER
+    VirglRenderer::NativeTexture nativeTexture;
+    int textureResult = UML_GPU_RENDERER.resourceMetalTexture(
+        resourceId, nativeTexture);
+    if (textureResult == EAGAIN) {
+        holdPendingScanout(resourceId, damage, description);
+        return protocol::GpuResponse::okNoData;
+    }
+    if (textureResult == 0 &&
+        (nativeTexture.width != source.width ||
+         nativeTexture.height != source.height ||
+         (source.blob &&
+          (scanoutOffset_ != 0 ||
+           formatLayout(nativeTexture.format) !=
+               formatLayout(static_cast<std::uint32_t>(source.format)))))) {
+        textureResult = EINVAL;
+    }
+    const auto outcome = textureResult == 0
+        ? UML_GPU_DISPLAY.presentMetal(MetalScanout {
+              .texture = nativeTexture.texture,
+              .sourceWidth = source.width,
+              .sourceHeight = source.height,
+              .sourceX = scanoutRectangle_.x,
+              .sourceY = scanoutRectangle_.y,
+              .width = scanoutRectangle_.width,
+              .height = scanoutRectangle_.height,
+              .damageX = damage.x,
+              .damageY = damage.y,
+              .damageWidth = damage.width,
+              .damageHeight = damage.height,
+              .flipped = nativeTexture.bottomUp,
+              .description = description,
+          })
+        : PresentOutcome::unsupported;
+    if (presentAccepted(outcome)) {
+        /* A dropped frame is success for the guest: it renders on its own
+         * timeline and the host presents the newest frame it can. */
+        pendingScanout_.reset();
+        return protocol::GpuResponse::okNoData;
+    }
+#endif
+    pendingScanout_.reset();
+    return presentReadback(resourceId, source.format, damage, description);
+}
+
+void VirtioGpuDevice::pollPendingScanout() noexcept
+{
+    if (!pendingScanout_)
+        return;
+    const auto pending = *pendingScanout_;
+    /* The scanout changed since the flush: what it showed is not wanted. */
+    if (scanoutResource_ != pending.resourceId) {
+        pendingScanout_.reset();
+        return;
+    }
+    VirglScanoutSource source;
+    if (const auto virgl = virglResources_.find(pending.resourceId);
+        virgl != virglResources_.end()) {
+        source = {
+            .width = virgl->second.width,
+            .height = virgl->second.height,
+            .format = scanoutFormatOfVirglResource(virgl->second.format),
+        };
+    } else if (blobResources_.contains(pending.resourceId) &&
+               scanoutVirglBlob_) {
+        source = {
+            .width = scanoutWidth_,
+            .height = scanoutHeight_,
+            .format = scanoutFormat_,
+            .blob = true,
+        };
+    } else {
+        pendingScanout_.reset();
+        return;
+    }
+    /* A flush that finds the texture still busy leaves itself pending; any
+     * other outcome ends it, and a failure is the next flush's to answer. */
+    try {
+        (void)presentVirglScanout(
+            pending.resourceId, source, pending.damage, pending.description);
+    } catch (...) {
+        pendingScanout_.reset();
+    }
 }
 
 protocol::GpuConfig VirtioGpuDevice::config() const noexcept
@@ -1378,6 +1516,7 @@ void VirtioGpuDevice::reset() noexcept
     sharedMemoryActions_.clear();
     scanoutResource_ = protocol::invalidResourceId;
     scanoutRectangle_ = {};
+    pendingScanout_.reset();
     UML_GPU_DISPLAY.setGuestScanoutActive(false);
     /* What the guest described belongs to the guest. */
     descriptionReceived_ = false;
@@ -2268,12 +2407,17 @@ int VirtioGpuDevice::pollRenderer() noexcept
 
 bool VirtioGpuDevice::rendererHasPendingWork() noexcept
 {
-    return UML_GPU_RENDERER.hasPendingWork();
+    return pendingScanout_.has_value() || UML_GPU_RENDERER.hasPendingWork();
 }
 
 bool VirtioGpuDevice::rendererHasWaitingQueries() noexcept
 {
     return UML_GPU_RENDERER.hasWaitingQueries();
+}
+
+bool VirtioGpuDevice::rendererNeedsQuickPoll() noexcept
+{
+    return pendingScanout_.has_value() || UML_GPU_RENDERER.hasWaitingQueries();
 }
 
 std::optional<std::chrono::steady_clock::duration>
@@ -3524,47 +3668,19 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     *header, protocol::GpuResponse::okNoData);
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
-            /* The guest flushes a scanout only once the fence of the
-             * rendering it shows has retired, and a Virgl context fence
-             * retires only when the host GPU has finished that work, so the
-             * texture is complete whenever the display samples it. */
-#if !UML_GPU_SOFTWARE_RENDERER
-            VirglRenderer::NativeTexture nativeTexture;
-            int textureResult = UML_GPU_RENDERER.resourceMetalTexture(
-                flush->resourceId, nativeTexture);
-            if (textureResult == 0 &&
-                (nativeTexture.width != resource.width ||
-                 nativeTexture.height != resource.height)) {
-                textureResult = EINVAL;
-            }
-            const auto outcome = textureResult == 0
-                ? UML_GPU_DISPLAY.presentMetal(MetalScanout {
-                      .texture = nativeTexture.texture,
-                      .sourceWidth = resource.width,
-                      .sourceHeight = resource.height,
-                      .sourceX = scanoutRectangle_.x,
-                      .sourceY = scanoutRectangle_.y,
-                      .width = scanoutRectangle_.width,
-                      .height = scanoutRectangle_.height,
-                      .damageX = damage->x,
-                      .damageY = damage->y,
-                      .damageWidth = damage->width,
-                      .damageHeight = damage->height,
-                      .flipped = nativeTexture.bottomUp,
-                      .description = description_,
-                  })
-                : PresentOutcome::unsupported;
-            if (presentAccepted(outcome)) {
-                /* A dropped frame is success for the guest: it renders on its
-                 * own timeline and the host presents the newest frame it can. */
-                return success;
-            }
-#endif
-            const auto result = presentReadback(
-                flush->resourceId,
-                scanoutFormatOfVirglResource(resource.format), *damage);
-            if (result != protocol::GpuResponse::okNoData)
+            if (const auto result = presentVirglScanout(
+                    flush->resourceId,
+                    VirglScanoutSource {
+                        .width = resource.width,
+                        .height = resource.height,
+                        .format = scanoutFormatOfVirglResource(
+                            resource.format),
+                    },
+                    *damage,
+                    description_);
+                result != protocol::GpuResponse::okNoData) {
                 return response(*header, result);
+            }
             return success;
         }
 
@@ -3587,45 +3703,20 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             if (scanoutVirglBlob_) {
                 /* A Virgl context's blob is a GL texture. Show the Metal
                  * texture that stores it when it holds exactly this scanout,
-                 * under the same fence guarantee as a classic resource, and
-                 * read it back otherwise. */
-#if !UML_GPU_SOFTWARE_RENDERER
-                VirglRenderer::NativeTexture nativeTexture;
-                int textureResult = UML_GPU_RENDERER.resourceMetalTexture(
-                    flush->resourceId, nativeTexture);
-                if (textureResult == 0 &&
-                    (scanoutOffset_ != 0 ||
-                     nativeTexture.width != scanoutWidth_ ||
-                     nativeTexture.height != scanoutHeight_ ||
-                     formatLayout(nativeTexture.format) !=
-                         formatLayout(static_cast<std::uint32_t>(
-                             scanoutFormat_)))) {
-                    textureResult = EINVAL;
-                }
-                const auto outcome = textureResult == 0
-                    ? UML_GPU_DISPLAY.presentMetal(MetalScanout {
-                          .texture = nativeTexture.texture,
-                          .sourceWidth = scanoutWidth_,
-                          .sourceHeight = scanoutHeight_,
-                          .sourceX = scanoutRectangle_.x,
-                          .sourceY = scanoutRectangle_.y,
-                          .width = scanoutRectangle_.width,
-                          .height = scanoutRectangle_.height,
-                          .damageX = damage->x,
-                          .damageY = damage->y,
-                          .damageWidth = damage->width,
-                          .damageHeight = damage->height,
-                          .flipped = nativeTexture.bottomUp,
-                          .description = description_,
-                      })
-                    : PresentOutcome::unsupported;
-                if (presentAccepted(outcome))
-                    return success;
-#endif
-                const auto result = presentReadback(
-                    flush->resourceId, scanoutFormat_, *damage);
-                if (result != protocol::GpuResponse::okNoData)
+                 * and read it back otherwise. */
+                if (const auto result = presentVirglScanout(
+                        flush->resourceId,
+                        VirglScanoutSource {
+                            .width = scanoutWidth_,
+                            .height = scanoutHeight_,
+                            .format = scanoutFormat_,
+                            .blob = true,
+                        },
+                        *damage,
+                        description_);
+                    result != protocol::GpuResponse::okNoData) {
                     return response(*header, result);
+                }
                 return success;
             }
             const auto outcome = scanoutTexture_ != nullptr
