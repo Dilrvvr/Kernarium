@@ -76,6 +76,13 @@ struct CameraCaptureFormat {
     // CameraInfo::zoomMaximum, which is the device's largest over all its formats; zero where the host states none.
     // Advice as well: a camera whose format has no recommendation is stated up to it.
     float maximumZoom {};
+    // The sensitivity and the exposure time the format takes, in the terms of CameraInfo's own range (the shortest
+    // time rounded up, the longest down); zero where the host states none. The device takes the range of the format
+    // it runs in, so the camera that runs in this one (its anchor) is stated with it.
+    std::uint32_t isoMinimum {};
+    std::uint32_t isoMaximum {};
+    std::uint64_t exposureMinimumNanoseconds {};
+    std::uint64_t exposureMaximumNanoseconds {};
     // The dynamic aspect ratios the device lists for the format (a mask of
     // aspectRatioBit; zero for a format with none) and, once the format is
     // described as the guest is offered it (presentedFormatOf), the one the

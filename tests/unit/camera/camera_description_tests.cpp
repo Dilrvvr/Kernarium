@@ -379,6 +379,66 @@ void testZoomFollowsTheAnchorsRecommendation()
     require(recommended[0].wire.zoom_max_q16 == 6 * one, "a recommendation is the maximum, whatever the format delivers");
 }
 
+// A camera is stated with the sensitivity and the exposure time of the format it runs in: a device raises for a value
+// that only another of its formats takes, so the range over all its formats is no range of the camera's.
+void testTheExposureRangeIsTheAnchorsOwn()
+{
+    const auto arranged = [](auto&& shape) {
+        auto info = tabletCamera();
+        info.isoMinimum = 25;
+        info.isoMaximum = 6400;
+        info.exposureMinimumNanoseconds = 13'000;
+        info.exposureMaximumNanoseconds = 2'000'000'000;
+        for (auto& format : info.captureFormats) {
+            format.isoMinimum = 25;
+            format.isoMaximum = 6400;
+            format.exposureMinimumNanoseconds = 13'000;
+            format.exposureMaximumNanoseconds = 2'000'000'000;
+        }
+        shape(info.captureFormats[1]);
+        const auto cameras = arrangeCameras(std::vector<CameraInfo> {info}, {}, "tablet", CalibrationStore(), {});
+        require(cameras.size() == 1 && cameras[0].anchor == std::optional<std::size_t>(1), "the camera runs in its format 1");
+        return cameras[0];
+    };
+    const auto own = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = 55;
+        format.isoMaximum = 5280;
+        format.exposureMinimumNanoseconds = 23'000;
+        format.exposureMaximumNanoseconds = 1'000'000'000;
+    });
+    require(own.info.isoMinimum == 55 && own.info.isoMaximum == 5280, "the sensitivity range is the anchor's");
+    require(own.info.exposureMinimumNanoseconds == 23'000 && own.info.exposureMaximumNanoseconds == 1'000'000'000,
+            "and so is the exposure time's");
+    require(own.wire.iso_min == 55 && own.wire.iso_max == 5280 && own.wire.exposure_min_ns == 23'000 &&
+                own.wire.exposure_max_ns == 1'000'000'000,
+            "which is what the guest is told");
+    // A format that states none, or an inverted range, leaves the device's own.
+    const auto none = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = format.isoMaximum = 0;
+        format.exposureMinimumNanoseconds = format.exposureMaximumNanoseconds = 0;
+    });
+    require(none.info.isoMinimum == 25 && none.info.isoMaximum == 6400 && none.info.exposureMinimumNanoseconds == 13'000 &&
+                none.info.exposureMaximumNanoseconds == 2'000'000'000,
+            "a format that states no range leaves the device's");
+    const auto inverted = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = 5280;
+        format.isoMaximum = 55;
+        format.exposureMinimumNanoseconds = 1'000'000'000;
+        format.exposureMaximumNanoseconds = 23'000;
+    });
+    require(inverted.info.isoMinimum == 25 && inverted.info.isoMaximum == 6400 && inverted.info.exposureMinimumNanoseconds == 13'000 &&
+                inverted.info.exposureMaximumNanoseconds == 2'000'000'000,
+            "and so does an inverted one");
+    // Each range is taken alone.
+    const auto sensitivityOnly = arranged([](CameraCaptureFormat& format) {
+        format.isoMinimum = 55;
+        format.isoMaximum = 5280;
+        format.exposureMinimumNanoseconds = format.exposureMaximumNanoseconds = 0;
+    });
+    require(sensitivityOnly.info.isoMaximum == 5280 && sensitivityOnly.info.exposureMaximumNanoseconds == 2'000'000'000,
+            "a format that states its sensitivities and no times is stated by those");
+}
+
 // The reserve holds for what the platform delivers: for every stream a tier offers, at every rate, the format a
 // camera runs in delivers a frame the capture pools were counted for.
 void testTheFramesAnAnchorDeliversNeverExceedTheReservesBuffer()
@@ -1358,6 +1418,7 @@ int main()
     testTiers();
     testOfferedStillsFollowTheAnchor();
     testZoomFollowsTheAnchorsRecommendation();
+    testTheExposureRangeIsTheAnchorsOwn();
     testTheFramesAnAnchorDeliversNeverExceedTheReservesBuffer();
     testAConcurrentCameraKeepsItsOfferOrRunsAlone();
     testTheGuestIsToldNoMoreThanTheDeviceRuns();
