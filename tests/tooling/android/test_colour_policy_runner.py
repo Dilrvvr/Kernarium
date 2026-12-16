@@ -131,7 +131,8 @@ def make_boot(name: str, scenes: list, **changes) -> runner.Boot:
     )
     boot.frames = extension.Frames(("a", "b"), "c", 9, 9, 9, (("c", 9),))
     boot.colour_lines = [
-        "colour: display 0: parsed modes NATIVE, listed modes NATIVE,SRGB, HDR types -"
+        "colour: display 0: parsed modes NATIVE, listed modes NATIVE,SRGB, HDR types -, "
+        "10-bit client target no"
     ]
     boot.log = WIDE_LOG
     boot.scenes = scenes
@@ -281,7 +282,7 @@ class ParsingTests(unittest.TestCase):
         logcat = (
             "--------- beginning of main\n"
             "12-13 1 1 I drmhwc  : colour: display 0: parsed modes NATIVE, listed modes "
-            "NATIVE,SRGB, HDR types -\n"
+            "NATIVE,SRGB, HDR types -, 10-bit client target no\n"
             "12-13 1 1 I drmhwc  : colour: mode DISPLAY_P3\n"
             "12-13 1 1 I drmhwc  : colour: layer z=0 dataspace 0x088a0000 brightness 1.000: "
             "client, standard\n"
@@ -293,6 +294,22 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(runner.MODE_LINE.match(lines[1]).group(1), "DISPLAY_P3")
         self.assertEqual(runner.LAYER_LINE.match(lines[2]).group(4), "client, standard")
 
+    def test_the_creation_line_states_the_hdr_types_and_the_10_bit_client_target(self) -> None:
+        line = (
+            "colour: display 0: parsed modes NATIVE,BT2100_PQ, listed modes NATIVE,BT2100_PQ,"
+            "BT2100_HLG, HDR types PQ,HLG, 10-bit client target yes"
+        )
+        match = runner.CREATION_LINE.match(line)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(4), "PQ,HLG")
+        self.assertEqual(match.group(5), "yes")
+        # A composer that does not state the 10-bit client target is not the one this runner reads.
+        self.assertIsNone(
+            runner.CREATION_LINE.match(
+                "colour: display 0: parsed modes NATIVE, listed modes NATIVE,SRGB, HDR types -"
+            )
+        )
+
     def test_the_followed_log(self) -> None:
         boot = runner.Boot("srgb")
         runner.read_composer_log(
@@ -300,7 +317,7 @@ class ParsingTests(unittest.TestCase):
             "--------- beginning of main\n"
             "I/drmhwc  (  438): hwc3-drm starting up\n"
             "I/drmhwc  (  438): colour: display 0: parsed modes NATIVE, listed modes NATIVE,SRGB, "
-            "HDR types -\n",
+            "HDR types -, 10-bit client target no\n",
         )
         self.assertTrue(boot.composer_started)
         self.assertTrue(runner.CREATION_LINE.match(boot.colour_lines[0]))

@@ -565,10 +565,10 @@ show the end screen and require reopening the app.
   seconds for about a minute, or until Android answers, a swipe or the end
   of the run, so the key does not keep a level Android does not have beyond that
   (`KeyBarVolume`). When Settings closes over the bar, VoiceOver's focus is taken
-  to the Settings key once the sheet is gone, and again each time it lands on
-  Android's screen instead, three times at most; any other landing ends it, and
-  Android's screen reader's direct-touch display does not take the focus
-  meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
+  to the Settings key once, as the sheet is gone. Any landing it reports ends
+  the request, and so do two seconds without one (a notice with no element is
+  no landing); Android's screen reader's direct-touch display does not take
+  the focus meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
   slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Overview reaches Android through the

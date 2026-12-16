@@ -22,7 +22,7 @@ struct SideKeysBar: View {
     @Environment(AppModel.self) private var model: AppModel?
     @State private var keyPresses = 0
     /// Where VoiceOver's focus is asked to go: the Settings key, as Settings closes
-    /// (`AppModel.settingsDismissed`), where the key's element is not known.
+    /// (`AppModel.settingsDismissed`), for as long as the request stands (`KeyBarFocusReturn`).
     @AccessibilityFocusState private var focusedKey: KeyBar.Key?
 
     var body: some View {
@@ -39,8 +39,8 @@ struct SideKeysBar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
-        .onChange(of: model?.session.keyBarSettingsFocusRequests) { _, requests in
-            if (requests ?? 0) > 0 { focusSettingsKey() }
+        .onChange(of: model?.session.reader.focusReturn.asking) { _, asking in
+            if asking == true { focusSettingsKey() } else { releaseSettingsKey() }
         }
         // A landing is the system's own notice of the element it focused, which it posts for every
         // landing; `@AccessibilityFocusState` did not change for a landing on a key.
@@ -52,10 +52,18 @@ struct SideKeysBar: View {
     }
 
     /// The state is set anew each time, so that a key the state already names is asked for again; it is set
-    /// on the next turn of the main loop, after the nil has reached the view.
+    /// on the next turn of the main loop, after the nil has reached the view, if the request still stands.
     private func focusSettingsKey() {
         focusedKey = nil
-        DispatchQueue.main.async { focusedKey = .settings }
+        DispatchQueue.main.async {
+            if model?.session.reader.focusReturn.asking == true { focusedKey = .settings }
+        }
+    }
+
+    /// The request is over, by a landing or by its time: the state names no key, so that nothing it still
+    /// holds acts at a later change of the layout.
+    private func releaseSettingsKey() {
+        if focusedKey == .settings { focusedKey = nil }
     }
 
     @ViewBuilder
@@ -267,16 +275,6 @@ enum KeyBarFocus {
             return identifier == KeyBar.Key.volume.identifier
         }
         return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.volume.label
-    }
-
-    /// Whether `element` is the Settings key, by the identifier it carries or by its name.
-    static func isSettingsKey(_ element: Any?) -> Bool {
-        if let identified = element as? UIAccessibilityIdentification,
-            let identifier = identified.accessibilityIdentifier, !identifier.isEmpty
-        {
-            return identifier == KeyBar.Key.settings.identifier
-        }
-        return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.settings.label
     }
 }
 

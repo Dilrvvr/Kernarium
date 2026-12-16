@@ -6063,12 +6063,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + "".join(f'<feature name="{name}"/>' for name in advertised_features)
                     + "</permissions>",
                 )
+                # What the base ships: device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml
+                # of the Lineage 24 tree, installed as this file when BOARD_HAVE_BLUETOOTH is false. It names
+                # the classic feature alone.
                 archive.writestr(
                     "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
-                    "<permissions>"
-                    '<unavailable-feature name="android.hardware.bluetooth"/>'
-                    '<unavailable-feature name="android.hardware.bluetooth_le"/>'
-                    "</permissions>",
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    "<!-- Copyright 2023 The Android Open Source Project (Apache License 2.0) -->\n"
+                    "<permissions>\n"
+                    '    <unavailable-feature name="android.hardware.bluetooth" />\n'
+                    "</permissions>\n",
                 )
                 archive.writestr("RECOVERY/RAMDISK/system/bin/recovery", b"recovery")
                 archive.writestr(
@@ -15588,21 +15592,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 },
                 "absent hardware feature declaration is forbidden",
             ),
-            # The image has no Bluetooth: the inherited exclusion file names both features as unavailable, and no
-            # file of etc/permissions or etc/sysconfig declares either.
+            # The image has no Bluetooth: the inherited exclusion file (the fixture's content is the real file's,
+            # which names the classic feature alone) is there and names the classic feature as unavailable, and no
+            # file of etc/permissions or etc/sysconfig declares either feature as available.
             (
                 "missing-bluetooth-exclusion-file",
                 {"entries": {"VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": None}},
                 "required entries are missing: VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
             ),
             (
-                "bluetooth-exclusion-file-without-le",
+                "bluetooth-exclusion-file-empty",
                 {
                     "entries": {
-                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'
+                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b"<permissions/>"
                     }
                 },
-                "does not name android.hardware.bluetooth_le as unavailable",
+                "does not name android.hardware.bluetooth as unavailable",
             ),
             (
                 "bluetooth-exclusion-file-without-classic",
@@ -15622,6 +15627,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 },
                 "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
                 "android.hardware.bluetooth_le",
+            ),
+            (
+                "bluetooth-classic-feature-in-the-vendor-permissions",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
+                "android.hardware.bluetooth",
             ),
             (
                 "bluetooth-feature-in-the-vendor-sysconfig",
