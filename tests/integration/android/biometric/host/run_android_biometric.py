@@ -26,7 +26,7 @@ The stages, in this order:
 - enrol: drive Settings through a cancellation, an enrolment against the responder, a restart and the enumeration;
 - prompt: BiometricPrompt per-use AES, a delayed EC signature, a timed key and a second timed key, the keyguard opened
   by a scan, PIN alone refused on scan-only keys, an expired grant refused, one scan approved and the next rejected;
-- hold: a held scan for --hold-seconds with the PIN verified and keys used meanwhile, then the cancellation;
+- hold: a held scan for --hold-seconds with keys used meanwhile, then the PIN verified and the cancellation it causes;
 - linkcut: the link cut mid-request: nothing hangs, the PIN works, a retry after a fresh boot works;
 - refusals: the caller probes of the sensor and of the private KeyMint interface as the shell and as an application;
 - off: SKU none has no sensor, process, registration, port or Settings entry, the same processes as the baseline;
@@ -146,7 +146,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pin", default="135790", help="the PIN the run sets and uses")
     parser.add_argument("--timed-seconds", type=int, default=60, help="validity of the timed keys")
     parser.add_argument(
-        "--hold-seconds", type=float, default=60.0, help="how long the hold stage holds a scan"
+        "--hold-seconds",
+        type=float,
+        default=40.0,
+        help="how long the hold stage holds a scan (the framework times a scan request out after 60 s)",
     )
     parser.add_argument(
         "--link-seconds",

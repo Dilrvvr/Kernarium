@@ -958,12 +958,13 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
         control=True,
     )
     guest.unlock_with_pin(options.pin, attempts=3)
-    # The keyguard asks for a scan as the screen goes off; it is held until the screen is on again.
-    responder.scenario(default="hold")
-    guest.sleep_locked()
+    # The keyguard asks the host for a scan as the screen goes off: a match opens it at once (a scan that is held
+    # keeps it up, as above).
     responder.scenario(default="match")
+    guest.go_home()
     mark = responder.mark()
-    guest.wake()
+    guest.key("KEYCODE_POWER")
+    time.sleep(2)
     try:
         seconds = guest.wait_keyguard(False, 40)
         checks.timing("keyguard by scan", seconds)
@@ -976,6 +977,7 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
     except parsers.Failure as failure:
         checks.fail("keyguard-by-scan", f"{failure}; answers {responder.events(mark, 'answer')}")
         guest.unlock_with_pin(options.pin, attempts=3)
+    guest.wake()
     guest.foreground_probe()
 
 
