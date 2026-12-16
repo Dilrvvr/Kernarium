@@ -29,6 +29,12 @@
  *   that follows a saturating instruction after an exit (which activates the
  *   environment for its QC flag alone) still running under the Standard
  *   value;
+ * - the VMUL.F32 q15,q15,q11 and VADD.F32 q14,q14,q15 that run as one
+ *   gadget: taken from exactly those two words wherever they are in a block,
+ *   leaving what the instructions leave apart in every lane, rounding mode
+ *   and floating-point environment, and around a branch to the add, a
+ *   change to either word, the block limit, the line of two code pages, a
+ *   fault, a breakpoint and an interrupt between them;
  * - that no gadget writes the callee-saved halves of V8-V15 (the corpus
  *   runner checks them around every case), and that every writeback of a
  *   VLD1 or VST1 copy moves the bytes and the base inside a page and across
@@ -90,6 +96,7 @@ constexpr std::uint32_t ldrex_r1_r2 = 0xe192'1f9fU;
 constexpr std::uint32_t strex_r3_r1_r2 = 0xe182'3f91U;
 constexpr std::uint32_t clrex = 0xf57f'f01fU;
 constexpr std::uint32_t sevl = 0xe320'f005U;
+constexpr std::uint32_t nop = 0xe320'f000U;
 /* The Armv8 acquire and release forms, on [r2]. */
 constexpr std::uint32_t lda_r1_r2 = 0xe192'1c9fU;
 constexpr std::uint32_t ldab_r1_r2 = 0xe1d2'1c9fU;
@@ -1380,6 +1387,9 @@ void set_d(arm64::CpuState& cpu, unsigned n, std::uint64_t value) {
 namespace v {
 constexpr std::uint32_t vadd_f32_d0_d1_d2 = 0xf201'0d02U; /* Advanced SIMD */
 constexpr std::uint32_t vadd_f32_s8_s2_s4 = 0xee31'4a02U; /* VFP */
+constexpr std::uint32_t vmul_f32_q13_q13_q9 = 0xf34a'adf2U;
+constexpr std::uint32_t vmul_f32_q15_q15_q11 = 0xf34e'edf6U;
+constexpr std::uint32_t vadd_f32_q14_q14_q15 = 0xf24c'cdeeU;
 } // namespace v
 
 /* Advanced SIMD floating point runs under the standard FPSCR value (flush to
@@ -1995,16 +2005,23 @@ void uml_arm64_gadget_a32_neon_vst1_m_16_a();
 
 namespace {
 
-/* Whether a translation of `words` at the code base holds `gadget`. */
-[[nodiscard]] bool translation_holds(std::span<const std::uint32_t> words, void (*gadget)()) {
+/* How often a translation of `words` at the code base holds `gadget`. */
+[[nodiscard]] std::size_t translation_count(
+    std::span<const std::uint32_t> words, void (*gadget)()) {
     const gadgets::BuildOptions options;
     const auto output = gadgets::a32::build(
         {.key = aarch32::a32_key(code_base), .code = std::as_bytes(words)}, {},
         std::pmr::get_default_resource(), {}, options, gadgets::a32::decode_profile(options), 64);
+    std::size_t count = 0;
     for (const auto word : output.result.program.words())
         if (word == reinterpret_cast<std::uintptr_t>(gadget))
-            return true;
-    return false;
+            ++count;
+    return count;
+}
+
+/* Whether a translation of `words` at the code base holds `gadget`. */
+[[nodiscard]] bool translation_holds(std::span<const std::uint32_t> words, void (*gadget)()) {
+    return translation_count(words, gadget) != 0;
 }
 
 /* An ADD or SUB of an immediate that computes the base of the next VLD1 or
@@ -2174,11 +2191,442 @@ void hinted_copies_and_loads_to_all_lanes_have_their_own_gadgets() {
 } // namespace
 
 extern "C" {
+void uml_arm64_gadget_a32_neon_vmul_vadd_q15_q14();
 void uml_arm64_gadget_a32_vfp_vcmpe_s_apsr();
 void uml_arm64_gadget_a32_vfp_vmrs_apsr();
 }
 
 namespace {
+
+/* VMUL.F32 q15,q15,q11 followed by VADD.F32 q14,q14,q15: the operands its
+ * guards tell apart. The lane under test takes each in turn; the exponents of
+ * a nonzero operand and the product must be 64 to 191 for the pair to stay in
+ * the guest's environment. */
+constexpr std::uint32_t float_one = 0x3f80'0000U;
+struct ProductCase final {
+    std::uint32_t n, m, acc;
+};
+constexpr ProductCase product_cases[] = {
+    {float_one, float_one, float_one},
+    {0x3f80'0001U, 0x3f7f'fffeU, 0xbf80'0000U},
+    {0x7fc0'1234U, 0xff80'4321U, 0xffc0'abcdU},
+    {0xff80'4321U, 0x7fc0'1234U, 0x7f80'0012U},
+    {float_one, float_one, 0xff80'8765U},
+    {0x7f80'0000U, 0, float_one},
+    {0xff80'0000U, float_one, 0x7f80'0000U},
+    {1, float_one, 0x8000'0000U},
+    {float_one, 0x807f'ffffU, 0},
+    {float_one, float_one, 1},
+    /* Each operand at the lower bound, so that only the product is below it. */
+    {0x2000'0000U, 0x2000'0000U, float_one},
+    /* The same, with the accumulator below it as well. */
+    {0x2000'0000U, 0x2000'0000U, 0x8080'0000U},
+    {0x5f80'0000U, 0x5f80'0000U, float_one},
+    {0x0080'0000U, 0x3f00'0000U, 0},
+};
+
+[[nodiscard]] bool in_guest_range(std::uint32_t bits) {
+    const auto exponent = bits >> 23 & 0xffU;
+    return (bits << 1) == 0 || (exponent >= 64 && exponent <= 191);
+}
+
+void set_q(arm64::CpuState& cpu, unsigned q, const std::array<std::uint32_t, 4>& lanes) {
+    set_d(cpu, 2 * q, std::uint64_t{lanes[1]} << 32 | lanes[0]);
+    set_d(cpu, 2 * q + 1, std::uint64_t{lanes[3]} << 32 | lanes[2]);
+}
+
+[[nodiscard]] std::array<std::uint32_t, 4> get_q(const arm64::CpuState& cpu, unsigned q) {
+    const auto low = get_d(cpu, 2 * q);
+    const auto high = get_d(cpu, 2 * q + 1);
+    return {static_cast<std::uint32_t>(low), static_cast<std::uint32_t>(low >> 32),
+        static_cast<std::uint32_t>(high), static_cast<std::uint32_t>(high >> 32)};
+}
+
+[[nodiscard]] std::array<std::uint32_t, 4> splat(std::uint32_t bits) {
+    return {bits, bits, bits, bits};
+}
+
+/* Q15 is 2.0, Q11 3.0 and Q14 1.0 in every lane: the pair leaves 6.0 and 7.0. */
+void set_ordinary_operands(arm64::CpuState& cpu) {
+    set_q(cpu, 15, splat(0x4000'0000U));
+    set_q(cpu, 11, splat(0x4040'0000U));
+    set_q(cpu, 14, splat(float_one));
+}
+
+void place(Guest& guest, std::uint32_t offset, std::span<const std::uint32_t> words) {
+    for (const auto word : words) {
+        guest.a32(offset, {word});
+        offset += 4;
+    }
+}
+
+void patch_word(Guest& guest, std::uint32_t address, std::uint32_t word) {
+    guest.patch(address, std::as_bytes(std::span{&word, 1}));
+}
+
+/* The pair is taken from the exact words of its two instructions wherever in
+ * a block they come, and from nothing near them. */
+void the_product_sum_is_taken_from_the_exact_words_of_the_pair() {
+    constexpr std::uint32_t mul = v::vmul_f32_q15_q15_q11;
+    constexpr std::uint32_t add = v::vadd_f32_q14_q14_q15;
+    const auto pair = &uml_arm64_gadget_a32_neon_vmul_vadd_q15_q14;
+    require(translation_holds(std::array{mul, add, a::svc}, pair));
+    require(translation_count(std::array{mul, add, mul, add, a::svc}, pair) == 2);
+    /* After any number of instructions of any kind, the VADD's own word and
+     * the VMUL's among them. */
+    for (const auto filler : {a::mov_r0_1, v::vadd_f32_d0_d1_d2, v::vadd_f32_s8_s2_s4, mul, add,
+             v::vmul_f32_q13_q13_q9}) {
+        for (std::size_t prefix = 1; prefix < 9; ++prefix) {
+            std::vector<std::uint32_t> words(prefix, filler);
+            words.insert(words.end(), {mul, add, a::svc});
+            require(translation_holds(words, pair), "a pair after other instructions");
+        }
+    }
+    require(!translation_holds(std::array{mul}, pair));
+    require(!translation_holds(std::array{add}, pair));
+    require(!translation_holds(std::array{add, a::svc}, pair), "a VADD first in its block");
+    require(!translation_holds(std::array{add, mul}, pair), "the wrong order");
+    require(!translation_holds(std::array{mul, a::mov_r0_1, add}, pair));
+    require(!translation_holds(std::array{mul, a::nop, add}, pair));
+    require(!translation_holds(std::array{mul, v::vadd_f32_d0_d1_d2, add}, pair));
+    /* Any other word in either place: every register field among them. */
+    for (unsigned bit = 0; bit < 32; ++bit) {
+        require(!translation_holds(std::array{mul ^ 1U << bit, add, a::svc}, pair));
+        require(!translation_holds(std::array{mul, add ^ 1U << bit, a::svc}, pair));
+    }
+}
+
+/* A pair must leave both rounded results and all sticky flags just as two
+ * independent entries do, for each lane in turn at the guards' edges. The
+ * other lanes have signed zero, a rounding cancellation and exact
+ * arithmetic with distinct inputs. */
+void the_product_sum_matches_independent_steps() {
+    constexpr std::uint32_t mul = v::vmul_f32_q15_q15_q11;
+    constexpr std::uint32_t add = v::vadd_f32_q14_q14_q15;
+    const auto pair = &uml_arm64_gadget_a32_neon_vmul_vadd_q15_q14;
+    const std::array<std::uint32_t, 5> at_0{
+        v::vadd_f32_s8_s2_s4, mul, add, v::vadd_f32_s8_s2_s4, a::svc};
+    const std::array<std::uint32_t, 5> at_32{
+        v::vadd_f32_d0_d1_d2, mul, add, v::vadd_f32_s8_s2_s4, a::svc};
+    /* With guest FP active each operation must choose its own mode.
+     * Both inputs at the lower bound can make a product below it. */
+    const std::array<std::uint32_t, 4> at_64{v::vadd_f32_s8_s2_s4, mul, add, a::svc};
+    require(translation_holds(at_0, pair), "the pair after a VFP instruction");
+    require(translation_holds(at_32, pair), "the pair after Advanced SIMD");
+    require(translation_holds(at_64, pair));
+
+    Guest guest{5000};
+    place(guest, 0, at_0);
+    place(guest, 32, at_32);
+    place(guest, 64, at_64);
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        for (const auto& item : product_cases) {
+            std::array<std::uint32_t, 4> n{0x3fc0'0000U, 0x3fc0'0000U, 0x3fc0'0000U, 0x3fc0'0000U};
+            auto m = std::array<std::uint32_t, 4>{
+                0x4000'0000U, 0x4000'0000U, 0x4000'0000U, 0x4000'0000U};
+            auto acc = std::array<std::uint32_t, 4>{float_one, float_one, float_one, float_one};
+            n[lane] = item.n;
+            m[lane] = item.m;
+            acc[lane] = item.acc;
+            auto cpu = a32_state(code_base + 64);
+            set_q(cpu, 15, n);
+            set_q(cpu, 11, m);
+            set_q(cpu, 14, acc);
+            std::array<std::uint32_t, 4> products, sums;
+            std::uint32_t flags = 0;
+            bool stays = true;
+            for (unsigned k = 0; k < 4; ++k) {
+                const auto product = host_float(2, n[k], m[k], 0x0300'0000U);
+                const auto sum = host_float(0, acc[k], product.bits, 0x0300'0000U);
+                products[k] = product.bits;
+                sums[k] = sum.bits;
+                flags |= product.flags | sum.flags;
+                stays = stays && in_guest_range(n[k]) && in_guest_range(m[k]) &&
+                    in_guest_range(product.bits) && in_guest_range(acc[k]);
+            }
+            require(guest.run(cpu).reason == ExitReason::system_call);
+            require(cpu.a32_fp_standard == (stays ? 0 : 1), "product sum mode");
+            require(get_q(cpu, 15) == products && get_q(cpu, 14) == sums, "product sum bits");
+            require(get_q(cpu, 11) == m, "the multiplier is read only");
+            require(cpu.fpsr == flags, "product sum exceptions");
+        }
+    }
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        for (const auto& item : product_cases) {
+            for (const auto fpcr : {0U, 1U << 22, 2U << 22, 3U << 22, 0x0300'0000U}) {
+                for (const auto offset : {0U, 4U, 32U}) {
+                    auto cpu = a32_state(code_base + offset);
+                    cpu.fpcr = fpcr;
+                    cpu.fpsr = 0x0800'0002U;
+                    set_d(cpu, 1, 1);
+                    set_d(cpu, 2, 1);
+                    std::array<std::uint32_t, 4> n{
+                        0x8000'0000U, 0x3f80'0001U, 0x4000'0000U, 0x4000'0000U};
+                    std::array<std::uint32_t, 4> m{
+                        float_one, 0x3f7f'fffeU, 0x4040'0000U, 0x4040'0000U};
+                    std::array<std::uint32_t, 4> acc{
+                        0x8000'0000U, 0xbf80'0000U, float_one, float_one};
+                    n[lane] = item.n;
+                    m[lane] = item.m;
+                    acc[lane] = item.acc;
+                    set_q(cpu, 15, n);
+                    set_q(cpu, 11, m);
+                    set_q(cpu, 14, acc);
+                    auto stepped = cpu;
+                    const auto result = guest.run(cpu);
+                    require(result.reason == ExitReason::system_call);
+                    const unsigned count = offset == 4 ? 4 : 5;
+                    require(result.retired_instructions == count);
+                    for (unsigned i = 1; i < count; ++i) {
+                        const auto step = guest.run(stepped, 1, true);
+                        require(step.reason == ExitReason::single_step);
+                        require(step.retired_instructions == 1);
+                    }
+                    require(guest.run(stepped).reason == ExitReason::system_call);
+                    require(cpu.pc == stepped.pc && cpu.fpcr == stepped.fpcr);
+                    require(cpu.fpsr == stepped.fpsr, "product sum flags");
+                    require(
+                        cpu.a32_fp_standard == stepped.a32_fp_standard, "product sum environment");
+                    for (unsigned d = 0; d < 32; ++d)
+                        require(get_d(cpu, d) == get_d(stepped, d), "product sum register");
+                }
+            }
+        }
+    }
+}
+
+/* Interrupt at the fetch boundary just after VMUL. Supply the next
+ * page on return and change the saved product as a handler might. */
+void the_product_sum_resumes_at_the_add() {
+    constexpr std::uint32_t second = code_base + 2 * page;
+    Guest guest{5001};
+    guest.a32(2 * page - 4, {v::vmul_f32_q15_q15_q11});
+    auto cpu = a32_state(second - 4);
+    set_d(cpu, 30, 0x4000'0000U);
+    set_d(cpu, 22, 0x4040'0000U);
+    set_d(cpu, 28, 0x3f80'0000U);
+    auto executor = std::make_unique<gadgets::GadgetExecutor>(gadgets::BuildOptions{});
+    ExecutionRequest request{
+        .cpu = cpu,
+        .memory = guest.memory(),
+        .translated_memory = &guest.memory(),
+        .generation = guest.generation(),
+        .instruction_budget = 100,
+        .interrupt =
+            {
+                .poll =
+                    [](void* context) noexcept {
+                        return static_cast<arm64::CpuState*>(context)->pc ==
+                            aarch32::a32_key(second);
+                    },
+                .poll_context = &cpu,
+            },
+    };
+    const auto interrupted = arm64::detail::run_translated_aarch32_blocks(*executor, request);
+    require(interrupted.reason == ExitReason::interrupt);
+    require(interrupted.retired_instructions == 1 && cpu.pc == aarch32::a32_key(second));
+    require(get_d(cpu, 30) == 0x40c0'0000U && get_d(cpu, 28) == 0x3f80'0000U);
+    auto& next = guest.map_code(second);
+    next.put32(0, v::vadd_f32_q14_q14_q15);
+    next.put32(4, a::svc);
+    set_d(cpu, 30, 0x4080'0000U);
+    request.interrupt = {};
+    const auto resumed = arm64::detail::run_translated_aarch32_blocks(*executor, request);
+    require(resumed.reason == ExitReason::system_call && resumed.retired_instructions == 2);
+    require(get_d(cpu, 28) == 0x40a0'0000U);
+}
+
+void the_product_sum_respects_conditions_and_d_aliases() {
+    Guest guest{5002};
+    /* IT EQ controls the multiply alone or both instructions. */
+    guest.t32(0, {t::cmp_r0_0, t::it_eq, 0xff4e, 0xedf6, 0xef4c, 0xcdee, t::svc});
+    guest.t32(16, {t::cmp_r0_0, t::itt_eq, 0xff4e, 0xedf6, 0xef4c, 0xcdee, t::svc});
+    for (const auto offset : {0U, 16U}) {
+        for (const bool taken : {false, true}) {
+            auto cpu = t32_state(code_base + offset);
+            cpu.registers[0] = taken ? 0 : 1;
+            set_d(cpu, 30, 0x4000'0000U);
+            set_d(cpu, 22, 0x4040'0000U);
+            set_d(cpu, 28, 0x3f80'0000U);
+            const auto result = guest.run(cpu);
+            require(result.reason == ExitReason::system_call);
+            require(result.retired_instructions == 5 && cpu.a32_itstate == 0);
+            require(get_d(cpu, 30) == (taken ? 0x40c0'0000U : 0x4000'0000U));
+            require(get_d(cpu, 28) ==
+                (taken ? 0x40e0'0000U
+                        : offset == 0 ? 0x4040'0000U
+                                      : 0x3f80'0000U));
+        }
+    }
+    /* A D30 product leaves the high half of Q15 intact for VADD. */
+    guest.a32(32, {0xf34e'edb6U, v::vadd_f32_q14_q14_q15, a::svc});
+    auto cpu = a32_state(code_base + 32);
+    set_d(cpu, 30, 0x4000'0000U);
+    set_d(cpu, 22, 0x4040'0000U);
+    set_d(cpu, 31, 0x4080'0000U);
+    set_d(cpu, 29, 0x3f80'0000U);
+    require(guest.run(cpu).reason == ExitReason::system_call);
+    require(get_d(cpu, 28) == 0x40c0'0000U && get_d(cpu, 29) == 0x40a0'0000U);
+}
+
+/* A branch to the VADD enters its own block, and a change to either word of
+ * a block already paired is what runs next, as is one that only the second
+ * word, across a page, or the first, shows. */
+void a_branch_into_the_pair_and_a_change_to_either_word_run_what_they_name() {
+    constexpr std::uint32_t mul = v::vmul_f32_q15_q15_q11;
+    constexpr std::uint32_t add = v::vadd_f32_q14_q14_q15;
+    constexpr std::uint32_t vsub_f32_q14_q14_q15 = add | 1U << 21;
+    constexpr std::uint32_t b_to_the_add = 0xeaff'fffbU; /* from +16 to +4 */
+    /* Each order of the two entries, in a guest of its own. */
+    for (const bool paired_first : {false, true}) {
+        Guest guest{paired_first ? 5003UL : 5004UL};
+        guest.a32(0, {mul, add, a::svc});
+        guest.a32(16, {b_to_the_add});
+        for (const bool whole : {paired_first, !paired_first}) {
+            auto cpu = a32_state(code_base + (whole ? 0 : 16));
+            set_ordinary_operands(cpu);
+            const auto result = guest.run(cpu);
+            require(result.reason == ExitReason::system_call);
+            require(result.retired_instructions == 3);
+            /* The VMUL did not run for the branch: Q15 is as it was. */
+            require(get_q(cpu, 15) == splat(whole ? 0x40c0'0000U : 0x4000'0000U));
+            require(get_q(cpu, 14) == splat(whole ? 0x40e0'0000U : 0x4040'0000U));
+        }
+    }
+    {
+        Guest guest{5005};
+        guest.a32(0, {mul, add, a::svc});
+        const auto run = [&](std::uint32_t expect_q15, std::uint32_t expect_q14) {
+            auto cpu = a32_state();
+            set_ordinary_operands(cpu);
+            require(guest.run(cpu).reason == ExitReason::system_call);
+            require(get_q(cpu, 15) == splat(expect_q15) && get_q(cpu, 14) == splat(expect_q14));
+        };
+        run(0x40c0'0000U, 0x40e0'0000U);
+        /* Only the second word. */
+        patch_word(guest, code_base + 4, vsub_f32_q14_q14_q15);
+        run(0x40c0'0000U, 0xc0a0'0000U);
+        patch_word(guest, code_base + 4, add);
+        run(0x40c0'0000U, 0x40e0'0000U);
+        /* Only the first: Q15 times Q10, with Q10 zero. */
+        patch_word(guest, code_base, mul ^ 2U);
+        run(0x0000'0000U, float_one);
+        patch_word(guest, code_base, mul);
+        run(0x40c0'0000U, 0x40e0'0000U);
+    }
+}
+
+/* A pair that ends a block of 64 instructions, one that the limit splits,
+ * and one across the line of two mapped code pages. */
+void the_product_sum_at_the_block_limit_and_across_a_code_page() {
+    constexpr std::uint32_t mul = v::vmul_f32_q15_q15_q11;
+    constexpr std::uint32_t add = v::vadd_f32_q14_q14_q15;
+    constexpr std::uint32_t vsub_f32_q14_q14_q15 = add | 1U << 21;
+    constexpr std::uint32_t add_r0_1 = 0xe280'0001U;
+    const auto pair = &uml_arm64_gadget_a32_neon_vmul_vadd_q15_q14;
+    for (const std::size_t before : {61UL, 62UL, 63UL, 64UL}) {
+        std::vector<std::uint32_t> words(before, add_r0_1);
+        words.insert(words.end(), {mul, add, a::svc});
+        /* The limit is 64: the VMUL is the 63rd, 64th, 65th or 66th. */
+        require(translation_holds(words, pair) == (before <= 62), "the pair at the limit");
+        Guest guest{5010 + before};
+        place(guest, 0, words);
+        auto cpu = a32_state();
+        set_ordinary_operands(cpu);
+        const auto result = guest.run(cpu);
+        require(result.reason == ExitReason::system_call);
+        require(result.retired_instructions == before + 3);
+        require(reg(cpu, 0) == before);
+        require(get_q(cpu, 15) == splat(0x40c0'0000U) && get_q(cpu, 14) == splat(0x40e0'0000U));
+    }
+    Guest guest{5020};
+    guest.a32(page - 4, {mul, add, a::svc});
+    const auto run = [&](std::uint32_t expect_q15, std::uint32_t expect_q14) {
+        auto cpu = a32_state(code_base + page - 4);
+        set_ordinary_operands(cpu);
+        const auto result = guest.run(cpu);
+        require(result.reason == ExitReason::system_call && result.retired_instructions == 3);
+        require(get_q(cpu, 15) == splat(expect_q15) && get_q(cpu, 14) == splat(expect_q14));
+    };
+    run(0x40c0'0000U, 0x40e0'0000U);
+    /* A change on the second page alone, then on the first alone. */
+    patch_word(guest, code_base + page, vsub_f32_q14_q14_q15);
+    run(0x40c0'0000U, 0xc0a0'0000U);
+    patch_word(guest, code_base + page, add);
+    patch_word(guest, code_base + page - 4, mul ^ 2U);
+    run(0x0000'0000U, float_one);
+}
+
+/* What follows the pair in its block sees both instructions retired, and a
+ * fault before it leaves both undone. */
+void a_fault_or_breakpoint_after_the_pair_counts_both_instructions() {
+    constexpr std::uint32_t mul = v::vmul_f32_q15_q15_q11;
+    constexpr std::uint32_t add = v::vadd_f32_q14_q14_q15;
+    Guest guest{5030};
+    guest.a32(0, {a::mov_r0_1, mul, add, a::ldr_r1_r2, a::svc});
+    guest.a32(32, {a::mov_r0_1, mul, add, a::bkpt_1234, a::svc});
+    guest.a32(64, {a::mov_r0_1, a::ldr_r1_r2, mul, add, a::svc});
+    const auto ready = [](arm64::CpuState& cpu) {
+        set_ordinary_operands(cpu);
+        cpu.registers[2] = unmapped;
+    };
+    {
+        auto cpu = a32_state();
+        ready(cpu);
+        const auto result = guest.run(cpu);
+        require(result.reason == ExitReason::memory_fault && result.fault.address == unmapped);
+        require(result.retired_instructions == 3);
+        require(cpu.pc == aarch32::a32_key(code_base + 12));
+        require(get_q(cpu, 15) == splat(0x40c0'0000U) && get_q(cpu, 14) == splat(0x40e0'0000U));
+    }
+    {
+        auto cpu = a32_state(code_base + 32);
+        ready(cpu);
+        const auto result = guest.run(cpu);
+        require(result.reason == ExitReason::breakpoint && result.syndrome == 0x1234);
+        require(result.retired_instructions == 4);
+        require(cpu.pc == aarch32::a32_key(code_base + 44));
+        require(get_q(cpu, 15) == splat(0x40c0'0000U) && get_q(cpu, 14) == splat(0x40e0'0000U));
+    }
+    {
+        auto cpu = a32_state(code_base + 64);
+        ready(cpu);
+        const auto result = guest.run(cpu);
+        require(result.reason == ExitReason::memory_fault && result.retired_instructions == 1);
+        require(cpu.pc == aarch32::a32_key(code_base + 68));
+        require(get_q(cpu, 15) == splat(0x4000'0000U) && get_q(cpu, 14) == splat(float_one));
+    }
+}
+
+/* An ADD of the base that the VLD1 absorbs, with the pair between them. */
+void the_product_sum_between_an_add_and_the_copy_that_absorbs_it() {
+    constexpr std::uint32_t sub_r3_r3_8 = 0xe243'3008U;
+    constexpr std::uint32_t vld1_32_d0_d3_r3 = 0xf423'028fU;
+    const std::array<std::uint32_t, 5> words{
+        sub_r3_r3_8, v::vmul_f32_q15_q15_q11, v::vadd_f32_q14_q14_q15, vld1_32_d0_d3_r3, a::svc};
+    require(translation_holds(words, &uml_arm64_gadget_a32_neon_vmul_vadd_q15_q14));
+    require(translation_holds(words, &uml_arm64_gadget_a32_neon_vld1_m_32_a));
+    require(!translation_holds(words, &uml_arm64_gadget_a32_dp_sub_imm_r3));
+    Guest guest{5040};
+    for (std::uint32_t index = 0; index < words.size(); ++index)
+        guest.a32(4 * index, {words[index]});
+    for (std::uint32_t offset = 0; offset < 32; offset += 4)
+        guest.data32(0x38 + offset, 0x1000'0000U + offset);
+    auto cpu = a32_state();
+    cpu.registers[3] = data_base + 0x40;
+    set_q(cpu, 15, {0x4000'0000U, 0x4000'0000U, 0x4000'0000U, 0x4000'0000U});
+    set_q(cpu, 11, {0x4040'0000U, 0x4040'0000U, 0x4040'0000U, 0x4040'0000U});
+    set_q(cpu, 14, {float_one, float_one, float_one, float_one});
+    const auto result = guest.run(cpu);
+    require(result.reason == ExitReason::system_call && result.retired_instructions == 5);
+    require(reg(cpu, 3) == data_base + 0x38);
+    require(get_d(cpu, 0) == 0x1000'0004'1000'0000ULL);
+    require(get_d(cpu, 3) == 0x1000'001c'1000'0018ULL);
+    require(get_q(cpu, 15) ==
+        std::array<std::uint32_t, 4>{0x40c0'0000U, 0x40c0'0000U, 0x40c0'0000U, 0x40c0'0000U});
+    require(get_q(cpu, 14) ==
+        std::array<std::uint32_t, 4>{0x40e0'0000U, 0x40e0'0000U, 0x40e0'0000U, 0x40e0'0000U});
+}
 
 /* A VCMP or VCMPE followed at once by VMRS APSR_nzcv is one gadget that
  * sets FPSCR.NZCV and copies it to the APSR, for each kind of outcome. */
@@ -3334,6 +3782,14 @@ int main() {
     vld1_and_vst1_copies_across_a_page_stay_out_of_the_library();
     an_add_that_computes_a_copy_base_runs_in_the_copy();
     hinted_copies_and_loads_to_all_lanes_have_their_own_gadgets();
+    the_product_sum_is_taken_from_the_exact_words_of_the_pair();
+    the_product_sum_matches_independent_steps();
+    the_product_sum_resumes_at_the_add();
+    the_product_sum_respects_conditions_and_d_aliases();
+    a_branch_into_the_pair_and_a_change_to_either_word_run_what_they_name();
+    the_product_sum_at_the_block_limit_and_across_a_code_page();
+    a_fault_or_breakpoint_after_the_pair_counts_both_instructions();
+    the_product_sum_between_an_add_and_the_copy_that_absorbs_it();
     a_compare_and_the_flag_transfer_after_it_run_as_one();
     a_conditional_floating_point_move_selects_without_a_skip();
     an_a32_block_holds_all_sixty_four_instructions();
