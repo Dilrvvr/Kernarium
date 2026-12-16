@@ -217,6 +217,25 @@ final class LiveRuntime: RuntimeDriver {
     /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
     /// and ends with the run.
     private(set) var clipboard: ClipboardSync?
+    /// Whether the Android release this copy carries has the fingerprint sensor (`ReleaseBootOptions.biometric`),
+    /// set at launch, and the key this virtual machine's pairing records are filed under.
+    var faceIDOffered = false
+    var faceIDMachine = "ordinary"
+    /// The run's half of the sensor, when the run asked for it: made at the run's start and ended with the run.
+    private(set) var faceIDLink: FaceIDLinkSync?
+    private var faceIDKeyGate: FaceIDKeyGate?
+    private var faceIDTurnTask: Task<Void, Never>?
+    private var faceIDTurnRequest: Int?
+    /// Where the machines' generations are kept; a test supplies its own.
+    var faceIDGenerations: () -> PairingGenerations? = { PairingGenerations.standard() }
+    /// How a run makes its half of the sensor; a test supplies its own.
+    var makeFaceIDLink:
+        @MainActor (_ model: AppModel, _ machine: String, _ generations: PairingGenerations) -> FaceIDLinkSync = {
+            model, machine, generations in
+            FaceIDLinkSync(
+                machine: machine, model: model, generations: generations,
+                makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
+        }
     /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
     /// Android; a test supplies its own.
     var makeClipboard:
@@ -474,6 +493,7 @@ final class LiveRuntime: RuntimeDriver {
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
         pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in
             self?.clipboard?.setGuestPaused(!canBeAsked)
+            self?.faceIDLink?.setGuestPaused(!canBeAsked)
             self?.speech?.setAskable(canBeAsked)
             if canBeAsked { self?.writeSpeechDefaultIfEligible() }
         }
@@ -553,9 +573,10 @@ final class LiveRuntime: RuntimeDriver {
             }
             try await storage.erase(progress: progress)
             partials.diskErased()
-            // The next guest is a new one: it boots with a key of its own.
+            // The next guest is a new one: it boots with a key of its own, and no tag of the old one is made again.
             keyStore.delete()
             adbIdentity = nil
+            retireFaceIDGeneration()
         }
     }
 
@@ -1059,9 +1080,12 @@ final class LiveRuntime: RuntimeDriver {
             requested: clipboardRequested,
             receivesAndroidCopies: model?.clipboardReceivesAndroidCopies(switchOn: run.guest.clipboard) == true)
         beginSpeech()
+        // The sensor exists for this run only when the release has it and the person turned Face ID on for this guest.
+        let biometricRequested = beginFaceID(for: run.guest, recovery: run.mode == .recovery)
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
-            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested)
+            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested,
+            biometric: biometricRequested)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1229,17 +1253,19 @@ final class LiveRuntime: RuntimeDriver {
     /// device orientation to follow, where the guest follows it, a magnetic
     /// field, on a device that can give one, a 120 Hz display, where the
     /// person asked for it and the screen can show it, and the clipboard, where
-    /// the release offers it: a run states it once, and every boot of the run
-    /// carries it alike.
+    /// the release offers it, and the fingerprint sensor, where the release has
+    /// it and the person turned Face ID on for this Android: a run states it
+    /// once, and every boot of the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, clipboard: Bool = false
+        highRefresh: Bool = false, clipboard: Bool = false, biometric: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
             | (compassAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) : 0)
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
             | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
+            | (biometric ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) : 0)
     }
 
     /// The camera mode the boot request states. iOS may have changed the
@@ -1736,6 +1762,7 @@ final class LiveRuntime: RuntimeDriver {
             reachedBootCompleted = true
             androidIsGoingDown = false
             clipboard?.guestDidBoot()
+            faceIDLink?.guestDidBoot()
             writeSpeechDefaultIfEligible()
             // First, so that the command is on its way before a player makes a track.
             audioHardening?.guestBooted(shell: audioHardeningShell())
@@ -1809,6 +1836,9 @@ final class LiveRuntime: RuntimeDriver {
         // The guest of the clipboard's session is gone, and the one that boots next starts a new session.
         clipboard?.guestDidStop()
         clipboard?.guestWillStart()
+        // The sensor's link ends with the boot it served, and the next boot gets a new one.
+        faceIDLink?.guestDidStop()
+        faceIDLink?.guestWillStart()
         speech?.guestDidStop()
         speech?.guestWillStart()
         cancelSpeechDefaultWrite()
@@ -1837,6 +1867,7 @@ final class LiveRuntime: RuntimeDriver {
         runActive = false
         inputRunReady = false
         endClipboard()
+        endFaceID()
         speech?.end()
         speech = nil
         cancelSpeechDefaultWrite()
@@ -2023,6 +2054,8 @@ final class LiveRuntime: RuntimeDriver {
     /// The guest is given it if its image takes orientations.
     func deviceOrientationChanged(_ orientation: GuestOrientation?) {
         motion.setOrientation(orientation)
+        // Android turns its screen a moment after it is told.
+        if model?.faceID.request != nil { refreshFaceIDTurn(after: [.milliseconds(800), .milliseconds(1500)]) }
     }
 
     // MARK: Keyboard and mouse
@@ -2248,6 +2281,121 @@ final class LiveRuntime: RuntimeDriver {
         model?.clipboardPaste = nil
         sync.stop()
         clipboard = nil
+    }
+
+    // MARK: Face ID
+
+    /// The run begins: its half of the sensor exists when the run asks for the sensor, and the answer is whether it
+    /// does (`biometric` in the product name). A recovery run has none: Android's recovery has no sensor.
+    private func beginFaceID(for guest: Guest, recovery: Bool) -> Bool {
+        endFaceID()
+        guard !recovery, let model, model.faceIDRequested(for: guest), let generations = faceIDGenerations() else {
+            return false
+        }
+        let sync = makeFaceIDLink(model, faceIDMachine, generations)
+        faceIDLink = sync
+        model.faceIDChecker = sync
+        model.faceIDRunBegan()
+        attachFaceIDInputs(to: model)
+        // Before Android boots.
+        sync.guestWillStart()
+        sync.setGuestPaused(!pause.guestCanBeAsked)
+        // The run starts with the application in front, which no edge will say again.
+        if active { sync.didBecomeActive() }
+        return true
+    }
+
+    /// The run is over: the link, its timer and what a person had before them are gone.
+    private func endFaceID() {
+        guard let sync = faceIDLink else { return }
+        sync.stop()
+        detachFaceIDInputs()
+        model?.faceIDChecker = SystemFaceIDCheck()
+        faceIDLink = nil
+    }
+
+    /// What answers the control besides a tap: Command-Return on a hardware keyboard (through the display's key gate),
+    /// the Home button of a game controller, and what the control shows of them. Each is the control's only while a
+    /// request can take a tap.
+    private func attachFaceIDInputs(to model: AppModel) {
+        let gate = FaceIDKeyGate(
+            deliver: { [keyboardMouse] usage, pressed in keyboardMouse.hardwareKey(usage: usage, pressed: pressed) },
+            claims: { [weak model] in model?.faceID.request.map { $0.stage != .checking } ?? false },
+            use: { [weak model] in model?.useFaceID() })
+        faceIDKeyGate = gate
+        keyboardMouse.input.gate = gate
+        model.faceID.keyboard = keyboardMouse.keyboardConnected
+        keyboardMouse.keyboardPresenceChanged = { [weak model] present in model?.faceID.keyboard = present }
+        model.faceID.controller = gameControllers.hasControllers
+        gameControllers.onControllersChanged { [weak model] present in
+            MainActor.assumeIsolated { model?.faceID.controller = present }
+        }
+        model.faceIDRequestDidChange = { [weak self] in self?.faceIDRequestChanged() }
+    }
+
+    private func detachFaceIDInputs() {
+        faceIDTurnTask?.cancel()
+        faceIDTurnTask = nil
+        faceIDTurnRequest = nil
+        model?.faceIDRequestDidChange = nil
+        keyboardMouse.keyboardPresenceChanged = nil
+        gameControllers.onControllersChanged(nil)
+        gameControllers.claimHome(false)
+        if let gate = faceIDKeyGate {
+            // Nothing the gate held back stays held back, and the keys it lifted are not Android's.
+            gate.gateKeysReleased()
+            if keyboardMouse.input.gate === gate { keyboardMouse.input.gate = nil }
+            faceIDKeyGate = nil
+        }
+        guard let model else { return }
+        model.faceID.keyboard = false
+        model.faceID.controller = false
+        model.faceID.turn = .upright
+    }
+
+    /// A request appeared, changed its stage or went: the Home button of a controller is the control's while it can
+    /// take a tap, and the control turns with Android's screen for as long as one shows.
+    private func faceIDRequestChanged() {
+        guard let model, faceIDLink != nil else { return }
+        let request = model.faceID.request
+        let takesTap = request.map { $0.stage != .checking } ?? false
+        gameControllers.claimHome(takesTap) { [weak model] in
+            MainActor.assumeIsolated { model?.useFaceID() }
+        }
+        if request?.id != faceIDTurnRequest {
+            faceIDTurnRequest = request?.id
+            refreshFaceIDTurn(after: [.zero])
+        }
+    }
+
+    /// Reads how Android has turned its display, at each delay in turn, while a request shows: the display's own
+    /// rotation, because an application may hold one the device's orientation did not ask for. A read that fails
+    /// leaves the turn as it was.
+    private func refreshFaceIDTurn(after delays: [Duration]) {
+        faceIDTurnTask?.cancel()
+        faceIDTurnTask = nil
+        guard let model, faceIDLink != nil else { return }
+        guard model.faceID.request != nil, rotationPolicy == .guest, reachedBootCompleted else {
+            model.faceID.turn = .upright
+            return
+        }
+        faceIDTurnTask = Task { [weak self] in
+            for delay in delays {
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                guard !Task.isCancelled, let self, let model = self.model, model.faceID.request != nil else { return }
+                let result = try? await self.runtimeShell(AndroidDisplayRotation.command, limit: .seconds(3))
+                guard !Task.isCancelled, let result, result.exitCode == 0,
+                    let turns = AndroidDisplayRotation.quarterTurns(in: result.text)
+                else { continue }
+                model.faceID.turn = FaceIDTurn(androidQuarterTurns: turns)
+            }
+        }
+    }
+
+    /// This virtual machine's tags end with its Android: the generation they were made under is retired.
+    private func retireFaceIDGeneration() {
+        guard let generations = faceIDGenerations() else { return }
+        _ = generations.retire(faceIDMachine)
     }
 
     // MARK: Microphone
@@ -2583,6 +2731,7 @@ final class LiveRuntime: RuntimeDriver {
                 // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
                 // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
                 $0.clipboard?.willResignActive()
+                $0.faceIDLink?.willResignActive()
                 print(ConsoleReport.application(active: false))
                 $0.active = false
                 $0.speechCheck?.cancel()
@@ -2648,6 +2797,8 @@ final class LiveRuntime: RuntimeDriver {
         // Whether the guest is awake is the pause's to say, after its edges.
         updateKeyboardMouse()
         clipboard?.didBecomeActive()
+        faceIDLink?.didBecomeActive()
+        model.refreshFaceIDAvailability()
         updateSpeechCheck()
         writeSpeechDefaultIfEligible()
         let free = freeSpace()
