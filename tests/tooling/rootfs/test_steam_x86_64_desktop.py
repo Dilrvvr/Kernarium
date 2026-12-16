@@ -582,7 +582,7 @@ class Switch(Quiet):
         self.assertFalse(self.phase.exists(), "an old record is removed")
 
     def test_a_record_that_is_not_one_is_not_finished(self) -> None:
-        for text in ("", "elsewhere 1.0\n", "desktop\n", "desktop soon\n", "\x00\x01"):
+        for text in ("", "elsewhere 0.0\n", "desktop\n", "desktop soon\n", "\x00\x01"):
             with self.subTest(text=text):
                 self.phase.write_text(text)
                 systemd = Systemd(active=session.GAMING)

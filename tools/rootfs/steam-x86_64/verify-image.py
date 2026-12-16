@@ -59,7 +59,7 @@ DESKTOP_PROGRAMS = (
     "usr/bin/dolphin", "usr/bin/konsole", "usr/bin/kate", "usr/bin/ark", "usr/bin/kdialog", "usr/bin/flatpak",
     "usr/bin/bwrap", "usr/bin/fusermount3", "usr/bin/dbus-send", "usr/bin/dbus-run-session",
     "usr/bin/ksmserver", "usr/bin/kwriteconfig6", "usr/bin/loginctl", "usr/bin/pgrep", "usr/bin/flock",
-    "usr/bin/mountpoint", "usr/bin/curl",
+    "usr/bin/lslocks", "usr/bin/mountpoint", "usr/bin/curl",
 )
 DESKTOP_LIBRARIES = ("usr/lib/libfuse.so.2",)
 DESKTOP_REQUIRED = (*DESKTOP_PROGRAMS, *DESKTOP_LIBRARIES)
