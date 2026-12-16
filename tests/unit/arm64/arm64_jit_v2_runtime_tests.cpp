@@ -2727,29 +2727,34 @@ struct StraddleKind final {
         reversed, false};
 }
 
-/* Two pairs of registers, the second just above the first. */
+/* Two pairs of registers, the second `distance` bytes above the first (just
+ * above it when `distance` is zero). */
 [[nodiscard]] constexpr StraddleKind pair_kind(const char* name, bool write, bool vector,
-    unsigned base, unsigned reg0, unsigned reg1, unsigned reg2, unsigned reg3) {
+    unsigned base, unsigned reg0, unsigned reg1, unsigned reg2, unsigned reg3,
+    unsigned distance = 0) {
     const auto bytes = vector ? 16U : 8U;
     const auto span = 2U * bytes;
+    const auto second = distance == 0U ? span : distance;
     return StraddleKind{name,
         {straddle_pair(write, vector, reg0, reg1, base, 0),
-            straddle_pair(write, vector, reg2, reg3, base, span), add_x0_one},
+            straddle_pair(write, vector, reg2, reg3, base, second), add_x0_one},
         write, span, base, 2U,
         {StraddleTransfer{reg0, bytes, 0, vector}, StraddleTransfer{reg1, bytes, bytes, vector},
-            StraddleTransfer{reg2, bytes, span, vector},
-            StraddleTransfer{reg3, bytes, span + bytes, vector}},
+            StraddleTransfer{reg2, bytes, second, vector},
+            StraddleTransfer{reg3, bytes, second + bytes, vector}},
         false, vector};
 }
 
 /* The entries of the shared probe: x loads and stores of each size, pairs of
- * x and of q, then the guest's x30 as a transfer and as a base, and the
- * accesses in the other order. */
+ * x (through SP and through x1) and of q, then the guest's x30 as a transfer
+ * and as a base, and the accesses in the other order. */
 constexpr std::array straddle_kinds{
     single_kind("load registers", false, 3, 1, 3, 4, 32),
     single_kind("store registers", true, 3, 1, 3, 4, 32),
     pair_kind("load pairs of SP", false, false, 31, 3, 4, 5, 6),
     pair_kind("store pairs of SP", true, false, 31, 3, 4, 5, 6),
+    pair_kind("load pairs of x", false, false, 1, 3, 4, 5, 6, 32),
+    pair_kind("store pairs of x", true, false, 1, 3, 4, 5, 6, 32),
     single_kind("load bytes", false, 0, 1, 3, 4, 32),
     single_kind("store bytes", true, 0, 1, 3, 4, 32),
     single_kind("load halves", false, 1, 1, 3, 4, 32),
