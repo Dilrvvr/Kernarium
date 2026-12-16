@@ -12,6 +12,7 @@
 #include "exposure_control.hpp"
 #include "frame_bytes.hpp"
 #include "key_path_observer.h"
+#include "owned_block.hpp"
 #include "photo_metadata.hpp"
 #include "photo_dimensions.hpp"
 #include "rotation_angles.h"
@@ -1336,6 +1337,14 @@ public:
             const std::shared_ptr<ExposureSettle> settle = entry.exposureSettle;
             const std::shared_ptr<const void> from = deviceClockOf(running);
             const std::shared_ptr<const void> to = heldClock(session_.synchronizationClock);
+            // The device's answer to one write, which settles that write's ticket. It comes later, on the device's queue,
+            // when this function has returned: the block owns what it uses (ownedBlock), as a block that names the locals
+            // of these lambdas would not.
+            const auto settledBy = [&](ExposureSettle::Ticket ticket) {
+                return uml::platform::apple::ownedBlock<CMTime>([settle, ticket, from, to](CMTime syncTime) {
+                    settle->reached(ticket, exposureSettledAt(syncTime, from.get(), to.get()));
+                });
+            };
             const auto expect = [&](auto&& call) {
                 const ExposureSettle::Ticket ticket = settle->written(settleNow());
                 @try {
@@ -1358,9 +1367,7 @@ public:
                     expect([&](ExposureSettle::Ticket ticket) {
                         [device setExposureModeCustomWithDuration:CMTimeMake(manual->duration.value, manual->duration.timescale)
                                                               ISO:manual->iso
-                                                completionHandler:^(CMTime syncTime) {
-                                                    settle->reached(ticket, exposureSettledAt(syncTime, from.get(), to.get()));
-                                                }];
+                                                completionHandler:settledBy(ticket)];
                     });
                 }
             } else if (settings.exposureMode == CameraExposureMode::locked) {
@@ -1379,10 +1386,7 @@ public:
             if (settings.exposureMode != CameraExposureMode::manual) {
                 const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
                 expect([&](ExposureSettle::Ticket ticket) {
-                    [device setExposureTargetBias:bias
-                                completionHandler:^(CMTime syncTime) {
-                                    settle->reached(ticket, exposureSettledAt(syncTime, from.get(), to.get()));
-                                }];
+                    [device setExposureTargetBias:bias completionHandler:settledBy(ticket)];
                 });
             }
         });
