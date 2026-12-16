@@ -30,6 +30,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from arsc_fixture import Entry, apk as resource_apk, resource_table
 from erofs_fixture import synthetic_erofs_image
 
 
@@ -2690,6 +2691,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         kernel_config.write_text(kernel_config_text(None))
         kernel_release = root / "kernel/kernel.release"
         kernel_release.write_text("6.18.21-uml-fixture\n")
+        # The tracked table of the languages a new guest can start in, as the fixture's framework and
+        # Setup Wizard make it: German, and English, which every table has.
+        language_table = root / "kernel/GuestLanguageTable.swift"
+        language_table.write_text(
+            tool.guest_language_table.swift_source([("de", ["DE"]), ("en", ["US"])])
+        )
         kernel_options = [
             "--kernel-elf",
             str(kernel),
@@ -2697,6 +2704,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             str(kernel_config),
             "--kernel-release-file",
             str(kernel_release),
+            "--guest-language-table",
+            str(language_table),
         ]
 
         video_service = tool.VIDEO_ENCODER_SERVICE
@@ -3196,6 +3205,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             reclaim_variant: str | None = None,
             time_zone_variant: str | None = None,
             language_variant: str | None = None,
+            language_table_variant: str | None = None,
             keyboard_default_variant: str | None = None,
             safe_mode_variant: str | None = None,
             oldswitch_variant: str | None = None,
@@ -4015,6 +4025,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "no-property": ("getprop ro.boot.kernarium.language", "getprop ro.boot.other"),
                     "no-database": ("/data/system/packages.xml", "/data/system/other.xml"),
                     "no-backup": ("/data/system/packages-backup.xml", "/data/system/other.xml"),
+                    "no-reservecopy": (
+                        "/data/system/packages.xml.reservecopy",
+                        "/data/system/other.xml",
+                    ),
+                    "extra-setprop": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\nsetprop sys.kernarium.language_seen 1\n",
+                    ),
+                    "guard-off": ('if [ -n "$(getprop persist.sys.locale)" ]; then', "if false; then"),
                     "no-set": ('setprop persist.sys.locale "$language"', "true"),
                     "writes-setting": (
                         "logtag=kernarium_language\n",
@@ -4036,6 +4055,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "not-oneshot": ("    oneshot\n", ""),
                     "not-disabled": ("    disabled\n", ""),
                     "no-timeout": ("    timeout_period 10\n", ""),
+                    "timeout-huge": ("    timeout_period 10\n", "    timeout_period 99999\n"),
+                    "rc-extra": ("    disabled\n", "    disabled\n    seclabel u:r:init:s0\n"),
                     "late": ("on post-fs-data", "on property:sys.boot_completed=1"),
                     "no-wait": ("    exec_start kernarium_language\n", ""),
                     "not-waited": ("exec_start kernarium_language", "start kernarium_language"),
@@ -4046,6 +4067,38 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         language_rc = language_rc.replace(old, new)
                 if language_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_language.rc", language_rc)
+                # The framework and the Setup Wizard the table of languages is made from: both
+                # translate German, the wizard has other strings in French, and the framework's
+                # list holds English, German and French.
+                german, french, default = ("de", "", ""), ("fr", "", ""), ("", "", "")
+                language_framework = resource_apk(
+                    members={"AndroidManifest.xml": release_manifest},
+                    table=resource_table(
+                        strings=[
+                            (config, [Entry("app_name", "x")])
+                            for config in (default, french)
+                            + (() if language_table_variant == "no-german" else (german,))
+                        ],
+                        arrays=[
+                            (
+                                default,
+                                [Entry("supported_locales", ["en-US", "de-DE", "fr-FR"])],
+                            )
+                        ],
+                    )
+                )
+                language_wizard_table = resource_table(
+                    strings=[
+                        (config, [Entry("setup_welcome_message", "w", True)])
+                        for config in (default, german)
+                        + ((french,) if language_table_variant == "french" else ())
+                    ]
+                    if language_table_variant != "no-welcome"
+                    else [(default, [Entry("other", "o", True)])]
+                    + [(french, [Entry("other", "o", True)])]
+                )
+                if language_table_variant != "missing-framework":
+                    archive.writestr("SYSTEM/framework/framework-res.apk", language_framework)
                 # The script that moves an older guest to the on-screen keyboard default, with its init
                 # file: the tracked ones, and the ways each can go wrong.
                 keyboard_script = (
@@ -4658,6 +4711,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         else "ro.boot.kernarium.adb_key    "
                         "u:object_r:kernarium_adb_key_prop:s0 exact string\n"
                     )
+                    + {
+                        "hint-bootloader-label": "ro.boot.kernarium.language    "
+                        "u:object_r:bootloader_prop:s0 exact string\n",
+                        "hint-prefix-label": "ro.boot.kernarium.language    "
+                        "u:object_r:kernarium_language_boot_prop:s0\n",
+                        "hint-missing-label": "",
+                    }.get(
+                        language_variant or "",
+                        "ro.boot.kernarium.language    "
+                        "u:object_r:kernarium_language_boot_prop:s0 exact string\n",
+                    )
                     + (
                         ""
                         if wifi_network_variant == "missing-marker-context"
@@ -4900,6 +4964,48 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + (
                         "(allow kernarium_language timezone_prop (property_service (set)))\n"
                         if language_variant == "sets-other-property"
+                        else ""
+                    )
+                    # The ways a grant reaches the domain without a rule that names both: through an
+                    # attribute that stands for the property, or one the domain belongs to.
+                    + (
+                        "(typeattributeset language_grant_attr (timezone_prop))\n"
+                        "(allow kernarium_language language_grant_attr (property_service (set)))\n"
+                        if language_variant == "sets-through-attribute"
+                        else ""
+                    )
+                    + (
+                        "(typeattributeset language_grantee_attr (kernarium_language))\n"
+                        "(allow language_grantee_attr timezone_prop (property_service (set)))\n"
+                        if language_variant == "set-by-attribute"
+                        else ""
+                    )
+                    + (
+                        ""
+                        if language_variant == "not-core"
+                        else "(typeattributeset coredomain (kernarium_language))\n"
+                    )
+                    # The host's hint: a system-internal type that only the language domain reads.
+                    + (
+                        ""
+                        if language_variant == "hint-not-internal"
+                        else "(typeattributeset system_internal_property_type "
+                        "(kernarium_language_boot_prop))\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "hint-unreadable"
+                        else "(allow kernarium_language kernarium_language_boot_prop "
+                        "(file (read getattr map open)))\n"
+                    )
+                    + (
+                        "(allow untrusted_app kernarium_language_boot_prop (file (read)))\n"
+                        if language_variant == "hint-app-readable"
+                        else ""
+                    )
+                    + (
+                        "(allow domain kernarium_language_boot_prop (file (read)))\n"
+                        if language_variant == "hint-domain-readable"
                         else ""
                     )
                     + "".join(
@@ -5307,7 +5413,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     parts = apk.endswith("/LineageParts.apk")
                     marker = ""
                     dex = b"dex\n035\0 neutral"
-                    table = b"\x00config_fixture\x00"
+                    table = b"\x00config_fixture\x00" if parts else language_wizard_table
                     catalogue = "parts_catalog"
                     if statistics_variant == "parts-manifest" and parts:
                         marker = "org.lineageos.lineageparts.lineagestats.ReportingServiceManager"
@@ -7570,6 +7676,25 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("language-missing-transition", {"language_variant": "missing-transition"}),
             ("language-missing-set-rule", {"language_variant": "missing-set-rule"}),
             ("language-sets-other-property", {"language_variant": "sets-other-property"}),
+            ("language-no-reservecopy", {"language_variant": "no-reservecopy"}),
+            ("language-extra-setprop", {"language_variant": "extra-setprop"}),
+            ("language-guard-off", {"language_variant": "guard-off"}),
+            ("language-timeout-huge", {"language_variant": "timeout-huge"}),
+            ("language-rc-extra", {"language_variant": "rc-extra"}),
+            ("language-sets-through-attribute", {"language_variant": "sets-through-attribute"}),
+            ("language-set-by-attribute", {"language_variant": "set-by-attribute"}),
+            ("language-not-core", {"language_variant": "not-core"}),
+            ("language-hint-bootloader-label", {"language_variant": "hint-bootloader-label"}),
+            ("language-hint-prefix-label", {"language_variant": "hint-prefix-label"}),
+            ("language-hint-missing-label", {"language_variant": "hint-missing-label"}),
+            ("language-hint-not-internal", {"language_variant": "hint-not-internal"}),
+            ("language-hint-unreadable", {"language_variant": "hint-unreadable"}),
+            ("language-hint-app-readable", {"language_variant": "hint-app-readable"}),
+            ("language-hint-domain-readable", {"language_variant": "hint-domain-readable"}),
+            ("language-table-french", {"language_table_variant": "french"}),
+            ("language-table-no-german", {"language_table_variant": "no-german"}),
+            ("language-table-no-welcome", {"language_table_variant": "no-welcome"}),
+            ("language-table-missing-framework", {"language_table_variant": "missing-framework"}),
             ("mesa-gles-alignment", {"mesa_gles_alignment": 4096}),
             ("missing-hal-copy", {"init_variant": "missing-hal-copy"}),
             ("missing-gles-copy", {"init_variant": "missing-gles-copy"}),
@@ -10558,6 +10683,102 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "language-sets-other-property-cause",
                 {"language_variant": "sets-other-property"},
                 "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-no-reservecopy-cause",
+                {"language_variant": "no-reservecopy"},
+                "does not contain '/data/system/packages.xml.reservecopy'",
+            ),
+            (
+                "language-extra-setprop-cause",
+                {"language_variant": "extra-setprop"},
+                "the packaged kernarium_language.sh is not overlay/tools/kernarium_language.sh",
+            ),
+            (
+                "language-guard-off-cause",
+                {"language_variant": "guard-off"},
+                "the packaged kernarium_language.sh is not overlay/tools/kernarium_language.sh",
+            ),
+            (
+                "language-timeout-huge-cause",
+                {"language_variant": "timeout-huge"},
+                "bounds kernarium_language with 'timeout_period 99999'",
+            ),
+            (
+                "language-rc-extra-cause",
+                {"language_variant": "rc-extra"},
+                "the packaged kernarium_language.rc is not overlay/tools/kernarium_language.rc",
+            ),
+            (
+                "language-sets-through-attribute-cause",
+                {"language_variant": "sets-through-attribute"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-set-by-attribute-cause",
+                {"language_variant": "set-by-attribute"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-not-core-cause",
+                {"language_variant": "not-core"},
+                "does not put kernarium_language in coredomain",
+            ),
+            (
+                "language-hint-bootloader-label-cause",
+                {"language_variant": "hint-bootloader-label"},
+                "ro.boot.kernarium.language is labelled bootloader_prop, not "
+                "kernarium_language_boot_prop",
+            ),
+            (
+                "language-hint-prefix-label-cause",
+                {"language_variant": "hint-prefix-label"},
+                "kernarium_language_boot_prop labels ro.boot.kernarium.language as a prefix",
+            ),
+            (
+                "language-hint-missing-label-cause",
+                {"language_variant": "hint-missing-label"},
+                "ro.boot.kernarium.language is labelled \\w+, not kernarium_language_boot_prop",
+            ),
+            (
+                "language-hint-not-internal-cause",
+                {"language_variant": "hint-not-internal"},
+                "kernarium_language_boot_prop is not a system_internal_prop",
+            ),
+            (
+                "language-hint-unreadable-cause",
+                {"language_variant": "hint-unreadable"},
+                "kernarium_language may not read ro.boot.kernarium.language",
+            ),
+            (
+                "language-hint-app-readable-cause",
+                {"language_variant": "hint-app-readable"},
+                "untrusted_app may read ro.boot.kernarium.language",
+            ),
+            (
+                "language-hint-domain-readable-cause",
+                {"language_variant": "hint-domain-readable"},
+                "may read ro.boot.kernarium.language",
+            ),
+            (
+                "language-table-french-cause",
+                {"language_table_variant": "french"},
+                "GuestLanguageTable.swift is not the table of this release's languages",
+            ),
+            (
+                "language-table-no-german-cause",
+                {"language_table_variant": "no-german"},
+                "GuestLanguageTable.swift is not the table of this release's languages",
+            ),
+            (
+                "language-table-no-welcome-cause",
+                {"language_table_variant": "no-welcome"},
+                "the Setup Wizard has no string setup_welcome_message",
+            ),
+            (
+                "language-table-missing-framework-cause",
+                {"language_table_variant": "missing-framework"},
+                "SYSTEM/framework/framework-res.apk is missing",
             ),
             (
                 "time-zone-missing-marker-context-cause",

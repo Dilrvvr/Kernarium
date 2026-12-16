@@ -548,13 +548,24 @@ after the persistent properties load and before the zygote starts, so the
 framework reads the language as it starts: the wizard's first screen is in it,
 every language is still offered, and nothing restarts. The script stores the tag
 as `persist.sys.locale` only while it is of that form, the guest holds no
-language, and Android has never run on its data (`/data/system/packages.xml`
-and its backup are both absent; the platform keeps no provisioned property, and
-a database that cannot be read counts as present). A set-up, restored or
-updated guest, and one whose wizard was left half way, keeps its language.
-Keyboard, spell checker and speech follow the stored language as they follow a
-language chosen in the wizard, which additionally writes `system_locales` and
-pins the keyboard's subtype.
+language, and Android has never run on its data (`/data/system/packages.xml`,
+its backup and its reserve copy are all absent; the platform keeps no
+provisioned property, and a database that cannot be read counts as present). A
+set-up, restored or updated guest, and one whose wizard was left half way,
+keeps its language. Keyboard, spell checker and speech follow the stored
+language as they follow a language chosen in the wizard, which additionally
+writes `system_locales` and pins the keyboard's subtype.
+
+The host passes only a language in which the wizard's Welcome page is
+translated. [`GuestLanguageTable.swift`](../../Andarium/AndariumCore/Sources/AndariumCore/GuestLanguageTable.swift)
+lists, for each such language and script, the regions of Android's language
+list; a language counts when the framework has resources for it and the
+wizard's `setup_welcome_message` is translated in it. `tools/guest_language_table.py`
+generates the table from a release's `framework-res.apk` and Setup Wizard, and
+`verify-target-files.py` fails a release whose table differs. The hint has a
+property type of its own, `kernarium_language_boot_prop`, that only the script
+reads. The script logs what came of the tag and never the tag, and the verifier
+requires the packaged script and init file to be the tracked ones.
 
 ### Old application switch
 

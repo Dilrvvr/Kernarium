@@ -26,6 +26,10 @@ def fail(message: str) -> None:
 
 DATABASE = "/data/system/packages.xml"
 BACKUP = "/data/system/packages-backup.xml"
+RESERVE = "/data/system/packages.xml.reservecopy"
+DATABASES = (DATABASE, BACKUP, RESERVE)
+STARTED = "log -t kernarium_language -p i a new guest starts in the host's language"
+REFUSED = "log -t kernarium_language -p i could not store the host's language"
 ABSENT = "No such file or directory"
 
 
@@ -140,11 +144,7 @@ def problems(script: Path, vectors: list[tuple[bool, str]]) -> list[str]:
                 outcome.sets() == [f"setprop persist.sys.locale {tag}"], f"valid {tag!r} not stored"
             )
             expect(outcome.locale == tag, f"valid {tag!r} not in the property")
-            expect(
-                outcome.notes()
-                == [f"log -t kernarium_language -p i new guest starts in language={tag}"],
-                f"valid {tag!r}: the note is {outcome.notes()}",
-            )
+            expect(outcome.notes() == [STARTED], f"valid {tag!r}: the note is {outcome.notes()}")
         else:
             expect(not outcome.sets(), f"invalid {tag!r} stored")
             expect(
@@ -178,11 +178,13 @@ def problems(script: Path, vectors: list[tuple[bool, str]]) -> list[str]:
     outcome = run(script, "de-DE", stored="de-DE")
     expect(not outcome.sets(), "the language already stored was written again")
 
-    # Android has run on the data when either database exists, and the script says so to the log.
+    # Android has run on the data when any of its package databases exists, and the script says so to
+    # the log.
     for listing in (
         {DATABASE: DATABASE},
         {BACKUP: BACKUP},
-        {DATABASE: DATABASE, BACKUP: BACKUP},
+        {RESERVE: RESERVE},
+        {DATABASE: DATABASE, BACKUP: BACKUP, RESERVE: RESERVE},
     ):
         outcome = run(script, "ja", listing=listing)
         expect(
@@ -202,47 +204,41 @@ def problems(script: Path, vectors: list[tuple[bool, str]]) -> list[str]:
         "",
         "ls: unknown error",
     ):
-        for path in (DATABASE, BACKUP):
+        for path in DATABASES:
             outcome = run(script, "ja", listing={path: text})
             expect(
                 outcome.result.returncode == 0 and not outcome.sets(),
                 f"{text!r} for {path} counted as absent",
             )
-    # The other one absent is not enough: both must be.
-    outcome = run(script, "ja", listing={BACKUP: ABSENT})
-    expect(len(outcome.sets()) == 1 and outcome.locale == "ja", "an absent backup is not absent")
-    outcome = run(
-        script,
-        "ja",
-        listing={DATABASE: f"ls: {DATABASE}: {ABSENT}", BACKUP: f"ls: {BACKUP}: {ABSENT}"},
-    )
-    expect(outcome.locale == "ja", "two absent databases did not leave the guest new")
+    # One of them absent is not enough: all must be.
+    for path in DATABASES:
+        outcome = run(script, "ja", listing={path: ABSENT})
+        expect(len(outcome.sets()) == 1 and outcome.locale == "ja", f"an absent {path} is not absent")
+    outcome = run(script, "ja", listing={path: f"ls: {path}: {ABSENT}" for path in DATABASES})
+    expect(outcome.locale == "ja", "three absent databases did not leave the guest new")
     # The script looks at each file by its own name.
     outcome = run(script, "ja")
     expect(
         [line for line in outcome.calls if line.startswith("ls ")]
-        == [f"ls -d {DATABASE}", f"ls -d {BACKUP}"],
+        == [f"ls -d {path}" for path in DATABASES],
         f"the script's look at the databases: {outcome.calls}",
     )
 
-    # A property service that stores nothing: the script says so, and the tag is still in the one
-    # line it writes the way the host's log masks expect.
+    # A property service that stores nothing: the script says so.
     outcome = run(script, "ja", store=False)
     expect(
-        outcome.result.returncode == 0
-        and outcome.locale == ""
-        and outcome.notes() == ["log -t kernarium_language -p i could not store language=ja"],
+        outcome.result.returncode == 0 and outcome.locale == "" and outcome.notes() == [REFUSED],
         f"a refused property: {outcome.notes()}",
     )
-    # What the script says about a tag it takes carries the log's `language=` form, which the host's
-    # masks (GuestLogMasking, session_record.cpp) hide.
-    for valid, tag in vectors:
-        if valid:
-            for line in run(script, tag).notes():
-                expect(
-                    re.search(r"language=" + re.escape(tag) + r"$", line) is not None,
-                    f"{tag!r}: the note does not end in language=<tag>",
-                )
+    # The script logs what came of the tag and never the language: a bug report carries the log, and
+    # the tag is the person's own. The line is the same for every tag, stored or refused.
+    valid_tags = [tag for valid, tag in vectors if valid]
+    for tag in valid_tags:
+        expect(run(script, tag).notes() == [STARTED], f"{tag!r}: the note changes with the tag")
+        expect(
+            run(script, tag, store=False).notes() == [REFUSED],
+            f"{tag!r}: the refusal changes with the tag",
+        )
     return found
 
 
@@ -293,16 +289,17 @@ def mutants(text: str) -> list[tuple[str, str]]:
         (
             "no-database-check",
             swap(
-                "/data/system/packages.xml /data/system/packages-backup.xml",
-                "/data/system/packages-backup.xml",
+                "for database in /data/system/packages.xml /data/system/packages-backup.xml",
+                "for database in /data/system/packages-backup.xml",
             ),
         ),
         (
             "no-backup-check",
-            swap(
-                "/data/system/packages.xml /data/system/packages-backup.xml",
-                "/data/system/packages.xml",
-            ),
+            swap(" /data/system/packages-backup.xml \\\n    /data/system/packages.xml.reservecopy", " \\\n    /data/system/packages.xml.reservecopy"),
+        ),
+        (
+            "no-reserve-copy-check",
+            swap(" \\\n    /data/system/packages.xml.reservecopy; do", "; do"),
         ),
         (
             "denied-is-absent",
@@ -329,8 +326,22 @@ def mutants(text: str) -> list[tuple[str, str]]:
         (
             "fails-the-boot",
             swap(
-                '    note "could not store language=$language"\nfi\nexit 0',
-                '    note "could not store language=$language"\nfi\nexit 1',
+                '    note "could not store the host\'s language"\nfi\nexit 0',
+                '    note "could not store the host\'s language"\nfi\nexit 1',
+            ),
+        ),
+        (
+            "logs-the-language",
+            swap(
+                'note "a new guest starts in the host\'s language"',
+                'note "a new guest starts in the host\'s language $language"',
+            ),
+        ),
+        (
+            "logs-the-language-refused",
+            swap(
+                'note "could not store the host\'s language"',
+                'note "could not store the host\'s language=$language"',
             ),
         ),
         (
@@ -356,11 +367,20 @@ def verify_wiring(android_root: Path) -> None:
         "allow kernarium_language shell_exec:file rx_file_perms;",
         "allow kernarium_language toolbox_exec:file rx_file_perms;",
         "set_prop(kernarium_language, locale_prop)",
+        "system_internal_prop(kernarium_language_boot_prop)",
+        "get_prop(kernarium_language, kernarium_language_boot_prop)",
     ):
         if needle not in policy:
             fail(f"the language domain lacks '{needle}'")
     if len(re.findall(r"^set_prop\(", policy, re.M)) != 1:
         fail("the language domain sets a property besides the language")
+    properties = [
+        line.split()
+        for line in (sepolicy / "property_contexts").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    if ["ro.boot.kernarium.language", "u:object_r:kernarium_language_boot_prop:s0", "exact", "string"] not in properties:
+        fail("the property contexts do not give the host's language a label of its own")
     contexts = (sepolicy / "file_contexts").read_text()
     if (
         r"/(system_ext|system/system_ext)/bin/kernarium_language\.sh  "

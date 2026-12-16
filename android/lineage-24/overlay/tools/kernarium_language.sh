@@ -18,10 +18,10 @@
 #  - the guest holds no language setting yet;
 #  - Android has never run on this data. The platform records no "provisioned"
 #    property, so the stand-in is the package database the framework writes
-#    first (/data/system/packages.xml and its backup): an absent one is told
-#    from one that cannot be read, which counts as present.
-# The script logs one line (tag kernarium_language) for what it did, and nothing
-# here can fail a boot.
+#    first (/data/system/packages.xml, its backup and its reserve copy): an
+#    absent one is told from one that cannot be read, which counts as present.
+# The script logs one line (tag kernarium_language) for what it did, never the
+# language itself, and nothing here can fail a boot.
 
 logtag=kernarium_language
 
@@ -65,7 +65,8 @@ fi
 # Android has run on this data when its package database exists. Only the
 # system's own "No such file or directory" counts as absent; anything else,
 # permission denied included, leaves the guest alone.
-for database in /data/system/packages.xml /data/system/packages-backup.xml; do
+for database in /data/system/packages.xml /data/system/packages-backup.xml \
+    /data/system/packages.xml.reservecopy; do
     found=$(ls -d "$database" 2>&1)
     case "$found" in
         *"No such file or directory"*) ;;
@@ -78,8 +79,8 @@ done
 
 setprop persist.sys.locale "$language"
 if [ "$(getprop persist.sys.locale)" = "$language" ]; then
-    note "new guest starts in language=$language"
+    note "a new guest starts in the host's language"
 else
-    note "could not store language=$language"
+    note "could not store the host's language"
 fi
 exit 0
