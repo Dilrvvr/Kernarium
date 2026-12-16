@@ -3,11 +3,16 @@
 import Foundation
 
 /// Command-Return for the control that asks for a person's Face ID, between the hardware keyboard
-/// and Android. While the control is up and can take a tap (`claims`), a Command key that goes down
-/// alone is held back from Android until the next key says what it was for: a Return takes the chord
-/// (`use` is called, and Android sees neither key), any other key sends the Command keys first and
-/// then itself as before, and a Command that comes up alone is a tap Android sees after all. With
-/// nothing claimed every key goes straight to Android, in order, exactly as it came.
+/// and Android. While the control is up and can take a tap (`claims` says which showing it carries), a Command
+/// key that goes down alone is held back from Android until the next key says what it was for: a Return takes
+/// the chord (`use` is called with the showing the control carried when Command went down, and Android sees
+/// neither key), any other key sends the Command keys first and then itself as before, and a Command that comes
+/// up alone is a tap Android sees after all. With nothing claimed every key goes straight to Android, in order,
+/// exactly as it came.
+///
+/// The tap names the control the person had before them when the chord began, not the one that is there when the
+/// Return is handled: the control may have gone to another request in between. A Return under a Command that
+/// already took one names the control that is there when it is handled.
 ///
 /// The chord is only for Command alone: where another modifier is down (Shift, Control or Option, in
 /// either place) or Android already has a Command, the chord is Android's and the keys go straight on.
@@ -21,13 +26,15 @@ public final class FaceIDKeyChord {
     private static let otherModifiers: Set<UInt32> = [0xE0, 0xE1, 0xE2, 0xE4, 0xE5, 0xE6]
 
     private let deliver: (UInt32, Bool) -> Void
-    private let claims: () -> Bool
-    private let use: () -> Void
+    private let claims: () -> Int?
+    private let use: (Int) -> Void
     /// Command keys that are down, and the other modifiers that are down.
     private var commandsDown: Set<UInt32> = []
     private var modifiersDown: Set<UInt32> = []
     /// Command keys that are down and Android has not been told, in the order they went down.
     private var heldBack: [UInt32] = []
+    /// The showing the control carried when the first of them went down: the chord is for that control.
+    private var heldFor: Int?
     /// Command keys Android has down.
     private var commandsSent: Set<UInt32> = []
     private var chordFired = false
@@ -36,10 +43,10 @@ public final class FaceIDKeyChord {
     private var returnTaken = false
     private var androidDown: Set<UInt32> = []
 
-    /// `deliver` hands a key to Android and must not come back here; `claims` says whether the control can
-    /// take a tap now; `use` is the tap.
+    /// `deliver` hands a key to Android and must not come back here; `claims` says which showing the control that
+    /// can take a tap now carries, nil where there is none; `use` is the tap, for the showing it names.
     public init(
-        deliver: @escaping (UInt32, Bool) -> Void, claims: @escaping () -> Bool, use: @escaping () -> Void
+        deliver: @escaping (UInt32, Bool) -> Void, claims: @escaping () -> Int?, use: @escaping (Int) -> Void
     ) {
         self.deliver = deliver
         self.claims = claims
@@ -64,6 +71,7 @@ public final class FaceIDKeyChord {
         commandsDown = []
         modifiersDown = []
         heldBack = []
+        heldFor = nil
         chordFired = false
         keyUnder = false
         returnTaken = false
@@ -76,7 +84,8 @@ public final class FaceIDKeyChord {
             keyUnder = false
         }
         // Held back only while Command is alone: no other modifier is down and Android has no Command.
-        if claims(), modifiersDown.isEmpty, commandsSent.isEmpty {
+        if let shown = claims(), modifiersDown.isEmpty, commandsSent.isEmpty {
+            if heldBack.isEmpty { heldFor = shown }
             heldBack.append(usage)
         } else {
             deliver(usage, true)
@@ -102,10 +111,15 @@ public final class FaceIDKeyChord {
         if usage == Self.returnUsage, !heldBack.isEmpty, !returnTaken {
             let live = claims()
             // A second Return under the same Command stays the control's, though it can take no more tap.
-            if live || chordFired {
+            if live != nil || chordFired {
                 returnTaken = true
                 chordFired = true
-                if live { use() }
+                if let live {
+                    // The first Return of a chord is for the control the Command was pressed for; a further one under
+                    // the same Command has no earlier sight of the control than its own.
+                    use(heldFor ?? live)
+                    heldFor = nil
+                }
                 return
             }
         }
@@ -115,6 +129,7 @@ public final class FaceIDKeyChord {
             commandsSent.insert(command)
         }
         heldBack = []
+        heldFor = nil
         if !commandsDown.isEmpty { keyUnder = true }
         if Self.otherModifiers.contains(usage) { modifiersDown.insert(usage) }
         deliver(usage, true)

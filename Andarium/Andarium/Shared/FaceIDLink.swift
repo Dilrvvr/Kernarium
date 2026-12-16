@@ -203,7 +203,7 @@ extension AppModel {
 /// What the control's close reaches: the run's link to the sensor.
 @MainActor
 protocol FaceIDLinking: AnyObject {
-    func personCancelled()
+    func personCancelled(shown: Int)
 }
 
 // MARK: The run
@@ -219,20 +219,22 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     private let screen: ModelScreen
 
     /// `presentation` says where a person sees Android's screen now (the window, the scene and the guest's view,
-    /// as one value while they are the same), nil where there is none; a run that has no windows (a test, a
-    /// preview) leaves the one it is given. `makeLink` builds the connection, which reports its events to the
-    /// handler it is given.
+    /// as one value while they are the same), nil where there is none; `windowActs` says whether the window is
+    /// the key one and the scene is active. A run that has no windows (a test, a preview) leaves the one it is
+    /// given and acts everywhere. `makeLink` builds the connection, which reports its events to the handler it is
+    /// given.
     init(
         machine: String, model: AppModel, generations: PairingGenerations,
         secrets: any PairingSecretStore = KeychainPairingSecrets(),
         domain: (any BiometricDomainReading)? = nil,
         asker: (any BiometricDeviceAsking)? = nil,
         presentation: (@MainActor () -> BiometricPresentation?)? = nil,
+        windowActs: (@MainActor () -> Bool)? = nil,
         clock: @escaping () -> Int64 = BiometricLinkRun.systemClock,
         makeLink: (@escaping @Sendable (BiometricStream.Event) -> Void) -> any BiometricSensorLink
     ) {
         let fixed = BiometricPresentation()
-        let screen = ModelScreen(model, presentation: presentation ?? { fixed })
+        let screen = ModelScreen(model, presentation: presentation ?? { fixed }, windowActs: windowActs ?? { true })
         self.screen = screen
         run = BiometricLinkRun(
             machine: machine, screen: screen, generations: generations, secrets: secrets,
@@ -257,7 +259,7 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     func didBecomeActive() { run.didBecomeActive() }
     func stop() { run.stop() }
     func linkEvent(_ event: BiometricStream.Event) { run.linkEvent(event) }
-    func personCancelled() { run.personCancelled() }
+    func personCancelled(shown: Int) { run.personCancelled(shown: shown) }
 
     func check(reason: String, shown: Int) async -> FaceIDCheckResult {
         switch await run.check(reason: reason, shown: shown) {
@@ -281,15 +283,22 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     private final class ModelScreen: BiometricScreen {
         private weak var model: AppModel?
         private let seat: @MainActor () -> BiometricPresentation?
-        init(_ model: AppModel, presentation: @escaping @MainActor () -> BiometricPresentation?) {
+        private let windowActs: @MainActor () -> Bool
+        init(
+            _ model: AppModel, presentation: @escaping @MainActor () -> BiometricPresentation?,
+            windowActs: @escaping @MainActor () -> Bool
+        ) {
             self.model = model
             seat = presentation
+            self.windowActs = windowActs
         }
 
-        /// The application is in front and active, Android's screen is what it shows, nothing covers it (a sheet,
-        /// an alert, Settings) and it has a window, a scene and a view to be seen in.
+        /// The guest's picture is what the person sees and can act on: the application is in front and active,
+        /// Android's screen is what it shows and nothing covers it (a sheet, an alert, Settings, a card of the
+        /// application's own), and it is in the key window of an active scene.
         var presentationHolds: Bool {
-            guard let model, model.applicationActive, model.guestHasKeys, presentation != nil else { return false }
+            guard let model, model.applicationActive, model.guestPictureUncovered, presentation != nil, windowActs()
+            else { return false }
             if case .running = model.phase { return true }
             return false
         }

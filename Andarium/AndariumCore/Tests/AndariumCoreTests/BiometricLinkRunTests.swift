@@ -275,7 +275,7 @@ struct BiometricLinkRunTests {
         let rig = Rig()
         rig.bringUp()
         rig.enrol()
-        rig.run.personCancelled()
+        rig.run.personCancelled(shown: rig.screen.shown)
         #expect(rig.sensor.answers.map(\.outcome) == [.cancel])
         #expect(rig.asker.asked == 0)
         rig.clean()

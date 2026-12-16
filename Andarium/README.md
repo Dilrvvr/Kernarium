@@ -483,7 +483,11 @@ show the end screen and require reopening the app.
   and nowhere else. A match is answered only for a request that a person has
   tapped and that iOS (`LAContext`) has accepted for that request, within the
   sensor's 60 seconds; a request nobody acts on is cancelled or left
-  unanswered. The pairing secret is an item of this device's Keychain
+  unanswered. A tap, a key or a button acts on the control the person saw (the
+  showing it was drawn for), never on the request the model holds when it
+  runs, and a request is shown, acted on and answered only where Android's
+  picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
+  or reader card) in the key window of an active scene. The pairing secret is an item of this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
   that Erase and deleting the machine retire; a tag is made from both and

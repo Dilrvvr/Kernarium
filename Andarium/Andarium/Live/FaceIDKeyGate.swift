@@ -11,10 +11,10 @@ import Foundation
 final class FaceIDKeyGate: GuestKeyGate {
     private let chord: FaceIDKeyChord
 
-    /// `deliver` hands a key to Android and does not come back here; `claims` says whether the control can take a
-    /// tap now; `use` is the tap.
+    /// `deliver` hands a key to Android and does not come back here; `claims` gives the showing of the control that
+    /// can take a tap now, nil where there is none; `use` is the tap on the showing a chord named.
     init(
-        deliver: @escaping (UInt32, Bool) -> Void, claims: @escaping () -> Bool, use: @escaping () -> Void
+        deliver: @escaping (UInt32, Bool) -> Void, claims: @escaping () -> Int?, use: @escaping (Int) -> Void
     ) {
         chord = FaceIDKeyChord(deliver: deliver, claims: claims, use: use)
     }

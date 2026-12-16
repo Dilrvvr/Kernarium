@@ -148,7 +148,7 @@ public final class BiometricLinkRun {
     // MARK: The person's check
 
     /// The person closed the control.
-    public func personCancelled() { run { host.personCancelled() } }
+    public func personCancelled(shown: Int) { run { host.personCancelled(shown: shown) } }
 
     /// The control's tap: one check of iOS if the machine allows it, and how it ended.
     public func check(reason: String, shown: Int) async -> BiometricCheckEnd {

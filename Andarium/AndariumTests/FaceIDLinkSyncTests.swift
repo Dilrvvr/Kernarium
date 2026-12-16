@@ -77,8 +77,15 @@ private final class Secrets: PairingSecretStore, @unchecked Sendable {
     }
 }
 
+/// The window and scene of the guest's view: whether a person can act in them now.
+@MainActor
+private final class Seat {
+    var acts = true
+}
+
 @MainActor
 private final class Rig {
+    let seat = Seat()
     let host = HostDevice(
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
@@ -105,9 +112,10 @@ private final class Rig {
         model.phase = .running(.normal)
         model.applicationActive = front
         let link = link
+        let seat = seat
         sync = FaceIDLinkSync(
             machine: "test", model: model, generations: PairingGenerations(root: directory), secrets: secrets,
-            domain: domain, asker: asker, makeLink: { _ in link })
+            domain: domain, asker: asker, windowActs: { seat.acts }, makeLink: { _ in link })
         model.faceIDChecker = sync
     }
 
@@ -166,7 +174,7 @@ private final class Rig {
     /// The person taps the control and iOS answers.
     func tap() async {
         let before = asker.asked
-        model.useFaceID()
+        model.useFaceID(expected: model.faceID.request?.shown ?? -1)
         _ = await eventually { asker.asked > before || model.faceID.request?.stage != .checking }
     }
 
@@ -302,7 +310,7 @@ struct FaceIDLinkSyncTests {
         defer { rig.finish() }
         rig.bringUp()
         rig.enrol()
-        rig.model.cancelFaceIDRequest()
+        rig.model.cancelFaceIDRequest(expected: rig.model.faceID.request?.shown ?? -1)
         #expect(rig.link.lastOutcome == .cancel)
         #expect(rig.model.faceID.request == nil)
         #expect(rig.asker.asked == 0)
@@ -477,11 +485,150 @@ struct FaceIDLinkSyncTests {
         // Session Settings opens over the guest while Android asks, and the observer has not run yet.
         rig.model.sessionSettingsOpen = true
         #expect(!rig.model.guestHasKeys)
-        rig.model.useFaceID()
+        rig.model.useFaceID(expected: rig.model.faceID.request?.shown ?? -1)
         try await Task.sleep(for: .milliseconds(200))
         #expect(rig.asker.asked == 0)
         #expect(rig.link.lastOutcome == .cancel)
         #expect(rig.model.faceID.request == nil)
+    }
+
+    // MARK: The press carries the request it was made for
+
+    @Test func theActionOfTheFirstRequestsBannerAfterItsCancelAndTheNextRequestAsksNothing() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        _ = await rig.eventually { rig.link.results.count == 1 }
+        let tag = try #require(rig.issuedTag)
+        rig.auth(tag: tag)
+        // The banner drawn for the first scan, whose person pressed it: the press is handled after Android withdrew
+        // that scan and asked another, both of which were processed first.
+        let drawn = try #require(rig.model.faceID.request)
+        rig.cancel(2)
+        rig.auth(tag: tag)
+        let next = try #require(rig.model.faceID.request)
+        #expect(next.shown != drawn.shown && next.id != drawn.id)
+        FaceIDBanner.answer(drawn, in: rig.model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.asker.asked == 1, "nobody pressed for the second scan")
+        #expect(rig.model.faceID.request == next, "the second scan's control is as it was")
+        #expect(rig.link.results.count == 1)
+        // Its own banner's press answers it.
+        FaceIDBanner.answer(next, in: rig.model)
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .match)
+    }
+
+    @Test func theCloseOfTheFirstRequestsBannerAfterItsCancelAndTheNextRequestCancelsNothing() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        _ = await rig.eventually { rig.link.results.count == 1 }
+        let tag = try #require(rig.issuedTag)
+        rig.auth(tag: tag)
+        let drawn = try #require(rig.model.faceID.request)
+        rig.cancel(2)
+        rig.auth(tag: tag)
+        let next = try #require(rig.model.faceID.request)
+        FaceIDBanner.close(drawn, in: rig.model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.model.faceID.request == next, "the second scan's control is as it was")
+        #expect(rig.link.results.count == 1, "Android was told nothing of the second scan")
+        // Its own banner's close cancels it.
+        FaceIDBanner.close(next, in: rig.model)
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .cancel)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func theKeysTapNamesTheShowingTheControlCarriesAndNothingWhileACheckRuns() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        #expect(rig.model.faceIDTapShown == nil, "no control, no tap")
+        rig.bringUp()
+        rig.enrol()
+        #expect(rig.model.faceIDTapShown == rig.model.faceID.request?.shown)
+        rig.asker.held = true
+        await rig.tap()
+        #expect(rig.model.faceID.request?.stage == .checking)
+        #expect(rig.model.faceIDTapShown == nil, "iOS's sheet is up: the control takes no tap")
+        rig.asker.answer(.cancelled)
+    }
+
+    // MARK: One predicate for what a person sees and can act on
+
+    @Test func aCardOfTheApplicationsOwnOverAndroidsScreenIsACoverEvenThoughTheKeysAreAndroids() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        let shown = try #require(rig.model.faceID.request?.shown)
+        // VoiceOver is on and Android's screen reader is off: the question covers the guest and takes no key from it.
+        rig.model.session.reader.card = .ask
+        #expect(rig.model.guestHasKeys)
+        #expect(!rig.model.guestPictureUncovered)
+        rig.model.useFaceID(expected: shown)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.asker.asked == 0, "the person cannot see the control under the card")
+        #expect(rig.link.lastOutcome == .cancel)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func aRequestUnderACoverIsAnsweredUnavailableAtOnce() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.model.busy = BusyState(title: "Working", detail: "", progress: nil)
+        #expect(rig.model.guestHasKeys && !rig.model.guestPictureUncovered)
+        rig.enrol()
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.lastOutcome == .unavailable)
+        #expect(rig.asker.asked == 0)
+    }
+
+    @Test func aWindowThatIsNotKeyOrASceneThatIsNotActiveIsNoPlaceToAct() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.seat.acts = false
+        rig.enrol()
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.lastOutcome == .unavailable)
+        // The control was shown, and then another window took the key: the press is refused.
+        rig.seat.acts = true
+        rig.enrol()
+        let shown = try #require(rig.model.faceID.request?.shown)
+        rig.seat.acts = false
+        rig.model.useFaceID(expected: shown)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.asker.asked == 0)
+        #expect(rig.link.lastOutcome == .cancel)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func iOSsOwnSheetMakingTheSceneInactiveIsNoCoverAndTheYesIsDeliveredOnReturn() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        #expect(rig.model.faceID.request?.stage == .checking)
+        // The sheet is up: the application and its scene are inactive, the window is the same, nothing covers it.
+        rig.model.applicationActive = false
+        rig.seat.acts = false
+        rig.sync.willResignActive()
+        rig.asker.answer(.matched)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.link.results.isEmpty, "iOS's yes waits for the application to be in front again")
+        rig.model.applicationActive = true
+        rig.seat.acts = true
+        rig.sync.didBecomeActive()
+        #expect(await rig.eventually { rig.link.lastOutcome == .match })
     }
 
     @Test func theViewGoingAwayEndsTheRequest() async throws {

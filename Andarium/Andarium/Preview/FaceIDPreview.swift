@@ -137,13 +137,13 @@ enum FaceIDPreview {
         // The request arrives once the session is up, as Android's would.
         later(1000) {
             model.faceIDRequestArrived(kind)
-            guard let number = model.faceID.request?.id else { return }
+            guard let number = model.faceID.request?.id, let shown = model.faceID.request?.shown else { return }
             switch name {
             case "checking": model.faceID.request?.stage = .checking
             case "miss": model.faceID.request?.stage = .notRecognized
-            case "lockout": model.faceIDChecked(.lockedOut, request: number)
-            case "denied": model.faceIDChecked(.denied, request: number)
-            case "not-ready": model.faceIDChecked(.notReady, request: number)
+            case "lockout": model.faceIDChecked(.lockedOut, request: number, shown: shown)
+            case "denied": model.faceIDChecked(.denied, request: number, shown: shown)
+            case "not-ready": model.faceIDChecked(.notReady, request: number, shown: shown)
             case "changed": model.faceIDFacesChanged()
             case "lost": model.faceIDLinkLost()
             default: break

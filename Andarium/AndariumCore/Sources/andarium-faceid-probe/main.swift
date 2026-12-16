@@ -391,7 +391,7 @@ private final class Probe {
             let act = screen.shown
             Task { @MainActor in _ = await run.check(reason: "probe", shown: act) }
         case "cancel":
-            run.personCancelled()
+            run.personCancelled(shown: screen.shown)
         case "drop":
             cut()
         default:

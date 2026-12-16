@@ -236,11 +236,12 @@ final class LiveRuntime: RuntimeDriver {
     var makeFaceIDLink:
         @MainActor (
             _ model: AppModel, _ machine: String, _ generations: PairingGenerations,
-            _ presentation: @escaping @MainActor () -> BiometricPresentation?
-        ) -> FaceIDLinkSync = { model, machine, generations, presentation in
+            _ presentation: @escaping @MainActor () -> BiometricPresentation?,
+            _ windowActs: @escaping @MainActor () -> Bool
+        ) -> FaceIDLinkSync = { model, machine, generations, presentation, windowActs in
             FaceIDLinkSync(
                 machine: machine, model: model, generations: generations, presentation: presentation,
-                makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
+                windowActs: windowActs, makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
         }
     /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
     /// Android; a test supplies its own.
@@ -2104,16 +2105,19 @@ final class LiveRuntime: RuntimeDriver {
 
     /// A sheet, an alert, Settings or the share sheet over the guest takes the
     /// keys, and with them the pointer lock the guest's capture asked for.
+    /// A cover that leaves the keys to the guest (the busy overlay, the low-space screen, the screen reader's
+    /// card) still hides the picture.
     private func observeOverlay() {
         guard let model else { return }
         withObservationTracking {
             _ = model.guestHasKeys
+            _ = model.guestPictureUncovered
         } onChange: {
             Task { @MainActor in
                 guard self.model != nil else { return }
                 self.updateKeyboardMouse()
                 // What a person was asked cannot be seen under the cover: the request is over.
-                if self.model?.guestHasKeys == false { self.faceIDLink?.presentationLost() }
+                if self.model?.guestPictureUncovered == false { self.faceIDLink?.presentationLost() }
                 self.observeOverlay()
             }
         }
@@ -2321,7 +2325,9 @@ final class LiveRuntime: RuntimeDriver {
         guard let model, model.faceIDRequested(for: guest), let generations = faceIDGenerations() else {
             return false
         }
-        let sync = makeFaceIDLink(model, faceIDMachine, generations, { [weak self] in self?.faceIDSeat.read() })
+        let sync = makeFaceIDLink(
+            model, faceIDMachine, generations, { [weak self] in self?.faceIDSeat.read() },
+            { [weak self] in self?.faceIDSeat.acts ?? false })
         faceIDLink = sync
         model.faceIDChecker = sync
         model.faceIDRunBegan()
@@ -2349,8 +2355,8 @@ final class LiveRuntime: RuntimeDriver {
     private func attachFaceIDInputs(to model: AppModel) {
         let gate = FaceIDKeyGate(
             deliver: { [keyboardMouse] usage, pressed in keyboardMouse.hardwareKey(usage: usage, pressed: pressed) },
-            claims: { [weak model] in model?.faceID.request.map { $0.stage != .checking } ?? false },
-            use: { [weak model] in model?.useFaceID() })
+            claims: { [weak model] in model?.faceIDTapShown },
+            use: { [weak model] shown in model?.useFaceID(expected: shown) })
         faceIDKeyGate = gate
         keyboardMouse.input.gate = gate
         model.faceID.keyboard = keyboardMouse.keyboardConnected
@@ -2387,11 +2393,10 @@ final class LiveRuntime: RuntimeDriver {
     private func faceIDRequestChanged() {
         guard let model, faceIDLink != nil else { return }
         let request = model.faceID.request
-        let takesTap = request.map { $0.stage != .checking } ?? false
         // The press names the showing that was up when the claim was made, which is the one a person saw when
         // they pressed: the press runs later on the main queue, after whatever Android sent in between.
-        let shown = request?.shown
-        gameControllers.claimHome(takesTap) { [weak model] in
+        let shown = model.faceIDTapShown
+        gameControllers.claimHome(shown != nil) { [weak model] in
             MainActor.assumeIsolated {
                 guard let shown else { return }
                 model?.useFaceID(expected: shown)
@@ -2811,6 +2816,23 @@ final class LiveRuntime: RuntimeDriver {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if let self { edge(self) }
+                }
+            }
+        }
+        // The scene's own edges and the window's key state, for the scene and the window the guest's picture is
+        // in: the scene may go inactive or active before or after the application, and a window that is no
+        // longer the key one is no place for a person to act (`FaceIDPresentationTracker.acts`).
+        let seat: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
+            (UIScene.willDeactivateNotification, { $0.faceIDLink?.willResignActive() }),
+            (UIScene.didActivateNotification, { $0.faceIDLink?.didBecomeActive() }),
+            (UIWindow.didResignKeyNotification, { $0.faceIDLink?.presentationMayHaveChanged() }),
+        ]
+        observers += seat.map { name, edge in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let scene = (note.object as? UIScene) ?? (note.object as? UIWindow)?.windowScene
+                    if self.faceIDSeat.isTheScene(scene) { edge(self) }
                 }
             }
         }

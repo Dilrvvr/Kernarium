@@ -19,12 +19,19 @@ struct FaceIDKeyChordTests {
 
     private final class Rig {
         var claimed = true
+        /// The showing the control that can take a tap carries now.
+        var shown = 1
         var android: [Seen] = []
         var uses = 0
+        /// The showing each tap of the control named.
+        var used: [Int] = []
         lazy var chord = FaceIDKeyChord(
             deliver: { [weak self] in self?.android.append(Seen(usage: $0, pressed: $1)) },
-            claims: { [weak self] in self?.claimed ?? false },
-            use: { [weak self] in self?.uses += 1 })
+            claims: { [weak self] in self.flatMap { $0.claimed ? $0.shown : nil } },
+            use: { [weak self] in
+                self?.uses += 1
+                self?.used.append($0)
+            })
 
         func press(_ usages: UInt32...) { for usage in usages { chord.key(usage: usage, pressed: true) } }
         func release(_ usages: UInt32...) { for usage in usages { chord.key(usage: usage, pressed: false) } }
@@ -37,6 +44,48 @@ struct FaceIDKeyChordTests {
         rig.release(returnKey, command)
         #expect(rig.android.isEmpty)
         #expect(rig.uses == 1)
+    }
+
+    @Test func aChordNamesTheControlThatWasUpWhenCommandWentDownNotTheOneThereWhenReturnComes() {
+        let rig = Rig()
+        rig.press(command)
+        // Android withdrew the scan and asked another between the two keys: the control is another showing now.
+        rig.shown = 2
+        rig.press(returnKey)
+        #expect(rig.used == [1], "the tap is for the control the person had before them; the model refuses it now")
+        rig.release(returnKey, command)
+        #expect(rig.android.isEmpty, "Android sees neither key")
+    }
+
+    @Test func theFirstCommandOfTwoNamesTheControl() {
+        let rig = Rig()
+        rig.press(command)
+        rig.shown = 2
+        rig.press(rightCommand, returnKey)
+        #expect(rig.used == [1])
+    }
+
+    @Test func aFurtherReturnUnderTheSameCommandNamesTheControlThatIsThereThen() {
+        let rig = Rig()
+        rig.press(command, returnKey)
+        rig.release(returnKey)
+        // The scan missed and Android asked again: the next try is another showing, and the person taps once more.
+        rig.shown = 2
+        rig.press(returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.used == [1, 2])
+        #expect(rig.android.isEmpty)
+    }
+
+    @Test func eachChordNamesItsOwnControl() {
+        let rig = Rig()
+        rig.press(command, returnKey)
+        rig.release(returnKey, command)
+        rig.shown = 2
+        rig.press(command, returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.used == [1, 2])
+        #expect(rig.android.isEmpty)
     }
 
     @Test func eitherCommandKeyDoesIt() {

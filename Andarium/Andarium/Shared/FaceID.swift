@@ -277,12 +277,19 @@ extension AppModel {
         faceID.request = request
     }
 
-    /// The person's tap (or key, or button) on the control: one check of iOS. `expected` is the showing a press
-    /// that was queued first (a controller's Home) named; nil is the control that is up now. The act names the
-    /// showing it was made on, so that nothing that happens before it runs can move it to another request.
-    func useFaceID(expected: Int? = nil) {
-        guard var request = faceID.request, request.stage != .checking else { return }
-        if let expected, request.shown != expected { return }
+    /// The showing a tap can be made for now: the control that is up and takes a tap (not while iOS's sheet is up),
+    /// nil where there is none. A key or a button that claims the tap names it when it is pressed.
+    var faceIDTapShown: Int? {
+        guard let request = faceID.request, request.stage != .checking else { return nil }
+        return request.shown
+    }
+
+    /// The person's tap (or key, or button) on the control: one check of iOS. `expected` is the showing of the control
+    /// the person pressed: the banner that was drawn, the claim a key or a controller's Home made. Nothing looks
+    /// the control up when the press is handled, so that whatever happened before it ran (Android withdrew the
+    /// request and asked another) cannot move the press to another request.
+    func useFaceID(expected: Int) {
+        guard var request = faceID.request, request.stage != .checking, request.shown == expected else { return }
         request.stage = .checking
         faceID.request = request
         let checker = faceIDChecker
@@ -295,10 +302,8 @@ extension AppModel {
     }
 
     /// What iOS answered, for the request and the showing it was asked for.
-    func faceIDChecked(_ result: FaceIDCheckResult, request number: Int, shown: Int? = nil) {
-        guard let request = faceID.request, request.id == number, shown == nil || request.shown == shown else {
-            return
-        }
+    func faceIDChecked(_ result: FaceIDCheckResult, request number: Int, shown: Int) {
+        guard let request = faceID.request, request.id == number, request.shown == shown else { return }
         switch result {
         case .matched:
             if request.kind == .setup {
@@ -319,9 +324,11 @@ extension AppModel {
         }
     }
 
-    /// The person closed the control: Android hears that the scan was cancelled.
-    func cancelFaceIDRequest() {
-        (faceIDChecker as? FaceIDLinking)?.personCancelled()
+    /// The person closed the control, the one of the showing `expected`: Android hears that the scan was
+    /// cancelled. A close of a control that has gone, as another request came, is nobody's.
+    func cancelFaceIDRequest(expected: Int) {
+        guard let request = faceID.request, request.shown == expected else { return }
+        (faceIDChecker as? FaceIDLinking)?.personCancelled(shown: expected)
         faceID.request = nil
     }
 

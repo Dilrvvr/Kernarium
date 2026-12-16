@@ -248,10 +248,10 @@ final class FaceIDRunLifecycleTests {
         let generations = PairingGenerations(root: directory.appendingPathComponent("generations"))
         runtime.faceIDGenerations = { generations }
         let link = SensorLink()
-        runtime.makeFaceIDLink = { model, machine, generations, presentation in
+        runtime.makeFaceIDLink = { model, machine, generations, presentation, windowActs in
             FaceIDLinkSync(
                 machine: machine, model: model, generations: generations, domain: Domain(), asker: Asker(),
-                presentation: presentation, makeLink: { _ in link })
+                presentation: presentation, windowActs: windowActs, makeLink: { _ in link })
         }
         return Rig(model: model, runtime: runtime, directory: directory, link: link)
     }

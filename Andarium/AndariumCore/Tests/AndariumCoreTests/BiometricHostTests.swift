@@ -22,6 +22,9 @@ struct BiometricHostTests {
 
     private struct Refused: Error {}
 
+    /// The person's close of the control that is up now.
+    private func close() { host.personCancelled(shown: env.shown.last?.serial ?? -1) }
+
     /// The request's number and kind as the sensor was answered last.
     private var lastAnswer: (number: UInt64, outcome: BiometricFrame.Outcome, tag: [UInt8]?)? { h.sensor.answers.last }
 
@@ -236,7 +239,7 @@ struct BiometricHostTests {
         #expect(env.lost == 1)
         // Nothing a person does sends anything now.
         let sent = env.sent.count
-        host.personCancelled()
+        close()
         host.applicationWillResignActive()
         #expect(env.sent.count == sent)
         host.guestDidBoot()
@@ -590,7 +593,7 @@ struct BiometricHostTests {
         let serial = try tap()
         host.finishCheck(serial: serial, result: .notRecognized)
         let sent = env.sent.count
-        host.personCancelled()
+        close()
         #expect(env.ended == 1)
         #expect(env.sent.count == sent, "a second answer for the missed number would end the link")
         clean()
@@ -601,7 +604,7 @@ struct BiometricHostTests {
         host.received(h.sensor.auth(tag: tag))
         host.finishCheck(serial: try tap(), result: .notRecognized)
         host.received(h.sensor.auth(tag: tag))
-        host.personCancelled()
+        close()
         #expect(lastAnswer?.number == 3)
         #expect(lastAnswer?.outcome == .cancel)
         clean()
@@ -830,8 +833,8 @@ struct BiometricHostTests {
     @Test func aPersonsCloseIsACancelOnce() {
         h.bringUp()
         host.received(h.sensor.enrol())
-        host.personCancelled()
-        host.personCancelled()
+        close()
+        close()
         #expect(env.sent.count == 2)
         #expect(env.ended == 1)
         clean()
@@ -1005,11 +1008,32 @@ struct BiometricHostTests {
         clean()
     }
 
+    @Test func aCloseOfTheControlOfARequestThatEndedNeverClosesTheNextOne() {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        // The person pressed the control that is shown; the press waits its turn on the main queue.
+        let pressed = shownNow
+        // Before it runs Android withdraws the request and asks another.
+        host.received(h.sensor.cancel())
+        let second = h.sensor.enrol()
+        host.received(second)
+        let answers = h.sensor.answers.count
+        host.personCancelled(shown: pressed)
+        #expect(h.sensor.outstanding == second.number, "the next request is still asked")
+        #expect(h.sensor.answers.count == answers)
+        #expect(env.ended == 1, "only the withdrawn request ended")
+        // The control of the request that is up now closes it.
+        host.personCancelled(shown: shownNow)
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(h.sensor.outstanding == 0)
+        clean()
+    }
+
     @Test func aStaleChecksAnswerNeverReachesALaterRequest() throws {
         h.bringUp()
         host.received(h.sensor.enrol())
         let old = try tap()
-        host.personCancelled()
+        close()
         host.received(h.sensor.enrol())
         let new = try tap()
         #expect(new != old)
@@ -1292,6 +1316,34 @@ struct BiometricHostTests {
         clean()
     }
 
+    @Test func aWindowThatIsNoLongerTheKeyOneEndsTheRequestWhereThePresentationIsTheSame() {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        // The same window, scene and view, which a person can no longer act in (not the key window, or the scene
+        // not active): the one predicate that refuses an act and a delivery withdraws the request as well.
+        env.presentationHolds = false
+        host.presentationMayHaveChanged()
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(env.ended == 1)
+        clean()
+    }
+
+    @Test func aWindowEventWhileIOSsSheetChecksLeavesTheCheckToItsAnswer() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.presentationMayHaveChanged()
+        #expect(h.sensor.outstanding == 1)
+        #expect(env.abandoned == 0)
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(lastAnswer?.outcome == .match)
+        clean()
+    }
+
     @Test func aCoverOverTheGuestWhileAControlIsUpEndsItEvenThoughTheApplicationIsActive() {
         h.bringUp()
         host.received(h.sensor.enrol())
@@ -1310,7 +1362,7 @@ struct BiometricHostTests {
         host.received(h.sensor.auth(tag: tag))
         host.finishCheck(serial: try tap(), result: .notRecognized)
         host.received(h.sensor.auth(tag: tag))
-        host.personCancelled()
+        close()
         host.received(h.sensor.auth(tag: BiometricFixture.tag))
         _ = h.begin()
         host.linkEnded()

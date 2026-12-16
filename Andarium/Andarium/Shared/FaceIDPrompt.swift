@@ -27,7 +27,10 @@ struct FaceIDPromptSlot: View {
             FaceIDNotice(failure: failure)
                 .transition(.move(edge: .top).combined(with: .opacity))
         } else if let request = model.faceID.request {
+            // Another request is another control: a press that began on the one that went does not reach it. A
+            // later try of the same request (after a miss) is the same control.
             FaceIDBanner(request: request)
+                .id(request.id)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
@@ -156,7 +159,7 @@ struct FaceIDBanner: View {
                 FaceIDKeyHints()
             }
             Spacer(minLength: 0)
-            Button(action: { model.useFaceID() }) {
+            Button(action: { FaceIDBanner.answer(request, in: model) }) {
                 FaceIDAnswerLabel(request: request, name: state.name)
                     .font(.subheadline.weight(.semibold))
                     .noticeButtonWords()
@@ -170,7 +173,7 @@ struct FaceIDBanner: View {
             .accessibilityHint(FaceIDWords.useHint(state.name))
             .accessibilityIdentifier("faceid-use")
             .modifier(FocusOnArrival(id: request.id))
-            Button(action: { model.cancelFaceIDRequest() }) {
+            Button(action: { FaceIDBanner.close(request, in: model) }) {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -193,6 +196,17 @@ struct FaceIDBanner: View {
     }
 
     private var title: String { request.kind == .scan ? FaceIDWords.scanTitle : FaceIDWords.setupTitle }
+
+    /// The button's action: the check of the showing the banner was drawn for, which is the control the person saw
+    /// and pressed. Whatever request the model holds when this runs is not looked at.
+    static func answer(_ request: FaceIDRequest, in model: AppModel) {
+        model.useFaceID(expected: request.shown)
+    }
+
+    /// The close's action: the cancel of the showing the banner was drawn for.
+    static func close(_ request: FaceIDRequest, in model: AppModel) {
+        model.cancelFaceIDRequest(expected: request.shown)
+    }
 }
 
 // MARK: When it fails

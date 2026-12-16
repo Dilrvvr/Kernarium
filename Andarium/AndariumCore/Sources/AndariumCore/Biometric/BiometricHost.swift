@@ -601,9 +601,11 @@ public final class BiometricHost {
         return .made(PairingTag.make(secret: secret, binding: binding, domain: domain))
     }
 
-    /// The control's × (or iOS's own cancel): Android is told the scan was cancelled.
-    public func personCancelled() {
-        guard request != nil else { return }
+    /// The control's × (or iOS's own cancel): Android is told the scan was cancelled. `shown` is the showing of
+    /// the control the person pressed; a close of one that has gone (Android withdrew its request and asked
+    /// another meanwhile) is nobody's.
+    public func personCancelled(shown: Int) {
+        guard let current = request, current.shown == shown else { return }
         withdraw(answer: .cancel, why: "the person closed it")
     }
 
@@ -634,11 +636,19 @@ public final class BiometricHost {
         withdraw(answer: .cancel, why: "the view was lost")
     }
 
-    /// Where a person sees Android's screen may have changed (a layout, a scene event): the request ends
-    /// where it is no longer the one it was shown in.
+    /// Where a person sees Android's screen may have changed (a layout, a scene or window event): the request ends
+    /// where it is no longer the one it was shown in, or no longer one a person can act on (the predicate that
+    /// refuses an act and a delivery). A check that is under way is left to its answer, which judges it:
+    /// iOS's own sheet makes the application and its scene inactive meanwhile.
     public func presentationMayHaveChanged() {
-        guard let current = request, environment.presentation !== current.presentation else { return }
-        withdraw(answer: .cancel, why: "the presentation changed")
+        guard let current = request else { return }
+        if environment.presentation !== current.presentation {
+            withdraw(answer: .cancel, why: "the presentation changed")
+        } else if case .checking = current.phase {
+            return
+        } else if !holds(current) {
+            withdraw(answer: .cancel, why: "nobody can act any more")
+        }
     }
 
     // MARK: Ending

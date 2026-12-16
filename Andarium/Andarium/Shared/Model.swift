@@ -1340,6 +1340,12 @@ final class AppModel {
         !sessionSettingsOpen && !session.textMessage.isOpen && sheet == nil && alert == nil
             && legacyInstallQuestion == nil && !shareSheetUp && !askingToTurnOffHeatLimit
     }
+    /// Android's picture is what a person sees and can act on: nothing of the application's own is over it. That
+    /// is more than the keys: the busy overlay, the low-space screen and the screen reader's card cover the picture
+    /// and leave the keys to the guest.
+    var guestPictureUncovered: Bool {
+        guestHasKeys && busy == nil && spacePause == nil && session.reader.card == nil
+    }
     /// An Android application captured the pointer and the guest should have
     /// the pointer lock; the scene's root asks iOS for it.
     var pointerLockWanted = false
