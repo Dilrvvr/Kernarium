@@ -62,6 +62,18 @@ public enum AndroidTurn: Int, CaseIterable, Sendable {
         }
     }
 
+    /// How far a movement on the glass goes toward the person's top, as a drag reports it (right and down
+    /// positive): toward the glass's top upright, its right edge turned left, its bottom upside down and its left
+    /// edge turned right.
+    public func towardPersonTop(dx: Double, dy: Double) -> Double {
+        switch self {
+        case .upright: -dy
+        case .left: dx
+        case .upsideDown: dy
+        case .right: -dx
+        }
+    }
+
     /// Whether the closed side keys, on the glass edge `keys`, lie along the person's top: what the views at the
     /// person's top keep clear of.
     public func keysLieAlongPersonTop(on keys: GlassEdge) -> Bool {

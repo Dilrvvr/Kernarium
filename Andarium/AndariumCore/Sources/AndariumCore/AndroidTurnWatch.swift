@@ -19,6 +19,18 @@ public struct AndroidTurnWatch: Equatable, Sendable {
         case on
     }
 
+    /// What a run wants of the watch, from what it knows of itself: nothing outside a normal run, before Android is
+    /// up, while it goes down and where the host turns the guest itself; the stream closed while the application is
+    /// in the background or the guest cannot be asked (`PauseController.guestCanBeAsked`: a guest kept for media can
+    /// be, in the background); the stream and the reads otherwise.
+    public static func wish(
+        normalRun: Bool, androidIsUp: Bool, androidIsGoingDown: Bool, hostTurnsGuest: Bool, inBackground: Bool,
+        guestCanBeAsked: Bool
+    ) -> Wish {
+        guard normalRun, androidIsUp, !androidIsGoingDown, !hostTurnsGuest else { return .off }
+        return inBackground || !guestCanBeAsked ? .paused : .on
+    }
+
     public enum Input: Equatable, Sendable {
         case wish(Wish)
         /// adbd took the stream's command.

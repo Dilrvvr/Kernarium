@@ -94,6 +94,18 @@ struct AndroidTurnTests {
 
     // MARK: The hold
 
+    /// A slide on the glass, as a drag reports it (right and down positive), and how far it goes toward the
+    /// person's top: toward the glass's top upright, toward its right edge turned left, and so on.
+    @Test(arguments: [
+        (AndroidTurn.upright, 0.0, -10.0, 10.0), (.upright, 4.0, 0.0, 0.0), (.upright, 0.0, 10.0, -10.0),
+        (.left, 10.0, 0.0, 10.0), (.left, -10.0, 0.0, -10.0), (.left, 0.0, -9.0, 0.0),
+        (.right, -10.0, 0.0, 10.0), (.right, 10.0, 0.0, -10.0), (.right, 0.0, 7.0, 0.0),
+        (.upsideDown, 0.0, 10.0, 10.0), (.upsideDown, 0.0, -10.0, -10.0), (.upsideDown, 6.0, 0.0, 0.0),
+    ])
+    func aSlideTowardThePersonsTopIsUp(turn: AndroidTurn, dx: Double, dy: Double, up: Double) {
+        #expect(turn.towardPersonTop(dx: dx, dy: dy) == up)
+    }
+
     @Test func aTurnIsShownAtOnceWhenNoFingerIsDown() {
         var presenter = AndroidTurnPresenter()
         presenter.observe(.left)

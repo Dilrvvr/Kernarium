@@ -32,6 +32,36 @@ struct AndroidTurnWatchTests {
 
     // MARK: The stream's life
 
+    // MARK: What a run wants
+
+    private func wish(
+        normalRun: Bool = true, androidIsUp: Bool = true, androidIsGoingDown: Bool = false,
+        hostTurnsGuest: Bool = false, inBackground: Bool = false, guestCanBeAsked: Bool = true
+    ) -> AndroidTurnWatch.Wish {
+        AndroidTurnWatch.wish(
+            normalRun: normalRun, androidIsUp: androidIsUp, androidIsGoingDown: androidIsGoingDown,
+            hostTurnsGuest: hostTurnsGuest, inBackground: inBackground, guestCanBeAsked: guestCanBeAsked)
+    }
+
+    @Test func aRunThatIsUpAndCanBeAskedWantsTheStream() {
+        #expect(wish() == .on)
+    }
+
+    @Test func aRunWantsNothingOutsideANormalRunBeforeAndroidIsUpWhileItGoesDownAndWhereTheHostTurnsTheGuest() {
+        #expect(wish(normalRun: false) == .off)
+        #expect(wish(androidIsUp: false) == .off)
+        #expect(wish(androidIsGoingDown: true) == .off)
+        #expect(wish(hostTurnsGuest: true) == .off)
+        // Whatever else is so, an absent run is not a held one.
+        #expect(wish(normalRun: false, inBackground: true, guestCanBeAsked: false) == .off)
+    }
+
+    @Test func aRunInTheBackgroundKeepsNoStreamEvenWhereTheGuestCanBeAskedAndNeitherDoesAGuestThatCannotBe() {
+        #expect(wish(inBackground: true, guestCanBeAsked: true) == .paused)
+        #expect(wish(inBackground: false, guestCanBeAsked: false) == .paused)
+        #expect(wish(inBackground: true, guestCanBeAsked: false) == .paused)
+    }
+
     @Test func aWatchNobodyWantsAsksForNothing() {
         var rig = Rig()
         #expect(rig.give(.streamOpened).isEmpty)
