@@ -121,7 +121,7 @@ licence	Unicode-DFS-2016
 licence	Unlicense
 licence	Zlib
 licence	ZPL-2.1
-# Schema 4 uses upstream SPDX declarations backed by the original notice.
+# Schema 4 and later use upstream SPDX declarations backed by the original notice.
 schema4-licence	X11
 schema4-licence	CDDL-1.0
 schema4-licence	PSF-2.0
@@ -132,9 +132,26 @@ schema4-licence	GFDL-1.1-only
 schema4-licence	GFDL-1.2-only
 schema4-licence	GFDL-1.2-or-later
 schema4-licence	LGPL-2.0-only
+schema4-licence	Artistic-1.0-Perl
+schema4-licence	BSD-2-Clause-Darwin
+schema4-licence	BSD-2-Clause-Patent
+schema4-licence	BSD-3-Clause-Modification
+schema4-licence	HPND
+schema4-licence	HPND-doc
+schema4-licence	HPND-doc-sell
+schema4-licence	NAIST-2003
+schema4-licence	OpenSSL
+schema4-licence	SGI-B-2.0
+schema4-licence	SISSL
+schema4-licence	SMLNJ
+schema4-licence	X11-distribute-modifications-variant
+schema4-licence	libpng-2.0
 exception	Apache-2.0 WITH LLVM-exception
 exception	GPL-2.0-only WITH Classpath-exception-2.0
 exception	GPL-2.0-or-later WITH Autoconf-exception-2.0
 exception	GPL-3.0-or-later WITH Autoconf-exception-3.0
 exception	GPL-3.0-or-later WITH Bison-exception-2.2
 exception	GPL-2.0-only WITH Linux-syscall-note
+exception	GPL-2.0-or-later WITH Linux-syscall-note
+exception	GPL-3.0-or-later WITH GCC-exception-3.1
+exception	BSD-3-Clause WITH PCRE2-exception

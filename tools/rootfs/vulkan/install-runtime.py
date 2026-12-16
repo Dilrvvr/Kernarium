@@ -25,6 +25,9 @@ from typing import Any
 ARTIFACT = "uml-vulkan-guest-runtime"
 SCHEMA_VERSION = 1
 METADATA = "/usr/share/uml-vulkan/guest-runtime.json"
+# The library layouts `seal-in-vm.py` defines; a receipt without one is Debian's.
+LAYOUTS = ("debian", "arch")
+DEFAULT_LAYOUT = "debian"
 
 
 class RuntimeImportError(RuntimeError):
@@ -49,7 +52,15 @@ def guest_path(root: Path, value: str) -> Path:
     return root / relative
 
 
-def read_receipt(path: Path, architecture: str | None) -> dict[str, Any]:
+def receipt_layout(receipt: dict[str, Any]) -> str:
+    layout = receipt["architecture"].get("layout", DEFAULT_LAYOUT)
+    if layout not in LAYOUTS:
+        fail(f"receipt names an unknown library layout: {layout!r}")
+    return layout
+
+
+def read_receipt(path: Path, architecture: str | None,
+                 layout: str | None = None) -> dict[str, Any]:
     receipt = json.loads(path.read_text(encoding="utf-8"))
     if (receipt.get("schema_version") != SCHEMA_VERSION
             or receipt.get("artifact") != ARTIFACT):
@@ -57,6 +68,9 @@ def read_receipt(path: Path, architecture: str | None) -> dict[str, Any]:
     described = receipt["architecture"]["debian"]
     if architecture is not None and described != architecture:
         fail(f"receipt describes {described}, not {architecture}")
+    described_layout = receipt_layout(receipt)
+    if layout is not None and described_layout != layout:
+        fail(f"receipt describes the {described_layout} layout, not {layout}")
     if receipt["mesa"]["portability_driver"]:
         fail("receipt describes a portability driver")
     if not isinstance(receipt.get("vulkan_headers"), dict):
@@ -64,10 +78,23 @@ def read_receipt(path: Path, architecture: str | None) -> dict[str, Any]:
     return receipt
 
 
+def require_arch_paths(receipt: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    """An Arch runtime keeps its libraries in /usr/lib, never in a multiarch directory."""
+    architecture = receipt["architecture"]
+    if architecture.get("library_directory") != "/usr/lib":
+        fail(f"receipt's library directory is not /usr/lib: {architecture.get('library_directory')!r}")
+    multiarch = f"/usr/lib/{architecture.get('triplet')}/"
+    paths = [record["path"] for record in records] + list(receipt["symlinks"])
+    if any(path.startswith(multiarch) for path in paths):
+        fail(f"receipt installs into a multiarch directory: {multiarch}")
+
+
 def install(source: Path, receipt_path: Path, root: Path,
-            architecture: str | None) -> dict[str, Any]:
-    receipt = read_receipt(receipt_path, architecture)
+            architecture: str | None, layout: str | None = None) -> dict[str, Any]:
+    receipt = read_receipt(receipt_path, architecture, layout)
     records = receipt["mesa"]["files"] + [receipt["vulkan_loader"]["runtime"]]
+    if receipt_layout(receipt) == "arch":
+        require_arch_paths(receipt, records)
     # Authenticate the complete payload before changing the image.
     for record in records:
         path = guest_path(source, record["path"])
@@ -126,6 +153,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--architecture")
+    parser.add_argument("--layout", choices=LAYOUTS,
+                        help="the library layout the receipt must describe (default: the receipt's)")
     return parser.parse_args(argv)
 
 
@@ -135,7 +164,7 @@ def main(argv: list[str]) -> int:
         print(json.dumps(install(options.source.resolve(strict=True),
                                  options.receipt.resolve(strict=True),
                                  options.root.resolve(strict=True),
-                                 options.architecture), indent=2))
+                                 options.architecture, options.layout), indent=2))
     except (OSError, UnicodeError, KeyError, json.JSONDecodeError,
             subprocess.CalledProcessError, RuntimeImportError) as error:
         print(f"install-runtime.py: {error}", file=sys.stderr)
