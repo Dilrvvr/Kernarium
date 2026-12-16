@@ -143,7 +143,7 @@ private:
 
     std::mutex mutex_;
     std::condition_variable changed_;
-    std::array<unsigned, 4> counts_{};
+    std::array<unsigned, 5> counts_{};
     CaptureStep held_{};
     bool holding_{};
     bool reached_{};
@@ -245,6 +245,97 @@ void stopFromTheCaptureQueue() {
     require(stopped.try_acquire_for(limit), "a stop from the capture's own queue never returned");
 }
 
+/* A permission whose token the test can look at. */
+class Token final {
+public:
+    [[nodiscard]] uml::gpu::CaptureAdmission admission() {
+        return [this]() -> std::shared_ptr<void> {
+            auto token = std::make_shared<int>(1);
+            given_ = token;
+            return token;
+        };
+    }
+    [[nodiscard]] bool held() const {
+        return !given_.expired();
+    }
+
+private:
+    std::weak_ptr<void> given_;
+};
+
+/* How often the system had scheduled a capture's work when the capture
+ * reported it, and how often the capture's permission was still held then. */
+class Scheduling final {
+public:
+    explicit Scheduling(const Token& token) {
+        uml::gpu::testing::setCaptureObserver([this, &token](CaptureStep step) {
+            if (step != CaptureStep::scheduled)
+                return;
+            std::lock_guard lock(mutex_);
+            ++scheduled_;
+            if (!token.held())
+                ++released_;
+        });
+    }
+    ~Scheduling() {
+        uml::gpu::testing::setCaptureObserver({});
+    }
+    Scheduling(const Scheduling&) = delete;
+    Scheduling& operator=(const Scheduling&) = delete;
+
+    [[nodiscard]] bool waitScheduled(unsigned count) {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        while (std::chrono::steady_clock::now() < end) {
+            if (scheduled() >= count)
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+    [[nodiscard]] unsigned scheduled() {
+        std::lock_guard lock(mutex_);
+        return scheduled_;
+    }
+    [[nodiscard]] unsigned released() {
+        std::lock_guard lock(mutex_);
+        return released_;
+    }
+
+private:
+    std::mutex mutex_;
+    unsigned scheduled_{};
+    unsigned released_{};
+};
+
+/* What iOS takes from an app that leaves the screen is the GPU work it has
+ * scheduled, and the capture's permission is what keeps the app on the screen:
+ * a capture does not end it before the system has scheduled the work the
+ * capture committed, on either path. */
+void thePermissionOutlivesTheSchedulingOfItsWork(
+    const char* what, CaptureGeometry geometry, Shown shown) {
+    std::fprintf(stderr, "metal-capture-shutdown: %s\n", what);
+    MetalPresentation display{width, height};
+    id<MTLDevice> device = (__bridge id<MTLDevice>)display.device();
+    id<MTLTexture> texture = uml::gpu::testing::sharedTexture(device, width, height);
+    uml::gpu::testing::fillTexture(texture, {10, 20, 30, 255});
+    show(display, texture, shown);
+
+    Token token;
+    Scheduling scheduling(token);
+    constexpr unsigned captures = 20;
+    for (unsigned attempt = 0; attempt < captures; ++attempt) {
+        Pending pending;
+        display.captureFrame(geometry, {width, height}, token.admission(), pending.completion());
+        pending.wait("a capture that was let in");
+        require(pending.status() == CaptureStatus::captured, "a permitted capture was not taken");
+    }
+    require(scheduling.waitScheduled(captures),
+        "a capture ended before the system had scheduled its work");
+    require(scheduling.scheduled() == captures, "a capture reported its work scheduled twice");
+    require(scheduling.released() == 0,
+        "a capture gave its permission back before its work was scheduled");
+}
+
 int run() {
     try {
         MetalPresentation probe{width, height};
@@ -260,6 +351,13 @@ int run() {
     stopWhileThePictureCompletes("picture completing across the stop", Shown::gpuTexture);
     stopWhileThePictureCompletes("CPU picture completing across the stop", Shown::cpuFrame);
     stopFromTheCaptureQueue();
+    thePermissionOutlivesTheSchedulingOfItsWork("scanout work scheduled before the permission ends",
+        CaptureGeometry::scanout, Shown::gpuTexture);
+    thePermissionOutlivesTheSchedulingOfItsWork("picture work scheduled before the permission ends",
+        CaptureGeometry::presented, Shown::gpuTexture);
+    thePermissionOutlivesTheSchedulingOfItsWork(
+        "CPU picture work scheduled before the permission ends", CaptureGeometry::presented,
+        Shown::cpuFrame);
     return 0;
 }
 

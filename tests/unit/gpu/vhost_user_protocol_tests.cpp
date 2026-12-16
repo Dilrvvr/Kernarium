@@ -1299,9 +1299,45 @@ public:
         return calls_;
     }
 
+    /* The device's next reset does not return until unblockReset(): the
+     * teardown of a connection, or a reset of the owner, is then running on the
+     * server's thread for as long as a test wants it to. */
+    void blockNextReset()
+    {
+        std::lock_guard lock(mutex_);
+        blockReset_ = true;
+    }
+    void awaitResetBlocked()
+    {
+        std::unique_lock lock(mutex_);
+        require(changed_.wait_for(
+            lock, std::chrono::seconds {5}, [this] { return resetBlocked_; }),
+            "the device was never reset");
+    }
+    void unblockReset()
+    {
+        {
+            std::lock_guard lock(mutex_);
+            resetBlocked_ = false;
+        }
+        changed_.notify_all();
+    }
+    void reset() noexcept override
+    {
+        std::unique_lock lock(mutex_);
+        if (!blockReset_)
+            return;
+        blockReset_ = false;
+        resetBlocked_ = true;
+        changed_.notify_all();
+        changed_.wait(lock, [this] { return !resetBlocked_; });
+    }
+
 private:
     bool keeps_;
     bool answersFirst_;
+    bool blockReset_ {};
+    bool resetBlocked_ {};
     std::uint8_t answersHeld_ {};
     bool parks_ {};
     bool blocks_ {};
@@ -2000,6 +2036,144 @@ void aHoldWaitsForTheDevicesNotice()
         require(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds {750},
                 "a late notice of an earlier closing settled the next");
         require(recorder->holdsBegun() == 4);
+        gate->release();
+    });
+}
+
+/* A closing that found no connection to tell (between the gate's setup and
+ * the first connection, or between two connections) was answered quiet at
+ * once, and the connection that begins afterwards does not run the device's
+ * work for it: the server counts the closings from where it begins to serve.
+ * A closing of the served connection is told as ever.
+ * Mutant: the server counts from the last closing it saw (or from the gate's
+ * setup), so it tells the device of a closing that was answered already. */
+void aClosingThatFoundNoConnectionIsNotNoticedLater()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->wantsNotice(true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {0};
+
+    require(gate->hold(std::chrono::seconds {20}), "a gate nobody serves waited for the device");
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        (void)channels;
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        require(recorder->holdsBegun() == 0,
+                "a closing answered before the connection began was noticed after it did");
+        gate->release();
+        require(gate->hold(std::chrono::seconds {20}));
+        require(recorder->holdsBegun() == 1, "a closing of the served connection was not noticed");
+        gate->release();
+    });
+
+    require(gate->hold(std::chrono::seconds {20}), "a gate nobody serves waited for the device");
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        (void)channels;
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        require(recorder->holdsBegun() == 1,
+                "a closing between two connections was noticed by the second");
+        gate->release();
+    });
+}
+
+/* A closing that lands while the connection is being torn down is not answered
+ * before the device's reset has ended: the reset is what settles whatever the
+ * device had in flight, and it runs on the server's thread after the loop
+ * ended. The server tells the device nothing of it (nobody reads the gate any
+ * more), and the hold returns once the reset has.
+ * Mutant: the gate stops waiting for a notice when the loop ends, before the
+ * reset runs. */
+void aClosingDuringTheTeardownWaitsForTheDevicesReset()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->wantsNotice(true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {0};
+
+    std::atomic<bool> answered {false};
+    std::atomic<bool> answeredDuringReset {false};
+    std::atomic<bool> result {false};
+    std::thread holder;
+    std::thread controller;
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        (void)channels;
+        recorder->blockNextReset();
+        holder = std::thread([&] {
+            recorder->awaitResetBlocked();
+            result = gate->hold(std::chrono::seconds {20});
+            answered = true;
+        });
+        controller = std::thread([&] {
+            recorder->awaitResetBlocked();
+            std::this_thread::sleep_for(std::chrono::milliseconds {300});
+            answeredDuringReset = answered.load();
+            recorder->unblockReset();
+        });
+    });
+    holder.join();
+    controller.join();
+    require(!answeredDuringReset,
+            "a closing during the teardown was answered while the device's reset was running");
+    require(result, "a closing during the teardown was not answered once the reset had ended");
+    require(recorder->holdsBegun() == 0, "the device was told of a closing during the teardown");
+    gate->release();
+}
+
+/* A closing that lands while the device is being reset in the middle of a
+ * connection waits for the device's notice, which the server gives once the
+ * reset has ended and it reads the gate again.
+ * Mutant: the closing is answered while the reset runs, or never told to the
+ * device afterwards. */
+void aClosingDuringAResetWaitsForTheNotice()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->wantsNotice(true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {0};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        (void)channels;
+        recorder->blockNextReset();
+        sendRequest(socket, protocol::VhostRequest::resetOwner, {});
+        recorder->awaitResetBlocked();
+        std::atomic<bool> done {false};
+        std::atomic<bool> result {false};
+        std::thread holds([&] {
+            result = gate->hold(std::chrono::seconds {20});
+            done = true;
+        });
+        while (gate->holds() < 1)
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        std::this_thread::sleep_for(std::chrono::milliseconds {150});
+        const bool early = done;
+        recorder->unblockReset();
+        holds.join();
+        require(!early, "a closing during the device's reset was answered while it ran");
+        require(result, "the closing was not settled once the reset had ended");
+        require(recorder->holdsBegun() == 1,
+                "the device was not told of a closing that landed during its reset");
+        readAcknowledgement(socket, protocol::VhostRequest::resetOwner);
         gate->release();
     });
 }
@@ -3586,6 +3760,9 @@ void runVhostUserProtocolTests()
     aGateWakesTheServerAtAClosingOnlyWhenAsked();
     aDeviceIsToldOfEachClosingOnlyWhenItAsks();
     aHoldWaitsForTheDevicesNotice();
+    aClosingThatFoundNoConnectionIsNotNoticedLater();
+    aClosingDuringTheTeardownWaitsForTheDevicesReset();
+    aClosingDuringAResetWaitsForTheNotice();
     aRingParksNoMoreThanItsSize();
     aRingParksNoMoreBytesThanItsBound();
     aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered();

@@ -281,7 +281,11 @@ public:
     [[nodiscard]] int pollContextFences(
         std::uint32_t contextId) noexcept;
     [[nodiscard]] int pollRenderer() noexcept;
+    /* Work that only a poll completes: a waiting query, which a guest spins
+     * on and wants polled quickly, and retired host memory, which a poll
+     * releases once the GPU has passed it and which has no hurry. */
     [[nodiscard]] bool rendererHasPendingWork() noexcept;
+    [[nodiscard]] bool rendererHasWaitingQueries() noexcept;
     /* Whether the context runs on the Venus render server, whose fences
      * retire per context, and not on the Virgl renderer, whose fences retire
      * together. */

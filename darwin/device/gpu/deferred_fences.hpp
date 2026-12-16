@@ -200,15 +200,21 @@ public:
      * many. */
     std::size_t completeAll();
 
-    /* Calls poll(contextId) once for each context with a held command. */
+    /* Calls poll(contextId) once for each context with a held command that
+     * waits for the renderer. An answered one waits for no renderer, and may
+     * belong to the device's own context, which has no fences to poll. */
     template <typename Poll>
     void forEachContext(Poll&& poll) const
     {
         for (std::size_t index = 0; index < pending_.size(); ++index) {
+            if (pending_[index].answered)
+                continue;
             const auto contextId = pending_[index].fence.contextId;
             bool seen = false;
-            for (std::size_t earlier = 0; earlier < index && !seen; ++earlier)
-                seen = pending_[earlier].fence.contextId == contextId;
+            for (std::size_t earlier = 0; earlier < index && !seen; ++earlier) {
+                seen = !pending_[earlier].answered &&
+                    pending_[earlier].fence.contextId == contextId;
+            }
             if (!seen)
                 poll(contextId);
         }

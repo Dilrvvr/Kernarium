@@ -2650,8 +2650,10 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     const std::size_t gateWakeIndex = queues_.size() + 2U;
     const std::size_t callIndex = queues_.size() + 3U;
     frontendDescriptor_ = ownedConnection.get();
+    /* Closings before this moment found no connection to notice and were
+     * answered; the one after it are noticed. */
     if (requestGate_)
-        requestGate_->serving(true);
+        holdsNoticed_ = requestGate_->serving(true);
     try {
         while (!stopRequested.load(std::memory_order_acquire)) {
             /* The renderer drives Metal from this thread, and Metal
@@ -2844,10 +2846,6 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
         std::fprintf(
             stderr, "%s vhost-user connection failed: unknown host error\n", device_->name());
     }
-    /* Nobody reads the gate any more: a closing no longer waits for the
-     * device's notice, which the reset below settles. */
-    if (requestGate_)
-        requestGate_->serving(false);
     // Teardown can still wait on the backend channel; the socket is gone.
     frontendDescriptor_ = -1;
     /* The socket closes below: the watch lets go of it first. */
@@ -2860,6 +2858,11 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     (void)::shutdown(ownedConnection.get(), SHUT_RDWR);
     ownedConnection.reset();
     resetConnection();
+    /* Nobody reads the gate any more, and the device's reset has settled what
+     * it had: a closing that waited for the notice during the teardown is
+     * answered now, not before. */
+    if (requestGate_)
+        (void)requestGate_->serving(false);
 }
 
 void VhostUserServer::runConnected(

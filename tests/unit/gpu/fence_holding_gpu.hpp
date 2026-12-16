@@ -117,6 +117,21 @@ public:
         return arms_;
     }
 
+    /* Whether the renderer owns work that only a poll of its own completes:
+     * retired host memory that the host's GPU may still read, or a query that
+     * a guest thread spins on. Until the test says there is none, and the
+     * times the device polled the renderer itself. */
+    void setRendererWork(bool memory, bool queries)
+    {
+        rendererMemory_.store(memory, std::memory_order_release);
+        rendererQueries_.store(queries, std::memory_order_release);
+    }
+    [[nodiscard]] std::vector<Clock::time_point> rendererPolls() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return rendererPolls_;
+    }
+
     /* When the device ran each submission, and when each one returned. */
     [[nodiscard]] std::vector<Clock::time_point> submitTimes() const
     {
@@ -515,10 +530,24 @@ public:
         polls_.push_back({contextId, Clock::now(), arms_.size()});
         return 0;
     }
-    [[nodiscard]] int pollRenderer() noexcept override {
-        touch(); return 0; }
-    [[nodiscard]] bool hasPendingWork() noexcept override {
-        touch(); return false; }
+    [[nodiscard]] int pollRenderer() noexcept override
+    {
+        touch();
+        const std::lock_guard lock {logMutex_};
+        rendererPolls_.push_back(Clock::now());
+        return 0;
+    }
+    [[nodiscard]] bool hasPendingWork() noexcept override
+    {
+        touch();
+        return rendererMemory_.load(std::memory_order_acquire) ||
+            rendererQueries_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool hasWaitingQueries() noexcept override
+    {
+        touch();
+        return rendererQueries_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept override
     {
@@ -682,6 +711,9 @@ private:
     std::atomic_uint submissions_ {};
     std::atomic_uint retirementsRead_ {};
     std::atomic<std::int64_t> submitDelay_ {};
+    std::atomic_bool rendererMemory_ {};
+    std::atomic_bool rendererQueries_ {};
+    std::vector<Clock::time_point> rendererPolls_;
     std::atomic<int> quiesceResult_ {};
     std::atomic<std::int64_t> quiesceDelay_ {};
     std::vector<std::chrono::milliseconds> quiesceTimeouts_;

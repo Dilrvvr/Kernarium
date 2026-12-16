@@ -647,6 +647,92 @@ void anUnwrittenNotificationCostsNoWork()
     });
 }
 
+
+/* How many times the device polled the renderer itself since `since`. */
+std::size_t rendererPollsSince(FenceHoldingRenderer& renderer, Clock::time_point since)
+{
+    std::size_t count = 0;
+    for (const auto when : renderer.rendererPolls()) {
+        if (when >= since)
+            ++count;
+    }
+    return count;
+}
+
+/* A guest whose only held fences are Venus ones, while the renderer owns
+ * retired host memory, still has the renderer polled: that poll is what
+ * releases the memory, and no Virgl fence is there to drive it. It is polled
+ * every ten milliseconds, not at every tick of a fence's poll, which comes
+ * every millisecond or sooner: the memory waits for a GPU that finishes in
+ * its own time.
+ * Mutants: the fence poll looks at the renderer only for a Virgl context
+ * (no poll at all), or at every tick (thirty times too many). */
+void aVenusOnlyFenceStillPollsTheRendererForItsMemory()
+{
+    const std::array<std::uint32_t, 1> venus {5};
+    withContexts({}, venus, [](auto& renderer, auto& guest, auto created) {
+        renderer.setRendererWork(true, false);
+        const auto began = Clock::now();
+        (void)guest.post(fencedSubmit(5, 9));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.fencesCreated() == 1; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        const auto polls = rendererPollsSince(renderer, began);
+        require(polls >= 5,
+                "the renderer was not polled for its memory while only a Venus fence was held");
+        require(polls <= 36,
+                "the renderer was polled at the pace of the fence's ticks, not every ten milliseconds");
+        renderer.setRendererWork(false, false);
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+    });
+}
+
+/* Retired host memory with no fence held and no query waiting is looked at
+ * every ten milliseconds, and the look stops when the memory is free.
+ * Mutants: the renderer is polled at the first interval of a fence's poll
+ * (a hundred microseconds), or the poll goes on when nothing is left. */
+void retiredMemoryIsPolledEveryTenMilliseconds()
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        renderer.setRendererWork(true, false);
+        const auto began = Clock::now();
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        const auto polls = rendererPollsSince(renderer, began);
+        require(polls >= 5, "retired memory was not looked at");
+        require(polls <= 40, "retired memory was looked at much oftener than every ten milliseconds");
+        renderer.setRendererWork(false, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds {50});
+        const auto settled = renderer.rendererPolls().size();
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        require(renderer.rendererPolls().size() == settled,
+                "the renderer was polled with nothing left to free");
+    });
+}
+
+/* A query that a guest thread spins on is looked at within the first
+ * interval, as before: it does not wait ten milliseconds.
+ * Mutant: a waiting query is polled at the memory's pace. */
+void aWaitingQueryIsPolledAtTheFencePace()
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        renderer.setRendererWork(true, true);
+        const auto began = Clock::now();
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        require(rendererPollsSince(renderer, began) >= 60,
+                "a waiting query was polled at the pace of retired memory");
+        renderer.setRendererWork(false, false);
+    });
+}
+
 /* The device always offers the Virgl fence timelines, the bit the kernel's
  * header names, so a driver that has them negotiates them. */
 void theDeviceOffersTheVirglFenceTimelines()
@@ -692,6 +778,9 @@ int main(int argc, char** argv)
         {"retired-ring-drops-notification", aRetiredRingTakesNoPendingNotification},
         {"closed-descriptor-ends-connection", aClosedDescriptorEndsTheConnection},
         {"unwritten-notification-costs-no-work", anUnwrittenNotificationCostsNoWork},
+        {"venus-only-fence-polls-renderer-memory", aVenusOnlyFenceStillPollsTheRendererForItsMemory},
+        {"retired-memory-polled-every-ten-ms", retiredMemoryIsPolledEveryTenMilliseconds},
+        {"waiting-query-polled-at-fence-pace", aWaitingQueryIsPolledAtTheFencePace},
         {"offers-the-virgl-fence-timelines", theDeviceOffersTheVirglFenceTimelines},
     };
     try {

@@ -2221,6 +2221,11 @@ bool VirtioGpuDevice::rendererHasPendingWork() noexcept
     return UML_GPU_RENDERER.hasPendingWork();
 }
 
+bool VirtioGpuDevice::rendererHasWaitingQueries() noexcept
+{
+    return UML_GPU_RENDERER.hasWaitingQueries();
+}
+
 std::optional<std::chrono::steady_clock::duration>
 VirtioGpuDevice::nextIdleTrimDelay() const noexcept
 {

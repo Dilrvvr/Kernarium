@@ -6,8 +6,10 @@
 
 #import <Metal/Metal.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
+#include <thread>
 
 namespace uml::gpu {
 
@@ -43,6 +45,22 @@ static_assert(sizeof(ShaderScanoutSampling) == 40);
 [[nodiscard]] std::optional<ScanoutSampling> scanoutPassSampling(
     id<MTLTexture> texture,
     const MetalScanout& scanout) noexcept;
+
+/* Waits until the system has scheduled a committed command buffer, has
+ * finished with it, or `limit` has passed. A capture holds the request gate's
+ * entry until then: what iOS takes from a backgrounded app is the GPU work it
+ * has scheduled, not what is merely committed. The wait polls, since
+ * waitUntilScheduled has no bound, and a buffer the system turns away ends
+ * in an error without ever being scheduled. */
+inline void awaitScheduled(
+    id<MTLCommandBuffer> commands, std::chrono::milliseconds limit) noexcept
+{
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (commands.status < MTLCommandBufferStatusScheduled &&
+           std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+}
 
 /* Draws a scanout in the pass: its pipeline for the texture's kind, the
  * viewport the guest's unit square covers, the texture, how it is sampled and

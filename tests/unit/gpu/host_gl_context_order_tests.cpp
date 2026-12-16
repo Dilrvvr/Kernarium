@@ -205,15 +205,18 @@ public:
     }
 
     /* Draws the source into the target with a fragment shader that has never
-     * run, and returns the fence of the context's work. */
-    [[nodiscard]] std::uint64_t draw()
+     * run, and returns the fence of the context's work. A draw of a later
+     * `shaderOffset` has a shader of its own to compile. Without `check` the
+     * test does not look at the fence, which leaves the drawing context the
+     * renderer's current one, as a guest's draw does. */
+    [[nodiscard]] std::uint64_t draw(bool check = true, unsigned shaderOffset = 0)
     {
         const auto view =
             drawer_.createView(base() + 0, virglFormatR8g8b8a8Unorm, 0);
         const auto shader = drawer_.newHandle();
         const auto surface = drawer_.newHandle();
         Commands commands;
-        commands.addShader(shader, shaderFragment, freshFragment(seed_));
+        commands.addShader(shader, shaderFragment, freshFragment(seed_ + shaderOffset));
         commands.add(commandBindShader, 0, {shader, shaderFragment});
         commands.add(commandCreateObject, objectSurface,
             {surface, target(), virglFormatR8g8b8a8Unorm, 0, 0});
@@ -228,6 +231,8 @@ public:
         require(commands.submit(env_.renderer, context_) == 0,
             "the writer's draw failed");
         const auto cookie = asyncFence(env_, context_);
+        if (!check)
+            return cookie;
         // The case orders something only while the draw is still queued
         // behind its compile when the reader's commands arrive.
         require(fenceBusy(env_, context_, cookie),
@@ -645,6 +650,157 @@ void writerDestroyed(Env& env)
         "a copy of what a destroyed context drew did not read it");
 }
 
+/* A persistent, coherent buffer of `bytes` bytes that the blob id names. */
+[[nodiscard]] int createCoherentBuffer(
+    Env& env, std::uint32_t context, std::uint32_t blobId, std::uint64_t bytes)
+{
+    constexpr std::uint32_t commandPipeResourceCreate = 48;
+    constexpr std::uint32_t pipeBuffer = 0;
+    constexpr std::uint32_t virglFormatR8Unorm = 64;
+    constexpr std::uint32_t virglBindVertexBuffer = 1U << 4U;
+    constexpr std::uint32_t mapPersistentCoherent = (1U << 1U) | (1U << 2U);
+    const std::vector<std::uint32_t> words {
+        (11U << 16U) | commandPipeResourceCreate, pipeBuffer,
+        virglFormatR8Unorm, virglBindVertexBuffer,
+        static_cast<std::uint32_t>(bytes), 1, 1, 1, 0, 0,
+        mapPersistentCoherent, blobId,
+    };
+    return env.renderer.submit(context,
+        {reinterpret_cast<const std::uint8_t*>(words.data()),
+            words.size() * sizeof(std::uint32_t)});
+}
+
+/* What a guest GL application does to map a coherent buffer: creates it, takes
+ * it as a blob, and gets the host pages behind it as shared memory. Whether
+ * the pages were the host's (the buffer was pinned), and the buffer is then
+ * released: the renderer retires those pages. */
+[[nodiscard]] bool pinnedBufferRoundTrip(Env& env, std::uint32_t context,
+    std::uint32_t id, std::uint64_t bytes)
+{
+    if (createCoherentBuffer(env, context, id, bytes) != 0)
+        return false;
+    if (env.renderer.createResourceBlob(VirglRenderer::ResourceBlob {
+            .resourceId = id,
+            .contextId = context,
+            .memory = uml::gpu::protocol::blobMemoryHost3d,
+            .flags = uml::gpu::protocol::blobFlagMappable,
+            .blobId = id,
+            .size = bytes,
+        }) != 0)
+        return false;
+    int fd = -1;
+    std::uint32_t type = 0;
+    const bool pinned = env.renderer.exportResourceBlob(id, type, fd) == 0 &&
+        fd >= 0 && type == VirglRenderer::sharedMemoryBlobDescriptor;
+    if (fd >= 0)
+        ::close(fd);
+    env.renderer.unrefResource(id);
+    return pinned;
+}
+
+/* The time a hold gives the renderer to settle is the most it waits, also
+ * when the context with the work is the one that is current: the writer's
+ * draws are three compiles, a timed wait on it would last for all of them,
+ * and a quiesce of 50 ms is back in about that, with the work still there and
+ * the renderer's promise that nothing it holds is freed early. Once the work
+ * is done a quiesce succeeds.
+ * Mutant: the quiesce waits for the current context's fence with the
+ * driver's own timed wait. */
+void quiesceEndsAtItsTime(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    std::uint64_t last = 0;
+    for (unsigned draw = 0; draw < 3; ++draw)
+        last = scene.draw(false, 100U * draw);
+    const auto asked = Clock::now();
+    const int result = env.renderer.quiesce(std::chrono::milliseconds {50});
+    const auto took = Clock::now() - asked;
+    scene.finish(last);
+    const auto total = Clock::now() - began;
+    require(total > std::chrono::milliseconds {250},
+        "the writer's draws were done too soon to order anything");
+    require(result == ETIMEDOUT,
+        "a quiesce of work that was still compiling did not say it timed out");
+    require(took < std::chrono::milliseconds {200} && took * 2 < total,
+        "a quiesce ran on after its time while the current context compiled");
+    require(env.renderer.quiesce(std::chrono::milliseconds {5000}) == 0,
+        "a quiesce of work that had finished did not succeed");
+}
+
+/* While one context compiles for a long time and another keeps creating and
+ * releasing buffers the guest maps, the host memory that the compiling
+ * context may still read is kept, up to a bound, and no creation waits for it:
+ * past the bound the next buffers are not pinned (the guest gets one it
+ * cannot map) and are not waited for either. The bound is a number of
+ * entries and a number of bytes, whichever is reached first; once the work
+ * is done, buffers are pinned again.
+ * Mutants: a creation at the bound waits for the GPU (glFinish) or the bound
+ * is not kept. */
+void retiredMemoryIsBoundedWhileAnotherContextCompiles(Env& env)
+{
+    using Clock = std::chrono::steady_clock;
+    Scene scene(env, env.writer, writerContext);
+    constexpr std::uint32_t firstId = 40000;
+    std::uint32_t next = firstId;
+    if (!pinnedBufferRoundTrip(env, readerContext, next++, 16384)) {
+        std::fputs("pinned buffers: this host does not pin coherent buffers\n",
+            stderr);
+        return;
+    }
+    awaitRetired(env);
+
+    struct Churn {
+        unsigned pinned {};
+        Clock::duration longest {};
+    };
+    const auto churn = [&](unsigned rounds, std::uint64_t bytes) {
+        std::uint64_t last = 0;
+        for (unsigned draw = 0; draw < 6; ++draw)
+            last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(bytes >> 10U));
+        Churn result;
+        for (unsigned round = 0; round < rounds; ++round) {
+            const auto began = Clock::now();
+            if (pinnedBufferRoundTrip(env, readerContext, next++, bytes))
+                ++result.pinned;
+            /* The first round is the first command of the reader after the
+             * writer's draws, which waits for them to reach the GPU, as the
+             * ordering of the contexts requires. */
+            if (round != 0)
+                result.longest = std::max(result.longest, Clock::now() - began);
+        }
+        require(fenceBusy(env, writerContext, last),
+            "the writer's draws were done before the churn was, so the case "
+            "orders nothing");
+        scene.finish(last);
+        awaitRetired(env);
+        return result;
+    };
+
+    const auto milliseconds = [](Clock::duration time) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
+    };
+    /* One host page at a time: the number of entries is the bound. */
+    const auto small = churn(120, 16384);
+    std::fprintf(stderr, "retired memory: %u of 120 pages pinned, longest creation %lld ms\n",
+        small.pinned, static_cast<long long>(milliseconds(small.longest)));
+    require(small.longest < std::chrono::milliseconds {250},
+        "a buffer's creation waited for the other context's work");
+    require(small.pinned >= 32 && small.pinned <= 70,
+        "the pinned buffers of one burst were not bounded in their number");
+    /* Four MiB at a time: the number of bytes is. */
+    const auto large = churn(40, 4U << 20U);
+    std::fprintf(stderr, "retired memory: %u of 40 buffers of 4 MiB pinned, longest creation %lld ms\n",
+        large.pinned, static_cast<long long>(milliseconds(large.longest)));
+    require(large.longest < std::chrono::milliseconds {250},
+        "a large buffer's creation waited for the other context's work");
+    require(large.pinned >= 4 && large.pinned <= 20,
+        "the pinned buffers of one burst were not bounded in their bytes");
+    require(pinnedBufferRoundTrip(env, readerContext, next++, 16384),
+        "buffers were not pinned again once the work was done");
+}
+
 struct Case {
     const char* name;
     void (*run)(Env&);
@@ -680,6 +836,10 @@ int main()
         {"exports of other contexts", exportsOfOthers},
         {"released memory outliving the writer's queue",
             releasedMemoryOutlivesTheWritersQueue},
+        {"a quiesce ending at its time", quiesceEndsAtItsTime},
+        {"retired memory bounded while another context compiles",
+            retiredMemoryIsBoundedWhileAnotherContextCompiles},
+        /* Last: it destroys the writer's context. */
         {"a destroyed writer", writerDestroyed},
     };
     for (const auto& test : cases) {

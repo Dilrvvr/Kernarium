@@ -544,6 +544,40 @@ void theQueueIsOrderedAgainOnceTheOverdueFenceHasLeft()
             "the queue stayed unordered for a fence that spent no window");
 }
 
+/* The fence poll looks at each context that holds a command waiting for the
+ * renderer, once. A command that was answered already waits for no renderer,
+ * and may belong to the device's own context 0, which has no fences to poll:
+ * it is not visited, nor does it hide the context's real fence.
+ * Mutant: the poll visits the answered entries too. */
+void thePollVisitsOnlyTheContextsThatWaitForTheRenderer()
+{
+    protocol::GpuControlHeader header {};
+    header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    const auto now = DeferredFences::Clock::now();
+    const auto visited = [](const DeferredFences& fences) {
+        std::vector<std::uint32_t> contexts;
+        fences.forEachContext([&](std::uint32_t id) { contexts.push_back(id); });
+        return contexts;
+    };
+
+    DeferredFences fences;
+    require(visited(fences).empty());
+    fences.deferAnswered(1, header, {}, {.contextId = 0, .ringIndex = 0}, now);
+    require(visited(fences).empty(),
+            "the device's own context was polled for an answered command");
+
+    fences.deferAnswered(2, header, {}, {.contextId = 5, .ringIndex = 0}, now);
+    require(visited(fences).empty(), "an answered command was polled for");
+
+    fences.defer(3, header, {}, {.contextId = 5, .ringIndex = 0, .cookie = 1}, now);
+    fences.defer(4, header, {}, {.contextId = 5, .ringIndex = 0, .cookie = 2}, now);
+    fences.deferAnswered(5, header, {}, {.contextId = 0, .ringIndex = 0}, now);
+    fences.defer(6, header, {}, {.contextId = 7, .ringIndex = 0, .cookie = 3}, now);
+    const auto contexts = visited(fences);
+    require(contexts == std::vector<std::uint32_t> {5, 7},
+            "the contexts that wait for the renderer were not each visited once, alone");
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -566,6 +600,7 @@ int main(int argc, char** argv)
         {"failed-fenced-answer-waits", aFailedFencedCommandAnswersBehindTheOlderFencesOfItsTimeline},
         {"answered-leaves-with-fences-before", anAnsweredCommandLeavesWithTheFencesBeforeIt},
         {"queue-ordered-again", theQueueIsOrderedAgainOnceTheOverdueFenceHasLeft},
+        {"poll-visits-waiting-contexts", thePollVisitsOnlyTheContextsThatWaitForTheRenderer},
     };
     try {
         for (const auto& test : cases) {

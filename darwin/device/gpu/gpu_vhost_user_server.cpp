@@ -44,6 +44,11 @@ constexpr std::uintptr_t memoryTickTimerIdentifier = 3;
 constexpr std::uintptr_t memoryDeadlineTimerIdentifier = 4;
 constexpr std::int64_t memoryTickMicroseconds = 250'000;
 constexpr std::int64_t memoryRefusalTickMicroseconds = 1'000;
+/* How often the renderer is polled for host memory it retired and has not
+ * freed, when no query waits and no fence of the guest's drives a poll. */
+constexpr std::intptr_t retiredMemoryPollMicroseconds = 10'000;
+constexpr std::chrono::microseconds retiredMemoryPollInterval {
+    retiredMemoryPollMicroseconds};
 
 template<typename Value>
 Value loadUnaligned(const void* address)
@@ -622,11 +627,13 @@ public:
         /* What the guest's contexts handed to their driver threads has not
          * all reached the host GPU, and no call of the device is running
          * that would show it: the hold is not quiet until it has, or says
-         * so when the time it has runs out. */
+         * so when the time it has runs out. A notice that comes after that
+         * time (the server was busy with a request that ran past it) finds
+         * the hold answered already, and runs nothing on the renderer. */
         const auto now = std::chrono::steady_clock::now();
-        const bool settled = gpu_.quiesceRenderer(
-            std::chrono::ceil<std::chrono::milliseconds>(
-                std::max(deadline - now, std::chrono::steady_clock::duration::zero())));
+        const bool settled = deadline > now &&
+            gpu_.quiesceRenderer(
+                std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
         armIdleTrimTimer();
         return settled;
     }
@@ -922,10 +929,11 @@ public:
                 return;
             const ScopedGraphicsCall call(
                 waitFiguresOfGpu(), GraphicsActivity::fencePoll);
+            rendererPolledAt_ = DeferredFences::Clock::now();
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
             if (gpu_.rendererHasPendingWork())
-                armPoll(fencePollSchedule.front());
+                armRendererPoll();
             return;
         }
 
@@ -933,7 +941,7 @@ public:
         if (!fences_.empty())
             armPoll(fences_.nextPollMicroseconds());
         else if (gpu_.rendererHasPendingWork())
-            armPoll(fencePollSchedule.front());
+            armRendererPoll();
     }
 
     /* A command is about to run, and it may run for long. If a look at the
@@ -1090,6 +1098,18 @@ private:
             if (gpu_.pollContextFences(contextId) != 0)
                 throw std::runtime_error("polling GPU fences failed");
         });
+        /* Only a Virgl context's poll goes through the renderer's own, which
+         * is what releases retired host memory and checks a waiting query:
+         * held Venus fences alone would leave them until a fence of the
+         * other kind came. A query is looked at at every poll; memory, which
+         * a GPU that is busy elsewhere may hold for long, only so often. */
+        if (!polledVirgl && gpu_.rendererHasPendingWork() &&
+            (gpu_.rendererHasWaitingQueries() ||
+             now - rendererPolledAt_ >= retiredMemoryPollInterval)) {
+            rendererPolledAt_ = now;
+            if (gpu_.pollRenderer() != 0)
+                throw std::runtime_error("polling GPU fences failed");
+        }
         const bool retired = fences_.retire(
             now,
             [this](const DeferredFence& fence) {
@@ -1115,6 +1135,18 @@ private:
             [this](std::intptr_t interval) {
                 armFenceTimer(eventQueue_.get(), interval);
             });
+    }
+
+    /* The renderer has work that only a poll completes, and no fence of the
+     * guest's drives one. A waiting query is a guest that spins on the buffer
+     * the renderer fills, and is polled within the first interval; retired
+     * host memory waits for a GPU that finishes in its own time, and is
+     * looked at every few milliseconds. */
+    void armRendererPoll()
+    {
+        armPoll(
+            gpu_.rendererHasWaitingQueries() ? fencePollSchedule.front()
+                                             : retiredMemoryPollMicroseconds);
     }
 
     /* Has the poll timer fire within the first interval, unless it is due
@@ -1333,6 +1365,8 @@ private:
     DeferredFences fences_;
     /* When the fence poll timer is due, as this thread last programmed it. */
     FencePollDeadline pollDeadline_;
+    /* When the renderer was last polled for what no fence drives. */
+    DeferredFences::Clock::time_point rendererPolledAt_ {};
 #if UML_GPU_DEVICE_TESTING
     testing::VirtioGpuDeviceDependencies& dependencies_;
 #endif

@@ -67,6 +67,17 @@ namespace uml::gpu {
  * So a device that has handed work to threads of its own, which no call of it
  * is running, is not taken for quiet.
  *
+ * What a closing's answer rests on, by where the server is:
+ *   not serving      no notice is owed: the answer is quiet at once;
+ *   serving          the device's notice, within the budget;
+ *   tearing down     the end of the teardown, whose reset settles the device
+ *                    (the same wait, ended by serving(false) after it);
+ *   a notice that begins after the budget ended runs nothing: the hold has
+ *                    already said false (the device reads noticeDeadline()).
+ * release() ends a wait that nothing is left to settle; discard() does not,
+ * since the guest's requests are completed on the server's thread, which the
+ * notice precedes.
+ *
  * The server runs one thread; hold(), release(), discard(),
  * returnToHold() and waiters() are for any other. */
 class RequestGate final {
@@ -421,10 +432,15 @@ public:
 
     /* For the server: whether a connection is being served, which is what
      * reads the gate and tells the device of a closing. A closing waits for
-     * the device's notice only while one is; when the connection ends, the
-     * wait is over (the device's reset settles what it had). */
-    void serving(bool on) noexcept
+     * the device's notice only while one is, and for as long as one is: the
+     * server ends it after its teardown, whose reset settles what the device
+     * had, so a closing that lands during the teardown is not answered before
+     * the reset has ended. When it begins, this returns how many closings
+     * there have been: those found no connection to tell and were answered,
+     * and the server notices only the closings after them. */
+    std::uint64_t serving(bool on) noexcept
     {
+        std::uint64_t closings = 0;
         {
             std::lock_guard lock(mutex_);
             served_ = on;
@@ -432,8 +448,10 @@ public:
                 noticePending_ = false;
                 noticeDrained_ = true;
             }
+            closings = holds_.load(std::memory_order_relaxed);
         }
         idle_.notify_all();
+        return closings;
     }
 
     /* For the server: the device has settled what it had in flight for the

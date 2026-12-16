@@ -702,6 +702,74 @@ void aCapturesEntryAndTheNoticeAreBothWaitedFor()
     gate.release();
 }
 
+/* A closing that finds no connection to tell is answered at once, and the
+ * server that begins serving afterwards is told how many closings there have
+ * been, so that it notices only those that follow: a closing that landed
+ * between the gate's setup and the first connection (or between two
+ * connections) already answered quiet and must not run the device's work
+ * afterwards.
+ * Mutant: serving() reports nothing, so the server counts from where it last
+ * looked. */
+void servingReportsTheClosingsThatFoundNoConnection()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    require(gate.serving(false) == 0);
+    require(gate.hold(farAway), "a gate nobody serves waited for a notice");
+    gate.release();
+    require(gate.hold(farAway), "a gate nobody serves waited for a notice");
+    gate.release();
+    require(gate.serving(true) == 2,
+            "serving() did not count the closings that found no connection");
+    gate.release();
+    require(!gate.hold(60ms), "a closing of a served gate was answered without a notice");
+    require(gate.holds() == 3);
+    gate.serving(false);
+    require(gate.serving(true) == 3);
+    gate.release();
+}
+
+/* What a notice that is still owed does when the gate is discarded or
+ * released: discarding does not settle it (the device's work is what the
+ * guest's requests complete behind, so it is waited for), and releasing ends
+ * it (the gate is open: nothing is held back, so nothing is left to settle).
+ * Mutant: discard() settles the notice, or release() leaves it owed. */
+void aNoticeOwedIsNotSettledByDiscardingButEndsWithTheRelease()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    (void)gate.serving(true);
+
+    std::atomic<bool> done {false};
+    std::atomic<bool> result {false};
+    std::thread waits([&] {
+        result = gate.hold(farAway);
+        done = true;
+    });
+    while (gate.holds() < 1)
+        std::this_thread::sleep_for(1ms);
+    require(gate.discard(), "the held gate did not discard");
+    std::this_thread::sleep_for(80ms);
+    require(!done, "discarding settled a notice that was still owed");
+    gate.noticeDone(1, true);
+    waits.join();
+    require(result, "the device's notice did not settle a discarding gate");
+    gate.release();
+
+    done = false;
+    std::thread released([&] {
+        result = gate.hold(farAway);
+        done = true;
+    });
+    while (gate.holds() < 2)
+        std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(40ms);
+    require(!done);
+    gate.release();
+    released.join();
+    require(result, "a release left the hold waiting for a notice nobody would settle");
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -735,6 +803,8 @@ int main(int argc, char** argv)
         {"notice-only-while-served", theNoticeIsWaitedForOnlyWhileTheConnectionIsServed},
         {"quiet-hold-reports-notice", aHoldWhenQuietReportsTheNotice},
         {"capture-entry-and-notice", aCapturesEntryAndTheNoticeAreBothWaitedFor},
+        {"serving-reports-closings", servingReportsTheClosingsThatFoundNoConnection},
+        {"notice-owed-discard-release", aNoticeOwedIsNotSettledByDiscardingButEndsWithTheRelease},
     };
     try {
         for (const auto& test : cases) {
