@@ -241,14 +241,16 @@ void OffscreenDisplayState::shutdown() noexcept
         setFrameTap(nullptr, nullptr);
         mirrorHold.release();
     }
-    presentation.shutdown();
     /* A draw that was already queued is over once this returns; one that is
      * queued after it sees the display stopped and draws nothing. The queue
      * and the layer stay until the state is destroyed, because a redraw
      * request that passed the running check before this ran may still be on
-     * its way to the queue. */
+     * its way to the queue. The draws end before the presentation stops, so
+     * that none is tagging the layer's colour as the presentation gives it
+     * back. */
     if (queue != nullptr)
         dispatch_sync(queue, ^{});
+    presentation.shutdown();
 }
 
 std::shared_ptr<NativeDisplayStateCore> makeOffscreenDisplayState(

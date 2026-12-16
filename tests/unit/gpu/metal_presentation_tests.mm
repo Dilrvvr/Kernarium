@@ -60,6 +60,64 @@ using uml::gpu::ScanoutFramebuffer;
 }
 @end
 
+/* A layer that holds the draw that reads its colour space, once, at the
+ * point where a draw has the presentation's layer lock: `reached` says the
+ * draw is there, and it goes on when `resume` is signalled or `waitSeconds`
+ * have passed. */
+@interface StallingMetalLayer : CapturingMetalLayer
+@property(atomic) BOOL stallOnColourspace;
+@property(nonatomic) dispatch_semaphore_t reached;
+@property(nonatomic) dispatch_semaphore_t resume;
+@property(nonatomic) double waitSeconds;
+@end
+
+@implementation StallingMetalLayer
+- (CGColorSpaceRef)colorspace
+{
+    if (self.stallOnColourspace) {
+        self.stallOnColourspace = NO;
+        dispatch_semaphore_signal(self.reached);
+        (void)dispatch_semaphore_wait(
+            self.resume,
+            dispatch_time(
+                DISPATCH_TIME_NOW,
+                static_cast<int64_t>(self.waitSeconds * NSEC_PER_SEC)));
+    }
+    return [super colorspace];
+}
+@end
+
+/* A view whose layer can be held at the first read a draw of the presentation
+ * makes of it, which is before the draw takes the lock under which it tags
+ * the layer. The delegate arms it for the draw it runs, so that only the
+ * presentation's own read stops: `reached` says the draw is there, and it
+ * goes on when `resume` is signalled. */
+@interface StallingMTKView : MTKView
+@property(atomic) BOOL armOnNextDraw;
+@property(atomic) BOOL stallOnLayer;
+@property(nonatomic) dispatch_semaphore_t reached;
+@property(nonatomic) dispatch_semaphore_t resume;
+@end
+
+@implementation StallingMTKView
+- (CALayer*)layer
+{
+    if (self.stallOnLayer) {
+        self.stallOnLayer = NO;
+        dispatch_semaphore_signal(self.reached);
+        /* The limit only fails a test that never resumes the draw. */
+        if (dispatch_semaphore_wait(
+                self.resume,
+                dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0) {
+            std::fputs("metal-presentation: a held draw was never resumed\n",
+                stderr);
+            std::_Exit(1);
+        }
+    }
+    return [super layer];
+}
+@end
+
 @interface PresentationTestDelegate : NSObject <MTKViewDelegate>
 @property(nonatomic) MetalPresentation* presentation;
 @property(nonatomic, strong) id<CAMetalDrawable> drawable;
@@ -78,6 +136,13 @@ using uml::gpu::ScanoutFramebuffer;
      * the one it drew into (a view hands out the same drawable for the whole
      * draw). Asking first would bind the drawable's colour space before the
      * presentation could set the layer's. */
+    if ([view isKindOfClass:[StallingMTKView class]]) {
+        StallingMTKView* stalling = (StallingMTKView*)view;
+        if (stalling.armOnNextDraw) {
+            stalling.armOnNextDraw = NO;
+            stalling.stallOnLayer = YES;
+        }
+    }
     self.presentation->draw((__bridge void*)view);
     self.drawable = view.currentDrawable;
 }
@@ -225,7 +290,7 @@ public:
         id<MTLDevice> device =
             (__bridge id<MTLDevice>)presentation.device();
         queue_ = [device newCommandQueue];
-        view_ = [[MTKView alloc]
+        view_ = [[StallingMTKView alloc]
             initWithFrame:NSMakeRect(0, 0, framebufferWidth, framebufferHeight)
             device:device];
         view_.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -249,6 +314,16 @@ public:
     }
 
     void useSource(id<MTLTexture> source) { source_ = source; }
+
+    /* The next draw of the view stops where it first reads the view's layer
+     * (see StallingMTKView). */
+    void holdNextDrawAtTheLayer(
+        dispatch_semaphore_t reached, dispatch_semaphore_t resume)
+    {
+        view_.reached = reached;
+        view_.resume = resume;
+        view_.armOnNextDraw = YES;
+    }
 
     /* The same view for another presentation, as a window's view is for the
      * next run. */
@@ -331,7 +406,7 @@ private:
     MetalPresentation* presentation_;
     id<MTLTexture> source_;
     id<MTLCommandQueue> queue_;
-    MTKView* view_;
+    StallingMTKView* view_;
     PresentationTestDelegate* delegate_;
 };
 
@@ -1388,6 +1463,98 @@ void checkShutdownGivesTheLayerBack()
     CFRelease(displayP3);
 }
 
+/* A presentation that stops while a draw is turning the layer to Display P3
+ * does not leave it so: on iOS the draw runs on the main thread and the stop
+ * on the runtime's. The draw is held at the one point where a stop can do
+ * harm, where it has found the presentation running and has not yet taken the
+ * lock under which it tags, and the stop runs to its end there. The draw then
+ * finds the presentation stopped and writes nothing. */
+void checkStopBetweenTheCheckAndTheTag()
+{
+    auto presentation = std::make_unique<MetalPresentation>(
+        framebufferWidth, framebufferHeight);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)presentation->device();
+    const Quadrants wide {wideOrange, wideGreen, wideBlue, wideGrey};
+    Harness harness {*presentation, makeQuadrantTexture(device, wide)};
+    CAMetalLayer* layer = harness.layer();
+    CGColorSpaceRef original = layer.colorspace;
+    require(original != nullptr, "the view's layer came with no colour space");
+    CFRetain(original);
+    require(accepted(harness.present(
+                scanoutDescribed(describedAs(displayP3Colorimetry)))),
+        "a Display P3 scanout was refused");
+
+    const dispatch_semaphore_t reached = dispatch_semaphore_create(0);
+    const dispatch_semaphore_t resume = dispatch_semaphore_create(0);
+    harness.holdNextDrawAtTheLayer(reached, resume);
+    std::thread stopper([&] {
+        require(dispatch_semaphore_wait(
+                    reached,
+                    dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0,
+            "the draw never reached the layer");
+        presentation->shutdown();
+        dispatch_semaphore_signal(resume);
+    });
+    harness.drawOnce();
+    stopper.join();
+    require(layerHolds(layer, original),
+        "a draw that found the presentation running tagged the layer Display "
+        "P3 after the presentation stopped");
+    require(presentation->statistics().colourLayerWrites == 0,
+        "a draw wrote the layer's colour space after the presentation stopped");
+    CFRelease(original);
+}
+
+/* The other order of the same two: the stop arrives while the draw is
+ * tagging, with the lock held. The stop waits for that lock, and so finds the
+ * tag and gives it back. The draw is held in its read of the layer's colour
+ * space for a short bound, which the stop outlasts only because it is
+ * waiting: the result does not depend on the bound, which only ends the hold
+ * when the stop is not waiting (a stop that did not take the lock finishes
+ * inside it and the draw tags afterwards). */
+void checkStopDuringTheTag()
+{
+    auto presentation = std::make_unique<MetalPresentation>(
+        framebufferWidth, framebufferHeight);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)presentation->device();
+    const Quadrants wide {wideOrange, wideGreen, wideBlue, wideGrey};
+    Harness harness {*presentation, makeQuadrantTexture(device, wide)};
+    StallingMetalLayer* layer = [StallingMetalLayer layer];
+    layer.device = device;
+    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.framebufferOnly = NO;
+    layer.maximumDrawableCount = 3;
+    layer.drawableSize = CGSizeMake(framebufferWidth, framebufferHeight);
+    CGColorSpaceRef original = layer.colorspace;
+    require(original != nullptr, "the layer came with no colour space");
+    CFRetain(original);
+    require(accepted(harness.present(
+                scanoutDescribed(describedAs(displayP3Colorimetry)))),
+        "a Display P3 scanout was refused");
+
+    const dispatch_semaphore_t reached = dispatch_semaphore_create(0);
+    const dispatch_semaphore_t resume = dispatch_semaphore_create(0);
+    layer.reached = reached;
+    layer.resume = resume;
+    layer.waitSeconds = 0.1;
+    layer.stallOnColourspace = YES;
+    std::thread stopper([&] {
+        require(dispatch_semaphore_wait(
+                    reached,
+                    dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0,
+            "the draw never reached the layer's colour space");
+        presentation->shutdown();
+        dispatch_semaphore_signal(resume);
+    });
+    presentation->drawLayer((__bridge void*)layer);
+    stopper.join();
+    /* The stop saw the tag the draw made, and booked its return on the main
+     * thread, whose loop this test runs. */
+    require(pumpMainUntil([&] { return layerHolds(layer, original); }),
+        "a presentation that stopped during a tag left the layer Display P3");
+    CFRelease(original);
+}
+
 /* A guest that repaints its framebuffer while the window draws it and the
  * mirror copies it: each of the frames the two show is one frame of the
  * guest, its pixels with its own description, never the pixels of one and
@@ -1632,6 +1799,8 @@ int run()
     presentation->shutdown();
     presentation.reset();
     checkShutdownGivesTheLayerBack();
+    checkStopBetweenTheCheckAndTheTag();
+    checkStopDuringTheTag();
     checkConcurrentCpuFrames();
     return EXIT_SUCCESS;
 }

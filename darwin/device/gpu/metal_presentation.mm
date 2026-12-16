@@ -1304,9 +1304,7 @@ struct MetalPresentationState final :
     {
         if (!colour)
             return;
-        /* A presentation that has stopped no longer owns the layer. */
-        const bool wide = *colour == FrameColour::displayP3 &&
-            running.load(std::memory_order_relaxed);
+        bool wide = *colour == FrameColour::displayP3;
         if (!wide && !layerTaggedWide.load(std::memory_order_acquire))
             return;
         CAMetalLayer* target = layer;
@@ -1317,6 +1315,15 @@ struct MetalPresentationState final :
         if (target == nil)
             return;
         std::lock_guard lock(layerMutex);
+        /* A presentation that has stopped no longer owns the layer. This is
+         * asked with the lock held, the lock under which the stop reads what
+         * was tagged (restoreLayerColour): a draw that began before the stop
+         * either tags first, and the stop gives the tag back, or finds the
+         * presentation stopped and writes nothing. */
+        if (wide && !running.load(std::memory_order_acquire))
+            wide = false;
+        if (!wide && !layerTaggedWide.load(std::memory_order_relaxed))
+            return;
         CGColorSpaceRef current = target.colorspace;
         if (wide) {
             CGColorSpaceRef space = displayP3Space();
@@ -1366,8 +1373,13 @@ struct MetalPresentationState final :
      * gone needs nothing. Nothing is written for a run that never tagged. */
     void restoreLayerColour() noexcept
     {
-        if (!layerTaggedWide.load(std::memory_order_acquire))
-            return;
+        {
+            /* Under the lock of the draw that tags: one in progress finishes
+             * first, so that its tag is seen here. */
+            std::lock_guard lock(layerMutex);
+            if (!layerTaggedWide.load(std::memory_order_relaxed))
+                return;
+        }
         auto state = shared_from_this();
         auto restore = ^{
             std::lock_guard lock(state->layerMutex);
