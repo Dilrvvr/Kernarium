@@ -422,12 +422,33 @@ show the end screen and require reopening the app.
   connection at once, so a pause does not end a stream that survives it.
   Android's own autosuspend raises no signal and is not covered.
 - **Speech.** An Android release that offers speech protocol version 1 can
-  render speech with installed host voices over vsock 5564. The app sends the
-  synthesized samples back to Android for playback. A new virtual machine
+  render speech with installed host voices over vsock 5564, speaking each
+  language with the voice the system picks for it, or with the voice a
+  person chose in VoiceOver for text in that voice's language and script.
+  Finding that voice is best effort: while the app is in front and Android's
+  engine is paired and idle, hidden renders of one phrase with and without
+  VoiceOver's settings pick out the voice of the phone's language that
+  VoiceOver speaks with. VoiceOver off, no match, two voices that match and are
+  not one voice, or an error leaves the system's choice. The result is kept in
+  memory only and withdrawn when VoiceOver, the foreground, the installed
+  voices or the connection change; a result already found stays while the app
+  is away.
+  Android's rate stays in charge. The app sends the synthesized samples back to
+  Android for playback. A new virtual machine
   gets that engine as Android's default, once, shortly after a boot, after the
   device's speech check passed and while Android's choice is unset; one set up
   by an earlier version keeps its engine. Speech has no app controls, and
   speech text is kept in memory for its chunk and absent from logs and records.
+  Voices rank by the nearness of their tag to the text's language and script,
+  then by quality; the system's choice for a language decides between voices
+  that tie. The engine loads while the guest boots only for a machine whose
+  Android engine paired in an earlier run, which a marker beside the machine's
+  own files records: a start takes it, a pairing writes it again, and a lost
+  connection or a restore removes it; a marker that cannot be removed counts
+  for nothing. Where Android was moved to another engine without the app seeing
+  the connection end, the first start after that loads the engine once for
+  nothing and no later one does. An install on eSpeak that never paired renders
+  nothing before the guest asks, and every start lists the installed voices.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate
