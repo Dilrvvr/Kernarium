@@ -11,6 +11,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import graphics_inputs  # noqa: E402
 
 
 def digest(path: Path) -> str:
@@ -98,7 +102,16 @@ def main() -> None:
     if graphics.is_file():
         recorded["vulkan_runtime"] = json.loads(graphics.read_text())
     if args.graphics_receipt is not None:
-        recorded["vulkan_runtime_receipt_sha256"] = digest(args.graphics_receipt)
+        receipt = args.graphics_receipt.read_bytes()
+        recorded["vulkan_runtime_receipt_sha256"] = hashlib.sha256(receipt).hexdigest()
+        # The record names the prepared inputs the image was built from; the runtime it carries must have been built
+        # in the same roots, or the record would name a toolchain the runtime's binaries never saw.
+        try:
+            bound = graphics_inputs.receipt_identity(json.loads(receipt))
+            graphics_inputs.require_same(bound, graphics_inputs.prepared_identity(args.inputs), "the graphics runtime")
+        except (graphics_inputs.BindingError, OSError, ValueError) as error:
+            raise SystemExit(f"provenance.py: {error}") from error
+        recorded[graphics_inputs.PROVENANCE_KEY] = bound
     # What the image carries of Valve's, read from the tree rather than the lock.
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 
