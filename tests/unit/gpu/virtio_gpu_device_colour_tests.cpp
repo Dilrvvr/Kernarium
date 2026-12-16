@@ -602,6 +602,14 @@ void aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether()
     guest.flush();
     require(guest.renderer.frames.size() == 3 && guest.renderer.held().hdr(),
         "the frame after the failure did not arrive with its description");
+    /* Before it reads a frame the device asks the display whether it wants
+     * the frame whole, with that frame's own description, so that a change
+     * of colour is read whole at once and not on the frame after. */
+    require(guest.renderer.frames[0].asked.colorimetry == colorimetryDisplayP3 &&
+            guest.renderer.frames[1].asked == srgb() &&
+            guest.renderer.frames[2].asked.hdr(),
+        "a readback asked the display about another frame's description "
+        "than its own");
 }
 
 /* A blob scanout is published under its frame's description by whichever of

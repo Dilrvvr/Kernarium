@@ -394,12 +394,7 @@ void VncDisplay::update(
     const auto target = readbackTarget();
     const auto& placed = target.placement;
     const auto colour = frameColour(description);
-    if (static_cast<std::uint8_t>(colour) !=
-        cpuColour_.load(std::memory_order_relaxed)) {
-        cpuColour_.store(
-            static_cast<std::uint8_t>(colour), std::memory_order_relaxed);
-        fullFrameEpoch_.store(0, std::memory_order_release);
-    }
+    noteImageColour(colour);
     /* The CPU path now owns the image, so a remembered native scanout would
      * only overwrite it with an older one. */
     metalReadback_->forget();
@@ -547,6 +542,29 @@ void VncDisplay::presentStaged(
     scanoutLock.unlock();
     if (outcome == PresentOutcome::unsupported)
         reportStagingFailure();
+}
+
+void VncDisplay::noteImageColour(FrameColour colour) noexcept
+{
+    if (static_cast<std::uint8_t>(colour) !=
+        cpuColour_.load(std::memory_order_relaxed)) {
+        cpuColour_.store(
+            static_cast<std::uint8_t>(colour), std::memory_order_relaxed);
+        fullFrameEpoch_.store(0, std::memory_order_release);
+    }
+}
+
+bool VncDisplay::needsFullCpuFallbackFor(
+    const FrameDescription& next) const noexcept
+{
+    if (needsFullCpuFallback())
+        return true;
+    /* The update that changes the class asks for the whole frame itself, not
+     * the one after it. With no client the next frame is full anyway. */
+    return stateClientCount(clientState_.load(std::memory_order_acquire)) !=
+            0 &&
+        static_cast<std::uint8_t>(frameColour(next)) !=
+        cpuColour_.load(std::memory_order_relaxed);
 }
 
 bool VncDisplay::needsFullCpuFallback() const noexcept
@@ -707,6 +725,10 @@ bool VncDisplay::publishMetalFrame(
             frame.colour == FrameColour::displayP3);
         if (rectangle.width == 0 || rectangle.height == 0)
             return false;
+        /* The image now has the class of this frame, which the CPU path's
+         * partial updates after it are compared with; a complete frame
+         * records itself below, after this. */
+        noteImageColour(frame.colour);
         if (frame.colour == FrameColour::displayP3)
             convertedFrames_.fetch_add(1, std::memory_order_relaxed);
         {

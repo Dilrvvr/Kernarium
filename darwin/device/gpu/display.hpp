@@ -337,6 +337,16 @@ public:
     {
         return false;
     }
+    /* The same for the frame that `next` describes, which the caller is about
+     * to read: a display that holds the frames before it in one colour class
+     * needs a frame of another class whole, since the part of the image an
+     * update leaves alone is in the old class. */
+    [[nodiscard]] virtual bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept
+    {
+        (void)next;
+        return needsFullCpuFallback();
+    }
     /* Counters for the guest and host timelines. A display that never presents
      * directly still counts the guest frames it was offered. */
     [[nodiscard]] virtual DisplayStatistics statistics() const noexcept

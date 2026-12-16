@@ -262,6 +262,49 @@ void readbackTracksClientDemandAndReconnects()
     disconnectClient(client);
 }
 
+/* The device asks whether to read a whole frame before it reads one, with
+ * the description of the frame it is about to read. A frame whose colour is
+ * not the image's is read whole at once (the part an update leaves alone
+ * would be in the old colour), and with no client watching nothing is asked
+ * for. */
+void colourChangeAsksForTheWholeFrame()
+{
+    constexpr std::uint32_t extent = 32;
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, extent, extent};
+    uml::gpu::FrameDescription displayP3;
+    displayP3.colorimetry = 11;
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    const std::size_t rowBytes =
+        static_cast<std::size_t>(extent) * uml::gpu::protocol::gpuBytesPerPixel;
+    std::vector<std::uint8_t> frame(rowBytes * extent, 0x5aU);
+    const auto update = [&](const uml::gpu::FrameDescription& description) {
+        display.update(
+            frame,
+            extent,
+            extent,
+            rowBytes,
+            uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm,
+            0,
+            0,
+            0,
+            0,
+            extent,
+            extent,
+            description);
+    };
+    update({});
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor({}));
+    require(display.needsFullCpuFallbackFor(displayP3));
+    update(displayP3);
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    require(display.needsFullCpuFallbackFor({}));
+    disconnectClient(client);
+}
+
 void scaledReadbackIsDamageBounded()
 {
     uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 160, 90};
@@ -388,6 +431,7 @@ int main()
     readbackTracksClientDemandAndReconnects();
     postListenThreadFailureReleasesServer();
     privateMetalTextureReadbackIsDamageBounded();
+    colourChangeAsksForTheWholeFrame();
     scaledReadbackIsDamageBounded();
     clearDiscardsEarlierReadbacks();
     displayP3IsConvertedForRfb();

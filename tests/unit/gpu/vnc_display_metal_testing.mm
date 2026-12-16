@@ -386,10 +386,29 @@ void verifyDisplayP3IsConverted(VncDisplay& display)
         require(!display.needsFullCpuFallback() &&
                     display.pixelForTesting(x, y) == grey,
                 "a full sRGB update was not a complete frame");
+        /* The device asks before it reads, with the description of the
+         * frame it is about to read: one of another colour is read whole
+         * at once, not on the frame after. */
+        require(!display.needsFullCpuFallbackFor({}) &&
+                    display.needsFullCpuFallbackFor(displayP3) &&
+                    display.needsFullCpuFallbackFor(bt2020),
+                "a frame of another colour than the image was not asked for "
+                "whole");
         update(p3Orange, displayP3, width, height);
         require(display.pixelForTesting(0, 0) == srgbOrange &&
                     display.pixelForTesting(x, y) == srgbOrange,
                 "a Display P3 update was not converted");
+        require(!display.needsFullCpuFallbackFor(displayP3) &&
+                    display.needsFullCpuFallbackFor({}),
+                "the image did not take the colour of a complete update");
+        /* A readback leaves the image in its own colour, which the CPU
+         * path's next update is compared with. */
+        fillTexture(texture, grey);
+        present({}, width, height);
+        require(display.needsFullCpuFallbackFor(displayP3) &&
+                    !display.needsFullCpuFallbackFor({}),
+                "a complete readback did not give the image its colour");
+        update(p3Orange, displayP3, width, height);
         require(display.pixelForTesting(0, 0)[3] == 0xff,
                 "the conversion changed the fourth byte");
         update(p3Green, displayP3, 3, 3);
