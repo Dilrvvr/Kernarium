@@ -52,8 +52,16 @@ def normalize_log_line(line: str) -> str:
     return re.sub(r"\d+", "#", text)
 
 
+#: A line of adbd, which logs every command the runner sends (its own words match a pattern for the sensor).
+ADBD_LINE = re.compile(r"^\S+ \S+\s+\d+\s+\d+\s+[VDIWEF] adbd\s*:")
+
+
 def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
-    return [line for line in text.splitlines() if pattern.search(line)]
+    return [
+        line
+        for line in text.splitlines()
+        if pattern.search(line) and not ADBD_LINE.match(line.strip())
+    ]
 
 
 def new_log_lines(before: set[str], after_text: str, pattern: re.Pattern[str]) -> list[str]:

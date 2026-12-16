@@ -140,6 +140,11 @@ class Parsers(unittest.TestCase):
             len(parsers.new_log_lines(before, f"{two}\n{fresh}", parsers.SENSOR_LOG)), 1
         )
 
+    def test_adbds_echo_of_the_runners_commands_is_not_a_sensor_line(self) -> None:
+        echo = "12-16 01:04:00.974   549   549 I adbd    : adbd service requested 'shell,v2,raw:getprop init.svc.vendor.fingerprint-andarium'"
+        own = "12-16 01:04:01.000  1234  1250 I andarium.fingerprint: listening on port 706"
+        self.assertEqual(parsers.log_lines_matching(f"{echo}\n{own}", parsers.SENSOR_LOG), [own])
+
     def test_probe_state_is_checked_for_its_fields(self) -> None:
         text = json.dumps(
             {"nonce": "n", "now": 1, "failure": "", "promptActive": False, "events": [{"k": "x"}]}
