@@ -30,7 +30,8 @@ only the bytes the A32 destination has: a D register is 8 bytes, a Q register
     a loop of one kind writes the FPCR once. A saturating
     instruction leaves its QC flag in FPSR bit 27, which is where the
     cumulative flags VFP keeps live, so it first makes the native FP
-    environment active.
+    environment active (a32_fp_active, which records the guest's FPCR when
+    it activates it and leaves an active one in the mode it holds).
 
 A group is a decoder stem (or a few) lowered by one template. The builder
 chooses a gadget of the group by a variant index it computes from the form:
@@ -1074,7 +1075,7 @@ def render(g: Group, v: Variant, floating: bool = False) -> list:
     if floating and not guarded:
         lines.append("a32_fp_standard")
     elif v.qc:
-        lines.append("ensure_fp_environment")
+        lines.append("a32_fp_active")
     if v.raw:
         lines += v.raw
     if v.n:

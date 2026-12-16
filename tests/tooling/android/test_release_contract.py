@@ -943,7 +943,8 @@ def main() -> None:
         manifest["android"]["boot_options"] = ["safe_mode"]
         manifest_path.write_text(json.dumps(manifest))
         verify_release(release_root, android_root, semantic=False)
-        # "bluetooth" is a boot option too (the image carries the HAL for it), alone or with the other.
+        # "bluetooth" is a retired name that stays valid: a release made before Bluetooth was dropped
+        # names it, alone or with the others.
         for options in (
             ["bluetooth"],
             ["safe_mode", "bluetooth"],

@@ -182,12 +182,11 @@ On Release and AltStore install/archive actions, two gates run:
   2606/6761 domains), or update hosts; private host paths or debug maps in
   binaries/frameworks; linked test frameworks or test-support modules
   (`AndariumCoreTestSupport`, `GuestHostCoreTestSupport`);
-  Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and enforces `CoreBluetooth` /
-  `NSBluetoothAlwaysUsageDescription` presence while forbidding peripheral
-  usage, Bluetooth background modes, or Bluetooth required-device capabilities.
+  Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and forbids anything of Bluetooth:
+  usage texts, background modes, required-device capabilities, and a
+  `CoreBluetooth` load command in the application's executable, the
+  executables of its embedded frameworks and the dylibs beside it.
 
-Bluetooth code compiles into both configurations under `ANDARIUM_BLUETOOTH`
-(central role only, no background mode, hidden behind `ANDARIUM_BLUETOOTH_LE=on`).
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
 The application also reads `ProcessInfo.systemUptime` for its thermal report,
@@ -469,14 +468,6 @@ show the end screen and require reopening the app.
   and the Weaver record in `KeyStoreWeaverRecord`, at most 4096 bytes). The
   golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
   contract; the Swift tests and `keystore_protocol_tests.cpp` both read it.
-- **Bluetooth controller and LE switch.** `AndariumCore` implements a bounded,
-  hostile-guest-safe LE controller and ATT bridge over vsock 5561
-  (`HciController`, `BluetoothBridge`, `BluetoothWire`, salted static random
-  peer addresses, no pairing) backed by central-only `CoreBluetoothRadio` (no
-  background mode, no auto-reconnect, installation Bluetooth identity via
-  `ControllerIdentity`, masked logs, `andarium/bluetooth.txt`). Currently
-  gated behind `ANDARIUM_BLUETOOTH_LE=on` (`BluetoothLEAvailability`); hidden
-  and inactive without it.
 - **Location.** Per-guest switch (off by default, when-in-use permission only,
   never background/Always) feeds the
   [GNSS device](../darwin/device/gnss/README.md) only while foregrounded and
@@ -636,8 +627,8 @@ Public reports go to GitHub issues with version/build, install route and Apple
 ID kind, device/OS, JIT status, changed settings and reproduction steps. Never
 attach a bug report to a public issue: Android's report carries accounts,
 installed apps, notifications, logs, location, serial number, ADB key, time
-zone and `eth0` MAC (never Bluetooth values;
-[installation identity](../darwin/device/block/README.md#installation-identity)).
+zone and `eth0` MAC
+([installation identity](../darwin/device/block/README.md#installation-identity)).
 Send bug reports privately via Send feedback and reference the GitHub issue
 number; builds without a feedback address report in the issue alone.
 
