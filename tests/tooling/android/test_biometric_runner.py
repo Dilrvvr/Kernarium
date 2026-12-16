@@ -140,6 +140,50 @@ class Parsers(unittest.TestCase):
             len(parsers.new_log_lines(before, f"{two}\n{fresh}", parsers.SENSOR_LOG)), 1
         )
 
+    def test_identifiers_and_addresses_in_hexadecimal_fold_to_one_line(self) -> None:
+        one = "12-16 07:20:01.123  1  2 V SafetyCenterRefreshTrac: Refresh with id: 3c1a-be4a-9e1-bfc2_5 started for source id: AndroidBiometrics"
+        two = "12-16 07:21:55.900  3  4 V SafetyCenterRefreshTrac: Refresh with id: a7dbd-8c2-4d9-a1-6ae3d_7 started for source id: AndroidBiometrics"
+        self.assertEqual(parsers.normalize_log_line(one), parsers.normalize_log_line(two))
+        proxy_one = "12-16 07:20:01.123  1  2 D x: Biometric callback Proxy@c1e2f, mPriority=0"
+        proxy_two = "12-16 07:21:55.900  3  4 D x: Biometric callback Proxy@9ab07, mPriority=0"
+        self.assertEqual(
+            parsers.normalize_log_line(proxy_one), parsers.normalize_log_line(proxy_two)
+        )
+
+    def test_the_probe_applications_lines_are_no_baseline_lines(self) -> None:
+        probe = "12-16 07:20:01.123  1  2 D LauncherApps: onPackageAdded 10,org.example.andarium.biometricprobe"
+        own = "12-16 07:20:02.000  1  2 D SystemServerTiming: FingerprintCredentialsAvailable"
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{probe}\n{own}", pattern),
+            {parsers.normalize_log_line(own)},
+        )
+        self.assertEqual(
+            parsers.new_log_lines(set(), f"{probe}\n{own}", pattern),
+            [parsers.normalize_log_line(own)],
+        )
+
+    def test_native_programs_leave_out_kernel_threads_and_applications(self) -> None:
+        names = {
+            "init",
+            "[kworker/0:3]",
+            "[binder:1846_2]",
+            "com.android.documentsui",
+            ".adservices",
+            "android.hardware.vibrator-service.andarium",
+            "vendor.qti.hal",
+            "surfaceflinger",
+        }
+        self.assertEqual(
+            parsers.native_programs(names),
+            {
+                "init",
+                "android.hardware.vibrator-service.andarium",
+                "vendor.qti.hal",
+                "surfaceflinger",
+            },
+        )
+
     def test_adbds_echo_of_the_runners_commands_is_not_a_sensor_line(self) -> None:
         echo = "12-16 01:04:00.974   549   549 I adbd    : adbd service requested 'shell,v2,raw:getprop init.svc.vendor.fingerprint-andarium'"
         own = "12-16 01:04:01.000  1234  1250 I andarium.fingerprint: listening on port 706"

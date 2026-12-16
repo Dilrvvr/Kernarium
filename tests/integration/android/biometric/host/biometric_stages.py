@@ -1416,12 +1416,7 @@ def stage_off(session: guests.Session, checks: Checks) -> None:
     checks.facts["settings_mentions_fingerprint_off"] = absent_page
     snapshot = {
         "processes": sorted(names),
-        "log": sorted(
-            {
-                parsers.normalize_log_line(line)
-                for line in parsers.log_lines_matching(guest.logcat(), FINGERPRINT_LINES)
-            }
-        ),
+        "log": sorted(parsers.baseline_log_lines(guest.logcat(), FINGERPRINT_LINES)),
     }
     checks.facts["snapshot"] = snapshot
     sensor_lines = parsers.log_lines_matching(guest.logcat(), parsers.SENSOR_LOG)
@@ -1436,13 +1431,13 @@ def stage_off(session: guests.Session, checks: Checks) -> None:
         checks.block("baseline-processes", "no baseline result given (--baseline-json)")
         checks.block("baseline-log", "no baseline result given (--baseline-json)")
     else:
-        before = set(baseline.get("processes", []))
-        extra = sorted(set(names) - before)
+        before = parsers.native_programs(set(baseline.get("processes", [])))
+        extra = sorted(parsers.native_programs(set(names)) - before)
         checks.expect(
             "baseline-processes",
             not extra,
-            "the same processes as the baseline",
-            f"processes the baseline lacks: {extra[:8]}",
+            "the same native programs as the baseline",
+            f"native programs the baseline lacks: {extra[:8]}",
         )
         new = parsers.new_log_lines(set(baseline.get("log", [])), guest.logcat(), FINGERPRINT_LINES)
         checks.expect(

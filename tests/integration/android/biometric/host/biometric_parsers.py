@@ -52,6 +52,10 @@ def normalize_log_line(line: str) -> str:
     text = re.sub(
         r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+", r"\1 ", line.strip()
     )
+    # Identifiers and addresses in hexadecimal (a refresh's id, an object's address) change from boot to boot;
+    # folding the digits alone would leave their letters.
+    text = re.sub(r"(?<![0-9a-zA-Z])[0-9a-f]+(?:-[0-9a-f]+){2,}(?![0-9a-zA-Z])", "#", text)
+    text = re.sub(r"@[0-9a-f]+\b", "@#", text)
     return re.sub(r"\d+", "#", text)
 
 
@@ -76,10 +80,47 @@ def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
     ]
 
 
+#: A line that names the probe application: its installation, its windows and its launch are the runner's own doing,
+#: whatever the image, and the pattern for the sensor's words matches its package name.
+PROBE_APP_LINE = re.compile(r"biometricprobe|BiometricActivity|CallerProbe")
+
+
+def baseline_log_lines(text: str, pattern: re.Pattern[str]) -> set[str]:
+    """The normalized lines of `text` that match `pattern`, apart from those of the probe application: what two boots of
+    two images are compared by."""
+    return {
+        normalize_log_line(line)
+        for line in log_lines_matching(text, pattern)
+        if not PROBE_APP_LINE.search(line)
+    }
+
+
 def new_log_lines(before: set[str], after_text: str, pattern: re.Pattern[str]) -> list[str]:
     """The normalized lines of `after_text` that match `pattern` and are not in `before`."""
-    seen = {normalize_log_line(line) for line in log_lines_matching(after_text, pattern)}
-    return sorted(seen - before)
+    return sorted(baseline_log_lines(after_text, pattern) - before)
+
+
+#: The names the platform gives its native programs that hold a dot: the HAL services and the other daemons of the
+#: platform's own interfaces.
+NATIVE_PROGRAM_PREFIXES = (
+    "android.hardware.",
+    "android.hidl.",
+    "android.system.",
+    "android.frameworks.",
+    "vendor.",
+)
+
+
+def native_programs(names: set[str]) -> set[str]:
+    """The native programs among the process names of `ps -A`: those without a dot and the platform's HAL services. The
+    kernel's threads (their numbers and work queues change from moment to moment) and the applications (which start
+    when something asks for them, whatever the image) are no part of what a sensor can change at the start of Android."""
+    return {
+        name
+        for name in names
+        if not name.startswith("[")
+        and ("." not in name or name.startswith(NATIVE_PROGRAM_PREFIXES))
+    }
 
 
 # ---- The probe application's state.
