@@ -30,7 +30,7 @@ using protocol::GpuResponse;
 
 constexpr std::uint32_t scanoutResourceId = 7;
 constexpr std::uint32_t frameSize = 64;
-constexpr std::uint32_t colorimetryDisplayP3 = 12;
+constexpr std::uint32_t colorimetryDisplayP3 = 11;
 constexpr std::uint32_t colorimetryBt2020Rgb = 9;
 constexpr std::uint32_t colorimetryBt2020Ycc = 10;
 constexpr std::uint8_t eotfPq = 2;
@@ -354,7 +354,7 @@ void everyChangeIsLoggedOnceWithItsFlush()
     require(lines.size() == 2, "each change is logged once");
     /* Two flushes have come: the description applies from the third. */
     require(contains(lines[0], "from flush 3") &&
-            contains(lines[0], "colorimetry=12") &&
+            contains(lines[0], "colorimetry=11") &&
             contains(lines[0], "metadata=none"),
         "the first line does not say what changed and from which flush");
     require(contains(lines[1], "from flush 4") &&
