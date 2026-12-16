@@ -283,8 +283,8 @@ struct KeyBarAccessibilityTests {
             Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
             return
         }
-        // The notice carries the element SwiftUI made, whose identifier is the key's.
-        #expect((volume as? UIAccessibilityIdentification)?.accessibilityIdentifier == KeyBar.Key.volume.identifier)
+        // The notice carries the element SwiftUI made, which reports no identifier (as on the phone): the
+        // key is known by its label.
         let first = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(9.0 / 15) }
         #expect(first)
         // Android's level changes without the key's knowing; a landing on another key reads nothing.

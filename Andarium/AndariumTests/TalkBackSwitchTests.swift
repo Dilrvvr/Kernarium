@@ -833,6 +833,8 @@ struct TalkBackSwitchTests {
         if let focused { model.voiceOverFocusedElement = focused }
         model.followVoiceOver()
         try await settle { model.session.reader.state != nil }
+        // Where it is off, the person has answered the card that asks about it with Not Now.
+        if !talkBackOn { model.declineScreenReaderCard() }
         return (model, driver)
     }
 
