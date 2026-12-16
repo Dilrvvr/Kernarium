@@ -290,6 +290,12 @@ struct MetalPresentationState final :
         auto& registry = FrameTapRegistry::instance();
         auto lastFrame = clock::time_point {};
         while (running.load(std::memory_order_acquire)) {
+            /* The mirror is off: its textures of the CPU image go, whichever
+             * wait the loop was in when the sink was taken away. */
+            if (!registry.armed()) {
+                std::lock_guard lock(presentationMutex);
+                releaseTapCpuTexturesLocked();
+            }
             registry.waitArmed([this] {
                 return !running.load(std::memory_order_relaxed);
             });
@@ -305,12 +311,8 @@ struct MetalPresentationState final :
             if (!running.load(std::memory_order_acquire))
                 break;
             const auto armed = registry.snapshot();
-            if (!armed) {
-                /* The mirror stopped: its textures of the CPU image go. */
-                std::lock_guard lock(presentationMutex);
-                releaseTapCpuTexturesLocked();
+            if (!armed)
                 continue;
-            }
             const auto interval = std::chrono::milliseconds(
                 1000 / armed->options.framesPerSecond);
             const auto elapsed = clock::now() - lastFrame;

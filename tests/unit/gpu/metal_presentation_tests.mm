@@ -968,6 +968,26 @@ void checkMirrorReleasesItsCpuTextures(
         "a mirror that stopped kept its texture of the CPU image");
     require(presentation.resize(framebufferWidth, framebufferHeight),
         "the CPU mode did not return");
+
+    /* A mirror that stops while the thread waits out the frame interval:
+     * the thread takes one more frame for the sink it holds, and then has
+     * nothing to wait for, so the textures go when it comes round, not
+     * only when a wake finds no sink. The second frame lands inside one
+     * interval of the first, which puts the thread in that wait; the
+     * settle is the thread's way there, and a late thread only makes the
+     * check weaker, never wrong. */
+    uml::gpu::setFrameTap(
+        &TapRecorder::sink,
+        &recorder,
+        {.maximumWidth = 64, .framesPerSecond = 2});
+    held = mirrored(blue);
+    writeCpuFrame(presentation, red);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    uml::gpu::setFrameTap(nullptr, nullptr);
+    require(gaveBack(held),
+        "a mirror that stopped during the frame interval kept its textures");
+    require(presentation.resize(framebufferWidth, framebufferHeight),
+        "the CPU mode did not return");
 }
 
 constexpr std::uint32_t displayP3Colorimetry = 11;
