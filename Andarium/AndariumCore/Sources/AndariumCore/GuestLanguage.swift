@@ -69,15 +69,15 @@ public enum GuestLanguage {
         guard let parts = Parts(languageTag), let keys = table.keys(of: parts.language) else { return nil }
         // The script the tag leaves out is the one its language and region usually use. Only
         // the entry for that script will do: the text of another script is not the
-        // person's language, so a script Android lacks leaves the language out.
+        // person's language, so a script Android lacks leaves the language out. A key without
+        // a script is the language's usual one, so it does not serve a tag whose region
+        // implies another (`kk-CN` is Arabic, and Android's `kk` is Cyrillic).
         let script = parts.script ?? likelySubtags(of: parts.identifier).script
         let scripted = script.map { "\(parts.language)-\($0)" }
         let key: String
         if let scripted, keys.contains(scripted) {
             key = scripted
-        } else if keys.contains(parts.language),
-            parts.script == nil || parts.script == likelySubtags(of: parts.language).script
-        {
+        } else if keys.contains(parts.language), script == likelySubtags(of: parts.language).script {
             key = parts.language
         } else {
             return nil

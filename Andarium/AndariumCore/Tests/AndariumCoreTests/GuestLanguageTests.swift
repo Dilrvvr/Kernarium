@@ -55,6 +55,9 @@ struct GuestLanguageTests {
             ("eu", "eu"), ("fil", "fil"), ("fil-PH", "fil"), ("tl", "fil"), ("tl-PH", "fil"),
             ("bs", "bs-Latn"), ("bs-BA", "bs-Latn"), ("uz", "uz-Latn"), ("uz-UZ", "uz-Latn"),
             ("pa", "pa-Guru"), ("pa-IN", "pa-Guru"), ("pa-Guru-IN", "pa-Guru"),
+            // A language the table has without a script serves its usual script, named or implied, in any region.
+            ("kk-KZ", "kk"), ("kk-Cyrl", "kk"), ("kk-Cyrl-CN", "kk"), ("mn", "mn"), ("mn-MN", "mn"),
+            ("mn-Cyrl-CN", "mn"), ("ky", "ky"), ("ky-KG", "ky"), ("ky-Cyrl-TR", "ky"),
             // Serbian has two scripts: the one iOS names or implies, with its region.
             ("sr", "sr-Cyrl-RS"), ("sr-RS", "sr-Cyrl-RS"), ("sr-Cyrl", "sr-Cyrl-RS"), ("sr-Cyrl-ME", "sr-Cyrl-ME"),
             ("sr-Latn", "sr-Latn-RS"), ("sr-Latn-RS", "sr-Latn-RS"), ("sr-ME", "sr-Latn-ME"),
@@ -93,6 +96,9 @@ struct GuestLanguageTests {
         "pa-Arab", "pa-Arab-PK", "pa-PK", "uz-Arab", "uz-Cyrl", "az-Cyrl", "bs-Cyrl", "hi-Latn",
         // A language the table holds without a script, written in another script.
         "ja-Latn", "de-Cyrl", "ar-Latn", "ko-Arab",
+        // A region that implies another script than the one the table's language has (Android's
+        // Kazakh, Mongolian and Kyrgyz are Cyrillic; there they are Arabic, Mongolian, Latin).
+        "kk-CN", "kk-Arab", "kk-Arab-CN", "mn-CN", "mn-Mong", "mn-Mong-CN", "ky-CN", "ky-TR",
     ]
 
     @Test(arguments: lacking)
@@ -109,6 +115,13 @@ struct GuestLanguageTests {
         // The script is never swapped for the language's other one.
         #expect(GuestLanguage.firstAndroidTag(in: ["pa-Arab", "uz-Cyrl", "en-US"]) == "en-US")
         #expect(GuestLanguage.firstAndroidTag(in: ["pa-Arab", "ga-IE"]) == nil)
+    }
+
+    @Test(arguments: ["kk-CN", "mn-CN", "ky-CN", "ky-TR"])
+    func aRegionThatImpliesAnotherScriptSkipsTheLanguageForTheNextOne(tag: String) {
+        // The table's key for these is the language alone, which is its usual (Cyrillic) script.
+        #expect(GuestLanguage.firstAndroidTag(in: [tag, "de-DE"]) == "de-DE", "\(tag)")
+        #expect(GuestLanguage.firstAndroidTag(in: [tag]) == nil, "\(tag)")
     }
 
     @Test func aLanguageTheWizardShowsInEnglishIsStillTheLanguageTheGuestStartsIn() {
