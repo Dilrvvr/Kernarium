@@ -577,6 +577,64 @@ struct BiometricLinkRunTests {
         rig.clean()
     }
 
+    private static func oldCancel(_ number: UInt64, _ rig: Rig) -> BiometricStream.Event {
+        .frame(BiometricFrame(kind: .cancel, nonce: rig.sensor.nonce, number: number))
+    }
+
+    @Test func aFloodOfEventsEndsTheLinkLikeAnyBrokenWire() async {
+        let rig = Rig()
+        rig.run.guestWillStart()
+        rig.run.guestDidBoot()
+        rig.run.didBecomeActive()
+        let handler = rig.link.handler
+        let closed = rig.link.closes
+        handler?(.opened)
+        handler?(.frame(rig.sensor.hello))
+        handler?(.frame(rig.sensor.enrol()))
+        // The main thread does not run between these: a sensor that talks faster than the app listens.
+        for index in 0..<5_000 { handler?(Self.oldCancel(UInt64(index % 2), rig)) }
+        #expect(await rig.eventually { rig.screen.linkLostCount == 1 }, "the sensor is told lost once")
+        #expect(rig.link.closes > closed, "and the connection is closed")
+        #expect(rig.screen.request == nil)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rig.screen.linkLostCount == 1)
+        rig.clean()
+    }
+
+    @Test func aSensorThatCancelsTheSameRequestAgainAndAgainIsNoFlood() async {
+        let rig = Rig()
+        rig.run.guestWillStart()
+        rig.run.guestDidBoot()
+        rig.run.didBecomeActive()
+        let handler = rig.link.handler
+        let closed = rig.link.closes
+        handler?(.opened)
+        handler?(.frame(rig.sensor.hello))
+        handler?(.frame(rig.sensor.enrol()))
+        for _ in 0..<5_000 { handler?(Self.oldCancel(1, rig)) }
+        handler?(.frame(rig.sensor.enrol()))
+        #expect(await rig.eventually { rig.screen.arrivals.count == 2 }, "the next request still arrives")
+        #expect(rig.screen.linkLostCount == 0)
+        #expect(rig.link.closes == closed)
+        rig.clean()
+    }
+
+    @Test func aChurnOfRequestsLeavesALimitedTrace() {
+        let clock = ManualClock()
+        let rig = Rig(clock: { clock.now })
+        rig.bringUp()
+        for _ in 0..<100 {
+            rig.enrol()
+            rig.run.linkEvent(.frame(rig.sensor.cancel()))
+        }
+        #expect(rig.traces.count <= BiometricLinkRun.traceLinesPerSecond + 1, "\(rig.traces.count) lines in a second")
+        #expect(rig.traces.filter { $0.contains("left out") }.count == 1, "and one line says the rest were left out")
+        clock.now += 1_000
+        rig.enrol()
+        #expect(rig.traces.last?.contains("setup shown") == true, "the next second's lines are kept")
+        #expect(rig.screen.arrivals.count == 101, "the limit hides lines and nothing else")
+    }
+
     @Test func theTraceHoldsNamesAndNumbersOnly() async throws {
         let rig = Rig()
         rig.bringUp()

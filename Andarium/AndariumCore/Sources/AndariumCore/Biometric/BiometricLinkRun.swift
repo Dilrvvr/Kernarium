@@ -64,6 +64,9 @@ public final class BiometricLinkRun {
         Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000)
     }
 
+    /// Lines of trace one second may hold; a sensor that churns cannot fill the log.
+    static let traceLinesPerSecond = 32
+
     public private(set) var host: BiometricHost!
     private let bridge: Bridge
     private var timer: DispatchSourceTimer?
@@ -83,9 +86,13 @@ public final class BiometricLinkRun {
         bridge = Bridge(screen: screen, domain: domain, asker: asker, clock: clock, trace: trace)
         host = BiometricHost(machine: machine, secrets: secrets, generations: generations, environment: bridge)
         bridge.run = self
-        bridge.link = makeLink { [weak self] event in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.linkEvent(event) } }
+        // The connection reports on its own queue: its events reach the main thread in batches, bounded.
+        let inbox = BiometricEventInbox { [weak self] events in
+            MainActor.assumeIsolated {
+                for event in events { self?.linkEvent(event) }
+            }
         }
+        bridge.link = makeLink { inbox.post($0) }
     }
 
     // MARK: The run
@@ -221,6 +228,8 @@ public final class BiometricLinkRun {
         private let domain: any BiometricDomainReading
         private let clock: () -> Int64
         private let tracer: (String) -> Void
+        private var traceLimit = BiometricTraceLimit(
+            lines: BiometricLinkRun.traceLinesPerSecond, windowMilliseconds: 1_000)
 
         init(
             screen: any BiometricScreen, domain: any BiometricDomainReading, asker: any BiometricDeviceAsking,
@@ -255,6 +264,12 @@ public final class BiometricLinkRun {
         func checkResolved(serial: Int, _ end: BiometricCheckEnd) { run?.checkResolved(serial: serial, end) }
         func abandonCheck() { asker.abandon() }
         func linkLost() { screen?.linkLost() }
-        func trace(_ line: String) { tracer(line) }
+        func trace(_ line: String) {
+            switch traceLimit.admit(at: clock()) {
+            case .line: tracer(line)
+            case .limited: tracer("the rest of this second's lines are left out")
+            case .left: break
+            }
+        }
     }
 }

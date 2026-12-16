@@ -20,7 +20,7 @@ import Foundation
 /// wait (the app uses 250 ms). While the guest is paused (`setPaused`) neither
 /// deadline runs, and each starts again with its whole time when the guest does.
 public final class BiometricStream: @unchecked Sendable {
-    public enum Event: Sendable {
+    public enum Event: Equatable, Sendable {
         /// The connection was made.
         case opened
         /// The attempt failed: the sensor is not there (yet).
