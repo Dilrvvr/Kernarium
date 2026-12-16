@@ -17,9 +17,10 @@ public enum WaveformMatch {
     public static let block = 1024
     /// The largest shift between two renders of one voice, in frames: one block.
     public static let maxLag = block
-    /// How far two renders of one voice may differ in length, in frames: a block cut off the end of one, and a shift
-    /// of a little of another.
-    public static let lengthSlack = 1100
+    /// How far two renders of one voice may differ in length, in frames: the whole shift between them and the part
+    /// of a block that the end of the render is cut short by (a render ends on a block boundary, so the cut is up to
+    /// a block less one frame, and it adds to a lead that is up to a block).
+    public static let lengthSlack = maxLag + block
     /// The correlation that two renders of one voice reach and two voices do not.
     public static let threshold = 0.999
 

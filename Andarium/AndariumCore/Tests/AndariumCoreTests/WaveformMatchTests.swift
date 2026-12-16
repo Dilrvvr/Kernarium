@@ -79,6 +79,18 @@ struct WaveformMatchTests {
         #expect(WaveformMatch.matches(fainter, voice))
     }
 
+    @Test(arguments: [(91, 1023), (198, 1023), (512, 1023), (1024, 1023), (91, 1009), (91, 1010), (1024, 1)])
+    func aLeadAndTheCutAtTheEndOfARenderAddUpWithinTheSlack(lead: Int, cut: Int) {
+        // The render leads the plain one by `lead` frames and ends at a block boundary, up to a block less one short
+        // of it: the two differ in length by up to `lead + cut`, which is no reason to compare them any less.
+        let voice = Self.noise(7, count: 8000)
+        let render = Array(voice.dropFirst(lead).dropLast(cut))
+        #expect(abs(render.count - voice.count) <= WaveformMatch.lengthSlack)
+        #expect(WaveformMatch.matches(render, voice), "lead \(lead), cut \(cut)")
+        #expect(WaveformMatch.matches(voice, render), "lead \(lead), cut \(cut)")
+        #expect(WaveformMatch.matches(Self.quiet(render, at: -44), voice), "quiet, lead \(lead), cut \(cut)")
+    }
+
     @Test func theShiftIsInFramesWhateverTheRate() {
         // 4 ms is 66 frames at 16 kHz, 91 at 22.05 kHz, 98 at 24 kHz and 198 at 48 kHz.
         for (rate, frames) in [(16_000, 66), (22_050, 91), (24_000, 98), (48_000, 198)] {
