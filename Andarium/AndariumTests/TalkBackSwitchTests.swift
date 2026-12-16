@@ -613,7 +613,7 @@ struct TalkBackSwitchTests {
     }
 
     /// What a run's start tells VoiceOver: the sentence that says what the run
-    /// is and where the side keys are goes as an announcement of its own (as the
+    /// is and where its keys are (the key bar, with VoiceOver on) goes as an announcement of its own (as the
     /// argument of the screen change it is not spoken; its priority is the
     /// model's `runStartAnnouncer`, which a test replaces), and the display's
     /// direct-touch element takes VoiceOver's focus only once it has been spoken.
@@ -624,15 +624,17 @@ struct TalkBackSwitchTests {
             spoken.lines.append(text)
             spoken.finish = finished
         }
+        // VoiceOver runs and there is no fold: the run has the key bar, and the sentence says where it is.
+        #expect(model.keyBarApplies)
         model.announceRunStart(.running(.normal))
-        #expect(spoken.lines == [try #require(RootView.spoken(.running(.normal)))])
+        #expect(spoken.lines == [try #require(RootView.spoken(.running(.normal), keyBar: true))])
         #expect(model.session.reader.runStartAnnouncing)
         #expect(!model.displayMayTakeFocus)
         spoken.finish?(false)
         #expect(!model.session.reader.runStartAnnouncing)
         #expect(model.displayMayTakeFocus)
         model.announceRunStart(.running(.recovery))
-        #expect(spoken.lines.last == RootView.spoken(.running(.recovery)))
+        #expect(spoken.lines.last == RootView.spoken(.running(.recovery), keyBar: true))
         #expect(spoken.lines.count == 2)
     }
 

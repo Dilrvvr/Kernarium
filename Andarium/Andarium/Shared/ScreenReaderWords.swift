@@ -87,6 +87,7 @@ nonisolated enum ScreenReaderWords {
         switch edge {
         case .right: String(localized: "To come back to VoiceOver, touch the side keys on the right edge.")
         case .left: String(localized: "To come back to VoiceOver, touch the side keys on the left edge.")
+        case .bottom: String(localized: "To come back to VoiceOver, touch the keys at the bottom of the screen.")
         case nil: String(localized: "To come back to VoiceOver, touch the side keys.")
         }
     }
@@ -107,6 +108,13 @@ nonisolated enum ScreenReaderWords {
     static var displayHintDirect: String { String(localized: "Touches go to Android.") }
     static var displayHintOff: String {
         String(localized: "Open Settings from the side keys to turn on Android\u{2019}s screen reader.")
+    }
+    /// The same hints where the key bar is up (`KeysEdge.bottom`).
+    static var displayHintOffKeyBar: String {
+        String(localized: "Open Settings from the keys at the bottom of the screen to turn on Android\u{2019}s screen reader.")
+    }
+    static var displayHintSetupKeyBar: String {
+        String(localized: "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.")
     }
     /// While Android's setup wizard runs and no screen reader is on.
     static var displayHintSetup: String {
@@ -136,6 +144,8 @@ nonisolated enum ScreenReaderWords {
         guard let state = reader.state else { return nil }
         if state.isOn { return sentences(displayHintDirect, wayBack(edge)) }
         guard state.isInstalled else { return nil }
-        return state.bootCompleted && !state.setupComplete ? displayHintSetup : displayHintOff
+        let setup = state.bootCompleted && !state.setupComplete
+        if edge == .bottom { return setup ? displayHintSetupKeyBar : displayHintOffKeyBar }
+        return setup ? displayHintSetup : displayHintOff
     }
 }

@@ -377,6 +377,7 @@ struct SnapshotStore: Sendable {
             // record of the walk the guest owes says so before it is in place.
             try PartialSweepLedger.markOwed(in: locations.directory)
             try io.rename(dataTemporary, files.data)
+            forgetSpeechUse()
         } catch {
             try? io.remove(dataTemporary)
             try? io.remove(restoreURL)
@@ -398,12 +399,17 @@ struct SnapshotStore: Sendable {
         try io.flush(dataTemporary)
     }
 
+    /// The data of an older copy is in place: a pairing of Android's speech engine in the data it replaced says
+    /// nothing about this one (`InstanceFiles.speechUsedMarker`).
+    private func forgetSpeechUse() { try? io.remove(files.speechUsed) }
+
     /// The clone renamed over `data.img`, for a roll-forward.
     private func replaceData(of id: SnapshotID) throws {
         do {
             try stageData(of: id)
             try PartialSweepLedger.markOwed(in: locations.directory)
             try io.rename(dataTemporary, files.data)
+            forgetSpeechUse()
         } catch {
             try? io.remove(dataTemporary)
             throw error

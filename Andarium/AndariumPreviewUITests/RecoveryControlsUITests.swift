@@ -187,10 +187,9 @@ final class RecoveryControlsUITests: XCTestCase {
     /// The switch, Access, and the one line for the access chosen, in that order down the page.
     @MainActor
     private func checkAdb(
-        _ screen: String, switchOn: Bool, line: String, arguments: [String] = [], listsAll: Bool = true,
-        file: StaticString = #filePath, at: UInt = #line
+        _ screen: String, switchOn: Bool, line: String, file: StaticString = #filePath, at: UInt = #line
     ) {
-        let app = launch(screen, arguments)
+        let app = launch(screen)
         let toggle = app.switches["ADB over network"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 20), "\(screen) has no ADB switch", file: file, line: at)
         XCTAssertEqual(toggle.value as? String, switchOn ? "1" : "0", file: file, line: at)
@@ -201,9 +200,6 @@ final class RecoveryControlsUITests: XCTestCase {
         XCTAssertEqual(who.label, line, file: file, line: at)
         XCTAssertLessThan(toggle.frame.minY, access.frame.minY, "Access is above the switch", file: file, line: at)
         XCTAssertLessThan(access.frame.minY, who.frame.minY, "the line is above Access", file: file, line: at)
-        // A list draws only the rows near the screen: at the largest text size the commands and the footer
-        // are below it.
-        guard listsAll else { return }
         let footer = "ADB over network turns off when Recovery restarts or stops."
         XCTAssertEqual(app.staticTexts[footer].exists, switchOn, "the footer is wrong while \(switchOn ? "on" : "off")", file: file, line: at)
         XCTAssertEqual(
@@ -232,13 +228,6 @@ final class RecoveryControlsUITests: XCTestCase {
         let app = XCUIApplication()
         XCTAssertTrue(app.staticTexts["On a computer on the same network, run:"].exists)
         XCTAssertFalse(app.staticTexts["Over USB from a computer, run:"].exists)
-    }
-
-    @MainActor func testAdbLinesWrapAtTheLargestTextSize() {
-        checkAdb(
-            "recovery-settings-adb-local", switchOn: true, line: networkLine, arguments: Self.largestText, listsAll: false)
-        let who = element("settings-recovery-adb-who", in: XCUIApplication())
-        XCTAssertGreaterThan(who.frame.height, 60, "the line did not wrap at the largest text size")
     }
 
     // MARK: Commands to type
@@ -283,9 +272,53 @@ final class RecoveryControlsUITests: XCTestCase {
         checkCommands(Self.largestOrdinaryText, shorterThan: 100, "is on more than two lines")
     }
 
-    /// At the largest accessibility size a target too wide for its line shrinks: it does not break
-    /// inside the address, which would make a third line.
-    @MainActor func testACommandHasAtMostTwoLinesAtTheLargestTextSize() {
-        checkCommands(Self.largestText, shorterThan: 180, "is on more than two lines")
+    /// The width in points of the dark ink in a picture of `element`: the text of a command, which its
+    /// frame holds alone, on the pale row.
+    @MainActor
+    private func inkWidth(of element: XCUIElement) -> CGFloat? {
+        let picture = element.screenshot().image
+        guard let image = picture.cgImage, image.width > 0, image.height > 0 else { return nil }
+        let width = image.width
+        let height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard
+            let context = CGContext(
+                data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        func brightness(_ x: Int, _ y: Int) -> Int {
+            let at = (y * width + x) * 4
+            return (Int(pixels[at]) * 299 + Int(pixels[at + 1]) * 587 + Int(pixels[at + 2]) * 114) / 1000
+        }
+        // The corner is the row's own colour: padding above the text, and the line's end beyond it.
+        let background = brightness(width - 1, 0)
+        let inked = (0..<width).filter { x in (0..<height).contains { abs(brightness(x, $0) - background) > 90 } }
+        guard let first = inked.first, let last = inked.last else { return nil }
+        return CGFloat(last - first + 1) / picture.scale
+    }
+
+    /// Every command is in the one smaller size, whichever commands the screen shows and whether or not
+    /// they would fit in the larger: a letter of the smaller size is 7.8 pt wide at the default text size,
+    /// of the larger one 9.6 pt.
+    @MainActor func testEveryCommandIsInTheSmallerSizeAtTheDefaultTextSize() {
+        for screen in commandScreens + ["settings-adb-no-address"] {
+            let app = launch(screen)
+            XCTAssertTrue(
+                app.staticTexts["In an app on this device, run:"].waitForExistence(timeout: 20), "\(screen) shows no commands")
+            let predicate = NSPredicate(format: "label BEGINSWITH 'adb connect' OR label BEGINSWITH 'iproxy'")
+            let rows = app.staticTexts.matching(predicate).allElementsBoundByIndex
+            XCTAssertFalse(rows.isEmpty, "\(screen) shows no command")
+            for row in rows {
+                guard let ink = inkWidth(of: row) else {
+                    XCTFail("\(screen): no picture of `\(row.label)`")
+                    continue
+                }
+                let letter = ink / CGFloat(row.label.count)
+                XCTAssertLessThan(letter, 8.6, "\(screen): `\(row.label)` is not in the smaller size (\(letter) pt a letter)")
+                XCTAssertGreaterThan(letter, 6.5, "\(screen): `\(row.label)` is smaller than the smaller size (\(letter) pt a letter)")
+            }
+            app.terminate()
+        }
     }
 }

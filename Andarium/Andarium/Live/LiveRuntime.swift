@@ -206,7 +206,11 @@ final class LiveRuntime: RuntimeDriver {
     var clipboardOffered = false
     var speechOffered = false
     private(set) var speech: SpeechBridge?
-    var makeSpeech: @MainActor () -> SpeechBridge = { SpeechBridge(work: SpeechBridge.processResources) }
+    var makeSpeech: @MainActor () -> SpeechBridge = {
+        SpeechBridge(
+            work: SpeechBridge.processResources, startupTags: SpeechBridge.startupVoiceTags,
+            follow: .live)
+    }
     private var speechCheck: SpeechCheckRunner?
     private var speechDefaultWriter: SpeechDefaultWriter?
     private var speechDefaultWriteTask: Task<Void, Never>?
@@ -2135,6 +2139,7 @@ final class LiveRuntime: RuntimeDriver {
         guard speechOffered else { return }
         let bridge = makeSpeech()
         speech = bridge
+        bridge.attach(hint: SpeechUseHint(files: InstanceFiles(directory: storage.locations.directory)))
         bridge.setAskable(pause.guestCanBeAsked)
         bridge.guestWillStart()
     }

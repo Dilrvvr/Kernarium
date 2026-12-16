@@ -430,7 +430,7 @@ extension AppModel {
     /// for the sentence: VoiceOver does not speak it.
     func announceRunStart(_ phase: Phase) {
         VoiceOver.screenChanged()
-        guard let words = RootView.spoken(phase), voiceOverRunning() else { return }
+        guard let words = RootView.spoken(phase, keyBar: keyBarApplies), voiceOverRunning() else { return }
         let current = session
         let reader = current.reader
         reader.runStartGeneration += 1

@@ -338,14 +338,21 @@ public enum GuestEdges {
     /// and the corners the guest meets, never a housing; option 3 takes the
     /// window, with the housing, the strip and the corners. Option 1 takes
     /// nothing.
-    public static func outcome(for reading: ScreenReading, bottomDeferred: Bool, area: ScreenArea) -> Outcome {
+    ///
+    /// `keyBar` is the key bar's room (`KeyBar`): the guest gives way to it, so the
+    /// rectangle ends above the bar and the shape Android is told has no strip and no
+    /// corner at the bottom edge the guest no longer meets. A folding display's plan
+    /// places its own pieces and is left alone.
+    public static func outcome(
+        for reading: ScreenReading, bottomDeferred: Bool, area: ScreenArea, keyBar: Bool = false
+    ) -> Outcome {
         guard area != .safeArea, isOffered(reading) else { return .notOffered }
         guard reading.isSettled, let corners = reading.corners else { return .unsettled }
         let window = reading.window
         let pose = reading.pose
         let top: EdgesShape.Top?
         var whole: CGRect
-        let safe: CGRect
+        var safe: CGRect
         var controls = reading.safeArea
         var hud = controls
         if let fold = reading.fold, pose.folds {
@@ -384,6 +391,11 @@ public enum GuestEdges {
             top = nil
             safe = reading.safeArea
             whole = bottomArea(for: reading, bottomDeferred: bottomDeferred)
+        }
+        if keyBar, !pose.folds {
+            let pad = reading.device == .pad
+            whole = KeyBar.guest(whole, safeArea: reading.safeArea, pad: pad)
+            safe = KeyBar.guest(safe, safeArea: reading.safeArea, pad: pad)
         }
         let shape = shape(reading, corners: corners, guest: whole, top: top, bottomDeferred: bottomDeferred, area: area)
         // A phone that is not folding, whose guest has the whole display and is told its housing: the capsule hangs
@@ -557,11 +569,11 @@ extension GuestEdges {
     /// tells nothing is `off`.
     public static func need(
         for reading: ScreenReading, bottomDeferred: Bool, area: ScreenArea, pixelsPerPoint: Double,
-        previous: EdgesShape? = nil
+        previous: EdgesShape? = nil, keyBar: Bool = false
     ) -> EdgesNeed? {
         let displayClass = reading.edgesClass(bottomDeferred: bottomDeferred, area: area)
         guard area != .safeArea else { return EdgesNeed(payload: .off, displayClass: displayClass, layout: nil) }
-        switch outcome(for: reading, bottomDeferred: bottomDeferred, area: area) {
+        switch outcome(for: reading, bottomDeferred: bottomDeferred, area: area, keyBar: keyBar) {
         case .notOffered:
             return EdgesNeed(payload: .off, displayClass: displayClass, layout: nil)
         case .unsettled:
