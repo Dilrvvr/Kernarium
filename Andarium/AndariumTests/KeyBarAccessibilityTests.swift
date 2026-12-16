@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import AndariumCore
+import AndariumCoreTestSupport
 import SwiftUI
 import Testing
 import UIKit
@@ -28,10 +29,10 @@ struct KeyBarAccessibilityTests {
 
     /// The bar's elements, in tree order, once SwiftUI has published them; nil if it never does.
     private func elements(
-        recovery: Bool, log: Log, volume: KeyBarVolume? = nil, in lease: HostWindow.Lease
+        recovery: Bool, log: Log, volume: KeyBarVolume? = nil, model: AppModel? = nil, in lease: HostWindow.Lease
     ) async -> [NSObject]? {
         let bar = SideKeysBar(recovery: recovery, actions: actions(log), volume: volume).frame(width: 390, height: 300)
-        let controller = UIHostingController(rootView: bar)
+        let controller = UIHostingController(rootView: AnyView(model.map { AnyView(bar.environment($0)) } ?? AnyView(bar)))
         lease.window.rootViewController = controller
         controller.view.layoutIfNeeded()
         let expected = KeyBar.keys(recovery: recovery).count
@@ -302,5 +303,70 @@ struct KeyBarAccessibilityTests {
         let read = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(3.0 / 15) }
         #expect(read, "Volume says \(value(of: volume)) after a landing, with Android at 3 of 15")
         #expect(spoken.events == [.changed(VolumeLevel(level: 3, maximum: 15))])
+    }
+
+    // MARK: The bar tells the model where VoiceOver landed
+
+    private func model() -> AppModel {
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 40_000_000_000)
+        let system = SystemInfo(
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1")
+        return AppModel(
+            guest: Guest.fresh(on: host), host: host, system: system, capabilities: .device,
+            createRequirementBytes: 1)
+    }
+
+    @Test func theLandingsTheBarSeesAreTheModelsAndNoOtherElementMovesTheFocusRequest() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = model()
+        final class Asked { var elements: [AnyObject] = [] }
+        let asked = Asked()
+        model.settingsKeyFocuser = { asked.elements.append($0) }
+        guard let found = await elements(recovery: false, log: Log(), model: model, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label }),
+            let settings = found.first(where: { $0.accessibilityLabel == KeyBar.Key.settings.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        // The landing on Volume is the model's, and so is the one on another key, which ends it.
+        land(on: volume)
+        #expect(model.session.keyBarFocusOnVolume)
+        land(on: settings)
+        #expect(!model.session.keyBarFocusOnVolume)
+        #expect(model.session.keyBarSettingsKey === settings)
+        // Settings closed over the bar: the request is made; the system's focus on Android's screen
+        // afterwards, which the bar sees as it sees every landing, is answered with another.
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        let display = NSObject()
+        display.accessibilityLabel = ScreenReaderWords.displayLabel
+        land(on: display)
+        #expect(asked.elements.count == 1)
+        #expect(asked.elements.first === settings, "the element the notice of the person's own landing named")
+        // The person's own landing on another key ends it.
+        land(on: volume)
+        land(on: display)
+        #expect(asked.elements.count == 1)
+    }
+
+    @Test func aSwipeOnVolumeIsMadeOnTheKeyWhereverTheLastLandingWas() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let android = Android()
+        let channel = KeyBarVolume { command, _ in try await android.run(command) }
+        let model = model()
+        guard let found = await elements(recovery: false, log: Log(), volume: channel, model: model, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        #expect(!model.session.keyBarFocusOnVolume)
+        volume.accessibilityIncrement()
+        #expect(model.session.keyBarFocusOnVolume)
     }
 }

@@ -137,12 +137,18 @@ final class SessionState {
     @ObservationIgnored var keyBarVolume: KeyBarVolume?
     /// The navigation exchange under way for the bar.
     @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
-    /// How many times the bar was asked to take VoiceOver's focus to its Settings key, as Settings
-    /// closed over it (`AppModel.returnFocusToSettingsKey`).
+    /// How many times the bar's focus state was asked to take VoiceOver's focus to its Settings key, as
+    /// Settings closed over it, where no element of the key was known to ask for (`AppModel.settingsDismissed`).
     var keyBarSettingsFocusRequests = 0
     /// The sentence that says what the keys are now, which the bar's coming up in this run owes the person,
     /// held while an alert is up (`AppModel.followVoiceOver`).
     @ObservationIgnored var keyBarSentenceWaiting: String?
+    /// The Settings key's element, as VoiceOver's notice of the person's landing on it named it, which the
+    /// request to take the focus back to it posts (`AppModel.voiceOverLanded`).
+    @ObservationIgnored weak var keyBarSettingsKey: AnyObject?
+    /// VoiceOver's focus is on the Volume key, by its own notice of where it landed or by an adjustment
+    /// made there: a level read as it landed is said only meanwhile.
+    @ObservationIgnored var keyBarFocusOnVolume = false
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -1269,7 +1275,14 @@ final class AppModel {
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false {
-        didSet { if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false } }
+        didSet {
+            if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false }
+            if sessionSettingsOpen, !oldValue {
+                displayCovered()
+            } else if oldValue, !sessionSettingsOpen {
+                settingsClosing()
+            }
+        }
     }
     /// The share sheet of a bug report is up over the session.
     var shareSheetUp = false
@@ -1421,12 +1434,10 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
-    /// The element VoiceOver's focus is on, if it says; a test answers for it.
-    @ObservationIgnored var voiceOverFocusedElement: @MainActor () -> Any? = {
-        UIAccessibility.focusedElement(using: .notificationVoiceOver)
+    /// Moves VoiceOver's focus to an element it has focused before; a test collects the asks.
+    @ObservationIgnored var settingsKeyFocuser: @MainActor (AnyObject) -> Void = {
+        UIAccessibility.post(notification: .layoutChanged, argument: $0)
     }
-    /// How long after asking for VoiceOver's focus on the Settings key the model looks where it is.
-    @ObservationIgnored var settingsFocusCheck: Duration = .milliseconds(600)
     /// VoiceOver's state as the root last read it, which views and the guest's area
     /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
     var voiceOverIsOn = false

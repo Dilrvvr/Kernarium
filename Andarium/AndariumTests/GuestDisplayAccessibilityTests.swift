@@ -113,6 +113,73 @@ struct GuestDisplayAccessibilityTests {
         #expect(view.accessibilityElements?.count == 1)
     }
 
+    // MARK: Where VoiceOver's focus goes
+
+    /// A display in a window, so that it may take VoiceOver's focus, with the posts it makes collected.
+    private func displayInAWindow(posts: Posts) -> GuestMetalView {
+        let view = display()
+        view.postsScreenChange = { posts.elements.append($0) }
+        view.voiceOverRunning = { true }
+        let window = UIWindow(frame: view.frame)
+        window.addSubview(view)
+        posts.window = window
+        return view
+    }
+
+    /// What a display has posted, and the window that holds it.
+    @MainActor private final class Posts {
+        var elements: [Any] = []
+        var window: UIWindow?
+    }
+
+    @Test func theElementTakesVoiceOversFocusAsItAppearsAndAsTheCoverGoes() throws {
+        let posts = Posts()
+        let view = displayInAWindow(posts: posts)
+        view.applyAccessibility(direct(false))
+        #expect(posts.elements.isEmpty, "covered: no focus")
+        view.applyAccessibility(direct(true))
+        #expect(posts.elements.count == 1)
+        view.applyAccessibility(direct(true))
+        #expect(posts.elements.count == 1, "once for each time the cover goes")
+        view.applyAccessibility(direct(false))
+        view.applyAccessibility(direct(true))
+        #expect(posts.elements.count == 2)
+    }
+
+    @Test func aDisplayWhoseFocusIsKeptElsewhereDoesNotTakeItAsItAppearsOrAsTheCoverGoes() throws {
+        let posts = Posts()
+        let view = displayInAWindow(posts: posts)
+        var kept = direct(true)
+        kept.focusKept = true
+        view.applyAccessibility(kept)
+        #expect(posts.elements.isEmpty, "the element appears while the focus is kept")
+        view.applyAccessibility(direct(false))
+        view.applyAccessibility(kept)
+        #expect(posts.elements.isEmpty, "the cover goes while the focus is kept")
+    }
+
+    @Test func theEndOfWhatKeepsTheFocusElsewhereIsNoMomentForTheDisplayToTakeIt() throws {
+        let posts = Posts()
+        let view = displayInAWindow(posts: posts)
+        var kept = direct(true)
+        kept.focusKept = true
+        view.applyAccessibility(kept)
+        view.applyAccessibility(direct(true))
+        #expect(posts.elements.isEmpty, "the person's own landing ended it; the focus is theirs")
+        // The next time something covers the display and goes, it takes the focus as it always did.
+        view.applyAccessibility(direct(false))
+        view.applyAccessibility(direct(true))
+        #expect(posts.elements.count == 1)
+    }
+
+    @Test func theElementThatAppearsAfterTheFocusWasKeptTakesItWhereItWasNotKept() throws {
+        let posts = Posts()
+        let view = displayInAWindow(posts: posts)
+        view.applyAccessibility(words)
+        view.applyAccessibility(direct(true))
+        #expect(posts.elements.count == 1)
+    }
+
     @Test func activatingTheElementSendsTheGuestNoTouch() throws {
         let view = display()
         view.applyAccessibility(direct())

@@ -810,9 +810,9 @@ struct TalkBackSwitchTests {
         model.session.reader.card = .ask
         #expect(!model.displayMayTakeFocus)
         model.session.reader.card = nil
-        let reader = model.settingsOpened()
+        model.sessionSettingsOpen = true
         #expect(!model.displayMayTakeFocus)
-        model.settingsClosed(reader)
+        model.sessionSettingsOpen = false
         #expect(model.displayMayTakeFocus)
         model.alert = AppAlert(title: "A", message: "B")
         #expect(!model.displayMayTakeFocus)
@@ -938,16 +938,14 @@ struct TalkBackSwitchTests {
 
     // MARK: Settings closes over the key bar
 
-    /// A run with VoiceOver on, so that the key bar shows, and Android's screen reader as given.
-    private func withTheBar(
-        talkBackOn: Bool, focused: (@MainActor () -> Any?)? = nil
-    ) async throws -> (AppModel, StubDriver) {
+    /// A run with VoiceOver on, so that the key bar shows, and Android's screen reader as given. The asks
+    /// to move VoiceOver's focus to the Settings key are collected in `asked`.
+    private func withTheBar(talkBackOn: Bool) async throws -> (AppModel, StubDriver) {
         let (model, driver) = started(
             voiceOver: true, guestState: reading(talkBackOn ? [talkBack] : []), interval: .milliseconds(20))
         model.announcer = { _, _, _ in }
         // The sentence of the bar's coming up is spoken at once: its hold is not what these tests are about.
         model.runStartAnnouncer = { _, finished in finished(true) }
-        if let focused { model.voiceOverFocusedElement = focused }
         model.followVoiceOver()
         try await settle { model.session.reader.state != nil }
         // Where it is off, the person has answered the card that asks about it with Not Now.
@@ -955,103 +953,383 @@ struct TalkBackSwitchTests {
         return (model, driver)
     }
 
-    /// Settings is opened by the bar's key and closes by whichever way: the sheet's task is cancelled.
-    private func openAndCloseSettings(_ model: AppModel) async {
+    /// The elements VoiceOver's notices of landings name, as the phone's report them: by their names.
+    private final class Elements {
+        let settings = Elements.element(KeyBar.Key.settings.label)
+        let volume = Elements.element(KeyBar.Key.volume.label)
+        let power = Elements.element(KeyBar.Key.power.label)
+        let display = Elements.element(ScreenReaderWords.displayLabel)
+
+        static func element(_ label: String) -> NSObject {
+            let element = NSObject()
+            element.accessibilityLabel = label
+            return element
+        }
+    }
+
+    /// What the model asked VoiceOver to focus.
+    private final class Asked {
+        var elements: [AnyObject] = []
+    }
+
+    private func collectAsks(of model: AppModel) -> Asked {
+        let asked = Asked()
+        model.settingsKeyFocuser = { asked.elements.append($0) }
+        return asked
+    }
+
+    /// Settings is opened by the bar's key: VoiceOver lands on the key as it is pressed, the sheet comes
+    /// and its task watches the guest.
+    private func openSettings(_ model: AppModel, from elements: Elements) async -> Task<Void, Never> {
+        model.voiceOverLanded(on: elements.settings)
+        model.sessionSettingsOpen = true
         let watcher = Task { await model.watchSettings() }
         while model.session.reader.settingsOpen == 0 { await Task.yield() }
+        return watcher
+    }
+
+    /// The sheet starts to go, however it closes: its flag goes and its task is cancelled.
+    private func closeSettings(_ model: AppModel, _ watcher: Task<Void, Never>) async {
+        model.sessionSettingsOpen = false
         watcher.cancel()
         await watcher.value
+    }
+
+    /// The whole of a close: the sheet goes and is gone.
+    private func openAndCloseSettings(_ model: AppModel, _ elements: Elements) async {
+        let watcher = await openSettings(model, from: elements)
+        await closeSettings(model, watcher)
+        model.settingsDismissed()
     }
 
     @Test func settingsClosingOverTheBarAsksForTheSettingsKeyWithOrWithoutTalkBack() async throws {
         for talkBackOn in [true, false] {
             let (model, _) = try await withTheBar(talkBackOn: talkBackOn)
+            let asked = collectAsks(of: model)
+            let elements = Elements()
             #expect(model.keyBarShown)
-            #expect(model.session.keyBarSettingsFocusRequests == 0)
-            await openAndCloseSettings(model)
-            #expect(model.session.keyBarSettingsFocusRequests == 1, "TalkBack on: \(talkBackOn)")
-            await openAndCloseSettings(model)
-            #expect(model.session.keyBarSettingsFocusRequests == 2, "TalkBack on: \(talkBackOn)")
+            await openAndCloseSettings(model, elements)
+            #expect(asked.elements.count == 1, "TalkBack on: \(talkBackOn)")
+            #expect(asked.elements.first === elements.settings, "the key's own element is asked for")
+            // VoiceOver lands there: the request is done and the display is free again.
+            model.voiceOverLanded(on: elements.settings)
+            #expect(!model.session.reader.focusKeptOnKeyBar)
+            await openAndCloseSettings(model, elements)
+            #expect(asked.elements.count == 2, "TalkBack on: \(talkBackOn)")
         }
     }
 
+    /// The request is made as the sheet is gone and not when the sheet's task ends, which waits for the
+    /// guest's answers, and not after a time: it needs neither.
+    @Test func theRequestComesWithTheSheetsDismissalAndNotWithTheEndOfItsTask() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let asked = collectAsks(of: model)
+        let elements = Elements()
+        let watcher = await openSettings(model, from: elements)
+        #expect(asked.elements.isEmpty)
+        model.sessionSettingsOpen = false
+        #expect(asked.elements.isEmpty, "the sheet is still going")
+        #expect(model.session.reader.focusKeptOnKeyBar)
+        // The display is uncovered with the sheet, whatever the task is still doing, so that the hold is in
+        // place before it can take the focus.
+        #expect(model.session.reader.settingsOpen == 1, "the task has not ended")
+        #expect(model.displayUncovered)
+        model.settingsDismissed()
+        #expect(asked.elements.count == 1)
+        watcher.cancel()
+        await watcher.value
+        #expect(asked.elements.count == 1, "its end asks for nothing")
+    }
+
+    /// The sheet has an element of the key's name too (its title): landing on it is not landing on the key.
+    @Test func anElementOfTheSheetNamedSettingsIsNotTakenForTheBarsKey() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let asked = collectAsks(of: model)
+        let elements = Elements()
+        let title = Elements.element(KeyBar.Key.settings.label)
+        let watcher = await openSettings(model, from: elements)
+        model.voiceOverLanded(on: title)
+        await closeSettings(model, watcher)
+        model.settingsDismissed()
+        #expect(asked.elements.count == 1)
+        #expect(asked.elements.first === elements.settings)
+    }
+
+    @Test func theKeyIsAskedForAgainOnlyWhereVoiceOverLandedOnTheDisplayAndAtMostThreeTimes() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let asked = collectAsks(of: model)
+        let elements = Elements()
+        await openAndCloseSettings(model, elements)
+        #expect(asked.elements.count == 1)
+        // The system's own landing, on Android's screen, came after the request.
+        model.voiceOverLanded(on: elements.display)
+        #expect(asked.elements.count == 2)
+        model.voiceOverLanded(on: elements.display)
+        #expect(asked.elements.count == 3)
+        model.voiceOverLanded(on: elements.display)
+        #expect(asked.elements.count == 3, "the third ask is the last")
+        #expect(!model.session.reader.focusKeptOnKeyBar)
+    }
+
+    /// A person who flicks away at once, or touches elsewhere, is not pulled back: any landing that is not
+    /// the display's ends the request, and nothing asks again however long it takes.
+    @Test func aLandingElsewhereEndsTheRequestAndTheHoldAndIsNotAnswered() async throws {
+        for landing in [\.power, \.volume, \.settings] as [KeyPath<Elements, NSObject>] {
+            let (model, _) = try await withTheBar(talkBackOn: true)
+            let asked = collectAsks(of: model)
+            let elements = Elements()
+            await openAndCloseSettings(model, elements)
+            #expect(asked.elements.count == 1)
+            #expect(model.session.reader.focusKeptOnKeyBar)
+            model.voiceOverLanded(on: elements[keyPath: landing])
+            #expect(!model.session.reader.focusKeptOnKeyBar)
+            #expect(model.displayMayTakeFocus)
+            // The system's own landing later, or the person's touch on Android's screen, is the person's.
+            model.voiceOverLanded(on: elements.display)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(asked.elements.count == 1, "\(landing)")
+        }
+    }
+
+    @Test func theLandingTheSystemMakesAsTheSheetGoesIsWaitedOutAndThenAnswered() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let asked = collectAsks(of: model)
+        let elements = Elements()
+        let watcher = await openSettings(model, from: elements)
+        model.sessionSettingsOpen = false
+        model.voiceOverLanded(on: elements.display)
+        #expect(asked.elements.isEmpty, "nothing is asked while the sheet is going")
+        #expect(model.session.reader.focusKeptOnKeyBar)
+        model.settingsDismissed()
+        #expect(asked.elements.count == 1)
+        watcher.cancel()
+        await watcher.value
+    }
+
+    @Test func whereTheKeyIsNotKnownYetTheBarsFocusStateIsAskedInstead() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let asked = collectAsks(of: model)
+        model.sessionSettingsOpen = true
+        let watcher = Task { await model.watchSettings() }
+        while model.session.reader.settingsOpen == 0 { await Task.yield() }
+        await closeSettings(model, watcher)
+        model.settingsDismissed()
+        #expect(asked.elements.isEmpty)
+        #expect(model.session.keyBarSettingsFocusRequests == 1)
+    }
+
     /// With Android's screen reader on, the display would take VoiceOver's focus as Settings goes, and
-    /// the person would land in Android's touch area; it waits instead, until something else covers it.
-    @Test func theDisplayDoesNotTakeTheFocusFromTheSettingsKeyUntilSomethingCoversIt() async throws {
+    /// the person would land in Android's touch area; it waits while the focus is being taken to the key.
+    @Test func theDisplayDoesNotTakeTheFocusFromTheSettingsKeyWhileItIsBeingTakenThere() async throws {
         let (model, _) = try await withTheBar(talkBackOn: true)
+        _ = collectAsks(of: model)
+        let elements = Elements()
         try await settle { model.session.reader.isOn }
         #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
-        await openAndCloseSettings(model)
-        #expect(GuestLayer.accessibility(of: model)?.takesFocus == false)
+        #expect(GuestLayer.accessibility(of: model)?.focusKept == false)
+        let watcher = await openSettings(model, from: elements)
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == false, "Settings covers it")
+        await closeSettings(model, watcher)
+        // The display is uncovered as the sheet goes, and not for the focus: it is kept.
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
+        #expect(GuestLayer.accessibility(of: model)?.focusKept == true)
         #expect(!model.displayMayTakeFocus)
-        // An alert comes and goes: the display takes the focus as it did before Settings.
+        model.settingsDismissed()
+        #expect(GuestLayer.accessibility(of: model)?.focusKept == true)
+        // The person's landing, wherever, ends it, and is no moment for the display to take the focus.
+        model.voiceOverLanded(on: elements.power)
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
+        #expect(GuestLayer.accessibility(of: model)?.focusKept == false)
+        #expect(model.displayMayTakeFocus)
+    }
+
+    /// An alert, a card or a busy screen takes the focus itself: the display takes it back as the cover
+    /// goes, as it did before Settings.
+    @Test func somethingThatCoversTheDisplayEndsTheHoldAndTheDisplayTakesTheFocusAsItGoes() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: true)
+        _ = collectAsks(of: model)
+        let elements = Elements()
+        try await settle { model.session.reader.isOn }
+        await openAndCloseSettings(model, elements)
+        #expect(model.session.reader.focusKeptOnKeyBar)
         model.alert = AppAlert(title: "A", message: "B")
+        #expect(!model.session.reader.focusKeptOnKeyBar)
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == false)
         model.alert = nil
         #expect(model.displayMayTakeFocus)
         #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
-        // The next closing holds it again, and opening Settings lets it go.
-        await openAndCloseSettings(model)
+        #expect(GuestLayer.accessibility(of: model)?.focusKept == false)
+        // Opening Settings again lets it go as well; the next close holds it again.
+        await openAndCloseSettings(model, elements)
         #expect(!model.displayMayTakeFocus)
         let reader = model.settingsOpened()
         #expect(!reader.focusKeptOnKeyBar)
         model.settingsClosed(reader)
-        #expect(reader.focusKeptOnKeyBar)
+    }
+
+    @Test func voiceOverGoingOffOrTheRunEndingEndsTheHold() async throws {
+        let elements = Elements()
+        let (off, _) = try await withTheBar(talkBackOn: true)
+        _ = collectAsks(of: off)
+        await openAndCloseSettings(off, elements)
+        #expect(off.session.reader.focusKeptOnKeyBar)
+        off.voiceOverRunning = { false }
+        off.followVoiceOver()
+        #expect(!off.session.reader.focusKeptOnKeyBar)
+        let (ended, _) = try await withTheBar(talkBackOn: true)
+        _ = collectAsks(of: ended)
+        await openAndCloseSettings(ended, elements)
+        #expect(ended.session.reader.focusKeptOnKeyBar)
+        ended.keyBarRunEnded()
+        #expect(!ended.session.reader.focusKeptOnKeyBar)
     }
 
     @Test func nothingIsAskedOfTheBarWhereItIsNotShownOrSomethingElseHasTheFocus() async throws {
+        let elements = Elements()
         // VoiceOver off: no bar.
         let (off, _) = started(voiceOver: false, guestState: reading([talkBack]))
+        let offAsks = collectAsks(of: off)
         off.followVoiceOver()
         #expect(!off.keyBarShown)
-        await openAndCloseSettings(off)
+        await openAndCloseSettings(off, elements)
+        #expect(offAsks.elements.isEmpty)
         #expect(off.session.keyBarSettingsFocusRequests == 0)
         #expect(!off.session.reader.focusKeptOnKeyBar)
         // The bar shows, and an alert, a card or a busy screen stands over the display as Settings goes.
         let (alerted, _) = try await withTheBar(talkBackOn: false)
-        let watcher = Task { await alerted.watchSettings() }
-        while alerted.session.reader.settingsOpen == 0 { await Task.yield() }
+        let alertedAsks = collectAsks(of: alerted)
+        let watcher = await openSettings(alerted, from: elements)
         alerted.alert = AppAlert(title: "A", message: "B")
-        watcher.cancel()
-        await watcher.value
-        #expect(alerted.session.keyBarSettingsFocusRequests == 0)
+        await closeSettings(alerted, watcher)
+        alerted.settingsDismissed()
+        #expect(alertedAsks.elements.isEmpty)
         #expect(!alerted.session.reader.focusKeptOnKeyBar)
         let (busy, _) = try await withTheBar(talkBackOn: false)
-        let busyWatcher = Task { await busy.watchSettings() }
-        while busy.session.reader.settingsOpen == 0 { await Task.yield() }
+        let busyAsks = collectAsks(of: busy)
+        let busyWatcher = await openSettings(busy, from: elements)
         busy.busy = BusyState(title: "Working", detail: "Detail", progress: 0)
-        busyWatcher.cancel()
-        await busyWatcher.value
-        #expect(busy.session.keyBarSettingsFocusRequests == 0)
+        await closeSettings(busy, busyWatcher)
+        busy.settingsDismissed()
+        #expect(busyAsks.elements.isEmpty)
         #expect(!busy.session.reader.focusKeptOnKeyBar)
-        // The card that asks about Android's screen reader rises as Settings goes and takes the focus.
+        // The card that asks about Android's screen reader rises as the task ends and takes the focus.
         let (asking, _) = try await withTheBar(talkBackOn: false)
+        let askingAsks = collectAsks(of: asking)
         asking.session.reader.declined = false
-        await openAndCloseSettings(asking)
+        await openAndCloseSettings(asking, elements)
         #expect(asking.session.reader.card == .ask)
-        #expect(asking.session.keyBarSettingsFocusRequests == 0)
+        #expect(!asking.session.reader.focusKeptOnKeyBar, "the card covers the display")
+        asking.settingsDismissed()
+        #expect(askingAsks.elements.count <= 1)
     }
 
-    /// The system hands the focus to the presenter's own element as a sheet goes; if it is not on the
-    /// Settings key a little after the request, the bar is asked once more, and no more.
-    @Test func theSettingsKeyIsAskedForAgainOnceWhereTheFocusWentElsewhere() async throws {
-        let stray = UIView()
-        let (model, _) = try await withTheBar(talkBackOn: false, focused: { stray })
-        model.settingsFocusCheck = .milliseconds(30)
-        await openAndCloseSettings(model)
-        #expect(model.session.keyBarSettingsFocusRequests == 1)
-        try await settle { model.session.keyBarSettingsFocusRequests == 2 }
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(model.session.keyBarSettingsFocusRequests == 2)
-        // Where the focus is on the key, it is not asked for again.
-        let key = UIView()
-        key.accessibilityLabel = KeyBar.Key.settings.label
-        #expect(KeyBarFocus.isSettingsKey(key))
-        #expect(!KeyBarFocus.isSettingsKey(stray))
-        let (kept, _) = try await withTheBar(talkBackOn: false, focused: { key })
-        kept.settingsFocusCheck = .milliseconds(30)
-        await openAndCloseSettings(kept)
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(kept.session.keyBarSettingsFocusRequests == 1)
+    /// The sheet's close with the run's sentence still being spoken asks nothing: its focus would cut it.
+    @Test func aCloseWhileTheRunsSentenceIsBeingSpokenAsksNothing() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let asked = collectAsks(of: model)
+        let elements = Elements()
+        let watcher = await openSettings(model, from: elements)
+        model.session.reader.runStartAnnouncing = true
+        await closeSettings(model, watcher)
+        model.settingsDismissed()
+        #expect(asked.elements.isEmpty)
+        #expect(!model.session.reader.focusKeptOnKeyBar)
+    }
+
+    /// After the person has moved the focus, Android's own screen reader coming on is told the way it was
+    /// before Settings: the display takes the focus as it appears (the hold ended with the landing).
+    @Test func afterTheHoldEndedTalkBackComingOnTakesTheFocusToTheDisplayAgain() async throws {
+        let (model, driver) = try await withTheBar(talkBackOn: false)
+        _ = collectAsks(of: model)
+        let elements = Elements()
+        await openAndCloseSettings(model, elements)
+        #expect(!model.displayMayTakeFocus)
+        model.voiceOverLanded(on: elements.settings)
+        driver.screenReaderState = reading([talkBack])
+        try await settle { model.session.reader.isOn }
+        #expect(model.displayMayTakeFocus)
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
+        #expect(GuestLayer.accessibility(of: model)?.focusKept == false)
+    }
+
+    // MARK: The Volume key's correction
+
+    /// Android's volume, which answers the key bar's read of it, after the answer is let go.
+    private actor LevelShell: GuestShell {
+        var level = 9
+        private(set) var holds = false
+        /// Android does not carry the steps out, and says so by the level it reads.
+        var ignoresSteps = false
+        func set(level: Int) { self.level = level }
+        func set(holds: Bool) { self.holds = holds }
+        func set(ignoresSteps: Bool) { self.ignoresSteps = ignoresSteps }
+        func run(_ command: String, limit: Duration) async throws -> GuestShellOutput {
+            while holds { try await Task.sleep(for: .milliseconds(5)) }
+            var text = ""
+            for part in command.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                if part.hasSuffix("RAISE"), !ignoresSteps { level = min(15, level + 1) }
+                if part.hasSuffix("LOWER"), !ignoresSteps { level = max(0, level - 1) }
+                if part == VolumeLevel.readCommand { text = "volume is \(level) in range [0..15]\n" }
+            }
+            return GuestShellOutput(text: text, exitCode: 0)
+        }
+    }
+
+    /// The real level is said after VoiceOver's own words for the key, and only while the focus is on the key:
+    /// on another it would be taken for that key's words.
+    @Test func aLevelReadAsVoiceOverLandedOnVolumeIsSaidOnlyWhileTheFocusIsStillThere() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: false)
+        let shell = LevelShell()
+        model.guestShellStandIn = shell
+        let said = listen(to: model)
+        let elements = Elements()
+        let volume = try #require(model.keyBarVolumeChannel())
+        // The first read, as the bar appears: the key's value carries it, and nothing is said.
+        volume.refresh()
+        try await settle { volume.shown?.level == 9 }
+        #expect(said.lines.isEmpty)
+        // Android's level changed; VoiceOver lands on Volume and the read is on its way when the focus moves on.
+        await shell.set(level: 3)
+        await shell.set(holds: true)
+        model.voiceOverLanded(on: elements.volume)
+        volume.refresh()
+        model.voiceOverLanded(on: elements.power)
+        await shell.set(holds: false)
+        try await settle { volume.shown?.level == 3 }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(said.lines.isEmpty, "the level is said of Power: \(said.lines)")
+        // Where the focus stays, the real level follows the key's own words.
+        await shell.set(level: 4)
+        model.voiceOverLanded(on: elements.volume)
+        volume.refresh()
+        try await settle { volume.shown?.level == 4 }
+        try await settle { !said.lines.isEmpty }
+        #expect(said.lines == [KeyBarWords.volumeValue(4.0 / 15)])
+        #expect(said.queued == [true])
+    }
+
+    /// A swipe is made on the key: where Android did not carry it out, the level it has is said, the key's
+    /// own value having been the one the swipe would have made.
+    @Test func theLevelThatAndroidKeptAfterASwipeIsSaidWhileTheFocusIsOnVolume() async throws {
+        for onVolume in [true, false] {
+            let (model, _) = try await withTheBar(talkBackOn: false)
+            let shell = LevelShell()
+            model.guestShellStandIn = shell
+            let said = listen(to: model)
+            let volume = try #require(model.keyBarVolumeChannel())
+            volume.refresh()
+            try await settle { volume.shown?.level == 9 }
+            said.lines.removeAll()
+            await shell.set(ignoresSteps: true)
+            model.session.keyBarFocusOnVolume = onVolume
+            volume.step(up: true)
+            if onVolume {
+                try await settle { !said.lines.isEmpty }
+            } else {
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            #expect(said.lines == (onVolume ? [KeyBarWords.volumeValue(9.0 / 15)] : []), "on Volume: \(onVolume)")
+        }
     }
 
     @Test func theDisplayAsksForFocusOnlyWhileTheScreenReaderIsOnAndNothingCoversIt() async throws {
