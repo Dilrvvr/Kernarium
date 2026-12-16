@@ -1240,6 +1240,25 @@ struct TalkBackSwitchTests {
         await watcher.value
     }
 
+    /// Only the display's landing is the system's, as the sheet goes; a landing on a key before the sheet is
+    /// gone is the person's, who needs nothing asked of the bar.
+    @Test func aLandingOnAKeyWhileTheSheetGoesIsThePersonsAndNothingIsAskedAfterIt() async throws {
+        for talkBackOn in [true, false] {
+            let (model, _) = try await withTheBar(talkBackOn: talkBackOn)
+            let clock = askClock(of: model)
+            let elements = Elements()
+            let watcher = await openSettings(model, from: elements)
+            await closeSettings(model, watcher)
+            model.voiceOverLanded(on: elements.volume)
+            #expect(model.session.reader.focusReturn.state == .idle, "TalkBack on: \(talkBackOn)")
+            #expect(!model.session.reader.focusKeptOnKeyBar)
+            model.settingsDismissed()
+            await letRun()
+            #expect(!model.session.reader.focusReturn.asking, "TalkBack on: \(talkBackOn)")
+            #expect(clock.limits.isEmpty, "TalkBack on: \(talkBackOn)")
+        }
+    }
+
     /// With Android's screen reader on, the display would take VoiceOver's focus as Settings goes, and
     /// the person would land in Android's touch area; it waits while the focus is being taken to the key.
     @Test func theDisplayDoesNotTakeTheFocusFromTheSettingsKeyWhileItIsBeingTakenThere() async throws {
