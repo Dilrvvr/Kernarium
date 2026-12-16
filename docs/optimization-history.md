@@ -596,20 +596,8 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Enable high-resolution timers on the mainline kernels | Accepted; Android already had them. One-millisecond sleeps became twice as accurate with host CPU neutral; the 100 Hz tick policy, not timer resolution, bounds host wakeups. |
 | Skip the idle exit's IPI pipe drain when the wait found the pipe empty | Accepted in narrow form. Skipping the drain when the wait reports the pipe unreadable removes an unnecessary `poll()`, while keeping the drain when a pending vector exists avoids leaving a stale byte that immediately wakes the next wait. |
 | Wait for idle with one `kevent()` per virtual CPU | Accepted. Folding the critical one-shot deadline timer into the idle `kevent()` (with CPU0's notification wake moved to a user event) replaced multi-call `pselect()` setup/teardown while preserving non-coalesced wake deadlines. |
-
-Reading the continuous Mach clock was expected to reduce timer-poll cost.
-Rejected after the cheaper read sped up signal and copy workloads while
-slowing a tight syscall loop on the JIT. That loss was G302's shared
-lifecycle lock, which the faster path reached more often. Compare
-whole-workload latency on both engines, including the slowest worker, when
-changing a hot clock read.
-
-Skipping timer-poll clock reads while a deadline was distant was expected
-to speed up syscall-heavy workloads. Rejected after the gate cut clock
-reads and sped up signal delivery and large cross-process reads but missed
-the required improvement on the tight syscall loop. Its multi-vCPU loss
-was also G302's lock. Measure syscall latency on both engines and at
-multiple vCPU counts when reducing work at a checkpoint.
+| Read the continuous Mach clock for the timer poll | Carried for the poll, the idle wait and IRQ dispatch only. The earlier form also served the guest's clocksource and scheduler clock; the guest has no NTP, so its time then ran at the host's unadjusted rate and drifted from the host's. A rate-unadjusted clock may drive only values the guest hands over as delays and compares with that same clock. The first measured loss, on a tight syscall loop, was G302's shared lifecycle lock; compare whole-workload latency on both engines, including the slowest vCPU, when changing a hot clock read. |
+| Skip timer-poll clock reads while a deadline is distant | Not carried; kept as a patch and a variant kernel. It cut clock reads and sped up signal delivery and large cross-process reads, but a count of skipped checkpoints bounds no time: a dispatch of a product without a JIT runs tens of thousands of instructions between checkpoints, so the skips can pass a deadline by far more than the gate's millisecond. Judge a skip by the time it can add, and measure compute-bound guests on both engines at one and several vCPUs. |
 
 ## Kernel frame pointers
 

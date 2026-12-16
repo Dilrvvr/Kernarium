@@ -10,12 +10,17 @@ pipe unless a vector is pending, no cycle drains it twice, and an IPI sent
 before, during or after the wait must be handled without a lost wake and with
 at most one spurious cycle. A wait whose dispatch before it ran the handlers
 of an edge must not sleep, for a handler may have made a task runnable here.
+
+The timer poll, the idle wait and the IRQ dispatch read the Darwin continuous
+clock and compare it only with deadlines made from it; os_nsecs(), the adjusted
+clock behind the guest's clocksource, stays out of them.
 """
 
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,7 +35,12 @@ FILES = (
     "arch/um/os-Darwin/smp.c",
     "arch/um/os-Darwin/internal.h",
     "arch/um/os-Darwin/irq.h",
+    "arch/um/os-Darwin/irq.c",
+    "arch/um/os-Darwin/signal.c",
 )
+# Sources that compare a reading with a deadline made from the poll clock: they
+# must not read the adjusted clock, whose rate differs from it.
+POLL_CLOCK_USERS = ("arch/um/os-Darwin/irq.c", "arch/um/os-Darwin/signal.c")
 # Kernel headers the two files include and the fixture's os.h stands in for.
 KERNEL_HEADERS = (
     "as-layout.h",
@@ -61,6 +71,28 @@ def materialize(work, line):
                 run("git", "apply", *include, str(patch), cwd=work)
 
 
+def code_only(text):
+    """The text without C comments and string literals."""
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", " ", text)
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+
+
+def check_clock_users(work):
+    """No poll-clock user reads os_nsecs(); the poll clock is read, and in
+    time.c os_nsecs() is only defined."""
+    for name in POLL_CLOCK_USERS:
+        code = code_only((work / name).read_text())
+        if "os_nsecs" in code:
+            raise SystemExit(f"{name} reads os_nsecs(), the adjusted clock")
+        if "darwin_poll_nsecs()" not in code:
+            raise SystemExit(f"{name} does not read the poll clock")
+    code = code_only((work / "arch/um/os-Darwin/time.c").read_text())
+    calls = re.findall(r"\bos_nsecs\s*\(", code)
+    if len(calls) != 1:
+        raise SystemExit("time.c uses os_nsecs() beyond defining it")
+
+
 def main():
     if platform.system() != "Darwin":
         print("Darwin idle wait regression is only applicable on macOS")
@@ -70,6 +102,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="uml-ipi-drain-") as temporary:
             work = Path(temporary)
             materialize(work, line)
+            check_clock_users(work)
             include = work / "include"
             for name in KERNEL_HEADERS:
                 (include / name).parent.mkdir(parents=True, exist_ok=True)
