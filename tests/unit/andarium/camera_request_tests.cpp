@@ -257,10 +257,67 @@ void check_the_hosts_end_of_a_camera()
     require(!camera_lost(true, true, true, flag::black | flag::resuming), "and so is a restart");
 }
 
+// A frame under a long manual exposure takes that long, and the one behind it as long again.
+void check_a_long_exposure_has_a_longer_budget()
+{
+    RequestClock clock;
+    clock.begin(0, false);
+    require(clock.remaining(0) == frame_timeout_ns, "no manual exposure: the frame budget");
+    clock.begin(0, true);
+    require(clock.remaining(0) == still_timeout_ns, "a still: the still budget");
+    clock.begin(0, false, 8 * ms);
+    require(clock.remaining(0) == frame_timeout_ns + 16 * ms, "a short exposure adds two of itself");
+    clock.begin(0, false, 667 * ms);
+    require(clock.remaining(0) == frame_timeout_ns + 2 * 667 * ms, "a long one adds two of itself");
+    clock.begin(0, true, second);
+    require(clock.remaining(0) == still_timeout_ns + 2 * second, "also to a still");
+    clock.begin(100 * ms, false, -5);
+    require(clock.remaining(100 * ms) == frame_timeout_ns, "a negative exposure adds nothing");
+    clock.begin(0, false, 1000 * second);
+    require(clock.remaining(0) == frame_timeout_ns + 20 * second, "and none adds more than twenty seconds");
+}
+
+// The request's result and the Exif data of its JPEG state one record. The sensor collects the buffers in the order the framework
+// gave them, a JPEG's Exif data is made as it is collected, and the result is made after the last buffer from the camera's last
+// record: the preview collected after the JPEG must not be the result's record.
+void check_a_request_has_one_record()
+{
+    // The records the buffers bring: p = a preview frame, s = a still. The last adopted record is the result's, and the JPEG's Exif
+    // data is made from the record it brought (the first still's is the adopted one, so they agree).
+    struct Brought { char kind; int record; };
+    const auto result_of_request = [](const std::vector<Brought>& buffers, int* exif) {
+        RequestRecord request;
+        request.begin();
+        int adopted = 0;
+        *exif = 0;
+        for (const auto& buffer : buffers) {
+            if (request.adopt(buffer.kind == 's')) adopted = buffer.record;
+            if (buffer.kind == 's' && *exif == 0) *exif = adopted;
+        }
+        return adopted;
+    };
+    int exif = 0;
+    require(result_of_request({{'s', 1}, {'p', 2}}, &exif) == 1 && exif == 1, "the JPEG, then the preview: the JPEG's record");
+    require(result_of_request({{'p', 2}, {'s', 1}}, &exif) == 1 && exif == 1, "the preview, then the JPEG: the JPEG's record");
+    require(result_of_request({{'p', 2}, {'s', 1}, {'p', 3}}, &exif) == 1 && exif == 1, "a preview on each side of it");
+    require(result_of_request({{'s', 1}, {'s', 4}}, &exif) == 1 && exif == 1, "a second still is not the record of the first's");
+    require(result_of_request({{'p', 2}, {'p', 3}}, &exif) == 3 && exif == 0, "no still: the last frame, as it always was");
+    require(result_of_request({{'p', 2}}, &exif) == 2, "one frame, its record");
+
+    // A request begins afresh: the last request's still does not hold the next request's frames out.
+    RequestRecord request;
+    request.begin();
+    require(request.adopt(true) && !request.adopt(false) && !request.adopt(true), "a still holds the request's record");
+    request.begin();
+    require(request.adopt(false) && request.adopt(false) && request.adopt(true) && !request.adopt(false), "a new request starts over");
+}
+
 } // namespace
 
 int main()
 {
+    check_a_long_exposure_has_a_longer_budget();
+    check_a_request_has_one_record();
     check_the_hosts_end_of_a_camera();
     check_rule();
     check_refused_still();

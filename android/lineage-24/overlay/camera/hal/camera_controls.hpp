@@ -411,6 +411,94 @@ private:
     bool af_engaged_ = false;
 };
 
+// The frame rate (whole frames a second) that a request runs the camera at, from the rate it asks for (frame_rate of an
+// automatic request is the top of its range, the manual request's is its frame duration's), or 0 when it asks for none. The
+// camera takes whole rates. An automatic request gets the nearest, as always. A manual exposure runs no faster than its frame
+// duration and no faster than its exposure (the device shortens an exposure that its frame interval is too short for), so the
+// rate rounds down, with the slack of a duration that Android rounded up to the nanosecond (33333334 ns is 30).
+[[nodiscard]] inline std::uint32_t frame_rate_of(double wanted, bool manual, std::int64_t exposure_ns) noexcept
+{
+    constexpr std::int64_t slowest = 1, fastest = 240;
+    if (!(wanted > 0.0)) return 0;
+    if (!manual) return std::uint32_t(std::clamp<std::int64_t>(std::llround(wanted), slowest, fastest));
+    constexpr double slack = 1.0 + 1e-6;
+    std::int64_t rate = std::clamp<std::int64_t>(std::int64_t(std::floor(wanted * slack)), slowest, fastest);
+    if (exposure_ns > 0) {
+        const auto outlasts = std::int64_t(std::floor(1e9 / double(exposure_ns) * slack));
+        rate = std::clamp<std::int64_t>(std::min(rate, outlasts), slowest, fastest);
+    }
+    return std::uint32_t(rate);
+}
+
+// A manual exposure that a request changes is not in the frames until the host has applied it: iOS reaches a custom exposure
+// some frames after the write and says SEARCHING until it has. The application that takes one manual capture between the
+// frames of its repeating automatic request (the camera tests do) would otherwise be given an old frame for the manual
+// request, and the automatic request behind it writes the automatic mode back before a single frame had the exposure. The HAL
+// therefore holds the buffers of a request that changes the manual exposure until the host's records say the exposure is in.
+// An application that never asks for one (no manual exposure write is ever planned) is never held.
+class ExposureHold {
+public:
+    // A write that changes the manual exposure: the mode, or a value of it. The planner leaves out a write that changes
+    // nothing, so a request that repeats the manual exposure it has already written has none.
+    [[nodiscard]] static bool is_manual_exposure_write(const ControlWrite& write) noexcept
+    {
+        if (write.is_region) return false;
+        switch (write.id) {
+        case abi::cid::exposure_ns:
+        case abi::cid::iso: return true;
+        case abi::cid::exposure_auto: return write.value == abi::v4l2_value::exposure_manual;
+        default: return false;
+        }
+    }
+
+    // The longest the hold lasts: the host's own limit for a write to take effect, and two frames of the exposure (the one
+    // under way and the next, which has it). The hold is cut short by a flush or a close (the caller's cancel).
+    [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns) noexcept
+    {
+        return 1'000'000'000 + 2 * std::clamp<std::int64_t>(exposure_ns, 0, 2'000'000'000);
+    }
+
+    // Starts holding for the exposure the request wrote. `newest` is the sequence of the newest record when the write was
+    // made (0 when there is none): a record that old or older was exposed before the write.
+    void begin(std::int64_t exposure_ns, std::int64_t sensitivity, std::uint64_t newest) noexcept
+    {
+        exposure_ns_ = exposure_ns;
+        sensitivity_ = sensitivity;
+        newest_ = newest;
+        saw_searching_ = false;
+    }
+
+    // Whether a record ends the hold; the records are offered in sequence order. The host's state ends it: it said
+    // SEARCHING after the write and says so no more. A record that agrees with the exposure asked ends it at once (the
+    // device held it already). A record the host made black (blocked, interrupted, resuming) ends it, for there is nothing
+    // to wait for. An old frame (one of the records before the write, or one the host exposed before it learned of the
+    // write) is converged on the old exposure, which is neither.
+    [[nodiscard]] bool settled(const abi::Meta& meta) noexcept
+    {
+        if (meta.sequence <= newest_) return false;
+        constexpr std::uint32_t unavailable = abi::frame_flag::black | abi::frame_flag::interrupted |
+            abi::frame_flag::blocked | abi::frame_flag::resuming;
+        if ((meta.flags & unavailable) != 0) return true;
+        if (meta.ae_state == android_value::ae_state_searching) {
+            saw_searching_ = true;
+            return false;
+        }
+        return saw_searching_ || agrees(meta);
+    }
+
+private:
+    [[nodiscard]] bool agrees(const abi::Meta& meta) const noexcept
+    {
+        const auto near = [](double value, double asked) { return asked > 0.0 && std::abs(value - asked) <= 0.03 * asked; };
+        return near(double(meta.exposure_ns), double(exposure_ns_)) && near(double(meta.iso), double(sensitivity_));
+    }
+
+    std::int64_t exposure_ns_ = 0;
+    std::int64_t sensitivity_ = 0;
+    std::uint64_t newest_ = 0;
+    bool saw_searching_ = false;
+};
+
 // What the result of a request says, from the exposure's metadata record.
 struct ResultValues {
     std::uint32_t ae_state = 0;
