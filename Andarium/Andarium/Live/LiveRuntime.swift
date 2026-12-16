@@ -1140,6 +1140,11 @@ final class LiveRuntime: RuntimeDriver {
         // it while its own automatic time zone is on.
         let timeZone = GuestTimeZone.current()
         bootTimeZone = timeZone
+        // The language a new Android's Setup Wizard starts in: the first of the system's languages Android has, for a
+        // guest that has not finished its first start only (`GuestLanguage.forStart`). The guest takes it only
+        // while it has never run Android and holds no language of its own, and nothing of it shows on screen.
+        let language = GuestLanguage.forStart(
+            kind: run.kind, mode: run.mode, firstBootPending: storage.firstBootPending(), safeBoot: safeBoot)
         let sessionRecordPath = sessionRecord?.path
         // What this start chose, and the engine it runs on (the JIT only when a
         // debugger prepared its memory, which `extras.jit` says), and whether
@@ -1192,7 +1197,8 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot, edgesValue: edgesTold?.value, stylus: stylusRequested, timeline: timeline, clock: clock
+                safeBoot: safeBoot, edgesValue: edgesTold?.value, language: language, stylus: stylusRequested,
+                timeline: timeline, clock: clock
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -1206,11 +1212,14 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool, edgesValue: String?, stylus: Bool, timeline: StartTimeline?, clock: GuestRunClock
+        safeBoot: Bool, edgesValue: String?, language: String?, stylus: Bool, timeline: StartTimeline?,
+        clock: GuestRunClock
     ) -> Int32 {
         // The text lives until the run returns, which is as long as the runtime reads the request.
         let edgesText = edgesValue.flatMap { strdup($0) }
         defer { free(edgesText) }
+        let languageText = language.flatMap { strdup($0) }
+        defer { free(languageText) }
         return dataDiskPath.withCString { dataDisk in
             releasePath.withCString { release in
                 withOptionalCString(adbKeyLine) { adbKey in
@@ -1262,6 +1271,8 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_safe_mode = safeBoot ? 1 : 0
                                 // The shape of the screen's edges the run's first boot is told (API 53), or none.
                                 request.android_display_edges = UnsafePointer(edgesText)
+                                // The language a new guest's Setup Wizard starts in (API 68), or none.
+                                request.android_language = UnsafePointer(languageText)
                                 return withUnsafePointer(to: &request) {
                                     timeline?.reach(.runEntered, at: clock.seconds)
                                     let result = kernarium_runtime_loader_run(view, $0)

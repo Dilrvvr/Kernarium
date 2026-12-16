@@ -613,6 +613,13 @@ PRODUCT_PACKAGES += kernarium_reclaim_boot_apps_script
 # with it off alone. It runs from system_ext in a core domain of its own.
 PRODUCT_PACKAGES += kernarium_time_zone_script
 
+# The setup wizard of a new guest starts in the language of the host's person: the host
+# application passes it once (ro.boot.kernarium.language) for a guest that has not finished
+# its first start, and before the framework starts this script stores it as the guest's
+# language setting when the guest holds none and Android has never run on its data. It runs
+# from system_ext in a core domain of its own.
+PRODUCT_PACKAGES += kernarium_language_script
+
 # Android hides its on-screen keyboard while a hardware keyboard is attached unless
 # "Show on-screen keyboard" is on. The SettingsProvider overlay turns it off for a new
 # guest; once boot completes this script turns it off, once, for a guest whose settings

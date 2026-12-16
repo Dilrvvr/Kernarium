@@ -32,6 +32,17 @@ TARGET_BOOTLOADER_BOARD_NAME := andarium
 # Cuttlefish values from the vendor partition's.
 TARGET_ODM_PROP += device/kernarium/andarium/config/odm.prop
 
+# The inherited Cuttlefish phone configuration names a product and a vendor
+# property file, which hold the Bluetooth profiles and the Bluetooth audio
+# offload and nothing else. Of them, bluetooth.profile.asha.central.enabled
+# and bluetooth.profile.hap.client.enabled make SystemUI offer the Hearing
+# devices tile, whose dialog ends SystemUI on a product without a Bluetooth
+# adapter, and a product with no Bluetooth has neither file. The product
+# makefile cannot clear them: the inherited makefile that names them is read
+# after it, and the board configuration after that.
+TARGET_PRODUCT_PROP :=
+TARGET_VENDOR_PROP :=
+
 # The 64-bit native code targets ARMv8.2-A with the dot product: the inherited
 # armv8-a makes the compiler lock and swap with load-exclusive and
 # store-exclusive pairs, where the virtual CPU executes the LSE atomics

@@ -46,6 +46,9 @@ sys.kernarium.edges.state    u:object_r:kernarium_edges_prop:s0 exact string
 ro.boot.kernarium.edges    u:object_r:kernarium_edges_boot_prop:s0 exact string
 sys.kernarium.edges.boot    u:object_r:kernarium_edges_boot_state_prop:s0 exact string
 
+# The language of the host's person for a new guest (kernarium_language.te): readable by the language script alone.
+ro.boot.kernarium.language    u:object_r:kernarium_language_boot_prop:s0 exact string
+
 # The immutable boot flag uses the platform's read access for system_server and SystemUI.
 ro.boot.kernarium.clipboard  u:object_r:bootloader_prop:s0 exact bool
 ctl.kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact

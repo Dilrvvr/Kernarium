@@ -2690,6 +2690,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         kernel_config.write_text(kernel_config_text(None))
         kernel_release = root / "kernel/kernel.release"
         kernel_release.write_text("6.18.21-uml-fixture\n")
+        # The tracked table of the languages a new guest can start in, as the fixture's framework and
+        # Setup Wizard make it: German, and English, which every table has.
+        language_table = root / "kernel/GuestLanguageTable.swift"
+        language_table.write_text(
+            tool.language_table_tool().swift_source([("de", ["DE"]), ("en", ["US"])])
+        )
         kernel_options = [
             "--kernel-elf",
             str(kernel),
@@ -2697,6 +2703,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             str(kernel_config),
             "--kernel-release-file",
             str(kernel_release),
+            "--guest-language-table",
+            str(language_table),
         ]
 
         video_service = tool.VIDEO_ENCODER_SERVICE
@@ -3195,6 +3203,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             flip_variant: str | None = None,
             reclaim_variant: str | None = None,
             time_zone_variant: str | None = None,
+            language_variant: str | None = None,
+            language_table_variant: str | None = None,
             keyboard_default_variant: str | None = None,
             safe_mode_variant: str | None = None,
             oldswitch_variant: str | None = None,
@@ -4002,6 +4012,88 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         time_zone_rc = time_zone_rc.replace(old, new)
                 if time_zone_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_time_zone.rc", time_zone_rc)
+                # The script that starts a new guest in the host's language, with its init file: the
+                # tracked ones, and the ways each can go wrong.
+                language_script = (
+                    verifier.parents[1] / "overlay/tools/kernarium_language.sh"
+                ).read_text()
+                language_rc = (
+                    verifier.parents[1] / "overlay/tools/kernarium_language.rc"
+                ).read_text()
+                for variant, (old, new) in {
+                    "no-property": ("getprop ro.boot.kernarium.language", "getprop ro.boot.other"),
+                    "no-database": ("/data/system/packages.xml", "/data/system/other.xml"),
+                    "no-backup": ("/data/system/packages-backup.xml", "/data/system/other.xml"),
+                    "no-reservecopy": (
+                        "/data/system/packages.xml.reservecopy",
+                        "/data/system/other.xml",
+                    ),
+                    "extra-setprop": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\nsetprop sys.kernarium.language_seen 1\n",
+                    ),
+                    "guard-off": (
+                        'if [ -n "$(getprop persist.sys.locale)" ]; then',
+                        "if false; then",
+                    ),
+                    "no-set": ('setprop persist.sys.locale "$language"', "true"),
+                    "writes-setting": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\ncmd settings put system system_locales ja\n",
+                    ),
+                    "clears-language": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\nsetprop persist.sys.language ''\n",
+                    ),
+                }.items():
+                    if language_variant == variant:
+                        if old not in language_script:
+                            fail(f"the language script lacks '{old}' for the {variant} variant")
+                        language_script = language_script.replace(old, new)
+                if language_variant != "missing-script":
+                    archive.writestr("SYSTEM_EXT/bin/kernarium_language.sh", language_script)
+                for variant, (old, new) in {
+                    "missing-service": ("service kernarium_language ", "service other_service "),
+                    "not-oneshot": ("    oneshot\n", ""),
+                    "not-disabled": ("    disabled\n", ""),
+                    "no-timeout": ("    timeout_period 10\n", ""),
+                    "timeout-huge": ("    timeout_period 10\n", "    timeout_period 99999\n"),
+                    "rc-extra": ("    disabled\n", "    disabled\n    seclabel u:r:init:s0\n"),
+                    "late": ("on post-fs-data", "on property:sys.boot_completed=1"),
+                    "no-wait": ("    exec_start kernarium_language\n", ""),
+                    "not-waited": ("exec_start kernarium_language", "start kernarium_language"),
+                }.items():
+                    if language_variant == variant:
+                        if old not in language_rc:
+                            fail(f"the language init file lacks '{old}' for the {variant} variant")
+                        language_rc = language_rc.replace(old, new)
+                if language_variant != "missing-rc":
+                    archive.writestr("SYSTEM_EXT/etc/init/kernarium_language.rc", language_rc)
+                # The framework the table of languages is made from: it translates German, its list
+                # holds English, German and French, and the variants add French or take German away.
+                from arsc_fixture import Entry, resource_table
+                from arsc_fixture import apk as resource_apk
+
+                german, french, default = ("de", "", ""), ("fr", "", ""), ("", "", "")
+                language_framework = resource_apk(
+                    members={"AndroidManifest.xml": release_manifest},
+                    table=resource_table(
+                        strings=[
+                            (config, [Entry("app_name", "x")])
+                            for config in (default,)
+                            + (() if language_table_variant == "no-german" else (german,))
+                            + ((french,) if language_table_variant == "french" else ())
+                        ],
+                        arrays=[
+                            (
+                                default,
+                                [Entry("supported_locales", ["en-US", "de-DE", "fr-FR"])],
+                            )
+                        ],
+                    ),
+                )
+                if language_table_variant != "missing-framework":
+                    archive.writestr("SYSTEM/framework/framework-res.apk", language_framework)
                 # The script that moves an older guest to the on-screen keyboard default, with its init
                 # file: the tracked ones, and the ways each can go wrong.
                 keyboard_script = (
@@ -4283,6 +4375,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         if time_zone_variant == "missing-label"
                         else "/(system_ext|system/system_ext)/bin/kernarium_time_zone\\.sh  "
                         "u:object_r:kernarium_time_zone_exec:s0\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-label"
+                        else "/(system_ext|system/system_ext)/bin/kernarium_language\\.sh  "
+                        "u:object_r:kernarium_language_exec:s0\n"
                     )
                     + (
                         ""
@@ -4608,6 +4706,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         else "ro.boot.kernarium.adb_key    "
                         "u:object_r:kernarium_adb_key_prop:s0 exact string\n"
                     )
+                    + {
+                        "hint-bootloader-label": "ro.boot.kernarium.language    "
+                        "u:object_r:bootloader_prop:s0 exact string\n",
+                        "hint-prefix-label": "ro.boot.kernarium.language    "
+                        "u:object_r:kernarium_language_boot_prop:s0\n",
+                        "hint-missing-label": "",
+                    }.get(
+                        language_variant or "",
+                        "ro.boot.kernarium.language    "
+                        "u:object_r:kernarium_language_boot_prop:s0 exact string\n",
+                    )
                     + (
                         ""
                         if wifi_network_variant == "missing-marker-context"
@@ -4834,6 +4943,64 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + (
                         "(allow kernarium_time_zone timezone_prop (property_service (set)))\n"
                         if time_zone_variant == "sets-zone-property"
+                        else ""
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-transition"
+                        else "(typetransition init kernarium_language_exec process "
+                        "kernarium_language)\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-set-rule"
+                        else "(allow kernarium_language locale_prop (property_service (set)))\n"
+                    )
+                    + (
+                        "(allow kernarium_language timezone_prop (property_service (set)))\n"
+                        if language_variant == "sets-other-property"
+                        else ""
+                    )
+                    # The ways a grant reaches the domain without a rule that names both: through an
+                    # attribute that stands for the property, or one the domain belongs to.
+                    + (
+                        "(typeattributeset language_grant_attr (timezone_prop))\n"
+                        "(allow kernarium_language language_grant_attr (property_service (set)))\n"
+                        if language_variant == "sets-through-attribute"
+                        else ""
+                    )
+                    + (
+                        "(typeattributeset language_grantee_attr (kernarium_language))\n"
+                        "(allow language_grantee_attr timezone_prop (property_service (set)))\n"
+                        if language_variant == "set-by-attribute"
+                        else ""
+                    )
+                    + (
+                        ""
+                        if language_variant == "not-core"
+                        else "(typeattributeset coredomain (kernarium_language))\n"
+                    )
+                    # The host's hint: a system-internal type that only the language domain reads.
+                    + (
+                        ""
+                        if language_variant == "hint-not-internal"
+                        else "(typeattributeset system_internal_property_type "
+                        "(kernarium_language_boot_prop))\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "hint-unreadable"
+                        else "(allow kernarium_language kernarium_language_boot_prop "
+                        "(file (read getattr map open)))\n"
+                    )
+                    + (
+                        "(allow untrusted_app kernarium_language_boot_prop (file (read)))\n"
+                        if language_variant == "hint-app-readable"
+                        else ""
+                    )
+                    + (
+                        "(allow domain kernarium_language_boot_prop (file (read)))\n"
+                        if language_variant == "hint-domain-readable"
                         else ""
                     )
                     + "".join(
@@ -5896,12 +6063,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + "".join(f'<feature name="{name}"/>' for name in advertised_features)
                     + "</permissions>",
                 )
+                # What the base ships: device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml
+                # of the Lineage 24 tree, installed as this file when BOARD_HAVE_BLUETOOTH is false. It names
+                # the classic feature alone.
                 archive.writestr(
                     "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
-                    "<permissions>"
-                    '<unavailable-feature name="android.hardware.bluetooth"/>'
-                    '<unavailable-feature name="android.hardware.bluetooth_le"/>'
-                    "</permissions>",
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    "<!-- Copyright 2023 The Android Open Source Project (Apache License 2.0) -->\n"
+                    "<permissions>\n"
+                    '    <unavailable-feature name="android.hardware.bluetooth" />\n'
+                    "</permissions>\n",
                 )
                 archive.writestr("RECOVERY/RAMDISK/system/bin/recovery", b"recovery")
                 archive.writestr(
@@ -7485,6 +7656,43 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("time-zone-missing-marker-rule", {"time_zone_variant": "missing-marker-rule"}),
             ("time-zone-marker-not-system", {"time_zone_variant": "marker-not-system"}),
             ("time-zone-missing-marker-context", {"time_zone_variant": "missing-marker-context"}),
+            ("language-missing-script", {"language_variant": "missing-script"}),
+            ("language-missing-rc", {"language_variant": "missing-rc"}),
+            ("language-missing-service", {"language_variant": "missing-service"}),
+            ("language-not-oneshot", {"language_variant": "not-oneshot"}),
+            ("language-not-disabled", {"language_variant": "not-disabled"}),
+            ("language-no-timeout", {"language_variant": "no-timeout"}),
+            ("language-late", {"language_variant": "late"}),
+            ("language-no-wait", {"language_variant": "no-wait"}),
+            ("language-not-waited", {"language_variant": "not-waited"}),
+            ("language-no-property", {"language_variant": "no-property"}),
+            ("language-no-database", {"language_variant": "no-database"}),
+            ("language-no-backup", {"language_variant": "no-backup"}),
+            ("language-no-set", {"language_variant": "no-set"}),
+            ("language-writes-setting", {"language_variant": "writes-setting"}),
+            ("language-clears-language", {"language_variant": "clears-language"}),
+            ("language-missing-label", {"language_variant": "missing-label"}),
+            ("language-missing-transition", {"language_variant": "missing-transition"}),
+            ("language-missing-set-rule", {"language_variant": "missing-set-rule"}),
+            ("language-sets-other-property", {"language_variant": "sets-other-property"}),
+            ("language-no-reservecopy", {"language_variant": "no-reservecopy"}),
+            ("language-extra-setprop", {"language_variant": "extra-setprop"}),
+            ("language-guard-off", {"language_variant": "guard-off"}),
+            ("language-timeout-huge", {"language_variant": "timeout-huge"}),
+            ("language-rc-extra", {"language_variant": "rc-extra"}),
+            ("language-sets-through-attribute", {"language_variant": "sets-through-attribute"}),
+            ("language-set-by-attribute", {"language_variant": "set-by-attribute"}),
+            ("language-not-core", {"language_variant": "not-core"}),
+            ("language-hint-bootloader-label", {"language_variant": "hint-bootloader-label"}),
+            ("language-hint-prefix-label", {"language_variant": "hint-prefix-label"}),
+            ("language-hint-missing-label", {"language_variant": "hint-missing-label"}),
+            ("language-hint-not-internal", {"language_variant": "hint-not-internal"}),
+            ("language-hint-unreadable", {"language_variant": "hint-unreadable"}),
+            ("language-hint-app-readable", {"language_variant": "hint-app-readable"}),
+            ("language-hint-domain-readable", {"language_variant": "hint-domain-readable"}),
+            ("language-table-french", {"language_table_variant": "french"}),
+            ("language-table-no-german", {"language_table_variant": "no-german"}),
+            ("language-table-missing-framework", {"language_table_variant": "missing-framework"}),
             ("mesa-gles-alignment", {"mesa_gles_alignment": 4096}),
             ("missing-hal-copy", {"init_variant": "missing-hal-copy"}),
             ("missing-gles-copy", {"init_variant": "missing-gles-copy"}),
@@ -10378,6 +10586,192 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "time-zone-marker-not-system-cause",
                 {"time_zone_variant": "marker-not-system"},
                 "does not define the system-owned kernarium_time_zone_prop",
+            ),
+            (
+                "language-missing-script-cause",
+                {"language_variant": "missing-script"},
+                "required entries are missing: .*SYSTEM_EXT/bin/kernarium_language.sh",
+            ),
+            (
+                "language-missing-rc-cause",
+                {"language_variant": "missing-rc"},
+                "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_language.rc",
+            ),
+            (
+                "language-missing-service-cause",
+                {"language_variant": "missing-service"},
+                "does not declare the kernarium_language service",
+            ),
+            (
+                "language-not-oneshot-cause",
+                {"language_variant": "not-oneshot"},
+                "does not declare kernarium_language as oneshot",
+            ),
+            (
+                "language-not-disabled-cause",
+                {"language_variant": "not-disabled"},
+                "does not declare kernarium_language as disabled",
+            ),
+            (
+                "language-no-timeout-cause",
+                {"language_variant": "no-timeout"},
+                "does not bound kernarium_language with a timeout_period",
+            ),
+            (
+                "language-late-cause",
+                {"language_variant": "late"},
+                "runs kernarium_language under 'property:sys.boot_completed=1'",
+            ),
+            (
+                "language-no-wait-cause",
+                {"language_variant": "no-wait"},
+                "does not run kernarium_language in post-fs-data",
+            ),
+            (
+                "language-not-waited-cause",
+                {"language_variant": "not-waited"},
+                "starts kernarium_language without waiting for it",
+            ),
+            (
+                "language-no-property-cause",
+                {"language_variant": "no-property"},
+                "does not contain 'ro.boot.kernarium.language'",
+            ),
+            (
+                "language-no-database-cause",
+                {"language_variant": "no-database"},
+                "does not contain '/data/system/packages.xml'",
+            ),
+            (
+                "language-no-backup-cause",
+                {"language_variant": "no-backup"},
+                "does not contain '/data/system/packages-backup.xml'",
+            ),
+            (
+                "language-no-set-cause",
+                {"language_variant": "no-set"},
+                "does not contain 'setprop persist.sys.locale",
+            ),
+            (
+                "language-writes-setting-cause",
+                {"language_variant": "writes-setting"},
+                "contains 'settings ': it may only read the boot property",
+            ),
+            (
+                "language-clears-language-cause",
+                {"language_variant": "clears-language"},
+                "contains 'persist.sys.language': it may only read the boot property",
+            ),
+            (
+                "language-missing-label-cause",
+                {"language_variant": "missing-label"},
+                "system_ext file contexts do not label /system_ext/bin/kernarium_language.sh",
+            ),
+            (
+                "language-missing-transition-cause",
+                {"language_variant": "missing-transition"},
+                "does not move init into the language domain",
+            ),
+            (
+                "language-missing-set-rule-cause",
+                {"language_variant": "missing-set-rule"},
+                "lets the language domain set \\[\\], not only locale_prop",
+            ),
+            (
+                "language-sets-other-property-cause",
+                {"language_variant": "sets-other-property"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-no-reservecopy-cause",
+                {"language_variant": "no-reservecopy"},
+                "does not contain '/data/system/packages.xml.reservecopy'",
+            ),
+            (
+                "language-extra-setprop-cause",
+                {"language_variant": "extra-setprop"},
+                "the packaged kernarium_language.sh is not overlay/tools/kernarium_language.sh",
+            ),
+            (
+                "language-guard-off-cause",
+                {"language_variant": "guard-off"},
+                "the packaged kernarium_language.sh is not overlay/tools/kernarium_language.sh",
+            ),
+            (
+                "language-timeout-huge-cause",
+                {"language_variant": "timeout-huge"},
+                "bounds kernarium_language with 'timeout_period 99999'",
+            ),
+            (
+                "language-rc-extra-cause",
+                {"language_variant": "rc-extra"},
+                "the packaged kernarium_language.rc is not overlay/tools/kernarium_language.rc",
+            ),
+            (
+                "language-sets-through-attribute-cause",
+                {"language_variant": "sets-through-attribute"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-set-by-attribute-cause",
+                {"language_variant": "set-by-attribute"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
+            ),
+            (
+                "language-not-core-cause",
+                {"language_variant": "not-core"},
+                "does not put kernarium_language in coredomain",
+            ),
+            (
+                "language-hint-bootloader-label-cause",
+                {"language_variant": "hint-bootloader-label"},
+                "ro.boot.kernarium.language is labelled bootloader_prop, not "
+                "kernarium_language_boot_prop",
+            ),
+            (
+                "language-hint-prefix-label-cause",
+                {"language_variant": "hint-prefix-label"},
+                "kernarium_language_boot_prop labels ro.boot.kernarium.language as a prefix",
+            ),
+            (
+                "language-hint-missing-label-cause",
+                {"language_variant": "hint-missing-label"},
+                "ro.boot.kernarium.language is labelled \\w+, not kernarium_language_boot_prop",
+            ),
+            (
+                "language-hint-not-internal-cause",
+                {"language_variant": "hint-not-internal"},
+                "kernarium_language_boot_prop is not a system_internal_prop",
+            ),
+            (
+                "language-hint-unreadable-cause",
+                {"language_variant": "hint-unreadable"},
+                "kernarium_language may not read ro.boot.kernarium.language",
+            ),
+            (
+                "language-hint-app-readable-cause",
+                {"language_variant": "hint-app-readable"},
+                "untrusted_app may read ro.boot.kernarium.language",
+            ),
+            (
+                "language-hint-domain-readable-cause",
+                {"language_variant": "hint-domain-readable"},
+                "may read ro.boot.kernarium.language",
+            ),
+            (
+                "language-table-french-cause",
+                {"language_table_variant": "french"},
+                "GuestLanguageTable.swift is not the table of this release's languages",
+            ),
+            (
+                "language-table-no-german-cause",
+                {"language_table_variant": "no-german"},
+                "GuestLanguageTable.swift is not the table of this release's languages",
+            ),
+            (
+                "language-table-missing-framework-cause",
+                {"language_table_variant": "missing-framework"},
+                "SYSTEM/framework/framework-res.apk is missing",
             ),
             (
                 "time-zone-missing-marker-context-cause",
@@ -15198,21 +15592,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 },
                 "absent hardware feature declaration is forbidden",
             ),
-            # The image has no Bluetooth: the inherited exclusion file names both features as unavailable, and no
-            # file of etc/permissions or etc/sysconfig declares either.
+            # The image has no Bluetooth: the inherited exclusion file (the fixture's content is the real file's,
+            # which names the classic feature alone) is there and names the classic feature as unavailable, and no
+            # file of etc/permissions or etc/sysconfig declares either feature as available.
             (
                 "missing-bluetooth-exclusion-file",
                 {"entries": {"VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": None}},
                 "required entries are missing: VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
             ),
             (
-                "bluetooth-exclusion-file-without-le",
+                "bluetooth-exclusion-file-empty",
                 {
                     "entries": {
-                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'
+                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b"<permissions/>"
                     }
                 },
-                "does not name android.hardware.bluetooth_le as unavailable",
+                "does not name android.hardware.bluetooth as unavailable",
             ),
             (
                 "bluetooth-exclusion-file-without-classic",
@@ -15232,6 +15627,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 },
                 "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
                 "android.hardware.bluetooth_le",
+            ),
+            (
+                "bluetooth-classic-feature-in-the-vendor-permissions",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
+                "android.hardware.bluetooth",
             ),
             (
                 "bluetooth-feature-in-the-vendor-sysconfig",
@@ -21087,6 +21492,7 @@ def verify_package_assertions(android_root: Path) -> None:
         "kernarium_wifi_network_script",
         "kernarium_reclaim_boot_apps_script",
         "kernarium_time_zone_script",
+        "kernarium_language_script",
         "kernarium_keyboard_default_script",
         "kernarium_safe_mode.rc",
     ):

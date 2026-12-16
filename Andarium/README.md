@@ -445,6 +445,17 @@ show the end screen and require reopening the app.
   collection a restart or the run's end overtakes. Every start passes the host
   time zone (`GuestTimeZone`,
   [Android README](../android/lineage-24/README.md#time-zone)).
+- **Language at first start.** A guest whose first Android start is not
+  finished, a retried one included, is passed the first of the system's
+  languages (the list iOS Settings shows, read so that Andarium's own per-app
+  language does not replace it) in which Android's framework is translated,
+  in the tag the wizard stores (`GuestLanguage`, from the table generated for
+  the release, [Android README](../android/lineage-24/README.md#language)), so
+  Android starts in it; a language Android lacks is skipped for the next, and
+  no other start passes one. Nothing shows on screen. The
+  host's masked diagnostics hide the tag (`GuestLogMasking`); Android's raw
+  reports can carry the language and stay private. The guest takes it only
+  while it holds no language and Android has never run on its data.
 - **Haptics.** On Taptic Engine devices, plays guest vibrator effects over
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
   per-guest Haptics switch or `ANDARIUM_HAPTICS=0` (neither governs game
@@ -608,10 +619,10 @@ show the end screen and require reopening the app.
   seconds for about a minute, or until Android answers, a swipe or the end
   of the run, so the key does not keep a level Android does not have beyond that
   (`KeyBarVolume`). When Settings closes over the bar, VoiceOver's focus is taken
-  to the Settings key once the sheet is gone, and again each time it lands on
-  Android's screen instead, three times at most; any other landing ends it, and
-  Android's screen reader's direct-touch display does not take the focus
-  meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
+  to the Settings key once, as the sheet is gone. Any landing it reports ends
+  the request, and so do two seconds without one (a notice with no element is
+  no landing); Android's screen reader's direct-touch display does not take
+  the focus meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
   slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Overview reaches Android through the
