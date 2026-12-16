@@ -239,7 +239,10 @@ languages is compiled.
   `/var` subtree is seeded on the disk staged and renamed into place when
   whole, and a completeness record beside it (outside the subtree) is written
   after the rename. A subtree the disk cannot supply is a 32 MiB tmpfs seeded
-  from the image for that start. A subtree that is there without the record (an
+  from the image for that start; the system's Flatpak store (`var/lib/flatpak`)
+  is the exception, and stays the image's read-only copy until the disk can
+  supply it (the Bazaar icon binds it then, or asks the person to free some
+  space). A subtree that is there without the record (an
   earlier image's, possibly interrupted) is topped up from the image, copying
   only what is missing, each entry staged beside its place and renamed into it,
   and overwriting or removing nothing, and then recorded; if that fails it is
@@ -328,8 +331,8 @@ languages is compiled.
   stage grows the filesystem to its partition before it writes its first
   record, so that a full disk that a person enlarged has room for them; a disk
   that has none even then is refused as `disk-full`, and nothing is erased.
-  The names `nix`, `linuxbrew`, `containers` and `var/lib/flatpak` on the disk
-  are reserved for what an image adds later.
+  The names `nix`, `linuxbrew` and `containers` on the disk are reserved for
+  what an image adds later.
   The image carries the partition layout as the integer text in
   `/usr/share/uml-steam/data-layout`.
   The release and the bundled `deckarium-system` carry `guest/disk-policy.json`

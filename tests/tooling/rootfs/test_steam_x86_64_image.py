@@ -8457,6 +8457,20 @@ class StorageStage(unittest.TestCase):
                     )
                     for name in storage.USER_VAR:
                         image = str(self.var / name)
+                        if name in storage.DISK_ONLY_VAR and name in failing:
+                            # The Flatpak store is never memory: it stays the image's read-only copy.
+                            self.assertNotIn(image, self.binds, f"{name} is not bound at all")
+                            self.assertFalse(os.path.lexists(self.data / "var" / name))
+                            self.assertFalse(os.path.lexists(self.scratch / name.replace("/", "-")))
+                            self.assertFalse(
+                                [
+                                    c
+                                    for c in self.commands
+                                    if c[:2] == ("mount", "-t") and name in " ".join(c)
+                                ]
+                            )
+                            self.assertIn(f"/var/{name} was not seeded", self.logged())
+                            continue
                         source, tree = self.binds[image]
                         self.assertEqual(tree, self.tree(self.var / name), f"{name} is bound whole")
                         if name in failing:
@@ -8496,6 +8510,66 @@ class StorageStage(unittest.TestCase):
                             )
                     leftovers = [path for path in (self.data / "var").rglob(".*kernarium-seed")]
                     self.assertEqual(leftovers, [], "no staging entry is left behind")
+
+    def test_the_flatpak_store_is_never_given_memory_when_the_disk_has_no_room(self) -> None:
+        # An earlier disk of the complete layout that has no store subtree and no room for one: every other
+        # subtree is the disk's, and the store stays the image's read-only copy rather than a 32 MiB tmpfs.
+        self.var_stage()
+        with self.disk_full("mkdir", storage.DISK_ONLY_VAR):
+            bound = self.seed_var()
+        self.assertEqual(bound, [n for n in storage.USER_VAR if n not in storage.DISK_ONLY_VAR])
+        store = str(self.var / "lib/flatpak")
+        self.assertNotIn(store, self.binds)
+        self.assertEqual(
+            [c for c in self.commands if c[:3] == ("mount", "-t", "tmpfs")],
+            [],
+            "no tmpfs for anything: only the store lacked room",
+        )
+        self.assertIn("stays the image's read-only copy", self.logged())
+
+    def test_the_store_is_bound_when_the_person_made_room_and_not_before(self) -> None:
+        self.var_stage()
+        with self.disk_full("mkdir", storage.DISK_ONLY_VAR):
+            self.seed_var()
+        self.var_stage_reset()
+        store = self.var / "lib/flatpak"
+        with (
+            mock.patch.object(storage.os.path, "ismount", lambda path: False),
+            self.disk_full("mkdir", storage.DISK_ONLY_VAR),
+        ):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 1)
+        self.assertNotIn(str(store), self.binds, "no room: nothing bound, nothing made")
+        self.assertFalse(os.path.lexists(self.data / "var/lib/flatpak"))
+        self.assertFalse([c for c in self.commands if c[:3] == ("mount", "-t", "tmpfs")])
+        self.assertFalse([c for c in self.commands if c[:1] == ("systemctl",)])
+        with mock.patch.object(storage.os.path, "ismount", lambda path: False):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 0)
+        source, tree = self.binds[str(store)]
+        self.assertEqual(source, str(self.data / "var/lib/flatpak"))
+        self.assertEqual(tree, self.tree(store), "bound whole")
+        self.assertIn(("systemctl", "stop", "flatpak-system-helper.service"), self.commands)
+
+    def test_a_store_that_is_bound_is_left_alone(self) -> None:
+        self.var_stage()
+        with mock.patch.object(storage.os.path, "ismount", lambda path: True):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 0)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.cp_calls, [])
+
+    def test_the_store_is_not_bound_from_a_disk_that_is_not_ours(self) -> None:
+        self.var_stage()
+        (self.data / "var").mkdir()
+        (self.data / "var/lib").symlink_to(self.directory)
+        with mock.patch.object(storage.os.path, "ismount", lambda path: False):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 1)
+        self.assertEqual(self.binds, {})
+        self.assertIn("was not bound from the data disk", self.logged())
+
+    def test_the_bind_of_the_store_is_the_command_of_the_module(self) -> None:
+        text = (ROOT / PRODUCER / "overlay" / STORAGE).read_text()
+        self.assertIn("--bind-flatpak", text)
+        self.assertEqual(storage.DISK_ONLY_VAR, ("lib/flatpak",))
+        self.assertIn(storage.DISK_ONLY_VAR[0], storage.USER_VAR)
 
     def var_stage_reset(self) -> None:
         self.commands.clear()

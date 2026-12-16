@@ -63,6 +63,8 @@ def zone_file(zone: str, zoneinfo: Path = ZONEINFO) -> Path | None:
     """The time zone data file of `zone`, or None when `zone` is not a zone this system has.
 
     A zone is a plain name whose file, with every link followed, lies inside `zoneinfo` and is time zone data.
+    A file that cannot be read for a reason that may pass (an input/output error) is no answer: it raises
+    OSError, so that a healthy zone is not taken for one that is not there.
     """
     if not ZONE_NAME.fullmatch(zone):
         return None
@@ -72,8 +74,12 @@ def zone_file(zone: str, zoneinfo: Path = ZONEINFO) -> Path | None:
         real.relative_to(zoneinfo.resolve())
         with real.open("rb") as stream:
             return path if real.is_file() and stream.read(4) == b"TZif" else None
-    except (OSError, ValueError):
+    except (ValueError, RuntimeError):
         return None
+    except OSError as error:
+        if error.errno in UNUSABLE:
+            return None
+        raise
 
 
 # A file that cannot be opened for one of these reasons says nothing, now and until it changes. Any other
@@ -156,7 +162,11 @@ def locale_of(text: str | None) -> str | None:
 
 
 def stored_zone(state: Path = STATE, zoneinfo: Path = ZONEINFO) -> str | None:
-    return zone_of(read_state(state, ZONE_FILE), zoneinfo)
+    """The zone kept for the next start; None when there is none or it cannot be read now."""
+    try:
+        return zone_of(read_state(state, ZONE_FILE), zoneinfo)
+    except OSError:
+        return None
 
 
 def stored_locale(state: Path = STATE) -> str | None:

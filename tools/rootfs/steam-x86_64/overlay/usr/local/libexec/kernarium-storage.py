@@ -24,6 +24,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Callable, NamedTuple
@@ -70,6 +71,10 @@ USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/d
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
 VAR_TMPFS_SIZE = "32m"
+# The system's Flatpak store has no such stand-in: an install needs about a gigabyte, and a store that is
+# memory loses what it holds at the next start. Without the disk it stays the image's read-only copy, and
+# the store icon binds it from the disk when there is room (`--bind-flatpak`).
+DISK_ONLY_VAR = ("lib/flatpak",)
 VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
 USER_NAME = "deck"
@@ -514,8 +519,12 @@ def inspect_layout(data: Path, *, unfinished: bool = False) -> Layout:
 def settle_layout(data: Path, *, unfinished: bool = False) -> Layout:
     found = inspect_layout(data, unfinished=unfinished)
     if unfinished and started_by_us(found) and empty_filesystem(data):
-        # Publish before seeding a home so an older image refuses this disk.
-        publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
+        # Publish before seeding a home so an older image refuses this disk. A record that is already there
+        # stays what its writer made it, and only the marker it lacks is written.
+        if found.needs is None:
+            publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
+        else:
+            write_layout_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
         return disk_layout(data)
     if found.needs is None:
         # A disk of layout 3: now of this scheme, so that an image that reads bare numbers refuses it.
@@ -675,38 +684,77 @@ def memory_var(image: Path, name: str, scratch: Path = VAR_SCRATCH) -> bool:
     return True
 
 
+def bind_var_subtree(data: Path, name: str, image: Path, scratch: Path | None) -> bool:
+    """Bind the /var subtree `name` from the disk, whole, at `image`; True when it is.
+
+    One the disk cannot supply (a full disk: it cannot be made, copied or renamed into place) is not bound
+    from the disk. With a `scratch` it is memory seeded from the image instead; without one it stays the
+    image's read-only copy. A subtree already there that this image did not record as whole is topped up
+    from the image and recorded, nothing overwritten. A disk that is not ours raises.
+    """
+    persistent = data / "var" / name
+    # Every directory of the path that exists must be a real one, whether or not
+    # the subtree itself does, or the bind and the copy would go through a link.
+    real_ancestors(data, persistent.relative_to(data))
+    if not present(persistent):
+        try:
+            seed_var(image, persistent)
+        except (OSError, subprocess.SubprocessError) as error:
+            if scratch is None:
+                print(f"Kernarium: /var/{name} was not seeded on the data disk and stays the image's read-only copy: "
+                      f"{error}", flush=True)
+            else:
+                print(f"Kernarium: /var/{name} was not seeded on the data disk, so it is memory this start: {error}",
+                      flush=True)
+                memory_var(image, name, scratch)
+            return False
+    elif not is_complete(persistent):
+        complete_var(image, name, persistent)
+    run("mount", "--bind", str(persistent), str(image))
+    return True
+
+
 def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRATCH) -> list[str]:
     """Bind each user-owned /var subtree from the disk, whole; the image keeps the rest.
 
-    A subtree the disk cannot supply (a full disk: it cannot be made, copied or renamed into place) is not
-    bound from the disk for this start. It is memory seeded from the image instead, and the boot goes on.
-    A subtree already there that this image did not record as whole is topped up from the image and
-    recorded, nothing overwritten. A disk that is not ours (a link on the way, a staging entry or a
-    record that is not what it should be) raises, and so does a lookup that keeps failing.
-    The names bound from the disk are returned.
+    A subtree the disk cannot supply is memory seeded from the image for this start, and the boot goes on;
+    the Flatpak store (DISK_ONLY_VAR) is the exception and stays the image's own. A disk that is not ours
+    (a link on the way, a staging entry or a record that is not what it should be) raises, and so does a
+    lookup that keeps failing. The names bound from the disk are returned.
     """
     bound = []
     for name in USER_VAR:
         image = var / name
         if not image.is_dir() or image.is_symlink():
             continue
-        persistent = data / "var" / name
-        # Every directory of the path that exists must be a real one, whether or not
-        # the subtree itself does, or the bind and the copy would go through a link.
-        real_ancestors(data, persistent.relative_to(data))
-        if not present(persistent):
-            try:
-                seed_var(image, persistent)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"Kernarium: /var/{name} was not seeded on the data disk, so it is memory this start: {error}",
-                      flush=True)
-                memory_var(image, name, scratch)
-                continue
-        elif not is_complete(persistent):
-            complete_var(image, name, persistent)
-        run("mount", "--bind", str(persistent), str(image))
-        bound.append(name)
+        if bind_var_subtree(data, name, image, None if name in DISK_ONLY_VAR else scratch):
+            bound.append(name)
     return bound
+
+
+def bind_flatpak_store(data: Path = DATA, var: Path = Path("/var")) -> int:
+    """Bind the system's Flatpak store from the disk after the start left it out; 0 when it is bound.
+
+    The store icon runs this before an install when `/var/lib/flatpak` is not a mount of the disk, so that a
+    person who made room on a full disk need not restart. It does what the start does for the one subtree.
+    """
+    name = DISK_ONLY_VAR[0]
+    image = var / name
+    if os.path.ismount(image):
+        return 0
+    try:
+        if not image.is_dir() or image.is_symlink():
+            print(f"Kernarium: {image} is not the image's directory; nothing was bound", flush=True)
+            return 1
+        if not bind_var_subtree(data, name, image, None):
+            return 1
+    except (Refusal, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: the Flatpak store was not bound from the data disk: {error}", flush=True)
+        return 1
+    # Flatpak's helper may hold the image's directory from before; it is started again by its next request.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run("systemctl", "stop", "flatpak-system-helper.service", timeout=30)
+    return 0
 
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -866,4 +914,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--bind-flatpak"]:
+        raise SystemExit(bind_flatpak_store())
     main()

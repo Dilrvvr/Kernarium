@@ -305,6 +305,68 @@ class SystemSettings(unittest.TestCase):
             os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
         )
 
+    def fail_zone_data(self, failures: int = 1):
+        """Opening a zone's data file fails with EIO `failures` times, as one read of a failing disk can."""
+        real = Path.open
+        left = [failures]
+        root = self.zones.resolve()
+
+        def opening(path, *arguments, **keywords):
+            if left[0] and path.is_relative_to(root) and path.is_file():
+                left[0] -= 1
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *arguments, **keywords)
+
+        return mock.patch.object(Path, "open", opening)
+
+    def test_a_zone_that_could_not_be_read_is_not_taken_for_one_that_is_not_there(self) -> None:
+        with self.fail_zone_data(), self.assertRaises(OSError):
+            system.zone_file("Europe/Berlin", self.zones)
+        self.assertIsNone(system.zone_file("Europe/Nowhere", self.zones))
+        (self.zones / "Europe/Locked").write_bytes(b"TZif2")
+        (self.zones / "Europe/Locked").chmod(0)
+        try:
+            if os.geteuid() != 0:
+                self.assertIsNone(
+                    system.zone_file("Europe/Locked", self.zones), "EACCES says nothing"
+                )
+        finally:
+            (self.zones / "Europe/Locked").chmod(0o644)
+
+    def test_a_zone_read_that_fails_once_does_not_install_the_default_for_good(self) -> None:
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        with self.fail_zone_data(), mock.patch("builtins.print") as printed:
+            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
+        said = [call.args[0] for call in printed.call_args_list]
+        self.assertEqual(
+            os.readlink(self.run_directory / "localtime"),
+            str(self.zones / "Europe/Berlin"),
+            said,
+        )
+        self.assertFalse([text for text in said if "time zone UTC" in text], said)
+        self.assertEqual(sum("were not set" in text for text in said), 1)
+
+    def test_a_zone_read_that_fails_does_not_change_what_was_applied_before(self) -> None:
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        self.apply()
+        system.store_zone("America/New_York", self.state, self.zones)
+        with self.fail_zone_data(), self.assertRaises(OSError):
+            self.apply()
+        self.assertEqual(
+            os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
+        )
+
+    def test_the_client_and_the_zone_page_survive_a_zone_read_that_fails(self) -> None:
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        with self.fail_zone_data():
+            self.assertIsNone(system.stored_zone(self.state, self.zones))
+        with self.fail_zone_data(), mock.patch("builtins.print"):
+            self.assertEqual(
+                set_timezone.main(["Europe/Berlin"], self.state, self.zones),
+                1,
+                "the page is told it was not kept",
+            )
+
     def test_a_read_that_failed_is_not_a_choice_and_nothing_is_applied_or_remembered_for_it(
         self,
     ) -> None:
@@ -651,6 +713,17 @@ class LayoutRule(unittest.TestCase):
                 self.assertTrue(storage.settle_layout(self.data, unfinished=True).complete)
                 self.assertEqual((self.data / ".layout").read_text(), "4\n")
                 self.assertEqual(self.numbers(), {"min_reader_layout": 1, "schema_revision": 0})
+
+    def test_a_clean_empty_disk_with_a_later_record_gets_only_the_missing_marker(self) -> None:
+        (self.data / "lost+found").mkdir()
+        record = {"min_reader_layout": 1, "schema_revision": 7, "written_by": "a later image"}
+        self.disk(record=record)
+        found = storage.settle_layout(self.data, unfinished=True)
+        self.assertEqual(self.writes, [".layout"], "the record stays what its writer made it")
+        self.assertEqual(self.numbers(), record)
+        self.assertEqual((self.data / ".layout").read_text(), "4\n")
+        self.assertTrue(found.complete)
+        self.assertEqual(found.revision, 7)
 
     def test_the_bare_number_four_without_its_record_is_a_disk_that_needs_repair(self) -> None:
         self.disk(bare="4\n")

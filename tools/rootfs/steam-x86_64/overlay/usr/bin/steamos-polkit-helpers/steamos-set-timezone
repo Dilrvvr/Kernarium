@@ -16,10 +16,10 @@ import kernarium_system as system  # noqa: E402
 
 
 def main(argv: list[str], state: Path = system.STATE, zoneinfo: Path = system.ZONEINFO) -> int:
-    if len(argv) != 1 or not system.zone_file(argv[0], zoneinfo):
-        print("steamos-set-timezone: not a time zone this system has", file=sys.stderr)
-        return 1
     try:
+        if len(argv) != 1 or not system.zone_file(argv[0], zoneinfo):
+            print("steamos-set-timezone: not a time zone this system has", file=sys.stderr)
+            return 1
         system.store_zone(argv[0], state, zoneinfo)
     except OSError as error:
         print(f"steamos-set-timezone: the zone was not kept: {error}", file=sys.stderr)
