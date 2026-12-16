@@ -350,6 +350,13 @@ reports a continuous focus mode as passive scanning or focused, never as an
 active scan, and as locked (at once in video mode) only while its trigger holds
 one; the torch is out when an open ends (the camera HAL's contract), and the quick
 setting's torch stays on only while no application has the flash camera open.
+A request that changes a manual exposure holds its buffers, for at most a
+second plus twice the exposure and never past a flush or a close, until the
+host's frame records state that exposure; it writes the exposure and the
+sensitivity before the mode (and the lock before the bias), sets the frame rate
+first and rounded down (never faster than the exposure), and has one record for
+its photo, Exif data and result (`camera_controls.hpp`, `camera_request.hpp`).
+An application that never uses a manual exposure is never held.
 `camera_plan.hpp` lists no colour correction mode,
 transform or gains, since the host has no colour matrix (AWB mode OFF stays
 offered, so an application that looks for the gains key does not find manual
