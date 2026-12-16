@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://linux-um-darwin.invalid/tools/rootfs/steam-x86_64/release-manifest.schema.json",
-  "title": "Deckarium Debian 13 x86-64 4 KiB image release manifest",
+  "title": "Deckarium x86-64 4 KiB image release manifest",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,23 +10,117 @@
   ],
   "allOf": [
     {
-      "if": { "properties": { "schema_version": { "const": 3 } } },
+      "if": { "required": ["schema_version"], "properties": { "schema_version": { "const": 3 } } },
       "then": { "not": { "required": ["pending_licences"] } },
       "else": { "required": ["pending_licences"] }
     },
     {
-      "if": { "properties": { "schema_version": { "const": 5 } } },
+      "if": { "required": ["schema_version"], "properties": { "schema_version": { "enum": [3, 4] } } },
+      "then": { "required": ["installer"] },
+      "else": { "not": { "required": ["installer"] } }
+    },
+    {
+      "description": "Schema 6 is the Arch Linux image; schemas 3 to 5 are the Debian 13 image.",
+      "if": { "required": ["schema_version"], "properties": { "schema_version": { "const": 6 } } },
       "then": {
-        "not": { "required": ["installer"] },
-        "properties": { "pending_licences": { "maxItems": 0 } }
+        "properties": {
+          "directory_name": { "pattern": "^deckarium-arch-x86_64-4k-[a-z0-9][a-z0-9._-]{0,63}$" },
+          "product_family": { "const": "deckarium-arch-x86_64-4k" },
+          "pending_licences": {
+            "description": "The installed packages whose licence is pending review, sorted by name. A candidate may list some; a release the descriptor accepts lists none.",
+            "uniqueItems": true,
+            "items": { "$ref": "#/$defs/packageName" }
+          },
+          "source": { "$ref": "#/$defs/archSource" },
+          "producer": { "properties": { "builder": { "$ref": "#/$defs/archBuilder" } } }
+        }
       },
-      "else": { "required": ["installer"] }
+      "else": {
+        "properties": {
+          "directory_name": { "pattern": "^deckarium-debian13-x86_64-4k-[a-z0-9][a-z0-9._-]{0,63}$" },
+          "product_family": { "const": "deckarium-debian13-x86_64-4k" },
+          "source": { "$ref": "#/$defs/debianSource" },
+          "producer": { "properties": { "builder": { "$ref": "#/$defs/debianBuilder" } } }
+        }
+      }
+    },
+    {
+      "if": { "required": ["schema_version"], "properties": { "schema_version": { "const": 4 } } },
+      "then": {
+        "properties": {
+          "pending_licences": { "maxItems": 1, "items": { "const": "steam-client-installer" } }
+        }
+      }
+    },
+    {
+      "if": { "required": ["schema_version"], "properties": { "schema_version": { "const": 5 } } },
+      "then": { "properties": { "pending_licences": { "maxItems": 0 } } }
     }
   ],
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "gitObject": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "snapshot": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z$" },
+    "archSnapshot": {
+      "description": "A day of the Arch Linux Archive; the verifier also requires it to be a real date.",
+      "type": "string",
+      "pattern": "^[0-9]{4}/[0-9]{2}/[0-9]{2}$"
+    },
+    "packageName": { "type": "string", "pattern": "^[a-z0-9@_+][a-z0-9@._+-]*$" },
+    "guestGraphics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources_sha256", "mesa_release", "mesa_patched_tree", "receipt_sha256"],
+      "properties": {
+        "sources_sha256": { "$ref": "#/$defs/sha256" },
+        "mesa_release": { "type": "string" },
+        "mesa_patched_tree": { "$ref": "#/$defs/gitObject" },
+        "receipt_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "archSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["arch_snapshot", "lock_sha256", "guest_graphics"],
+      "properties": {
+        "arch_snapshot": { "$ref": "#/$defs/archSnapshot" },
+        "lock_sha256": { "$ref": "#/$defs/sha256" },
+        "guest_graphics": { "$ref": "#/$defs/guestGraphics" }
+      }
+    },
+    "debianSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"],
+      "properties": {
+        "debian_snapshot": { "$ref": "#/$defs/snapshot" },
+        "debian_security_snapshot": { "$ref": "#/$defs/snapshot" },
+        "lock_sha256": { "$ref": "#/$defs/sha256" },
+        "guest_graphics": { "$ref": "#/$defs/guestGraphics" }
+      }
+    },
+    "archBuilder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "architecture", "mkfs_erofs", "pacman"],
+      "properties": {
+        "os": { "type": "string" },
+        "architecture": { "const": "x86_64" },
+        "mkfs_erofs": { "type": "string" },
+        "pacman": { "type": "string" }
+      }
+    },
+    "debianBuilder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "architecture", "mkfs_erofs", "mmdebstrap"],
+      "properties": {
+        "os": { "type": "string" },
+        "architecture": { "const": "x86_64" },
+        "mkfs_erofs": { "type": "string" },
+        "mmdebstrap": { "type": "string" }
+      }
+    },
     "file": {
       "type": "object",
       "additionalProperties": false,
@@ -38,16 +132,14 @@
     }
   },
   "properties": {
-    "schema_version": { "enum": [3, 4, 5] },
+    "schema_version": { "enum": [3, 4, 5, 6] },
     "pending_licences": {
-      "description": "Directly installed components with licences pending review.",
-      "type": "array",
-      "maxItems": 1,
-      "items": { "const": "steam-client-installer" }
+      "description": "Licences pending review; the branch of the schema version gives the items.",
+      "type": "array"
     },
     "release_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
-    "directory_name": { "type": "string", "pattern": "^deckarium-debian13-x86_64-4k-[a-z0-9][a-z0-9._-]{0,63}$" },
-    "product_family": { "const": "deckarium-debian13-x86_64-4k" },
+    "directory_name": { "type": "string" },
+    "product_family": { "type": "string" },
     "acceptance": { "const": "candidate", "description": "A manifest records a candidate; the committed descriptor is the acceptance." },
     "published_at_utc": { "type": "string" },
     "kernel": {
@@ -102,25 +194,8 @@
       }
     },
     "source": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"],
-      "properties": {
-        "debian_snapshot": { "$ref": "#/$defs/snapshot" },
-        "debian_security_snapshot": { "$ref": "#/$defs/snapshot" },
-        "lock_sha256": { "$ref": "#/$defs/sha256" },
-        "guest_graphics": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["sources_sha256", "mesa_release", "mesa_patched_tree", "receipt_sha256"],
-          "properties": {
-            "sources_sha256": { "$ref": "#/$defs/sha256" },
-            "mesa_release": { "type": "string" },
-            "mesa_patched_tree": { "$ref": "#/$defs/gitObject" },
-            "receipt_sha256": { "$ref": "#/$defs/sha256" }
-          }
-        }
-      }
+      "description": "The pinned inputs the image was built from; the branch of the schema version gives the keys.",
+      "type": "object"
     },
     "outer": {
       "type": "object",
@@ -143,17 +218,7 @@
       "required": ["entry_point", "builder", "options"],
       "properties": {
         "entry_point": { "const": "tools/rootfs/steam-x86_64/build.sh" },
-        "builder": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["os", "architecture", "mkfs_erofs", "mmdebstrap"],
-          "properties": {
-            "os": { "type": "string" },
-            "architecture": { "const": "x86_64" },
-            "mkfs_erofs": { "type": "string" },
-            "mmdebstrap": { "type": "string" }
-          }
-        },
+        "builder": { "type": "object" },
         "options": { "type": "array", "items": { "type": "string" } }
       }
     },

@@ -1,14 +1,14 @@
 # Deckarium image producer
 
-This producer builds the Deckarium image: a Debian 13 amd64 Steam appliance
+This producer builds the Deckarium image: an Arch Linux x86-64 Steam appliance
 with Gamescope, Xwayland and Valve's own native x86-64 Linux Steam client
 started with `-gamepadui`, as one read-only EROFS image and the release that
 accepts it. It installs no desktop environment and no compatibility tool: the
 guest runs the client Valve ships for this architecture, and Steam manages
-Proton itself. The image has no i386 multiarch and no 32-bit system loader; the
-audit rejects every i386 ELF and every non-x86 ELF.
+Proton itself. The image has no 32-bit libraries and no 32-bit system loader;
+the audit rejects every i386 ELF and every non-x86 ELF.
 
-`system.erofs` is the Debian root with the guest graphics runtime. The guest session downloads Valve's
+`system.erofs` is the Arch root with the guest graphics runtime. The guest session downloads Valve's
 installer and client onto the data disk at first start. The image carries
 neither. The client updates itself thereafter.
 
@@ -18,34 +18,65 @@ records its identity as provenance) and the `uml-darwin` emulator.
 
 ## Inputs
 
-[`sources.json`](sources.json) pins the signed Debian snapshots and the guest
-graphics source list (`../vulkan/sources.tsv`). [`packages/`](packages) lists
-the Debian packages of the image and its builder.
+[`sources.json`](sources.json) pins one Arch Linux Archive day by the SHA-256
+of its `core` and `extra` lists and of the `archlinux-keyring` package (with
+the five master key fingerprints that package must carry), the Debian snapshot
+that supplies the four host packages running pacman, and the guest graphics
+source list (`../vulkan/sources.tsv`). [`packages/`](packages) lists the
+packages the image (`base.txt`) and its builder root (`builder.txt`) name;
+`first.txt` names the packages a first transaction installs before the rest,
+so the install scripts of the others find systemd and a shell. The Arch Linux
+Archive and the pinned Debian snapshot are the only package sources.
 
-`resolve-pins.py` proposes a lock. `prepare-inputs.py` fetches and verifies
-graphics inputs and builds the Debian roots with `mmdebstrap`. The build-only
-Wayland protocols archive is pinned in [`../vulkan/archives.tsv`](../vulkan/archives.tsv).
-`prepare-base.sh` records the digests of the root archives as it makes them;
-a kept archive is reused only when its sums file names exactly the archives
-and their package lists, each once and none a link, in strict checksum syntax
-(a bare name is no row), and all still match. Any other root is rebuilt,
-never reused or extracted, and only recorded digests are receipted. The roots
-are made for one policy digest, which covers the lock, the package lists,
-`prepare-base.sh`, `run-in-root.sh` and
-`steam_inputs.py`. `prepare-inputs.py --root PATH --verify` (or `--no-fetch`)
-re-hashes every prepared payload and reads every prepared source without the
-network. Payload names in the receipt are relative to the prepared root, so a
-verified cache can be relocated.
+`prepare-inputs.py` fetches the two lists first, checks them against the
+lock, resolves both package lists against them and writes `packages.tsv`
+(name, version, repository, download and installed size, SHA-256, licences and
+root of every package) before it fetches anything else, the guest graphics
+sources included; `--list-packages` stops there, and with `--offline` it reads
+the cached lists and makes no request. Each package is then fetched with its
+signature and checked against the SHA-256 and the signature its list row
+records. The lists are unsigned: the lock's digests pin them, and a list pins
+every package it names. The resolver (`arch_repo.py`) follows pacman's rules
+for `depends` and refuses a dependency that several packages provide until a
+package list names one.
+
+`resolve-pins.py` proposes a lock for a newer day. It stops on a Debian
+Release file whose signature `gpgv` rejects, and exits 3 with the pins marked
+incomplete when the signature could not be checked. Both tools refuse a day
+whose Gamescope is outside the 3.16 series: the 3.17 series asks the guest
+Vulkan driver to export a timeline semaphore as a file descriptor, which it
+cannot do, and the compositor crashes in every session. `prepare-base.sh` makes
+the roots with pacman from the pinned Debian packages, unpacked privately and
+installed nowhere: `prepare-inputs.py` names exactly the lock's four and the
+script unpacks only those, after rechecking them against the lock's digests;
+a Debian package of another pin stays in the cache's `host/` directory, so
+that returning to the earlier pin needs no download. It trusts only the
+lock's master keys, verifies the `archlinux-keyring` package's own signature
+with the keys they trust, as of the end of the pinned day and before any
+transaction, verifies every package signature as of the same moment, and
+installs inside private mounts. The base root is the shipped root; the builder
+root adds the toolchain and never ships. Build-only archives are pinned in
+[`../vulkan/archives.tsv`](../vulkan/archives.tsv). `prepare-base.sh` records
+the digests of the root archives as it makes them; a kept archive is reused
+only when its sums file names exactly the archives and their package lists,
+each once and none a link, in strict checksum syntax (a bare name is no row),
+and all still match. Any other root, including archives whose publication did
+not finish (no complete policy digest beside them), is rebuilt, never reused or
+extracted, and only recorded digests are receipted. The roots are made for one
+policy digest, which covers the lock, the package lists, `prepare-base.sh`,
+`run-in-root.sh`, `arch_repo.py` and `steam_inputs.py`.
+`prepare-inputs.py --root PATH --verify` (or `--no-fetch`) re-hashes every
+prepared payload and reads every prepared source without the network, and
+`--offline` rebuilds the roots from a prepared cache without it. Payload names
+in the receipt are relative to the prepared root, so a verified cache can be
+relocated.
 Preparation takes an exclusive lock on the resolved input cache and fails
 immediately when it is busy. Verification uses the existing cache lock in
 shared, read-only mode to avoid reading an in-progress publication.
 
-The lock pins each Debian suite's signed `InRelease` by SHA-256.
-`prepare-inputs.py` requires APT to verify the signatures and checks the
-indexes APT acquired against those digests before either root installs packages.
-The checksum record and its listed Release files must be regular files, and
-the APT list directory must contain exactly those Release files.
-Successful preparation atomically replaces the cached index checksum record.
+A package that fails its checksum or its signature, a list that differs from
+the lock and an input that is missing stop the build; the build host's own
+package state is never read or changed.
 
 ## Build
 
@@ -63,10 +94,14 @@ tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphi
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
 through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime).
 The replay commits carry the author and committer Git resolves for the user
-running the script, so that user needs a configured identity. `build.sh`
-assembles the root and seals the image and its inventories. The VA-API backend is compiled
-in the builder root, so it links exactly the libraries the image ships; the
-builder never enters the image.
+running the script, so that user needs a configured identity. The graphics
+receipt records the preparation policy and the package inventories of the
+builder and base roots it was built in
+([`graphics_inputs.py`](graphics_inputs.py)). `build.sh` refuses a graphics
+directory built in other roots, naming what differs, before it extracts
+anything, then assembles the root and seals the image and its inventories. The
+VA-API backend is compiled in the builder root, so it links exactly the
+libraries the image ships; the builder never enters the image.
 
 ## Release
 
@@ -94,9 +129,12 @@ publisher hashes the image once as it stages it and refuses the candidate unless
 that digest is the candidate's sum and the receipt's, the receipt names this
 commit's audit script and lock, the image's superblock accounts for the whole
 file, and the build consumed exactly this commit's input files and built the
-guest graphics runtime from the pinned sources. New verification and acceptance
-require schema 5. An older release can be installed against its committed
-acceptance descriptor. Accepting is the commit of
+guest graphics runtime from the pinned sources, in the prepared roots the
+provenance records; verification checks that record again. New verification
+and acceptance require schema 6, the Arch image. An older release can be
+installed against its committed acceptance descriptor. A candidate may carry pending licences;
+acceptance, staging and verification against a descriptor refuse a release that
+does. Accepting is the commit of
 [`metadata/accepted-release.env`](metadata/accepted-release.env), whose text
 `--print-acceptance` records the release ID, the manifest and image digests,
 the data layout, the kernel and the Git object ID of
@@ -106,7 +144,7 @@ accepted release below `.build/deckarium/releases`, and
 `stage-system-image.py` stages it as `.build/deckarium-system` (the manifest,
 the image, `guest/disk-policy.json` and the licence inventory), which an
 application bundles as `deckarium-system`.
-The licence inventory identifies installed Debian packages and directly
+The licence inventory identifies installed Arch packages and directly
 installed components. The Wayland protocols archive and private prefix are
 build-only inputs, not shipped components. The graphics receipt carries the
 notices measured from the Mesa Venus and Vulkan Loader source trees. Assembly
@@ -119,16 +157,21 @@ bind these three files through the release manifest.
 
 | File | Contract |
 | --- | --- |
-| `inventory/packages.tsv` | Tab-separated header and columns `package`, `version`, `architecture`. One row per installed dpkg tuple. |
-| `inventory/licences.tsv` | Tab-separated header and columns `package`, `version`, `architecture`, `licences`, `notice_sha256`. The dpkg tuples match the package inventory. Direct components use architecture `-`. |
+| `inventory/packages.tsv` | Tab-separated header and columns `package`, `version`, `architecture`. One row per installed pacman tuple. |
+| `inventory/licences.tsv` | Tab-separated header and columns `package`, `version`, `architecture`, `licences`, `notice_sha256`. The pacman tuples match the package inventory. Direct components use architecture `-`. |
 | `inventory/copyrights.tar.gz` | Gzip-compressed tar with one regular file per distinct notice, named by its lowercase SHA-256. File contents are the exact notice bytes. |
 
 Canonical licence identifiers or expressions appear in `licences`, with
-multiple declarations separated by semicolons. For dpkg rows these come from
-the short `License` fields in DEP-5 copyright files. A blank dpkg licence name
-means catalogue review is pending and the row still names its original notice
-digest. In build output the three inventories are in `common/` with the same
-basenames. The candidate and release have an empty pending licence list.
+multiple declarations separated by semicolons. For pacman rows these come from
+the `License` fields of the package database, as SPDX identifiers the reviewed
+list in `licences.py` accepts, and only where the notice holds the evidence:
+an identifier whose text names no holder (MIT, the BSD licences, ISC and the
+like) needs a licence file of the package with a copyright statement, any other
+identifier needs its SPDX text in the notice, and each `WITH` exception needs
+its SPDX exception text. A blank licence name means catalogue review is
+pending and the row still names its original notice digest; the manifest lists
+the pending packages. In build output the three inventories are in `common/`
+with the same basenames. An accepted release has an empty pending licence list.
 `scripts/check-embedded-artifacts.py --deckarium-image` compares the installed,
 staged and packaged copies with the descriptor and the work tree. A change to an
 input that the accepted release does not carry is pending until a release
@@ -136,7 +179,7 @@ carries it (`AGENTS.md`, "Release builds").
 
 ## Image and startup contract
 
-`overlay/` holds what the producer adds to the Debian root: the image-owned
+`overlay/` holds what the producer adds to the Arch root: the image-owned
 init and its storage preparation, the Gamescope session and its supervisor, the
 `steam` launcher, the shutdown unit, and the udev rules for
 the V4L2 decoder, Steam's controllers and the host's pointer (a touchscreen to
@@ -164,7 +207,7 @@ The audit runs on the tree that is sealed and, in `build.sh`, on the extraction
 of the sealed file. It requires the tracked overlay byte for byte, as regular
 files of the tracked mode owned by root, and refuses a 32-bit ELF (an x86-64
 machine in a 32-bit class included), a setuid or setgid file outside the set
-Debian's packages ship, a file writable beyond its owner (the rule is by
+Arch's packages ship, a file writable beyond its owner (the rule is by
 group: only a file whose group is `utmp` may be group-writable, whoever owns it,
 and none is writable by others), an entry that belongs to anyone but
 root, the system account of its package or the login user's own home (which is
@@ -176,7 +219,7 @@ and the image's own `usr/share/uml-steam` and `usr/share/uml-vulkan`) must be
 named by an installed package's file list, the overlay, the guest graphics
 runtime's record or the build's own outputs. Data the system generates (caches,
 catalogs, byte code) outside those directories is not accounted for, and
-package contents are trusted as the pinned snapshot's packages installed them.
+package contents are trusted as the pinned day's packages installed them.
 
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk
@@ -233,7 +276,9 @@ package contents are trusted as the pinned snapshot's packages installed them.
 - **Session.** `steam-gaming.service` starts a Gamescope session as the
   image-owned `deck` user (UID and GID 1000), whose home is `deck` under
   the `/home` mount. The session is ready when the X window
-  `Steam Big Picture Mode` becomes viewable.
+  `Steam Big Picture Mode` becomes viewable. A session that fails, such as
+  one whose Gamescope crashed, starts again after two seconds, at most three
+  times in five minutes.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
   access to that device. It uses the shared
@@ -284,7 +329,7 @@ the lists equal.
 ## Video decode
 
 Valve's x86-64 CEF has no stateful V4L2 decoder, so its only hardware path is
-VA-API, and neither Debian nor upstream has a VA driver for this device. The
+VA-API, and neither Arch nor upstream has a VA driver for this device. The
 image builds and installs its own,
 [`tools/video/va-v4l2`](../../video/va-v4l2/README.md#in-the-steam-x86-64-image),
 which also records how the session selects it.
