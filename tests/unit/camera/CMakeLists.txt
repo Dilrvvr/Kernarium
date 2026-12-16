@@ -111,6 +111,14 @@ uml_add_unit_test(NAME camera-video-stabilization COMMAND uml_camera_video_stabi
     LABELS "device;camera"
 )
 
+# The exposure the Apple backend writes for a manual exposure and when a changed
+# exposure counts as settled (no camera is opened).
+add_executable(uml_camera_exposure_control_tests camera_exposure_control_tests.cpp)
+target_link_libraries(uml_camera_exposure_control_tests PRIVATE UML::CameraSupport)
+uml_add_unit_test(NAME camera-exposure-control COMMAND uml_camera_exposure_control_tests
+    LABELS "device;camera"
+)
+
 # The anchor model: the one format a camera runs in, what it offers from it, the
 # session's admit and resize transactions on a fake session, and the invariants
 # over seeded generated format tables.

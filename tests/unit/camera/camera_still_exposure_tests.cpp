@@ -175,6 +175,18 @@ void theFlashIsTheMetadatasWordThenThePlatformsDecision()
     require(!stillExposureOf(device(), zero, true, {}).flashFired, "0 is the metadata's word that it did not fire");
 }
 
+void aTorchThatIsLitLightsThePhotoWhateverTheMetadataSays()
+{
+    CameraExposure lit = device();
+    lit.flashFired = true;
+    PhotoReadings notFired, silent, none;
+    notFired.flash = 0x10;  // the flash did not fire: the torch is not a flash
+    require(stillExposureOf(lit, notFired, false, {}).flashFired, "the torch lit the photo, though the flash did not fire");
+    require(stillExposureOf(lit, silent, std::nullopt, {}).flashFired, "and when the metadata says nothing");
+    require(stillExposureOf(lit, none, false, {}).flashFired, "or the platform resolved no flash");
+    require(!stillExposureOf(device(), notFired, false, {}).flashFired, "a torch that is out leaves the metadata's word");
+}
+
 void aBayerStillCarriesItsOwnNeutralAndNoise()
 {
     DngExposureData dng;
@@ -317,6 +329,7 @@ int main()
     aMissingReadingIsTheLensesFixedValueOrNoneNeverThePreviews();
     aReadingThatCannotBeAMeasurementIsAbsent();
     theFlashIsTheMetadatasWordThenThePlatformsDecision();
+    aTorchThatIsLitLightsThePhotoWhateverTheMetadataSays();
     aBayerStillCarriesItsOwnNeutralAndNoise();
     theDictionaryGivesItsReadings();
     aDictionaryThatLacksKeysOrHoldsOtherTypesGivesNothing();
