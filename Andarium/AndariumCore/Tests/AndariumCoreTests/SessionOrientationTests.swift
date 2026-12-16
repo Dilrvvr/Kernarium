@@ -40,9 +40,11 @@ struct SessionOrientationTests {
 
 @MainActor
 struct GuestRotationControllerTests {
+    /// Polls `condition`. The bound counts its own polls, not host time, which the
+    /// package's other tests can hold for longer than any bound here.
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !condition(), ContinuousClock.now < deadline {
+        for _ in 0..<600 {
+            if condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
         return condition()
