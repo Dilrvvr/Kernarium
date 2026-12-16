@@ -530,15 +530,8 @@ struct CapabilitiesSection: View {
                     case .haptics: HapticsRow()
                     }
                 }
-                if model.faceIDRowShown, FaceIDDesign.place == .capabilities {
-                    RowDivider()
-                    FaceIDRow()
-                }
             } footer: {
                 ForEach(CameraWords.notes(access: model.cameraAccess), id: \.self) { SectionNote($0) }
-                if model.faceIDRowShown, FaceIDDesign.place == .capabilities {
-                    SectionNote(FaceIDRow.note(model.faceID))
-                }
             }
             .id("capabilities")
         }

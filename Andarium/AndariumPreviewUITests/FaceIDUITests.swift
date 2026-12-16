@@ -2,7 +2,8 @@
 import XCTest
 
 /// Face ID in Android in the Simulator preview, with requests from the preview's fake source and a
-/// scripted check: Home's switch, off, in Security above the root switch; the control that shows
+/// scripted check: Home's switch, off, in Security above the root switch; the sheet before it turns
+/// on, with its warning about root under the two points; the control that shows
 /// when Android asks and answers with one check per tap or goes with a close; a miss that
 /// waits for a tap of its own; and iOS's own Face ID that comes only after the tap
 /// (`-systemFaceID YES`, on a Simulator with an enrolled face: set
@@ -35,6 +36,69 @@ final class FaceIDUITests: XCTestCase {
         XCTAssertTrue(root.exists, "no root switch")
         XCTAssertLessThan(faceID.frame.minY, root.frame.minY, "the root switch is above Face ID")
         XCTAssertTrue(app.staticTexts["Security"].exists, "no Security heading")
+    }
+
+    /// The switch asks in a sheet, and its own state changes only by the sheet's answer.
+    @MainActor
+    private func openTheSheet(_ app: XCUIApplication) -> XCUIElement {
+        let faceID = app.switches["home-faceid-switch"].firstMatch
+        XCTAssertTrue(faceID.waitForExistence(timeout: 20), "no Face ID switch")
+        let control = faceID.switches.firstMatch
+        (control.exists ? control : faceID).tap()
+        XCTAssertTrue(app.buttons["home-faceid-turn-on"].firstMatch.waitForExistence(timeout: 10), "no sheet")
+        XCTAssertEqual(faceID.value as? String, "0", "the switch turned on before the sheet's answer")
+        return faceID
+    }
+
+    /// Turn On turns the switch on and closes the sheet; nothing else asks, and the note under the
+    /// switch says what to do next in Android.
+    @MainActor
+    func testTurnOnTurnsTheSwitchOnAndClosesTheSheet() {
+        let app = launch("home-faceid")
+        let faceID = openTheSheet(app)
+        app.buttons["home-faceid-turn-on"].firstMatch.tap()
+        XCTAssertTrue(
+            app.buttons["home-faceid-turn-on"].firstMatch.waitForNonExistence(timeout: 10), "the sheet stays")
+        XCTAssertEqual(faceID.value as? String, "1", "the switch is not on")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "something else asks after Turn On")
+        XCTAssertTrue(
+            app.staticTexts["Next, in Android: set a PIN, then add a fingerprint in Settings."].exists,
+            "the note does not say what to do next in Android")
+    }
+
+    @MainActor
+    func testNotNowLeavesTheSwitchOff() {
+        let app = launch("home-faceid")
+        let faceID = openTheSheet(app)
+        app.buttons["home-faceid-not-now"].firstMatch.tap()
+        XCTAssertTrue(
+            app.buttons["home-faceid-turn-on"].firstMatch.waitForNonExistence(timeout: 10), "the sheet stays")
+        XCTAssertEqual(faceID.value as? String, "0", "the switch is on")
+    }
+
+    /// Where Android keeps the keys is a warning on the sheet, a card apart from and after the two plain
+    /// points. VoiceOver reads it as one element: iOS's own name of the sign, then the sentence.
+    @MainActor
+    func testTheSheetWarnsAboutRoot() {
+        let app = launch("home-faceid-turn-on")
+        let warning = element(app, "home-faceid-root-warning")
+        XCTAssertTrue(warning.waitForExistence(timeout: 20), "no warning")
+        XCTAssertTrue(warning.isHittable, "the warning is not on screen")
+        XCTAssertEqual(
+            warning.label.lowercased(),
+            "warning, android keeps the keys in software, so root can get past the check.",
+            "VoiceOver does not read it as a warning")
+        let points = [
+            app.staticTexts["Apps see a strong fingerprint check."].firstMatch,
+            app.staticTexts["Anyone whose face this iPhone knows can approve."].firstMatch,
+        ]
+        for point in points {
+            XCTAssertTrue(point.exists, "a plain point is missing")
+            XCTAssertFalse(point.frame.intersects(warning.frame), "a plain point is inside the warning")
+            XCTAssertLessThan(point.frame.maxY, warning.frame.minY, "the warning is not after the points")
+        }
+        let turnOn = app.buttons["home-faceid-turn-on"].firstMatch
+        XCTAssertLessThan(warning.frame.maxY, turnOn.frame.minY, "the warning is not above Turn On")
     }
 
     @MainActor

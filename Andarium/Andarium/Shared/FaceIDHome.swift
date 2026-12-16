@@ -2,6 +2,7 @@
 
 import AndariumCore
 import SwiftUI
+import UIKit
 
 // MARK: Home
 
@@ -14,7 +15,7 @@ struct SecuritySection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.faceIDRowShown, FaceIDDesign.place == .security {
+        if model.faceIDRowShown {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(FaceIDWords.sectionTitle).homeSectionHeading()
@@ -97,32 +98,15 @@ struct FaceIDRow: View {
 
 // MARK: The questions
 
-/// What asks before the switch turns on or off, and the way to Settings when
-/// iOS refuses. Turning on asks in an alert or a sheet (`FaceIDDesign.consent`).
+/// What asks before the switch turns on (a sheet) or off (an alert), and the
+/// way to Settings when iOS refuses.
 struct FaceIDQuestions: ViewModifier {
     @Environment(AppModel.self) private var model
 
     func body(content: Content) -> some View {
         let state = model.faceID
-        let biometry = state.biometry ?? .faceID
         content
-            .alert(
-                FaceIDWords.turnOnTitle(state.name),
-                isPresented: asking(.turnOn, when: FaceIDDesign.consent == .alert)
-            ) {
-                Button(FaceIDWords.turnOn) { model.confirmFaceIDOn() }
-                    .accessibilityIdentifier("home-faceid-turn-on")
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(FaceIDWords.turnOnMessage(biometry, device: model.host.name).keepingTogether)
-            }
-            .sheet(
-                isPresented: Binding(
-                    get: {
-                        FaceIDDesign.consent == .sheet && (state.asking == .turnOn || state.asking == .nextSteps)
-                    },
-                    set: { if !$0 { model.cancelFaceIDQuestion() } })
-            ) {
+            .sheet(isPresented: asking(.turnOn)) {
                 FaceIDConsentSheet(model: model)
             }
             .alert(FaceIDWords.turnOffTitle(state.name), isPresented: asking(.turnOff)) {
@@ -143,9 +127,9 @@ struct FaceIDQuestions: ViewModifier {
             }
     }
 
-    private func asking(_ question: FaceIDQuestion, when condition: Bool = true) -> Binding<Bool> {
+    private func asking(_ question: FaceIDQuestion) -> Binding<Bool> {
         Binding(
-            get: { condition && model.faceID.asking == question },
+            get: { model.faceID.asking == question },
             set: { if !$0, model.faceID.asking == question { model.cancelFaceIDQuestion() } }
         )
     }
@@ -155,37 +139,35 @@ extension View {
     func faceIDQuestions() -> some View { modifier(FaceIDQuestions()) }
 }
 
-/// The sheet that asks before the switch turns on: the three things to know,
-/// then what to do in Android.
+/// The sheet that asks before the switch turns on: what apps see and who can
+/// approve, then where the keys are, set apart as a warning. Turn On turns the
+/// switch on and closes the sheet; the note under the switch then says what to
+/// do next in Android. Not now leaves it off.
 struct FaceIDConsentSheet: View {
     let model: AppModel
 
     var body: some View {
         let state = model.faceID
         let biometry = state.biometry ?? .faceID
-        let next = state.asking == .nextSteps
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 22) {
-                    Image(systemName: next ? "checkmark.circle.fill" : state.symbol)
+                    Image(systemName: state.symbol)
                         .font(.system(size: 52, weight: .regular))
-                        .foregroundStyle(next ? Color.green : Color.accentColor)
+                        .foregroundStyle(Color.accentColor)
                         .padding(.top, 34)
                         .accessibilityHidden(true)
-                    Text(next ? FaceIDWords.nextTitle : FaceIDWords.rowTitle(state.name))
+                    Text(FaceIDWords.rowTitle(state.name))
                         .font(.title2.weight(.bold))
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
                     VStack(alignment: .leading, spacing: 18) {
-                        if next {
-                            step(1, FaceIDWords.stepPIN)
-                            step(2, FaceIDWords.stepAdd)
-                            step(3, FaceIDWords.stepTap(state.name))
-                        } else {
-                            point("checkmark.shield", FaceIDWords.riskStrong)
-                            point("person.2", FaceIDWords.riskAnyone(biometry, device: model.host.name))
-                            point("key", FaceIDWords.riskSoftware)
-                        }
+                        point("checkmark.shield", FaceIDWords.riskStrong)
+                        point("person.2", FaceIDWords.riskAnyone(biometry, device: model.host.name))
+                        // Its sign lines up with the points' symbols.
+                        FaceIDRootWarning()
+                            .padding(.horizontal, -FaceIDRootWarning.inset)
+                            .padding(.top, 4)
                     }
                     .padding(.horizontal, 8)
                 }
@@ -194,19 +176,18 @@ struct FaceIDConsentSheet: View {
                 .frame(maxWidth: .infinity)
             }
             VStack(spacing: 4) {
-                Button(action: { next ? model.cancelFaceIDQuestion() : model.confirmFaceIDOn() }) {
-                    Text(next ? FaceIDWords.done : FaceIDWords.turnOn)
+                Button(action: { model.confirmFaceIDOn() }) {
+                    Text(FaceIDWords.turnOn)
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
-                .accessibilityIdentifier(next ? "home-faceid-done" : "home-faceid-turn-on")
-                if !next {
-                    Button(FaceIDWords.notNow) { model.cancelFaceIDQuestion() }
-                        .font(.body.weight(.semibold))
-                        .frame(minHeight: 44)
-                }
+                .accessibilityIdentifier("home-faceid-turn-on")
+                Button(FaceIDWords.notNow) { model.cancelFaceIDQuestion() }
+                    .font(.body.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("home-faceid-not-now")
             }
             .frame(maxWidth: 520)
             .padding(.horizontal, 24)
@@ -215,7 +196,7 @@ struct FaceIDConsentSheet: View {
         .environment(model)
         .presentationDetents([.large])
         .presentationSizing(.form)
-        .interactiveDismissDisabled(!next)
+        .interactiveDismissDisabled()
     }
 
     private func point(_ symbol: String, _ text: String) -> some View {
@@ -232,22 +213,39 @@ struct FaceIDConsentSheet: View {
         }
         .accessibilityElement(children: .combine)
     }
+}
 
-    private func step(_ number: Int, _ text: String) -> some View {
+/// Where Android keeps the keys, in the look of the app's warnings: the orange
+/// sign of Home's warning cards on an orange tint, and the sentence in the
+/// text colour, as orange words are too faint. VoiceOver reads it as one
+/// element: iOS's own name of the sign, in the app's language ("warning"),
+/// then the sentence.
+private struct FaceIDRootWarning: View {
+    /// The space around the sign and the words, the same as the sheet's margin beside its points.
+    static let inset: CGFloat = 12
+    static let sign = "exclamationmark.triangle.fill"
+
+    var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Text(number, format: .number)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(Color.accentColor))
+            Image(systemName: Self.sign)
+                .font(.title3)
+                .foregroundStyle(Color.orange)
+                .frame(width: 30)
                 .accessibilityHidden(true)
-            Text(text)
+            Text(FaceIDWords.riskSoftware)
                 .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 3)
             Spacer(minLength: 0)
         }
+        .padding(Self.inset)
+        .background(Color.orange.opacity(0.13), in: .rect(cornerRadius: 22))
         .accessibilityElement(children: .combine)
+        // A sign joined to words loses its own name, so the name comes from the symbol.
+        .accessibilityLabel { label in
+            if let name = UIImage(systemName: Self.sign)?.accessibilityLabel { Text(verbatim: name) }
+            label
+        }
+        .accessibilityIdentifier("home-faceid-root-warning")
     }
 }
 

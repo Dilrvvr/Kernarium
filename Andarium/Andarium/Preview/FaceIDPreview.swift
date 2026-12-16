@@ -9,27 +9,22 @@ import UIKit
 /// and the control while Android asks, over mock Android screens, with every
 /// way a scan can end. Requests come from a fake source here, never from
 /// Android, and the check answers from a script unless `-systemFaceID YES`
-/// asks iOS itself. The variants drawn for the owner follow launch arguments:
-/// `-faceIDMoment banner|pill|tab`, `-faceIDPlace security|capabilities`,
-/// `-faceIDConsent alert|sheet`; `-biometry touchID` draws a device with
-/// Touch ID, `-faceIDKeyboard YES` and `-faceIDController YES` connect one,
+/// asks iOS itself. `-biometry touchID` draws a device with Touch ID,
+/// `-faceIDKeyboard YES` and `-faceIDController YES` connect one,
 /// `-faceIDTurn left|right` holds an iPhone sideways, `-faceIDLandscape YES`
-/// an iPad, and `-faceIDRoot NO`
-/// leaves the root switch out. Every other screen is what it was without the
-/// feature.
+/// an iPad, and `-faceIDRoot NO` leaves the root switch out. Every other
+/// screen is what it was without the feature.
 @MainActor
 enum FaceIDPreview {
     /// Home's screens, which scroll to the switch.
     static var scrollTargets: [String: String] {
-        configure()
-        let target = FaceIDDesign.place == .capabilities ? "capabilities" : "security"
-        return Dictionary(uniqueKeysWithValues: homeScreens.map { ($0, target) })
+        Dictionary(uniqueKeysWithValues: homeScreens.map { ($0, "security") })
     }
 
     private static let homeScreens = [
         "home-faceid", "home-faceid-on", "home-faceid-added", "home-faceid-no-passcode",
         "home-faceid-not-enrolled", "home-faceid-denied", "home-faceid-install", "home-faceid-turn-on",
-        "home-faceid-next", "home-faceid-turn-off", "home-faceid-allow", "home-faceid-changed",
+        "home-faceid-turn-off", "home-faceid-allow", "home-faceid-changed",
     ]
 
     /// The Android screen under a session screen.
@@ -39,22 +34,7 @@ enum FaceIDPreview {
         screen.hasPrefix("home-faceid") || screen.hasPrefix("session-faceid") || screen.hasPrefix("settings-faceid")
     }
 
-    /// The variants, read on every launch so that one build draws them all.
-    static func configure() {
-        let defaults = UserDefaults.standard
-        if let moment = defaults.string(forKey: "faceIDMoment").flatMap(FaceIDDesign.Moment.init) {
-            FaceIDDesign.moment = moment
-        }
-        if let place = defaults.string(forKey: "faceIDPlace").flatMap(FaceIDDesign.Place.init) {
-            FaceIDDesign.place = place
-        }
-        if let consent = defaults.string(forKey: "faceIDConsent").flatMap(FaceIDDesign.Consent.init) {
-            FaceIDDesign.consent = consent
-        }
-    }
-
     static func apply(screen: String, to model: AppModel) {
-        configure()
         guard handles(screen) else { return }
         let defaults = UserDefaults.standard
         model.rootAvailable = defaults.string(forKey: "faceIDRoot") != "NO"
@@ -123,11 +103,6 @@ enum FaceIDPreview {
             model.faceID.availability = .install
         case "home-faceid-turn-on":
             later { model.setFaceID(true) }
-        case "home-faceid-next":
-            later {
-                model.faceID.on = true
-                model.faceID.asking = .nextSteps
-            }
         case "home-faceid-turn-off":
             model.faceID.on = true
             model.faceID.added = true
