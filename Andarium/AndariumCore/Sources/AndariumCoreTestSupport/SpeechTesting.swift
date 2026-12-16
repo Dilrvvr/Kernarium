@@ -18,8 +18,11 @@ public final class FakeSpeechRenderer: SpeechRendering {
     public var warmVoiceIDs: Set<String> = []
     public var unavailableVoiceIDs: Set<String> = []
     public private(set) var preparedVoiceIDs: [String] = []
-    private var prepared: (voice: SpeechVoice, token: UInt64, prewarm: Bool)?
-    private var active: (voice: SpeechVoice, token: UInt64, prewarm: Bool, produced: Bool)?
+    /// The time the renders end at, which stamps the warmth a keep-warm render renews.
+    public var now: @MainActor () -> TimeInterval = { 0 }
+    private var warmth = SpeechWarmth()
+    private var prepared: (voice: SpeechVoice, token: UInt64, prewarm: Bool, slot: Int)?
+    private var active: (voice: SpeechVoice, token: UInt64, prewarm: Bool, produced: Bool, slot: Int)?
     private var afterStop = false
     private var submission: (@MainActor () -> Void)?
     private var callback: (@MainActor (UInt64, SpeechRenderEvent) -> Void)?
@@ -29,7 +32,11 @@ public final class FakeSpeechRenderer: SpeechRendering {
     public func prepare(voice: SpeechVoice, token: UInt64, prewarm: Bool) -> SpeechProtocol.StartClass? {
         preparedVoiceIDs.append(voice.identifier)
         guard prepared == nil, active == nil, !unavailableVoiceIDs.contains(voice.identifier) else { return nil }
-        prepared = (voice, token, prewarm)
+        // Speech runs on the first synthesizer, and a pre-warm on the first one that needs its voice rendered.
+        let slot =
+            prewarm
+            ? (0..<SpeechWarmth.slots).first { warmth.needsRefresh(voice.identifier, slot: $0, at: now()) } ?? 0 : 0
+        prepared = (voice, token, prewarm, slot)
         let warm = warmVoiceIDs.contains(voice.identifier)
         return afterStop ? (warm ? .afterStop : .coldAfterStop) : (warm ? .warm : .cold)
     }
@@ -42,7 +49,7 @@ public final class FakeSpeechRenderer: SpeechRendering {
         guard let prepared, prepared.token == token else { receive(token, .failed); return }
         self.prepared = nil
         let voice = prepared.voice
-        active = (voice, token, prepared.prewarm, false)
+        active = (voice, token, prepared.prewarm, false, prepared.slot)
         if !prepared.prewarm { afterStop = false }
         tokens.append(token)
         selected.append(voice)
@@ -82,9 +89,15 @@ public final class FakeSpeechRenderer: SpeechRendering {
         replacements += 1
         // The fake maintains a single warm cache. A replacement drops it.
         warmVoiceIDs.removeAll()
+        warmth.removeAll()
     }
 
-    public func retainVoices(_ identifiers: Set<String>) { warmVoiceIDs.formIntersection(identifiers) }
+    public func retainVoices(_ identifiers: Set<String>) {
+        warmVoiceIDs.formIntersection(identifiers)
+        warmth.keepOnly(identifiers)
+    }
+
+    public func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval] { warmth.due(voice.identifier) }
 
     public func release() {
         releases += 1
@@ -93,6 +106,7 @@ public final class FakeSpeechRenderer: SpeechRendering {
         callback = nil
         submission = nil
         warmVoiceIDs.removeAll()
+        warmth.removeAll()
         afterStop = false
     }
 
@@ -107,7 +121,10 @@ public final class FakeSpeechRenderer: SpeechRendering {
             switch event {
             case .pcm(let bytes, _, _): if !bytes.isEmpty { self.active?.produced = true }
             case .finished:
-                if active.produced { warmVoiceIDs.insert(active.voice.identifier) }
+                if active.produced {
+                    warmVoiceIDs.insert(active.voice.identifier)
+                    warmth.warmed(active.voice.identifier, slot: active.slot, at: now())
+                }
                 self.active = nil
             case .failed:
                 self.active = nil

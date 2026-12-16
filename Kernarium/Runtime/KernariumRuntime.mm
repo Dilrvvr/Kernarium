@@ -7,6 +7,7 @@
 #include "KernariumAotRelease.hpp"
 #include "KernariumCamera.hpp"
 #endif
+#include "KernariumCapture.hpp"
 #include "KernariumConsoleInput.hpp"
 #include "KernariumConsoleOutput.hpp"
 #include "KernariumDisplayEdges.hpp"
@@ -2873,20 +2874,6 @@ int runtimeRun(
             case uml::android::IdentityOutcome::kept:
                 break;
             }
-            /* The Bluetooth values are the application's controller's, which
-             * reads them from their file; the run keeps what the guest is
-             * given, and nothing of the runtime holds them past this call. */
-            if (resolved.outcome == uml::android::IdentityOutcome::kept &&
-                resolved.bluetoothOutcome ==
-                    uml::android::BluetoothOutcome::created)
-                std::puts(
-                    "Kernarium: made the installation's Bluetooth values");
-            else if (resolved.outcome != uml::android::IdentityOutcome::unsaved &&
-                     resolved.bluetoothOutcome ==
-                         uml::android::BluetoothOutcome::unsaved)
-                std::puts(
-                    "Kernarium: the Bluetooth values cannot be kept; this "
-                    "start uses values it will not keep");
             request.identity = kernarium::identity::guestIdentity(resolved);
             request.androidStorage.emplace(release, dataDisk);
             /* The root ramdisk is the release's own file; a release that has
@@ -3475,6 +3462,33 @@ int runtimeCheckPortForwards()
         return -ENOTSUP;
     const NetworkRead network;
     return network.context == nullptr ? 0 : uml_slirp_net_check_port_forwards(network.context);
+}
+
+int runtimeCaptureGuestFrame(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback callback,
+    void* context)
+{
+    return kernarium::capture::begin(
+        geometry,
+        callback,
+        context,
+        std::chrono::seconds(15),
+        [](uml::gpu::CaptureGeometry kind,
+            uml::gpu::CaptureCompletion completion) {
+            {
+                std::lock_guard lock(activeGpuMutex);
+                if (activeGpu != nullptr) {
+                    activeGpu->captureFrame(kind, std::move(completion));
+                    return;
+                }
+            }
+            uml::gpu::completeCaptureLater(
+                uml::gpu::CaptureStatus::noGuest,
+                {},
+                kind,
+                std::move(completion));
+        });
 }
 
 int runtimeSetMicrophone(int enabled)
@@ -4355,6 +4369,7 @@ const kernarium_runtime_api runtimeApi {
     .enable_port_forwarding = runtimeEnablePortForwarding,
     .port_forward_states = runtimePortForwardStates,
     .check_port_forwards = runtimeCheckPortForwards,
+    .capture_guest_frame = runtimeCaptureGuestFrame,
 };
 
 } // namespace

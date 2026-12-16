@@ -98,31 +98,6 @@ uml_add_unit_test(NAME andarium-gamepad-protocol
     LABELS andarium
 )
 
-# The guest's Bluetooth HAL (android/lineage-24/overlay/bluetooth): the wire
-# format against the golden frames that AndariumCore checks too (the fixture's
-# path is the test's argument, so the file has one copy) and the reader that
-# turns a byte stream into frames, then the state machine between the stack and
-# a host stream that closes, stalls or answers late.
-add_executable(uml_andarium_bluetooth_wire_tests bluetooth_wire_tests.cpp)
-target_include_directories(
-    uml_andarium_bluetooth_wire_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/bluetooth
-)
-uml_add_unit_test(NAME andarium-bluetooth-wire
-    COMMAND uml_andarium_bluetooth_wire_tests
-        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bluetooth-golden-frames.txt
-    LABELS andarium
-)
-
-add_executable(uml_andarium_bluetooth_core_tests bluetooth_core_tests.cpp)
-target_include_directories(
-    uml_andarium_bluetooth_core_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/bluetooth
-)
-uml_add_unit_test(NAME andarium-bluetooth-core
-    COMMAND uml_andarium_bluetooth_core_tests LABELS andarium
-)
-
 # The guest's fingerprint sensor (android/lineage-24/overlay/biometric): the
 # wire format against the golden frames that the proof's responder reads too
 # (the fixture's path is the test's argument, so the file has one copy) with

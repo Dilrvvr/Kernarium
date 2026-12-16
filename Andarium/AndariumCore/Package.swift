@@ -28,8 +28,7 @@ let package = Package(
             dependencies: [.product(name: "GuestHostCore", package: "Core")],
             resources: [.process("Resources/Localizable.xcstrings")]
         ),
-        // The guest end of the Bluetooth wire and app fakes for hosted tests
-        // and probe tools.
+        // App fakes for hosted tests and probe tools.
         .target(
             name: "AndariumCoreTestSupport",
             dependencies: ["AndariumCore"]
@@ -57,12 +56,6 @@ let package = Package(
                 "AndariumCore",
                 .product(name: "GuestHostCoreTestSupport", package: "Core"),
             ]
-        ),
-        // A test-only tool that runs the Bluetooth controller, with no radio behind
-        // it, against the guest's Bluetooth stream.
-        .executableTarget(
-            name: "andarium-bluetooth-probe",
-            dependencies: ["AndariumCore", "AndariumCoreTestSupport"]
         ),
         .testTarget(
             name: "AndariumCoreTests",

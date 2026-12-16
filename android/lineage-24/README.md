@@ -86,15 +86,18 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   and carrying Google's certificate metadata present that certificate; no
   setting or API is exposed.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
-  Bluetooth developer/pairing/hearing/media-output, telephony, biometric, USB,
-  hotspot, wireless display, and System update. Connected devices and Bluetooth
-  appear only when the host passes Bluetooth LE ([Bluetooth](#bluetooth)), and
-  the fingerprint page only with the host's sensor ([Fingerprint](#fingerprint)).
+  Connected devices, Bluetooth (page, developer option, pairing, hearing, media
+  output), telephony, biometric, USB, hotspot, wireless display, and System
+  update; the fingerprint page appears only with the host's sensor
+  ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
-  Thread, face and iris biometrics, secure element, USB, and Trusty; Bluetooth,
+  Thread, face and iris biometrics, secure element, USB, Bluetooth, and Trusty;
   haptics, the fingerprint sensor, and cameras appear only when the host enables
   them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
+  Routes `p0007` and `p0009` still hold the topics that read an optional
+  Bluetooth permission directory and reset the Settings overrides it would
+  carry; the image ships no such directory.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
 
@@ -260,25 +263,6 @@ All controller descriptors and report semantics stay on the host; reconnecting
 recreates devices (`android-gamepad`,
 [`tests/integration/android/gamepad`](../../tests/integration/android/gamepad/README.md)).
 
-### Bluetooth
-
-Bluetooth is active only when the launch passes
-`androidboot.kernarium.bluetooth=1` (manifest boot option `bluetooth`), exposing
-Bluetooth LE central mode (GATT only; no pairing, classic Bluetooth, audio,
-SCO, or ISO). Without it no Bluetooth features, service, HAL, or Settings pages
-are active.
-
-The stock `com.android.bt` APEX runs over vendor AIDL
-`IBluetoothHci/default` (`overlay/bluetooth/`, vsock port 5561, CID 2; wire in
-`bluetooth_wire.hpp` and `BluetoothWire.swift`, timeouts and state machine in
-`hal_core.hpp`). With the property, `SystemConfig` (`p0007`) loads
-`permissions/kernarium_bluetooth/` (enabling Bluetooth features and Settings'
-Connected devices/Bluetooth component overrides) and `kernarium_bluetooth.rc`
-enables GATT only. `BluetoothComponentReset` (`p0009`) resets the seven
-Settings components to default on `PRE_BOOT_COMPLETED` after image updates;
-pairing, device picker, hearing, audio sharing, media output, Bluetooth
-developer pages, and the "Pair new device" rows stay unavailable.
-
 ### Fingerprint
 
 A fingerprint sensor exists only when the host passes
@@ -427,7 +411,7 @@ Virtio battery reports host level and charging state (5% steps on iOS).
 
 Host input exposes permanent Virtio-input identities (`1af4:0003` Hardware
 Keyboard, `1af4:0004` Mouse, `1af4:0005` Pointer, hot-plugged on demand, plus
-always-present `1af4:0002` side keys with a five-key layout, and `1af4:0006`
+always-present `1af4:0002` side keys with a six-key layout, and `1af4:0006`
 Stylus (an Apple Pencil on iPads, absent on other hosts); config in
 `overlay/input/` and host contract in
 [`../../darwin/device/input/README.md`](../../darwin/device/input/README.md)).
@@ -761,7 +745,6 @@ OS partitions without retail capacity rounding.
 
 A guest instance directory holds `data.img`
 ([`darwin/device/block`](../../darwin/device/block/README.md)), `identity.json`
-and `identity.json.bluetooth`
 ([installation identity](../../darwin/device/block/README.md#installation-identity)),
 and `instance.json` (never the system disk). Every launcher implements the
 update rules in [`tools/android_instance.py`](../../tools/android_instance.py)

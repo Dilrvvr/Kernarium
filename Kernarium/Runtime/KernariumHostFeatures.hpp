@@ -54,13 +54,6 @@ inline constexpr Feature features[] = {
      * property and runs as it always has. */
     {"high-refresh", KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH,
      "androidboot.kernarium.high_refresh=", "1"},
-    /* The application serves a Bluetooth Low Energy controller: the guest's
-     * image declares Bluetooth Low Energy and starts its Bluetooth stack and
-     * HAL only when ro.boot.kernarium.bluetooth is true, so a host that has no
-     * controller to serve (the bit unset) runs an Android with no Bluetooth at
-     * all. */
-    {"bluetooth", KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH,
-     "androidboot.kernarium.bluetooth=", "1"},
     /* The application copies text between the guest's clipboard and the
      * device's: the guest's image starts its clipboard monitor and relay only
      * when ro.boot.kernarium.clipboard is true, so a host that does not (the

@@ -434,12 +434,6 @@ PRODUCT_PACKAGES=" $(get_build_var PRODUCT_PACKAGES) "
 	fail "the Andarium GNSS service is absent"
 [[ "$PRODUCT_PACKAGES" == *" android.hardware.thermal-service.andarium "* ]] ||
 	fail "the Andarium thermal service is absent"
-[[ "$PRODUCT_PACKAGES" == *" android.hardware.bluetooth-service.andarium "* ]] ||
-	fail "the Andarium Bluetooth service is absent"
-[[ "$PRODUCT_PACKAGES" == *" kernarium_bluetooth.rc "* ]] ||
-	fail "the init file that sets the stack to Low Energy GATT alone for a host that offers Bluetooth is absent"
-[[ "$PRODUCT_PACKAGES" == *" kernarium_bluetooth_settings.xml "* ]] ||
-	fail "the component overrides that enable the Settings pages of a host that offers Bluetooth are absent"
 [[ "$PRODUCT_PACKAGES" == *" android.hardware.biometrics.fingerprint-service.andarium "* ]] ||
 	fail "the Andarium fingerprint service is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_biometric_settings.xml "* ]] ||

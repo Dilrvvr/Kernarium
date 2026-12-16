@@ -109,9 +109,6 @@ enum PermissionPrompt: Identifiable, Equatable {
     /// The location is refused, restricted, off or approximate; the words
     /// follow the access (`LocationWords.alert`).
     case location
-    /// Bluetooth is refused or restricted; the words follow the access
-    /// (`BluetoothWords.alert`).
-    case bluetooth
 
     var id: Self { self }
 }
@@ -203,9 +200,6 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// The guest kernel's counters that bear on a stall (`GuestProcFiles`), as
     /// entries for the bug report; empty when the guest cannot be read now.
     func guestStallFiles() async -> [BugReportArchive.Entry]
-    /// The bug report's words about Bluetooth (`BluetoothReport`); nil for a driver with no Bluetooth session in
-    /// this build, and for a run that made none.
-    func bluetoothReportEntry() -> BugReportArchive.Entry?
     /// Installs the app at `url`, which the caller can read, into the guest:
     /// an .apk, or a file that holds an app in parts (.apks, .xapk, .apkm).
     /// Its size is read once the file is in hand, since an iCloud file has
@@ -302,10 +296,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     #if FEEDBACK_MAIL
     /// The running boot's bounded console tail, from this driver's own callback.
     func startConsoleOutput() -> String?
-    /// The guest's display as the host presents it now, at the guest's own
-    /// pixels and nothing of the application's screens over it; nil when no
-    /// guest runs or the display is not there.
-    func captureGuestDisplay() -> UIImage?
+    /// The guest's display as the host presents it now, as a PNG file at the
+    /// pixels of the display view and nothing of the application's screens
+    /// over it; nil when no guest runs, the display is not there or the
+    /// picture could not be made.
+    func captureGuestDisplay() async -> Data?
     /// Seconds the guest has run in this session; nil while none runs.
     func runningSeconds() -> Int?
     #endif
@@ -363,8 +358,6 @@ extension RuntimeDriver {
     func awaitAndroidReady(homeReached: Bool) async -> AndroidAppReadiness.Outcome { .timedOut }
     /// A driver with no guest to read adds nothing.
     func guestStallFiles() async -> [BugReportArchive.Entry] { [] }
-    /// A driver with no Bluetooth session, and a build that has none, says nothing of it.
-    func bluetoothReportEntry() -> BugReportArchive.Entry? { nil }
     /// A driver with no session record has nothing to tell.
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
@@ -395,7 +388,7 @@ extension RuntimeDriver {
     #if FEEDBACK_MAIL
     func startConsoleOutput() -> String? { nil }
     /// A driver with no display has no picture, and no run to time.
-    func captureGuestDisplay() -> UIImage? { nil }
+    func captureGuestDisplay() async -> Data? { nil }
     func runningSeconds() -> Int? { nil }
     #endif
 }

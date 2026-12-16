@@ -224,6 +224,12 @@ Kernarium attaches:
   runtime answers `-ENODEV` and Kernarium uses none of them;
 - Virtio-GPU Metal framebuffer and `ttyS0` mirrored to a terminal view.
 
+A hardware keyboard types into the guest from launch while the guest runs and
+the framebuffer is in front, with no keyboard button pressed; Settings, the
+serial console and a guest paused for space take the keys away
+(`GuestKeyFocus`). The text path reaches the guest as the English letters,
+digits and symbols `LinuxKeyboard` maps.
+
 Point mode maps safe-area points at 160 DPI; Retina multiplies geometry and DPI
 by `nativeScale`. Hosts short on hibernation space quiesce resident via
 `quiesce_resident` ([architecture](../docs/architecture.md#hibernation)).
@@ -236,6 +242,21 @@ Shader cache policies are in
 [`graphics.md`](../docs/graphics.md#metal-shader-cache). Kernarium supports
 only a single scene (one guest per process) and follows window geometry,
 tiling, Slide Over, Full Screen Apps, and rotation.
+
+### Guest display capture
+
+`capture_guest_frame` (runtime API 66; `kernarium_runtime_loader_capture_guest_frame`)
+asks the guest's display for a PNG of its newest frame and answers through a
+callback that runs once, on a runtime thread and never inside the call (it may
+begin before the call has returned to its caller). The call only queues the
+capture, so the main thread may make it. The geometry is `SCANOUT` (the frame
+as the guest drew it) or `PRESENTED` (the picture the display view shows, at
+its drawable's size); the PNG carries the frame's encoding, which the capture
+also states. A capture nothing completes ends as `FAILED` after fifteen
+seconds, one made while another runs is `BUSY`, and one made while the guest's
+GPU is held is `GPU_HELD`. Andarium's Send feedback screenshot is this
+picture. The display's contract is in
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
 
 ### Display refresh rate
 

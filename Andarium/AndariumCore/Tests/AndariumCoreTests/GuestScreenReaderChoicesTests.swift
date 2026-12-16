@@ -38,7 +38,7 @@ struct GuestScreenReaderChoicesTests {
         #expect(again == original)
         #expect(again.screenReader.cardDeclined && again.screenReader.lastReaders == [reader, second])
         #expect(again.screenReader.notReaders == [menu] && again.clipboard)
-        #expect(!again.bluetooth && !again.camera)
+        #expect(!again.camera)
         // One choice does not move the others.
         var declined = guest()
         declined.screenReader.cardDeclined = true

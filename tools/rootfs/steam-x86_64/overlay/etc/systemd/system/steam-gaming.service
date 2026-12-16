@@ -5,6 +5,8 @@ After=systemd-user-sessions.service network.target
 Wants=network.target
 RequiresMountsFor=/home /var
 Conflicts=getty@tty1.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 User=deck
@@ -24,7 +26,13 @@ StandardInput=tty
 TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
+# dbus-run-session reports a compositor killed by a signal as a failed exit:
+# start a new session, first stopping a supervisor the failed one left
+# running, which holds the lock the new supervisor needs.
+ExecStartPre=-/bin/sh -c '[ ! -e /run/kernarium-steam-progress/supervisor.pid ] || exec timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop'
 ExecStart=/usr/local/bin/steam-gaming-session
+Restart=on-failure
+RestartSec=2
 StandardOutput=journal
 StandardError=journal
 

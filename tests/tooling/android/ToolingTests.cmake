@@ -393,19 +393,6 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
-# The Bluetooth runner without a guest: the parsers of what the probe host and the
-# guest's dumps print, each judgement on records it must accept and records it must
-# reject (the scan record, the attribute tree, the burst's order, the notification
-# counter), the rows against a scripted guest that follows the contract and differs
-# one way at a time, and the probe application's manifest.
-uml_add_tooling_test(
-    NAME android17-bluetooth-runner
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_bluetooth_runner.py
-    LABELS android
-    TIMEOUT 60
-)
-
 # The GNSS listener runner without a guest: the launcher's record of the cut parsed
 # and judged on records it must accept and records that differ one way at a time (a
 # cut that did not land is never a pass), the probe's result judged (the leak of an
@@ -854,12 +841,17 @@ uml_add_tooling_test(
 
 # The Android CTS campaign without a guest: its tracked module and known-failure lists, the
 # planner and shards, tradefed's arguments, the resume of a campaign folder, the followup jobs,
-# the verdict, the device worker against a stand-in device, and the aapt stand-in.
-uml_add_tooling_test(
-    NAME android17-cts-campaign
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
-        --source-root ${PROJECT_SOURCE_DIR}
-    LABELS android;cts
-    TIMEOUT 180
-)
+# the verdict, the device worker against a stand-in device, and the aapt stand-in. The device
+# worker's waits are real, so the tests run in three shares that each take a third of the time.
+set(_uml_cts_campaign_shares 3)
+foreach(_uml_cts_campaign_share RANGE 1 ${_uml_cts_campaign_shares})
+    uml_add_tooling_test(
+        NAME android17-cts-campaign-${_uml_cts_campaign_share}
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
+            --source-root ${PROJECT_SOURCE_DIR}
+            --part ${_uml_cts_campaign_share}/${_uml_cts_campaign_shares}
+        LABELS android;cts
+        TIMEOUT 180
+    )
+endforeach()

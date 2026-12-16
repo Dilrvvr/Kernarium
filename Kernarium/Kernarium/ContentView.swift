@@ -32,6 +32,7 @@ struct ContentView: View {
                 GuestDisplayView(
                     keyboardVisible: $framebufferKeyboardVisible,
                     scale: EmulatorLauncher.shared.displayScale,
+                    hardwareFocus: guestKeys.guestHasKeys,
                     stylus: EmulatorLauncher.shared.stylus
                 ) { view, geometry in
                     EmulatorLauncher.shared.start(view: view, geometry: geometry)
@@ -121,6 +122,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $settingsPresented) {
             EmulatorSettingsView()
+        }
+        .onChange(of: settingsPresented) { _, presented in
+            // The sheet takes the keys, the on-screen keyboard's among them.
+            if presented { framebufferKeyboardVisible = false }
         }
         .onAppear {
             serialConsole.startObserving()
@@ -220,6 +225,16 @@ struct ContentView: View {
         ) {
             settingsPresented = true
         }
+    }
+
+    /// What decides whether the guest has the hardware keyboard.
+    private var guestKeys: GuestKeyFocus {
+        GuestKeyFocus(
+            guestRuns: launcher.phase == .running,
+            displayInFront: guestViewMode == .framebuffer,
+            settingsOpen: settingsPresented,
+            pausedForSpace: spacePause.pause != nil
+        )
     }
 
     /// Whether the view on screen holds the keyboard.
@@ -337,6 +352,19 @@ enum GuestViewMode {
     case serialConsole
 
     static let defaultMode: Self = .framebuffer
+}
+
+/// Whether the guest has the hardware keyboard: while it runs, its display is
+/// in front and nothing of the application's own is over it. The settings
+/// sheet, the serial console and the screen of a guest paused for space take
+/// the keys while they are up, and the display takes them back when they go.
+struct GuestKeyFocus: Equatable {
+    var guestRuns: Bool
+    var displayInFront: Bool
+    var settingsOpen: Bool
+    var pausedForSpace: Bool
+
+    var guestHasKeys: Bool { guestRuns && displayInFront && !settingsOpen && !pausedForSpace }
 }
 
 /// How this launch's guest run ended, as the application reports it.

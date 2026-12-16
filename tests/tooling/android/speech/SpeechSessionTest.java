@@ -194,7 +194,7 @@ final class SpeechSessionTest {
     }
 
     private static void timers() throws Exception {
-        int[] values = {150, 333, 303, 333};
+        int[] values = {150, 600, 303, 600};
         for (int gap : new int[] {0, 20}) {
             Rig waiting = new Rig(gap);
             waiting.pair();
@@ -219,6 +219,17 @@ final class SpeechSessionTest {
                 check(first.session.result(first.chunk).end() == SpeechSession.End.TIMEOUT, "wrong timeout disposition");
                 first.advance(300);
                 check(!first.session.wantsWrite(), "timeout fired twice");
+            }
+            // A cold start can take longer than the 333 ms an earlier release waited for; this guest keeps listening.
+            for (int detail : new int[] {1, 3}) {
+                Rig slow = new Rig(gap);
+                slow.pair();
+                slow.start("whole chunk");
+                slow.ack(detail);
+                slow.advance(450 + gap);
+                check(!slow.session.wantsWrite() && !slow.session.closed(), "a cold start of 450 ms timed out");
+                slow.pcm(8);
+                check(!slow.session.closed() && !slow.session.wantsWrite(), "a cold start of 450 ms ended the chunk");
             }
             Rig progress = new Rig(gap);
             progress.pair();

@@ -2426,34 +2426,6 @@
         }
       }
     },
-    "Allow Bluetooth access" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permitir el acceso a Bluetooth"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetoothへのアクセスを許可"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允许访问蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允許取用藍牙"
-          }
-        }
-      }
-    },
     "Allow camera access" : {
       "localizations" : {
         "es" : {
@@ -2847,34 +2819,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium不完整"
-          }
-        }
-      }
-    },
-    "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium no tiene permiso para usar Bluetooth. Al activar esta opción, puedes abrir Ajustes."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AndariumはBluetoothの使用を許可されていません。オンにすると“設定”を開くよう案内されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未获准使用蓝牙。打开此开关会提示你前往“设置”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未獲允許使用藍牙。開啟此開關會提示你前往「設定」。"
           }
         }
       }
@@ -3552,6 +3496,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android因空間不足已暫停。"
+          }
+        }
+      }
+    },
+    "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings, and Power." : {
+      "comment" : "Said by VoiceOver as Android starts while VoiceOver is on: the keys are in a row at the bottom of the screen, in this order.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android está en ejecución. Los botones de la parte inferior de la pantalla son Atrás, Inicio, Recientes, Volumen, Configuración y Encendido."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが動作中です。画面の下にあるキーは、戻る、ホーム、概要、音量、設定、電源です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在运行。屏幕底部的按键有“返回”、“主屏幕”、“概览”、“音量”、“设置”和“电源”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在執行。螢幕底部的按鍵有「返回」、「主畫面」、「總覽」、「音量」、「設定」和「電源」。"
           }
         }
       }
@@ -5030,91 +5003,6 @@
         }
       }
     },
-    "Bluetooth is restricted" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth está restringido"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetoothが制限されています"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "蓝牙受限"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "藍牙受到限制"
-          }
-        }
-      }
-    },
-    "Bluetooth is restricted on this device. Turning this on explains why." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth está restringido en este dispositivo. Al activar esta opción verás por qué."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスではBluetoothが制限されています。オンにすると理由が表示されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备上的蓝牙受到限制。打开此开关会说明原因。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置上的藍牙受到限制。開啟此開關會說明原因。"
-          }
-        }
-      }
-    },
-    "Bluetooth LE" : {
-      "comment" : "The row under Capabilities that lets the virtual machine use Bluetooth Low Energy devices. LE stands for Low Energy.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗藍牙"
-          }
-        }
-      }
-    },
     "Bug report not created" : {
       "localizations" : {
         "es" : {
@@ -6467,6 +6355,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "版權"
+          }
+        }
+      }
+    },
+    "Couldn’t change Android’s volume." : {
+      "comment" : "Said once by VoiceOver when Android does not answer a swipe on the Volume key; the key then keeps the last level it knew.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo cambiar el volumen de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの音量を変更できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法调整Android的音量。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法調整Android的音量。"
           }
         }
       }
@@ -9845,34 +9762,6 @@
         }
       }
     },
-    "iOS is not allowing Andarium to use Bluetooth. Turn on Bluetooth for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS no permite que Andarium use Bluetooth. Activa el permiso de Bluetooth para Andarium en Ajustes y vuelve a la app."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるBluetoothの使用を許可していません。“設定”でAndariumの“Bluetooth”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用蓝牙。请在“设置”中为Andarium打开“蓝牙”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用藍牙。請在「設定」中為Andarium開啟「藍牙」，然後回來使用。"
-          }
-        }
-      }
-    },
     "is forwarded to port 8080 in Android" : {
       "localizations" : {
         "es" : {
@@ -12818,34 +12707,6 @@
         }
       }
     },
-    "Only Bluetooth Low Energy devices that don’t need pairing." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Solo dispositivos Bluetooth de bajo consumo que no requieran emparejamiento."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ペアリング不要のBluetooth Low Energyデバイスのみ使用できます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅支持无需配对的低功耗蓝牙设备。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅支援無需配對的低功耗藍牙裝置。"
-          }
-        }
-      }
-    },
     "Open ${target}" : {
       "localizations" : {
         "es" : {
@@ -12927,6 +12788,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開「設定」"
+          }
+        }
+      }
+    },
+    "Open Settings from the keys at the bottom of the screen to turn on Android’s screen reader." : {
+      "comment" : "Spoken hint of the display that shows Android while no screen reader of Android is on and the keys are in a row at the bottom of the screen. Settings is Andarium's Settings.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre Configuración desde los botones de la parte inferior de la pantalla para activar el lector de pantalla de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのスクリーンリーダーをオンにするには、画面の下にあるキーから「設定」を開いてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要开启Android的屏幕阅读器，请在屏幕底部的按键中打开“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要開啟Android的螢幕閱讀器，請在螢幕底部的按鍵中打開「設定」。"
           }
         }
       }
@@ -13377,6 +13267,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在透過USB連線的電腦上執行："
+          }
+        }
+      }
+    },
+    "Overview" : {
+      "comment" : "Key under Android's screen that opens Android's list of recent apps (its Overview). Spoken by VoiceOver as the key's name.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recientes"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "概要"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "概览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "總覽"
           }
         }
       }
@@ -14743,6 +14662,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "復原模式未能在時間內停止。請在App切換器中關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
+    "Recovery is running. The keys at the bottom of the screen are Up and Down to move, Power to choose, and Settings." : {
+      "comment" : "Said by VoiceOver as Recovery starts while VoiceOver is on: Recovery's four keys are in a row at the bottom of the screen.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación está activo. Los botones de la parte inferior de la pantalla son Arriba y Abajo para desplazarte, Encendido para seleccionar, y Configuración."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが動作中です。画面の下にあるキーは、「上」と「下」で移動し、「電源」で選択します。「設定」もあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式正在运行。屏幕底部的按键中，“向上”和“向下”用于移动，“电源”用于选择，还有“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式正在執行。螢幕底部的按鍵中，「向上」和「向下」用於移動，「電源」用於選擇，還有「設定」。"
           }
         }
       }
@@ -16382,6 +16330,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設定虛擬機器需要%1$@可用空間，此%2$@只有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
+          }
+        }
+      }
+    },
+    "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later." : {
+      "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para configurar Android necesitas el lector de pantalla integrado. Abre Configuración desde los botones de la parte inferior de la pantalla y actívalo. Después puedes cambiar al tuyo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セットアップには内蔵のスクリーンリーダーが必要です。画面の下にあるキーから「設定」を開いてオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次设置需要内置屏幕阅读器。请在屏幕底部的按键中打开“设置”来开启它。之后可以切换为你自己的屏幕阅读器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次設定需要內建螢幕閱讀器。請在螢幕底部的按鍵中打開「設定」來開啟它。之後可以切換成你自己的螢幕閱讀器。"
           }
         }
       }
@@ -21209,34 +21186,6 @@
         }
       }
     },
-    "This device has no Bluetooth to share." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este dispositivo no tiene Bluetooth para compartir."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスには利用可能なBluetoothがありません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备没有可供使用的蓝牙。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置沒有可供使用的藍牙。"
-          }
-        }
-      }
-    },
     "This device has no camera to share." : {
       "localizations" : {
         "es" : {
@@ -21351,34 +21300,6 @@
         }
       }
     },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los ajustes de este dispositivo, como Tiempo de uso o un perfil, impiden que las apps usen Bluetooth, por lo que Andarium no puede compartirlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるBluetoothの使用が許可されていないため、AndariumはBluetoothを共有できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕使用时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用藍牙，因此Andarium無法分享藍牙。"
-          }
-        }
-      }
-    },
     "This isn’t an Android app that Andarium can open." : {
       "localizations" : {
         "es" : {
@@ -21487,6 +21408,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有在虛擬機器停止時才能執行此動作。"
+          }
+        }
+      }
+    },
+    "To come back to VoiceOver, touch the keys at the bottom of the screen." : {
+      "comment" : "Said after Android's own screen reader was turned on, and in the hint of Android's screen: the keys that take the touches back for VoiceOver are the row at the bottom of the screen.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para volver a VoiceOver, toca los botones de la parte inferior de la pantalla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOverに戻るには、画面の下にあるキーに触れてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要回到旁白，请触摸屏幕底部的按键。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要回到旁白，請觸碰螢幕底部的按鍵。"
           }
         }
       }
@@ -22458,6 +22408,35 @@
         }
       }
     },
+    "Turns Android’s screen off or on." : {
+      "comment" : "Spoken hint of the Power key under Android's screen: it turns Android's screen off or on, it does not shut Android down.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apaga o enciende la pantalla de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの画面のオンとオフを切り替えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭或开启Android的屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉或開啟Android的螢幕。"
+          }
+        }
+      }
+    },
     "Unfinished update" : {
       "localizations" : {
         "es" : {
@@ -22905,6 +22884,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "旁白無法讀取Android的畫面。"
+          }
+        }
+      }
+    },
+    "Volume" : {
+      "comment" : "Key under Android's screen that changes Android's media volume; VoiceOver users swipe up or down on it, and it says the level as a percentage.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volumen"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
           }
         }
       }

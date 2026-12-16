@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 
@@ -39,6 +40,14 @@ struct NativeDisplayStateCore {
         return 60;
     }
     virtual void modeRefreshRateNoted(std::uint32_t) noexcept {}
+    /* The size of the view's drawable as the view shows it, to `done` on the
+     * thread that owns the view, or nothing when the view is in no window,
+     * hidden, or has no drawable. A display without a view says nothing. */
+    virtual void captureDrawableSize(
+        std::function<void(std::optional<DisplaySize>)> done) noexcept
+    {
+        done(std::nullopt);
+    }
     [[nodiscard]] virtual bool guestScanoutChanged(
         std::uint32_t width,
         std::uint32_t height) noexcept = 0;
