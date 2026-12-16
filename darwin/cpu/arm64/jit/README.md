@@ -168,7 +168,7 @@ on the compile's stack (`v2/v2_plan.hpp`), whose primary decodes the lowering
 reuses; a unit lowered from its plan is the unit its words lower to alone. That
 the words are the ones the plan decoded is the caller's to keep: the lowering
 checks the lengths and the tracking, not the words, and fails on a mismatch. The
-cold path of a memory run that shares one probe decodes its members again.
+cold path of a memory run reads its members' forms from the plan too.
 
 **Links.** The dispatcher links a unit's direct exits to the units they lead to,
 patching only `nop` to `b` words through the arena's writer and only between
@@ -185,12 +185,17 @@ still fails, the executor runs the first word in the single-instruction arena.
 the unit, and an access that itself crosses a page end or faults takes the
 terminal helper. The accesses of adjacent instructions through one base
 register share one probe (`run_length`), and a run whose span can cross a page
-end gets a cold path that probes each of its accesses again by itself
-(`run_straddle_wanted` in `v2/v2_memory.hpp` says which runs); a unit with no
-room for it leaves the run's miss to its stub, which hands the first access to
-the helper, and is placed all the same. Each stub carries the number of its
-record in the table of records, which is emptied with the arena
-(`v2/v2_runtime.hpp`).
+end gets a cold path that makes each of its accesses by a call of its slab's
+shared check (`run_straddle_wanted` in `v2/v2_memory.hpp` says which runs). The
+thunk copy of every slab holds the check, with an entry for each direction and
+size of access, so a member costs the words of its call and its access and no
+probe or stub of its own: the check probes the TLB, finds the member's record
+by the number its call names, and resumes the access with the host's offset,
+and an access that misses or crosses a page end leaves for the memory slow path
+as a stub does. A unit with no room for the cold path leaves the run's miss to
+its stub, which hands the first access to the helper, and is placed all the
+same. Each stub carries the number of its record in the table of records, which
+is emptied with the arena (`v2/v2_runtime.hpp`).
 
 A fused FEAT_MOPS triple ends its unit at the epilogue. In a linked,
 non-streaming dispatch a shared thunk checks the live operands before
