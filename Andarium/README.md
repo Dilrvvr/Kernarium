@@ -391,6 +391,14 @@ show the end screen and require reopening the app.
   collection a restart or the run's end overtakes. Every start passes the host
   time zone (`GuestTimeZone`,
   [Android README](../android/lineage-24/README.md#time-zone)).
+- **Language at first start.** A guest whose first Android start is not
+  finished, a retried one included, is passed the first of the system's
+  languages (iOS Settings, not Andarium's own per-app language) that Android
+  lists, in the tag the Setup Wizard stores (`GuestLanguage`), so the wizard
+  starts in it; no other start passes one, nothing shows on screen, and the
+  tag stays out of logs (`GuestLogMasking`). The guest takes it only while it
+  holds no language and Android has never run on its data
+  ([Android README](../android/lineage-24/README.md#language)).
 - **Haptics.** On Taptic Engine devices, plays guest vibrator effects over
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
   per-guest Haptics switch or `ANDARIUM_HAPTICS=0` (neither governs game
