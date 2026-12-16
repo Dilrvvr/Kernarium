@@ -180,7 +180,6 @@ private struct BarVolumeKey: View {
     let slides: Bool
     let adjust: (_ up: Bool) -> Void
     let slide: (_ up: Bool) -> Void
-    @AccessibilityFocusState private var focused: Bool
     @State private var touch = KeyBarSlide()
 
     var body: some View {
@@ -188,11 +187,16 @@ private struct BarVolumeKey: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(KeyBar.Key.volume.label)
             .accessibilityValue(KeyBarWords.volumeValue(volume?.shown?.fraction))
-            .accessibilityFocused($focused)
             // Android's own volume can change meanwhile: it is read as the key appears and
-            // as VoiceOver comes to it.
+            // as VoiceOver comes to it. A landing is the system's own notice of the element it
+            // focused, which it posts for every landing; `@AccessibilityFocusState` did not change
+            // for a landing on this key.
             .onAppear { volume?.refresh() }
-            .onChange(of: focused) { if focused { volume?.refresh() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.elementFocusedNotification)) { note in
+                if KeyBarFocus.isVolumeKey(note.userInfo?[UIAccessibility.focusedElementUserInfoKey]) {
+                    volume?.refresh()
+                }
+            }
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: adjust(true)
@@ -227,6 +231,20 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+/// What VoiceOver's focus notice (`UIAccessibility.elementFocusedNotification`) says of where it landed.
+enum KeyBarFocus {
+    /// Whether `element`, the one VoiceOver focused, is the Volume key: by the identifier the key
+    /// carries, or by its name where the element reports none.
+    static func isVolumeKey(_ element: Any?) -> Bool {
+        if let identified = element as? UIAccessibilityIdentification,
+            let identifier = identified.accessibilityIdentifier, !identifier.isEmpty
+        {
+            return identifier == KeyBar.Key.volume.identifier
+        }
+        return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.volume.label
     }
 }
 

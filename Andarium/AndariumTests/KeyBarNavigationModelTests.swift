@@ -244,21 +244,25 @@ struct KeyBarNavigationModelTests {
     private final class Said {
         var lines: [String] = []
         var queued: [Bool] = []
+        var high: [Bool] = []
     }
 
-    @Test func theBarAppearingInARunningSessionIsToldOnceAfterVoiceOversOwnWords() {
+    @Test func theBarAppearingInARunningSessionIsToldOnceAtHighPriority() {
         let (model, _, voiceOver) = model(android: Android(), voiceOver: false)
         begin(model)
         let said = Said()
-        model.announcer = { text, queued, _ in
+        model.announcer = { text, queued, high in
             said.lines.append(text)
             said.queued.append(queued)
+            said.high.append(high)
         }
         #expect(said.lines.isEmpty)
         voiceOver.on = true
         model.followVoiceOver()
         #expect(said.lines == [RootView.spoken(.running(.normal), keyBar: true) ?? ""])
-        #expect(said.queued == [true])
+        // At high priority and not queued: VoiceOver's own speech as its focus lands cuts anything less.
+        #expect(said.high == [true])
+        #expect(said.queued == [false])
         // The bar stays: VoiceOver off and on again, and the phase's own turns, say nothing more.
         for on in [false, true, false, true] {
             voiceOver.on = on

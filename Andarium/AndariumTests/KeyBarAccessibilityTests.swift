@@ -184,6 +184,8 @@ struct KeyBarAccessibilityTests {
         var fails = false
 
         func setFails(_ fails: Bool) { self.fails = fails }
+        func set(level: Int) { self.level = level }
+        var commandCount: Int { commands.count }
 
         func run(_ command: String) throws -> String {
             commands.append(command)
@@ -257,5 +259,48 @@ struct KeyBarAccessibilityTests {
         #expect(value(of: volume) == KeyBarWords.volumeValue(9.0 / 15), "the key shows a level Android never confirmed")
         #expect(spoken.events == [.unanswered])
         #expect(!KeyBarWords.volumeUnanswered.isEmpty)
+    }
+
+    // MARK: VoiceOver comes to Volume
+
+    /// What VoiceOver posts as it lands on `element`.
+    private func land(on element: NSObject) {
+        NotificationCenter.default.post(
+            name: UIAccessibility.elementFocusedNotification, object: nil,
+            userInfo: [UIAccessibility.focusedElementUserInfoKey: element])
+    }
+
+    @Test func voiceOverLandingOnVolumeReadsAndroidsLevelAndNoOtherKeyDoes() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let android = Android()
+        let channel = KeyBarVolume { command, _ in try await android.run(command) }
+        let spoken = Spoken()
+        channel.report = { spoken.events.append($0) }
+        guard let found = await elements(recovery: false, log: Log(), volume: channel, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        // The notice carries the element SwiftUI made, whose identifier is the key's.
+        #expect((volume as? UIAccessibilityIdentification)?.accessibilityIdentifier == KeyBar.Key.volume.identifier)
+        let first = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(9.0 / 15) }
+        #expect(first)
+        // Android's level changes without the key's knowing; a landing on another key reads nothing.
+        await android.set(level: 3)
+        let reads = await android.commandCount
+        for key in KeyBar.keys(recovery: false) where key != .volume {
+            guard let other = found.first(where: { $0.accessibilityLabel == key.label }) else { continue }
+            land(on: other)
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(await android.commandCount == reads, "a landing on another key asked Android")
+        #expect(value(of: volume) == KeyBarWords.volumeValue(9.0 / 15))
+        // A landing on Volume reads it, and says the level it finds.
+        land(on: volume)
+        let read = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(3.0 / 15) }
+        #expect(read, "Volume says \(value(of: volume)) after a landing, with Android at 3 of 15")
+        #expect(spoken.events == [.changed(VolumeLevel(level: 3, maximum: 15))])
     }
 }

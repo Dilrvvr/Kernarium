@@ -18,9 +18,11 @@ extension AppModel {
         syncKeyBarShowing()
         settleKeyBarNavigation()
         // The bar appears in a run that is under way: Android shrinks and the side keys go, so
-        // the person is told once what the run's keys are now, after what VoiceOver says of itself.
+        // the person is told once what the run's keys are now. At high priority, as a run's own start
+        // sentence is: VoiceOver's speech of the element its focus lands on as the screen changes
+        // cuts a queued or default announcement off, and the sentence is then never heard in full.
         if keyBarShown, !wasShown, let words = RootView.spoken(phase, keyBar: true) {
-            announce(words, queued: true)
+            announce(words, highPriority: true)
         }
     }
 
@@ -62,8 +64,9 @@ extension AppModel {
             guard let self else { return }
             switch event {
             case .changed(let level):
+                // Queued: it follows what VoiceOver says of the key it landed on, which it would cut off.
                 if let fraction = level.fraction {
-                    announcer(KeyBarWords.volumeValue(fraction), false, false)
+                    announcer(KeyBarWords.volumeValue(fraction), true, false)
                 }
             case .unanswered:
                 announcer(KeyBarWords.volumeUnanswered, false, true)
