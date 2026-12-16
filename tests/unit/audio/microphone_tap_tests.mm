@@ -65,9 +65,10 @@ struct Rig {
     }
 
     /* A buffer of `milliseconds` of input whose first `earlierMilliseconds` are the earlier tone and the rest the
-     * recording's, received with its first sample captured at `capturedNanoseconds` (uptime). */
-    void receive(unsigned milliseconds, unsigned earlierMilliseconds, std::uint64_t capturedNanoseconds)
-    {
+     * recording's, received with its first sample captured at `capturedNanoseconds` (uptime). `afterDrop` is the
+     * relay's mark that audio is missing before this buffer. */
+    void receive(unsigned milliseconds, unsigned earlierMilliseconds,
+        std::uint64_t capturedNanoseconds, bool afterDrop = false) {
         const auto frames = static_cast<AVAudioFrameCount>(input.sampleRate * milliseconds / 1000);
         const auto earlier = static_cast<AVAudioFrameCount>(input.sampleRate * earlierMilliseconds / 1000);
         AVAudioPCMBuffer* buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:input frameCapacity:frames];
@@ -77,7 +78,7 @@ struct Rig {
                 buffer.floatChannelData[channel][frame] = frame < earlier ? earlierLevel : recordingLevel;
         AVAudioTime* when = [AVAudioTime
             timeWithHostTime:[AVAudioTime hostTimeForSeconds:static_cast<double>(capturedNanoseconds) / 1e9]];
-        tap.receive(buffer, when);
+        tap.receive(buffer, when, afterDrop);
     }
 
     /* Everything the ring holds, as samples. */
@@ -209,6 +210,70 @@ void audioBeforeAnyRecordingIsKept()
     }
 }
 
+/* Audio the relay dropped is a hole in time, not frames the converter will still produce: the frames to leave out
+ * were counted from a buffer before the hole, and the hole is not in the output to take them from, so the count
+ * would reach into the audio after it. The buffer after a drop is counted again, from its own time. */
+void theAudioAfterADropIsNotTakenForTheAudioBeforeIt() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        // A stalled relay delivers a second-long backlog after the recording began, and the ring kept only the
+        // first 680 ms of it: the audio of the last 320 ms before the boundary was dropped.
+        rig.ring.restart(now);
+        rig.receive(680, 680, now - 1000 * millisecond);
+        require(rig.ring.size() == 0, rig.name("the backlog is all from before the recording"));
+        // What follows the hole is the recording's own, and all of it is kept: the converter holds back a few
+        // milliseconds of each call, which come out with the next.
+        rig.receive(200, 0, now + 10 * millisecond, true);
+        rig.receive(100, 0, now + 210 * millisecond);
+        const auto kept = rig.drain();
+        require(
+            loudSamples(kept) == 0, rig.name("no sample of the earlier tone is in the recording"));
+        const std::size_t expected =
+            static_cast<std::size_t>(0.3 * protocol::sampleRate) * config.channels;
+        require(recordingSamples(kept) > expected * 8 / 10,
+            rig.name("the audio after the hole is all kept"));
+    }
+}
+
+/* A hole before the boundary: the buffer after it spans the boundary, and what it leaves out is what it has before
+ * the boundary, whatever the earlier buffer's count had left. */
+void aBufferAfterADropLeavesOutOnlyItsOwnEarlierFrames() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        rig.ring.restart(now + 10'000);
+        rig.receive(100, 100, now - 300 * millisecond);
+        // The audio from 200 ms to 50 ms before the boundary was dropped. The next buffer's first 50 ms precede the
+        // boundary; its last 50 ms follow it.
+        rig.receive(100, 50, now - 50 * millisecond, true);
+        rig.receive(100, 0, now + 50 * millisecond);
+        const auto kept = rig.drain();
+        require(
+            loudSamples(kept) == 0, rig.name("no sample of the earlier tone is in the recording"));
+        const std::size_t expected =
+            static_cast<std::size_t>(0.15 * protocol::sampleRate) * config.channels;
+        require(recordingSamples(kept) > expected * 8 / 10,
+            rig.name("the part after the boundary is kept"));
+    }
+}
+
+/* What the converter held of the audio before the hole is not heard after it. */
+void theConverterGivesUpWhatItHeldAtADrop() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        rig.receive(100, 100, now - 300 * millisecond);
+        // No boundary: everything is kept, so a sample of the tone that the converter held back would be heard in
+        // the first frames after the hole.
+        (void)rig.drain();
+        rig.receive(100, 0, now - 100 * millisecond, true);
+        const auto kept = rig.drain();
+        require(loudSamples(kept) == 0,
+            rig.name("the audio after the hole holds nothing of the audio before it"));
+    }
+}
+
 } // namespace
 
 int main()
@@ -219,6 +284,9 @@ int main()
         aSampleCapturedJustBeforeTheBoundaryIsLeftOut();
         aBoundaryLateInABufferReachesIntoTheNextOutput();
         audioBeforeAnyRecordingIsKept();
+        theAudioAfterADropIsNotTakenForTheAudioBeforeIt();
+        aBufferAfterADropLeavesOutOnlyItsOwnEarlierFrames();
+        theConverterGivesUpWhatItHeldAtADrop();
     }
     return EXIT_SUCCESS;
 }

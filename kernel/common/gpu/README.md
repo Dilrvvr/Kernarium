@@ -39,7 +39,10 @@ always offers the feature; a kernel built without
   resume. Metadata with EOTF 0, and no metadata, are SDR.
 - `VIRTIO_GPU_F_UML_SCANOUT_10BIT` (valid only with the colour feature) lets the
   primary plane list `XBGR2101010` and `ABGR2101010`, which the host refuses
-  unless it was negotiated. The Darwin product host does not offer it yet.
+  unless it was negotiated; the host reads a 3D resource in virgl's
+  `R10G10B10A2_UNORM` as the same ten-bit frame, and names that format in the
+  Virgl2 capset's scanout mask only when it offers the feature. The Darwin
+  product host does not offer it yet.
 
 Host handling lives in `darwin/device/gpu`
 ([README](../../../darwin/device/gpu/README.md)); the guest contract is in the
