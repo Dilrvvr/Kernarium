@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import AVFoundation
 import AVKit
+import CoreGraphics
 import CoreMedia
+import CoreVideo
 import Foundation
 import Testing
 @testable import Kernarium
@@ -250,5 +252,62 @@ struct GuestPictureInPictureCallbackTests {
         #expect(rig.events.stops == 1)
         #expect(rig.sinks.registrations == registrations)
         #expect(!rig.sinks.registered)
+    }
+
+    // MARK: sample format
+
+    /// A buffer as the runtime hands one over: untagged for an sRGB picture, and
+    /// tagged as Display P3 with the three attachments the frame tap writes.
+    private func picture(width: Int, displayP3: Bool) throws -> CVPixelBuffer {
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(
+            kCFAllocatorDefault, width, 36, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &created)
+        let buffer = try #require(created)
+        if displayP3 {
+            let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+            CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
+            CVBufferSetAttachment(
+                buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_P3_D65,
+                .shouldPropagate)
+            CVBufferSetAttachment(
+                buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
+                .shouldPropagate)
+        }
+        return buffer
+    }
+
+    /// Whether CoreMedia takes the buffer as a sample of the description, which
+    /// is what the layer's feed needs before it can show a frame.
+    private func takes(_ format: CMVideoFormatDescription?, _ buffer: CVPixelBuffer) -> Bool {
+        guard let format else { return false }
+        var timing = CMSampleTimingInfo(
+            duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        return CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: format,
+            sampleTiming: &timing, sampleBufferOut: &sample) == noErr && sample != nil
+    }
+
+    @Test
+    func aDisplayP3PictureGetsADescriptionThatTakesItAndAnSRGBOneKeepsItsOwn() throws {
+        let plain = try picture(width: 64, displayP3: false)
+        let wide = try picture(width: 64, displayP3: true)
+        let narrow = try picture(width: 32, displayP3: false)
+        var cache = PictureInPictureSampleFormat()
+        let first = cache.description(for: plain)
+        #expect(takes(first, plain))
+        // The hazard: a description made of an untagged buffer refuses a tagged one.
+        #expect(!takes(first, wide))
+        let again = cache.description(for: plain)
+        #expect(first != nil && again != nil && first! === again!, "an sRGB picture made the description again")
+        let tagged = cache.description(for: wide)
+        #expect(takes(tagged, wide), "a Display P3 picture was refused after sRGB ones")
+        let taggedAgain = cache.description(for: wide)
+        #expect(tagged != nil && taggedAgain != nil && tagged! === taggedAgain!)
+        #expect(takes(cache.description(for: plain), plain), "an sRGB picture was refused after Display P3 ones")
+        #expect(takes(cache.description(for: narrow), narrow), "a picture of another size was refused")
+        cache.reset()
+        #expect(takes(cache.description(for: wide), wide), "a Display P3 picture was refused after a reset")
     }
 }
