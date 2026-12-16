@@ -227,6 +227,13 @@ class ProbeHandle:
         self.command(f"stale-tap {count}")
         return self.wait_event(mark, "stale-tap", STOP_SECONDS + count * 0.1)
 
+    def stale_close(self) -> dict:
+        """The person closes the control armed by `arm_stale`, whatever control shows now; the probe says whether a
+        control still shows afterwards (the one that shows now must)."""
+        mark = self.mark()
+        self.command("stale-close")
+        return self.wait_event(mark, "stale-close", STOP_SECONDS)
+
     def act(self) -> None:
         """The person taps the control that shows now, and iOS says yes."""
         mark = self.mark()

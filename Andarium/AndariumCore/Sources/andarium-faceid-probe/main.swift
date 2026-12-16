@@ -25,6 +25,8 @@
 //   arm-stale                               the control that shows now is the one the next taps are for
 //   stale-tap [COUNT]                       COUNT taps (one by default) for the armed control, whatever shows
 //                                           now: each must end as a tap for a request that is gone
+//   stale-close                             the person's close of the armed control, whatever shows now: it must
+//                                           close nothing of the request that shows now
 //   act                                     the person taps the control that shows now, and iOS says yes
 //   quit
 //
@@ -473,6 +475,13 @@ private final class Probe {
             }
             let count = words.count > 1 ? Int(words[1]) ?? 1 : 1
             Task { @MainActor in await self.staleTaps(count, shown: shown) }
+        case "stale-close":
+            guard let shown = staleShown else {
+                journal.emit("error", ["command": name, "reason": "no control was armed"])
+                return true
+            }
+            run.personCancelled(shown: shown)
+            journal.emit("stale-close", ["control": screen.request != nil])
         case "act":
             device.next = .matched
             let act = screen.shown

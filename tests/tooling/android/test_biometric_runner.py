@@ -1080,6 +1080,8 @@ for line in sys.stdin:
     elif words[0] == "stale-tap":
         count = int(words[1])
         say(ev="stale-tap", count=count, withdrawn=count - {late}, other=0 + {late}, asked=0, t=0.6)
+    elif words[0] == "stale-close":
+        say(ev="stale-close", control=True, t=0.6)
     elif words[0] == "act":
         say(ev="act", control=True, t=0.6)
     elif words[0] == "quit":
@@ -1130,6 +1132,7 @@ class ProbeHandleTests(unittest.TestCase):
         self.assertEqual(
             (taps["count"], taps["withdrawn"], taps["other"], taps["asked"]), (20, 20, 0, 0)
         )
+        self.assertTrue(handle.stale_close()["control"])
         mark = handle.mark()
         handle.act()
         self.assertEqual(len(handle.events(mark, "act")), 1)

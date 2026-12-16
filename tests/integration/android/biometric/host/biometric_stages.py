@@ -1278,8 +1278,8 @@ def refused_scan(
 
 
 def stage_staletap(session: guests.Session, checks: Checks) -> None:
-    """A tap made for a request that Android has withdrawn answers nothing, even when the next request has arrived:
-    the person's tap is for the control they saw. Run with --host-probe."""
+    """A tap or a close made for a request that Android has withdrawn answers and closes nothing, even when the next
+    request has arrived: the person's act is for the control they saw. Run with --host-probe."""
     if not getattr(session.options, "host_probe", None):
         raise guests.Blocked("this stage plays the application's host code: run with --host-probe")
     prepare(session, sensor=True)
@@ -1325,6 +1325,14 @@ def stage_staletap(session: guests.Session, checks: Checks) -> None:
         taps.get("withdrawn") == taps.get("count") and taps.get("asked") == 0,
         f"{taps.get('withdrawn')} of {taps.get('count')} taps for request {first} began nothing and iOS was asked {taps.get('asked')} times",
         f"taps for request {first}: {taps}",
+    )
+    # The close of the withdrawn request's control is as late: it is the person's act on that control.
+    closed = host.stale_close()
+    checks.expect(
+        "late-close-refused",
+        bool(closed.get("control")),
+        f"a close made for request {first} left the control of request {second} up",
+        f"a close made for request {first}: {closed}",
     )
     answers = host.events(mark, "answer", n=second)
     still = guests.PromptOutcome(guest.events(second_id)).outcome == "open"
