@@ -6733,6 +6733,16 @@ class Licences(unittest.TestCase):
             "== package file usr/share/licenses/llvm/LICENSE ==\n"
             "---- LLVM Exceptions to the Apache 2.0 License ----\n"
         )
+        # The texts are wrapped where the packages wrap them.
+        pcre2 = (
+            "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
+            "The second condition in the BSD licence (covering binary redistributions) does\n"
+            "not apply all the way down a chain of software. If binary package A includes\n"
+        )
+        qt = (
+            "== package file usr/share/licenses/qt6-base/Qt-GPL-exception-1.0.txt ==\n"
+            "The Qt Company GPL Exception 1.0\n"
+        )
         for declared, rest, expected in (
             (
                 "GPL-3.0-or-later WITH GCC-exception-3.1",
@@ -6744,6 +6754,19 @@ class Licences(unittest.TestCase):
                 llvm + spdx("Apache-2.0"),
                 "Apache-2.0 WITH LLVM-exception",
             ),
+            (
+                "BSD-3-Clause WITH PCRE2-exception",
+                pcre2 + self.HOLDER,
+                "BSD-3-Clause WITH PCRE2-exception",
+            ),
+            (
+                "GPL-3.0-only WITH Qt-GPL-exception-1.0",
+                qt + spdx("GPL-3.0-only"),
+                "GPL-3.0-only WITH Qt-GPL-exception-1.0",
+            ),
+            ("BSD-3-Clause WITH PCRE2-exception", self.HOLDER, ""),
+            ("BSD-3-Clause WITH PCRE2-exception", qt + self.HOLDER, ""),
+            ("GPL-3.0-only WITH Qt-GPL-exception-1.0", pcre2 + spdx("GPL-3.0-only"), ""),
             ("GPL-3.0-or-later WITH GCC-exception-3.1", spdx("GPL-3.0-or-later"), ""),
             ("GPL-3.0-or-later WITH GCC-exception-3.1", llvm + spdx("GPL-3.0-or-later"), ""),
             ("Apache-2.0 WITH LLVM-exception", gcc + spdx("Apache-2.0"), ""),
@@ -7481,6 +7504,23 @@ class Licences(unittest.TestCase):
                     self.packages, licence_tsv, archive, components, reviewed=other
                 )
 
+    def test_a_name_the_declaration_cannot_settle_is_only_a_reviewed_name(self) -> None:
+        # WTFPL has its SPDX text and a package that declares it stays pending; a reviewer may name it. The
+        # licences that wait for the owner are in no vocabulary.
+        notice = b"Declared licence: WTFPL\n\n== SPDX text WTFPL ==\nterms\n"
+        self.assertEqual(licences.licence_names(notice), "")
+        digest = hashlib.sha256(notice).hexdigest()
+        self.assertEqual(
+            licences.reviewed_licences(self.reviewed_file(f"zimg\t{digest}\tWTFPL")),
+            {("zimg", digest): "WTFPL"},
+        )
+        for name in ("AGPL-3.0-or-later", "FDK-AAC", "WTFPL-2", "LicenseRef"):
+            with self.subTest(name), self.assertRaises(ValueError):
+                licences.reviewed_licences(self.reviewed_file(f"zimg\t{digest}\t{name}"))
+        self.assertNotIn("WTFPL", licences.CANONICAL_NAMES)
+        for name in ("AGPL-3.0-or-later", "FDK-AAC"):
+            self.assertNotIn(name, licences.CANONICAL_NAMES | licences.REVIEWED_ONLY_NAMES)
+
     def test_a_review_of_another_package_or_notice_does_not_apply(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
         gap = hashlib.sha256(licences.package_notice(self.root, self.package("gap"))).hexdigest()
@@ -7503,6 +7543,24 @@ class Licences(unittest.TestCase):
         self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "GPL-3.0-or-later; MIT")
         rows, _ = licences.inventory(self.root, self.packages, {("bash", "0" * 64): "MIT"})
         self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "GPL-3.0-or-later")
+        # The inventory is verified against the review as well: a row that keeps the weaker declared terms
+        # of a reviewed notice, and a row that states terms the review does not, are refused.
+        reviewed = {("bash", bash): "GPL-3.0-or-later; MIT"}
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        rows, notices = licences.inventory(self.root, self.packages, reviewed)
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(
+            self.packages, licence_tsv, archive, components, reviewed=reviewed
+        )
+        with self.assertRaisesRegex(ValueError, "differ from the notice"):
+            licences.verify_inventory(self.packages, licence_tsv, archive, components, reviewed={})
+        weaker, _ = licences.inventory(self.root, self.packages, {})
+        licences.write_inventory(licence_tsv, archive, weaker, notices)
+        with self.assertRaisesRegex(ValueError, "differ from the notice"):
+            licences.verify_inventory(
+                self.packages, licence_tsv, archive, components, reviewed=reviewed
+            )
 
     def test_the_package_inventory_is_written_sorted_from_the_database(self) -> None:
         output = self.root / "written.tsv"

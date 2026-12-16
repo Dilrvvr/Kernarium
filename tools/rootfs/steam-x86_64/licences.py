@@ -86,11 +86,12 @@ GCC-exception-3.1 LLVM-exception Libtool-exception Linux-syscall-note PCRE2-exce
 # The text of an exception that a package installs among its own licence files, by a line that only that text
 # carries; the other exceptions are read from the SPDX exception text of the notice.
 EXCEPTION_TEXTS = {
-    "GCC-exception-3.1": re.compile(r"GCC RUNTIME LIBRARY EXCEPTION\s+Version 3\.1", re.IGNORECASE),
-    "LLVM-exception": re.compile(r"LLVM Exceptions to the Apache 2\.0 License", re.IGNORECASE),
-    "PCRE2-exception": re.compile(r"The second condition in the BSD licen[cs]e \(covering binary redistributions\)"
-                                  r"\s+does not apply all the way down a chain of software", re.IGNORECASE),
-    "Qt-GPL-exception-1.0": re.compile(r"The Qt Company GPL Exception 1\.0", re.IGNORECASE),
+    "GCC-exception-3.1": re.compile(r"GCC\s+RUNTIME\s+LIBRARY\s+EXCEPTION\s+Version\s+3\.1", re.IGNORECASE),
+    "LLVM-exception": re.compile(r"LLVM\s+Exceptions\s+to\s+the\s+Apache\s+2\.0\s+License", re.IGNORECASE),
+    "PCRE2-exception": re.compile(r"The\s+second\s+condition\s+in\s+the\s+BSD\s+licen[cs]e\s+\(covering\s+binary\s+"
+                                  r"redistributions\)\s+does\s+not\s+apply\s+all\s+the\s+way\s+down\s+a\s+chain\s+"
+                                  r"of\s+software", re.IGNORECASE),
+    "Qt-GPL-exception-1.0": re.compile(r"The\s+Qt\s+Company\s+GPL\s+Exception\s+1\.0", re.IGNORECASE),
 }
 # The vocabulary of the earlier Debian images' notices. A machine-readable Debian copyright is read with it,
 # so a row of an accepted release keeps the terms it was accepted with when the Arch vocabulary grows.
@@ -723,7 +724,7 @@ def verify_inventory(packages: Path, licences: Path, archive: Path,
                 raise ValueError("copyright archive has an invalid notice")
             read = licence_names(data)
             for name, terms in needed.pop(member.name):
-                if terms and terms not in (read, reviewed.get((name, member.name))):
+                if terms and terms != (reviewed.get((name, member.name)) or read):
                     raise ValueError("package licence terms differ from the notice")
     if needed:
         raise ValueError("copyright archive is missing a notice")
