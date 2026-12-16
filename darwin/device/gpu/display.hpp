@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "capture_writer.hpp"
 #include "colour_capability.hpp"
 #include "context_memory_ledger.hpp"
 #include "protocol.hpp"
@@ -302,6 +303,23 @@ public:
     {
         (void)scanout;
         return PresentOutcome::unsupported;
+    }
+    /* Captures the newest frame the display holds as a PNG file
+     * (capture_writer.hpp) and completes `done` exactly once, from a host
+     * utility queue and never inside this call. A display that holds no frame
+     * it can read, such as the VNC display, completes with `noFrame`. The
+     * capture asks `admit` right before it begins GPU work and completes with
+     * `gpuHeld`, having begun none, when it is refused; an empty `admit`
+     * asks nothing. Any thread, and the call itself only queues the work: it
+     * waits for no frame, texture or lock of the display. */
+    virtual void captureFrame(
+        CaptureGeometry geometry, CaptureAdmission admit,
+        CaptureCompletion done) noexcept
+    {
+        (void)admit;
+        completeCaptureLater(
+            CaptureStatus::noFrame, CaptureEncoding {}, geometry,
+            std::move(done));
     }
     /* A native display can switch from direct GPU presentation to CPU
      * fallback after prior frames never populated its CPU framebuffer. */

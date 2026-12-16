@@ -6,7 +6,9 @@
  * drawable size follows the options, the display presents every frame the
  * guest offers without a display link, a burst of frames keeps being shown
  * (the layer's three drawables keep recycling), and the display and its mirror
- * go away with the display. The pixels it draws are checked in
+ * go away with the display, and its capture (Display::captureFrame) is the
+ * guest's frame as a PNG tagged sRGB, with no presented picture because there
+ * is no view to show it. The pixels it draws are checked in
  * metal_presentation_tests.mm, which drives the same presentation into a
  * layer. A host without a Metal device, or one that gives a windowless layer
  * no drawables, skips. */
@@ -19,15 +21,20 @@
 #include "wait_until.hpp"
 #include "watchdog.hpp"
 
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <condition_variable>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 using uml::gpu::Display;
 using uml::gpu::DisplayMode;
@@ -103,6 +110,74 @@ void checkDrawableSize()
             clamped.height ==
                 uml::gpu::DisplayResizeNotifier::minimumDimension,
         "the drawables were not clamped to the display's limits");
+}
+
+/* The result of one Display::captureFrame, and how often it was given. */
+struct DisplayCapture {
+    std::mutex mutex;
+    std::condition_variable changed;
+    int calls {};
+    uml::gpu::CaptureResult result;
+};
+
+[[nodiscard]] const uml::gpu::CaptureResult& captureOf(
+    Display& display, uml::gpu::CaptureGeometry geometry, DisplayCapture& out)
+{
+    display.captureFrame(geometry, {}, [&out](uml::gpu::CaptureResult result) {
+        {
+            std::lock_guard lock(out.mutex);
+            ++out.calls;
+            out.result = std::move(result);
+        }
+        out.changed.notify_all();
+    });
+    std::unique_lock lock(out.mutex);
+    require(out.changed.wait_for(
+                lock, std::chrono::seconds(10), [&] { return out.calls > 0; }),
+        "a capture never completed");
+    lock.unlock();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    lock.lock();
+    require(out.calls == 1, "a capture completed more than once");
+    return out.result;
+}
+
+/* The display's capture is the guest's frame as a PNG tagged sRGB, and a
+ * display with no view to show it in has no presented picture. */
+void checkCapture(Display& display, id<MTLTexture> texture)
+{
+    require(offer(display, texture), "a scanout was refused");
+    DisplayCapture scanned;
+    const auto& scanout =
+        captureOf(display, uml::gpu::CaptureGeometry::scanout, scanned);
+    require(scanout.status == uml::gpu::CaptureStatus::captured &&
+            scanout.geometry == uml::gpu::CaptureGeometry::scanout &&
+            scanout.width == width && scanout.height == height &&
+            scanout.encoding == uml::gpu::CaptureEncoding {},
+        "the display's scanout was not captured as 8-bit sRGB");
+    CFDataRef data = CFDataCreate(
+        kCFAllocatorDefault, scanout.png.data(),
+        static_cast<CFIndex>(scanout.png.size()));
+    CGImageSourceRef source = CGImageSourceCreateWithData(data, nullptr);
+    CGImageRef image = source == nullptr ?
+        nullptr :
+        CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+    require(image != nullptr && CGImageGetWidth(image) == width &&
+            CGImageGetHeight(image) == height,
+        "the display's capture is not a PNG of the guest's size");
+    CGColorSpaceRef space = CGImageGetColorSpace(image);
+    CFStringRef name = space == nullptr ? nullptr : CGColorSpaceCopyName(space);
+    require(name != nullptr && CFEqual(name, kCGColorSpaceSRGB),
+        "the display's capture is not tagged sRGB");
+    CFRelease(name);
+    CFRelease(image);
+    CFRelease(source);
+    CFRelease(data);
+
+    DisplayCapture shown;
+    require(captureOf(display, uml::gpu::CaptureGeometry::presented, shown)
+                    .status == uml::gpu::CaptureStatus::notOnScreen,
+        "a display with no view had a presented capture");
 }
 
 /* The mode produces a display of the guest's size that takes no input, opens
@@ -332,6 +407,7 @@ int run()
             return skipped;
         checkBurst(*display, texture);
         checkCpuFrame(*display);
+        checkCapture(*display, texture);
     }
     checkOfferedFrames(texture);
     checkMirror(texture);
