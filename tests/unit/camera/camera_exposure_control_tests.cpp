@@ -674,6 +674,57 @@ void aPhotoIsReadFromTheTargetItWasCapturedUnder()
     require(shown.reading.nanoseconds == 10'000'000 && shown.reading.iso == 100, "a device that left the manual mode states nothing for the photo");
 }
 
+// R3 of the review: an automatic JPEG of 40 ms at ISO 500, delivered while the preview is at 10 ms and ISO 550, is the
+// JPEG's own exposure, with or without a write of the automatic mode before it.
+void anAutomaticPhotoDuringAnotherPreviewKeepsItsOwnExposure()
+{
+    ExposureTracker tracker;
+    ExposureFrameInput photo = frame(start + 500 * millisecond, {10'000'000, 550}, automatic);
+    photo.attachment = {40'000'000, 500};
+    auto shown = tracker.resolvePhoto(photo);
+    require(shown.reading.nanoseconds == 40'000'000 && shown.reading.iso == 500, "no write: the JPEG's own");
+    const auto ticket = write(tracker, automatic, start);
+    tracker.reached(ticket, start + 10 * millisecond);
+    shown = tracker.resolvePhoto(photo);
+    require(shown.reading.nanoseconds == 40'000'000 && shown.reading.iso == 500, "an automatic write: the JPEG's own");
+    // The same reading of a frame whose attachment is the JPEG's: the device agrees with neither part, so neither is borrowed.
+    shown = tracker.resolveFrame(photo);
+    require(shown.reading.nanoseconds == 40'000'000 && shown.reading.iso == 500, "and a frame with such an attachment keeps it");
+    // One part that agrees (the sensitivity) does not borrow the other (the preview's 10 ms for the JPEG's 40 ms).
+    photo.device = {10'000'000, 500};
+    require(tracker.resolvePhoto(photo).reading.nanoseconds == 40'000'000 && tracker.resolveFrame(photo).reading.nanoseconds == 40'000'000,
+            "a sensitivity that agrees does not carry the preview's time");
+}
+
+// R1 of the review: a sample queued from before the lock (10 ms at ISO 100), arriving after the lock was asked and while the
+// device settles at 10.4 ms at ISO 100, is of the old setting. It seeds nothing, and when it arrives late it is still no part
+// of what the lock holds.
+void aSampleFromBeforeTheLockDoesNotSeedWhatTheLockHolds()
+{
+    ExposureTracker tracker;
+    const auto ticket = write(tracker, locked, start);
+    tracker.reached(ticket, start + 100 * millisecond);
+    ExposureFrameInput queued = frame(start + 50 * millisecond, {10'400'000, 100}, locked);
+    queued.attachment = {10'000'000, 100};
+    std::uint64_t at = start + 100 * millisecond;
+    ExposureDecision shown;
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count, at += 33 * millisecond) {
+        // The queued sample comes first and again after each settled one: never settled, never the exposure the lock holds.
+        shown = tracker.resolveFrame(queued);
+        require(shown.ae == CameraControlState::searching && shown.reading.nanoseconds == 10'000'000,
+                "the queued sample is of the old setting, with its own reading");
+        ExposureFrameInput settled = frame(at, {10'400'000, 100}, locked);
+        settled.attachment = {10'416'666, 100};  // 1/96 s, the step the device's 10.4 ms rounds to
+        shown = tracker.resolveFrame(settled);
+    }
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 10'400'000, "the lock holds the exposure it settled at");
+    shown = tracker.resolveFrame(queued);
+    require(shown.ae == CameraControlState::searching && shown.reading.nanoseconds == 10'000'000, "a late queued sample is still no part of it");
+    ExposureFrameInput later = frame(at, {10'400'000, 100}, locked);
+    later.attachment = {10'416'666, 100};
+    require(tracker.resolveFrame(later).reading.nanoseconds == 10'400'000, "and the next frame states what the lock holds");
+}
+
 void aPhotoLeavesTheSettleOfTheFramesAlone()
 {
     ExposureTracker tracker;
@@ -766,6 +817,8 @@ int main()
     aLockOnceHeldStaysUntilTheNextWrite();
     aLockWhoseReadingNeverSettlesLatchesAtTheBound();
     aPhotoIsReadFromTheTargetItWasCapturedUnder();
+    anAutomaticPhotoDuringAnotherPreviewKeepsItsOwnExposure();
+    aSampleFromBeforeTheLockDoesNotSeedWhatTheLockHolds();
     aPhotoLeavesTheSettleOfTheFramesAlone();
     anExposureLongerThanTheFrameTheDeviceRunsIsNotStatedAsAsked();
     aTargetThatIsNotTheLatestIsForgottenAfterTheOnesKept();
