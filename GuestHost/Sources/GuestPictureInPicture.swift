@@ -59,16 +59,39 @@ final class FrameRelay: @unchecked Sendable {
     }
 }
 
-/// The format description the window's samples share. A buffer the runtime
-/// tagged as Display P3 carries colour attachments that the description of an
-/// untagged one lacks, and CoreMedia refuses a sample whose buffer does not
-/// match its description, so the description is made again when the size or
-/// the tagging changes. An sRGB picture is never tagged: it costs one
-/// attachment lookup, and the description stays.
+/// The format description the window's samples share. CoreMedia refuses a
+/// sample whose buffer does not match its description, and the description
+/// carries the buffer's colour attachments: the primaries, the transfer
+/// function and the colour space. A buffer the runtime tagged as Display P3
+/// has them and an untagged one has none, so the description is made again
+/// when the size or any of those values differs from the buffer it was made
+/// from, not only when a buffer gains or loses a tag. An sRGB picture is never
+/// tagged: it costs three attachment lookups, and the description stays.
 struct PictureInPictureSampleFormat {
+    /// The values of the attachments a description is made from.
+    private struct Tagging: Equatable {
+        let primaries: String?
+        let transfer: String?
+        let space: String?
+
+        init(_ buffer: CVPixelBuffer) {
+            primaries = CVBufferCopyAttachment(
+                buffer, kCVImageBufferColorPrimariesKey, nil) as? String
+            transfer = CVBufferCopyAttachment(
+                buffer, kCVImageBufferTransferFunctionKey, nil) as? String
+            if let value = CVBufferCopyAttachment(buffer, kCVImageBufferCGColorSpaceKey, nil),
+                CFGetTypeID(value) == CGColorSpace.typeID
+            {
+                space = unsafeDowncast(value, to: CGColorSpace.self).name as String?
+            } else {
+                space = nil
+            }
+        }
+    }
+
     private var format: CMVideoFormatDescription?
     private var size = CMVideoDimensions(width: 0, height: 0)
-    private var tagged = false
+    private var tagging: Tagging?
 
     /// The description for this buffer, or nil when CoreMedia refuses one.
     mutating func description(for pixelBuffer: CVPixelBuffer) -> CMVideoFormatDescription? {
@@ -76,10 +99,9 @@ struct PictureInPictureSampleFormat {
             width: Int32(CVPixelBufferGetWidth(pixelBuffer)),
             height: Int32(CVPixelBufferGetHeight(pixelBuffer))
         )
-        let bufferTagged = CVBufferCopyAttachment(
-            pixelBuffer, kCVImageBufferColorPrimariesKey, nil) != nil
+        let bufferTagging = Tagging(pixelBuffer)
         if format == nil || bufferSize.width != size.width ||
-            bufferSize.height != size.height || bufferTagged != tagged {
+            bufferSize.height != size.height || bufferTagging != tagging {
             var created: CMVideoFormatDescription?
             guard CMVideoFormatDescriptionCreateForImageBuffer(
                 allocator: kCFAllocatorDefault,
@@ -88,7 +110,7 @@ struct PictureInPictureSampleFormat {
             ) == noErr, let created else { return nil }
             format = created
             size = bufferSize
-            tagged = bufferTagged
+            tagging = bufferTagging
         }
         return format
     }
