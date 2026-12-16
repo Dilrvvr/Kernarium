@@ -108,16 +108,6 @@ prebuilt_etc {
     system_ext_specific: true,
 }
 
-// The Low Energy GATT profile set of a host that offers Bluetooth
-// (kernarium_bluetooth.rc). A platform rc on system_ext: vendor_init would need
-// a permission per property type.
-prebuilt_etc {
-    name: "kernarium_bluetooth.rc",
-    src: "kernarium_bluetooth.rc",
-    sub_dir: "init",
-    system_ext_specific: true,
-}
-
 cc_binary {
     name: "kernarium_vk_ahb_import",
     srcs: ["kernarium_vk_ahb_import.cpp"],

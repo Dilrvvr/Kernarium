@@ -551,12 +551,6 @@ public struct InstanceFiles: Sendable {
     /// erase deletes it, so the next installation gets values of its own. The
     /// temporary name a write of it uses starts with the same text.
     public static let identityFile = "identity.json"
-    /// The installation's Bluetooth address and salt, in a file of their own
-    /// beside the identity file, which earlier versions read and never find
-    /// changed for them. Its name starts with the identity file's, so every
-    /// deletion of the identity by that prefix (an erase, a new data disk)
-    /// deletes it, and so does a write of it that was cut short.
-    public static let bluetoothFile = "identity.json.bluetooth"
     /// What the text message bar owes the person about a message whose outcome
     /// was not yet shown (`TextMessageNotice`). It belongs to the data disk's
     /// inbox: an erase and a new data disk delete it, since there is no inbox
@@ -595,7 +589,6 @@ public struct InstanceFiles: Sendable {
         try io.flush(directory)
     }
     public var identity: URL { directory.appendingPathComponent(Self.identityFile) }
-    public var bluetooth: URL { directory.appendingPathComponent(Self.bluetoothFile) }
     /// The user's snapshots of the data (`SnapshotStore`), which an erase
     /// deletes with the rest.
     public var snapshots: URL { directory.appendingPathComponent(SnapshotStore.directoryName, isDirectory: true) }
