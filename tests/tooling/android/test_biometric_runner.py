@@ -145,6 +145,15 @@ class Parsers(unittest.TestCase):
         own = "12-16 01:04:01.000  1234  1250 I andarium.fingerprint: listening on port 706"
         self.assertEqual(parsers.log_lines_matching(f"{echo}\n{own}", parsers.SENSOR_LOG), [own])
 
+    def test_libcs_denial_of_the_runners_own_state_query_is_not_a_sensor_line(self) -> None:
+        denial = '12-16 04:34:23.191  2059  2059 W libc    : Access denied finding property "init.svc.vendor.fingerprint-andarium"'
+        other = '12-16 04:34:23.200  2059  2059 W libc    : Access denied finding property "init.svc.vendor.fingerprint-andarium-2"'
+        own = "12-16 04:34:24.000  1234  1250 I andarium.fingerprint: listening on port 706"
+        self.assertEqual(
+            parsers.log_lines_matching(f"{denial}\n{other}\n{own}", parsers.SENSOR_LOG),
+            [other, own],
+        )
+
     def test_probe_state_is_checked_for_its_fields(self) -> None:
         text = json.dumps(
             {"nonce": "n", "now": 1, "failure": "", "promptActive": False, "events": [{"k": "x"}]}

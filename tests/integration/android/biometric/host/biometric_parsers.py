@@ -57,13 +57,22 @@ def normalize_log_line(line: str) -> str:
 
 #: A line of adbd, which logs every command the runner sends (its own words match a pattern for the sensor).
 ADBD_LINE = re.compile(r"^\S+ \S+\s+\d+\s+\d+\s+[VDIWEF] adbd\s*:")
+#: The line libc writes when the runner's own shell is denied the init state of the sensor's service: the runner's
+#: query names the sensor, and the line is the query's, not the sensor's.
+OWN_QUERY_LINE = re.compile(
+    r'^\S+ \S+\s+\d+\s+\d+\s+W libc\s*: Access denied finding property "init\.svc\.'
+    + re.escape(SENSOR_INIT_SERVICE)
+    + '"$'
+)
 
 
 def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
     return [
         line
         for line in text.splitlines()
-        if pattern.search(line) and not ADBD_LINE.match(line.strip())
+        if pattern.search(line)
+        and not ADBD_LINE.match(line.strip())
+        and not OWN_QUERY_LINE.match(line.strip())
     ]
 
 
