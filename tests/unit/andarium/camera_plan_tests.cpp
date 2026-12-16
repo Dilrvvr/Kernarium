@@ -337,9 +337,23 @@ void check_fps_ranges()
     Formats ntsc;
     ntsc.video = {{1920, 1080, 1, 30}};
     require(has_range(fps_ranges(ntsc), 30, 30) && has_range(fps_ranges(ntsc), 15, 30), "30 fps");
-    for (std::size_t i = 1; i < ranges.size() / 2; ++i)
-        require(ranges[2 * (i - 1)] < ranges[2 * i] || (ranges[2 * (i - 1)] == ranges[2 * i] && ranges[2 * (i - 1) + 1] < ranges[2 * i + 1]),
-                "ascending");
+    // Camera API 1 lists the ranges as they are, and its documentation (and CTS) sorts them by the high rate and then
+    // by the low one, so a 30 fps range with a low of 30 comes before a 60 fps one that starts at 15.
+    for (const std::uint32_t rate : {15u, 24u, 30u, 60u, 120u}) {
+        Formats formats;
+        formats.video = {{1920, 1080, 1, rate}, {1280, 720, 1, 30}, {640, 480, 1, 15}};
+        const auto sorted = fps_ranges(formats);
+        for (std::size_t i = 1; i < sorted.size() / 2; ++i) {
+            const auto low = sorted[2 * (i - 1)], high = sorted[2 * (i - 1) + 1];
+            const auto next_low = sorted[2 * i], next_high = sorted[2 * i + 1];
+            require(high < next_high || (high == next_high && low < next_low), "sorted by high, then by low");
+        }
+    }
+    Formats sixty;
+    sixty.video = {{1920, 1080, 1, 60}, {640, 480, 1, 15}};
+    const auto order = fps_ranges(sixty);
+    const std::vector<std::int32_t> expected {15, 15, 15, 30, 30, 30, 15, 60, 30, 60, 60, 60};
+    require(order == expected, "(15, 15) (15, 30) (30, 30) (15, 60) (30, 60) (60, 60)");
 }
 
 // How an output size that the host does not list is made.

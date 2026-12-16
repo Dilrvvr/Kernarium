@@ -491,10 +491,12 @@ inline StreamTables stream_tables(const Formats& formats, const Capabilities& ca
     return tables;
 }
 
-// The auto-exposure target frame rate ranges (low, high pairs, ascending). r is
-// the rate of the largest YUV size, from its minimum frame duration: CTS wants
-// (r, r) and (15, r) for it. A fixed range stands for every rate the host runs
-// a mode at, whatever the rate, and the usual variable ones for rates they fit.
+// The auto-exposure target frame rate ranges (low, high pairs, sorted by high
+// and then by low: Camera API 1 lists them as they are and documents that
+// order, and CTS checks it). r is the rate of the largest YUV size, from its
+// minimum frame duration: CTS wants (r, r) and (15, r) for it. A fixed range
+// stands for every rate the host runs a mode at, whatever the rate, and the
+// usual variable ones for rates they fit.
 inline std::vector<std::int32_t> fps_ranges(const Formats& formats)
 {
     Size largest_video;
@@ -503,19 +505,20 @@ inline std::vector<std::int32_t> fps_ranges(const Formats& formats)
     const double duration = double(frame_duration_of(fastest_rate(formats, largest_video)));
     const std::int32_t r = std::int32_t(std::floor(1e9 / duration + 0.05));
 
+    // (high, low), the order of the list.
     std::set<std::pair<std::int32_t, std::int32_t>> ranges;
     for (const auto& mode : formats.video)
         if (mode.max_fps > 0) ranges.insert({std::int32_t(mode.max_fps), std::int32_t(mode.max_fps)});
     ranges.insert({r, r});
-    if (r > 15) ranges.insert({15, r});
+    if (r > 15) ranges.insert({r, 15});
     if (r >= 15) ranges.insert({15, 15});
     if (r >= 30) {
-        ranges.insert({15, 30});
+        ranges.insert({30, 15});
         ranges.insert({30, 30});
     }
-    if (r >= 60) ranges.insert({30, 60});
+    if (r >= 60) ranges.insert({60, 30});
     std::vector<std::int32_t> flat;
-    for (const auto& range : ranges) flat.insert(flat.end(), {range.first, range.second});
+    for (const auto& range : ranges) flat.insert(flat.end(), {range.second, range.first});
     return flat;
 }
 
