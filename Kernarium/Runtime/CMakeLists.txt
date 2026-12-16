@@ -88,6 +88,7 @@ add_library(
     KernariumAdbChannel.hpp
     KernariumAndroidRoot.hpp
     KernariumCamera.hpp
+    KernariumCapture.hpp
     KernariumConsoleInput.hpp
     KernariumConsoleOutput.hpp
     KernariumGpuHold.hpp

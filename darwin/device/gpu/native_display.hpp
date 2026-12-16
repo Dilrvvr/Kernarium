@@ -78,6 +78,10 @@ public:
     void fillSelfTestPattern() override;
     [[nodiscard]] PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept override;
+    void captureFrame(
+        CaptureGeometry geometry,
+        CaptureAdmission admit,
+        CaptureCompletion done) noexcept override;
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override
     {
         return true;
