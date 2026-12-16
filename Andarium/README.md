@@ -487,10 +487,12 @@ show the end screen and require reopening the app.
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
   that Erase and deleting the machine retire; a tag is made from both and
-  from the device's face-set state, so a copied, restored or imported
-  machine and a changed set of faces answer nothing the guest accepts
-  (`faceIDFacesChanged`). Neither secret nor tag reaches a log, a session
-  record or a bug report. Command-Return reaches the control through the
+  from the device's face-set state, so a machine copied or imported to another
+  device, one erased since the tag was made, and a changed set of faces
+  answer nothing the guest accepts (`faceIDFacesChanged`). A snapshot
+  restored on the same device keeps its tag and stays usable while the
+  generation, the secret and the faces are the ones it was made with.
+  Neither secret nor tag reaches a log, a session record or a bug report. Command-Return reaches the control through the
   display's key gate (`FaceIDKeyGate`), a game controller's Home button takes
   the control while a request shows (`GamepadHomeClaim`), and Android's own
   display rotation turns the control (`AndroidDisplayRotation`). Opt-in
