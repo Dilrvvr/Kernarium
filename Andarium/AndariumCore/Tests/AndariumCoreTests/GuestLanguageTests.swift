@@ -143,6 +143,8 @@ struct GuestLanguageTests {
             #expect(GuestLanguage.bootTag(String(row[0]) + "-AA") != nil, "\(row[0])")
             for region in row[1].split(separator: " ") {
                 #expect(GuestLanguage.bootTag("aa-" + region) != nil, "\(row[0]):\(region)")
+                // A region a person's tag can reach: one of another script than the row's never is.
+                #expect(GuestLanguage.androidTag(for: "\(row[0])-\(region)") != nil, "\(row[0]):\(region)")
             }
         }
         // Every language Andarium itself is in.
