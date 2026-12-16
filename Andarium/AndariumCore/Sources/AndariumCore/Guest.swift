@@ -37,6 +37,12 @@ public struct Guest: Equatable, Codable, Sendable {
     /// where automatic sync is offered (`ClipboardFeature`). Off for a new guest and for one stored before the
     /// switch existed.
     public var clipboard: Bool
+    /// The person's choice to let Android ask for a fingerprint and have this
+    /// device's Face ID answer, read when the guest starts and never during a
+    /// run, and only for an image that carries the sensor
+    /// (`ReleaseBootOptions.biometric`). Off for a new guest and for one
+    /// stored before the switch existed.
+    public var faceID: Bool
     /// The person's choice to let the guest play its haptics (Android's
     /// vibrator and haptic feedback) on this device's Taptic Engine. On for
     /// a new guest and for one stored before the switch existed. A game
@@ -71,7 +77,7 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root, background, clipboard
+        case includeInBackups, location, haptics, camera, root, background, clipboard, faceID
         case portForwards, portForwardingOn, screenReader
     }
 
@@ -79,7 +85,7 @@ public struct Guest: Equatable, Codable, Sendable {
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        background: BackgroundMode = .default, clipboard: Bool = false,
+        background: BackgroundMode = .default, clipboard: Bool = false, faceID: Bool = false,
         portForwards: [PortForward] = [], portForwardingOn: Bool = true, screenReader: ScreenReaderChoices = ScreenReaderChoices(),
         usedBytes: UInt64 = 0
     ) {
@@ -90,6 +96,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.microphone = microphone
         self.location = location
         self.clipboard = clipboard
+        self.faceID = faceID
         self.haptics = haptics
         self.camera = camera
         self.root = root
@@ -110,6 +117,8 @@ public struct Guest: Equatable, Codable, Sendable {
         microphone = try values.decode(Bool.self, forKey: .microphone)
         location = try values.decodeIfPresent(Bool.self, forKey: .location) ?? false
         clipboard = try values.decodeIfPresent(Bool.self, forKey: .clipboard) ?? false
+        // A value of another kind is no choice: it reads off.
+        faceID = (try? values.decodeIfPresent(Bool.self, forKey: .faceID)) ?? false
         includeInBackups = try values.decode(Bool.self, forKey: .includeInBackups)
         haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         camera = try values.decodeIfPresent(Bool.self, forKey: .camera) ?? false
