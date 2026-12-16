@@ -153,6 +153,14 @@ private:
      * observing a first client without also observing its full-frame demand. */
     std::atomic<std::uint64_t> clientState_ {};
     std::atomic<std::uint32_t> fullFrameEpoch_ {};
+    /* RFB is a 24-bit sRGB protocol and carries no colour tag, so a Display P3
+     * frame is converted to sRGB by the gamut map (gamut_map.hpp), never
+     * tagged. The colour class of the last CPU update, owned by the GPU
+     * thread: a change asks for a whole frame, since the part of the image
+     * the update leaves alone is in the other class. */
+    std::atomic<std::uint8_t> cpuColour_ {};
+    /* Frames converted that way, from either thread. */
+    std::atomic<std::uint64_t> convertedFrames_ {};
     /* Orders the GPU thread's "remember, then see no client" against the
      * event thread's "count the first client, then refresh what was
      * remembered", so no scanout dropped for lack of a client escapes both. */

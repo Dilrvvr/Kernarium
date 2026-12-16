@@ -393,6 +393,13 @@ void VncDisplay::update(
     const auto mode = geometry_.activeGuestSize();
     const auto target = readbackTarget();
     const auto& placed = target.placement;
+    const auto colour = frameColour(description);
+    if (static_cast<std::uint8_t>(colour) !=
+        cpuColour_.load(std::memory_order_relaxed)) {
+        cpuColour_.store(
+            static_cast<std::uint8_t>(colour), std::memory_order_relaxed);
+        fullFrameEpoch_.store(0, std::memory_order_release);
+    }
     /* The CPU path now owns the image, so a remembered native scanout would
      * only overwrite it with an older one. */
     metalReadback_->forget();
@@ -460,9 +467,12 @@ void VncDisplay::update(
             placed.x + destinationX,
             placed.y + destinationY,
             width,
-            height);
+            height,
+            colour == FrameColour::displayP3);
         if (rectangle.width == 0 || rectangle.height == 0)
             return;
+        if (colour == FrameColour::displayP3)
+            convertedFrames_.fetch_add(1, std::memory_order_relaxed);
         complete = rectangle.x == placed.x && rectangle.y == placed.y &&
             rectangle.width == placed.width &&
             rectangle.height == placed.height;
@@ -660,8 +670,11 @@ void VncDisplay::recordFullFrame(const std::uint32_t epoch) noexcept
 
 DisplayStatistics VncDisplay::statistics() const noexcept
 {
-    return metalReadback_ ? metalReadback_->statistics()
-                          : DisplayStatistics {};
+    auto statistics = metalReadback_ ? metalReadback_->statistics()
+                                     : DisplayStatistics {};
+    statistics.convertedFrames =
+        convertedFrames_.load(std::memory_order_relaxed);
+    return statistics;
 }
 
 void VncDisplay::recordCpuFallbackFrame() noexcept
@@ -690,9 +703,12 @@ bool VncDisplay::publishMetalFrame(
             frame.destinationX,
             frame.destinationY,
             frame.width,
-            frame.height);
+            frame.height,
+            frame.colour == FrameColour::displayP3);
         if (rectangle.width == 0 || rectangle.height == 0)
             return false;
+        if (frame.colour == FrameColour::displayP3)
+            convertedFrames_.fetch_add(1, std::memory_order_relaxed);
         {
             std::lock_guard lock(framebuffer_);
             rfbMarkRectAsModified(
