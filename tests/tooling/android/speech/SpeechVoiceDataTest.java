@@ -2,10 +2,14 @@
 package android.kernarium.speech;
 
 import android.content.Intent;
+import android.content.res.Resources;
+import android.os.LocaleList;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.TtsEngines;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -59,6 +63,57 @@ final class SpeechVoiceDataTest {
 
     record Sample(int status, String text) {}
 
+    /** The answer with the person's language as the framework says it, before the host has offered a voice. */
+    private static List<String> voicesAsked(Locale preferred, Locale fallback, boolean failing, Locale system) {
+        TtsEngines.preferred = preferred;
+        TtsEngines.fallback = fallback;
+        TtsEngines.failing = failing;
+        Resources.getSystem().getConfiguration().setLocales(new LocaleList(system));
+        try {
+            return voices();
+        } finally {
+            TtsEngines.preferred = null;
+            TtsEngines.fallback = Locale.US;
+            TtsEngines.failing = false;
+            Resources.getSystem().getConfiguration().setLocales(new LocaleList(Locale.US));
+        }
+    }
+
+    /**
+     * Settings opens its page, binds the engine and asks this check in one turn, so on a cold engine the
+     * host has offered nothing yet; it then looks for the language it asks about by its whole string, and
+     * leaves Play greyed out where the string is not listed. The language is listed whenever the engine
+     * serves it at all.
+     */
+    private static void askedLanguage() {
+        for (var asked : List.of(
+                Map.entry("zh-CN", "zho-CHN"), Map.entry("zh-TW", "zho-TWN"), Map.entry("ja-JP", "jpn-JPN"),
+                Map.entry("es-ES", "spa-ESP"), Map.entry("de-DE", "deu-DEU"), Map.entry("fr-FR", "fra-FRA"),
+                Map.entry("en-US", "eng-USA"), Map.entry("en-GB", "eng-GBR"))) {
+            Locale locale = Locale.forLanguageTag(asked.getKey());
+            List<String> available = voicesAsked(null, locale, false, Locale.US);
+            check(available.contains(asked.getValue()),
+                    asked.getKey() + " is asked about and not listed on a cold engine: " + available);
+        }
+        // The person's own choice for the engine is the one asked about, not the system's.
+        List<String> chosen = voicesAsked(Locale.forLanguageTag("ja-JP"), Locale.US, false, Locale.forLanguageTag("zh-CN"));
+        check(chosen.contains("jpn-JPN"), "the person's choice is not listed: " + chosen);
+        // Where the framework cannot say, the system's language is.
+        List<String> system = voicesAsked(null, Locale.US, true, Locale.forLanguageTag("es-ES"));
+        check(system.contains("spa-ESP"), "the system's language is not listed: " + system);
+        // A variant is part of the string Settings looks for.
+        List<String> variant = voicesAsked(new Locale("en", "GB", "scotland"), Locale.US, false, Locale.US);
+        check(variant.contains("eng-GBR-scotland"), "a variant is not listed as Settings spells it: " + variant);
+        // A language that nothing serves is not listed, and nothing else is added to the list for it.
+        List<String> none = voicesAsked(new Locale("tlh"), Locale.US, false, Locale.US);
+        check(!none.contains("tlh"), "a language nothing serves is listed: " + none);
+        check(none.equals(voicesAsked(null, Locale.US, false, Locale.US)), "an unserved language changes the list");
+        // The list stays the sorted, unique ISO 3 names whatever is asked.
+        check(voicesAsked(null, Locale.forLanguageTag("zh-CN"), false, Locale.US).equals(
+                voicesAsked(null, Locale.forLanguageTag("zh-CN"), false, Locale.US).stream().sorted().distinct().toList()),
+                "the list is not sorted and unique");
+    }
+
     public static void main(String[] args) {
         List<String> available = voices();
         check(available.stream().allMatch(name -> ISO3.matcher(name).matches()),
@@ -68,8 +123,9 @@ final class SpeechVoiceDataTest {
             check(available.contains(name), "the engine does not list " + name + ": " + available);
         }
         check(!available.contains("eng-AUS"), "the engine lists a host voice before the host offers it");
-        check(SpeechVoices.checkNames(List.of(Locale.forLanguageTag("en-AU"), Locale.forLanguageTag("zh-TW")))
+        check(SpeechVoices.checkNames(List.of(Locale.forLanguageTag("en-AU"), Locale.forLanguageTag("zh-TW")), null)
                 .containsAll(List.of("eng-AUS", "zho-TWN")), "the host's voices are not listed");
+        askedLanguage();
 
         // The engine has no sample of its own: it says whether it serves the language, and Settings
         // plays the sample it has for the language.

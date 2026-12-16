@@ -484,13 +484,43 @@ MUTANTS = {
     ),
     "voice data check lists no host voice": (
         VOICE_DATA_SOURCE,
-        "SpeechVoices.checkNames(SpeechService.offeredHostVoices())",
-        "SpeechVoices.checkNames(java.util.List.of())",
+        "SpeechVoices.checkNames(SpeechService.offeredHostVoices(), askedLanguage())",
+        "SpeechVoices.checkNames(java.util.List.of(), askedLanguage())",
     ),
     "voice data check names no country": (
         "SpeechVoices.java",
         'language + "-" + locale.getISO3Country()',
         "language",
+    ),
+    "voice data check lists no language Settings asks about": (
+        VOICE_DATA_SOURCE,
+        "SpeechVoices.checkNames(SpeechService.offeredHostVoices(), askedLanguage())",
+        "SpeechVoices.checkNames(SpeechService.offeredHostVoices(), null)",
+    ),
+    "voice data check asks about the system's language only": (
+        VOICE_DATA_SOURCE,
+        "new TtsEngines(this).getLocalePrefForEngine(getPackageName())",
+        "SpeechAndroidText.systemLocale()",
+    ),
+    "voice data check asks about no language where the framework cannot say": (
+        VOICE_DATA_SOURCE,
+        "return SpeechAndroidText.systemLocale();",
+        "return Locale.US;",
+    ),
+    "voice data check lists a language nothing serves": (
+        "SpeechVoices.java",
+        "!= -2) { // LANG_NOT_SUPPORTED",
+        "!= 99) { // LANG_NOT_SUPPORTED",
+    ),
+    "voice data check names the asked language without its country": (
+        "SpeechVoices.java",
+        'name += "-" + asked.getISO3Country();',
+        'name += "";',
+    ),
+    "voice data check names the asked language without its variant": (
+        "SpeechVoices.java",
+        'name += "-" + asked.getVariant();',
+        'name += "";',
     ),
     "voice data check reports a voice it lacks": (
         VOICE_DATA_SOURCE,
@@ -522,6 +552,14 @@ MUTANTS = {
     ),
 }
 
+
+# These change the names the check lists, which the voice data test reads.
+VOICE_DATA_NAME_MUTANTS = (
+    "voice data check names no country",
+    "voice data check lists a language nothing serves",
+    "voice data check names the asked language without its country",
+    "voice data check names the asked language without its variant",
+)
 
 # These two are caught where the host offers voices, in the service's test.
 HOST_VOICE_MUTANTS = (
@@ -717,7 +755,7 @@ def run(tools: dict[str, str], root: Path) -> None:
             language_entry
             if voice_ranking or label == "language cut exposes markup"
             else voice_data_entry
-            if label == "voice data check names no country"
+            if label in VOICE_DATA_NAME_MUTANTS
             else entry
             if label in HOST_VOICE_MUTANTS
             else targets.get(mutant.name, entry)

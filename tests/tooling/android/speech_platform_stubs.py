@@ -5,7 +5,7 @@ from pathlib import Path
 
 STUBS = {
     "app/Activity": """
-public class Activity {
+public class Activity extends android.content.Context {
     public static java.util.Map<Integer, String> resources;
     public final android.widget.TextView paragraph = new android.widget.TextView();
     public int layout;
@@ -70,6 +70,7 @@ public class Context {
     private BroadcastReceiver registered;
     private final android.content.pm.PackageManager packages = new android.content.pm.PackageManager();
     public Context createDeviceProtectedStorageContext() { return this; }
+    public String getPackageName() { return "android.kernarium.speech"; }
     public void registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) { registered = receiver; }
     public void unregisterReceiver(BroadcastReceiver receiver) { registered = null; }
     public void dispatchBroadcast(Intent intent) { registered.onReceive(this, intent); }
@@ -334,6 +335,20 @@ public final class TextToSpeech {
     }
     public int stop() { stops.add(true); return SUCCESS; }
     public void shutdown() { shutdowns.add(true); }
+}""",
+    "speech/tts/TtsEngines": """
+public class TtsEngines {
+    /** What the person chose for the engine in Settings; null where nothing was chosen. */
+    public static java.util.Locale preferred;
+    /** The locale the framework falls back to where nothing was chosen. */
+    public static java.util.Locale fallback = java.util.Locale.US;
+    /** The framework cannot say. */
+    public static boolean failing;
+    public TtsEngines(android.content.Context context) {}
+    public java.util.Locale getLocalePrefForEngine(String engine) {
+        if (failing) throw new IllegalStateException("no settings");
+        return preferred != null ? preferred : fallback;
+    }
 }""",
     "speech/tts/TextToSpeechService": """
 public abstract class TextToSpeechService extends android.content.Context {
