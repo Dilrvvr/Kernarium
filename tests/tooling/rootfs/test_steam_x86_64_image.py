@@ -1971,6 +1971,10 @@ class SupervisorStop(unittest.TestCase):
         self.stop(exited=False).open_pidfd.assert_not_called()
 
 
+REAL_ASK_TO_EXIT = session_launcher.ask_steam_to_exit
+REAL_CLIENT_RUNNING = session_launcher.client_running
+
+
 class SessionLauncher(unittest.TestCase):
     """`main()` of the session launcher against a scripted Steam, a fake clock and a fake log."""
 
@@ -2010,6 +2014,27 @@ class SessionLauncher(unittest.TestCase):
             self.sleeps.append((seconds, [line for _, line in self.told]))
 
         self.enterContext(mock.patch.object(session_launcher.Reporter, "send", tell))
+
+        # The requests that the client exit (`steam -shutdown`), and the processes called `steam`
+        # that outlive the client, by the number of looks it takes them to leave.
+        self.asked: list[float] = []
+        self.remnants = 0
+        self.current_run: dict | None = None
+
+        def ask_to_exit() -> None:
+            self.asked.append(self.clock)
+            leaves = (self.current_run or {}).get("leaves_on_ask", 1 << 30)
+            if len(self.asked) >= leaves and self.current is not None:
+                self.current.returncode = 0
+
+        def client_running() -> bool:
+            if self.remnants:
+                self.remnants -= 1
+                return True
+            return False
+
+        self.enterContext(mock.patch.object(session_launcher, "ask_steam_to_exit", ask_to_exit))
+        self.enterContext(mock.patch.object(session_launcher, "client_running", client_running))
 
         self.system_state = self.directory / "system"
         self.system_state.mkdir()
@@ -2250,6 +2275,7 @@ class SessionLauncher(unittest.TestCase):
         self.commands.append(list(argv))
         self.started.append("steam")
         run = self.runs.pop(0)
+        self.current_run = run
         self.visible_after = run.get("visible_after")
         self.current = self.process(run)
         return self.current
@@ -2338,18 +2364,19 @@ class SessionLauncher(unittest.TestCase):
         )
         self.assertEqual(self.first_start_record.read_text(), "done\n")
 
-    def test_a_client_that_restarts_itself_when_the_pages_end_is_started_again_without_them(
+    def test_a_client_that_restarts_itself_when_the_pages_end_is_asked_to_exit_and_started_without_them(
         self,
     ) -> None:
         # The client restarts inside its launcher with the options it has: it never ends by itself.
-        moments: list[float] = []
+        recorded: list[float] = []
         self.runs = [
             {
                 "visible_after": 1,
                 "polls": 1000,
-                "on_poll": {3: self.complete_pages, 4: lambda: moments.append(self.clock)},
+                "leaves_on_ask": 1,
+                "on_poll": {3: self.complete_pages, 4: lambda: recorded.append(self.clock)},
             },
-            {"visible_after": 1, "on_poll": {1: lambda: moments.append(self.clock)}},
+            {"visible_after": 1},
         ]
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(
@@ -2360,17 +2387,114 @@ class SessionLauncher(unittest.TestCase):
             ],
         )
         self.assertEqual(self.first_start_record.read_text(), "done\n")
-        self.assertIn((1001, signal.SIGTERM), self.signalled, "the first client was taken down")
-        waited = moments[1] - moments[0]
-        self.assertGreaterEqual(waited, session_launcher.PAGES_END_SECONDS - 1)
+        self.assertEqual(len(self.asked), 1)
+        waited = self.asked[0] - recorded[0]
+        self.assertGreaterEqual(waited, session_launcher.PAGES_END_SECONDS - 2)
         self.assertLessEqual(waited, session_launcher.PAGES_END_SECONDS + 2)
+
+    def test_the_request_is_made_again_until_the_restarted_client_answers_it(self) -> None:
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 3,
+                "on_poll": {3: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.asked), 3)
+        self.assertEqual(
+            [
+                round(later - earlier)
+                for earlier, later in zip(self.asked, self.asked[1:], strict=False)
+            ],
+            [session_launcher.PAGES_ASK_SECONDS] * 2,
+        )
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_client_that_never_answers_is_stopped_after_the_last_request(self) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 5000, "on_poll": {3: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.asked), session_launcher.PAGES_ASKS)
+        self.assertIn((1001, signal.SIGTERM), self.signalled)
+        self.assertTrue(any("did not exit" in str(call.args[0]) for call in printed.call_args_list))
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_the_request_to_exit_is_the_clients_own_command_and_is_bounded(self) -> None:
+        with mock.patch.object(session_launcher.subprocess, "run") as run:
+            REAL_ASK_TO_EXIT()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], [session_launcher.STEAM_COMMAND, "-shutdown"])
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 25)
+        for failure in (
+            OSError(2, "gone"),
+            session_launcher.subprocess.TimeoutExpired("steam", 25),
+        ):
+            with mock.patch.object(session_launcher.subprocess, "run", side_effect=failure):
+                REAL_ASK_TO_EXIT()
+
+    def test_the_client_is_a_process_of_the_user_called_steam_and_not_its_web_helper(self) -> None:
+        proc = self.directory / "proc"
+        for pid, name in (("100", "steamwebhelper"), ("101", "bash"), ("self", "steam")):
+            (proc / pid).mkdir(parents=True)
+            (proc / pid / "comm").write_text(name + "\n")
+        (proc / "102").mkdir()
+        self.assertFalse(
+            REAL_CLIENT_RUNNING(proc), "no such process, and a name that is no process"
+        )
+        (proc / "103").mkdir()
+        (proc / "103/comm").write_text("steam\n")
+        self.assertTrue(REAL_CLIENT_RUNNING(proc))
+        with mock.patch.object(session_launcher.os, "getuid", return_value=os.getuid() + 1):
+            self.assertFalse(REAL_CLIENT_RUNNING(proc), "another user's")
+
+    def test_the_new_client_waits_for_the_old_ones_processes_to_leave(self) -> None:
+        self.remnants = 3
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 1,
+                "on_poll": {3: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        before = len(self.sleeps)
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.remnants, 0, "looked until none was left")
+        waiting = [seconds for seconds, _ in self.sleeps[before:] if seconds == 0.5]
+        self.assertGreaterEqual(len(waiting), 3)
+
+    def test_a_client_that_keeps_a_process_is_started_again_after_a_bounded_wait(self) -> None:
+        self.remnants = 10**6
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 1,
+                "on_poll": {3: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
 
     def test_taking_the_client_down_after_the_pages_is_not_one_of_the_restarts_it_may_ask_for(
         self,
     ) -> None:
         self.runs = [
             *({"code": 42, "polls": 2} for _ in range(3)),
-            {"polls": 1000, "visible_after": 1, "on_poll": {2: self.complete_pages}},
+            {
+                "polls": 1000,
+                "visible_after": 1,
+                "leaves_on_ask": 1,
+                "on_poll": {2: self.complete_pages},
+            },
             {"visible_after": 1},
         ]
         self.assertEqual(session_launcher.main(), 0)

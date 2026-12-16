@@ -44,9 +44,14 @@ DECK_OPTIONS = ("-steamos3", "-steamdeck", "-gamepadui")
 TEST_OOBE = "-testoobe"
 OOBE_COMPLETE = "SetOOBEComplete"
 # The client restarts itself when the pages end, inside its launcher and with the options it was started
-# with: it would show the pages again. The supervisor takes it down this long after the record and starts it
-# again without the test mode, so the restart is the one the person sees and the next page is the sign-in.
-PAGES_END_SECONDS = 10
+# with: it would show the pages again. A while after the record the supervisor asks the client to exit, as the
+# power-off does, and starts it again without the test mode, so the next page is the sign-in. The restarted
+# client answers only once it is up, so the request is made again, up to PAGES_ASKS times.
+PAGES_END_SECONDS = 20
+PAGES_ASK_SECONDS = 30
+PAGES_ASKS = 4
+# How long a client that was asked to exit may keep a process of the session before it is started again.
+CLIENT_GONE_SECONDS = 15
 OOBE_LOG = "logs/webhelper_js.txt"
 # Relative to the session user's home, which is on the data disk.
 FIRST_START_RECORD = ".local/state/kernarium/first-start"
@@ -653,6 +658,27 @@ def record_first_start(home: Path) -> None:
     system.write_state(record.parent, record.name, "done\n")
 
 
+def ask_steam_to_exit() -> None:
+    """Ask the running client to exit, as the power-off does. Only while one runs: with none it starts one."""
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [STEAM_COMMAND, "-shutdown"], timeout=25, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+def client_running(proc: Path = Path("/proc")) -> bool:
+    """Whether a process of this user is called `steam`: the client and its launchers, not the web helper."""
+    uid = os.getuid()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        with suppress(OSError):
+            if entry.stat().st_uid == uid and (entry / "comm").read_text().strip() == "steam":
+                return True
+    return False
+
+
 def launch_options(home: Path, vaapi: bool) -> list[str]:
     options = [*DECK_OPTIONS]
     if not first_start_done(home):
@@ -741,6 +767,7 @@ def run_session() -> int:
             visible = False
             unparked_until = 0.0
             pages_end = None
+            asks = 0
             ended_pages = False
 
             def take(final: bool = False) -> None:
@@ -766,9 +793,14 @@ def run_session() -> int:
                     take(final=True)
                     break
                 if pages_end is not None and time.monotonic() >= pages_end:
-                    take(final=True)
+                    if asks == PAGES_ASKS:
+                        print("Kernarium: the client did not exit after the first start", flush=True)
+                        take(final=True)
+                        break
                     ended_pages = True
-                    break
+                    asks += 1
+                    ask_steam_to_exit()
+                    pages_end = time.monotonic() + PAGES_ASK_SECONDS
                 if not visible and time.monotonic() >= startup.deadline:
                     reporter.error("timeout")
                     stop(client)
@@ -804,7 +836,11 @@ def run_session() -> int:
             # Valve's steam.sh defines 42 as MAGIC_RESTART_EXITCODE. Gamescope
             # does not propagate that child status as its own service status.
             if ended_pages:
-                # Not a restart the client asked for: it happens once, as the record is there.
+                # Not a restart the client asked for: it happens once, as the record is there. The next client
+                # would only pass its command line to one that is still leaving.
+                gone = time.monotonic() + CLIENT_GONE_SECONDS
+                while client_running() and time.monotonic() < gone:
+                    time.sleep(0.5)
                 reporter.phase("launch")
                 continue
             restart = client.returncode == 42 or (client.returncode == 0 and startup.updated and not visible)
