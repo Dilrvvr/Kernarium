@@ -8551,11 +8551,17 @@ def check_speech_rules(
 
 
 # The fingerprint sensor (overlay/biometric) is the one process that holds vsock port 706. A port below
-# 1024 needs CAP_NET_BIND_SERVICE, which no other domain that may bind a vsock socket holds, so that
-# the sensor alone can take it. It reaches KeyMint's private token service (a vendor type that the platform's
-# wildcard finders can look up, and that the service itself limits to the framework's uid) through a
-# binder call that its own rule allows, and the KeyMint process alone may publish that service.
+# 1024 needs CAP_NET_BIND_SERVICE, which no domain that may bind a vsock socket holds besides the sensor
+# and the two platform launchers of early virtual machines, so that nothing an application or the shell
+# can reach takes the port first. Neither launcher runs here: the product starts no early virtual
+# machine, and the Trusty security VM launcher is forbidden in it. It reaches KeyMint's private token
+# service (a vendor type that the platform's wildcard finders can look up, and that the service itself
+# limits to the framework's uid) through a binder call that its own rule allows, and the KeyMint process
+# alone may publish that service.
 FINGERPRINT_DOMAIN = "hal_fingerprint_default"
+FINGERPRINT_PLATFORM_PORT_BINDERS = frozenset(
+    {"early_virtmgr_vendor", "trusty_security_vm_launcher_early_virtmgr"}
+)
 FINGERPRINT_KEYMINT_DOMAIN = "hal_keymint_default"
 FINGERPRINT_TOKENS_SERVICE = "kernarium_fingerprint_tokens_service"
 
@@ -8595,10 +8601,12 @@ def check_fingerprint_policy(policies: tuple[bytes, ...]) -> None:
         fail(
             f"{FINGERPRINT_DOMAIN} lacks vsock bind or net_bind_service: it could not take port 706"
         )
-    if binders & capable != {FINGERPRINT_DOMAIN}:
+    others = (binders & capable) - {FINGERPRINT_DOMAIN} - FINGERPRINT_PLATFORM_PORT_BINDERS
+    if others:
         fail(
-            f"{sorted((binders & capable) - {FINGERPRINT_DOMAIN})} may bind a vsock socket and hold "
-            f"net_bind_service: only {FINGERPRINT_DOMAIN} may, since it must be the one to take port 706"
+            f"{sorted(others)} may bind a vsock socket and hold net_bind_service: only "
+            f"{FINGERPRINT_DOMAIN} and the platform's early-VM launchers may, since the sensor must be "
+            "the one to take port 706"
         )
     if FINGERPRINT_TOKENS_SERVICE not in sets.members("service_manager_type"):
         fail(f"{FINGERPRINT_TOKENS_SERVICE} is not a service_manager_type")

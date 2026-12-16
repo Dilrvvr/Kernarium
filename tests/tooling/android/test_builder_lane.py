@@ -988,9 +988,10 @@ def sms_policy_fixture(
     if variant == "clipboard-camera-repeated-outside-vendor":
         ext += camera_rule
     # The fingerprint sensor's rules (overlay/sepolicy/vendor/hal_fingerprint_default.te) as the compiler writes
-    # them: the capability that port 706 needs, which the sensor alone holds among the types that may bind a vsock
-    # socket; the private token service of the KeyMint process, a service type that only that process may add and the
-    # sensor may find; and the sensor's binder call to that process.
+    # them: the capability that port 706 needs, which the sensor and the platform's early-VM launchers alone hold
+    # among the types that may bind a vsock socket; the private token service of the KeyMint process, a service type
+    # that only that process may add and the sensor may find; and the sensor's binder call to that process.
+    plat += "(allow early_virtmgr_vendor self (capability (net_bind_service)))\n"
     if variant != "fingerprint-no-capability":
         vendor += "(allow hal_fingerprint_default self (capability (net_bind_service)))\n"
         vendor += "(allow hal_fingerprint_default self (cap_userns (net_bind_service)))\n"
