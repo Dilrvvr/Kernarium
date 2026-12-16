@@ -1350,6 +1350,7 @@ def stage_staletap(session: guests.Session, checks: Checks) -> None:
         and bool(host.events(mark, "answer", n=second, result="match", tag_ok=True)),
         f"the tap for request {second} matched it",
         f"prompt {done.outcome}, answers {host.events(mark, 'answer', n=second)}",
+        control=True,
     )
 
 
