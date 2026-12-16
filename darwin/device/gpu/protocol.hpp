@@ -107,6 +107,12 @@ constexpr std::uint32_t gpuFormatUmlR10G10B10A2 = 0x0f02;
 // A2 layout (R in bits 0-9) under another name.
 constexpr std::uint32_t virglFormatR10G10B10A2 = 8;
 
+// Where the Virgl2 capset keeps the formats a display can present
+// (virgl_caps_v2::scanout), a mask of one bit per Virgl format, and its size.
+// virgl_renderer.cpp checks both against the renderer's header.
+constexpr std::size_t virgl2CapsetScanoutMaskOffset = 624;
+constexpr std::size_t virglFormatMaskBytes = 64;
+
 // A 10-bit scanout format, by either name.
 [[nodiscard]] constexpr bool isScanout10BitFormat(std::uint32_t format) noexcept
 {

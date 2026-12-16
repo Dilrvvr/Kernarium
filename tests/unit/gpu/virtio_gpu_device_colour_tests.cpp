@@ -15,6 +15,8 @@
 #include "colour_test_support.hpp"
 #include "require.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1164,7 +1166,8 @@ void aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated()
             "a 10-bit 3D resource was no scanout with the feature");
         guest.flush();
         require(guest.renderer.frames.size() == 1 &&
-                guest.renderer.frames[0].direct,
+                guest.renderer.frames[0].direct &&
+                guest.renderer.frames[0].tenBitAllowed,
             "the texture of a 10-bit resource was not presented");
         /* Without a texture, the readback is handed over as the private A2
          * layout, which the display takes as ten bits. */
@@ -1249,10 +1252,292 @@ void aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits()
         require(guest.renderer.frames.size() == 1 &&
                 guest.renderer.frames[0].direct == item.presentedDirectly,
             "a blob's texture was matched against the wrong layout");
+        /* A texture matched against its scanout's layout needs no further
+         * permission. */
+        require(!item.presentedDirectly || guest.renderer.frames[0].tenBitAllowed,
+            "a Virgl blob's texture was denied its depth");
         if (!item.presentedDirectly) {
             require(guest.renderer.frames[0].format == item.scanoutFormat,
                 "a blob readback was named differently from its scanout");
         }
+    }
+}
+
+/* What the guest reads of the Virgl capability sets. The scanout mask of the
+ * Virgl2 set (the 64 bytes at offset 624 of virgl_caps_v2, one bit per Virgl
+ * format) tells the guest which formats the display presents, and the guest
+ * believes it. The device hands the renderer's sets over as they are and adds
+ * the 10-bit layout (Virgl format 8, bit 8 of the mask's first word) to the
+ * Virgl2 set when this display offers the 10-bit scanout, whatever the guest
+ * negotiated, and to no other byte of any set.
+ * Mutant: the bit is added to the set whether or not the display offers it. */
+constexpr std::size_t capsetScanoutMask = 624;
+constexpr std::size_t capsetV2Size = 1408;
+constexpr std::size_t capsetHeaderSize = sizeof(protocol::GpuControlHeader);
+
+/* A set whose every byte is distinct from its neighbours', with the eight bit
+ * layouts of the renderer's own mask: Virgl formats 1, 2, 3, 4, 67, 68, 121
+ * and 134, and not the ten bit one. */
+[[nodiscard]] std::vector<std::uint8_t> rendererCapset(std::size_t size)
+{
+    std::vector<std::uint8_t> data(size);
+    for (std::size_t index = 0; index < size; ++index)
+        data[index] = static_cast<std::uint8_t>((index * 131U + 17U) % 251U);
+    if (size >= capsetScanoutMask + 64) {
+        const std::uint32_t words[16] {0x1e, 0, 0x18, (1U << 25U), 1U << 6U};
+        std::memcpy(data.data() + capsetScanoutMask, words, sizeof(words));
+    }
+    return data;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> capsetReply(
+    Guest& guest, std::uint32_t capsetId, std::vector<std::uint8_t> data)
+{
+    guest.renderer.capsets[capsetId] = {2, std::move(data)};
+    protocol::GpuGetCapset request {};
+    request.capsetId = capsetId;
+    request.version = 2;
+    return guest.device.process(
+        command(protocol::GpuCommand::getCapset, request), false);
+}
+
+void theCapsetNamesTheTenBitFormatOnlyWhenTheDisplayOffersIt()
+{
+    const auto renderer = rendererCapset(capsetV2Size);
+    /* Off: every byte the guest reads is the renderer's. */
+    {
+        Guest guest;
+        const auto reply = capsetReply(guest, protocol::virgl2CapsetId, renderer);
+        require(reply.size() == capsetHeaderSize + capsetV2Size &&
+                std::equal(renderer.begin(), renderer.end(),
+                    reply.begin() + capsetHeaderSize),
+            "the Virgl2 capset differs from the renderer's with no offer");
+    }
+    /* On, with the driver having negotiated nothing and with everything: the
+     * mask has the one bit more, and nothing else differs. */
+    for (const std::uint64_t features : {std::uint64_t {0},
+             protocol::virtioGpuFeatureUmlColor |
+                 protocol::virtioGpuFeatureUmlScanout10Bit}) {
+        Guest guest {features};
+        guest.renderer.options.test.offerScanout10Bit = true;
+        auto expected = renderer;
+        expected[capsetScanoutMask + 1] |= 0x01;
+        const auto reply = capsetReply(guest, protocol::virgl2CapsetId, renderer);
+        require(reply.size() == capsetHeaderSize + capsetV2Size &&
+                std::equal(expected.begin(), expected.end(),
+                    reply.begin() + capsetHeaderSize),
+            "the Virgl2 capset does not differ by the 10-bit bit alone");
+        /* Asking again gives the same. */
+        const auto again = capsetReply(guest, protocol::virgl2CapsetId, renderer);
+        require(again == reply, "the capset changed between two requests");
+    }
+    /* On: a mask that has the bit already is left alone, a set too short for
+     * the mask is left alone, and so is the other Virgl set, which has no
+     * scanout mask, whatever its length. The device keeps the first set the
+     * renderer gave it, so each of these has a device of its own. */
+    {
+        Guest guest;
+        guest.renderer.options.test.offerScanout10Bit = true;
+        auto held = renderer;
+        held[capsetScanoutMask + 1] |= 0x01;
+        const auto reply = capsetReply(guest, protocol::virgl2CapsetId, held);
+        require(std::equal(held.begin(), held.end(),
+                    reply.begin() + capsetHeaderSize),
+            "a mask that named the format changed");
+    }
+    for (const std::size_t size : {std::size_t {0}, std::size_t {308},
+             capsetScanoutMask, capsetScanoutMask + 63}) {
+        Guest guest;
+        guest.renderer.options.test.offerScanout10Bit = true;
+        const auto shortSet = rendererCapset(size);
+        const auto shortReply =
+            capsetReply(guest, protocol::virgl2CapsetId, shortSet);
+        require(shortReply.size() == capsetHeaderSize + size &&
+                std::equal(shortSet.begin(), shortSet.end(),
+                    shortReply.begin() + capsetHeaderSize),
+            "a capset too short for the mask was changed");
+    }
+    {
+        Guest guest;
+        guest.renderer.options.test.offerScanout10Bit = true;
+        const auto virgl = rendererCapset(capsetV2Size);
+        const auto virglReply = capsetReply(guest, protocol::virglCapsetId, virgl);
+        require(virglReply.size() == capsetHeaderSize + capsetV2Size &&
+                std::equal(virgl.begin(), virgl.end(),
+                    virglReply.begin() + capsetHeaderSize),
+            "the first Virgl capset was changed");
+    }
+}
+
+/* A device whose display offers nothing is the device it was before the
+ * 10-bit scanout: the formats a driver may use for a resource, a scanout of
+ * either kind and a blob scanout are the eight of 8 bits and no other, whether
+ * the driver negotiated the extension or not, by the codes it sends; and
+ * the 10-bit codes and the 10-bit Virgl format are refused. The sets are
+ * spelled out, not read from the device.
+ * Mutant: a 10-bit format is accepted without the offer. */
+void aDeviceOfferingNothingAcceptsTheFormatsItAlwaysDid()
+{
+    constexpr std::uint32_t eightBit[] {1, 2, 3, 4, 67, 68, 121, 134};
+    const auto isEightBit = [&](std::uint32_t format) {
+        return std::find(std::begin(eightBit), std::end(eightBit), format) !=
+            std::end(eightBit);
+    };
+    std::vector<std::uint32_t> codes;
+    for (std::uint32_t code = 0; code < 0x200; ++code)
+        codes.push_back(code);
+    for (std::uint32_t code = 0x0ef0; code < 0x0f10; ++code)
+        codes.push_back(code);
+    codes.push_back(0xffffffffU);
+    /* The transport lets a driver take only a feature the device offers, so
+     * the 10-bit one is never negotiated here. */
+    for (const std::uint64_t features : {std::uint64_t {0},
+             protocol::virtioGpuFeatureUmlColor}) {
+        Guest guest {features};
+        require(!guest.device.offersScanout10Bit(),
+            "a device offered the 10-bit scanout with no offer");
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(guest.send(command(protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        for (const auto code : codes) {
+            const GpuResponse accepted = GpuResponse::okNoData;
+            const GpuResponse refused = GpuResponse::errorInvalidParameter;
+            /* A 2D resource. */
+            protocol::GpuResourceCreate2d create {};
+            create.resourceId = 20;
+            create.format = code;
+            create.width = 4;
+            create.height = 4;
+            const auto created =
+                guest.send(command(protocol::GpuCommand::resourceCreate2d, create));
+            require(created == (isEightBit(code) ? accepted : refused),
+                "a 2D resource's format was judged differently");
+            if (isEightBit(code)) {
+                protocol::GpuResourceReference unref {};
+                unref.resourceId = 20;
+                require(guest.send(command(
+                            protocol::GpuCommand::resourceUnref, unref)) == accepted,
+                    "a 2D resource was not released");
+            }
+            /* A 3D resource, shown by SET_SCANOUT. */
+            protocol::GpuResourceCreate3d create3d {};
+            create3d.resourceId = 21;
+            create3d.target = 2;
+            create3d.format = code;
+            create3d.bind = 0x2 | 0x4000;
+            create3d.width = 4;
+            create3d.height = 4;
+            create3d.depth = 1;
+            create3d.arraySize = 1;
+            const auto created3d = guest.send(command(
+                protocol::GpuCommand::resourceCreate3d, create3d));
+            const bool privateCode = code == protocol::gpuFormatUmlR10G10B10X2 ||
+                code == protocol::gpuFormatUmlR10G10B10A2;
+            require(created3d == (privateCode ? refused : accepted),
+                "a 3D resource's format was judged differently");
+            if (created3d == accepted) {
+                protocol::GpuSetScanout set {};
+                set.rectangle = {0, 0, 4, 4};
+                set.scanoutId = 0;
+                set.resourceId = 21;
+                require(guest.send(command(protocol::GpuCommand::setScanout, set)) ==
+                        (isEightBit(code) ? accepted : refused),
+                    "a 3D scanout's format was judged differently");
+                protocol::GpuResourceReference unref3d {};
+                unref3d.resourceId = 21;
+                require(guest.send(command(
+                            protocol::GpuCommand::resourceUnref, unref3d)) ==
+                        accepted,
+                    "a 3D resource was not released");
+            }
+            /* A blob, shown by SET_SCANOUT_BLOB. */
+            protocol::GpuResourceCreateBlob blob {};
+            blob.header.contextId = 1;
+            blob.resourceId = 22;
+            blob.memory = protocol::blobMemoryHost3d;
+            blob.size = 4U * 4U * 4U;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceCreateBlob, blob)) == accepted,
+                "a blob was refused");
+            protocol::GpuSetScanoutBlob setBlob {};
+            setBlob.rectangle = {0, 0, 4, 4};
+            setBlob.scanoutId = 0;
+            setBlob.resourceId = 22;
+            setBlob.width = 4;
+            setBlob.height = 4;
+            setBlob.format = code;
+            setBlob.strides[0] = 16;
+            require(guest.send(command(
+                        protocol::GpuCommand::setScanoutBlob, setBlob)) ==
+                    (isEightBit(code) ? accepted : refused),
+                "a blob scanout's format was judged differently");
+            protocol::GpuResourceReference unrefBlob {};
+            unrefBlob.resourceId = 22;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceUnref, unrefBlob)) == accepted,
+                "a blob was not released");
+        }
+    }
+}
+
+/* A Venus context's blob scanout shows the texture the renderer made for it,
+ * whatever format the guest declared, so the device tells the display whether
+ * the guest declared ten bits (and negotiated them): a texture behind a scanout
+ * declared at 8 bits is shown at 8.
+ * Mutant: the permission is always given. */
+void aVenusScanoutIsShownAtTenBitsOnlyWhenItWasDeclaredSo()
+{
+    struct Case {
+        std::uint32_t declared;
+        bool negotiated;
+        bool allowed;
+    };
+    constexpr auto eightBit =
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+    const Case cases[] {
+        {protocol::gpuFormatUmlR10G10B10A2, true, true},
+        {protocol::gpuFormatUmlR10G10B10X2, true, true},
+        {eightBit, true, false},
+        {eightBit, false, false},
+    };
+    for (const auto& item : cases) {
+        Guest guest {protocol::virtioGpuFeatureUmlColor |
+            (item.negotiated ? protocol::virtioGpuFeatureUmlScanout10Bit : 0U)};
+        guest.renderer.blobScanoutTexture = true;
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(guest.send(command(
+                    protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        protocol::GpuResourceCreateBlob create {};
+        create.header.contextId = 1;
+        create.resourceId = scanoutResourceId;
+        create.memory = protocol::blobMemoryHost3d;
+        create.size = std::uint64_t {frameSize} * frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::resourceCreateBlob, create)) ==
+                GpuResponse::okNoData,
+            "the blob was not created");
+        protocol::GpuSetScanoutBlob set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        set.width = frameSize;
+        set.height = frameSize;
+        set.format = item.declared;
+        set.strides[0] = frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::setScanoutBlob, set)) ==
+                GpuResponse::okNoData,
+            "the blob was not made the scanout");
+        guest.flush();
+        require(guest.renderer.frames.size() == 1 &&
+                guest.renderer.frames[0].direct &&
+                guest.renderer.frames[0].tenBitAllowed == item.allowed,
+            "a Venus scanout was shown at a depth it was not declared at");
     }
 }
 
@@ -1285,6 +1570,9 @@ int main()
         uml::gpu::testing::theProductOffersNo10BitUnlessATestSaysSo();
         uml::gpu::testing::aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated();
         uml::gpu::testing::aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits();
+        uml::gpu::testing::theCapsetNamesTheTenBitFormatOnlyWhenTheDisplayOffersIt();
+        uml::gpu::testing::aDeviceOfferingNothingAcceptsTheFormatsItAlwaysDid();
+        uml::gpu::testing::aVenusScanoutIsShownAtTenBitsOnlyWhenItWasDeclaredSo();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

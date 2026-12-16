@@ -55,6 +55,8 @@ public:
     bool blobScanoutTexture {};
     PresentOutcome presentOutcome {PresentOutcome::presented};
     std::vector<std::uint8_t> blobMemory;
+    /* The capability sets the renderer has, by id (none: an empty set). */
+    std::unordered_map<std::uint32_t, VirglRenderer::Capset> capsets;
     /* The size of the texture the renderer has for a Virgl context's blob
      * (none: zero). */
     std::pair<std::uint32_t, std::uint32_t> blobTextureSize {};
@@ -72,6 +74,9 @@ public:
         /* The format the device named for the pixels it handed the display;
          * a direct frame names none. */
         std::uint32_t format {};
+        /* Whether a direct frame had the right to the glass's ten bits
+         * (MetalScanout::tenBitAllowed). */
+        bool tenBitAllowed {};
     };
     std::vector<Frame> frames;
     std::vector<std::string> lines;
@@ -124,9 +129,11 @@ public:
             .asked = asked_,
             .format = static_cast<std::uint32_t>(format)});
     }
-    [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t) const override
+    [[nodiscard]] VirglRenderer::Capset capset(
+        std::uint32_t capsetId) const override
     {
-        return {};
+        const auto found = capsets.find(capsetId);
+        return found == capsets.end() ? VirglRenderer::Capset {} : found->second;
     }
     [[nodiscard]] int createContext(
         std::uint32_t, std::uint32_t, std::string_view) noexcept override
@@ -222,8 +229,10 @@ public:
         if (!presentAccepted(presentOutcome))
             return presentOutcome;
         held_ = scanout.description;
-        frames.push_back(
-            {.direct = true, .held = held_, .carried = scanout.description});
+        frames.push_back({.direct = true,
+            .held = held_,
+            .carried = scanout.description,
+            .tenBitAllowed = scanout.tenBitAllowed});
         return presentOutcome;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override

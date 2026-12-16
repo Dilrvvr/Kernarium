@@ -110,6 +110,11 @@ struct MetalScanout {
     bool flipped {};
     /* What the guest said this frame holds. */
     FrameDescription description {};
+    /* The glass may show a texture of 10-bit pixels at ten bits. A scanout the
+     * guest declared in an 8-bit format is shown at 8 bits whatever its
+     * texture holds: only a scanout the guest declared with a 10-bit format
+     * has the right to the drawable's. */
+    bool tenBitAllowed {true};
 };
 
 /* A direct presentation either cannot be expressed by this display at all, or

@@ -283,6 +283,26 @@ void reportNativeScanoutFallback() noexcept
     }
 }
 
+/* Sets the bit of a Virgl format in the mask of formats that starts at the
+ * given offset of a capability set; a set too short to hold the mask is left
+ * as it is. */
+void addFormatToMask(
+    std::span<std::uint8_t> capset,
+    std::size_t maskOffset,
+    std::uint32_t format) noexcept
+{
+    const std::size_t wordOffset = maskOffset +
+        std::size_t {format / 32U} * sizeof(std::uint32_t);
+    if (format >= protocol::virglFormatMaskBytes * 8U ||
+        maskOffset > capset.size() ||
+        capset.size() - maskOffset < protocol::virglFormatMaskBytes)
+        return;
+    std::uint32_t word = 0;
+    std::memcpy(&word, capset.data() + wordOffset, sizeof(word));
+    word |= std::uint32_t {1} << (format % 32U);
+    std::memcpy(capset.data() + wordOffset, &word, sizeof(word));
+}
+
 template<typename Structure>
 const Structure* readStructure(std::span<const std::uint8_t> bytes)
 {
@@ -1617,6 +1637,16 @@ std::vector<std::uint8_t> VirtioGpuDevice::capset(
         bytes.data() + sizeof(header),
         virglCapset.data.data(),
         virglCapset.data.size());
+    if (request.capsetId == protocol::virgl2CapsetId && offersScanout10Bit()) {
+        /* The renderer's scanout mask names the formats of 8 bits. The guest
+         * believes the mask (minigbm keeps the scanout use on exactly the
+         * buffers it names), so the 10-bit layout is named only when this
+         * display offers it. */
+        addFormatToMask(
+            std::span {bytes}.subspan(sizeof(header)),
+            protocol::virgl2CapsetScanoutMaskOffset,
+            protocol::virglFormatR10G10B10A2);
+    }
     return bytes;
 }
 
@@ -3585,6 +3615,11 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                       .damageWidth = damage->width,
                       .damageHeight = damage->height,
                       .description = description_,
+                      /* The texture of a blob the Venus driver made says
+                       * nothing of the format the guest declared for it. */
+                      .tenBitAllowed = scanout10BitNegotiated_ &&
+                          scanout10BitFormat(
+                              static_cast<std::uint32_t>(scanoutFormat_)),
                   })
                 : PresentOutcome::unsupported;
             if (presentAccepted(outcome)) {

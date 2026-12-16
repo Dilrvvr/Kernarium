@@ -87,14 +87,21 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   codes of `protocol.hpp`) and a 3D resource in virgl's `R10G10B10A2_UNORM`
   are refused in resource creation and scanout setup unless negotiated. Their
   words are the DRM layout, which is Metal's `RGB10A2Unorm`; an `X2` frame's
-  alpha is opaque. Each is 4 bytes per pixel, as the 8-bit formats are.
+  alpha is opaque. Each is 4 bytes per pixel, as the 8-bit formats are. The
+  Virgl2 capset's scanout mask names `R10G10B10A2` (bit 8) only when the display
+  offers the 10-bit feature; every other byte of every capset is the
+  renderer's.
 
 Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
-capability or offers the 10-bit feature (`colour_test_options.hpp`). The
-guest's `androidboot.kernarium.wide_colour=` argument is the same lab switch:
-`uml::android::wideColourPrefix` (`android_boot.hpp`) is reserved by every
-product launcher and by the application runtime, and
-`product-colour-lab-unreachable` fails a product tree that names the switch.
+capability or offers the 10-bit feature (`colour_test_options.hpp`). A lab host
+and an Android image that asks for a 10-bit client target
+([`android/lineage-24`](../../../android/lineage-24/README.md)) come from the
+same revision: an earlier colour test launcher offers the feature but refuses
+that client target's scanout. The guest's `androidboot.kernarium.wide_colour=`
+argument is the same lab switch: `uml::android::wideColourPrefix`
+(`android_boot.hpp`) is reserved by every product launcher and by the
+application runtime, and `product-colour-lab-unreachable` fails a product tree
+that names the switch.
 
 ## Colour paths
 
