@@ -510,12 +510,11 @@ struct BiometricLinkRunTests {
         let rig = Rig()
         rig.bringUp()
         rig.enrol()
+        // The tap begins its check and queues its question to iOS; Android's withdrawal is queued right
+        // behind the tap, so it runs before the question does. Both are jobs of the main actor, in this
+        // order, whatever else the process is running.
         let check = Task { await rig.tap() }
-        // The tap has begun its check and its question to iOS is queued.
-        await Task.yield()
-        #expect(rig.asker.asked == 0)
-        // Android withdraws the request before the question runs.
-        rig.run.linkEvent(.frame(rig.sensor.cancel()))
+        Task { rig.run.linkEvent(.frame(rig.sensor.cancel())) }
         #expect(await check.value == .withdrawn)
         try? await Task.sleep(for: .milliseconds(100))
         #expect(rig.asker.asked == 0, "no sheet is raised for a request that is gone")
@@ -527,9 +526,9 @@ struct BiometricLinkRunTests {
         let rig = Rig()
         rig.bringUp()
         rig.enrol()
+        // The reboot is queued right behind the tap, as the withdrawal above is.
         let check = Task { await rig.tap() }
-        await Task.yield()
-        rig.run.guestDidStop()
+        Task { rig.run.guestDidStop() }
         #expect(await check.value == .withdrawn)
         try? await Task.sleep(for: .milliseconds(100))
         #expect(rig.asker.asked == 0)
