@@ -16,11 +16,12 @@ clock and compare it only with deadlines made from it; os_nsecs(), the adjusted
 clock behind the guest's clocksource, stays out of them.
 """
 
+import re
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path
 import platform
-import re
 import subprocess
 import sys
 import tempfile
@@ -115,7 +116,13 @@ def check_main(work):
         raise SystemExit("main.c has no main()")
     body = code[start:]
     init = body.find("darwin_clock_init()")
-    later = [at for at in (body.find(name) for name in ("install_fatal_handler(", "change_sig(", "linux_main(")) if at >= 0]
+    later = [
+        at
+        for at in (
+            body.find(name) for name in ("install_fatal_handler(", "change_sig(", "linux_main(")
+        )
+        if at >= 0
+    ]
     if init < 0 or not later or init > min(later):
         raise SystemExit("main() does not call darwin_clock_init() before it starts anything")
     if not re.search(r"\breturn\s+2\s*;", body[init : min(later)]):
