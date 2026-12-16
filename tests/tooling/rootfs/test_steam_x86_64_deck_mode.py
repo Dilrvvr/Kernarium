@@ -860,22 +860,10 @@ class ProducerFiles(unittest.TestCase):
         self.assertNotIn("systemd-networkd.service", units)
         self.assertIn("kernarium-system.service", units)
         self.assertIn("networkmanager", self.lines("packages/base.txt"))
-        build = (PRODUCER / "build.sh").read_text()
-        self.assertNotIn("20-wired.network", build)
-        self.assertIn('/etc/NetworkManager/system-connections/wired.nmconnection" 0600', build)
 
-    def test_the_build_makes_the_locales_and_the_links_the_first_start_pages_need(self) -> None:
-        build = (PRODUCER / "build.sh").read_text()
-        for needle in (
-            "in_root locale-gen",
-            'ln -sfn /run/kernarium/localtime "$root/etc/localtime"',
-            'ln -sfn /run/kernarium/locale.conf "$root/etc/locale.conf"',
-            "AllowSuspend=no",
-            "HandleSuspendKey=ignore",
-            "lib/NetworkManager",
-        ):
-            self.assertIn(needle, build)
-        self.assertNotIn("steamos-oobe-image", build)
+    def test_the_image_is_no_factory_image_for_the_client(self) -> None:
+        # What the build writes is tried against the audit (ImageContract); this is what it must not make.
+        self.assertNotIn("steamos-oobe-image", (PRODUCER / "build.sh").read_text())
         self.assertFalse(list(OVERLAY.rglob("steamos-oobe-image")), "the image is no factory image")
 
     def test_a_choice_on_the_data_disk_is_switched_by_a_service_that_polls_it(self) -> None:

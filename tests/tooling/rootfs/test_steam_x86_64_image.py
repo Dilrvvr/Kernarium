@@ -194,6 +194,30 @@ def add_listed(root: Path, *relatives: str) -> None:
         listing.write("".join(f"{relative}\n" for relative in relatives))
 
 
+def built_files() -> dict[str, tuple[str, str]]:
+    """The files `build.sh` writes with `write_root_file` from a here-document: path to (mode, text)."""
+    build = (ROOT / PRODUCER / "build.sh").read_text()
+    pattern = r"""write_root_file "\$root/([^"]+)" (\d{4}) <<'?(\w+)'?\n(.*?)\n\3\n"""
+    return {path: (mode, body + "\n") for path, mode, _, body in re.findall(pattern, build, re.S)}
+
+
+def built_links() -> dict[str, str]:
+    """The links `build.sh` makes under /etc for the settings the first-start pages change: path to target."""
+    build = (ROOT / PRODUCER / "build.sh").read_text()
+    return {
+        path: target
+        for target, path in re.findall(r'ln -sfn (\S+) "\$root/(etc/(?:localtime|locale\.conf))"', build)
+    }
+
+
+# What the build writes is what the fixture holds, so that the audit is tried on the files it audits.
+BUILT = built_files()
+WIRED_PROFILE = BUILT["etc/NetworkManager/system-connections/wired.nmconnection"][1]
+NETWORK_SETTINGS = BUILT["etc/NetworkManager/conf.d/20-deckarium.conf"][1]
+SLEEP_SETTINGS = BUILT["etc/systemd/sleep.conf.d/10-deckarium.conf"][1]
+LOGIND_SETTINGS = BUILT["etc/systemd/logind.conf.d/10-deckarium.conf"][1]
+
+
 def build_image(root: Path) -> None:
     """A system tree that satisfies every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
@@ -251,18 +275,44 @@ def build_image(root: Path) -> None:
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(f"/etc/systemd/system/{unit}")
         elif unit.strip() and not unit.startswith("#"):
-            write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
+            unit = unit.strip()
+            # A unit of the overlay is in /etc; a package's is in /usr/lib: as `systemctl enable` links them.
+            where = "etc" if (root / "etc/systemd/system" / unit).is_file() else "usr/lib"
+            if where == "usr/lib":
+                write(root / "usr/lib/systemd/system" / unit, "[Unit]\n")
+            link = root / "etc/systemd/system/graphical.target.wants" / unit
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(f"/{where}/systemd/system/{unit}")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
-    (root / "etc/localtime").symlink_to("/run/kernarium/localtime")
-    (root / "etc/locale.conf").symlink_to("/run/kernarium/locale.conf")
+    for path, target in built_links().items():
+        (root / path).symlink_to(target)
     write(
         root / "etc/locale.gen",
         "".join(f"{locale} UTF-8\n" for locale in sorted(kernarium_system.LOCALES)),
     )
-    write(root / "etc/NetworkManager/system-connections/wired.nmconnection", "[connection]\n")
+    write(root / "etc/NetworkManager/system-connections/wired.nmconnection", WIRED_PROFILE)
     (root / "etc/NetworkManager/system-connections/wired.nmconnection").chmod(0o600)
-    write(root / "etc/systemd/sleep.conf.d/10-deckarium.conf", "[Sleep]\nAllowSuspend=no\n")
+    write(root / "etc/NetworkManager/conf.d/20-deckarium.conf", NETWORK_SETTINGS)
+    write(root / "etc/systemd/sleep.conf.d/10-deckarium.conf", SLEEP_SETTINGS)
+    write(root / "etc/systemd/logind.conf.d/10-deckarium.conf", LOGIND_SETTINGS)
+    # The compiled locales of the archive glibc keeps, and the zone database of the tzdata package.
+    archive = root / "usr/lib/locale/locale-archive"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.write_bytes(
+        b"\x95\xe0\x04\xde"
+        + b"".join(
+            locale.replace("UTF-8", "utf8").encode() + b"\0"
+            for locale in sorted(kernarium_system.LOCALES)
+        )
+    )
+    zones = ("Europe/Berlin", "America/New_York", "Pacific/Apia", "UTC")
+    for zone in zones:
+        write(root / "usr/share/zoneinfo" / zone, "TZif2\n")
+    write(
+        root / "usr/share/zoneinfo/tzdata.zi",
+        "# version 2026b\n" + "".join(f"Z {zone} 1 - X\nL {zone} Alias/{n}\n" for n, zone in enumerate(zones)),
+    )
     for name in image.USER_VAR:
         (root / "var" / name).mkdir(parents=True, exist_ok=True)
     skeleton = root / image.HOME_PATHS[1] / ".steam"
@@ -864,7 +914,8 @@ class ImageAudit(unittest.TestCase):
             "usr/local-data/data",
             "optical/data",
         ):
-            write(self.root / relative, "generated")
+            if not (self.root / relative).exists():
+                write(self.root / relative, "generated")
         self.audit()
 
     def test_no_package_script_name_exempts_an_executable_file_anywhere(self) -> None:
@@ -1442,9 +1493,29 @@ class ImageContract(unittest.TestCase):
         locales.write_text(original)
         image.check_contract(self.root)
 
-    def test_the_network_is_networkmanagers_with_its_wired_profile_and_the_system_does_not_suspend(
-        self,
-    ) -> None:
+    def test_the_files_the_build_writes_are_the_ones_the_audit_holds_the_image_to(self) -> None:
+        self.assertEqual(
+            {path: mode for path, (mode, _) in BUILT.items() if path.startswith("etc/N")},
+            {
+                "etc/NetworkManager/conf.d/20-deckarium.conf": "0644",
+                "etc/NetworkManager/system-connections/wired.nmconnection": "0600",
+            },
+        )
+        self.assertEqual(
+            built_links(),
+            {"etc/localtime": "/run/kernarium/localtime", "etc/locale.conf": "/run/kernarium/locale.conf"},
+        )
+        for path in (
+            "etc/systemd/sleep.conf.d/10-deckarium.conf",
+            "etc/systemd/logind.conf.d/10-deckarium.conf",
+            "etc/NetworkManager/conf.d/20-deckarium.conf",
+            "etc/NetworkManager/system-connections/wired.nmconnection",
+        ):
+            write(self.root / path, BUILT[path][1])
+        self.assertNotIn("20-wired.network", (ROOT / PRODUCER / "build.sh").read_text())
+        image.check_contract(self.root)
+
+    def test_the_network_is_networkmanagers_with_its_wired_profile(self) -> None:
         wants = self.root / "etc/systemd/system/multi-user.target.wants"
         wants.mkdir(parents=True, exist_ok=True)
         (wants / "systemd-networkd.service").symlink_to(
@@ -1458,13 +1529,154 @@ class ImageContract(unittest.TestCase):
         profile.chmod(0o600)
         profile.unlink()
         self.refused("wired connection profile")
-        write(profile, "[connection]\n")
+        for broken, message in (
+            ("[connection]\n", "connection id"),
+            (WIRED_PROFILE.replace("autoconnect=true", "# autoconnect=true"), "autoconnect"),
+            (WIRED_PROFILE.replace("type=ethernet", "type=wifi"), "connection type"),
+            (WIRED_PROFILE.replace("method=auto", "method=manual"), "ipv4 method"),
+            (WIRED_PROFILE.replace("uuid=63346376-cebb-43c8-8b28-5065e7bae09a\n", ""), "no uuid"),
+            ("[ipv4]\nid=Wired\n" + WIRED_PROFILE.split("\n", 1)[1], "connection id"),
+        ):
+            with self.subTest(broken=message):
+                write(profile, broken)
+                profile.chmod(0o600)
+                self.refused(message)
+        write(profile, WIRED_PROFILE)
         profile.chmod(0o600)
-        sleeping = self.root / "etc/systemd/sleep.conf.d/10-deckarium.conf"
-        sleeping.write_text("[Sleep]\nAllowSuspend=yes\n")
-        self.refused("must not suspend")
-        sleeping.write_text("[Sleep]\nAllowSuspend=no\n")
         image.check_contract(self.root)
+
+    def test_networkmanagers_effective_settings_hand_the_names_to_resolved(self) -> None:
+        conf = self.root / "etc/NetworkManager/conf.d/20-deckarium.conf"
+        for broken in (
+            None,
+            "",
+            "[main]\n",
+            "[main]\n# dns=systemd-resolved\nno-auto-default=*\n",
+            "[main]\ndns=default\nno-auto-default=*\n",
+            "[main]\ndns=systemd-resolved\n",
+            "dns=systemd-resolved\nno-auto-default=*\n[main]\n",
+            NETWORK_SETTINGS + "[main]\ndns=none\n",
+        ):
+            with self.subTest(broken=broken):
+                conf.unlink(missing_ok=True)
+                if broken is not None:
+                    write(conf, broken)
+                self.refused("NetworkManager's effective")
+        write(conf, NETWORK_SETTINGS)
+        # A drop-in that sorts later overrides, and one of the same name in /etc masks the package's.
+        later = self.root / "etc/NetworkManager/conf.d/90-later.conf"
+        write(later, "[main]\ndns=default\n")
+        self.refused("NetworkManager's effective")
+        later.unlink()
+        write(self.root / "usr/lib/NetworkManager/conf.d/20-deckarium.conf", "[main]\ndns=none\n")
+        image.check_contract(self.root)
+
+    def test_the_system_does_not_suspend_whatever_the_comments_and_later_files_say(self) -> None:
+        sleeping = self.root / "etc/systemd/sleep.conf.d/10-deckarium.conf"
+        keys = ("AllowSuspend", "AllowHibernation", "AllowSuspendThenHibernate", "AllowHybridSleep")
+        for broken in (
+            "[Sleep]\nAllowSuspend=yes\n",
+            SLEEP_SETTINGS.replace("AllowSuspend=no", "#AllowSuspend=no"),
+            SLEEP_SETTINGS.replace("AllowSuspend=no", ";AllowSuspend=no"),
+            "AllowSuspend=no\n[Sleep]\n",
+            SLEEP_SETTINGS.replace("AllowSuspend=no", "AllowSuspend="),
+            *(SLEEP_SETTINGS.replace(f"{key}=no\n", "") for key in keys),
+            *(SLEEP_SETTINGS.replace(f"{key}=no", f"{key}=yes") for key in keys),
+            "[Sleep]\n",
+        ):
+            with self.subTest(broken=broken):
+                write(sleeping, broken)
+                self.refused("must not suspend")
+        write(sleeping, SLEEP_SETTINGS)
+        image.check_contract(self.root)
+        later = self.root / "etc/systemd/sleep.conf.d/90-later.conf"
+        write(later, "[Sleep]\nAllowHibernation=yes\n")
+        self.refused("must not suspend")
+        later.unlink()
+        write(self.root / "usr/lib/systemd/sleep.conf", "[Sleep]\nAllowSuspend=yes\n")
+        image.check_contract(self.root)
+        write(self.root / "etc/systemd/sleep.conf", "[Sleep]\nAllowHybridSleep=yes\n")
+        sleeping.unlink()
+        self.refused("must not suspend")
+
+    def test_the_keys_and_the_lid_that_would_sleep_do_nothing_and_the_power_key_powers_off(self) -> None:
+        conf = self.root / "etc/systemd/logind.conf.d/10-deckarium.conf"
+        for broken in (
+            None,
+            "[Login]\n",
+            LOGIND_SETTINGS.replace("HandleLidSwitch=ignore", "#HandleLidSwitch=ignore"),
+            LOGIND_SETTINGS.replace("HandleSuspendKey=ignore", "HandleSuspendKey=suspend"),
+            LOGIND_SETTINGS.replace("HandleHibernateKey=ignore\n", ""),
+        ):
+            with self.subTest(broken=broken):
+                conf.unlink(missing_ok=True)
+                if broken is not None:
+                    write(conf, broken)
+                self.refused("logind's effective")
+        write(conf, LOGIND_SETTINGS + "HandlePowerKey=ignore\n")
+        self.refused("power key")
+        write(conf, LOGIND_SETTINGS + "HandlePowerKey=poweroff\n")
+        image.check_contract(self.root)
+
+    def test_every_locale_of_the_languages_is_compiled_not_only_named(self) -> None:
+        archive = self.root / "usr/lib/locale/locale-archive"
+        original = archive.read_bytes()
+        archive.write_bytes(original.replace(b"de_DE.utf8", b"de_DX.utf8"))
+        self.refused("no compiled locale de_DE.UTF-8")
+        archive.unlink()
+        self.refused("no compiled locale")
+        # The directory form of the same locales is as good.
+        for locale in kernarium_system.LOCALES:
+            folder = self.root / "usr/lib/locale" / locale.replace("UTF-8", "utf8")
+            write(folder / "LC_CTYPE", "x")
+        image.check_contract(self.root)
+        (self.root / "usr/lib/locale/de_DE.utf8/LC_CTYPE").unlink()
+        self.refused("no compiled locale de_DE.UTF-8")
+
+    def test_every_zone_of_the_database_index_is_data_the_system_accepts(self) -> None:
+        zoneinfo = self.root / "usr/share/zoneinfo"
+        (zoneinfo / "Europe/Berlin").write_text("not data\n")
+        self.refused("no time zone data for Europe/Berlin")
+        (zoneinfo / "Europe/Berlin").unlink()
+        self.refused("no time zone data for Europe/Berlin")
+        write(zoneinfo / "Europe/Berlin", "TZif2\n")
+        (zoneinfo / "UTC").unlink()
+        self.refused("no time zone data for UTC")
+        write(zoneinfo / "UTC", "TZif2\n")
+        (zoneinfo / "tzdata.zi").write_text("# version 2026b\nL Europe/Berlin Alias/1\n")
+        self.refused("names no zone")
+        (zoneinfo / "tzdata.zi").unlink()
+        self.refused("lacks the time zone index")
+
+    def test_an_enabled_unit_is_a_link_to_its_unit_file_in_the_image(self) -> None:
+        name = "steam-gaming.service"
+        link = self.root / "etc/systemd/system/graphical.target.wants" / name
+        original = os.readlink(link)
+        link.unlink()
+        write(link, "")
+        self.refused("is not a link")
+        link.unlink()
+        link.symlink_to("/usr/lib/systemd/system/missing.service")
+        self.refused("does not lead to a unit file")
+        link.unlink()
+        link.symlink_to(f"/usr/lib/systemd/system/{name}")
+        self.refused("leads to no unit file")
+        write(self.root / "usr/lib/systemd/system" / name, "[Unit]\n")
+        image.check_contract(self.root)
+        link.unlink()
+        write(self.root / "elsewhere" / name, "[Unit]\n")
+        link.symlink_to(f"/elsewhere/{name}")
+        self.refused("does not lead to a unit file")
+        link.unlink()
+        link.symlink_to(f"../../../../../{name}")
+        self.refused("leaves the image")
+        link.unlink()
+        link.symlink_to(original)
+        (self.root / "etc/systemd/system" / name).unlink()
+        write(self.root / "etc/systemd/system" / name, "")
+        (self.root / "etc/systemd/system" / name).chmod(0o644)
+        # The unit file itself is the overlay's, which the overlay check holds to its bytes.
+        self.refused("overlay")
 
     def test_the_storage_stage_carries_the_policys_layout_numbers(self) -> None:
         loads = json.loads
@@ -7130,13 +7342,28 @@ class DiskGrowth(unittest.TestCase):
         self.resize_result = 0
         self.bad_header = False
         self.resize_effective = True
-        self.frames = self.enterContext(mock.patch.object(storage, "emit"))
+        self.frames = self.enterContext(
+            mock.patch.object(storage, "emit", side_effect=lambda line: self.order.append(line))
+        )
         self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
         self.enterContext(mock.patch.object(storage, "DATA", self.data))
         self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
-        self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
-        self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
-        self.system = self.enterContext(mock.patch.object(storage, "prepare_system"))
+        self.bind_var = self.enterContext(
+            mock.patch.object(
+                storage, "bind_user_var", side_effect=lambda *a, **k: self.order.append("bind_user_var")
+            )
+        )
+        self.bind_homes = self.enterContext(
+            mock.patch.object(
+                storage, "bind_persistent", side_effect=lambda *a, **k: self.order.append("bind_persistent")
+            )
+        )
+        self.order: list[str] = []
+        self.system = self.enterContext(
+            mock.patch.object(
+                storage, "prepare_system", side_effect=lambda *a, **k: self.order.append("prepare_system")
+            )
+        )
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
         self.full: set[str] = set()
 
@@ -7353,6 +7580,33 @@ class DiskGrowth(unittest.TestCase):
         self.assertNotIn("resize2fs", names)
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
         self.system.assert_not_called()
+
+    def test_an_accepted_boot_prepares_the_system_settings_before_it_binds_and_says_ready(self) -> None:
+        storage.prepare()
+        self.system.assert_called_once_with(self.data)
+        self.assertEqual(
+            self.order,
+            [
+                "disk-growth unchanged",
+                "prepare_system",
+                "bind_user_var",
+                "bind_persistent",
+                "stage game-disk-ready",
+            ],
+        )
+
+    def test_a_refused_boot_prepares_nothing_and_binds_nothing(self) -> None:
+        self.layout.write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
+        with self.assertRaises(storage.NewerDisk):
+            storage.prepare()
+        self.layout.write_text("2\n")
+        self.mountinfo.write_text("")
+        with self.assertRaises(storage.OldDisk):
+            storage.prepare()
+        self.system.assert_not_called()
+        self.bind_var.assert_not_called()
+        self.bind_homes.assert_not_called()
+        self.assertNotIn("stage game-disk-ready", self.order)
 
     def test_same_size_does_not_call_resize(self) -> None:
         storage.prepare()
