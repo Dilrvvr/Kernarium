@@ -92,6 +92,10 @@ std::atomic<bool> otherAudioPlaying {};
 // How often the session was asked whether another app plays: a round trip to
 // the system's audio daemon.
 std::atomic<std::uint64_t> hintQueries {};
+// Another app starts to play right after the device thread's question: the
+// hint says so to every thread but the device thread (the main thread here),
+// such as the one that takes the session back.
+std::atomic<bool> hintYesOffTheDeviceThread {};
 std::atomic<std::uint64_t> activations {};
 std::atomic<std::uint64_t> deactivations {};
 // Of the deactivations, those made while an engine still ran its I/O (the SDK
@@ -540,6 +544,8 @@ void installHooks()
         @selector(secondaryAudioShouldBeSilencedHint));
     method_setImplementation(hint, imp_implementationWithBlock(^BOOL(id) {
         ++hintQueries;
+        if (hintYesOffTheDeviceThread.load() && !NSThread.isMainThread)
+            return YES;
         return otherAudioPlaying.load();
     }));
 
@@ -2207,6 +2213,96 @@ void aRouteThatDoesNotReturnIsReported()
     text = second.finish();
     check(StderrCapture::count(text, "Audio output unavailable (") == 0,
         "and reports nothing more");
+}
+
+/* The wait for the route that ran out behind the screen has failed the output,
+ * and the stream goes on to no sound. The person returns and presses nothing:
+ * the output is asked for once more (FrontRetry), through the poll that
+ * declines while another app plays and with the guards of an attempt that no
+ * advice made, so that the sound of an app that starts to play right after the
+ * poll's question is not taken. The stream has no cushion, which every other
+ * guard of the kind spares. A wait that ran out in front throughout is not asked
+ * again, and a wait that is asked again is never asked a second time. */
+void aWaitThatRanOutBehindTheScreenIsAskedOnceInFront()
+{
+    using uml::audio::AudioBackground;
+    using uml::audio::BackgroundMode;
+    const char* const failure =
+        "Audio output unavailable (the output route did not come back)";
+    const char* const retry =
+        "Audio output: the app is in front again, asking for the output once "
+        "more";
+    const auto limit = std::chrono::duration_cast<std::chrono::milliseconds>(
+        uml::audio::RouteWait::limit);
+    for (const bool behind : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        hintYesOffTheDeviceThread = false;
+        const auto background = std::make_shared<AudioBackground>();
+        Stream stream(background);
+        StderrCapture lines;
+        check(stream.open(), behind ? "the stream opens before the wait behind the screen"
+                                    : "the stream opens before the wait in front");
+        auto seen = stream.window(300ms, 600ms);
+        check(seen.playing(), "the stream plays in front", seen.text());
+
+        // The route goes with the app in front, and the wait for it begins there.
+        routeGoesDown();
+        postEngineChanges();
+        stream.idle(200ms);
+        seen = stream.window(300ms, 1000ms);
+        check(seen.muted(), "a stream that loses its route plays muted while it is awaited",
+            seen.text());
+        if (behind)
+            background->setMode(BackgroundMode::media);
+        stream.idle(limit + 500ms);
+        auto text = lines.finish();
+        check(StderrCapture::count(text, failure) == 1,
+            "the wait ran out and the output failed, once");
+
+        // The route is back, and nothing says so.
+        routeComesBack();
+        StderrCapture after;
+        stream.forgetFailures();
+        seen = stream.window(0ms, 2500ms);
+        check(seen.scheduled == 0, "the stream goes on to no output", seen.text());
+        text = after.peek();
+        if (!behind) {
+            check(StderrCapture::count(text, retry) == 0,
+                "a wait that ran out in front is not asked again");
+            stream.close();
+            (void)after.finish();
+            continue;
+        }
+        check(StderrCapture::count(text, retry) == 0,
+            "behind the screen nothing asks again");
+
+        // The person returns: another app starts to play right after the poll
+        // asks, and the output keeps what it did not take.
+        hintYesOffTheDeviceThread = true;
+        const auto taken = activations.load();
+        background->setMode(BackgroundMode::front);
+        seen = stream.window(0ms, 2500ms);
+        text = after.peek();
+        check(StderrCapture::count(text, retry) == 1,
+            "back in front the output is asked for once more, with no start");
+        check(activations.load() == taken && seen.scheduled == 0,
+            "and an app that starts to play after the poll keeps the session",
+            seen.text() + "; " + std::to_string(activations.load() - taken) + " activations");
+
+        // That app is quiet: the poll takes the output.
+        hintYesOffTheDeviceThread = false;
+        const auto played = stream.untilPlayed(recoveryLimit + 1500ms);
+        check(played < recoveryLimit + 1500ms, "the output plays once no app is playing",
+            std::to_string(played.count()) + " ms");
+        seen = stream.window(300ms, 1000ms);
+        check(seen.playing(), "and the stream plays on", seen.text());
+        stream.close();
+        text = after.finish();
+        check(StderrCapture::count(text, retry) == 1 && StderrCapture::count(text, "Audio output unavailable (") == 0,
+            "the output was asked for once, and nothing failed again");
+    }
+    hintYesOffTheDeviceThread = false;
 }
 
 // The route goes while another app has the session, and is still gone when
@@ -5554,6 +5650,7 @@ int main(int argc, char** argv)
         {"backgroundReturnAfterTheRoute", backgroundReturnAfterTheRoute},
         {"streamThroughTheBackground", streamThroughTheBackground},
         {"aRouteThatDoesNotReturnIsReported", aRouteThatDoesNotReturnIsReported},
+        {"aWaitThatRanOutBehindTheScreenIsAskedOnceInFront", aWaitThatRanOutBehindTheScreenIsAskedOnceInFront},
         {"interruptionThatEndsIntoNoRoute", interruptionThatEndsIntoNoRoute},
         {"interruptionDuringTheWaitForTheRoute", interruptionDuringTheWaitForTheRoute},
         {"routeLostDuringTheHandback", routeLostDuringTheHandback},
