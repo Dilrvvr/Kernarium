@@ -16,6 +16,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ from typing import Callable, NamedTuple
 import uuid
 
 import kernarium_system as system
-from kernarium_markers import DISK_ERRORS, emit
+from kernarium_markers import BOOT_ERRORS, DISK_ERRORS, emit
 
 IMAGE = Path("/usr/share/uml-steam")
 DATA = Path("/userdata")
@@ -39,6 +40,7 @@ MOUNTINFO = Path("/proc/self/mountinfo")
 DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
 OLD_DISK_MESSAGE = "Game disk is from an earlier system image. Use Erase Game Disk on Home."
+NEWER_DISK_MESSAGE = "This data disk is from a newer version. Update the app to use it."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
 # Keep in sync with metadata/disk-policy.json. DATA_LAYOUT is the layout of the partition, which the app
 # passes to the runtime and the runtime checks before the guest starts; what the filesystem holds is
@@ -96,6 +98,15 @@ class OldDisk(Refusal):
 
 class NewerDisk(Refusal):
     reason = "newer-disk"
+
+
+class DiskFull(Refusal):
+    """The data disk has no room for the records this image must write, and the filesystem cannot grow.
+
+    Nothing was erased. The app already knows this reason from the client's own start.
+    """
+
+    reason = "disk-full"
 
 
 class DiskUnreadable(Refusal):
@@ -329,11 +340,17 @@ def write_record(directory: Path, name: str, text: str) -> None:
             os.unlink(staged, dir_fd=descriptor)
         out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
                       dir_fd=descriptor)
-        with os.fdopen(out, "w") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        try:
+            with os.fdopen(out, "w") as stream:
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        except BaseException:
+            # A write that ran out of room must not keep the blocks it did get.
+            with contextlib.suppress(OSError):
+                os.unlink(staged, dir_fd=descriptor)
+            raise
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
@@ -392,17 +409,27 @@ def disk_layout(data: Path) -> Layout:
     return Layout(bare, *(numbers if numbers is not None else (None, None)))
 
 
+def require_reader(found: Layout) -> None:
+    """Refuse a disk whose JSON record names a reader this image does not support, whatever else it holds.
+
+    The record is checked wherever it is found: beside a bare 3 an interrupted writer of a later scheme may have
+    left it, and on an empty filesystem it says what the disk was formatted for.
+    """
+    if found.needs is None:
+        return
+    if found.needs > CURRENT_BREAKING_LAYOUT:
+        raise NewerDisk(NEWER_DISK_MESSAGE)
+    if found.needs < SUPPORTED_MIN_LAYOUT:
+        raise OldDisk(OLD_DISK_MESSAGE)
+
+
 def require_layout(data: Path, found: Layout) -> None:
     if found.bare > LEGACY_LAYOUT:
-        raise NewerDisk("This data disk is from a newer version. Update the app to use it.")
+        raise NewerDisk(NEWER_DISK_MESSAGE)
     if found.bare in (1, 2):
         raise OldDisk(OLD_DISK_MESSAGE)
+    require_reader(found)
     if found.complete:
-        assert found.needs is not None
-        if found.needs > CURRENT_BREAKING_LAYOUT:
-            raise NewerDisk("This data disk is from a newer version. Update the app to use it.")
-        if found.needs < SUPPORTED_MIN_LAYOUT:
-            raise OldDisk(OLD_DISK_MESSAGE)
         return
     home = data / "home"
     if present(home):
@@ -440,6 +467,7 @@ def probe_layout(device: Path) -> bool:
     run("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(device), str(DATA))
     try:
         found = disk_layout(DATA)
+        require_reader(found)
         if started_by_us(found) and unfinished_filesystem(device, DATA):
             return True
         require_layout(DATA, found)
@@ -453,27 +481,55 @@ def started_by_us(found: Layout) -> bool:
     return not found.complete and found.bare in (0, LEGACY_LAYOUT)
 
 
+def write_layout_record(data: Path, name: str, text: str) -> None:
+    """`write_record` for the layout records: a disk with no room left says so, as its own reason."""
+    try:
+        write_record(data, name, text)
+    except OSError as error:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise DiskFull("The game disk is full: this image cannot record its layout on it. "
+                           "Nothing was erased. Make room or enlarge the disk, then start again.") from error
+        raise
+
+
 def publish_layout(data: Path, needs: int, revision: int) -> None:
     """Write both records, the one the image reads first, so an older image never meets a half."""
-    write_record(data, LAYOUT_RECORD, layout_text(needs, revision))
-    write_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
+    write_layout_record(data, LAYOUT_RECORD, layout_text(needs, revision))
+    write_layout_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
+
+
+def inspect_layout(data: Path, *, unfinished: bool = False) -> Layout:
+    """Read what the mounted disk says of itself and refuse what this image may not open; nothing is written.
+
+    The storage stage calls it before the filesystem grows, on the disk as the filesystem check left it.
+    """
+    found = disk_layout(data)
+    if unfinished and started_by_us(found) and empty_filesystem(data):
+        require_reader(found)
+        return found
+    require_layout(data, found)
+    return found
 
 
 def settle_layout(data: Path, *, unfinished: bool = False) -> Layout:
-    found = disk_layout(data)
+    found = inspect_layout(data, unfinished=unfinished)
     if unfinished and started_by_us(found) and empty_filesystem(data):
         # Publish before seeding a home so an older image refuses this disk.
         publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
         return disk_layout(data)
-    require_layout(data, found)
-    if not found.complete:
+    if found.needs is None:
         # A disk of layout 3: now of this scheme, so that an image that reads bare numbers refuses it.
         publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
-    elif found.revision is not None and found.revision < CURRENT_REVISION:
-        assert found.needs is not None
+        return found
+    assert found.revision is not None
+    if found.revision < CURRENT_REVISION:
         for step in range(found.revision + 1, CURRENT_REVISION + 1):
             REVISION_STEPS[step](data)
             publish_layout(data, found.needs, step)
+    elif found.bare != LEGACY_LAYOUT:
+        # A record of a compatible reader, possibly of a later revision, beside a marker still short of this
+        # scheme's: only the marker is brought up, and the record stays what its writer made it.
+        write_layout_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
     return found
 
 
@@ -736,9 +792,19 @@ def prepare_system(data: Path, run: Path = system.RUN) -> None:
         print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
 
 
+def grow_if_needed(device: Path) -> str:
+    """Grow the filesystem to its partition; `refused`, said once, when it cannot, which never stops the boot."""
+    try:
+        return grow_filesystem(device)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: data disk growth refused: {error}", flush=True)
+        return "refused"
+
+
 def prepare() -> None:
     device = Path("/dev/ubdb1")
     deadline = time.monotonic() + 30
+    growth: str | None = None
     try:
         while not device.exists():
             if time.monotonic() >= deadline:
@@ -749,17 +815,18 @@ def prepare() -> None:
             raise RuntimeError(REPAIR_MESSAGE)
         unfinished = check_filesystem(device)
         run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
+        # The disk is read as the filesystem check left it, and refused or accepted before anything is
+        # written. A person who enlarged a full disk has room only once the filesystem grows, so the
+        # filesystem grows before this image writes its first record.
+        inspect_layout(DATA, unfinished=unfinished)
+        growth = grow_if_needed(device)
+        emit(f"disk-growth {growth}")
         settle_layout(DATA, unfinished=unfinished)
     except Exception:
         # main logs the reason and leaves the existing recovery path in charge.
-        emit("disk-growth refused")
+        if growth is None:
+            emit("disk-growth refused")
         raise
-    try:
-        growth = grow_filesystem(device)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Kernarium: data disk growth refused: {error}", flush=True)
-        growth = "refused"
-    emit(f"disk-growth {growth}")
     prepare_system(DATA)
     bind_user_var(DATA)
     bind_persistent(DATA)
@@ -783,7 +850,7 @@ def boot_refusal() -> None:
 def refusal_reason(error: Exception) -> str:
     """The reason the app is told for a refused boot; a failure with none of its own needs repair."""
     reason = getattr(error, "reason", "disk-repair")
-    return reason if reason in DISK_ERRORS else "disk-repair"
+    return reason if reason in BOOT_ERRORS else "disk-repair"
 
 
 def main() -> None:

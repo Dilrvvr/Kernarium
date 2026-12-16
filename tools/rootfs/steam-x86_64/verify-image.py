@@ -177,6 +177,81 @@ def check_overlay(root: Path) -> None:
             raise RuntimeError(f"the image's {relative} does not have the overlay's mode and owner")
 
 
+def parse_settings(text: str) -> dict[tuple[str, str], str]:
+    """The last value of each `Key=Value` of each `[Section]` of a systemd or NetworkManager file.
+
+    A comment is a line that starts with `#` or `;`, so a commented setting is no setting.
+    """
+    values: dict[tuple[str, str], str] = {}
+    section = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif section is not None and "=" in line:
+            key, _, value = line.partition("=")
+            values[(section, key.strip())] = value.strip()
+    return values
+
+
+def read_settings(root: Path, relative: str) -> dict[tuple[str, str], str]:
+    path = root / relative
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"the image's /{relative} is not a regular file")
+    return parse_settings(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def effective_settings(root: Path, mains: tuple[str, ...], dropins: tuple[str, ...]) -> dict[tuple[str, str], str]:
+    """What the service reads: the first main file there is, then the drop-ins by name, a later one over an earlier.
+
+    A drop-in of a directory named later masks one of the same name in an earlier directory, and a link to
+    /dev/null removes it. An empty value is the value, and is none of the ones the checks ask for.
+    """
+    values: dict[tuple[str, str], str] = {}
+    for main in mains:
+        if os.path.lexists(root / main):
+            values.update(read_settings(root, main))
+            break
+    chosen: dict[str, str] = {}
+    for directory in dropins:
+        folder = root / directory
+        if folder.is_dir() and not folder.is_symlink():
+            for entry in sorted(folder.glob("*.conf")):
+                if entry.is_symlink() and os.readlink(entry) == "/dev/null":
+                    chosen.pop(entry.name, None)
+                else:
+                    chosen[entry.name] = f"{directory}/{entry.name}"
+    for name in sorted(chosen):
+        values.update(read_settings(root, chosen[name]))
+    return values
+
+
+def unit_files(root: Path, unit: str) -> list[Path]:
+    return [root / directory / unit for directory in ("etc/systemd/system", "usr/lib/systemd/system")]
+
+
+def enabled_through(root: Path, unit: str) -> list[str]:
+    """The `*.wants` links of `unit` that lead to its unit file in the image; a link that does not is an error."""
+    found = []
+    for link in sorted((root / "etc/systemd/system").glob(f"*.wants/{unit}")):
+        target = os.readlink(link) if link.is_symlink() else None
+        if target is None:
+            raise RuntimeError(f"the image's enabling of {unit} through {link.parent.name} is not a link")
+        resolved = Path(os.path.normpath(root / target.lstrip("/") if target.startswith("/") else link.parent / target))
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise RuntimeError(f"the image's link {link.name} in {link.parent.name} leaves the image") from None
+        if resolved.name != unit or resolved not in [Path(os.path.normpath(path)) for path in unit_files(root, unit)]:
+            raise RuntimeError(f"the image's link {link.name} in {link.parent.name} does not lead to a unit file")
+        if resolved.is_symlink() or not resolved.is_file():
+            raise RuntimeError(f"the image's link {link.name} in {link.parent.name} leads to no unit file")
+        found.append(link.parent.name)
+    return found
+
+
 def check_system_settings(root: Path) -> None:
     """What Steam's first-start pages and the system settings under them rely on is there."""
     for name, target in (("etc/localtime", "/run/kernarium/localtime"), ("etc/locale.conf", "/run/kernarium/locale.conf")):
@@ -190,15 +265,74 @@ def check_system_settings(root: Path) -> None:
     generated = sorted((root / "etc/locale.gen").read_text().split("\n")[:-1])
     if generated != wanted:
         raise RuntimeError("the image does not generate exactly the locales of the languages Steam offers")
+    check_locales(root)
+    check_zones(root)
     # One network service: the client's Network page reads NetworkManager.
     if list((root / "etc/systemd/system").glob("*.wants/systemd-networkd.service")):
         raise RuntimeError("the image must run NetworkManager, not systemd-networkd")
     connection = root / "etc/NetworkManager/system-connections/wired.nmconnection"
     if not connection.is_file() or connection.is_symlink() or stat.S_IMODE(connection.lstat().st_mode) != 0o600:
         raise RuntimeError("the image lacks its wired connection profile, a regular file of mode 0600")
-    sleeping = root / "etc/systemd/sleep.conf.d/10-deckarium.conf"
-    if not sleeping.is_file() or "AllowSuspend=no\n" not in sleeping.read_text():
-        raise RuntimeError("the image must not suspend")
+    profile = read_settings(root, "etc/NetworkManager/system-connections/wired.nmconnection")
+    for key, value in ((("connection", "id"), "Wired"), (("connection", "type"), "ethernet"),
+                       (("connection", "autoconnect"), "true"), (("ipv4", "method"), "auto")):
+        if profile.get(key) != value:
+            raise RuntimeError(f"the image's wired profile does not set {key[0]} {key[1]} to {value}")
+    if not profile.get(("connection", "uuid")):
+        raise RuntimeError("the image's wired profile has no uuid")
+    network = effective_settings(
+        root, ("etc/NetworkManager/NetworkManager.conf",),
+        ("usr/lib/NetworkManager/conf.d", "etc/NetworkManager/conf.d"),
+    )
+    for key, value in ((("main", "dns"), "systemd-resolved"), (("main", "no-auto-default"), "*")):
+        if network.get(key) != value:
+            raise RuntimeError(f"NetworkManager's effective {key[0]} {key[1]} is not {value}")
+    sleeping = effective_settings(
+        root, ("etc/systemd/sleep.conf", "usr/lib/systemd/sleep.conf"),
+        ("usr/lib/systemd/sleep.conf.d", "etc/systemd/sleep.conf.d"),
+    )
+    for key in ("AllowSuspend", "AllowHibernation", "AllowSuspendThenHibernate", "AllowHybridSleep"):
+        if sleeping.get(("Sleep", key)) != "no":
+            raise RuntimeError("the image must not suspend")
+    # The power key keeps logind's own answer; the keys that would sleep, and the lid, do nothing.
+    logind = effective_settings(
+        root, ("etc/systemd/logind.conf", "usr/lib/systemd/logind.conf"),
+        ("usr/lib/systemd/logind.conf.d", "etc/systemd/logind.conf.d"),
+    )
+    for key in ("HandleSuspendKey", "HandleHibernateKey", "HandleLidSwitch"):
+        if logind.get(("Login", key)) != "ignore":
+            raise RuntimeError(f"logind's effective {key} is not ignore")
+    if logind.get(("Login", "HandlePowerKey"), "poweroff") != "poweroff":
+        raise RuntimeError("logind's power key must power off")
+
+
+def check_locales(root: Path) -> None:
+    """Every locale of the languages Steam offers is compiled in the image, not only named in locale.gen."""
+    archive = root / "usr/lib/locale/locale-archive"
+    names = None
+    if archive.is_file() and not archive.is_symlink():
+        names = archive.read_bytes()
+    for locale in sorted(kernarium_system.LOCALES):
+        compiled = locale.replace("UTF-8", "utf8")
+        folder = root / "usr/lib/locale" / compiled
+        if not ((names is not None and compiled.encode() + b"\0" in names)
+                or (folder.is_dir() and not folder.is_symlink() and (folder / "LC_CTYPE").is_file())):
+            raise RuntimeError(f"the image has no compiled locale {locale}")
+
+
+def check_zones(root: Path) -> None:
+    """The time zone database has every zone the client's page can name, as data the system accepts."""
+    zoneinfo = root / "usr/share/zoneinfo"
+    index = zoneinfo / "tzdata.zi"
+    if index.is_symlink() or not index.is_file():
+        raise RuntimeError("the image lacks the time zone index")
+    zones = [fields[1] for fields in (line.split() for line in index.read_text().splitlines())
+             if len(fields) > 1 and fields[0] == "Z"]
+    if not zones:
+        raise RuntimeError("the image's time zone index names no zone")
+    for zone in (*zones, kernarium_system.DEFAULT_ZONE):
+        if kernarium_system.zone_file(zone, zoneinfo) is None:
+            raise RuntimeError(f"the image has no time zone data for {zone}")
 
 
 def check_contract(root: Path) -> None:
@@ -219,11 +353,12 @@ def check_contract(root: Path) -> None:
     wants = f"{unit_dir}/paths.target.wants"
     link = root / wants.lstrip("/") / progress
     if (link.parent.is_symlink() or not link.is_symlink()
-            or os.readlink(link) not in (f"{unit_dir}/{progress}", f"../{progress}")):
+            or os.readlink(link) not in (f"{unit_dir}/{progress}", f"../{progress}")
+            or "paths.target.wants" not in enabled_through(root, progress)):
         raise RuntimeError(f"the image must enable {progress} through paths.target with its tracked unit")
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
-            if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
+            if not enabled_through(root, line.strip()):
                 raise RuntimeError(f"the image does not enable {line.strip()}")
     layout = (root / "usr/share/uml-steam/data-layout").read_text().strip()
     policy = json.loads((HERE / "metadata/disk-policy.json").read_text())

@@ -220,14 +220,20 @@ named by an installed package's file list, the overlay, the guest graphics
 runtime's record or the build's own outputs. Data the system generates (caches,
 catalogs, byte code) outside those directories is not accounted for, and
 package contents are trusted as the pinned day's packages installed them.
+The audit also reads the settings the image relies on as the services read
+them: each enabled unit is a link to its unit file in the image, the wired
+profile and the NetworkManager, logind and sleep configuration are taken
+with their drop-ins in order and their comments ignored, every zone of the
+time zone index is data the system accepts, and every locale of the
+languages is compiled.
 
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk
   with one ext4 partition mounted at `/userdata`, whose `home` and `root` are
   bind mounted at `/home` and `/root`; `/run` and `/tmp` are tmpfs. Only the
   user-owned subtrees of `/var` (log, cache, tmp, spool and the state of
-  systemd, dbus and polkit) come from the disk; the package database and the
-  rest belong to the image and change with it.
+  systemd, dbus, polkit and NetworkManager) come from the disk; the package
+  database and the rest belong to the image and change with it.
   A home or root home that a full disk could not supply is not bound. The
   image's own empty directories stay and boot continues. A
   `/var` subtree is seeded on the disk staged and renamed into place when
@@ -257,9 +263,16 @@ package contents are trusted as the pinned day's packages installed them.
   language, time zone, network and update), the supervisor adds the client's
   test mode, the only way the client shows them on this platform, and records
   the end of the pages on the data disk (`~/.local/state/kernarium/first-start`)
-  when the client's web helper log says they are complete, then asks the
-  client to exit and starts it again without the test mode, as the client's
-  own restart keeps it. A disk that holds a signed-in client skips the pages. The image is no factory image
+  when the client's web helper log says they are complete. That word is kept
+  until it is acted on: the record is written again until it is written, and
+  the log is read to its end when the client exits. However the client then
+  ends, the next one starts without the test mode, once no process of the old
+  one is left in the session: the client is first asked to exit (only a client
+  that has shown Big Picture and has its web helper is asked, as the power-off
+  asks), and what stays is ended by its identity, TERM and then KILL. A client
+  that cannot be removed ends the session as failed, which its unit starts
+  again; so does one that ends without ever showing a window. A disk that holds
+  a signed-in client skips the pages. The image is no factory image
   (`/etc/steamos-oobe-image` stays absent). Where the client calls a handheld's
   tool it finds an answer: `steamos-update` reports that no update exists
   (system updates come with the app) and `steamos-select-branch` the one
@@ -297,13 +310,20 @@ package contents are trusted as the pinned day's packages installed them.
   supported minimum (`old-disk`) and opens any other. A disk of a lower
   `schema_revision` gets the steps up to the current one and is recorded after each; a disk of
   a higher one is opened and left as it is, and the keys of the record it does not know are
-  ignored. `/userdata/.layout` keeps the bare number 4, so that an image that
-  reads bare numbers (this image's predecessor, layout 3) refuses the disk as
-  newer. A disk of that earlier scheme, bare number 3 with the deck home, is
-  opened and rewritten to this one on its first start, after which the earlier
-  image no longer opens it; layouts 1 and 2 and the `uml` home are refused as
-  old disks. The names `nix`, `linuxbrew`, `containers` and `var/lib/flatpak`
-  on the disk are reserved for what an image adds later.
+  ignored. The record is read wherever it is found, beside a bare number 3
+  as well, and a reader this image does not support refuses the disk before
+  anything is written. `/userdata/.layout` keeps the bare number 4, so that an
+  image that reads bare numbers (this image's predecessor, layout 3) refuses
+  the disk as newer. A disk of that earlier scheme, bare number 3 with the deck
+  home, is opened and rewritten to this one on its first start, after which
+  the earlier image no longer opens it; layouts 1 and 2 are refused as old
+  disks, and so is a disk without complete records whose home is the `uml`
+  home (a disk with both records does not look at its home). The storage
+  stage grows the filesystem to its partition before it writes its first
+  record, so that a full disk that a person enlarged has room for them; a disk
+  that has none even then is refused as `disk-full`, and nothing is erased.
+  The names `nix`, `linuxbrew`, `containers` and `var/lib/flatpak` on the disk
+  are reserved for what an image adds later.
   The image carries the partition layout as the integer text in
   `/usr/share/uml-steam/data-layout`.
   The release and the bundled `deckarium-system` carry `guest/disk-policy.json`
@@ -362,7 +382,7 @@ gaming session, including sessions that retry bootstrap; `steam-progress` and
 | Steam starting | `DECKARIUM stage steam-starting` | The supervisor starts working on the client, before any installer fetch. |
 | Steam ready | `DECKARIUM stage steam-ready` | The supervisor first sees the Big Picture window viewable. |
 | Steam progress | `DECKARIUM steam-progress <phase>[ <done> <total>]` | Steam's setup is in this phase: `fetch`, `check`, `download`, `install`, `launch` or `offline`. Only `fetch` and `download` may state how many bytes are done of the total. |
-| Boot error | `DECKARIUM boot-error <reason>` | The start cannot go on. The storage stage names `old-disk`, `newer-disk`, `disk-repair` or `disk-unreadable`; the session names `server`, `damaged`, `tls`, `update-needed`, `disk-full`, `timeout` or `failed`. |
+| Boot error | `DECKARIUM boot-error <reason>` | The start cannot go on. The storage stage names `old-disk`, `newer-disk`, `disk-repair`, `disk-unreadable` or `disk-full`; the session names `server`, `damaged`, `tls`, `update-needed`, `disk-full`, `timeout` or `failed`. |
 
 The session writes its status as one line into `steam-status` in its runtime
 directory, replaced atomically; `kernarium_markers.py`, run as root by a path

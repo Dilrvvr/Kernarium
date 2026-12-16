@@ -5,6 +5,7 @@ stand-ins for what it asks of a handheld, and the data disk's two-number layout 
 
 from __future__ import annotations
 
+import errno
 import importlib.machinery
 import importlib.util
 import json
@@ -267,6 +268,92 @@ class SystemSettings(unittest.TestCase):
         self.assertEqual(
             os.readlink(self.run_directory / "localtime"), str(self.zones / "America/New_York")
         )
+
+    def fail_reads_after(self, reads: int, failures: int = 1):
+        """`read_file` fails with EIO `failures` times once `reads` have succeeded."""
+        real = system.read_file
+        seen: list[str] = []
+
+        def read(directory, name):
+            seen.append(name)
+            if reads < len(seen) <= reads + failures:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(directory, name)
+
+        return mock.patch.object(system, "read_file", read)
+
+    def test_what_the_poll_saw_is_what_is_applied_even_if_a_later_read_would_fail(self) -> None:
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        made = []
+        real = system.apply
+
+        def apply(*arguments):
+            made.append(real(*arguments))
+            return made[-1]
+
+        with (
+            # Two reads make a snapshot; every later one fails once. Applying must not read again.
+            self.fail_reads_after(2),
+            mock.patch.object(system, "apply", apply),
+            mock.patch("builtins.print"),
+        ):
+            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
+        self.assertEqual(made, [("Europe/Berlin", "en_US.UTF-8")])
+        self.assertEqual(
+            os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
+        )
+
+    def test_a_read_that_failed_is_not_a_choice_and_nothing_is_applied_or_remembered_for_it(
+        self,
+    ) -> None:
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        made = []
+        real = system.apply
+
+        def apply(*arguments):
+            made.append(real(*arguments))
+            return made[-1]
+
+        with (
+            self.fail_reads_after(0, failures=1),
+            mock.patch.object(system, "apply", apply),
+            mock.patch("builtins.print") as printed,
+        ):
+            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
+        self.assertEqual(
+            made, [("Europe/Berlin", "en_US.UTF-8")], "the default was never installed"
+        )
+        said = [call.args[0] for call in printed.call_args_list]
+        self.assertEqual(sum("were not set" in text for text in said), 1)
+        self.assertEqual(said[-1], "Kernarium: time zone Europe/Berlin, locale en_US.UTF-8")
+
+    def test_a_choice_that_cannot_be_used_is_still_taken_for_the_default_and_a_read_error_is_not(
+        self,
+    ) -> None:
+        (self.state / "timezone").symlink_to("/etc/hosts")
+        self.assertEqual(system.choices(self.state), (None, None), "a link, and an absent file")
+        with self.fail_reads_after(0), self.assertRaises(OSError):
+            system.choices(self.state)
+        self.assertIsNone(system.read_state(self.state, "timezone"))
+
+    def test_a_choice_is_kept_in_its_directory_before_it_is_taken_for_written(self) -> None:
+        events: list[str] = []
+        replace, fsync = os.replace, os.fsync
+
+        def replaced(source, target):
+            events.append("replace")
+            replace(source, target)
+
+        def synced(descriptor):
+            events.append("directory" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "file")
+            fsync(descriptor)
+
+        with (
+            mock.patch.object(system.os, "replace", replaced),
+            mock.patch.object(system.os, "fsync", synced),
+        ):
+            self.assertTrue(system.store_zone("Europe/Berlin", self.state, self.zones))
+        self.assertEqual(events, ["file", "replace", "directory"])
 
     def test_a_choice_that_could_not_be_applied_is_tried_again_and_said_once(self) -> None:
         real = system.apply
@@ -606,6 +693,51 @@ class LayoutRule(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertTrue((self.data / "future-directory").is_dir())
 
+    def test_a_record_of_a_newer_reader_is_refused_beside_any_marker_and_on_a_disk_still_empty(
+        self,
+    ) -> None:
+        newer = {"min_reader_layout": storage.CURRENT_BREAKING_LAYOUT + 1, "schema_revision": 0}
+        # An interrupted writer of a later scheme leaves its record beside the old bare 3 ...
+        self.disk(bare="3\n", record=newer, home=True)
+        with self.assertRaises(storage.NewerDisk):
+            storage.settle_layout(self.data)
+        self.assertEqual(self.numbers(), newer)
+        self.assertEqual((self.data / ".layout").read_text(), "3\n")
+        # ... or before any marker was written, on a filesystem its formatter had not yet filled.
+        (self.data / ".layout").unlink()
+        (self.data / "home/deck").rmdir()
+        (self.data / "home").rmdir()
+        (self.data / "lost+found").mkdir()
+        with self.assertRaises(storage.NewerDisk):
+            storage.settle_layout(self.data, unfinished=True)
+        self.assertEqual(self.numbers(), newer)
+        self.assertFalse((self.data / ".layout").exists())
+        self.assertEqual(self.writes, [])
+
+    def test_a_record_below_what_this_image_supports_is_refused_beside_a_bare_3_too(self) -> None:
+        self.disk(bare="3\n", record={"min_reader_layout": 1, "schema_revision": 0}, home=True)
+        with (
+            mock.patch.object(storage, "SUPPORTED_MIN_LAYOUT", 2),
+            mock.patch.object(storage, "CURRENT_BREAKING_LAYOUT", 2),
+            self.assertRaises(storage.OldDisk),
+        ):
+            storage.settle_layout(self.data)
+        self.assertEqual(self.writes, [])
+
+    def test_a_compatible_record_of_a_later_revision_beside_a_bare_3_is_kept_and_only_the_marker_follows(
+        self,
+    ) -> None:
+        text = (
+            json.dumps({"min_reader_layout": 1, "schema_revision": 7, "added_later": {"x": [1, 2]}})
+            + "\n"
+        )
+        self.disk(bare="3\n", record=text, home=True)
+        found = storage.settle_layout(self.data)
+        self.assertEqual((found.needs, found.revision), (1, 7))
+        self.assertEqual((self.data / ".layout.json").read_text(), text, "byte for byte")
+        self.assertEqual((self.data / ".layout").read_text(), "4\n")
+        self.assertEqual(self.writes, [".layout"])
+
     def test_the_steps_of_the_additions_a_disk_lacks_are_done_in_order_and_recorded_one_by_one(
         self,
     ) -> None:
@@ -734,22 +866,10 @@ class ProducerFiles(unittest.TestCase):
         self.assertNotIn("systemd-networkd.service", units)
         self.assertIn("kernarium-system.service", units)
         self.assertIn("networkmanager", self.lines("packages/base.txt"))
-        build = (PRODUCER / "build.sh").read_text()
-        self.assertNotIn("20-wired.network", build)
-        self.assertIn('/etc/NetworkManager/system-connections/wired.nmconnection" 0600', build)
 
-    def test_the_build_makes_the_locales_and_the_links_the_first_start_pages_need(self) -> None:
-        build = (PRODUCER / "build.sh").read_text()
-        for needle in (
-            "in_root locale-gen",
-            'ln -sfn /run/kernarium/localtime "$root/etc/localtime"',
-            'ln -sfn /run/kernarium/locale.conf "$root/etc/locale.conf"',
-            "AllowSuspend=no",
-            "HandleSuspendKey=ignore",
-            "lib/NetworkManager",
-        ):
-            self.assertIn(needle, build)
-        self.assertNotIn("steamos-oobe-image", build)
+    def test_the_image_is_no_factory_image_for_the_client(self) -> None:
+        # What the build writes is tried against the audit (ImageContract); this is what it must not make.
+        self.assertNotIn("steamos-oobe-image", (PRODUCER / "build.sh").read_text())
         self.assertFalse(list(OVERLAY.rglob("steamos-oobe-image")), "the image is no factory image")
 
     def test_a_choice_on_the_data_disk_is_switched_by_a_service_that_polls_it(self) -> None:
