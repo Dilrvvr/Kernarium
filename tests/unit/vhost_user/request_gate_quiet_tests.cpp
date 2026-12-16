@@ -654,6 +654,54 @@ void aHoldWhenQuietReportsTheNotice()
     gate.release();
 }
 
+/* The device's own work enters the gate as `Activity::timer`, and so does a
+ * guest picture capture's permission to begin GPU work, which it keeps until
+ * the work is committed. A closing waits for such an entry and for the device's
+ * notice together, whichever ends first: a hold with a capture still past its
+ * permission is not drained by the notice, and one the capture has let go of
+ * is not drained before the notice. A capture that asks after the closing
+ * gets no entry.
+ * Mutant: the notice drains the hold while a timer entry runs, or the end of
+ * the entry drains it before the notice. */
+void aCapturesEntryAndTheNoticeAreBothWaitedFor()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    gate.serving(true);
+
+    /* The capture outlasts the notice. */
+    auto capture = gate.enter(RequestGate::Activity::timer);
+    require(static_cast<bool>(capture), "the open gate refused a capture's entry");
+    auto answers = noticeAnswers(gate, 1, true, 0ms);
+    require(!gate.hold(100ms), "the notice drained a hold that a capture's entry still held");
+    answers.join();
+    require(!static_cast<bool>(gate.enter(RequestGate::Activity::timer)),
+            "a capture was given an entry after the closing");
+    std::atomic<bool> drained {false};
+    std::thread waits([&] { drained = gate.hold(farAway); });
+    std::this_thread::sleep_for(60ms);
+    require(!drained, "the hold was drained with a capture's entry still held");
+    capture = {};
+    waits.join();
+    require(drained, "a hold that the notice had settled waited for a capture that was gone");
+    gate.release();
+
+    /* The notice outlasts the capture. */
+    capture = gate.enter(RequestGate::Activity::timer);
+    require(static_cast<bool>(capture));
+    auto slow = noticeAnswers(gate, 2, true, 120ms);
+    const auto began = Clock::now();
+    std::thread lets([&] {
+        std::this_thread::sleep_for(20ms);
+        capture = {};
+    });
+    require(gate.hold(farAway), "the notice did not drain the hold after the capture's entry left");
+    require(since(began) >= 100ms, "the end of a capture's entry drained the hold before the notice");
+    lets.join();
+    slow.join();
+    gate.release();
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -686,6 +734,7 @@ int main(int argc, char** argv)
         {"closing-waits-for-notice", aClosingWaitsForTheDevicesNotice},
         {"notice-only-while-served", theNoticeIsWaitedForOnlyWhileTheConnectionIsServed},
         {"quiet-hold-reports-notice", aHoldWhenQuietReportsTheNotice},
+        {"capture-entry-and-notice", aCapturesEntryAndTheNoticeAreBothWaitedFor},
     };
     try {
         for (const auto& test : cases) {

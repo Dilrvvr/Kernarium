@@ -72,7 +72,10 @@ what it queued, within the hold's own deadline. A hold that has not drained
 by then reports that the host is not quiet. A device reset quiesces the
 renderer the same way before it releases a resource, so no context's queue
 reads memory that has gone. The gate asks the device (`holdBegun`) once for
-each hold on a served connection and the hold waits for the answer.
+each hold on a served connection and the hold waits for the answer. A guest
+capture's permission to begin GPU work ([Capture](#capture)) is an entry of
+the same gate, so the hold waits for the capture to have committed and for the
+device's answer together; the capture's committed work is not waited for.
 
 ## Colour description
 
