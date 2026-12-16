@@ -151,6 +151,12 @@ def parse_clear_pin(text: str) -> bool:
     return "Lock credential cleared" in text and "rror" not in text
 
 
+def parse_secure_user_id(text: str) -> int | None:
+    """The secure user id `dumpsys lock_settings` prints for the first user (0 when GateKeeper has none), or None."""
+    found = re.search(r"^\s*SID: ([0-9a-f]+)\s*$", text, re.MULTILINE)
+    return int(found.group(1), 16) if found else None
+
+
 def unified_challenge(text: str) -> bool:
     """`locksettings` refused a work profile whose lock is its parent's (it has no lock of its own to change)."""
     return "Profile uses unified challenge" in text

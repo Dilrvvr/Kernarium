@@ -135,12 +135,30 @@ def ensure_pin(session: guests.Session) -> bool:
     """The credential is the run's PIN: True when this call set it, False when it already was."""
     guest = session.g
     pin = session.options.pin
-    if parsers.parse_lock_verify(guest.try_shell(f"locksettings verify --old {pin}")):
-        return False
-    output = guest.try_shell(f"locksettings set-pin {pin}")
-    if not parsers.parse_set_pin(output):
-        raise parsers.Failure(f"the PIN could not be set: {output.strip()[-200:] or 'no output'}")
-    return True
+    set_now = False
+    if not parsers.parse_lock_verify(guest.try_shell(f"locksettings verify --old {pin}")):
+        output = guest.try_shell(f"locksettings set-pin {pin}")
+        if not parsers.parse_set_pin(output):
+            raise parsers.Failure(
+                f"the PIN could not be set: {output.strip()[-200:] or 'no output'}"
+            )
+        set_now = True
+    if secure_user_id(guest) == 0:
+        # GateKeeper has no secure user id for a credential, and no key that needs the lock screen can then be made (the
+        # file it keeps was lost with a guest that was stopped, not shut down): the PIN is set again to make a new one.
+        cleared = locksettings(guest, "clear", old=pin)
+        output = guest.try_shell(f"locksettings set-pin {pin}")
+        if not (parsers.parse_clear_pin(cleared) and parsers.parse_set_pin(output)):
+            raise parsers.Failure(
+                f"the PIN has no secure user id and could not be set again: {output.strip()[-200:]}"
+            )
+        set_now = True
+    return set_now
+
+
+def secure_user_id(guest: guests.Guest) -> int | None:
+    """GateKeeper's secure user id of user 0 as LockSettings reports it (None when the dump does not show it)."""
+    return parsers.parse_secure_user_id(guest.try_shell("dumpsys lock_settings"))
 
 
 def ensure_unlocked(session: guests.Session) -> None:

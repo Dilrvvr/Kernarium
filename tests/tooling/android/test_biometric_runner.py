@@ -211,6 +211,14 @@ class Parsers(unittest.TestCase):
         self.assertTrue(parsers.parse_clear_pin("Lock credential cleared"))
         self.assertFalse(parsers.parse_clear_pin("Old password '1' didn't match"))
         self.assertFalse(parsers.parse_clear_pin("Lock credential cleared\nError while executing"))
+        self.assertEqual(
+            parsers.parse_secure_user_id(
+                "  User 0\n    SID: cd354c7689a3d992\n    CredentialType: PIN\n"
+            ),
+            0xCD354C7689A3D992,
+        )
+        self.assertEqual(parsers.parse_secure_user_id("    SID: 0000000000000000\n"), 0)
+        self.assertIsNone(parsers.parse_secure_user_id("Current lock settings service state:"))
         self.assertTrue(parsers.unified_challenge("Profile uses unified challenge"))
         self.assertFalse(parsers.unified_challenge("Lock credential verified successfully"))
         self.assertEqual(parsers.parse_created_user("Success: created user id 12\n"), 12)

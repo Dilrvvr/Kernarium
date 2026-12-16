@@ -835,6 +835,10 @@ class Session:
             raise parsers.Failure(f"installing the probe failed: {result.stdout.strip()[-300:]}")
         guest.shell("svc power stayon true")
         guest.shell("input keyevent KEYCODE_WAKEUP")
+        if guest.try_shell("locksettings get-disabled").strip() != "true":
+            # The probe is not direct-boot aware: a guest that has a credential starts it after the PIN.
+            guest.wait_keyguard(True, KEYGUARD_SECONDS)
+            guest.unlock_with_pin(self.options.pin)
         guest.shell(f"am start -n {PROBE_ACTIVITY}")
         deadline = time.monotonic() + PROBE_SECONDS
         while time.monotonic() < deadline:
@@ -889,6 +893,10 @@ class Session:
         self.connected = False
         with contextlib.suppress(parsers.Failure, OSError, subprocess.SubprocessError):
             guest.scan_host_log()
+        # The launcher is stopped, not shut down: what the guest has not written out is lost, among it gatekeeperd's file
+        # of the secure user id (written without a sync, and read back as 0 when it is empty).
+        with contextlib.suppress(parsers.Failure, OSError, subprocess.SubprocessError):
+            guest.try_shell("sync; sync", timeout=60)
         boot_android = self.boot_android
         if boot_android is not None and guest.process is not None:
             boot_android.disconnect_adb(self.adb, guest.serial)
