@@ -16,7 +16,7 @@ import UIKit
                 view: NSObject(), window: NSObject(), scene: NSObject(), windowHidden: false, windowIsKey: true,
                 sceneState: .foregroundActive)
         }
-        lazy var tracker = FaceIDPresentationTracker { [unowned self] in reading }
+        lazy var tracker = FaceIDPresentationTracker { [weak self] in self?.reading }
     }
 
     @Test func theSameViewWindowAndSceneAreOnePresentation() {

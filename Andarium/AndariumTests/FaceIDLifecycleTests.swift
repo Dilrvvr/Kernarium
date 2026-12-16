@@ -247,6 +247,25 @@ struct FaceIDEraseConsentTests {
         #expect(!model.faceID.on)
     }
 
+    @Test func theReadBackTakesTheConsentAloneAndKeepsAChoiceMadeSinceTheFailure() async {
+        let (model, driver) = model()
+        model.guest?.includeInBackups = true
+        driver.eraseFails = true
+        model.erase()
+        #expect(await eventually { model.alert != nil && model.busy == nil })
+        model.alert = nil
+        // The file still has the choice of before: the save of the new one waits for a pause in the changes.
+        var onDisk = model.guest ?? Guest.fresh(on: model.host)
+        onDisk.faceID = false
+        driver.settingsOnDisk = onDisk
+        model.guest?.includeInBackups = false
+        model.start(.normal)
+        #expect(driver.readBacks == 1)
+        #expect(model.guest?.includeInBackups == false, "a choice the person made is not undone")
+        #expect(driver.begunGuests.last?.includeInBackups == false)
+        #expect(driver.begunGuests.last?.faceID == false)
+    }
+
     @Test func aFinishedEraseNeedsNoReadBackFromTheGuestThatIsNextSetUp() async {
         let (model, driver) = model()
         model.erase()

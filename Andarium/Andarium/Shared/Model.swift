@@ -2076,7 +2076,8 @@ final class AppModel {
             return true
         }
         do {
-            if let onDisk = try driver.readGuestBack() { lifecycle.guest = onDisk }
+            // The consent alone: a choice made since is saved a moment later and is newer than the file.
+            if let onDisk = try driver.readGuestBack() { lifecycle.guest?.faceID = onDisk.faceID }
             eraseUnfinished = false
             return true
         } catch {
