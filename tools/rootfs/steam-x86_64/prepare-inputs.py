@@ -8,9 +8,10 @@ pacman, and the guest graphics Git sources. The lists come first: `--list-packag
 fetches only them and writes the exact package list with its sizes, and nothing
 else is downloaded until that list is what the lock and `packages/*.txt` name.
 Every package is checked against the SHA-256, size and signature its list row
-records. The graphics archive manifest pins the build-only Wayland protocols.
-`--verify` reads nothing from the network and re-hashes every recorded payload;
-`--offline` builds the roots from a complete cache without it.
+records. The graphics archive manifest pins the build-only Wayland protocols; they and
+the graphics sources follow the package list. `--verify` reads nothing from the
+network and re-hashes every recorded payload; `--offline` builds the roots from a
+complete cache without it, and with `--list-packages` lists from the cached lists.
 """
 
 from __future__ import annotations
@@ -307,9 +308,12 @@ def fetch_host_package(root: Path, lock: dict, entry: dict, *, fetch: bool = Tru
                            fetch=fetch)
 
 
-def fetch_arch(root: Path, lock: dict, repository: arch_repo.Repository, *, fetch: bool = True) -> list[dict]:
-    """Every file the Arch side of a build reads; returned as payload receipt entries."""
-    selection = write_package_list(root / "packages.tsv", repository, lock)
+def fetch_arch(root: Path, lock: dict, repository: arch_repo.Repository, selection: list[arch_repo.Selection],
+               *, fetch: bool = True) -> list[dict]:
+    """Every file the Arch side of a build reads; returned as payload receipt entries.
+
+    `selection` is the resolved list whose table (`packages.tsv`) the caller has written.
+    """
     packages = [item.package for item in selection]
     keyring = keyring_row(repository, lock)
     if keyring.name not in {package.name for package in packages}:
@@ -453,9 +457,46 @@ def verify_inputs(root: Path, lock: dict, policy: str) -> None:
                               fetch=False)
 
 
+def host_arguments(lock: dict) -> list[str]:
+    """What the root builder is told of the Debian packages: `SHA256:NAME` of each package the lock pins.
+
+    The builder unpacks exactly these files, never what else `host/` holds.
+    """
+    return [f"{entry['sha256']}:{Path(entry['filename']).name}" for entry in lock["host_packages"]]
+
+
+def prune_host(root: Path, lock: dict) -> list[str]:
+    """Remove from `host/` what the lock does not name: another version of a package, or a leftover.
+
+    A cache outlives the Debian pin it was filled for. A directory that is no download's scratch is not
+    removed: it is not something an earlier preparation left.
+    """
+    directory = root / "host"
+    if directory.is_symlink():
+        raise RuntimeError(f"refusing symlink input: {directory}")
+    if not directory.is_dir():
+        return []
+    named = {Path(entry["filename"]).name for entry in lock["host_packages"]}
+    removed = []
+    for path in sorted(directory.iterdir()):
+        if path.name in named:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            if not path.name.startswith(".download-"):
+                raise RuntimeError(f"host/ holds a directory the lock does not name: {path.name}; remove it")
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        removed.append(f"host/{path.name}")
+    return removed
+
+
 def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetch: bool = True) -> None:
     recorded = dict(lock)
     recorded["policy_sha256"] = policy
+    # The lists, what they resolve to and the package table come before anything else is requested.
+    repository = fetch_lists(root, lock, fetch=fetch)
+    selection = write_package_list(root / "packages.tsv", repository, lock)
     recorded["payloads"] = [prepare_payload(root, *wayland_protocols_spec()[:3], fetch=fetch)]
     for name in prune_superseded(root):
         print(f"Removed superseded Steam input {name}", flush=True)
@@ -463,10 +504,11 @@ def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetc
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
                               fetch=fetch)
         for row in graphics_rows()]
-    repository = fetch_lists(root, lock, fetch=fetch)
-    recorded["payloads"].extend(fetch_arch(root, lock, repository, fetch=fetch))
+    for name in prune_host(root, lock):
+        print(f"Removed Debian package the lock does not pin: {name}", flush=True)
+    recorded["payloads"].extend(fetch_arch(root, lock, repository, selection, fetch=fetch))
     # The package files each root installs, as the pinned lists resolve them.
-    selection, base = resolve_closures(repository)
+    _, base = resolve_closures(repository)
     (root / "base.pkgs").write_text("".join(
         f"{item.package.filename}\n" for item in selection if item.package.name in base))
     (root / "builder.pkgs").write_text("".join(f"{item.package.filename}\n" for item in selection))
@@ -479,8 +521,8 @@ def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetc
     environment = {**os.environ, "ARCH_VERIFY_TIME": str(lockfile.arch_verify_time(lock)),
                    "ARCH_MASTER_KEYS": " ".join(lock["arch_keyring"]["master_keys"])}
     # The root builder keeps the lock if this process exits before it does.
-    subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy], check=True, pass_fds=(descriptor,),
-                   env=environment)
+    subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy, *host_arguments(lock)], check=True,
+                   pass_fds=(descriptor,), env=environment)
     # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
     sums = read_root_sums(root)
     for name in ROOT_FILES:
@@ -498,7 +540,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="build the roots from a complete cache and fetch nothing")
     parser.add_argument("--validate-lock-only", action="store_true")
     parser.add_argument("--list-packages", type=Path, metavar="TSV",
-                        help="fetch only the two pinned lists, write the exact package list to TSV and stop")
+                        help="fetch only the two pinned lists (none with --offline), write the exact package "
+                             "list to TSV and stop")
     parser.add_argument("--list-graphics-directories", action="store_true",
                         help="print the directory of each graphics source the build reads, one per line")
     parser.add_argument("--wayland-protocols-archive", action="store_true",
@@ -522,7 +565,8 @@ def main(argv: list[str] | None = None) -> None:
         # Only the lists: nothing else is fetched, so a wrong lock costs two small files.
         root.mkdir(parents=True, exist_ok=True)
         with cache_lock(root, exclusive=True):
-            selection = write_package_list(args.list_packages.resolve(), fetch_lists(root, lock), lock)
+            selection = write_package_list(args.list_packages.resolve(),
+                                           fetch_lists(root, lock, fetch=not args.offline), lock)
         total = [sum(item.package.csize for item in selection), sum(item.package.isize for item in selection)]
         print(f"{len(selection)} packages, {total[0] / 2**20:.1f} MiB to download, "
               f"{total[1] / 2**20:.1f} MiB installed: {args.list_packages}")

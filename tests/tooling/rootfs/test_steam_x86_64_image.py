@@ -3708,6 +3708,8 @@ class ArchiveCase(unittest.TestCase):
         self.record_sums = True
         self.builds: list[dict] = []
         self.graphics: list[tuple[str, bool]] = []
+        # Each request and graphics source fetch in order, and whether the package table was written by then.
+        self.trace: list[tuple[str, str, bool]] = []
         manifest = self.directory / "archives.tsv"
         self.wayland, self.wayland_url, self.wayland_digest, self.wayland_content = (
             wayland_archive_fixture(manifest)
@@ -3745,12 +3747,17 @@ class ArchiveCase(unittest.TestCase):
             return hashlib.sha256(json.dumps(self.lock).encode()).hexdigest()
         return REAL_SHA256_FILE(path)
 
+    def table_written(self) -> bool:
+        return (self.root / "packages.tsv").is_file()
+
     def fetch_graphics(self, row, destination, *, fetch=True):
         self.graphics.append((row["component"], fetch))
+        self.trace.append(("graphics", row["component"], self.table_written()))
         return {"component": row["component"]}
 
     def serve(self, request, timeout=None):
         url = request.full_url
+        self.trace.append(("request", url, self.table_written()))
         self.on_request(url)
         if url == self.wayland_url:
             self.archive.requested.append(url)
@@ -3768,6 +3775,7 @@ class ArchiveCase(unittest.TestCase):
                 "policy": policy,
                 "env": env,
                 "pass_fds": pass_fds,
+                "host": list(command[4:]),
                 "holds_lock": len(pass_fds) == 1
                 and os.fstat(pass_fds[0]).st_ino == lock_file.stat().st_ino,
                 "lists": {
@@ -4309,6 +4317,37 @@ class ListPackages(ArchiveCase):
             self.list_packages()
         self.assertEqual(self.tsv.read_text(), first)
 
+    def test_an_offline_listing_reads_the_cached_lists_and_requests_nothing(self) -> None:
+        self.list_packages()
+        first = self.tsv.read_text()
+        self.tsv.unlink()
+        with mock.patch.object(
+            inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+        ):
+            self.prepare("--offline", "--list-packages", str(self.tsv))
+        self.assertEqual(self.tsv.read_text(), first)
+        self.assertEqual(self.graphics, [])
+
+    def test_an_offline_listing_without_the_lists_fails_and_requests_nothing(self) -> None:
+        for cached in ((), ("core",), ("extra",)):
+            with self.subTest(cached=cached):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.root.mkdir()
+                (self.root / "arch").mkdir()
+                for repository in cached:
+                    (self.root / f"arch/{repository}.db").write_bytes(
+                        self.archive.lists[repository]
+                    )
+                with (
+                    mock.patch.object(
+                        inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "prepared payload is missing: .*\\.db"),
+                ):
+                    self.prepare("--offline", "--list-packages", str(self.tsv))
+                self.assertFalse(self.tsv.exists())
+        self.assertEqual(self.trace, [])
+
     def test_a_list_that_differs_from_the_lock_is_refused_before_any_package_is_fetched(
         self,
     ) -> None:
@@ -4477,8 +4516,76 @@ class PrepareFlow(ArchiveCase):
         for text, before in seen:
             self.assertEqual(text, written)
             self.assertTrue(set(self.archive.list_urls()) <= before)
-        order = [url for url in self.requested() if url != self.wayland_url]
-        self.assertEqual(order[:2], self.archive.list_urls())
+        self.assertEqual(self.requested()[:2], self.archive.list_urls())
+
+    def test_nothing_is_requested_or_fetched_before_the_lists_and_the_package_table(self) -> None:
+        self.prepare()
+        # No filter: every request and every graphics source fetch of the run, in the order they happened.
+        before_table = [event for event in self.trace if not event[2]]
+        self.assertEqual(
+            before_table, [("request", url, False) for url in self.archive.list_urls()]
+        )
+        self.assertEqual(
+            [url for kind, url, _ in self.trace[:2] if kind == "request"], self.archive.list_urls()
+        )
+        after_table = self.trace[len(before_table) :]
+        self.assertTrue(all(written for _, _, written in after_table))
+        self.assertEqual(
+            sorted(name for kind, name, _ in after_table if kind == "graphics"),
+            sorted(inputs.GRAPHICS_COMPONENTS),
+        )
+        requested = [url for kind, url, _ in after_table if kind == "request"]
+        self.assertIn(self.wayland_url, requested)
+        self.assertEqual(len(requested), 1 + len(self.package_requests()))
+        # The lists are the only Arch index that is read, and no index of the Debian archive is.
+        self.assertFalse([url for url in self.requested() if "/dists/" in url])
+
+    def test_a_clean_run_whose_lists_do_not_resolve_requests_no_graphics_input(self) -> None:
+        def bad_extra_list() -> None:
+            self.archive.replace_list("extra", [desc("other")])
+
+        def bad_keyring_row() -> None:
+            self.lock["arch_keyring"]["sha256"] = "5" * 64
+
+        def unsatisfiable_list() -> None:
+            (self.archive.package_lists / "base.txt").write_text("bash\nnosuchpackage\n")
+
+        cases = {
+            "a list that is not the lock's": (bad_extra_list, RuntimeError, "checksum differs"),
+            "a keyring the lock does not pin": (bad_keyring_row, RuntimeError, "keyring package"),
+            "a package list the lists cannot satisfy": (
+                unsatisfiable_list,
+                arch_repo.RepositoryError,
+                "no package nosuchpackage",
+            ),
+        }
+        for name, (damage, error, message) in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.use_archive()
+                self.trace.clear()
+                self.graphics.clear()
+                damage()
+                with self.assertRaisesRegex(error, message):
+                    self.prepare()
+                self.assertEqual(self.graphics, [])
+                self.assertFalse([event for event in self.trace if event[0] == "graphics"])
+                self.assertNotIn(self.wayland_url, self.requested())
+                self.assertEqual(self.package_requests(), [])
+                self.assertFalse((self.root / "graphics-archives").exists())
+                self.assertFalse((self.root / "graphics-sources").exists())
+                self.assertFalse((self.root / "inputs.json").exists())
+
+    def test_an_offline_run_without_the_lists_reaches_no_graphics_input(self) -> None:
+        with (
+            mock.patch.object(
+                inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+            ),
+            self.assertRaisesRegex(RuntimeError, "prepared payload is missing: .*core.db"),
+        ):
+            self.prepare("--offline")
+        self.assertEqual(self.trace, [])
+        self.assertEqual(self.builds, [])
 
     def test_the_package_list_is_written_before_a_failed_download_too(self) -> None:
         url = self.archive.url("core", self.archive.packages["glibc"].filename)
@@ -4612,6 +4719,88 @@ class PrepareFlow(ArchiveCase):
         )
         self.assertEqual(build["packages_tsv"], (self.root / "packages.tsv").read_text())
         self.assertNotIn(packages["archlinux-keyring"].filename, build["lists"]["builder"])
+
+    def pinned_host_arguments(self) -> list[str]:
+        return [
+            f"{entry['sha256']}:{Path(entry['filename']).name}"
+            for entry in self.lock["host_packages"]
+        ]
+
+    def test_the_root_builder_is_told_exactly_the_host_packages_the_lock_pins(self) -> None:
+        self.prepare()
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        self.assertEqual(len(build["host"]), 4)
+
+    def test_a_host_file_the_lock_does_not_name_is_removed_before_the_root_builder_runs(
+        self,
+    ) -> None:
+        self.prepare()
+        host = self.root / "host"
+        pinned = sorted(path.name for path in host.iterdir())
+        self.assertEqual(len(pinned), 4)
+        stale = {
+            "pacman-package-manager_9.9.9-1_amd64.deb": b"a later version",
+            "zzz_1_amd64.deb": b"a name that sorts last",
+            "notes.txt": b"no package",
+        }
+        for name, content in stale.items():
+            (host / name).write_bytes(content)
+        (host / "linked.deb").symlink_to(host / pinned[0])
+        (host / ".download-crash").mkdir()
+        (host / ".download-crash/part").write_bytes(b"a download that was killed")
+        self.builds.clear()
+        self.printed.reset_mock()
+        self.prepare()
+        self.assertEqual(sorted(path.name for path in host.iterdir()), pinned)
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        removed = [
+            call.args[0]
+            for call in self.printed.call_args_list
+            if call.args[0].startswith("Removed Debian package")
+        ]
+        self.assertEqual(
+            sorted(removed),
+            sorted(
+                f"Removed Debian package the lock does not pin: host/{name}"
+                for name in (*stale, "linked.deb", ".download-crash")
+            ),
+        )
+
+    def test_a_directory_in_host_that_a_download_did_not_leave_is_refused(self) -> None:
+        self.prepare()
+        (self.root / "host/old").mkdir()
+        self.builds.clear()
+        with self.assertRaisesRegex(
+            RuntimeError, "host/ holds a directory the lock does not name: old"
+        ):
+            self.prepare()
+        self.assertEqual(self.builds, [])
+        self.assertTrue((self.root / "host/old").is_dir())
+
+    def test_a_rollback_to_an_older_debian_package_drops_the_newer_one_from_the_cache(self) -> None:
+        self.prepare()
+        entry = self.lock["host_packages"][3]
+        newer = Path(entry["filename"]).name
+        content = b"an older makepkg"
+        entry.update(
+            version="6.1.0-1",
+            filename="pool/main/p/pacman-package-manager/makepkg_6.1.0-1_amd64.deb",
+            sha256=sha(content),
+            size=len(content),
+        )
+        self.archive.contents[lockfile.host_package_url(self.lock, entry)] = content
+        self.builds.clear()
+        self.prepare()
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        self.assertEqual(build["host"][3], f"{sha(content)}:makepkg_6.1.0-1_amd64.deb")
+        self.assertEqual(
+            sorted(path.name for path in (self.root / "host").iterdir()),
+            sorted(Path(entry["filename"]).name for entry in self.lock["host_packages"]),
+        )
+        self.assertFalse((self.root / "host" / newer).exists())
 
     def test_the_first_transaction_must_be_part_of_the_base_root(self) -> None:
         (self.archive.package_lists / "first.txt").write_text("cmake\n")

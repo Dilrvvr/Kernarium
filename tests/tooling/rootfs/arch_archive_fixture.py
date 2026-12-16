@@ -116,6 +116,7 @@ class FakeArchive:
                     csize=self.sizes.get(item.name, len(item.content)),
                     isize=self.installed.get(item.name, 3000),
                     sha256=sha(item.content),
+                    pgpsig=base64.b64encode(item.signature).decode(),
                 )
                 for item in PACKAGES
                 if item.repository == repository

@@ -26,8 +26,10 @@ def desc(
     csize: int = 1000,
     isize: int = 3000,
     sha256: str | None = None,
+    pgpsig: str | None = None,
 ) -> tuple[str, str]:
-    """A list row: (directory name, desc text). The SHA-256 is derived from the name unless one is given."""
+    """A list row: (directory name, desc text). The SHA-256 is derived from the name unless one is given;
+    so is the signature (base64) unless `pgpsig` is."""
     fields = [
         ("FILENAME", [f"{name}-{version}-{arch}.pkg.tar.zst"]),
         ("NAME", [name]),
@@ -36,7 +38,7 @@ def desc(
         ("CSIZE", [str(csize)]),
         ("ISIZE", [str(isize)]),
         ("SHA256SUM", [sha256 or ("%02x" % (sum(name.encode()) % 256)) * 32]),
-        ("PGPSIG", [signature(name)]),
+        ("PGPSIG", [pgpsig or signature(name)]),
         ("ARCH", [arch]),
         ("LICENSE", list(licences)),
         ("DEPENDS", list(depends)),

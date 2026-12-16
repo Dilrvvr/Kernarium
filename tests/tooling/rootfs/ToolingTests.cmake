@@ -91,6 +91,27 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# prepare-base.sh against the same stubs: the keyring package's signature, the
+# Debian packages it unpacks, the keyring agents' cleanup and an unfinished
+# publication of the roots.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-prepare-base-trust
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base_trust.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 240
+)
+
+# prepare-inputs.py driving the real prepare-base.sh over the same stubs: the
+# keyring package's signature stops the build before any transaction.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-prepare-chain
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_chain.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 240
+)
+
 # The Arch repository lists: the version comparison, the dependency matching
 # and the closure of a package list.
 uml_add_tooling_test(

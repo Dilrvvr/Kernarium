@@ -4,13 +4,17 @@
 # The base root is what the image ships; the builder root is that root's packages
 # plus the build tools the VA-API backend, the controller relay and the guest
 # graphics runtime need, installed without the base root's NoExtract.
-# Usage: prepare-base.sh INPUTS POLICY
+# Usage: prepare-base.sh INPUTS POLICY SHA256:DEB...
 # The environment names what the lock pins: ARCH_VERIFY_TIME (the epoch second
 # at which every signature is judged) and ARCH_MASTER_KEYS (the five master key
 # fingerprints). base.pkgs and builder.pkgs in INPUTS list the package files.
+# Each SHA256:DEB names one Debian package of INPUTS/host by the digest the lock
+# pins for it: prepare-inputs.py verified exactly those files, and nothing else
+# in INPUTS/host is read.
 set -euo pipefail
 inputs=$1
 policy=$2
+shift 2
 : "${ARCH_VERIFY_TIME:?}" "${ARCH_MASTER_KEYS:?}"
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 base=$inputs/base-root
@@ -42,24 +46,70 @@ intact()
 	done
 	(CDPATH= cd -- "$inputs" && sha256sum --check --strict --status -- "$sums")
 }
+# Whether $1 is exactly one SHA-256 (64 lowercase hexadecimal digits).
+digest_only()
+{
+	[ "${#1}" = 64 ] && [ "${1#*[!0123456789abcdef]}" = "$1" ]
+}
+digest_only "$policy" || fail 'the policy is not a SHA-256'
+
+# The Debian packages that run pacman: the digests and names given as arguments,
+# each a plain file name of INPUTS/host.
+[ "$#" -gt 0 ] || fail 'no host package is named'
+host_names=()
+for spec; do
+	digest_only "${spec%%:*}" || fail "not a SHA-256 before the host package name: $spec"
+	name=${spec#*:}
+	case $name in
+	*[!A-Za-z0-9._+~-]* | [!A-Za-z0-9]* | '') fail "not a plain host package name: $spec" ;;
+	*.deb) ;;
+	*) fail "not a host package name: $spec" ;;
+	esac
+	case " ${host_names[*]:-} " in
+	*" $name "*) fail "the host package $name is named twice" ;;
+	esac
+	host_names+=("$name")
+done
+
 # A prepared pair is reused only for the policy that made it, so a changed
-# package list or day is never silently kept.
+# package list or day is never silently kept. The pair is published archives
+# first and the policy last: archives without a complete policy are what a kill
+# in between leaves, and they are built again, not taken for another lock's.
+roots_policy=$(cat "$inputs/.roots-policy" 2>/dev/null || true)
 if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/builder.tar.zst" ]; then
-	test "$(cat "$inputs/.roots-policy" 2>/dev/null)" = "$policy" ||
+	if [ "$roots_policy" = "$policy" ]; then
+		if intact .roots-sums base.tar.zst base.packages.tsv builder.tar.zst builder.packages.tsv; then
+			exit 0
+		fi
+		printf '%s\n' 'prepare-base.sh: the prepared roots do not match their recorded digests; building them again'
+	elif digest_only "$roots_policy"; then
 		fail 'the prepared roots belong to another lock; remove them first'
-	if intact .roots-sums base.tar.zst base.packages.tsv builder.tar.zst builder.packages.tsv; then
-		exit 0
+	else
+		printf '%s\n' 'prepare-base.sh: the prepared roots were not completely published; building them again'
 	fi
-	printf '%s\n' 'prepare-base.sh: the prepared roots do not match their recorded digests; building them again'
 	rm -f "$inputs/.roots-policy" "$inputs/.roots-sums" "$inputs/builder.tar.zst" "$inputs/builder.packages.tsv"
 fi
+# The roots are replaced from here on. Whatever marks the pair that was here as
+# published goes first, so that no kill leaves new archives under old markers.
+rm -f "$inputs/.roots-policy" "$inputs/.roots-sums"
 sudo -n rm -rf -- "$base" "$builder" "$work"
 mkdir -p "$work/host" "$work/keyring"
 
 # pacman is Debian's, from the pinned snapshot, unpacked beside the build and
-# installed nowhere. Nothing in it reads the host's own pacman state.
-for deb in "$inputs"/host/*.deb; do
-	dpkg-deb -x "$deb" "$work/host"
+# installed nowhere. Nothing in it reads the host's own pacman state. Only the
+# named files are unpacked, each after its digest is checked once more: a file
+# of INPUTS/host that the lock does not pin (an earlier or later version of a
+# package) is never extracted, and what is extracted is run as root.
+for name in "${host_names[@]}"; do
+	deb=$inputs/host/$name
+	[ -f "$deb" ] && [ ! -L "$deb" ] || fail "the cache lacks the host package $name"
+done
+for spec; do
+	actual=$(sha256sum -- "$inputs/host/${spec#*:}")
+	[ "${actual%% *}" = "${spec%%:*}" ] || fail "the host package ${spec#*:} is not the one the lock pins"
+done
+for name in "${host_names[@]}"; do
+	dpkg-deb -x "$inputs/host/$name" "$work/host"
 done
 library=$work/host/usr/lib/x86_64-linux-gnu
 pacman_env=("LD_LIBRARY_PATH=$library" "PATH=$work/host/usr/bin:$PATH" "MAKEPKG_LIBRARY=$work/host/usr/share/makepkg")
@@ -90,19 +140,46 @@ GPGDir = $gnupg/
 SigLevel = Required DatabaseOptional
 LocalFileSigLevel = Required
 CONF
-as_root pacman-key --config "$work/keys.conf" --gpgdir "$gnupg" --init >/dev/null
-as_root pacman-key --config "$work/keys.conf" --gpgdir "$gnupg" --populate-from "$keyrings" --populate archlinux >/dev/null
-printf 'faked-system-time %s!\n' "$ARCH_VERIFY_TIME" | sudo -n tee -a "$gnupg/gpg.conf" >/dev/null
-# The keys' trust is the one thing the signatures stand on: it is checked, not assumed.
-for key in $ARCH_MASTER_KEYS; do
-	as_root gpg --homedir "$gnupg" --export-ownertrust 2>/dev/null | grep -qx "$key:4:" ||
-		fail "the master key $key is not trusted after populating the keyring"
-done
 stop_agents()
 {
 	as_root gpgconf --homedir "$gnupg" --kill all >/dev/null 2>&1 || true
 }
+# Armed before the keyring exists: a failure to initialize, populate or trust it
+# stops the agents it started as well.
 trap stop_agents EXIT
+as_root pacman-key --config "$work/keys.conf" --gpgdir "$gnupg" --init >/dev/null
+as_root pacman-key --config "$work/keys.conf" --gpgdir "$gnupg" --populate-from "$keyrings" --populate archlinux >/dev/null
+printf 'faked-system-time %s!\n' "$ARCH_VERIFY_TIME" | sudo -n tee -a "$gnupg/gpg.conf" >/dev/null
+# The keys' trust is the one thing the signatures stand on: it is checked, not assumed.
+# The listing is read whole before it is searched: grep -q ends a pipe at its first
+# match, and under pipefail the writer's SIGPIPE would fail a key that is trusted.
+ownertrust=$(as_root gpg --homedir "$gnupg" --export-ownertrust 2>/dev/null || true)
+for key in $ARCH_MASTER_KEYS; do
+	grep -qx "$key:4:" <<<"$ownertrust" ||
+		fail "the master key $key is not trusted after populating the keyring"
+done
+# The ring came out of the keyring package, and the package's digest does not say who
+# made it. Its detached signature must verify in that ring, at the pinned time, with
+# a key the master keys make fully trusted: the packager keys the ring carries count
+# only through the masters' certifications. Each signature the file holds must
+# be good and so trusted, and a good one by an unknown, expired, revoked or
+# merely marginally trusted key is not enough.
+keyring_signature_trusted()
+{
+	local status
+	[ -f "$keyring.sig" ] && [ ! -L "$keyring.sig" ] || return 1
+	status=$(as_root gpg --homedir "$gnupg" --batch --status-fd 1 --verify "$keyring.sig" "$keyring") || return 1
+	printf '%s\n' "$status" | awk '
+		$1 != "[GNUPG:]" { next }
+		$2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { bad = 1 }
+		$2 == "VALIDSIG" { if (pending) bad = 1; pending = 1; signatures++ }
+		$2 ~ /^TRUST_/ {
+			if (pending && ($2 == "TRUST_FULLY" || $2 == "TRUST_ULTIMATE")) { pending = 0; trusted++ } else bad = 1
+		}
+		END { exit !(!bad && !pending && signatures > 0 && trusted == signatures) }'
+}
+keyring_signature_trusted ||
+	fail 'the keyring package signature does not verify with the keys the pinned master keys trust'
 
 # Install the package files $inputs/first.pkgs and then LIST (file names of $inputs/arch/packages) into ROOT, with
 # the given NoExtract patterns. One transaction orders packages by their dependencies alone, so the first holds

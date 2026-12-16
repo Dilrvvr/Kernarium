@@ -4,7 +4,8 @@
 
 The stubs stand in for sudo, the Debian host packages (dpkg-deb), pacman, pacman-key, gpg, unshare, mount, tar's
 compressor and zstd, so the script's own logic runs on a synthetic package cache: how the keyring is checked, how
-pacman is run and with what, what the sealed archives hold, and when a kept root is built again.
+pacman is run and with what, what the sealed archives hold, and when a kept root is built again. The stub gpg
+judges a signature by its bytes: a signature is good only over the file whose digest it names.
 """
 
 from __future__ import annotations
@@ -32,11 +33,15 @@ FIRST = ["glibc-2.42-1-x86_64.pkg.tar.zst", "systemd-258-1-x86_64.pkg.tar.zst"]
 BASE = [*FIRST, "bash-1:5.3-1-x86_64.pkg.tar.zst"]
 BUILDER = [*BASE, "cmake-4.1-1-x86_64.pkg.tar.zst"]
 KEYRING = "archlinux-keyring-20261204-1-any.pkg.tar.zst"
+# The lock's four host packages, in the lock's order, which is the order the script unpacks them in.
 HOST_DEBS = [
-    "libalpm15_15.0.0-1+b1_amd64.deb",
-    "makepkg_7.0.0-1+b1_amd64.deb",
     "pacman-package-manager_7.0.0-1+b1_amd64.deb",
+    "libalpm15_15.0.0-1+b1_amd64.deb",
+    "libgpgme11t64_1.24.2-3_amd64.deb",
+    "makepkg_7.0.0-1+b1_amd64.deb",
 ]
+# The signer of the keyring package in the stub's ring; the ring's keys and their trust are `ring` of run_script.
+SIGNER = "packager"
 # What the base root must provide, as the script's own check lists it.
 COMMANDS = (
     "agetty blkid e2fsck gamescope getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint passwd pgrep "
@@ -151,23 +156,96 @@ while [ "$#" -gt 0 ]; do
     mkdir -p "$gnupg"
     printf 'pacman-key --init sigs=%s makepkg=%s\\n' "$(sed -n 's/^LocalFileSigLevel = //p' "$config")" \\
       "$MAKEPKG_LIBRARY" >> "$STUB_LOG"
+    [ "$STUB_KEY_FAIL" != init ] || exit 1
     shift ;;
   --populate-from)
     [ -f "$2/archlinux-trusted" ] || exit 93
     printf 'pacman-key --populate-from %s\\n' "$2" >> "$STUB_LOG"
     shift 2 ;;
-  --populate) printf 'pacman-key --populate %s\\n' "$2" >> "$STUB_LOG"; shift 2 ;;
+  --populate)
+    printf 'pacman-key --populate %s\\n' "$2" >> "$STUB_LOG"
+    [ "$STUB_KEY_FAIL" != populate ] || exit 1
+    shift 2 ;;
   *) exit 98 ;;
   esac
 done
 """,
-    # One write, as gpg's buffered output is: the script's grep -q ends the pipe at the first match.
+    # --export-ownertrust is one write, as gpg's buffered output is: the script's grep -q ends the pipe at the
+    # first match. --verify judges the signature file by its bytes. Each line of it is one signature,
+    # `signer=NAME digest=SHA256`, good over the file whose digest it names and made by a key of the ring
+    # (STUB_KEYS, `NAME:trust` words); anything else is not a signature. The status lines are the ones gpg
+    # prints, and so is the exit code: 0 for a good signature however far its key is trusted (STUB_GPG_EXIT
+    # replaces it).
     "gpg": """#!/bin/sh
-[ "$3" = --export-ownertrust ] || exit 98
-text='# List of assigned trust values'
-for key in $STUB_TRUSTED; do text="$text
+homedir= export= verify= sig= file=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+  --homedir) homedir=$2; shift 2 ;;
+  --batch) shift ;;
+  --status-fd) [ "$2" = 1 ] || exit 98; shift 2 ;;
+  --export-ownertrust) export=1; shift ;;
+  --verify) verify=1; sig=$2; file=$3; shift 3 ;;
+  *) exit 98 ;;
+  esac
+done
+if [ -n "$export" ]; then
+  if [ -n "$STUB_EXPORT_PACE" ]; then
+    # Written in pieces, as a slow writer would: the first lines are out before the last.
+    printf '# List of assigned trust values\n'
+    for key in $STUB_TRUSTED; do sleep "$STUB_EXPORT_PACE"; printf '%s:4:\n' "$key"; done
+    exit 0
+  fi
+  text='# List of assigned trust values'
+  for key in $STUB_TRUSTED; do text="$text
 $key:4:"; done
-printf '%s\\n' "$text"
+  printf '%s\\n' "$text"
+  exit 0
+fi
+[ -n "$verify" ] || exit 98
+printf 'gpg --verify %s %s %s\\n' "$homedir" "$sig" "$file" >> "$STUB_LOG"
+grep -qx "faked-system-time $ARCH_VERIFY_TIME!" "$homedir/gpg.conf" || {
+  echo 'gpg: the signature is not judged at the pinned time' >&2
+  exit 2
+}
+actual=$(sha256sum "$file")
+actual=${actual%% *}
+status=0
+found=0
+while read -r line; do
+  case "$line" in
+  "signer="*" digest="*) ;;
+  *) continue ;;
+  esac
+  found=1
+  signer=${line#signer=}; signer=${signer%% digest=*}
+  digest=${line##* digest=}
+  trust=
+  for word in $STUB_KEYS; do
+    [ "${word%%:*}" = "$signer" ] && trust=${word#*:}
+  done
+  if [ "$digest" != "$actual" ]; then
+    echo "[GNUPG:] BADSIG $signer $signer"
+    status=1
+  elif [ -z "$trust" ]; then
+    echo "[GNUPG:] ERRSIG $signer 1 8 00 0 9"
+    echo "[GNUPG:] NO_PUBKEY $signer"
+    status=2
+  else
+    case "$trust" in
+    expired) echo "[GNUPG:] EXPKEYSIG $signer $signer" ;;
+    revoked) echo "[GNUPG:] REVKEYSIG $signer $signer" ;;
+    *) echo "[GNUPG:] GOODSIG $signer $signer" ;;
+    esac
+    echo "[GNUPG:] VALIDSIG $signer 2026-09-01 1788220800 0 4 0 1 10 00 $signer"
+    case "$trust" in
+    unreported) ;;
+    expired|revoked) echo "[GNUPG:] TRUST_FULLY 0 pgp" ;;
+    *) echo "[GNUPG:] TRUST_$(echo "$trust" | tr a-z A-Z) 0 pgp" ;;
+    esac
+  fi
+done < "$sig"
+[ "$found" = 1 ] || { echo 'gpg: no valid OpenPGP data found.' >&2; exit 2; }
+exit "${STUB_GPG_EXIT:-$status}"
 """,
     "gpgconf": """#!/bin/sh
 printf 'gpgconf %s\\n' "$*" >> "$STUB_LOG"
@@ -200,6 +278,24 @@ def keyring_package() -> bytes:
     return keyring_package_of(MASTER_KEYS)
 
 
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def signature_over(data: bytes, signer: str = SIGNER) -> bytes:
+    """What the stub gpg takes for `signer`'s detached signature of `data`."""
+    return f"signer={signer} digest={sha256(data)}\n".encode()
+
+
+def host_deb(name: str) -> bytes:
+    return f"deb {name}".encode()
+
+
+def host_argument(name: str, content: bytes | None = None) -> str:
+    """The argument that names a host package to the script: the digest of the file the lock pins, and its name."""
+    return f"{sha256(host_deb(name) if content is None else content)}:{name}"
+
+
 def keyring_package_of(keys: list[str]) -> bytes:
     trusted = "".join(f"{key}:4:\n" for key in keys) + f"{'F' * 40}:3:\n"
     buffer = io.BytesIO()
@@ -211,7 +307,9 @@ def keyring_package_of(keys: list[str]) -> bytes:
     return buffer.getvalue()
 
 
-class PrepareBase(unittest.TestCase):
+class PrepareBaseHarness(unittest.TestCase):
+    """The stub tools, a synthetic cache and the script run against them; no test of its own."""
+
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -233,11 +331,15 @@ class PrepareBase(unittest.TestCase):
         packages = self.inputs / "arch/packages"
         packages.mkdir(parents=True)
         for name in (*BUILDER, KEYRING):
-            (packages / name).write_bytes(keyring_package() if name == KEYRING else name.encode())
-            (packages / f"{name}.sig").write_bytes(b"signature")
+            content = keyring_package() if name == KEYRING else name.encode()
+            (packages / name).write_bytes(content)
+            # Only the keyring's signature is verified by a tool of the script's own.
+            (packages / f"{name}.sig").write_bytes(
+                signature_over(content) if name == KEYRING else b"signature"
+            )
         (self.inputs / "host").mkdir()
         for name in HOST_DEBS:
-            (self.inputs / "host" / name).write_bytes(b"deb")
+            (self.inputs / "host" / name).write_bytes(host_deb(name))
         (self.inputs / "first.pkgs").write_text("".join(f"{name}\n" for name in FIRST))
         (self.inputs / "base.pkgs").write_text("".join(f"{name}\n" for name in BASE))
         (self.inputs / "builder.pkgs").write_text("".join(f"{name}\n" for name in BUILDER))
@@ -251,8 +353,13 @@ class PrepareBase(unittest.TestCase):
         omit_root: str = "",
         trusted: list[str] | None = None,
         broken: bool = False,
+        ring: str = f"{SIGNER}:fully",
+        key_fail: str = "",
+        host: list[str] | None = None,
         environment: dict[str, str | None] | None = None,
     ) -> subprocess.CompletedProcess:
+        """Run the script; `ring` is the stub gpg's keys with their trust (`NAME:fully`), `host` the arguments that
+        name the host packages (the four of the lock by default)."""
         variables = dict(os.environ)
         variables.update(
             PATH=f"{self.bin}{os.pathsep}{variables['PATH']}",
@@ -264,6 +371,8 @@ class PrepareBase(unittest.TestCase):
             STUB_OMIT_ROOT=omit_root,
             STUB_TRUSTED=" ".join(MASTER_KEYS if trusted is None else trusted),
             STUB_PACMAN_BROKEN="1" if broken else "",
+            STUB_KEYS=ring,
+            STUB_KEY_FAIL=key_fail,
             STUB_COMMANDS=" ".join(COMMANDS),
             ARCH_VERIFY_TIME=VERIFY_TIME,
             ARCH_MASTER_KEYS=" ".join(MASTER_KEYS),
@@ -274,7 +383,13 @@ class PrepareBase(unittest.TestCase):
             else:
                 variables[name] = value
         return subprocess.run(
-            ["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy],
+            [
+                "bash",
+                str(self.kit / SCRIPT.name),
+                str(self.inputs),
+                policy,
+                *([host_argument(name) for name in HOST_DEBS] if host is None else host),
+            ],
             env=variables,
             capture_output=True,
             text=True,
@@ -311,6 +426,14 @@ class PrepareBase(unittest.TestCase):
         with tarfile.open(self.inputs / archive) as tar:
             return {os.path.normpath(entry.name) for entry in tar.getmembers()}
 
+    def fresh_inputs(self) -> None:
+        shutil.rmtree(self.inputs)
+        self.inputs.mkdir()
+        self.write_inputs()
+        self.log.write_text("")
+
+
+class PrepareBase(PrepareBaseHarness):
     def test_each_root_is_installed_from_the_files_in_two_transactions_the_first_list_first(
         self,
     ) -> None:
@@ -402,6 +525,13 @@ class PrepareBase(unittest.TestCase):
                 )
                 self.assertEqual(self.transactions("base"), [])
                 self.assertFalse((self.inputs / "base.tar.zst").exists())
+
+    def test_a_trust_listing_that_is_written_in_pieces_is_read_whole(self) -> None:
+        # grep -q ends a pipe at its first match; the writer's next line would then kill the
+        # pipeline of a key that is trusted.
+        result = self.run_script(environment={"STUB_EXPORT_PACE": "0.1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("is not trusted", result.stderr)
 
     def test_signatures_are_judged_at_the_pinned_time(self) -> None:
         self.assertEqual(self.run_script().returncode, 0)
@@ -793,12 +923,6 @@ class PrepareBase(unittest.TestCase):
         snapshot = self.inputs.with_name("inputs.kept")
         shutil.copytree(self.inputs, snapshot, symlinks=True)
         return rows, snapshot
-
-    def fresh_inputs(self) -> None:
-        shutil.rmtree(self.inputs)
-        self.inputs.mkdir()
-        self.write_inputs()
-        self.log.write_text("")
 
     def damaged_base_is_built_again(self, snapshot: Path, damage) -> None:
         """Start over from the kept base, damage its sums, tamper with its archive: it is built and verified again."""

@@ -31,12 +31,14 @@ Archive and the pinned Debian snapshot are the only package sources.
 `prepare-inputs.py` fetches the two lists first, checks them against the
 lock, resolves both package lists against them and writes `packages.tsv`
 (name, version, repository, download and installed size, SHA-256, licences and
-root of every package) before it fetches any package; `--list-packages` stops
-there. Each package is then fetched with its signature and checked against the
-SHA-256 and the signature its list row records. The lists are unsigned: the
-lock's digests pin them, and a list pins every package it names. The resolver
-(`arch_repo.py`) follows pacman's rules for `depends` and refuses a
-dependency that several packages provide until a package list names one.
+root of every package) before it fetches anything else, the guest graphics
+sources included; `--list-packages` stops there, and with `--offline` it reads
+the cached lists and makes no request. Each package is then fetched with its
+signature and checked against the SHA-256 and the signature its list row
+records. The lists are unsigned: the lock's digests pin them, and a list pins
+every package it names. The resolver (`arch_repo.py`) follows pacman's rules
+for `depends` and refuses a dependency that several packages provide until a
+package list names one.
 
 `resolve-pins.py` proposes a lock for a newer day. It stops on a Debian
 Release file whose signature `gpgv` rejects, and exits 3 with the pins marked
@@ -45,23 +47,28 @@ whose Gamescope is outside the 3.16 series: the 3.17 series asks the guest
 Vulkan driver to export a timeline semaphore as a file descriptor, which it
 cannot do, and the compositor crashes in every session. `prepare-base.sh` makes
 the roots with pacman from the pinned Debian packages, unpacked privately and
-installed nowhere: it trusts only the lock's master keys, verifies every
-package signature as of the end of the pinned day, and installs inside
-private mounts. The base root is the shipped root; the builder root adds
-the toolchain and never ships. Build-only archives are pinned in
-[`../vulkan/archives.tsv`](../vulkan/archives.tsv). `prepare-base.sh`
-records the digests of the root archives as it makes them;
-a kept archive is reused only when its sums file names exactly the archives
-and their package lists, each once and none a link, in strict checksum syntax
-(a bare name is no row), and all still match. Any other root is rebuilt,
-never reused or extracted, and only recorded digests are receipted. The roots
-are made for one policy digest, which covers the lock, the package lists,
-`prepare-base.sh`, `run-in-root.sh`, `arch_repo.py` and
-`steam_inputs.py`. `prepare-inputs.py --root PATH --verify` (or `--no-fetch`)
-re-hashes every prepared payload and reads every prepared source without the
-network, and `--offline` rebuilds the roots from a prepared cache without it.
-Payload names in the receipt are relative to the prepared root, so a
-verified cache can be relocated.
+installed nowhere: `prepare-inputs.py` names exactly the lock's four, drops any
+other file from the cache's `host/` directory, and the script unpacks only
+those, after rechecking them against the lock's digests. It trusts only the
+lock's master keys, verifies the `archlinux-keyring` package's own signature
+with the keys they trust, as of the end of the pinned day and before any
+transaction, verifies every package signature as of the same moment, and
+installs inside private mounts. The base root is the shipped root; the builder
+root adds the toolchain and never ships. Build-only archives are pinned in
+[`../vulkan/archives.tsv`](../vulkan/archives.tsv). `prepare-base.sh` records
+the digests of the root archives as it makes them; a kept archive is reused
+only when its sums file names exactly the archives and their package lists,
+each once and none a link, in strict checksum syntax (a bare name is no row),
+and all still match. Any other root, including archives whose publication did
+not finish (no complete policy digest beside them), is rebuilt, never reused or
+extracted, and only recorded digests are receipted. The roots are made for one
+policy digest, which covers the lock, the package lists, `prepare-base.sh`,
+`run-in-root.sh`, `arch_repo.py` and `steam_inputs.py`.
+`prepare-inputs.py --root PATH --verify` (or `--no-fetch`) re-hashes every
+prepared payload and reads every prepared source without the network, and
+`--offline` rebuilds the roots from a prepared cache without it. Payload names
+in the receipt are relative to the prepared root, so a verified cache can be
+relocated.
 Preparation takes an exclusive lock on the resolved input cache and fails
 immediately when it is busy. Verification uses the existing cache lock in
 shared, read-only mode to avoid reading an in-progress publication.
