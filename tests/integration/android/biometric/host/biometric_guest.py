@@ -490,6 +490,14 @@ class Guest:
                 nodes = self.ui()
             except parsers.Failure:
                 nodes = []
+            pad = parsers.pin_pad(nodes)
+            if pad is not None:
+                time.sleep(PIN_SETTLE_SECONDS)
+                digits, enter = pad
+                for digit in pin:
+                    self.tap(*digits[digit].center)
+                self.tap(*enter.center)
+                return
             if parsers.pin_entry(nodes) is not None:
                 time.sleep(PIN_SETTLE_SECONDS)
                 self.shell(f"input text {pin}")
@@ -506,6 +514,10 @@ class Guest:
         return parsers.parse_focus(self.try_shell("dumpsys window", timeout=60))
 
     def foreground_probe(self) -> None:
+        if self.focus() == "BiometricPrompt":
+            # A sheet that a failed step left open covers the probe: the probe cancels it.
+            self.broadcast("cancelprompt")
+            time.sleep(2)
         self.shell(" ".join(["am", "start", *self.user_flags(), "-n", PROBE_ACTIVITY]))
         deadline = time.monotonic() + PROBE_SECONDS
         while time.monotonic() < deadline:

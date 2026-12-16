@@ -273,6 +273,20 @@ class Parsers(unittest.TestCase):
         self.assertEqual([node.text for node in found], ["Fingerprint 2"])
         self.assertEqual(len(parsers.find_matching(nodes, (r"fingerprint \d+",))), 2)
 
+    def test_the_credential_sheets_pin_pad_gives_its_digits_and_enter_key(self) -> None:
+        system = "com.android.systemui"
+        pad = [(system, "", "", f"{system}:id/compose_credential_view", "[0,0][9,9]", False)]
+        pad.append((system, "", "", "cred_pin_pad", "[0,1][9,9]", False))
+        for number, digit in enumerate("1234567890"):
+            pad.append((system, digit, "", "", f"[{number},0][{number + 1},1]", True))
+        enter = (system, "", "", f"{system}:id/key_enter", "[20,0][22,1]", True)
+        digits, key = parsers.pin_pad(parsers.parse_ui_dump(hierarchy(*pad, enter))) or ({}, None)
+        self.assertEqual(sorted(digits), list("0123456789"))
+        self.assertEqual(digits["1"].center, (0, 0))
+        self.assertEqual(key.center, (21, 0))
+        self.assertIsNone(parsers.pin_pad(parsers.parse_ui_dump(hierarchy(*pad[2:], enter))))
+        self.assertIsNone(parsers.pin_pad(parsers.parse_ui_dump(hierarchy(*pad))))
+
     def test_the_keyguard_is_read_from_the_policy_dump(self) -> None:
         text = "  KeyguardServiceDelegate\n    showing=true\n    occluded=false\n    secure=true\n"
         self.assertEqual(parsers.parse_keyguard(text), parsers.Keyguard(True, True, False))

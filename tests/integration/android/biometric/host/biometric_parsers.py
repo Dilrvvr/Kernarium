@@ -369,6 +369,18 @@ def pin_entry(nodes: list[UiNode]) -> UiNode | None:
     return None
 
 
+def pin_pad(nodes: list[UiNode]) -> tuple[dict[str, UiNode], UiNode] | None:
+    """The PIN pad of BiometricPrompt's credential sheet (Android 17 draws its own, without a text field): its digit
+    buttons by digit and its enter key, or None when the page has no such pad."""
+    if not any(node.resource_id.endswith("cred_pin_pad") for node in nodes):
+        return None
+    digits = {node.text: node for node in nodes if len(node.text) == 1 and node.text.isdigit()}
+    enter = next((node for node in nodes if node.resource_id.endswith("key_enter")), None)
+    if len(digits) != 10 or enter is None:
+        return None
+    return digits, enter
+
+
 def window_packages(nodes: list[UiNode]) -> list[str]:
     return sorted({node.package for node in nodes if node.package})
 
