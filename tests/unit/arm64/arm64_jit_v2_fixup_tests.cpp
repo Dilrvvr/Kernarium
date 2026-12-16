@@ -199,6 +199,18 @@ void a_unit_reaches_the_thunks_of_its_slab_only()
 			(displacement >= -128 * std::int64_t(mib) &&
 			 displacement <= 128 * std::int64_t(mib) - 4));
 	}
+	/* The last word of a slab reaches its slab's copy, which is what the
+	 * call (BL, the same field as B) of a straddling run's member needs at
+	 * most: the farthest a member is from the shared check is a slab less a
+	 * word. */
+	for (std::uint64_t slab_start = 0; slab_start < arena_bytes; slab_start += slab) {
+		std::array<std::uint32_t, 2> last{b_word, bcond_word};
+		FixupTable last_table;
+		require(last_table.add({.word = 0, .kind = FixupKind::branch26,
+					.external = true, .target = 0}));
+		require(last_table.resolve(last, arena + slab_start + slab - 4,
+					   arena + slab_start));
+	}
 	/* A unit that a layout without slabs put 200 MiB from the only copy. */
 	std::array<std::uint32_t, 2> words{b_word, bcond_word};
 	FixupTable table;

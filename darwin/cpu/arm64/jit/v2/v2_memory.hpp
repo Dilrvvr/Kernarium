@@ -27,74 +27,73 @@ namespace uml::cpu::arm64::jit::v2 {
  * hit, the access itself through the delta the entry holds (v2_memory.cpp).
  */
 struct MemoryForm final {
-	enum class Mode : std::uint8_t {
-		offset,
-		pre_index,
-		post_index,
-		register_offset,
-		literal,
-	};
+    enum class Mode : std::uint8_t {
+        offset,
+        pre_index,
+        post_index,
+        register_offset,
+        literal,
+    };
 
-	Mode mode{Mode::offset};
-	/* DC ZVA of the block `rn` addresses: a store of 64 zero bytes. */
-	bool zero_block{};
-	bool pair{};
-	bool load{};
-	/* The transfer is of SIMD&FP registers, which are the host's own
+    Mode mode{Mode::offset};
+    /* DC ZVA of the block `rn` addresses: a store of 64 zero bytes. */
+    bool zero_block{};
+    bool pair{};
+    bool load{};
+    /* The transfer is of SIMD&FP registers, which are the host's own
 	 * q0-q31 while the unit runs. */
-	bool vector{};
-	/* A SIMD structure transfer of `span` bytes: `access` is the host's
+    bool vector{};
+    /* A SIMD structure transfer of `span` bytes: `access` is the host's
 	 * word with its base and post-index fields cleared, and a post-index
 	 * form adds `displacement` after the access, or the guest register `rm`
 	 * when `post_register`. */
-	bool structure{};
-	bool post_register{};
-	std::uint8_t span{};
-	/* An ordered or atomic access: `access` is the guest's word, `rm` its
+    bool structure{};
+    bool post_register{};
+    std::uint8_t span{};
+    /* An ordered or atomic access: `access` is the guest's word, `rm` its
 	 * Rs and `displacement` LDAPUR's and STLUR's offset. */
-	enum class Ordering : std::uint8_t {
-		none,
-		load,
-		store,
-		atomic,
-		compare_swap,
-	};
-	Ordering ordering{Ordering::none};
-	/* The helper for an ordered access or a transfer of SME state. */
-	Helper slow{Helper::memory};
-	/* The bytes of each register the access transfers. */
-	std::uint8_t bytes{};
-	std::uint8_t rt{};
-	std::uint8_t rt2{};
-	/* The base register of every mode but the literal; 31 is SP. */
-	std::uint8_t rn{};
-	std::uint8_t rm{};
-	/* The extend and the shift of a register offset. */
-	std::uint8_t option{};
-	std::uint8_t amount{};
-	/* In bytes: added to the base for the address (offset, pre-index) or
+    enum class Ordering : std::uint8_t {
+        none,
+        load,
+        store,
+        atomic,
+        compare_swap,
+    };
+    Ordering ordering{Ordering::none};
+    /* The helper for an ordered access or a transfer of SME state. */
+    Helper slow{Helper::memory};
+    /* The bytes of each register the access transfers. */
+    std::uint8_t bytes{};
+    std::uint8_t rt{};
+    std::uint8_t rt2{};
+    /* The base register of every mode but the literal; 31 is SP. */
+    std::uint8_t rn{};
+    std::uint8_t rm{};
+    /* The extend and the shift of a register offset. */
+    std::uint8_t option{};
+    std::uint8_t amount{};
+    /* In bytes: added to the base for the address (offset, pre-index) or
 	 * after the access (post-index), or from the PC (literal). */
-	std::int32_t displacement{};
-	/* The size and opcode bits of the host's own access. */
-	std::uint32_t access{};
+    std::int32_t displacement{};
+    /* The size and opcode bits of the host's own access. */
+    std::uint32_t access{};
 };
 
 /* The form of `word` when v2 lowers it. The predicates reject reserved
  * and unpredictable allocations. */
-[[nodiscard]] std::optional<MemoryForm> decode_memory(
-	std::uint32_t word) noexcept;
+[[nodiscard]] std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept;
 
 /* Lowers the access `word` of instruction `index` of `unit` (v2_unit.hpp):
  * the check of SP's alignment where SP is the base, the address, the probe
  * and the access, and the writeback; the cold stub is recorded as a site. */
-void lower_memory(UnitBuilder &unit, std::uint32_t word,
-		  const MemoryForm &form, std::uint32_t index) noexcept;
+void lower_memory(
+    UnitBuilder& unit, std::uint32_t word, const MemoryForm& form, std::uint32_t index) noexcept;
 
 /* An access of a run: its word, its form and the index of its instruction. */
 struct RunMember final {
-	std::uint32_t word{};
-	MemoryForm form;
-	std::uint32_t index{};
+    std::uint32_t word{};
+    MemoryForm form;
+    std::uint32_t index{};
 };
 
 /* The most accesses one probe serves. */
@@ -118,28 +117,26 @@ inline constexpr std::size_t maximum_run = 8;
  * cross, and gets one. */
 inline constexpr unsigned run_straddle_minimum_span = 33;
 
-[[nodiscard]] constexpr bool run_straddle_wanted(bool sp_base, bool whole,
-						 unsigned span) noexcept
-{
-	return !whole && (sp_base || span >= run_straddle_minimum_span);
+[[nodiscard]] constexpr bool run_straddle_wanted(bool sp_base, bool whole, unsigned span) noexcept {
+    return !whole && (sp_base || span >= run_straddle_minimum_span);
 }
 
 /* A run whose span may cross a page end, which one probe cannot serve: the
  * unit's last word is followed by the run's accesses again, each behind a
  * probe of its own (lower_straddle). */
 struct RunStraddle final {
-	/* The word of the run's probe that leaves on a miss. */
-	std::uint16_t miss_branch{};
-	/* The index of the run's cold stub among the unit's. */
-	std::uint16_t site{};
-	/* The word after the run's accesses, where the unit goes on. */
-	std::uint16_t done{};
-	std::uint16_t span{};
-	/* The instruction of the first access, and how many instructions the
+    /* The word of the run's probe that leaves on a miss. */
+    std::uint16_t miss_branch{};
+    /* The index of the run's cold stub among the unit's. */
+    std::uint16_t site{};
+    /* The word after the run's accesses, where the unit goes on. */
+    std::uint16_t done{};
+    std::uint16_t span{};
+    /* The instruction of the first access, and how many instructions the
 	 * run holds. */
-	std::uint32_t first_index{};
-	std::uint8_t count{};
-	bool sp_base{};
+    std::uint32_t first_index{};
+    std::uint8_t count{};
+    bool sp_base{};
 };
 
 /* Lowers `members` (run_length of them, two or more) behind one probe: the
@@ -149,16 +146,22 @@ struct RunStraddle final {
  * straddle that a span which may cross a page end calls for, to be lowered
  * once the unit's words are all emitted. */
 [[nodiscard]] std::optional<RunStraddle> lower_run(
-	UnitBuilder &unit, std::span<const RunMember> members) noexcept;
+    UnitBuilder& unit, std::span<const RunMember> members) noexcept;
+
+class UnitPlan;
 
 /* Lowers `straddle` after the last word of the unit: a miss of the run's
  * probe first asks whether its span leaves its page; one that does not is the
- * ordinary miss, and one that does runs each access behind a probe of its own
- * and goes on after the run. So an access that refills resumes in place, the
- * accesses before one that faults have run, and the fault is the access's.
- * `words` are the unit's guest instructions. A straddle the unit has no room
- * for is left out: the run's miss then leaves for its stub as it did. */
-void lower_straddle(UnitBuilder &unit, const RunStraddle &straddle,
-		    std::span<const std::uint32_t> words) noexcept;
+ * ordinary miss, and one that does runs each access behind a call of its slab's
+ * shared probe (UnitBuilder::straddle_probe) and goes on after the run. So an
+ * access that refills resumes in place, the accesses before one that faults
+ * have run, and the fault is the access's. `words` are the unit's guest
+ * instructions and `plan` the decode of them that the unit was lowered from,
+ * whose forms the members use: a plan or a run that is not the unit's own (an
+ * exclusive run's, another mode's, a member that is no plain access of the
+ * run's base, or a tracked unit's store) is left out, like a straddle the unit
+ * has no room for: the run's miss then leaves for its stub as it did. */
+void lower_straddle(UnitBuilder& unit, const RunStraddle& straddle,
+    std::span<const std::uint32_t> words, const UnitPlan& plan) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

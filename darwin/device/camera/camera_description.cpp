@@ -396,6 +396,16 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
                 camera.info.zoomMaximum = std::max({anchorFormat.recommendedZoomMaximum, 1.0f, info.zoomMinimum});
             else if (anchorFormat.maximumZoom > 0)
                 camera.info.zoomMaximum = std::min(info.zoomMaximum, std::max({anchorFormat.maximumZoom, 1.0f, info.zoomMinimum}));
+            // The sensitivity and the exposure time the camera takes are those of the format it runs in: a device
+            // refuses a value that another of its formats would take. A format that states none leaves the device's.
+            if (anchorFormat.isoMinimum > 0 && anchorFormat.isoMaximum >= anchorFormat.isoMinimum) {
+                camera.info.isoMinimum = anchorFormat.isoMinimum;
+                camera.info.isoMaximum = anchorFormat.isoMaximum;
+            }
+            if (anchorFormat.exposureMinimumNanoseconds > 0 && anchorFormat.exposureMaximumNanoseconds >= anchorFormat.exposureMinimumNanoseconds) {
+                camera.info.exposureMinimumNanoseconds = anchorFormat.exposureMinimumNanoseconds;
+                camera.info.exposureMaximumNanoseconds = anchorFormat.exposureMaximumNanoseconds;
+            }
         } else {
             camera.video = videoModes(info, limits);
             // Every size works with every format, within the tier's cap and the limit of the camera's position.
