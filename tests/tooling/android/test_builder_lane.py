@@ -17334,35 +17334,42 @@ def verify_reclaim_boot_apps(android_root: Path) -> None:
         text: str, listings: list[str]
     ) -> tuple[int, list[str], list[str], list[str], int]:
         """The script on stub tools. dumpsys answers each call with the next listing; cmd records the kill it is
-        asked for and log what the script says. A tool that ends a process and that the script has no business
-        with is a stub that records the call and fails, first in PATH, and the shell's own kill is a function: a
-        mutated script never runs the host's tools."""
+        asked for and log what the script says. The stubs are functions of the shell that sources the script, so
+        that a call costs no process. A tool that ends a process and that the script has no business with is a
+        stub that records the call and fails, first in PATH, and the shell's own kill is a function: a mutated
+        script never runs the host's tools."""
         with tempfile.TemporaryDirectory(prefix="reclaim-script-") as temporary:
             stubs = Path(temporary)
             calls = stubs / "calls"
             for number, answer in enumerate(listings, 1):
                 (stubs / f"lru.{number}").write_text(answer)
-            bodies = {
-                "dumpsys": (
-                    '[ "$*" = "activity lru" ] || exit 2\n'
-                    f'echo "dumpsys $*" >> {calls}\n'
-                    f"n=$(cat {stubs}/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {stubs}/count\n"
-                    f"last={len(listings)}; [ $n -le $last ] || n=$last\n"
-                    f"cat {stubs}/lru.$n\n"
-                ),
-                "cmd": f'echo "cmd $*" >> {calls}\necho Killed\n',
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }
             for name in ("kill", "pkill", "killall", "pidof", "ps", "am", "toybox", "toolbox"):
-                bodies[name] = f'echo "FORBIDDEN {name} $*" >> {calls}\nexit 99\n'
-            for name, body in bodies.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
+                (stubs / name).write_text(
+                    f'#!/bin/sh\necho "FORBIDDEN {name} $*" >> {calls}\nexit 99\n'
+                )
                 (stubs / name).chmod(0o755)
-            wrapper = f'kill() {{ echo "FORBIDDEN kill $*" >> {calls}; return 99; }}; . "$1"'
+            # The stubs are functions: a call costs no process. dumpsys prints the listing with the shell's own
+            # read and counts its calls in a file, because the script calls it in a command substitution.
+            functions = f"""
+dumpsys() {{
+    [ "$*" = "activity lru" ] || return 2
+    echo "dumpsys $*" >> {calls}
+    stub_n=0
+    if [ -f {stubs}/count ]; then read -r stub_n < {stubs}/count; fi
+    stub_n=$((stub_n + 1))
+    echo $stub_n > {stubs}/count
+    [ $stub_n -le {len(listings)} ] || stub_n={len(listings)}
+    while IFS= read -r stub_row || [ -n "$stub_row" ]; do printf '%s\\n' "$stub_row"; done < {stubs}/lru.$stub_n
+}}
+cmd() {{ echo "cmd $*" >> {calls}; echo Killed; }}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+kill() {{ echo "FORBIDDEN kill $*" >> {calls}; return 99; }}
+. "$1"
+"""
             (stubs / "script.sh").write_text(text)
             result = subprocess.run(
-                ["/bin/sh", "-c", wrapper, "sh", str(stubs / "script.sh")],
+                ["/bin/sh", "-c", functions, "sh", str(stubs / "script.sh")],
                 env={"PATH": f"{stubs}:/usr/bin:/bin"},
                 capture_output=True,
                 text=True,
@@ -17577,27 +17584,38 @@ def verify_time_zone(android_root: Path) -> None:
             (properties / "ro.boot.kernarium.timezone").write_text((zone or "") + "\n")
             (properties / "persist.sys.timezone").write_text(current + "\n")
             (properties / marker).write_text(applied + "\n")
-            for name, body in {
-                "getprop": f'cat {properties}/"$1" 2>/dev/null || echo\n',
-                "setprop": f'echo "setprop $*" >> {calls}\necho "$2" > {properties}/"$1"\n',
-                "cmd": (
-                    f'echo "cmd $*" >> {calls}\n'
-                    'if [ "$1 $2 $3 $4" = "settings get global auto_time_zone" ]; then\n'
-                    f'    [ -z "{auto}" ] || echo "{auto}"\n'
-                    'elif [ "$1 $2" = "alarm set-timezone" ]; then\n'
-                    f'    case " {" ".join(known)} " in\n'
-                    f'        *" $3 "*) echo "$3" > {properties}/persist.sys.timezone ;;\n'
-                    "    esac\n"
-                    "else\n    exit 2\nfi\n"
-                ),
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
-                (stubs / name).chmod(0o755)
-            env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+            # The stubs are functions of the shell that sources the script: a call costs no process.
+            functions = f"""
+getprop() {{
+    if [ -f {properties}/"$1" ]; then
+        IFS= read -r stub_value < {properties}/"$1"
+        printf '%s\\n' "$stub_value"
+    else
+        echo
+    fi
+}}
+setprop() {{ echo "setprop $*" >> {calls}; echo "$2" > {properties}/"$1"; }}
+cmd() {{
+    echo "cmd $*" >> {calls}
+    if [ "$1 $2 $3 $4" = "settings get global auto_time_zone" ]; then
+        [ -z "{auto}" ] || echo "{auto}"
+    elif [ "$1 $2" = "alarm set-timezone" ]; then
+        case " {" ".join(known)} " in
+            *" $3 "*) echo "$3" > {properties}/persist.sys.timezone ;;
+        esac
+    else
+        return 2
+    fi
+}}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+. "$1"
+"""
             result = subprocess.run(
-                ["/bin/sh", str(script)], env=env, capture_output=True, text=True
+                ["/bin/sh", "-c", functions, "sh", str(script)],
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
             )
             recorded = calls.read_text().splitlines() if calls.exists() else []
             return (
@@ -17614,12 +17632,14 @@ def verify_time_zone(android_root: Path) -> None:
         return [line for line in recorded if line.startswith("log ")]
 
     # A new guest (GMT, or no zone yet, and no marker) takes the host's zone once, with the setting
-    # on or unset, and records it; the script says so in one line.
+    # on or unset, and records it; the script says so in one line. A setting it can read ends its
+    # wait for the services at once.
     for current in ("GMT", ""):
         for auto in ("1", "null"):
             result, recorded, final, applied = run("Asia/Tokyo", auto, current)
             if (
                 result.returncode != 0
+                or any(line.startswith("sleep") for line in recorded)
                 or final != "Asia/Tokyo"
                 or applied != "Asia/Tokyo"
                 or sets(recorded) != ["cmd alarm set-timezone Asia/Tokyo"]
@@ -20216,32 +20236,50 @@ def verify_keyboard_default(android_root: Path) -> None:
             if stored is not None:
                 (state / "setting").write_text(stored + "\n")
             (state / "silent").write_text(f"{silent_reads}\n")
-            for name, body in {
-                "getprop": f'cat {properties}/"$1" 2>/dev/null || echo\n',
-                "setprop": f'echo "setprop $*" >> {calls}\necho "$2" > {properties}/"$1"\n',
-                "cmd": (
-                    f'echo "cmd $*" >> {calls}\n'
-                    'if [ "$1 $2 $3 $4" = "settings get secure show_ime_with_hard_keyboard" ]; then\n'
-                    f"    silent=$(cat {state}/silent)\n"
-                    '    if [ "$silent" -gt 0 ]; then\n'
-                    f"        echo $((silent - 1)) > {state}/silent\n"
-                    "        exit 1\n"
-                    "    fi\n"
-                    f"    if [ -f {state}/setting ]; then cat {state}/setting; else echo null; fi\n"
-                    'elif [ "$1 $2 $3 $4 $5" = "settings put secure show_ime_with_hard_keyboard $5" ]; then\n'
-                    + ("    :\n" if refuse else f'    echo "$5" > {state}/setting\n')
-                    + "else\n    exit 2\nfi\n"
-                ),
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
-                (stubs / name).chmod(0o755)
-            env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+            # The stubs are functions of the shell that sources the script: a call costs no process. The
+            # state is in files, because the script calls the stubs in command substitutions.
+            put = f'echo "$5" > {state}/setting'
+            functions = f"""
+getprop() {{
+    if [ -f {properties}/"$1" ]; then
+        IFS= read -r stub_value < {properties}/"$1"
+        printf '%s\\n' "$stub_value"
+    else
+        echo
+    fi
+}}
+setprop() {{ echo "setprop $*" >> {calls}; echo "$2" > {properties}/"$1"; }}
+cmd() {{
+    echo "cmd $*" >> {calls}
+    if [ "$1 $2 $3 $4" = "settings get secure show_ime_with_hard_keyboard" ]; then
+        read -r stub_silent < {state}/silent
+        if [ "$stub_silent" -gt 0 ]; then
+            echo $((stub_silent - 1)) > {state}/silent
+            return 1
+        fi
+        if [ -f {state}/setting ]; then
+            IFS= read -r stub_value < {state}/setting
+            printf '%s\\n' "$stub_value"
+        else
+            echo null
+        fi
+    elif [ "$1 $2 $3 $4 $5" = "settings put secure show_ime_with_hard_keyboard $5" ]; then
+        {":" if refuse else put}
+    else
+        return 2
+    fi
+}}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+. "$1"
+"""
             result = None
             for _ in range(runs):
                 result = subprocess.run(
-                    ["/bin/sh", str(script)], env=env, capture_output=True, text=True
+                    ["/bin/sh", "-c", functions, "sh", str(script)],
+                    env={"PATH": "/usr/bin:/bin"},
+                    capture_output=True,
+                    text=True,
                 )
             assert result is not None
             recorded = calls.read_text().splitlines() if calls.exists() else []
@@ -20262,6 +20300,7 @@ def verify_keyboard_default(android_root: Path) -> None:
     result, recorded, final, marked = run("1")
     if (
         result.returncode != 0
+        or any(line.startswith("sleep") for line in recorded)
         or final != "0"
         or marked != "1"
         or puts(recorded) != ["cmd settings put secure show_ime_with_hard_keyboard 0"]
@@ -20275,6 +20314,7 @@ def verify_keyboard_default(android_root: Path) -> None:
         result, recorded, final, marked = run(stored)
         if (
             result.returncode != 0
+            or any(line.startswith("sleep") for line in recorded)
             or puts(recorded)
             or final != stored
             or marked != "1"
