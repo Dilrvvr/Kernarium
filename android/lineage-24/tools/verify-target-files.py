@@ -410,6 +410,7 @@ REQUIRED_ENTRIES = {
     "VENDOR/etc/selinux/vendor_file_contexts",
     "VENDOR/etc/selinux/vendor_property_contexts",
     "VENDOR/etc/selinux/vendor_sepolicy.cil",
+    "VENDOR/etc/selinux/vendor_service_contexts",
     "VENDOR/etc/ueventd.rc",
     "VENDOR/etc/vintf/compatibility_matrix.xml",
     "VENDOR/etc/vintf/manifest.xml",
@@ -602,6 +603,7 @@ FORBIDDEN_EXECUTABLE_FILENAMES = {
     "snapuserd",
     "socket_vsock_proxy",
     "tombstone_transmit",
+    "trusty_security_vm_launcher",
     "update_engine",
     "update_engine_client",
     "update_verifier",
@@ -4244,6 +4246,25 @@ FINGERPRINT_FILE_CONTEXT = re.compile(
     )
     + rb"\s+u:object_r:hal_fingerprint_default_exec:s0"
 )
+# The sensor's private token service, served by KeyMint's process (overlay/sepolicy/vendor/service_contexts): the
+# label that the policy rules name must be the one its name gets, and no other entry may cover the name.
+FINGERPRINT_TOKENS_SERVICE_NAME = "kernarium.fingerprint.IFingerprintTokens/default"
+FINGERPRINT_TOKENS_SERVICE_CONTEXT = "u:object_r:kernarium_fingerprint_tokens_service:s0"
+
+
+def service_context_labels(contexts: bytes, name: str) -> list[str]:
+    """The labels that the entries of a service_contexts file give to `name`: those of its exact entries and of
+    the entries that end in a wildcard and cover it, in the order of the file. A comment and a blank line carry
+    none."""
+    labels = []
+    for line in contexts.decode("utf-8", errors="replace").splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) < 2:
+            continue
+        pattern = fields[0]
+        if pattern == name or (pattern.endswith("*") and name.startswith(pattern[:-1])):
+            labels.append(fields[1])
+    return labels
 
 
 def overrides_fingerprint_settings(raw: bytes) -> bool:
@@ -4312,6 +4333,15 @@ def check_fingerprint_sensor(archive: zipfile.ZipFile, infos: dict[str, zipfile.
     ):
         fail(
             "vendor_file_contexts does not give the fingerprint HAL its hal_fingerprint_default_exec label"
+        )
+    token_labels = service_context_labels(
+        read_small(archive, infos["VENDOR/etc/selinux/vendor_service_contexts"]),
+        FINGERPRINT_TOKENS_SERVICE_NAME,
+    )
+    if token_labels != [FINGERPRINT_TOKENS_SERVICE_CONTEXT]:
+        fail(
+            f"vendor_service_contexts must label {FINGERPRINT_TOKENS_SERVICE_NAME} "
+            f"{FINGERPRINT_TOKENS_SERVICE_CONTEXT} and no other entry may cover the name: {token_labels}"
         )
 
     # The binary is a program: an AArch64 ELF with content, runnable by its mode in the image's own
@@ -8187,6 +8217,38 @@ FINGERPRINT_PLATFORM_PORT_BINDERS = frozenset(
 )
 FINGERPRINT_KEYMINT_DOMAIN = "hal_keymint_default"
 FINGERPRINT_TOKENS_SERVICE = "kernarium_fingerprint_tokens_service"
+# What the platform's own rules let reach the three: the domains that find the token service (its wildcard finders,
+# besides the two ends), and those that call the binder of KeyMint's process and of the sensor, as compiled for the
+# product. Everything else, above all every application domain not named, stays out; the token service itself
+# limits its callers to the framework's uid as well. A name that ends in a vendor-interface version (a mapping
+# type, platform_app_36) counts as the platform type it maps.
+FINGERPRINT_TOKENS_FINDERS = frozenset(
+    {
+        FINGERPRINT_DOMAIN,
+        FINGERPRINT_KEYMINT_DOMAIN,
+        "atrace",
+        "dumpstate",
+        "shell",
+        "system_app",
+        "traceur_app",
+    }
+)
+FINGERPRINT_KEYMINT_CALLERS = frozenset(
+    {
+        FINGERPRINT_DOMAIN,
+        "credstore",
+        "dumpstate",
+        "hal_identity_default",
+        "hwservicemanager",
+        "keystore",
+        "rkpdapp",
+        "shell",
+        "system_server",
+    }
+)
+FINGERPRINT_SENSOR_CALLERS = frozenset(
+    {"dumpstate", "hwservicemanager", "platform_app", "servicemanager", "system_server"}
+)
 
 
 def check_fingerprint_policy(policies: tuple[bytes, ...]) -> None:
@@ -8233,6 +8295,10 @@ def check_fingerprint_policy(policies: tuple[bytes, ...]) -> None:
         )
     if FINGERPRINT_TOKENS_SERVICE not in sets.members("service_manager_type"):
         fail(f"{FINGERPRINT_TOKENS_SERVICE} is not a service_manager_type")
+
+    def platform_types(names: set[str]) -> set[str]:
+        return {re.sub(r"_\d+$", "", name) for name in names}
+
     for permission, allowed in (("add", {FINGERPRINT_KEYMINT_DOMAIN}), ("find", None)):
         found: set[str] = set()
         for sources, targets, permissions in rules_of("service_manager"):
@@ -8249,14 +8315,30 @@ def check_fingerprint_policy(policies: tuple[bytes, ...]) -> None:
             )
         if allowed is None and FINGERPRINT_DOMAIN not in found:
             fail(f"{FINGERPRINT_DOMAIN} may not {permission} {FINGERPRINT_TOKENS_SERVICE}")
-    if not any(
-        FINGERPRINT_DOMAIN in sources
-        and targets is not None
-        and FINGERPRINT_KEYMINT_DOMAIN in targets
-        and "call" in permissions
-        for sources, targets, permissions in rules_of("binder")
-    ):
+        if allowed is None and platform_types(found) - FINGERPRINT_TOKENS_FINDERS:
+            fail(
+                f"{sorted(platform_types(found) - FINGERPRINT_TOKENS_FINDERS)} may find "
+                f"{FINGERPRINT_TOKENS_SERVICE}: only {sorted(FINGERPRINT_TOKENS_FINDERS)} may"
+            )
+
+    def binder_callers(domain: str) -> set[str]:
+        return {
+            source
+            for sources, targets, permissions in rules_of("binder")
+            if "call" in permissions and targets is not None and domain in targets
+            for source in sources
+        }
+
+    keymint_callers = binder_callers(FINGERPRINT_KEYMINT_DOMAIN)
+    if FINGERPRINT_DOMAIN not in keymint_callers:
         fail(f"{FINGERPRINT_DOMAIN} may not call {FINGERPRINT_KEYMINT_DOMAIN}'s binder")
+    for domain, callers, reviewed in (
+        (FINGERPRINT_KEYMINT_DOMAIN, keymint_callers, FINGERPRINT_KEYMINT_CALLERS),
+        (FINGERPRINT_DOMAIN, binder_callers(FINGERPRINT_DOMAIN), FINGERPRINT_SENSOR_CALLERS),
+    ):
+        unreviewed = platform_types(callers) - reviewed
+        if unreviewed:
+            fail(f"{sorted(unreviewed)} may call {domain}'s binder: only {sorted(reviewed)} may")
 
 
 def check_sms_policy(

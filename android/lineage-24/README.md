@@ -295,7 +295,9 @@ a person's action.
 The private service `kernarium.fingerprint.IFingerprintTokens` of the KeyMint
 process (`p0005`; registered only for these SKUs) verifies the password token of an
 enrolment or lockout reset and mints the token of a scan. The sensor and that
-service answer the framework's uid alone.
+service answer the framework's uid alone; the target-files verifier checks the
+service's label and that only the platform's reviewed domains find it or call the
+binder of either process.
 
 The framework (`p0007`) treats the HAL as hardware that can be slow or gone:
 its lookups and the registration are bounded by a deadline, so a sensor that

@@ -1009,6 +1009,23 @@ def sms_policy_fixture(
         )
     if variant != "fingerprint-no-binder-call":
         vendor += "(allow hal_fingerprint_default hal_keymint_default (binder (call transfer)))\n"
+    # An application domain beside the reviewed principals: it finds the token service, or calls either binder.
+    for app_variant, app_rule in (
+        (
+            "fingerprint-token-service-found-by-an-app",
+            "(allow untrusted_app kernarium_fingerprint_tokens_service (service_manager (find)))\n",
+        ),
+        (
+            "fingerprint-keymint-called-by-an-app",
+            "(allow untrusted_app hal_keymint_default (binder (call transfer)))\n",
+        ),
+        (
+            "fingerprint-sensor-called-by-an-app",
+            "(allow untrusted_app hal_fingerprint_default (binder (call transfer)))\n",
+        ),
+    ):
+        if variant == app_variant:
+            vendor += app_rule
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += (
         "\n".join(
@@ -2706,6 +2723,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             + good_thermal_label
             + good_camera_label
             + good_gamepad_label
+        )
+        # The vendor's service_contexts: an entry of a vendor HAL that the product keeps, and the fingerprint
+        # sensor's private service of KeyMint's process with the label that the policy rules name.
+        good_token_service = (
+            "kernarium.fingerprint.IFingerprintTokens/default"
+            " u:object_r:kernarium_fingerprint_tokens_service:s0\n"
+        )
+        good_service_contexts = (
+            "# The vendor's own services.\n"
+            "gce                                       u:object_r:gce_service:s0\n"
+            + good_token_service
         )
         # The GNSS HAL: declared on every device by one vendor fragment, and started at boot with its
         # class.
@@ -5140,6 +5168,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     good_video_contexts.replace(good_net_setup_label, "")
                     if net_policy_variant == "missing-label"
                     else good_video_contexts,
+                )
+                archive.writestr(
+                    "VENDOR/etc/selinux/vendor_service_contexts", good_service_contexts
                 )
                 archive.writestr(
                     f"VENDOR/etc/vintf/manifest/{video_service}.xml",
@@ -12663,6 +12694,77 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "fingerprint-sensor-cannot-call-keymint",
                 {"sms_policy_variant": "fingerprint-no-binder-call"},
                 "hal_fingerprint_default may not call hal_keymint_default's binder",
+            ),
+            (
+                "fingerprint-token-service-found-by-an-app",
+                {"sms_policy_variant": "fingerprint-token-service-found-by-an-app"},
+                "\\['untrusted_app'\\] may find kernarium_fingerprint_tokens_service: only",
+            ),
+            (
+                "fingerprint-keymint-called-by-an-app",
+                {"sms_policy_variant": "fingerprint-keymint-called-by-an-app"},
+                "\\['untrusted_app'\\] may call hal_keymint_default's binder: only",
+            ),
+            (
+                "fingerprint-sensor-called-by-an-app",
+                {"sms_policy_variant": "fingerprint-sensor-called-by-an-app"},
+                "\\['untrusted_app'\\] may call hal_fingerprint_default's binder: only",
+            ),
+            # The name of the private service and the label that the policy rules name.
+            (
+                "fingerprint-token-service-without-an-entry",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": good_service_contexts.replace(
+                            good_token_service, ""
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-with-another-label",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": good_service_contexts.replace(
+                            "kernarium_fingerprint_tokens_service", "default_android_service"
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-labelled-twice",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": (
+                            good_service_contexts
+                            + good_token_service.replace(
+                                "kernarium_fingerprint_tokens_service", "hal_keymint_service"
+                            )
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-covered-by-a-wildcard",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": (
+                            good_service_contexts
+                            + "kernarium.fingerprint.* u:object_r:default_android_service:s0\n"
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            # The platform's launcher of the Trusty security VM, which the sensor's port rule exempts by name,
+            # is no part of the product.
+            (
+                "trusty-security-vm-launcher",
+                {"extra_entry": "SYSTEM_EXT/bin/trusty_security_vm_launcher"},
+                "unneeded static-layout executable is forbidden",
             ),
             (
                 "sms-vsock-creator-by-name",
