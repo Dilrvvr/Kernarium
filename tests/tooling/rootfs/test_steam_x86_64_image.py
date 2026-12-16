@@ -206,7 +206,9 @@ def built_links() -> dict[str, str]:
     build = (ROOT / PRODUCER / "build.sh").read_text()
     return {
         path: target
-        for target, path in re.findall(r'ln -sfn (\S+) "\$root/(etc/(?:localtime|locale\.conf))"', build)
+        for target, path in re.findall(
+            r'ln -sfn (\S+) "\$root/(etc/(?:localtime|locale\.conf))"', build
+        )
     }
 
 
@@ -311,7 +313,8 @@ def build_image(root: Path) -> None:
         write(root / "usr/share/zoneinfo" / zone, "TZif2\n")
     write(
         root / "usr/share/zoneinfo/tzdata.zi",
-        "# version 2026b\n" + "".join(f"Z {zone} 1 - X\nL {zone} Alias/{n}\n" for n, zone in enumerate(zones)),
+        "# version 2026b\n"
+        + "".join(f"Z {zone} 1 - X\nL {zone} Alias/{n}\n" for n, zone in enumerate(zones)),
     )
     for name in image.USER_VAR:
         (root / "var" / name).mkdir(parents=True, exist_ok=True)
@@ -1503,7 +1506,10 @@ class ImageContract(unittest.TestCase):
         )
         self.assertEqual(
             built_links(),
-            {"etc/localtime": "/run/kernarium/localtime", "etc/locale.conf": "/run/kernarium/locale.conf"},
+            {
+                "etc/localtime": "/run/kernarium/localtime",
+                "etc/locale.conf": "/run/kernarium/locale.conf",
+            },
         )
         for path in (
             "etc/systemd/sleep.conf.d/10-deckarium.conf",
@@ -1599,7 +1605,9 @@ class ImageContract(unittest.TestCase):
         sleeping.unlink()
         self.refused("must not suspend")
 
-    def test_the_keys_and_the_lid_that_would_sleep_do_nothing_and_the_power_key_powers_off(self) -> None:
+    def test_the_keys_and_the_lid_that_would_sleep_do_nothing_and_the_power_key_powers_off(
+        self,
+    ) -> None:
         conf = self.root / "etc/systemd/logind.conf.d/10-deckarium.conf"
         for broken in (
             None,
@@ -2255,7 +2263,9 @@ class SessionLauncher(unittest.TestCase):
         def signal_process(pid: int, start_time: int, number: int) -> bool:
             self.ended.append((pid, start_time, number))
             self.launches_at_signal.append(len(self.started))
-            if not self.leftover_survives and (number == signal.SIGKILL or self.leftover_ends_on_term):
+            if not self.leftover_survives and (
+                number == signal.SIGKILL or self.leftover_ends_on_term
+            ):
                 self.leftover = [one for one in self.leftover if one != (pid, start_time)]
             return True
 
@@ -2682,9 +2692,7 @@ class SessionLauncher(unittest.TestCase):
         directory = proc / str(pid)
         directory.mkdir()
         (directory / "comm").write_text(name + "\n")
-        (directory / "cgroup").write_text(
-            session or (proc / "self/cgroup").read_text()
-        )
+        (directory / "cgroup").write_text(session or (proc / "self/cgroup").read_text())
         zeros = " ".join(["0"] * 17)
         (directory / "stat").write_text(f"{pid} ({name}) S 1 {zeros} {start}\n")
 
@@ -2703,7 +2711,9 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(REAL_CLIENT_PROCESSES(proc), [(103, 77)], "with its start time")
         self.add_process(proc, 104, "steam", session="0::/user.slice/other.scope\n")
         self.assertEqual(
-            REAL_CLIENT_PROCESSES(proc), [(103, 77)], "a Steam of another unit is not this session's"
+            REAL_CLIENT_PROCESSES(proc),
+            [(103, 77)],
+            "a Steam of another unit is not this session's",
         )
         with mock.patch.object(session_launcher.os, "getuid", return_value=os.getuid() + 1):
             self.assertEqual(REAL_CLIENT_PROCESSES(proc), [], "another user's")
@@ -2714,7 +2724,9 @@ class SessionLauncher(unittest.TestCase):
         proc = self.fake_proc()
         self.assertFalse(REAL_EXIT_REQUESTABLE(proc))
         self.add_process(proc, 100, "steamwebhelper")
-        self.assertFalse(REAL_EXIT_REQUESTABLE(proc), "its helper alone is not a client that has shown it")
+        self.assertFalse(
+            REAL_EXIT_REQUESTABLE(proc), "its helper alone is not a client that has shown it"
+        )
         (self.progress / "client-shown").touch()
         self.assertTrue(REAL_EXIT_REQUESTABLE(proc))
         self.add_process(proc, 101, "steamwebhelper", session="0::/user.slice/other.scope\n")
@@ -2728,7 +2740,9 @@ class SessionLauncher(unittest.TestCase):
         proc = self.fake_proc()
         self.add_process(proc, 100, "steam", start=77)
         with (
-            mock.patch.object(session_launcher.os, "pidfd_open", create=True, return_value=900) as opened,
+            mock.patch.object(
+                session_launcher.os, "pidfd_open", create=True, return_value=900
+            ) as opened,
             mock.patch.object(session_launcher.signal, "pidfd_send_signal", create=True) as sent,
             mock.patch.object(session_launcher.os, "close") as closed,
         ):
@@ -2800,10 +2814,10 @@ class SessionLauncher(unittest.TestCase):
         with mock.patch("builtins.print") as printed:
             self.assertEqual(session_launcher.main(), 1)
         self.assertEqual(len(self.commands), 1, "no second client forwards to the one that stays")
-        self.assertTrue(any("did not leave" in str(call.args[0]) for call in printed.call_args_list))
-        self.assertEqual(
-            [number for _, _, number in self.ended], [signal.SIGTERM, signal.SIGKILL]
+        self.assertTrue(
+            any("did not leave" in str(call.args[0]) for call in printed.call_args_list)
         )
+        self.assertEqual([number for _, _, number in self.ended], [signal.SIGTERM, signal.SIGKILL])
 
     def test_taking_the_client_down_after_the_pages_is_not_one_of_the_restarts_it_may_ask_for(
         self,
@@ -2844,7 +2858,12 @@ class SessionLauncher(unittest.TestCase):
         self,
     ) -> None:
         self.runs = [
-            {"visible_after": 1, "polls": 10, "code": -signal.SIGSEGV, "on_poll": {2: self.complete_pages}},
+            {
+                "visible_after": 1,
+                "polls": 10,
+                "code": -signal.SIGSEGV,
+                "on_poll": {2: self.complete_pages},
+            },
             {"visible_after": 1},
         ]
         self.assertEqual(session_launcher.main(), 0)
@@ -2858,7 +2877,9 @@ class SessionLauncher(unittest.TestCase):
         with mock.patch("builtins.print") as printed:
             self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.asked, [], "a request to a client that is not up would start one")
-        self.assertIn((1001, signal.SIGTERM), self.signalled, "after the same bounded time it is stopped")
+        self.assertIn(
+            (1001, signal.SIGTERM), self.signalled, "after the same bounded time it is stopped"
+        )
         self.assertTrue(any("did not exit" in str(call.args[0]) for call in printed.call_args_list))
         self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
 
@@ -2900,7 +2921,9 @@ class SessionLauncher(unittest.TestCase):
             self.assertTrue(session_launcher.first_start_done(self.directory))
         self.assertFalse(session_launcher.first_start_done(self.directory))
 
-    def test_a_record_that_cannot_be_written_is_tried_again_and_the_pages_are_not_shown_again(self) -> None:
+    def test_a_record_that_cannot_be_written_is_tried_again_and_the_pages_are_not_shown_again(
+        self,
+    ) -> None:
         self.runs = [
             {"polls": 3, "code": 42, "on_poll": {1: self.complete_pages}},
             {"visible_after": 1, "polls": 24, "code": 0},
@@ -3756,7 +3779,9 @@ class SessionLauncher(unittest.TestCase):
             with self.subTest(code=code):
                 self.crash_marker.unlink(missing_ok=True)
                 self.runs = [{"code": code, "on_poll": {1: self.crash_marker.touch}}]
-                self.assertEqual(session_launcher.main(), code or 1, "never a clean end on a blank screen")
+                self.assertEqual(
+                    session_launcher.main(), code or 1, "never a clean end on a blank screen"
+                )
                 self.assertTrue(self.crash_marker.exists())
 
     def test_stop_after_the_client_crashed_preserves_its_marker(self) -> None:
@@ -7350,18 +7375,24 @@ class DiskGrowth(unittest.TestCase):
         self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
         self.bind_var = self.enterContext(
             mock.patch.object(
-                storage, "bind_user_var", side_effect=lambda *a, **k: self.order.append("bind_user_var")
+                storage,
+                "bind_user_var",
+                side_effect=lambda *a, **k: self.order.append("bind_user_var"),
             )
         )
         self.bind_homes = self.enterContext(
             mock.patch.object(
-                storage, "bind_persistent", side_effect=lambda *a, **k: self.order.append("bind_persistent")
+                storage,
+                "bind_persistent",
+                side_effect=lambda *a, **k: self.order.append("bind_persistent"),
             )
         )
         self.order: list[str] = []
         self.system = self.enterContext(
             mock.patch.object(
-                storage, "prepare_system", side_effect=lambda *a, **k: self.order.append("prepare_system")
+                storage,
+                "prepare_system",
+                side_effect=lambda *a, **k: self.order.append("prepare_system"),
             )
         )
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
@@ -7530,7 +7561,9 @@ class DiskGrowth(unittest.TestCase):
                 )
                 self.system.assert_called_once()
 
-    def test_a_disk_with_no_room_even_after_growth_is_said_to_be_full_and_nothing_is_erased(self) -> None:
+    def test_a_disk_with_no_room_even_after_growth_is_said_to_be_full_and_nothing_is_erased(
+        self,
+    ) -> None:
         for staged in (storage.LAYOUT_RECORD + ".new", storage.LAYOUT_FILE + ".new"):
             with self.subTest(refused=staged):
                 self.commands.clear()
@@ -7567,7 +7600,9 @@ class DiskGrowth(unittest.TestCase):
             self.marks(), ["DECKARIUM disk-growth unchanged", "DECKARIUM stage game-disk-ready"]
         )
 
-    def test_a_newer_reader_record_beside_a_bare_3_is_refused_before_anything_is_written(self) -> None:
+    def test_a_newer_reader_record_beside_a_bare_3_is_refused_before_anything_is_written(
+        self,
+    ) -> None:
         self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
         newer = storage.layout_text(storage.CURRENT_BREAKING_LAYOUT + 1, 0)
         self.record.write_text(newer)
@@ -7581,7 +7616,9 @@ class DiskGrowth(unittest.TestCase):
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
         self.system.assert_not_called()
 
-    def test_an_accepted_boot_prepares_the_system_settings_before_it_binds_and_says_ready(self) -> None:
+    def test_an_accepted_boot_prepares_the_system_settings_before_it_binds_and_says_ready(
+        self,
+    ) -> None:
         storage.prepare()
         self.system.assert_called_once_with(self.data)
         self.assertEqual(

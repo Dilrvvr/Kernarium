@@ -303,7 +303,9 @@ class SystemSettings(unittest.TestCase):
             os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
         )
 
-    def test_a_read_that_failed_is_not_a_choice_and_nothing_is_applied_or_remembered_for_it(self) -> None:
+    def test_a_read_that_failed_is_not_a_choice_and_nothing_is_applied_or_remembered_for_it(
+        self,
+    ) -> None:
         system.store_zone("Europe/Berlin", self.state, self.zones)
         made = []
         real = system.apply
@@ -318,12 +320,16 @@ class SystemSettings(unittest.TestCase):
             mock.patch("builtins.print") as printed,
         ):
             system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
-        self.assertEqual(made, [("Europe/Berlin", "en_US.UTF-8")], "the default was never installed")
+        self.assertEqual(
+            made, [("Europe/Berlin", "en_US.UTF-8")], "the default was never installed"
+        )
         said = [call.args[0] for call in printed.call_args_list]
         self.assertEqual(sum("were not set" in text for text in said), 1)
         self.assertEqual(said[-1], "Kernarium: time zone Europe/Berlin, locale en_US.UTF-8")
 
-    def test_a_choice_that_cannot_be_used_is_still_taken_for_the_default_and_a_read_error_is_not(self) -> None:
+    def test_a_choice_that_cannot_be_used_is_still_taken_for_the_default_and_a_read_error_is_not(
+        self,
+    ) -> None:
         (self.state / "timezone").symlink_to("/etc/hosts")
         self.assertEqual(system.choices(self.state), (None, None), "a link, and an absent file")
         with self.fail_reads_after(0), self.assertRaises(OSError):
