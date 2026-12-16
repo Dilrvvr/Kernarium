@@ -1145,6 +1145,31 @@ void testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos()
             require(camera.wire.pixel_array_width >= photo.width && camera.wire.pixel_array_height >= photo.height &&
                         camera.wire.pixel_array_width % 2 == 0 && camera.wire.pixel_array_height % 2 == 0,
                     "no photo is larger than the array it is taken from, and the array is even");
+
+    // The video is taken from the array too: a video wider than any photo widens the array, and a camera with no photo at all
+    // is fitted to its video.
+    CameraInfo small = tabletCamera();
+    small.identifier = "plain-small-photos";
+    small.position = CameraPosition::front;
+    small.captureFormats.clear();
+    small.stillSizes = {{4032, 3024}, {1600, 1200}};
+    small.pixelArrayWidth = 4032;
+    small.pixelArrayHeight = 3024;
+    CameraInfo none = small;
+    none.identifier = "plain-no-photos";
+    none.stillSizes.clear();
+    const auto smallFront = arrangeCameras(std::vector<CameraInfo> {small}, {}, "plain", CalibrationStore(), {});
+    const auto noPhotos = arrangeCameras(std::vector<CameraInfo> {none}, {}, "plain", CalibrationStore(), {});
+    require(smallFront.size() == 1 && smallFront[0].jpegSizes == std::vector<CameraStillSize>({{1600, 1200}}) && !smallFront[0].video.empty(),
+            "a front camera whose photos are smaller than its video");
+    require(noPhotos.size() == 1 && noPhotos[0].jpegSizes.empty() && !noPhotos[0].video.empty(), "and one that has no photo");
+    for (const auto& camera : {smallFront[0], noPhotos[0]}) {
+        for (const auto& mode : camera.video)
+            require(camera.wire.pixel_array_width >= mode.width && camera.wire.pixel_array_height >= mode.height,
+                    "no video size is larger than the array it is taken from");
+        require(camera.wire.pixel_array_width == 1920 && camera.wire.pixel_array_height == 1440,
+                "the array is as wide as the widest video, in the sensor's own shape");
+    }
 }
 
 // Decision 3, concurrency is unchanged from before the limit. Whether a camera keeps it is decided on the formats as
