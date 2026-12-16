@@ -210,6 +210,15 @@ std::vector<std::string> readKernelCommandLine(
 	const std::filesystem::path &path,
 	std::span<const std::string_view> launcherPrefixes);
 
+/* The guest property the Android colour test launcher sets (its
+ * `--wide-colour-boot-arg`) to turn the guest's wide-colour configuration on
+ * for a boot. It is for the lab and the tests alone: no product launcher, no
+ * application and no release's command line sets it, so every product
+ * launcher and the application runtime list it among the prefixes a release
+ * may not carry. */
+inline constexpr std::string_view wideColourPrefix{
+	"androidboot.kernarium.wide_colour="};
+
 /* The kernel argument that gives the guest its display density. Android init
  * imports it as ro.boot.lcd_density and the product's vendor init copies it to
  * ro.sf.lcd_density, so every launcher sets it and a release's command line

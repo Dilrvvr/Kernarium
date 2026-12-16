@@ -95,3 +95,15 @@ uml_add_tooling_test(
     LABELS gpu;webgl
     TIMEOUT 240
 )
+
+# The colour lab switches (the guest's wide-colour argument, the display's
+# colour test options) reach no application a user can start: the runtime
+# reserves the argument and the product trees name none of them.
+uml_add_tooling_test(
+    NAME product-colour-lab-unreachable
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_product_colour_lab.py
+        ${PROJECT_SOURCE_DIR}
+    LABELS gpu;kernarium
+    TIMEOUT 60
+)

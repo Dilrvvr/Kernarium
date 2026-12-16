@@ -1230,6 +1230,35 @@ void testSafeModeArgument(const fs::path &directory)
 					 std::string{android::bootDevicesArgument}});
 }
 
+/* The wide-colour switch is the colour test launcher's alone: a launcher or an
+ * application runtime that reserves the prefix refuses a release's command
+ * line that names the property in any form, and takes one that does not. The
+ * name is the property the image's init reads (ro.boot.kernarium.wide_colour). */
+void testWideColourIsReserved(const fs::path &directory)
+{
+	require(android::wideColourPrefix ==
+		std::string_view{"androidboot.kernarium.wide_colour="});
+	constexpr std::array<std::string_view, 2> launcherPrefixes{
+		"androidboot.kernarium.adb_auth=", android::wideColourPrefix};
+	const auto path = directory / "wide-colour-command-line.txt";
+	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
+	for (const char *bad : {"androidboot.kernarium.wide_colour=1",
+				"androidboot.kernarium.wide_colour=0",
+				"androidboot.kernarium.wide_colour=",
+				"androidboot.kernarium.wide_colour",
+				"\"androidboot.kernarium.wide_colour=1\""}) {
+		writeText(path, std::string{"quiet "} + bad + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
+	writeText(path, "quiet androidboot.kernarium.high_refresh=1 wide_colour=1" + devices);
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", "androidboot.kernarium.high_refresh=1",
+					 "wide_colour=1",
+					 std::string{android::bootDevicesArgument}});
+}
+
 /* The screen's shape is the host's to state at boot: a release cannot set it,
  * and a recovery boot carries none. */
 void testDisplayEdgesArgument(const fs::path &directory)
@@ -1697,6 +1726,7 @@ int main(int argc, char *argv[])
 	testStorageIsExact(fixture, fresh("exact"));
 	testLcdDensity(fresh("density"));
 	testSafeModeArgument(fresh("safe-mode"));
+	testWideColourIsReserved(fresh("wide-colour"));
 	testDisplayEdgesArgument(fresh("display-edges"));
 	testHwTimeoutMultiplier(fresh("multiplier"));
 	testSerialNumber(fresh("serial"));

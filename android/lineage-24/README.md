@@ -201,7 +201,9 @@ only layers encoded as the screen's output is, and states each frame's colour
 space and HDR metadata to the host. Without the argument, colour handling is
 stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
-(`tests/integration/android/run_android_colour_policy.py`).
+(`tests/integration/android/run_android_colour_policy.py`), the application
+runtime reserves it so a release command-line file cannot set it, and
+`product-colour-lab-unreachable` checks the product trees.
 
 ### Display edges
 
