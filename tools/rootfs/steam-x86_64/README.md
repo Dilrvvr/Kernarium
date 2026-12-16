@@ -151,7 +151,11 @@ bind these three files through the release manifest.
 Canonical licence identifiers or expressions appear in `licences`, with
 multiple declarations separated by semicolons. For pacman rows these come from
 the `License` fields of the package database, as SPDX identifiers the reviewed
-list in `licences.py` accepts. A blank licence name means catalogue review is
+list in `licences.py` accepts, and only where the notice holds the evidence:
+an identifier whose text names no holder (MIT, the BSD licences, ISC and the
+like) needs a licence file of the package with a copyright statement, any other
+identifier needs its SPDX text in the notice, and each `WITH` exception needs
+its SPDX exception text. A blank licence name means catalogue review is
 pending and the row still names its original notice digest; the manifest lists
 the pending packages. In build output the three inventories are in `common/`
 with the same basenames. An accepted release has an empty pending licence list.

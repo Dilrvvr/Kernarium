@@ -76,6 +76,35 @@ CANONICAL_EXCEPTIONS = frozenset("""
 Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
 GCC-exception-3.1 LLVM-exception Linux-syscall-note PCRE2-exception
 """.split())
+# The vocabulary of the earlier Debian images' notices. A machine-readable Debian copyright is read with it,
+# so a row of an accepted release keeps the terms it was accepted with when the Arch vocabulary grows.
+DEBIAN_NAMES = frozenset("""
+0BSD AFL-2.0 AFL-2.1 Apache-1.1 Apache-2.0 Artistic-1.0 Artistic-2.0
+BSD-1-Clause BSD-2-Clause BSD-3-Clause BSD-3-Clause-Attribution
+BSD-3-Clause-Clear BSD-4-Clause BSL-1.0 CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0
+CC-BY-SA-4.0 CC0-1.0 CDDL-1.0 curl FTL GFDL-1.1-only GFDL-1.1-or-later
+GFDL-1.2-only GFDL-1.2-or-later GFDL-1.3-only GFDL-1.3-or-later GPL-1.0-only
+GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later
+ISC LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only
+LGPL-3.0-or-later MIT MIT-0 MIT-CMU MPL-1.1 MPL-2.0 OFL-1.1 OLDAP-2.8
+PSF-2.0 TCL Unicode-DFS-2016 Unicode-3.0 Unlicense X11 Zlib ZPL-2.1
+""".split())
+DEBIAN_EXCEPTIONS = frozenset("""
+Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
+LLVM-exception Linux-syscall-note
+""".split())
+# Identifiers whose reviewed text is a template that names no holder: the licence stands on the notice of the
+# package's own licence file, which has to carry a copyright statement. The standard text of the others
+# (the GNU licences, the Mozilla licences, Apache-2.0, CC0-1.0 ...) is complete as the licences package ships it.
+ATTRIBUTION_NAMES = frozenset("""
+0BSD AFL-2.0 AFL-2.1 Apache-1.1 BSD-1-Clause BSD-2-Clause BSD-2-Clause-Darwin BSD-2-Clause-Patent BSD-3-Clause
+BSD-3-Clause-Attribution BSD-3-Clause-Clear BSD-3-Clause-Modification BSD-4-Clause BSD-4-Clause-UC BSL-1.0
+CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0 CC-BY-SA-4.0 curl FSFAP FSFULLR FTL HPND HPND-doc HPND-doc-sell
+HPND-sell-variant ICU IJG ISC libpng-2.0 libtiff MIT MIT-0 MIT-CMU MIT-open-group NAIST-2003 NTP OFL-1.1
+OLDAP-2.8 OpenSSL PSF-2.0 SGI-B-2.0 SISSL Sleepycat SMLNJ TCL Unicode-3.0 Unicode-DFS-2016 X11
+X11-distribute-modifications-variant Zlib ZPL-2.1
+""".split())
+COPYRIGHT_STATEMENT = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
 
 
 def digest(data: bytes) -> str:
@@ -211,7 +240,8 @@ def write_packages(root: Path, output: Path) -> None:
     output.write_text(PACKAGE_HEADER + "\n" + "".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
 
 
-def canonical_expression(value: str) -> str:
+def canonical_expression(value: str, names: frozenset[str] = CANONICAL_NAMES,
+                         exceptions: frozenset[str] = CANONICAL_EXCEPTIONS) -> str:
     tokens = re.findall(r"[()]|[^\s()]+", value)
     result = []
     depth = 0
@@ -220,11 +250,11 @@ def canonical_expression(value: str) -> str:
         operator = token.upper()
         if state == "term" and token == "(":
             depth += 1
-        elif state == "term" and token in CANONICAL_NAMES:
+        elif state == "term" and token in names:
             state = "after-name"
         elif state == "after-name" and operator == "WITH":
             state, token = "exception", operator
-        elif state == "exception" and token in CANONICAL_EXCEPTIONS:
+        elif state == "exception" and token in exceptions:
             state = "after-term"
         elif state in ("after-name", "after-term") and token == ")" and depth:
             state, depth = "after-term", depth - 1
@@ -249,25 +279,65 @@ def identifiers(expression: str) -> set[str]:
     return names
 
 
-def declared_names(data: bytes) -> str:
-    """Canonical terms of a notice that begins with the package's declared licence, empty if they are not all
-    reviewed identifiers or the notice lacks the text of one of them."""
+def notice_pieces(text: str) -> list[tuple[str, str, str]]:
+    """The labelled pieces after the declared-licence line of an Arch notice, as (kind, label, text) with
+    the kind `file`, `spdx` or `exception`."""
+    pieces: list[list] = []
+    for line in text.split("\n")[1:]:
+        for kind, marker in (("file", FILE_PIECE), ("spdx", SPDX_PIECE), ("exception", EXCEPTION_PIECE)):
+            if line.startswith(marker) and line.endswith(" =="):
+                pieces.append([kind, line[len(marker):-3], []])
+                break
+        else:
+            if pieces:
+                pieces[-1][2].append(line)
+    return [(kind, label, "\n".join(body)) for kind, label, body in pieces]
+
+
+def declared_evidence(data: bytes) -> tuple[str, list[str]]:
+    """The canonical terms an Arch notice declares and what it lacks of the evidence they stand on.
+
+    A package's terms are recorded as reviewed SPDX terms only when nothing is missing: every term is a
+    reviewed identifier; an identifier whose text is a template without a holder (ATTRIBUTION_NAMES) has a
+    licence file of the package that carries a copyright statement; any other identifier has its SPDX text in
+    the notice; and every exception of a WITH clause has its SPDX exception text. Otherwise the package is
+    pending, and the list says what to supply.
+    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return ""
-    first, _, rest = text.partition("\n")
+        return "", ["the notice is not UTF-8 text"]
+    first = text.partition("\n")[0]
     elements = [element.strip() for element in first.removeprefix(DECLARED).split(";")]
     names = [canonical_expression(element) for element in elements]
     if "" in names:
-        return ""
-    texts = {line.removeprefix(SPDX_PIECE).removesuffix(" ==") for line in rest.split("\n")
-             if line.startswith(SPDX_PIECE)}
-    has_file = any(line.startswith(FILE_PIECE) for line in rest.split("\n"))
+        bad = "; ".join(element for element, name in zip(elements, names, strict=True) if not name)
+        return "", [f"declared term is not a reviewed SPDX expression: {bad}"]
+    pieces = notice_pieces(text)
+    texts = {label for kind, label, _ in pieces if kind == "spdx"}
+    exceptions = {label for kind, label, _ in pieces if kind == "exception"}
+    files = [body for kind, _, body in pieces if kind == "file"]
+    attributed = any(COPYRIGHT_STATEMENT.search(body) for body in files)
+    missing = set()
     for element in elements:
-        if not has_file and not identifiers(element) <= texts:
-            return ""
-    return "; ".join(sorted(set(names)))
+        for name in sorted(identifiers(element)):
+            if name in ATTRIBUTION_NAMES:
+                if not attributed:
+                    missing.add(f"{name}: no licence file of the package with a copyright statement"
+                                + ("" if files else " (the package installs no licence file)"))
+            elif name not in texts:
+                missing.add(f"{name}: no SPDX text in the image")
+        for exception in re.findall(r"\bWITH\s+(\S+)", element):
+            if exception not in exceptions:
+                missing.add(f"exception {exception}: no SPDX exception text in the image")
+    return "; ".join(sorted(set(names))), sorted(missing)
+
+
+def declared_names(data: bytes) -> str:
+    """Canonical terms of a notice that begins with the package's declared licence, empty if a term is not a
+    reviewed identifier or the notice lacks the evidence for one (see declared_evidence)."""
+    names, missing = declared_evidence(data)
+    return "" if missing else names
 
 
 def licence_names(data: bytes) -> str:
@@ -284,7 +354,7 @@ def licence_names(data: bytes) -> str:
     if not format_field or not DEP5.fullmatch(format_field[1]):
         return ""
     declared = re.findall(r"^License:[ \t]*([^\n]*)$", text, re.M)
-    names = {canonical_expression(value) for value in declared}
+    names = {canonical_expression(value, DEBIAN_NAMES, DEBIAN_EXCEPTIONS) for value in declared}
     return "; ".join(sorted(names)) if "" not in names else ""
 
 

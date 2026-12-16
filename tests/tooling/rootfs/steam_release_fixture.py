@@ -315,10 +315,10 @@ class Fixture:
 
     @staticmethod
     def package_notice(name: str, terms: str) -> bytes:
-        """The notice an Arch package leaves: its declared licence and its licence file's text."""
+        """The notice an Arch package leaves: its declared licence and a licence file that names a holder."""
         return (
             f"Declared licence: {terms}\n== package file usr/share/licenses/{name}/LICENSE ==\n"
-            f"Fixture notice for {name}\n"
+            f"Copyright (c) Fixture holder\nFixture notice for {name}\n"
         ).encode()
 
     def make_candidate(

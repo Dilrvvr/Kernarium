@@ -5024,40 +5024,92 @@ class Licences(unittest.TestCase):
     def notice(self, text: str) -> bytes:
         return text.encode()
 
+    HOLDER = (
+        "== package file usr/share/licenses/x/COPYING ==\nCopyright (c) 2024 The Holder\nterms\n"
+    )
+    UNSIGNED = "== package file usr/share/licenses/x/COPYING ==\nterms; copy; without\n"
+
+    @staticmethod
+    def spdx(*names: str) -> str:
+        return "".join(f"== SPDX text {name} ==\n{name} text\n" for name in names)
+
+    @staticmethod
+    def exceptions(*names: str) -> str:
+        return "".join(f"== SPDX exception text {name} ==\n{name} text\n" for name in names)
+
     def test_licences_come_from_the_declared_terms_of_an_arch_notice(self) -> None:
-        piece = "== package file usr/share/licenses/x/COPYING ==\nterms\n"
-        spdx = "== SPDX text MIT ==\nMIT text\n"
+        holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions
+        # Every reviewed identifier of the table has its evidence, so a row that fails does so for its terms.
+        everything = (
+            holder
+            + spdx("MIT", "ISC", "Zlib", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-or-later")
+            + exceptions("GCC-exception-3.1", "LLVM-exception", "Linux-syscall-note")
+        )
         for declared, rest, expected in (
-            ("GPL-3.0-or-later", piece, "GPL-3.0-or-later"),
-            ("MIT", spdx, "MIT"),
-            ("MIT", "", ""),  # the notice has no text of the identifier and no file of the package
-            ("MIT", "== SPDX text ISC ==\ntext\n", ""),
-            ("MIT; ISC", spdx, ""),
-            ("MIT; ISC", piece, "ISC; MIT"),
-            ("ISC; ISC; MIT", piece, "ISC; MIT"),
-            ("GPL-2.0-or-later or MIT", piece, "GPL-2.0-or-later OR MIT"),
-            ("(MIT OR ISC) and Zlib", piece, "(MIT OR ISC) AND Zlib"),
-            ("GPL-2.0-only WITH GCC-exception-3.1", piece, "GPL-2.0-only WITH GCC-exception-3.1"),
-            ("GPL-2.0-only with LLVM-exception", piece, "GPL-2.0-only WITH LLVM-exception"),
-            ("GPL-2.0-only WITH Made-Up-exception", piece, ""),
-            ("GPL3", piece, ""),
-            ("GPL", piece, ""),
-            ("custom:Redistribution", piece, ""),
-            ("custom", piece, ""),
-            ("LicenseRef-custom", piece, ""),
-            ("unknown", piece, ""),
-            ("MIT AND", piece, ""),
-            ("MIT OR (ISC", piece, ""),
-            ("MIT ISC", piece, ""),
-            ("(MIT", piece, ""),
-            ("MIT)", piece, ""),
-            ("MIT) AND (MIT", piece, ""),
-            ("(MIT OR ISC) WITH LLVM-exception", piece, ""),
-            ("GPL-2.0-only WITH LLVM-exception WITH Linux-syscall-note", piece, ""),
-            ("GPL-2.0-only WITH (LLVM-exception)", piece, ""),
-            ("WITH MIT", piece, ""),
-            ("none declared", piece, ""),
-            ("", piece, ""),
+            ("GPL-3.0-or-later", spdx("GPL-3.0-or-later"), "GPL-3.0-or-later"),
+            ("GPL-3.0-or-later", self.UNSIGNED + spdx("GPL-3.0-or-later"), "GPL-3.0-or-later"),
+            ("MIT", holder, "MIT"),
+            ("MIT", holder + spdx("MIT"), "MIT"),
+            ("MIT; ISC", holder, "ISC; MIT"),
+            ("ISC; ISC; MIT", holder, "ISC; MIT"),
+            (
+                "GPL-2.0-or-later or MIT",
+                holder + spdx("GPL-2.0-or-later"),
+                "GPL-2.0-or-later OR MIT",
+            ),
+            ("(MIT OR ISC) and Zlib", holder, "(MIT OR ISC) AND Zlib"),
+            (
+                "GPL-2.0-only WITH GCC-exception-3.1",
+                spdx("GPL-2.0-only") + exceptions("GCC-exception-3.1"),
+                "GPL-2.0-only WITH GCC-exception-3.1",
+            ),
+            (
+                "GPL-2.0-only with LLVM-exception",
+                spdx("GPL-2.0-only") + exceptions("LLVM-exception"),
+                "GPL-2.0-only WITH LLVM-exception",
+            ),
+            # A licence whose text is a template without a holder needs a package file with a copyright
+            # statement; the SPDX text alone and a file without one do not settle it.
+            ("MIT", "", ""),
+            ("MIT", spdx("MIT"), ""),
+            ("MIT", self.UNSIGNED, ""),
+            ("MIT", self.UNSIGNED + spdx("MIT"), ""),
+            ("MIT", holder.replace("Copyright (c)", "Licence"), ""),
+            ("MIT", spdx("ISC"), ""),
+            ("MIT; ISC", spdx("MIT", "ISC"), ""),
+            # Any other licence stands on its own SPDX text, never on a package file.
+            ("GPL-3.0-or-later", holder, ""),
+            ("GPL-3.0-or-later", spdx("GPL-2.0-or-later"), ""),
+            ("GPL-2.0-or-later OR MIT", holder, ""),
+            ("GPL-2.0-or-later OR MIT", spdx("GPL-2.0-or-later"), ""),
+            # An exception stands on its own SPDX exception text.
+            ("GPL-2.0-only WITH GCC-exception-3.1", spdx("GPL-2.0-only"), ""),
+            ("GPL-2.0-only WITH GCC-exception-3.1", exceptions("GCC-exception-3.1"), ""),
+            ("GPL-2.0-only WITH GCC-exception-3.1", holder + spdx("GPL-2.0-only"), ""),
+            (
+                "GPL-2.0-only WITH GCC-exception-3.1",
+                spdx("GPL-2.0-only") + exceptions("LLVM-exception"),
+                "",
+            ),
+            ("GPL-2.0-only WITH Made-Up-exception", everything, ""),
+            ("GPL3", everything, ""),
+            ("GPL", everything, ""),
+            ("custom:Redistribution", everything, ""),
+            ("custom", everything, ""),
+            ("LicenseRef-custom", everything, ""),
+            ("unknown", everything, ""),
+            ("MIT AND", everything, ""),
+            ("MIT OR (ISC", everything, ""),
+            ("MIT ISC", everything, ""),
+            ("(MIT", everything, ""),
+            ("MIT)", everything, ""),
+            ("MIT) AND (MIT", everything, ""),
+            ("(MIT OR ISC) WITH LLVM-exception", everything, ""),
+            ("GPL-2.0-only WITH LLVM-exception WITH Linux-syscall-note", everything, ""),
+            ("GPL-2.0-only WITH (LLVM-exception)", everything, ""),
+            ("WITH MIT", everything, ""),
+            ("none declared", everything, ""),
+            ("", everything, ""),
         ):
             with self.subTest(declared=declared, rest=rest):
                 self.assertEqual(
@@ -5067,6 +5119,68 @@ class Licences(unittest.TestCase):
         self.assertEqual(licences.licence_names(b"Declared licence: MIT\n\xff\xfe"), "")
         self.assertEqual(
             licences.licence_names(b"Declared licence: MIT\xff\n== package file x ==\n"), ""
+        )
+
+    def test_a_copyright_statement_is_a_notice_with_the_word_a_symbol_or_the_sign(self) -> None:
+        for statement in (
+            "Copyright 2024 A",
+            "COPYRIGHT A",
+            "(C) 2024 A",
+            "(c) A",
+            "\u00a9 2024 A",
+        ):
+            with self.subTest(statement=statement):
+                notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "ISC")
+        for statement in ("The terms follow.", "Permission is granted", "c) is not a symbol"):
+            with self.subTest(statement=statement):
+                notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "")
+
+    def test_a_package_that_lacks_evidence_says_what_is_missing(self) -> None:
+        holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions
+
+        def lacks(declared: str, rest: str = "") -> list[str]:
+            return licences.declared_evidence(f"Declared licence: {declared}\n{rest}".encode())[1]
+
+        self.assertEqual(lacks("MIT", holder), [])
+        self.assertEqual(
+            lacks(
+                "MIT",
+                "The package installs no licence file and the image carries no SPDX text for it.\n",
+            ),
+            [
+                "MIT: no licence file of the package with a copyright statement"
+                " (the package installs no licence file)"
+            ],
+        )
+        self.assertEqual(
+            lacks("MIT", self.UNSIGNED),
+            ["MIT: no licence file of the package with a copyright statement"],
+        )
+        self.assertEqual(
+            lacks("GPL-2.0-only WITH GCC-exception-3.1 AND ISC", spdx("ISC")),
+            [
+                "GPL-2.0-only: no SPDX text in the image",
+                "ISC: no licence file of the package with a copyright statement"
+                " (the package installs no licence file)",
+                "exception GCC-exception-3.1: no SPDX exception text in the image",
+            ],
+        )
+        self.assertEqual(
+            lacks("GPL3", holder + spdx("GPL3")),
+            ["declared term is not a reviewed SPDX expression: GPL3"],
+        )
+        self.assertEqual(
+            lacks(
+                "GPL-2.0-only WITH GCC-exception-3.1",
+                spdx("GPL-2.0-only") + exceptions("GCC-exception-3.1"),
+            ),
+            [],
+        )
+        self.assertEqual(
+            licences.declared_evidence(b"Declared licence: MIT\n\xff")[1],
+            ["the notice is not UTF-8 text"],
         )
 
     def test_a_notice_that_does_not_begin_with_the_declared_licence_is_no_arch_notice(self) -> None:
@@ -5107,6 +5221,25 @@ class Licences(unittest.TestCase):
         self.assertEqual(
             licences.licence_names((self.DEP5 + "\nLicense: MIT\n").encode() + b"\xff"), ""
         )
+
+    def test_a_debian_copyright_is_read_with_the_vocabulary_it_was_accepted_with(self) -> None:
+        # The earlier releases' rows keep their terms when the Arch vocabulary grows: an identifier the
+        # Debian reading never knew stays unreviewed there.
+        self.assertLess(licences.DEBIAN_NAMES, licences.CANONICAL_NAMES)
+        self.assertLessEqual(licences.DEBIAN_EXCEPTIONS, licences.CANONICAL_EXCEPTIONS)
+        for name in sorted(licences.CANONICAL_NAMES - licences.DEBIAN_NAMES):
+            with self.subTest(name=name):
+                notice = self.DEP5 + f"\nLicense: {name}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "")
+        for exception in sorted(licences.CANONICAL_EXCEPTIONS - licences.DEBIAN_EXCEPTIONS):
+            with self.subTest(exception=exception):
+                notice = self.DEP5 + f"\nLicense: GPL-2.0-only WITH {exception}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "")
+        for name in sorted(licences.DEBIAN_NAMES):
+            with self.subTest(name=name):
+                notice = self.DEP5 + f"\nLicense: {name}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), name)
+        self.assertEqual(licences.licence_names((self.DEP5 + "\nLicense: ICU\n").encode()), "")
 
     def package(self, name: str) -> licences.Installed:
         (found,) = [item for item in licences.installed_database(self.root) if item.name == name]
@@ -5223,10 +5356,17 @@ class Licences(unittest.TestCase):
         notice = licences.package_notice(self.root, self.package("gcc-libs"))
         self.assertEqual(licences.licence_names(notice), "GPL-2.0-only WITH GCC-exception-3.1")
         (self.root / "usr/share/licenses/spdx/exceptions/GCC-exception-3.1.txt").unlink()
-        # The terms still stand: what the image lacks is the exception's text, which is not required.
+        # Without the exception's text the terms are not settled: the package is pending.
         notice = licences.package_notice(self.root, self.package("gcc-libs"))
         self.assertNotIn(b"exception text", notice)
-        self.assertEqual(licences.licence_names(notice), "GPL-2.0-only WITH GCC-exception-3.1")
+        self.assertEqual(licences.licence_names(notice), "")
+        self.assertEqual(
+            licences.declared_evidence(notice),
+            (
+                "GPL-2.0-only WITH GCC-exception-3.1",
+                ["exception GCC-exception-3.1: no SPDX exception text in the image"],
+            ),
+        )
 
     def test_a_declared_licence_is_never_read_as_a_path(self) -> None:
         write(self.root / "etc/secret", "not a licence\n")
@@ -5709,6 +5849,7 @@ class Licences(unittest.TestCase):
 
     def test_a_candidate_inventory_with_reviewed_terms_has_nothing_pending(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
+        write(self.root / "usr/share/licenses/gap/LICENSE", "Copyright (c) Gap\nterms\n")
         write_package(
             self.root,
             "gap",
@@ -5717,8 +5858,8 @@ class Licences(unittest.TestCase):
             licences=("MIT",),
             architecture="any",
         )
-        write_package(self.root, "licenses", "20240101-1", [], licences=("Zlib",))
-        write(self.root / "usr/share/licenses/spdx/Zlib.txt", "Zlib text\n")
+        write_package(self.root, "licenses", "20240101-1", [], licences=("MPL-2.0",))
+        write(self.root / "usr/share/licenses/spdx/MPL-2.0.txt", "MPL text\n")
         licences.write_packages(self.root, self.packages)
         result = self.run_inventory()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -5727,6 +5868,14 @@ class Licences(unittest.TestCase):
             {"pending_licences": []},
         )
         self.assertIn("3/3 (0 pending: none)", result.stdout)
+        # The same declared terms, without a holder in the package's licence file, are pending.
+        write(self.root / "usr/share/licenses/gap/LICENSE", "terms\n")
+        result = self.run_inventory()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads((self.root / "candidate-manifest.json").read_text()),
+            {"pending_licences": ["gap"]},
+        )
 
     def test_a_candidate_inventory_of_another_package_set_fails_with_its_reason(self) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
