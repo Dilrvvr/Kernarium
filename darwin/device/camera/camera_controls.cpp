@@ -248,6 +248,11 @@ void CameraControls::store(ControlValues& values, std::uint32_t id, std::int64_t
         if (automatic != scalars.end() && automatic->second == 0) ++scalars[id];
         return;
     }
+    if (id == UML_V4L2_CID_AUTO_FOCUS_STOP) {
+        // A press ends the scan that is under way, whether FOCUS_AUTO is on or not.
+        ++scalars[id];
+        return;
+    }
     scalars[id] = value;
     switch (id) {
     case UML_V4L2_CID_FOCUS_ABSOLUTE: ++values.focusDistanceWrites; break;
@@ -309,7 +314,7 @@ std::int64_t CameraControls::read(const ControlValues& values, std::uint32_t id,
         default: return UML_V4L2_AUTO_FOCUS_STATUS_IDLE;
         }
     }
-    if (id == UML_V4L2_CID_AUTO_FOCUS_START) return 0;
+    if (id == UML_V4L2_CID_AUTO_FOCUS_START || id == UML_V4L2_CID_AUTO_FOCUS_STOP) return 0;
     const auto found = values.scalars.find(id);
     return found == values.scalars.end() ? 0 : found->second;
 }
@@ -344,6 +349,7 @@ CameraSettings CameraControls::settings(const ControlValues& values) const
             settings.focusMode = CameraFocusMode::locked;
         settings.focusDistanceDioptres = float(scalar(UML_V4L2_CID_FOCUS_ABSOLUTE, 0)) / 1000.0f;
         settings.focusTriggerSerial = std::uint32_t(scalar(UML_V4L2_CID_AUTO_FOCUS_START, 0));
+        settings.focusStopSerial = std::uint32_t(scalar(UML_V4L2_CID_AUTO_FOCUS_STOP, 0));
         settings.focusDistanceSerial = values.focusDistanceWrites;
         const auto af = regionOf(values.payloads.contains(VIRTIO_VIDEO_CAMERA_CID_AF_REGION)
                                      ? values.payloads.at(VIRTIO_VIDEO_CAMERA_CID_AF_REGION) : std::vector<std::uint8_t> {});

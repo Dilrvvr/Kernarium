@@ -212,6 +212,17 @@ uml_add_unit_test(NAME andarium-camera-crop
     COMMAND uml_andarium_camera_crop_tests LABELS andarium
 )
 
+# The offset between the host's monotonic frame stamps and the boot time of the
+# camera service, read once for a camera that is opened.
+add_executable(uml_andarium_camera_clock_tests camera_clock_tests.cpp)
+target_include_directories(
+    uml_andarium_camera_clock_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/camera/hal
+)
+uml_add_unit_test(NAME andarium-camera-clock
+    COMMAND uml_andarium_camera_clock_tests LABELS andarium
+)
+
 # What the camera HAL does when the host ends a camera's video: the session kinds,
 # the session-scoped state of a session that is over, and the reopening of a
 # camera's streams.

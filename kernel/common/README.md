@@ -158,6 +158,11 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   boundaries (`cond_resched()`, `schedule()`, retry/TLB walks). Idle vCPUs wait
   in one `kevent()` with a critical one-shot deadline timer, never blocking
   with pending IPIs (`kernel-darwin-ipi-drain`).
+- The timer poll, the idle wait, and IRQ dispatch read the sleep-inclusive
+  Darwin continuous clock and compare it only with deadlines made from it
+  (`kernel-darwin-ipi-drain`). The guest's clocksource and scheduler clock
+  stay on `CLOCK_MONOTONIC`, which follows the host's rate adjustment because
+  a guest has no NTP; the persistent wall clock uses `CLOCK_REALTIME`.
 - Host descriptor events are dispatched by one CPU at a time under a
   non-blocking token: CPU0 normally dispatches (and skips sleeping if its
   pre-idle dispatch handled an event, `kernel-darwin-irq-edge`), while another

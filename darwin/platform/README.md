@@ -94,6 +94,11 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   anchor sizes (excluding 24 MP deferred proxies); failures report structured
   reasons (`camera_still_failure.hpp`). Still exposure comes from Exif/DNG
   (`still_exposure.hpp`), with missing or implausible values reported as zero.
+  Each setting is written to the device alone, so one the device refuses costs
+  no other; a manual exposure is brought within the running format's range, and
+  frames before a changed exposure applies are reported searching
+  (`exposure_control.hpp`). The torch is lit at the brightest level the system
+  allows and is reported fired while it is active.
 - **Interruptions and recovery.** System interruptions deliver events without
   stopping the session; system pressure caps frame rates (20 fps serious, 15 fps
   critical). A runtime error restarts once; both restart and interruption end

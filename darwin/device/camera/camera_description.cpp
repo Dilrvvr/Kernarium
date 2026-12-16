@@ -115,6 +115,40 @@ std::vector<VideoMode> videoModes(const CameraInfo& info, const CameraTierLimits
     return modes;
 }
 
+/* A camera's photos are limited (limitedStillFormats, the tier's cap) while its sensor lists its full-resolution pixel
+ * array. The guest takes the pixel array for the array its field of view and its largest photo are stated in unless the
+ * camera has a Bayer still, whose own size is that array, so the two must agree: the array is scaled, in its own shape,
+ * to the area of the largest size offered, and not below the width or the height of any size (a 16:9 photo on a 4:3
+ * sensor is wider than the area alone leaves), in whole even numbers. The sizes are the photos' and the video's: no
+ * stream is larger than the array it is taken from, and a camera without photos is fitted to its video. The field of
+ * view is unchanged (the focal length follows the sensor's size). */
+void fitPixelArrayToStreams(CameraInfo& info, const std::vector<uml::platform::CameraStillSize>& photos,
+                            const std::vector<VideoMode>& video)
+{
+    std::uint64_t largest = 0;
+    std::uint32_t widest = 0, tallest = 0;
+    const auto consider = [&](std::uint32_t width, std::uint32_t height) {
+        largest = std::max(largest, std::uint64_t(width) * height);
+        widest = std::max(widest, width);
+        tallest = std::max(tallest, height);
+    };
+    for (const auto& size : photos) consider(size.width, size.height);
+    for (const auto& mode : video) consider(mode.width, mode.height);
+    const std::uint64_t array = std::uint64_t(info.pixelArrayWidth) * info.pixelArrayHeight;
+    if (largest == 0 || array <= largest) return;
+    const double width = info.pixelArrayWidth, height = info.pixelArrayHeight;
+    const double scale = std::max({std::sqrt(double(largest) / double(array)), widest / width, tallest / height});
+    if (scale >= 1.0) return;
+    // Rounded up to an even number, a hair under the product so that a scale that is exact in theory is not taken up by the
+    // error of the division.
+    const auto evenCeiling = [&](double size) {
+        const auto whole = std::uint32_t(std::max(1.0, std::ceil(size * scale - 1e-6)));
+        return (whole + 1) & ~std::uint32_t(1);
+    };
+    info.pixelArrayWidth = std::min(info.pixelArrayWidth, evenCeiling(width));
+    info.pixelArrayHeight = std::min(info.pixelArrayHeight, evenCeiling(height));
+}
+
 void fillWire(CameraDescription& camera)
 {
     const auto& info = camera.info;
@@ -384,6 +418,7 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
                 camera.calibration->whiteLevel > camera.calibration->blackLevel)
                 camera.rawSize = {camera.calibration->rawWidth, camera.calibration->rawHeight};
         }
+        if (!camera.raw()) fitPixelArrayToStreams(camera.info, camera.jpegSizes, camera.video);
         cameras.push_back(std::move(camera));
     }
 

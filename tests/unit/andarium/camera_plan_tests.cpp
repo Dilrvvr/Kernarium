@@ -337,9 +337,23 @@ void check_fps_ranges()
     Formats ntsc;
     ntsc.video = {{1920, 1080, 1, 30}};
     require(has_range(fps_ranges(ntsc), 30, 30) && has_range(fps_ranges(ntsc), 15, 30), "30 fps");
-    for (std::size_t i = 1; i < ranges.size() / 2; ++i)
-        require(ranges[2 * (i - 1)] < ranges[2 * i] || (ranges[2 * (i - 1)] == ranges[2 * i] && ranges[2 * (i - 1) + 1] < ranges[2 * i + 1]),
-                "ascending");
+    // Camera API 1 lists the ranges as they are, and its documentation (and CTS) sorts them by the high rate and then
+    // by the low one, so a 30 fps range with a low of 30 comes before a 60 fps one that starts at 15.
+    for (const std::uint32_t rate : {15u, 24u, 30u, 60u, 120u}) {
+        Formats formats;
+        formats.video = {{1920, 1080, 1, rate}, {1280, 720, 1, 30}, {640, 480, 1, 15}};
+        const auto sorted = fps_ranges(formats);
+        for (std::size_t i = 1; i < sorted.size() / 2; ++i) {
+            const auto low = sorted[2 * (i - 1)], high = sorted[2 * (i - 1) + 1];
+            const auto next_low = sorted[2 * i], next_high = sorted[2 * i + 1];
+            require(high < next_high || (high == next_high && low < next_low), "sorted by high, then by low");
+        }
+    }
+    Formats sixty;
+    sixty.video = {{1920, 1080, 1, 60}, {640, 480, 1, 15}};
+    const auto order = fps_ranges(sixty);
+    const std::vector<std::int32_t> expected {15, 15, 15, 30, 30, 30, 15, 60, 30, 60, 60, 60};
+    require(order == expected, "(15, 15) (15, 30) (30, 30) (15, 60) (30, 60) (60, 60)");
 }
 
 // How an output size that the host does not list is made.
@@ -675,7 +689,9 @@ KeyLists template_lists()
                                          tag::black_level_lock,   ae_lock,                 sensor_exposure_time,
                                          sensor_sensitivity,      lens_aperture,           lens_filter_density,
                                          lens_focus_distance,     lens_ois_mode,           tag::tonemap_mode,
-                                         tag::tonemap_curve_red,  tag::tonemap_curve_green, tag::tonemap_curve_blue};
+                                         tag::tonemap_curve_red,  tag::tonemap_curve_green, tag::tonemap_curve_blue,
+                                         tag::color_correction_mode, tag::color_correction_transform,
+                                         tag::color_correction_gains};
     return {keys, keys};
 }
 
@@ -768,6 +784,11 @@ void check_key_lists()
         // and the HAL publishes none; so no camera lists the mode or a curve.
         for (const auto key : {tag::tonemap_mode, tag::tonemap_curve_red, tag::tonemap_curve_green, tag::tonemap_curve_blue})
             require(lists.request.count(key) == 0 && lists.result.count(key) == 0, "no tone map key is listed");
+        // CaptureRequestTest.testColorCorrectionControl runs for a camera that lists the colour correction mode, transform
+        // and gains, asks for TRANSFORM_MATRIX with gains and a matrix of its own, and finds the host's white balance in
+        // the result: the host's camera has no colour matrix and three gains, so no camera lists any of the three.
+        for (const auto key : {tag::color_correction_mode, tag::color_correction_transform, tag::color_correction_gains})
+            require(lists.request.count(key) == 0 && lists.result.count(key) == 0, "no colour correction key is listed");
         // CameraDeviceTest (the still template) wants the tone map mode request key and the available modes listed together
         // and vice versa, and the HAL's templates carry a tone map mode only for a camera that states modes: so a camera that
         // lists no mode states no modes. (The pairing is of the camera, not of one template: the key lists are the same in

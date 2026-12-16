@@ -119,6 +119,8 @@ constexpr std::uint32_t interruptedFlag = VIRTIO_VIDEO_DEQUEUE_FLAG_CAMERA_INTER
 constexpr std::uint32_t blockedFlag = VIRTIO_VIDEO_DEQUEUE_FLAG_CAMERA_BLOCKED;
 constexpr std::uint32_t resumingFlag = VIRTIO_VIDEO_DEQUEUE_FLAG_CAMERA_RESUMING;
 constexpr std::uint32_t metaSize = sizeof(virtio_video_camera_meta);
+/* How long a capture that only starts waits for its first picture before the guest gets black ones. */
+constexpr std::uint64_t startQuiet = 1'500'000'000;
 
 struct RigOptions {
     SyntheticCameraProfile profile {SyntheticCameraProfile::tablet};
@@ -135,6 +137,15 @@ struct RigOptions {
     std::optional<std::uint32_t> turnedWorkingBytes;
     /* The RAW size the host declares for its first camera, where a test is to state it. */
     std::optional<uml::platform::CameraStillSize> rawStillSize;
+    /* The frames a torch the guest asks for takes to be lit (`SyntheticCameraOptions`). */
+    std::uint32_t torchRampFrames {};
+    /* The frames that still show the torch lit after it is asked out, and whether it cannot be lit at all (`SyntheticCameraOptions`). */
+    std::uint32_t torchOutFrames {};
+    bool torchUnavailable {};
+    /* The focal length a still of the platform reports (`SyntheticCameraOptions`). */
+    float stillFocalLengthMillimetres {};
+    /* How much older than the time the synthetic camera hands a frame over its timestamp is (`SyntheticCameraOptions`). */
+    std::uint32_t latencyMilliseconds {};
     /* The application's statement of each camera's SENSOR_ORIENTATION, where a test is to state it. */
     std::function<std::uint32_t(const uml::platform::CameraInfo&)> sensorOrientation;
     /* The synthetic front camera is mounted at 90 and states 270 with a half turn (SyntheticCameraOptions). */
@@ -318,6 +329,11 @@ struct Rig final {
         SyntheticCameraOptions synthetic;
         synthetic.profile = rigOptions.profile;
         synthetic.manualClock = true;
+        synthetic.latencyMilliseconds = rigOptions.latencyMilliseconds;
+        synthetic.torchRampFrames = rigOptions.torchRampFrames;
+        synthetic.torchOutFrames = rigOptions.torchOutFrames;
+        synthetic.torchUnavailable = rigOptions.torchUnavailable;
+        synthetic.stillFocalLengthMillimetres = rigOptions.stillFocalLengthMillimetres;
         synthetic.authorized = rigOptions.authorized;
         synthetic.frontPresentedAt90 = rigOptions.frontPresentedAt90;
         camera = makeSyntheticCamera(synthetic);
@@ -591,6 +607,9 @@ struct Rig final {
             step();
         }
     }
+    /* A capture that only starts gives the guest no stand-in picture for the device's bound (`startQuietNanoseconds`);
+     * a test that is to see the black ones lets the bound pass. */
+    void passStartQuiet() { camera->advanceClock(startQuiet + 100'000'000); }
     bool done(std::uint64_t request) const { return completed.contains(request); }
     virtio_video_camera_queue_resp result(std::uint64_t request, std::source_location where = std::source_location::current()) const
     {
@@ -1574,6 +1593,11 @@ void testControlsOnStreams()
     rig.setOk(1, {{UML_V4L2_CID_FOCUS_AUTO, 0, {}}});
     for (int press = 0; press < 3; ++press) rig.setOk(1, {{UML_V4L2_CID_AUTO_FOCUS_START, 1, {}}});
     require(rig.camera->appliedSettings(0).focusTriggerSerial == 3, "three presses of the focus button");
+    // The stop button reaches the platform as a count of its own: the scan ends with the lens where it is.
+    require(rig.camera->appliedSettings(0).focusStopSerial == 0, "no stop yet");
+    rig.setOk(1, {{UML_V4L2_CID_AUTO_FOCUS_STOP, 1, {}}});
+    require(rig.camera->appliedSettings(0).focusStopSerial == 1 && rig.camera->appliedSettings(0).focusTriggerSerial == 3,
+            "a press of the stop button");
     rig.setOk(1, {{UML_V4L2_CID_FOCUS_AUTO, 1, {}}});
     rig.camera->pump(0, 1);
     rig.step();
@@ -1633,6 +1657,60 @@ void testTheLightTheGuestAsksForIsTold()
     require(rig.lights.size() == 3 && !rig.lights[2].torch && rig.lights[2].flash == CameraFlashMode::automatic,
         "both change together, and the device tells the pair once");
     require(rig.lights[0].camera == rig.lights[2].camera, "of the same camera");
+}
+
+/* A photo taken with the exposure locked or set has the exposure the guest chose: it is taken without the platform's
+ * multi-frame processing, which would take its own. A photo with the exposure left to the camera is not held to that. */
+void testAPhotoWithAnExposureTheGuestChoseIsTakenWithoutMultiFrameProcessing()
+{
+    Rig rig;
+    // The front camera makes no RAW still, so nothing but the exposure decides.
+    require(!rig.camera->cameras()[1].rawStills && !rig.camera->cameras()[1].stillSizes.empty(), "a camera with JPEG stills only");
+    const auto size = rig.camera->cameras()[1].stillSizes.front();
+    rig.create(1, 1, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, size.width, size.height)) == VIRTIO_VIDEO_RESP_OK_NODATA,
+            "a size");
+    for (std::uint32_t resource = 1; resource <= 4; ++resource) rig.attach(1, resource, rig.params(1).plane_formats[0].plane_size);
+    const auto take = [&](std::uint32_t resource) {
+        const auto before = rig.camera->stillsTaken();
+        const auto still = rig.queue(1, resource);
+        require(rig.camera->stillsTaken() == before + 1, "the capture is asked for");
+        rig.camera->pump(1, 0);
+        rig.step();
+        require(rig.done(still), "and delivered");
+        return rig.camera->stillRequests().back();
+    };
+    require(!take(1).speedPrioritized, "an exposure the camera chooses: the platform's own processing");
+    rig.setOk(1, {{UML_V4L2_CID_3A_LOCK, UML_V4L2_LOCK_EXPOSURE, {}}});
+    require(take(2).speedPrioritized, "a locked exposure is kept");
+    rig.setOk(1, {{UML_V4L2_CID_3A_LOCK, 0, {}}});
+    require(!take(3).speedPrioritized, "and not once it is unlocked");
+    rig.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}}});
+    require(rig.camera->cameras()[1].manualExposure, "a camera that sets its exposure");
+    require(take(4).speedPrioritized, "an exposure set by the guest is kept");
+}
+
+/* A picture's metadata states the focal length the camera's characteristics state, whatever the platform's own JPEG says
+ * (iOS says a front camera's physical 3.0 mm, where the camera's description gives the figure of its field of view). */
+void testAStillStatesTheFocalLengthOfTheCameraNotOfItsExif()
+{
+    RigOptions options;
+    options.stillFocalLengthMillimetres = 3.0f;
+    Rig rig(options);
+    const auto described = rig.device->cameras()[1].wire.focal_length_um;
+    require(described > 0 && described != 3000, "a camera whose description differs from the platform's figure");
+    const auto size = rig.camera->cameras()[1].stillSizes.front();
+    rig.create(1, 1, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, size.width, size.height)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    rig.attach(1, 1, rig.params(1).plane_formats[0].plane_size);
+    rig.create(2, 1, metaKind);
+    rig.attach(2, 1, metaSize);
+    rig.queue(2, 1);
+    const auto still = rig.queue(1, 1);
+    rig.camera->pump(1, 0);
+    rig.step();
+    require(rig.done(still) && rig.result(still).base.flags == 0, "the still is taken");
+    require(metaOf(rig, 2, 1).focal_length_um == described, "and its record has the camera's focal length");
 }
 
 void testResetAndDestroy()
@@ -1811,6 +1889,7 @@ void testTheApplicationLeavingTheForegroundEndsTheVideoOfACamera()
     videoStream(rig, 3, 0, 640, 480, 3);
     const auto g = rig.queue(3, 1);
     require(rig.camera->videoRunning(0), "the camera opens again on demand");
+    rig.passStartQuiet();
     require(rig.waitFor([&] { return rig.done(g); }), "a first picture");
     require(rig.result(g).base.flags == (blackFlag | resumingFlag), "the new stream starts as any does");
     const auto h = rig.queue(3, 2);
@@ -1831,6 +1910,7 @@ void testTheApplicationLeavingTheForegroundEndsTheVideoOfACamera()
     videoStream(reset, 1, 0, 640, 480, 2);
     const auto k = reset.queue(1, 1);
     require(reset.camera->videoRunning(0), "after a reset the camera runs again");
+    reset.passStartQuiet();
     require(reset.waitFor([&] { return reset.done(k); }) && reset.result(k).base.flags == (blackFlag | resumingFlag),
             "and its stream is an ordinary one");
 }
@@ -1862,6 +1942,7 @@ void testTheLossDoesNotDependOnTheStabilization()
         require(rig.states.back() == CameraState::idle, "closed, the host is idle");
         videoStream(rig, 2, 0, 640, 480, 4);
         const auto c = rig.queue(2, 1);
+        rig.passStartQuiet();
         require(rig.waitFor([&] { return rig.done(c); }) && rig.result(c).base.flags == (blackFlag | resumingFlag),
                 "the new stream starts as any does");
         const auto d = rig.queue(2, 2);
@@ -1886,6 +1967,7 @@ void testTheLossDoesNotDependOnTheStabilization()
         rig.destroy(1);
         videoStream(rig, 2, 0, 640, 480, 4);
         const auto b = rig.queue(2, 1);
+        rig.passStartQuiet();
         require(rig.waitFor([&] { return rig.done(b); }) && rig.result(b).base.flags == (blackFlag | resumingFlag),
                 "the new stream starts as any does");
         rig.camera->interrupt(CameraEventKind::interruptedInBackground);
@@ -1897,6 +1979,7 @@ void testTheLossDoesNotDependOnTheStabilization()
         rig.destroy(2);
         videoStream(rig, 3, 0, 640, 480, 4);
         const auto d = rig.queue(3, 1);
+        rig.passStartQuiet();
         require(rig.waitFor([&] { return rig.done(d); }) && rig.result(d).base.flags == (blackFlag | resumingFlag),
                 "the next stream starts as any does");
         const auto e = rig.queue(3, 2);
@@ -1952,6 +2035,7 @@ void testOnlyTheBackgroundEndsAVideoAndOnlyOfACameraWithAVideoStream()
         rig.destroy(1);
         videoStream(rig, 3, 0, 1600, 900, 4);
         const auto back2 = rig.queue(3, 1), front2 = rig.queue(2, 3);
+        rig.passStartQuiet();
         require(rig.waitFor([&] { return rig.done(back2) && rig.done(front2); }), "answered again");
         require(rig.result(back2).base.flags != endedFlags, "the camera whose streams were closed is an ordinary one again");
         require(rig.result(front2).base.flags == endedFlags, "and the other stays lost until its own streams are closed");
@@ -2066,6 +2150,192 @@ void letTheTimersTick(Rig& rig)
 {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
     require(rig.waitFor([&] { return std::chrono::steady_clock::now() > until; }), "stepped");
+}
+
+/* A capture that only starts gives the guest no stand-in picture: its first picture is the platform's first frame, which is
+ * a real one, and the guest's camera layer never sees a black frame it would take for a frame (a photo of it is black). After
+ * the bound the black stand-ins come as they always did. */
+void testACaptureThatOnlyStartsGivesNoStandInPicture()
+{
+    Rig rig;
+    videoStream(rig, 1, 0, 640, 480, 4);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 4; ++resource) rig.attach(2, resource, metaSize);
+    const auto a = rig.queue(1, 1);
+    const auto record = rig.queue(2, 1);
+    require(rig.camera->videoRunning(0), "the capture starts");
+    letTheTimersTick(rig);
+    require(!rig.done(a) && !rig.done(record), "no stand-in picture, and no record of one, while the first picture is awaited");
+    // The first real frame is the first picture, and nothing says it is resuming.
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(a) && rig.result(a).base.flags == 0 && rig.result(a).sequence == 1, "the first picture is a real one");
+    require(rig.done(record) && metaOf(rig, 2, 1).flags == 0, "and so is its record");
+    letTheTimersTick(rig);
+    const auto b = rig.queue(1, 2);
+    letTheTimersTick(rig);
+    require(!rig.done(b), "a live capture never stands in");
+
+    // A capture whose first picture does not come within the bound is given black ones, as before.
+    Rig late;
+    videoStream(late, 1, 0, 640, 480, 4);
+    const auto c = late.queue(1, 1);
+    letTheTimersTick(late);
+    require(!late.done(c), "nothing yet");
+    late.camera->advanceClock(startQuiet - 100'000'000);
+    letTheTimersTick(late);
+    require(!late.done(c), "nothing within the bound");
+    late.camera->advanceClock(200'000'000);
+    require(late.waitFor([&] { return late.done(c); }) && late.result(c).base.flags == (blackFlag | resumingFlag),
+            "black and resuming once the bound has passed");
+
+    // A camera that was down is not given the wait: its stand-ins come at once.
+    Rig down;
+    videoStream(down, 1, 0, 640, 480, 4);
+    down.queue(1, 1);
+    down.pumpSteps(0, 1);
+    down.camera->interrupt();
+    down.step();
+    const auto gap = down.queue(1, 2);
+    require(down.waitFor([&] { return down.done(gap); }) && down.result(gap).base.flags == (blackFlag | interruptedFlag),
+            "an interrupted camera's frames are black at once");
+    down.camera->resume();
+    down.step();
+    const auto back = down.queue(1, 3);
+    require(down.waitFor([&] { return down.done(back); }) && down.result(back).base.flags == (blackFlag | resumingFlag),
+            "and so are a recovering camera's");
+}
+
+/* Android's FLASH_STATE of a frame: ready while the torch is out, partial while the torch the guest asked for is not lit yet
+ * (iOS lights it after the request, and ramps it) and while the one it asked out is still going out (a flash that is turned
+ * off says ready or partial, never fired), and fired once a frame shows it lit. A camera with no flash is unavailable. */
+void testAFrameSaysWhetherTheTorchIsFired()
+{
+    constexpr std::uint32_t ready = 2, fired = 3, partial = 4;
+    RigOptions options;
+    options.torchRampFrames = 2;
+    options.torchOutFrames = 2;
+    Rig rig(options);
+    videoStream(rig, 1, 0, 640, 480, 12);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 12; ++resource) rig.attach(2, resource, metaSize);
+    std::uint32_t next = 1;
+    const auto state = [&] {
+        rig.queue(1, next);
+        rig.queue(2, next);
+        rig.camera->pump(0, 1);
+        rig.step();
+        return metaOf(rig, 2, next++).flash_state;
+    };
+    require(state() == ready, "a camera with a flash is ready while the torch is out");
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_TORCH, {}}});
+    require(state() == partial && state() == partial, "a torch that is asked for and not lit is partial");
+    require(state() == fired && state() == fired, "and fired once the frames show it lit");
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_NONE, {}}});
+    require(state() == partial && state() == partial, "a torch asked out whose frames still show it lit is partial, not fired");
+    require(state() == ready && state() == ready, "ready again once it is out");
+
+    // The front camera has no flash.
+    Rig front;
+    videoStream(front, 1, 1, 640, 480, 2);
+    front.create(2, 1, metaKind);
+    front.attach(2, 1, metaSize);
+    front.queue(1, 1);
+    front.queue(2, 1);
+    front.camera->pump(1, 1);
+    front.step();
+    require(metaOf(front, 2, 1).flash_state == 0, "a camera with no flash has none");
+}
+
+/* A torch the system does not let be lit (a hot device) is not on its way when the guest asks for it: the frames say ready, not
+ * partial for good. */
+void testATorchTheSystemRefusesIsNotWaitedFor()
+{
+    constexpr std::uint32_t ready = 2;
+    RigOptions options;
+    options.torchUnavailable = true;
+    Rig rig(options);
+    videoStream(rig, 1, 0, 640, 480, 8);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 8; ++resource) rig.attach(2, resource, metaSize);
+    std::uint32_t next = 1;
+    const auto state = [&] {
+        rig.queue(1, next);
+        rig.queue(2, next);
+        rig.camera->pump(0, 1);
+        rig.step();
+        return metaOf(rig, 2, next++).flash_state;
+    };
+    require(state() == ready, "ready before the torch is asked for");
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_TORCH, {}}});
+    for (int frame = 0; frame < 4; ++frame) require(state() == ready, "a torch that cannot be lit is not waited for");
+}
+
+/* A photo taken with the torch lit is fired, as the video frames of that torch are: the photo's metadata says its flash did not
+ * fire, the torch lit it. */
+void testAStillTakenWithTheTorchLitIsFired()
+{
+    constexpr std::uint32_t fired = 3;
+    Rig rig;
+    rig.create(1, 0, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 1008, 756)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    const auto bufferSize = rig.params(1).plane_formats[0].plane_size;
+    rig.create(2, 0, metaKind);
+    rig.attach(1, 1, bufferSize);
+    rig.attach(1, 2, bufferSize);
+    rig.attach(2, 1, metaSize);
+    rig.attach(2, 2, metaSize);
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_TORCH, {}}});
+    rig.queue(2, 1);
+    rig.queue(1, 1, 7);
+    rig.camera->pump(0, 0);
+    rig.step();
+    require(metaOf(rig, 2, 1).flags == VIRTIO_VIDEO_CAMERA_FRAME_F_STILL && metaOf(rig, 2, 1).flash_state == fired,
+            "a still with the torch lit is fired");
+
+    // The same for a still the flash lights, with the torch out.
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_NONE, {}}});
+    rig.setOk(1, {{VIRTIO_VIDEO_CAMERA_CID_STILL_FLASH, 2, {}}});
+    rig.queue(2, 2);
+    rig.queue(1, 2, 8);
+    rig.camera->pump(0, 0);
+    rig.step();
+    require(metaOf(rig, 2, 2).flags == VIRTIO_VIDEO_CAMERA_FRAME_F_STILL && metaOf(rig, 2, 2).flash_state == fired,
+            "and a still the flash lit is fired");
+}
+
+/* The guest takes its own time of the hand-over less a picture's age: a stand-in is taken as it is handed over, and a real
+ * frame that follows it (older than the time it is handed over by the camera's pipeline) is never stamped before it. */
+void testThePicturesOfACameraAreNeverStampedBackwards()
+{
+    RigOptions options;
+    options.latencyMilliseconds = 40;
+    Rig rig(options);
+    videoStream(rig, 1, 0, 640, 480, 4);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 4; ++resource) rig.attach(2, resource, metaSize);
+    const auto standIn = rig.queue(1, 1);
+    rig.passStartQuiet();
+    require(rig.waitFor([&] { return rig.done(standIn); }) && rig.result(standIn).base.flags == (blackFlag | resumingFlag),
+            "a stand-in after the bound");
+    require(rig.result(standIn).base.timestamp == 0, "a stand-in is taken as it is handed over");
+    // The guest's stamp of a picture is the time it was handed over less the age the device states.
+    const auto standInStamp = rig.camera->now() - rig.result(standIn).base.timestamp;
+    const auto real = rig.queue(1, 2);
+    const auto record = rig.queue(2, 1);
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(real) && rig.result(real).base.flags == 0, "then a real frame");
+    // The frame was taken 40 ms before it was handed over, which is before the stand-in was: it is stamped just after it.
+    const auto age = rig.result(real).base.timestamp;
+    const auto realStamp = rig.camera->now() - age;
+    require(realStamp > standInStamp, "never at or before the stand-in the guest has had");
+    require(rig.done(record) && rig.result(record).base.timestamp <= age + 1, "and its record is stamped with it");
+    // Later frames keep their own stamps.
+    const auto next = rig.queue(1, 3);
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(next) && rig.result(next).base.timestamp >= 40'000'000, "a frame that is later than the last keeps the time it was taken");
 }
 
 /* A lost video's first failure is the loss: the camera's interrupted record reaches the guest first, and the video's buffers
@@ -2747,7 +3017,8 @@ void testResetAndTheDriverRecreates()
     const auto a = rig.queue(1, 1), b = rig.queue(1, 2);
     require(rig.camera->videoRunning(0), "the camera runs again");
     require(rig.camera->appliedSettings(0).zoomRatio == 2.0f, "with the controls the driver applied again");
-    require(rig.waitFor([&] { return rig.done(a) && rig.done(b); }), "black frames come at once");
+    rig.passStartQuiet();
+    require(rig.waitFor([&] { return rig.done(a) && rig.done(b); }), "black frames come once the first picture has waited for its bound");
     for (const auto id : {a, b}) require(rig.result(id).base.flags == (blackFlag | resumingFlag), "black and resuming");
     const auto live = rig.queue(1, 3);
     rig.camera->pump(0, 1);
@@ -4430,6 +4701,10 @@ int main()
     testBlockedSaysWhenTheGuestOpensACamera();
     testLiveNeverReportsBlockedUse();
     testInterruption();
+    testACaptureThatOnlyStartsGivesNoStandInPicture();
+    testATorchTheSystemRefusesIsNotWaitedFor();
+    testAStillTakenWithTheTorchLitIsFired();
+    testThePicturesOfACameraAreNeverStampedBackwards();
     testTheApplicationLeavingTheForegroundEndsTheVideoOfACamera();
     testTheLossDoesNotDependOnTheStabilization();
     testOnlyTheBackgroundEndsAVideoAndOnlyOfACameraWithAVideoStream();
@@ -4447,6 +4722,9 @@ int main()
     testControlsOnStreams();
     testTorchHoldsTheSession();
     testTheLightTheGuestAsksForIsTold();
+    testAFrameSaysWhetherTheTorchIsFired();
+    testAPhotoWithAnExposureTheGuestChoseIsTakenWithoutMultiFrameProcessing();
+    testAStillStatesTheFocalLengthOfTheCameraNotOfItsExif();
     testResetAndDestroy();
     testFrontCameraChoice();
     testCamerasJoin();

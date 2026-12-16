@@ -211,8 +211,13 @@ struct CameraExposure {
     // The lens that made the exposure: an index of cameras().
     std::uint32_t activeCamera {};
     float aperture {};
+    // What the platform measured, where it did (a still's Exif). The device states the camera's own figure, as
+    // its characteristics do.
     float focalLengthMillimetres {};
+    // A video frame: the torch is lit in it. A still: the flash fired for it, or the torch was lit.
     bool flashFired {};
+    // The camera's torch cannot be lit now (a hot or low device refuses it): asking for it leaves it out.
+    bool torchUnavailable {};
     // Stills only.
     std::array<float, 3> neutralPoint {};
     std::array<float, 8> noiseProfile {};  // (S, O) per colour channel; zero when unknown
@@ -288,6 +293,9 @@ struct CameraSettings {
     // holds where the scan ends, or goes back to continuous focus in
     // continuousAuto.
     std::uint32_t focusTriggerSerial {};
+    // A change ends a scan that is under way: the lens holds where it is (the scan's result is what the lens had when
+    // it ended), and only then does the focus mode apply again.
+    std::uint32_t focusStopSerial {};
     // A change moves the lens in manual mode; an unchanged value leaves the lens alone.
     std::uint32_t focusDistanceSerial {};
     CameraWhiteBalanceMode whiteBalanceMode {CameraWhiteBalanceMode::continuousAuto};
