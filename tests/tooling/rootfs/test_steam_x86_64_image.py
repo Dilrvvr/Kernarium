@@ -6981,8 +6981,9 @@ class DiskGrowth(unittest.TestCase):
         self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
         self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
         self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
-        self.enterContext(mock.patch.object(storage, "prepare_system"))
+        self.system = self.enterContext(mock.patch.object(storage, "prepare_system"))
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
+        self.full: set[str] = set()
 
         original = Path.stat
         original_exists = Path.exists
@@ -7058,6 +7059,8 @@ class DiskGrowth(unittest.TestCase):
             rc = self.resize_result
             if not rc and self.resize_effective:
                 self.count = int(args[-1])
+                # A disk that was full has room once the filesystem has grown.
+                self.full.clear()
         else:
             self.fail(f"unexpected command {args}")
         result = subprocess.CompletedProcess(args, rc, stdout=answer)
@@ -7101,6 +7104,100 @@ class DiskGrowth(unittest.TestCase):
         self.assertEqual(
             self.marks(), ["DECKARIUM disk-growth grown", "DECKARIUM stage game-disk-ready"]
         )
+
+    @contextlib.contextmanager
+    def no_room_for(self, *names: str):
+        """Creating a staged record fails with ENOSPC until the filesystem grows."""
+        self.full.update(names)
+        opened = os.open
+
+        def deny(path, flags, *arguments, **options):
+            if path in self.full:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return opened(path, flags, *arguments, **options)
+
+        with mock.patch.object(storage.os, "open", deny):
+            yield
+
+    def bare_disk(self) -> None:
+        """A disk of layout 3 that no image of this scheme has opened yet."""
+        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+        self.record.unlink(missing_ok=True)
+
+    def test_a_full_disk_that_a_person_enlarged_grows_before_any_record_is_written(self) -> None:
+        for staged in (storage.LAYOUT_RECORD + ".new", storage.LAYOUT_FILE + ".new"):
+            with self.subTest(refused=staged):
+                self.commands.clear()
+                self.frames.reset_mock()
+                self.system.reset_mock()
+                self.mountinfo.write_text("")
+                self.bare_disk()
+                self.capacity, self.count = 2048 * self.block_size, 1024
+                with self.no_room_for(staged):
+                    storage.prepare()
+                names = [command[0] for command in self.commands]
+                self.assertIn("resize2fs", names)
+                self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+                self.assertEqual(
+                    self.record.read_text(),
+                    storage.layout_text(storage.CURRENT_BREAKING_LAYOUT, storage.CURRENT_REVISION),
+                )
+                self.assertEqual(sorted(p.name for p in self.data.glob("*.new")), [])
+                self.assertEqual(
+                    self.marks(), ["DECKARIUM disk-growth grown", "DECKARIUM stage game-disk-ready"]
+                )
+                self.system.assert_called_once()
+
+    def test_a_disk_with_no_room_even_after_growth_is_said_to_be_full_and_nothing_is_erased(self) -> None:
+        for staged in (storage.LAYOUT_RECORD + ".new", storage.LAYOUT_FILE + ".new"):
+            with self.subTest(refused=staged):
+                self.commands.clear()
+                self.frames.reset_mock()
+                self.system.reset_mock()
+                self.bind_homes.reset_mock()
+                self.mountinfo.write_text("")
+                self.bare_disk()
+                self.capacity = self.count * self.block_size
+                with self.no_room_for(staged), self.assertRaises(storage.DiskFull) as caught:
+                    storage.prepare()
+                self.assertEqual(storage.refusal_reason(caught.exception), "disk-full")
+                self.assertIn("full", str(caught.exception))
+                self.assertNotIn("resize2fs", [command[0] for command in self.commands])
+                self.assertEqual(sorted(p.name for p in self.data.glob("*.new")), [])
+                self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged"])
+                self.system.assert_not_called()
+                self.bind_homes.assert_not_called()
+                self.bind_var.assert_not_called()
+
+    def test_a_record_left_by_a_full_disk_is_finished_when_there_is_room(self) -> None:
+        self.bare_disk()
+        with self.no_room_for(storage.LAYOUT_FILE + ".new"), self.assertRaises(storage.DiskFull):
+            storage.prepare()
+        # The first record is in place, the marker is still the old one.
+        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertTrue(self.record.exists())
+        self.mountinfo.write_text("")
+        self.frames.reset_mock()
+        storage.prepare()
+        self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertEqual(
+            self.marks(), ["DECKARIUM disk-growth unchanged", "DECKARIUM stage game-disk-ready"]
+        )
+
+    def test_a_newer_reader_record_beside_a_bare_3_is_refused_before_anything_is_written(self) -> None:
+        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+        newer = storage.layout_text(storage.CURRENT_BREAKING_LAYOUT + 1, 0)
+        self.record.write_text(newer)
+        with self.assertRaises(storage.NewerDisk) as caught:
+            storage.prepare()
+        self.assertEqual(storage.refusal_reason(caught.exception), "newer-disk")
+        self.assertEqual(self.record.read_text(), newer)
+        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        names = [command[0] for command in self.commands]
+        self.assertNotIn("resize2fs", names)
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+        self.system.assert_not_called()
 
     def test_same_size_does_not_call_resize(self) -> None:
         storage.prepare()
@@ -8482,10 +8579,11 @@ class StorageStage(unittest.TestCase):
     def test_new_home_waits_for_a_layout_record(self) -> None:
         (self.data / "lost+found").mkdir()
         self.stage()
-        with self.layout_record_full(), self.assertRaises(OSError):
+        with self.layout_record_full(), self.assertRaises(storage.DiskFull):
             storage.settle_layout(self.data, unfinished=True)
         self.assertFalse((self.data / ".layout").exists())
         self.assertFalse((self.data / "home").exists())
+        self.assertEqual(sorted(p.name for p in self.data.glob(".layout*.new")), [])
 
     def test_the_layout_refusals_still_stop_the_boot_on_a_full_disk(self) -> None:
         self.stage()

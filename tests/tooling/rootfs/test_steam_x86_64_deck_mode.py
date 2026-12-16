@@ -606,6 +606,51 @@ class LayoutRule(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertTrue((self.data / "future-directory").is_dir())
 
+    def test_a_record_of_a_newer_reader_is_refused_beside_any_marker_and_on_a_disk_still_empty(
+        self,
+    ) -> None:
+        newer = {"min_reader_layout": storage.CURRENT_BREAKING_LAYOUT + 1, "schema_revision": 0}
+        # An interrupted writer of a later scheme leaves its record beside the old bare 3 ...
+        self.disk(bare="3\n", record=newer, home=True)
+        with self.assertRaises(storage.NewerDisk):
+            storage.settle_layout(self.data)
+        self.assertEqual(self.numbers(), newer)
+        self.assertEqual((self.data / ".layout").read_text(), "3\n")
+        # ... or before any marker was written, on a filesystem its formatter had not yet filled.
+        (self.data / ".layout").unlink()
+        (self.data / "home/deck").rmdir()
+        (self.data / "home").rmdir()
+        (self.data / "lost+found").mkdir()
+        with self.assertRaises(storage.NewerDisk):
+            storage.settle_layout(self.data, unfinished=True)
+        self.assertEqual(self.numbers(), newer)
+        self.assertFalse((self.data / ".layout").exists())
+        self.assertEqual(self.writes, [])
+
+    def test_a_record_below_what_this_image_supports_is_refused_beside_a_bare_3_too(self) -> None:
+        self.disk(bare="3\n", record={"min_reader_layout": 1, "schema_revision": 0}, home=True)
+        with (
+            mock.patch.object(storage, "SUPPORTED_MIN_LAYOUT", 2),
+            mock.patch.object(storage, "CURRENT_BREAKING_LAYOUT", 2),
+            self.assertRaises(storage.OldDisk),
+        ):
+            storage.settle_layout(self.data)
+        self.assertEqual(self.writes, [])
+
+    def test_a_compatible_record_of_a_later_revision_beside_a_bare_3_is_kept_and_only_the_marker_follows(
+        self,
+    ) -> None:
+        text = (
+            json.dumps({"min_reader_layout": 1, "schema_revision": 7, "added_later": {"x": [1, 2]}})
+            + "\n"
+        )
+        self.disk(bare="3\n", record=text, home=True)
+        found = storage.settle_layout(self.data)
+        self.assertEqual((found.needs, found.revision), (1, 7))
+        self.assertEqual((self.data / ".layout.json").read_text(), text, "byte for byte")
+        self.assertEqual((self.data / ".layout").read_text(), "4\n")
+        self.assertEqual(self.writes, [".layout"])
+
     def test_the_steps_of_the_additions_a_disk_lacks_are_done_in_order_and_recorded_one_by_one(
         self,
     ) -> None:
