@@ -36,12 +36,15 @@
 #include <vector>
 
 using uml::gpu::CaptureAdmission;
+using uml::gpu::CaptureEncoding;
 using uml::gpu::CaptureFrame;
 using uml::gpu::CaptureGeometry;
 using uml::gpu::CaptureStatus;
 using uml::gpu::DisplayRotation;
 using uml::gpu::DisplaySize;
+using uml::gpu::CapturePrimaries;
 using uml::gpu::FrameCaptureCompletion;
+using uml::gpu::FrameDescription;
 using uml::gpu::MetalPresentation;
 using uml::gpu::MetalScanout;
 using uml::testing::require;
@@ -80,15 +83,30 @@ constexpr Pixel blue{255, 0, 0, 255};
 constexpr Pixel white{255, 255, 255, 255};
 constexpr Pixel black{0, 0, 0, 255};
 
-id<MTLTexture> makeQuadrantTexture(
-    id<MTLDevice> device, std::uint32_t width = sourceWidth, std::uint32_t height = sourceHeight) {
+/* The codes of a frame of Display P3 (BGRA): a green outside sRGB (it is
+ * 0,204,0 there), mid grey, SDR white, and an orange a gamut map would move to
+ * 215,93,31 as RGB. */
+constexpr Pixel wideGreen{40, 200, 10, 255};
+constexpr Pixel wideGrey{128, 128, 128, 255};
+constexpr Pixel wideOrange{50, 100, 200, 255};
+
+struct Quadrants {
+    Pixel topLeft;
+    Pixel topRight;
+    Pixel bottomLeft;
+    Pixel bottomRight;
+};
+
+id<MTLTexture> makeQuadrantTexture(id<MTLDevice> device, std::uint32_t width = sourceWidth,
+    std::uint32_t height = sourceHeight, const Quadrants& quadrants = {red, green, blue, white}) {
     id<MTLTexture> texture = uml::gpu::testing::sharedTexture(device, width, height);
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
     for (std::uint32_t y = 0; y < height; ++y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             const bool right = x >= width / 2;
             const bool bottom = y >= height / 2;
-            const Pixel& colour = bottom ? (right ? white : blue) : (right ? green : red);
+            const Pixel& colour = bottom ? (right ? quadrants.bottomRight : quadrants.bottomLeft)
+                                         : (right ? quadrants.topRight : quadrants.topLeft);
             std::memcpy(&pixels[(static_cast<std::size_t>(y) * width + x) * 4], colour.data(), 4);
         }
     }
@@ -276,7 +294,8 @@ void present(MetalPresentation& presentation, MetalScanout scanout) {
     require(uml::gpu::presentAccepted(presentation.present(scanout)), "a scanout was refused");
 }
 
-void writeCpuFrame(MetalPresentation& presentation, const Pixel& colour) {
+void writeCpuFrame(MetalPresentation& presentation, const Pixel& colour,
+    const FrameDescription* description = nullptr) {
     auto& framebuffer = presentation.framebuffer();
     const auto width = framebuffer.width();
     const auto height = framebuffer.height();
@@ -286,7 +305,10 @@ void writeCpuFrame(MetalPresentation& presentation, const Pixel& colour) {
             uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm, 0, 0, 0, 0, width, height);
     require(written.width == width && written.height == height,
         "the CPU framebuffer refused a whole-mode write");
-    presentation.publishCpuFrame();
+    if (description != nullptr)
+        presentation.publishCpuFrame(*description);
+    else
+        presentation.publishCpuFrame();
 }
 
 /* What a display that has shown nothing has: no pixels. The guest's own frame
@@ -734,6 +756,161 @@ void checkFlippedPicture(MetalPresentation& presentation, id<MTLTexture> texture
     }
 }
 
+constexpr std::uint32_t displayP3Colorimetry = 11;
+constexpr std::uint32_t bt2020RgbColorimetry = 9;
+constexpr std::uint32_t theatreP3Colorimetry = 12;
+
+[[nodiscard]] FrameDescription describedAs(std::uint32_t colorimetry, std::uint8_t eotf = 0) {
+    FrameDescription description;
+    description.colorimetry = colorimetry;
+    description.hasMetadata = eotf != 0;
+    description.eotf = eotf;
+    return description;
+}
+
+constexpr CaptureEncoding srgbEncoding{};
+constexpr CaptureEncoding displayP3Encoding{.primaries = CapturePrimaries::displayP3};
+
+/* A capture says what its codes mean, from the description that came with the
+ * frame it read: Display P3 for a frame of Display P3, sRGB for one of sRGB or
+ * of no description, and no frame at all for one whose colour a file cannot
+ * state. The codes are the frame's own either way, and are not converted. */
+void checkEncodings(MetalPresentation& presentation, id<MTLDevice> device, bool glassWorks) {
+    /* Four distinct colours, none of them symmetric with another. */
+    id<MTLTexture> texture =
+        makeQuadrantTexture(device, sourceWidth, sourceHeight,
+            {wideGreen, white, wideGrey, wideOrange});
+    const auto showWide = [&](const FrameDescription& description, bool flipped = false) {
+        MetalScanout scanout{.flipped = flipped};
+        scanout.description = description;
+        present(presentation, scanoutOf(texture, scanout));
+    };
+    const auto wideCodes = [](const CaptureFrame& frame) {
+        return pixelIs(frame, 0, 0, wideGreen) && pixelIs(frame, 127, 0, white) &&
+            pixelIs(frame, 0, 71, wideGrey) && pixelIs(frame, 127, 71, wideOrange) &&
+            pixelIs(frame, 63, 35, wideGreen) && pixelIs(frame, 64, 36, wideOrange);
+    };
+
+    /* Host screenshot: the guest's own frame. */
+    showWide(describedAs(displayP3Colorimetry));
+    auto scanned = capture(presentation, CaptureGeometry::scanout, {}, "P3 scanout");
+    require(scanned->status() == CaptureStatus::captured &&
+            scanned->frame().encoding == displayP3Encoding && wideCodes(scanned->frame()),
+        "a Display P3 scanout was not captured as Display P3, with its codes");
+    showWide({});
+    scanned = capture(presentation, CaptureGeometry::scanout, {}, "sRGB scanout");
+    require(scanned->status() == CaptureStatus::captured &&
+            scanned->frame().encoding == srgbEncoding && wideCodes(scanned->frame()),
+        "a scanout with no description was not captured as sRGB, with its codes");
+    showWide(describedAs(0));
+    scanned = capture(presentation, CaptureGeometry::scanout, {}, "sRGB described scanout");
+    require(scanned->status() == CaptureStatus::captured &&
+            scanned->frame().encoding == srgbEncoding,
+        "an sRGB scanout was not captured as sRGB");
+    /* And back, the encoding following the frame. */
+    showWide(describedAs(displayP3Colorimetry));
+    scanned = capture(presentation, CaptureGeometry::scanout, {}, "P3 scanout again");
+    require(scanned->status() == CaptureStatus::captured &&
+            scanned->frame().encoding == displayP3Encoding && wideCodes(scanned->frame()),
+        "a Display P3 scanout after sRGB was not captured as Display P3");
+
+    /* A colour a file cannot state is refused, by name, with no picture. */
+    const std::array<FrameDescription, 5> unstated{{describedAs(bt2020RgbColorimetry),
+        describedAs(displayP3Colorimetry, 2), describedAs(0, 3), describedAs(theatreP3Colorimetry),
+        describedAs(10)}};
+    for (const auto& description : unstated) {
+        showWide(description);
+        for (const auto geometry : {CaptureGeometry::scanout, CaptureGeometry::presented}) {
+            auto refused = capture(presentation, geometry, {64, 36}, "unsupported colour");
+            require(refused->status() == CaptureStatus::unsupportedEncoding &&
+                    refused->frame().pixels.empty(),
+                "a frame whose colour a file cannot state was captured");
+        }
+    }
+
+    /* Feedback picture: the view's own picture of the frame, whose codes are
+     * the glass's, at drawables of the frame's own aspect and others, and the
+     * frame turned. The glass draws the same bytes whatever the encoding. */
+    showWide(describedAs(displayP3Colorimetry));
+    const std::array<DisplaySize, 4> sizes{{{64, 36}, {100, 36}, {64, 64}, {20, 90}}};
+    for (const auto size : sizes) {
+        auto shot = capture(presentation, CaptureGeometry::presented, size, "P3 picture");
+        require(shot->status() == CaptureStatus::captured &&
+                shot->frame().encoding == displayP3Encoding,
+            "a Display P3 picture was not captured as Display P3");
+        if (glassWorks) {
+            Glass glass{presentation, size};
+            const auto drawn = glass.draw();
+            require(drawn && sameBytes(shot->frame(), *drawn, size),
+                "a Display P3 picture is not what the view draws");
+        }
+    }
+    auto square = capture(presentation, CaptureGeometry::presented, {64, 64}, "P3 square");
+    require(square->status() == CaptureStatus::captured &&
+            pixelIs(square->frame(), 16, 22, wideGreen) &&
+            pixelIs(square->frame(), 48, 22, white) &&
+            pixelIs(square->frame(), 16, 42, wideGrey) &&
+            pixelIs(square->frame(), 48, 42, wideOrange) &&
+            isOnlyBlack(square->frame(), 0, 0, 64, 13),
+        "a Display P3 picture's codes changed on the way into its aspect fit");
+    require(presentation.setRotation(DisplayRotation::clockwise90), "rotation did not change");
+    auto turned = capture(presentation, CaptureGeometry::presented, {36, 64}, "P3 turned");
+    require(turned->status() == CaptureStatus::captured &&
+            turned->frame().encoding == displayP3Encoding &&
+            pixelIs(turned->frame(), 9, 16, wideGrey) &&
+            pixelIs(turned->frame(), 27, 16, wideGreen) &&
+            pixelIs(turned->frame(), 9, 48, wideOrange) &&
+            pixelIs(turned->frame(), 27, 48, white),
+        "a turned Display P3 picture's codes or encoding are wrong");
+    require(presentation.setRotation(DisplayRotation::upright), "rotation did not return");
+    showWide({});
+    auto plain = capture(presentation, CaptureGeometry::presented, {100, 36}, "sRGB picture");
+    require(plain->status() == CaptureStatus::captured && plain->frame().encoding == srgbEncoding,
+        "an sRGB picture was not captured as sRGB");
+
+    /* A CPU frame carries its description from the call that published it, and
+     * a frame shown again, as a resize does, keeps it. */
+    const auto p3 = describedAs(displayP3Colorimetry);
+    writeCpuFrame(presentation, wideGreen, &p3);
+    auto cpu = capture(presentation, CaptureGeometry::scanout, {}, "P3 CPU scanout");
+    require(cpu->status() == CaptureStatus::captured && cpu->frame().encoding == displayP3Encoding &&
+            pixelIs(cpu->frame(), 0, 0, wideGreen) && pixelIs(cpu->frame(), 63, 35, wideGreen),
+        "a Display P3 CPU frame was not captured as Display P3, with its codes");
+    presentation.publishCpuFrame();
+    auto shown = capture(presentation, CaptureGeometry::presented, {96, 36}, "P3 CPU picture");
+    require(shown->status() == CaptureStatus::captured &&
+            shown->frame().encoding == displayP3Encoding &&
+            isOnlyBlack(shown->frame(), 0, 0, 16, 36) && pixelIs(shown->frame(), 48, 18, wideGreen),
+        "a Display P3 CPU frame shown again was not captured as Display P3");
+    if (glassWorks) {
+        Glass glass{presentation, {96, 36}};
+        const auto drawn = glass.draw();
+        require(drawn && sameBytes(shown->frame(), *drawn, {96, 36}),
+            "the capture of a Display P3 CPU frame is not the glass");
+    }
+    const FrameDescription none;
+    writeCpuFrame(presentation, wideGrey, &none);
+    cpu = capture(presentation, CaptureGeometry::scanout, {}, "sRGB CPU scanout");
+    require(cpu->status() == CaptureStatus::captured && cpu->frame().encoding == srgbEncoding &&
+            pixelIs(cpu->frame(), 0, 0, wideGrey),
+        "an sRGB CPU frame was not captured as sRGB");
+    const auto bt2020 = describedAs(bt2020RgbColorimetry);
+    writeCpuFrame(presentation, wideGrey, &bt2020);
+    for (const auto geometry : {CaptureGeometry::scanout, CaptureGeometry::presented}) {
+        auto refused = capture(presentation, geometry, {64, 36}, "unsupported CPU colour");
+        require(refused->status() == CaptureStatus::unsupportedEncoding &&
+                refused->frame().pixels.empty(),
+            "a CPU frame whose colour a file cannot state was captured");
+    }
+    /* Clearing is a frame of no description. */
+    presentation.framebuffer().clear();
+    presentation.publishCpuFrame(none);
+    auto cleared = capture(presentation, CaptureGeometry::presented, {64, 36}, "cleared picture");
+    require(cleared->status() == CaptureStatus::captured &&
+            cleared->frame().encoding == srgbEncoding,
+        "a cleared display was not captured as sRGB");
+}
+
 /* A resize while a capture of the CPU frame runs completes it once, as the
  * old picture or as nothing, and the next capture is the new frame. */
 void checkResizeInTheMiddle(MetalPresentation& presentation) {
@@ -818,6 +995,7 @@ int run() {
     checkRefusals(*presentation, texture);
     checkOddSizes(*presentation, device, glassWorks);
     checkFlippedPicture(*presentation, texture, glassWorks);
+    checkEncodings(*presentation, device, glassWorks);
     checkHeldGpu(*presentation, texture, device);
     checkMemoryReturns(*presentation, device);
     checkCallerIsNotHeld(*presentation);

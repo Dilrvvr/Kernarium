@@ -16,6 +16,7 @@
 #include "metal_presentation.hpp"
 #include "wait_until.hpp"
 
+#import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
@@ -36,6 +37,7 @@
 #include <vector>
 
 using uml::gpu::DisplayRotation;
+using uml::gpu::FrameDescription;
 using uml::gpu::MetalPresentation;
 using uml::gpu::MetalScanout;
 using uml::gpu::PresentOutcome;
@@ -98,7 +100,26 @@ void require(bool condition, const char* message)
     }
 }
 
-id<MTLTexture> makeQuadrantTexture(id<MTLDevice> device)
+/* The codes of a frame of Display P3 (BGRA): colours in no sRGB code, mid
+ * grey, and the codes that a gamut map would change by 15 or more. A pass
+ * that converted them would move orange to 215,93,31 and green to 0,204,0
+ * (as RGB), which the pure primaries above cannot show, for those are the
+ * same in both spaces. */
+constexpr Pixel wideOrange {50, 100, 200, 255};
+constexpr Pixel wideGreen {40, 200, 10, 255};
+constexpr Pixel wideBlue {90, 60, 30, 255};
+constexpr Pixel wideGrey {128, 128, 128, 255};
+
+struct Quadrants {
+    Pixel topLeft;
+    Pixel topRight;
+    Pixel bottomLeft;
+    Pixel bottomRight;
+};
+
+id<MTLTexture> makeQuadrantTexture(
+    id<MTLDevice> device,
+    const Quadrants& quadrants = {red, green, blue, white})
 {
     id<MTLTexture> texture =
         uml::gpu::testing::sharedTexture(device, sourceWidth, sourceHeight);
@@ -107,8 +128,9 @@ id<MTLTexture> makeQuadrantTexture(id<MTLDevice> device)
         for (std::uint32_t x = 0; x < sourceWidth; ++x) {
             const bool right = x >= sourceWidth / 2;
             const bool bottom = y >= sourceHeight / 2;
-            const Pixel& colour = bottom ? (right ? white : blue) :
-                                           (right ? green : red);
+            const Pixel& colour = bottom ?
+                (right ? quadrants.bottomRight : quadrants.bottomLeft) :
+                (right ? quadrants.topRight : quadrants.topLeft);
             std::memcpy(&pixels[(y * sourceWidth + x) * 4], colour.data(), 4);
         }
     }
@@ -139,6 +161,16 @@ public:
         delegate_.presentation = &presentation;
         view_.delegate = delegate_;
     }
+
+    /* The layer the view draws into, whose colour space is the view's. */
+    [[nodiscard]] CAMetalLayer* layer() const
+    {
+        require([view_.layer isKindOfClass:[CAMetalLayer class]],
+            "the view has no Metal layer");
+        return (CAMetalLayer*)view_.layer;
+    }
+
+    void useSource(id<MTLTexture> source) { source_ = source; }
 
     [[nodiscard]] PresentOutcome present(MetalScanout scanout)
     {
@@ -235,7 +267,10 @@ private:
 
 /* Writes one colour over the CPU framebuffer's whole mode, as a readback
  * does, and publishes it. */
-void writeCpuFrame(MetalPresentation& presentation, const Pixel& colour)
+void writeCpuFrame(
+    MetalPresentation& presentation,
+    const Pixel& colour,
+    const FrameDescription* description = nullptr)
 {
     auto& framebuffer = presentation.framebuffer();
     const auto width = framebuffer.width();
@@ -255,7 +290,10 @@ void writeCpuFrame(MetalPresentation& presentation, const Pixel& colour)
         height);
     require(written.width == width && written.height == height,
         "the CPU framebuffer refused a whole-mode write");
-    presentation.publishCpuFrame();
+    if (description != nullptr)
+        presentation.publishCpuFrame(*description);
+    else
+        presentation.publishCpuFrame();
 }
 
 [[nodiscard]] bool allOf(
@@ -389,10 +427,14 @@ void checkNativeFrameReleasesFallback(
 
 /* What the mirror delivered: the newest frame, and how many arrived. */
 struct TapRecorder final {
+    /* The colour attachments of a delivered buffer. */
+    enum class Tag { none, displayP3, other };
+
     struct Frame final {
         std::uint32_t width {};
         std::uint32_t height {};
         std::vector<std::uint8_t> pixels;
+        Tag tag {Tag::none};
 
         [[nodiscard]] bool is(
             double x, double y, const Pixel& expected) const
@@ -414,6 +456,38 @@ struct TapRecorder final {
     std::mutex mutex;
     Frame latest;
     std::uint64_t count {};
+    std::uint64_t tagged {};
+    /* Every frame's tag against what its pixels say it is. */
+    std::uint64_t inconsistent {};
+    bool tagsExpected {};
+
+    /* Display P3 as the system names it, with the primaries and transfer
+     * function a consumer converts by: all three, or none of them. */
+    [[nodiscard]] static Tag tagOf(CVPixelBufferRef buffer)
+    {
+        static CGColorSpaceRef displayP3 =
+            CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+        CFTypeRef space = CVBufferCopyAttachment(
+            buffer, kCVImageBufferCGColorSpaceKey, nullptr);
+        CFTypeRef primaries = CVBufferCopyAttachment(
+            buffer, kCVImageBufferColorPrimariesKey, nullptr);
+        CFTypeRef transfer = CVBufferCopyAttachment(
+            buffer, kCVImageBufferTransferFunctionKey, nullptr);
+        Tag tag = Tag::other;
+        if (space == nullptr && primaries == nullptr && transfer == nullptr) {
+            tag = Tag::none;
+        } else if (space != nullptr && primaries != nullptr &&
+                   transfer != nullptr && CFEqual(space, displayP3) &&
+                   CFEqual(primaries, kCVImageBufferColorPrimaries_P3_D65) &&
+                   CFEqual(transfer, kCVImageBufferTransferFunction_sRGB)) {
+            tag = Tag::displayP3;
+        }
+        for (const CFTypeRef attachment : {space, primaries, transfer}) {
+            if (attachment != nullptr)
+                CFRelease(attachment);
+        }
+        return tag;
+    }
 
     static void sink(void* context, void* pixelBuffer) noexcept
     {
@@ -424,6 +498,7 @@ struct TapRecorder final {
             return;
         }
         Frame frame;
+        frame.tag = tagOf(buffer);
         frame.width = static_cast<std::uint32_t>(
             CVPixelBufferGetWidth(buffer));
         frame.height = static_cast<std::uint32_t>(
@@ -441,8 +516,27 @@ struct TapRecorder final {
         }
         CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
         std::lock_guard lock(recorder.mutex);
+        if (frame.tag != Tag::none)
+            ++recorder.tagged;
+        if (recorder.tagsExpected) {
+            /* The corner says which description the frame was drawn for:
+             * orange and green are Display P3's, dark blue is sRGB's. */
+            const bool wide = frame.is(0.25, 0.25, wideOrange) ||
+                frame.is(0.25, 0.25, wideGreen);
+            const bool plain = frame.is(0.25, 0.25, wideBlue);
+            if (!(wide && frame.tag == Tag::displayP3) &&
+                !(plain && frame.tag == Tag::none)) {
+                ++recorder.inconsistent;
+            }
+        }
         recorder.latest = std::move(frame);
         ++recorder.count;
+    }
+
+    [[nodiscard]] std::uint64_t taggedFrames()
+    {
+        std::lock_guard lock(mutex);
+        return tagged;
     }
 
     [[nodiscard]] std::uint64_t delivered()
@@ -534,6 +628,8 @@ void checkFrameTap(MetalPresentation& presentation, Harness& harness)
     }), "the mirror did not follow the display's rotation");
     require(presentation.setRotation(DisplayRotation::upright),
         "rotation did not return");
+    require(recorder.taggedFrames() == 0,
+        "the mirror tagged a frame no description called Display P3");
 
     /* Stopping returns only once no delivery is running or will start, so
      * the receiver may go away: nothing arrives afterwards, whatever the
@@ -631,7 +727,306 @@ void checkFrameTapCpu(MetalPresentation& presentation)
     require(recorder.await([](const TapRecorder::Frame& frame) {
         return frame.is(0.5, 0.5, red);
     }), "the mirror did not follow a new CPU frame");
+    require(recorder.taggedFrames() == 0,
+        "the mirror tagged a CPU frame no description called Display P3");
     uml::gpu::setFrameTap(nullptr, nullptr);
+}
+
+constexpr std::uint32_t displayP3Colorimetry = 11;
+constexpr std::uint32_t bt2020RgbColorimetry = 9;
+constexpr std::uint32_t theatreP3Colorimetry = 12;
+
+[[nodiscard]] FrameDescription describedAs(
+    std::uint32_t colorimetry, bool hdr = false)
+{
+    FrameDescription description;
+    description.colorimetry = colorimetry;
+    if (hdr) {
+        description.hasMetadata = true;
+        description.eotf = 2;
+    }
+    return description;
+}
+
+[[nodiscard]] MetalScanout scanoutDescribed(
+    const FrameDescription& description, bool flipped = false)
+{
+    MetalScanout scanout {
+        .width = sourceWidth, .height = sourceHeight, .flipped = flipped};
+    scanout.description = description;
+    return scanout;
+}
+
+/* The wide texture's quadrants as drawn into a framebuffer-sized target. */
+[[nodiscard]] bool showsWideCodes(const std::vector<std::uint8_t>& pixels)
+{
+    return pixelIs(pixels, 16, 9, wideOrange) &&
+        pixelIs(pixels, 48, 9, wideGreen) &&
+        pixelIs(pixels, 16, 27, wideBlue) &&
+        pixelIs(pixels, 48, 27, wideGrey);
+}
+
+[[nodiscard]] bool layerHolds(CAMetalLayer* layer, CGColorSpaceRef expected)
+{
+    CGColorSpaceRef current = layer.colorspace;
+    if (expected == nullptr)
+        return current == nullptr;
+    return current != nullptr && CFEqual(current, expected);
+}
+
+/* The glass: a frame of Display P3 turns the layer's colour space to Display
+ * P3 (the system converts for the screen it is on, so there is no pass of
+ * ours: the drawable holds the frame's codes), and a frame of sRGB, of no
+ * description, or of anything else leaves the layer untagged, as it always
+ * was. A layer that no Display P3 frame has touched is neither read nor
+ * written, which the write counter shows. The window's view and the
+ * windowless layer follow the same rule. */
+void checkColourGlass(
+    MetalPresentation& presentation,
+    Harness& harness,
+    std::vector<std::uint8_t>& pixels)
+{
+    CGColorSpaceRef displayP3 =
+        CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+    require(displayP3 != nullptr, "the system has no Display P3");
+    CAMetalLayer* layer = harness.layer();
+    /* A view's layer comes with sRGB; a frame that is not Display P3 is shown
+     * in whatever the layer came with. */
+    CGColorSpaceRef original = layer.colorspace;
+    require(original != nullptr, "the view's layer came with no colour space");
+    CFRetain(original);
+    const auto writes = [&] {
+        return presentation.statistics().colourLayerWrites;
+    };
+    const auto show = [&](const FrameDescription& description) {
+        require(accepted(harness.present(scanoutDescribed(description))),
+            "a described scanout was refused");
+        require(harness.draw(pixels), "a described frame was not drawn");
+        require(showsWideCodes(pixels),
+            "a described frame's codes changed on the way to the drawable");
+    };
+    const auto expect = [&](bool tagged, std::uint64_t written,
+                            const char* message) {
+        require(layerHolds(layer, tagged ? displayP3 : original) &&
+                writes() == written,
+            message);
+    };
+
+    show({});
+    expect(false, 0, "a frame with no description tagged the layer");
+    show(describedAs(0));
+    expect(false, 0, "an sRGB frame tagged the layer");
+    show(describedAs(displayP3Colorimetry));
+    expect(true, 1, "a Display P3 frame did not tag the layer once");
+    show(describedAs(displayP3Colorimetry));
+    show(describedAs(displayP3Colorimetry));
+    expect(true, 1, "Display P3 frames tagged the layer again");
+    show({});
+    expect(false, 2, "an sRGB frame after Display P3 did not clear the tag");
+    show({});
+    show(describedAs(0));
+    expect(false, 2, "sRGB frames wrote the layer again");
+    show(describedAs(bt2020RgbColorimetry));
+    expect(false, 2, "a BT.2020 frame tagged the layer");
+    show(describedAs(displayP3Colorimetry));
+    expect(true, 3, "Display P3 after sRGB did not tag the layer");
+    show(describedAs(bt2020RgbColorimetry));
+    expect(false, 4, "a BT.2020 frame after Display P3 kept the tag");
+    show(describedAs(displayP3Colorimetry));
+    expect(true, 5, "Display P3 after BT.2020 did not tag the layer");
+    /* HDR is not wide colour, whatever its primaries; nor is the theatre
+     * white point's P3. */
+    show(describedAs(displayP3Colorimetry, true));
+    expect(false, 6, "an HDR frame was tagged Display P3");
+    show(describedAs(displayP3Colorimetry));
+    expect(true, 7, "Display P3 after HDR did not tag the layer");
+    show(describedAs(theatreP3Colorimetry));
+    expect(false, 8, "a theatre-white P3 frame was tagged Display P3");
+
+    /* A CPU frame is the same, and a resize shows the same frame again. */
+    const auto allWide = [&](const Pixel& colour, const char* message) {
+        require(harness.draw(pixels) && allOf(pixels, colour), message);
+    };
+    const auto p3 = describedAs(displayP3Colorimetry);
+    writeCpuFrame(presentation, wideOrange, &p3);
+    allWide(wideOrange, "a Display P3 CPU frame's codes changed");
+    expect(true, 9, "a Display P3 CPU frame did not tag the layer");
+    presentation.publishCpuFrame();
+    allWide(wideOrange, "a CPU frame shown again changed");
+    expect(true, 9, "a CPU frame shown again lost its colour");
+    writeCpuFrame(presentation, wideGreen, nullptr);
+    allWide(wideGreen, "a CPU frame's codes changed");
+    expect(true, 9, "a CPU frame with no description changed the colour");
+    const FrameDescription none {};
+    writeCpuFrame(presentation, wideGreen, &none);
+    allWide(wideGreen, "an sRGB CPU frame's codes changed");
+    expect(false, 10, "an sRGB CPU frame did not clear the tag");
+
+    CFRelease(original);
+    CFRelease(displayP3);
+}
+
+/* One draw into a layer that belongs to no window. */
+void drawIntoLayer(
+    MetalPresentation& presentation,
+    CapturingMetalLayer* layer,
+    id<MTLCommandQueue> queue,
+    std::vector<std::uint8_t>& pixels)
+{
+    const auto target = presentation.statistics().presentedFrames + 1;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        layer.lastDrawable = nil;
+        presentation.drawLayer((__bridge void*)layer);
+        if (uml::testing::waitUntil(
+                [&] {
+                    return presentation.statistics().presentedFrames >=
+                        target;
+                },
+                std::chrono::seconds(1))) {
+            require(layer.lastDrawable != nil, "the layer had no drawable");
+            pixels = uml::gpu::testing::readTexture(
+                queue, layer.lastDrawable.texture, framebufferWidth,
+                framebufferHeight, framebufferWidth * 4U);
+            return;
+        }
+    }
+    require(false, "the layer never completed a frame");
+}
+
+void checkColourLayer(MetalPresentation& presentation, Harness& harness)
+{
+    CGColorSpaceRef displayP3 =
+        CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)presentation.device();
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    CapturingMetalLayer* layer = [CapturingMetalLayer layer];
+    layer.device = device;
+    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.framebufferOnly = NO;
+    layer.maximumDrawableCount = 3;
+    layer.drawableSize = CGSizeMake(framebufferWidth, framebufferHeight);
+    std::vector<std::uint8_t> pixels;
+    /* What a layer of a given pixel format comes with, which an sRGB or other
+     * frame leaves as it was. */
+    CGColorSpaceRef original = layer.colorspace;
+    require(original != nullptr, "a new layer came with no colour space");
+    CFRetain(original);
+    const auto written = presentation.statistics().colourLayerWrites;
+    const auto show = [&](const FrameDescription& description) {
+        require(accepted(harness.present(scanoutDescribed(description))),
+            "a described scanout was refused");
+        drawIntoLayer(presentation, layer, queue, pixels);
+        require(showsWideCodes(pixels),
+            "a frame's codes changed on the way into a windowless layer");
+    };
+        show({});
+    require(layerHolds(layer, original) &&
+            presentation.statistics().colourLayerWrites == written,
+        "an sRGB frame wrote a windowless layer");
+    show(describedAs(displayP3Colorimetry));
+    require(layerHolds(layer, displayP3) &&
+            presentation.statistics().colourLayerWrites == written + 1,
+        "a Display P3 frame did not tag a windowless layer");
+    show(describedAs(displayP3Colorimetry));
+    require(presentation.statistics().colourLayerWrites == written + 1,
+        "a Display P3 frame tagged a windowless layer twice");
+    show(describedAs(bt2020RgbColorimetry));
+    require(layerHolds(layer, original) &&
+            presentation.statistics().colourLayerWrites == written + 2,
+        "a BT.2020 frame left a windowless layer tagged");
+    CFRelease(original);
+    CFRelease(displayP3);
+}
+
+/* The mirror's buffers carry what a consumer needs to convert a frame of
+ * Display P3 for its own screen: the colour space, the P3 primaries and the
+ * sRGB transfer, together. A buffer that held a Display P3 frame and is
+ * handed out again for an sRGB one must not keep its tags (the pool clears
+ * them, which this checks rather than assumes): each frame's corner says
+ * which description it was drawn for, and the recorder counts the frames that
+ * disagree with their tag. The pixels are the frame's codes, unconverted. */
+void checkColourTap(MetalPresentation& presentation, Harness& harness)
+{
+    TapRecorder recorder;
+    recorder.tagsExpected = true;
+    const auto p3 = describedAs(displayP3Colorimetry);
+    const FrameDescription none {};
+    const auto written = presentation.statistics().colourTapWrites;
+    require(accepted(harness.present(scanoutDescribed(p3))),
+        "a Display P3 scanout was refused");
+    uml::gpu::setFrameTap(
+        &TapRecorder::sink,
+        &recorder,
+        {.maximumWidth = 64, .framesPerSecond = 60});
+    require(recorder.await([](const TapRecorder::Frame& frame) {
+        return frame.tag == TapRecorder::Tag::displayP3 &&
+            frame.is(0.25, 0.25, wideOrange) &&
+            frame.is(0.75, 0.25, wideGreen) &&
+            frame.is(0.25, 0.75, wideBlue) &&
+            frame.is(0.75, 0.75, wideGrey);
+    }), "the mirror did not deliver a Display P3 frame tagged, with its codes");
+    require(presentation.statistics().colourTapWrites > written,
+        "the mirror's tags were not counted");
+
+    /* More frames than the pool has buffers (it keeps three), so each buffer
+     * is handed out again for the new description; the mirror sends a
+     * static display only once a second, so each is a new frame. A bottom-up
+     * scanout puts the dark blue in the corner. */
+    constexpr int churn = 30;
+    const auto next = [&](const MetalScanout& scanout, const char* message,
+                          const std::function<bool(
+                              const TapRecorder::Frame&)>& accept) {
+        require(accepted(harness.present(scanout)), "a scanout was refused");
+        require(recorder.await(accept), message);
+        for (int frame = 0; frame < churn; ++frame) {
+            require(accepted(harness.present(scanout)),
+                "a scanout was refused");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    };
+    next(scanoutDescribed(none, true),
+        "the mirror did not deliver an sRGB frame untagged",
+        [](const TapRecorder::Frame& frame) {
+            return frame.tag == TapRecorder::Tag::none &&
+                frame.is(0.25, 0.25, wideBlue) &&
+                frame.is(0.75, 0.75, wideGreen);
+        });
+    next(scanoutDescribed(p3),
+        "the mirror did not tag a Display P3 frame again",
+        [](const TapRecorder::Frame& frame) {
+            return frame.tag == TapRecorder::Tag::displayP3 &&
+                frame.is(0.25, 0.25, wideOrange);
+        });
+    next(scanoutDescribed(describedAs(bt2020RgbColorimetry), true),
+        "the mirror did not deliver a BT.2020 frame untagged",
+        [](const TapRecorder::Frame& frame) {
+            return frame.tag == TapRecorder::Tag::none &&
+                frame.is(0.25, 0.25, wideBlue);
+        });
+
+    /* The same for the CPU framebuffer. */
+    writeCpuFrame(presentation, wideGreen, &p3);
+    require(recorder.await([](const TapRecorder::Frame& frame) {
+        return frame.tag == TapRecorder::Tag::displayP3 &&
+            frame.is(0.5, 0.5, wideGreen);
+    }), "the mirror did not tag a Display P3 CPU frame");
+    writeCpuFrame(presentation, wideBlue, &none);
+    require(recorder.await([](const TapRecorder::Frame& frame) {
+        return frame.tag == TapRecorder::Tag::none &&
+            frame.is(0.5, 0.5, wideBlue);
+    }), "the mirror did not deliver an sRGB CPU frame untagged");
+    for (int frame = 0; frame < churn; ++frame) {
+        writeCpuFrame(presentation, wideBlue, &none);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    uml::gpu::setFrameTap(nullptr, nullptr);
+    std::lock_guard lock(recorder.mutex);
+    require(recorder.tagged != 0, "the mirror tagged no frame");
+    require(recorder.inconsistent == 0,
+        "a mirrored frame carried the tags of another description");
 }
 
 int run()
@@ -744,6 +1139,18 @@ int run()
     require(presentation->setRotation(DisplayRotation::upright),
         "rotation did not return");
     checkFrameTapCpu(*presentation);
+
+    /* Everything above was sRGB: the run has written no colour state, on the
+     * glass or the mirror. */
+    const auto plain = presentation->statistics();
+    require(plain.colourLayerWrites == 0 && plain.colourTapWrites == 0,
+        "frames of sRGB wrote a layer or a buffer's colour");
+
+    harness.useSource(makeQuadrantTexture(
+        device, {wideOrange, wideGreen, wideBlue, wideGrey}));
+    checkColourGlass(*presentation, harness, pixels);
+    checkColourLayer(*presentation, harness);
+    checkColourTap(*presentation, harness);
 
     presentation->shutdown();
     return EXIT_SUCCESS;

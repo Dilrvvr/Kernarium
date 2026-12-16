@@ -3,6 +3,7 @@
 #include "metal_presentation.hpp"
 
 #include "display_geometry.hpp"
+#include "frame_colour.hpp"
 #include "frame_tap_registry.hpp"
 #include "metal_readback.hpp"
 #include "metal_scanout_shader.hpp"
@@ -11,9 +12,11 @@
 #include "vnc_display_testing.hpp"
 #endif
 
+#import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
+#import <QuartzCore/CAMetalLayer.h>
 
 #include <algorithm>
 #include <array>
@@ -120,6 +123,11 @@ struct MetalPresentationState final :
         pipelines = makeScanoutPipelines(device, MTLPixelFormatBGRA8Unorm);
     }
 
+    ~MetalPresentationState() { CGColorSpaceRelease(layerBaseSpace); }
+
+    MetalPresentationState(const MetalPresentationState&) = delete;
+    MetalPresentationState& operator=(const MetalPresentationState&) = delete;
+
     [[nodiscard]] id<MTLTexture> makeFallbackTexture(
         std::uint32_t width,
         std::uint32_t height) const noexcept
@@ -152,10 +160,17 @@ struct MetalPresentationState final :
         }
     }
 
-    void publishCpuFrame() noexcept
+    /* A new CPU frame, or the same one shown again (a resize, a clear). The
+     * frame's description is the colour of the whole framebuffer from here
+     * on: the display holds one image, so a guest that changes a scanout's
+     * description is taken to repaint the whole frame with it (a partial
+     * update would leave the rest of the image in the old encoding). */
+    void publishCpuFrame(const FrameDescription* description = nullptr) noexcept
     {
         {
             std::lock_guard lock(presentationMutex);
+            if (description != nullptr)
+                latestCpuColour = frameColour(*description);
             if (fallbackTexture != nil) {
                 std::lock_guard framebufferLock(framebuffer);
                 if (!framebuffer.hasStorage()) {
@@ -298,6 +313,30 @@ struct MetalPresentationState final :
         return true;
     }
 
+    /* The mirror's buffers carry no colour attachments, as they never did,
+     * except a Display P3 frame's: the Display P3 colour space, the P3
+     * primaries and the sRGB transfer, together, which a consumer reads to
+     * convert the frame for its own screen. The pool hands a buffer out again
+     * with no attachments, so a frame of any other colour needs no write.
+     * Runs on the mirror's thread. */
+    void tagTapBuffer(CVPixelBufferRef buffer, FrameColour colour) noexcept
+    {
+        if (colour != FrameColour::displayP3 || displayP3Space() == nullptr)
+            return;
+        CVBufferSetAttachment(
+            buffer, kCVImageBufferCGColorSpaceKey, displayP3Space(),
+            kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(
+            buffer, kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_P3_D65,
+            kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(
+            buffer, kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_sRGB,
+            kCVAttachmentMode_ShouldPropagate);
+        colourTapWrites.fetch_add(1, std::memory_order_relaxed);
+    }
+
     void renderTapFrame(const FrameTapRegistry::Armed& armed) noexcept
     {
         /* The GPU finishes a copy long before the next is due; a backlog
@@ -310,6 +349,7 @@ struct MetalPresentationState final :
                 id<MTLTexture> source;
                 DisplaySize content {};
                 DisplayRotation rotation = DisplayRotation::upright;
+                FrameColour colour = FrameColour::srgb;
                 {
                     std::lock_guard lock(presentationMutex);
                     rotation = displayRotation;
@@ -317,9 +357,11 @@ struct MetalPresentationState final :
                         sampling = framebufferSampling(
                             contentWidth, contentHeight);
                         source = uploadFallbackLocked();
+                        colour = latestCpuColour;
                     } else {
                         sampling = latestSampling;
                         source = latestTexture;
+                        colour = frameColour(latestScanout.description);
                     }
                     /* The display as the window shows it, turned the way
                      * the user turned it. */
@@ -349,6 +391,7 @@ struct MetalPresentationState final :
                         kCVReturnSuccess) {
                     return;
                 }
+                tagTapBuffer(pixelBuffer, colour);
                 CVMetalTextureRef cvTexture = nullptr;
                 if (CVMetalTextureCacheCreateTextureFromImage(
                         kCFAllocatorDefault,
@@ -524,6 +567,10 @@ struct MetalPresentationState final :
             done = std::move(captureDone);
             captureDone = nullptr;
             readback = std::move(captureReadback);
+            /* The encoding of the frame this capture read, decided with it
+             * under the presentation's lock (startCapture). */
+            if (status == CaptureStatus::captured)
+                frame.encoding = captureEncoding;
         }
         try {
             done(status, std::move(frame));
@@ -577,10 +624,13 @@ struct MetalPresentationState final :
             DisplayRotation rotation = DisplayRotation::upright;
             bool cpu = false;
             CaptureFrame cpuFrame;
+            FrameColour colour = FrameColour::srgb;
             {
                 std::lock_guard lock(presentationMutex);
                 rotation = displayRotation;
                 cpu = latestIsCpu;
+                colour = cpu ? latestCpuColour :
+                               frameColour(latestScanout.description);
                 if (cpu) {
                     sampling = framebufferSampling(contentWidth, contentHeight);
                     std::lock_guard framebufferLock(framebuffer);
@@ -611,9 +661,21 @@ struct MetalPresentationState final :
                         refused = CaptureStatus::noFrame;
                 }
             }
+            /* The file says what the frame's codes mean, from the description
+             * that came with the frame; a frame it cannot say anything true
+             * about is refused by name, before any GPU work. */
+            const auto encoding = captureEncodingOf(colour);
+            if (refused == CaptureStatus::captured && !encoding)
+                refused = CaptureStatus::unsupportedEncoding;
             if (refused != CaptureStatus::captured) {
                 finishCapture(serial, refused, {});
                 return;
+            }
+            {
+                std::lock_guard lock(captureMutex);
+                if (serial != captureSerial)
+                    return;
+                captureEncoding = *encoding;
             }
             if (geometry == CaptureGeometry::scanout && cpu) {
                 finishCapture(
@@ -1080,6 +1142,74 @@ struct MetalPresentationState final :
         return fallbackTexture;
     }
 
+    /* Display P3 as the system names it: the colour space a P3 frame's layer
+     * is tagged with, made once. */
+    [[nodiscard]] static CGColorSpaceRef displayP3Space() noexcept
+    {
+        static CGColorSpaceRef space =
+            CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+        return space;
+    }
+
+    /* The glass shows a frame in the colour space it was drawn in. A sRGB
+     * frame, and one of any description that is neither sRGB nor Display P3,
+     * is drawn into the layer as it always was, with the colour space the
+     * layer came with (a view's is sRGB, a layer of our own has none); a
+     * Display P3 frame turns the layer's colour space to Display P3 and the
+     * system converts it for the screen the window is on, a P3 screen's own,
+     * or an sRGB screen's with the system's gamut mapping, so the host adds no
+     * pass. The first frame of another colour gives the layer back what it
+     * had. The space is the layer's, not the drawable's: the frame the layer
+     * still shows when the tag changes is shown once in the new space, which
+     * the next frame replaces. Called by the one draw that holds the
+     * presentation, before it presents its drawable. A run that has shown no
+     * Display P3 frame writes nothing and reads nothing from the layer. */
+    void tagLayerColour(
+        MTKView* view, CAMetalLayer* layer, FrameColour colour) noexcept
+    {
+        const bool wide = colour == FrameColour::displayP3;
+        if (!wide && !layerTaggedWide)
+            return;
+        CAMetalLayer* target = layer;
+        if (target == nil && view != nil &&
+            [view.layer isKindOfClass:[CAMetalLayer class]]) {
+            target = (CAMetalLayer*)view.layer;
+        }
+        if (target == nil)
+            return;
+        CGColorSpaceRef current = target.colorspace;
+        if (wide) {
+            CGColorSpaceRef space = displayP3Space();
+            if (space == nullptr)
+                return;
+            if (!layerTaggedWide || taggedLayer != target) {
+                /* What this layer shows other frames in, to give back. */
+                CGColorSpaceRelease(layerBaseSpace);
+                layerBaseSpace = CGColorSpaceRetain(current);
+                taggedLayer = target;
+            }
+            /* Compared with what the layer holds: the system may have set its
+             * own, and nothing else is trusted to leave this one alone. */
+            if (current == nullptr || !CFEqual(current, space)) {
+                target.colorspace = space;
+                colourLayerWrites.fetch_add(1, std::memory_order_relaxed);
+            }
+            layerTaggedWide = true;
+            return;
+        }
+        layerTaggedWide = false;
+        /* A layer this presentation never tagged is not its to write. */
+        if (taggedLayer != target)
+            return;
+        const bool same = current == layerBaseSpace ||
+            (current != nullptr && layerBaseSpace != nullptr &&
+                CFEqual(current, layerBaseSpace));
+        if (!same) {
+            target.colorspace = layerBaseSpace;
+            colourLayerWrites.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
     /* Draws the newest frame into the next drawable of a view, or, with no
      * view, of a layer that belongs to no window. It says when the frame is
      * owed and the view had no drawable or render pass to draw it into
@@ -1099,6 +1229,7 @@ struct MetalPresentationState final :
             std::optional<ScanoutSampling> activeSampling;
             DisplayRotation activeRotation = DisplayRotation::upright;
             bool useCpu = false;
+            FrameColour activeColour = FrameColour::srgb;
             std::uint32_t cpuWidth = 0;
             std::uint32_t cpuHeight = 0;
             id<MTLTexture> sourceTexture;
@@ -1116,6 +1247,9 @@ struct MetalPresentationState final :
                     presentationGeneration = latestPresentationGeneration;
                     activeRotation = displayRotation;
                     useCpu = latestIsCpu;
+                    activeColour = useCpu ?
+                        latestCpuColour :
+                        frameColour(latestScanout.description);
                     cpuWidth = contentWidth;
                     cpuHeight = contentHeight;
                     activeSampling = useCpu ?
@@ -1238,6 +1372,7 @@ struct MetalPresentationState final :
                         viewport);
                 }
                 [encoder endEncoding];
+                tagLayerColour(view, layer, activeColour);
                 [buffer presentDrawable:drawable];
                 /* The device's Metal headers declare the drawable's presentation
                  * handler; the Simulator's do not. */
@@ -1334,6 +1469,9 @@ struct MetalPresentationState final :
             .cpuFallbackFrames =
                 cpuFallbackFrames.load(std::memory_order_relaxed),
             .offeredFrames = offeredFrames.load(std::memory_order_acquire),
+            .colourLayerWrites =
+                colourLayerWrites.load(std::memory_order_relaxed),
+            .colourTapWrites = colourTapWrites.load(std::memory_order_relaxed),
         };
     }
 
@@ -1350,6 +1488,12 @@ struct MetalPresentationState final :
             static_cast<unsigned long long>(total.presentedFrames),
             static_cast<unsigned long long>(total.droppedFrames),
             static_cast<unsigned long long>(total.cpuFallbackFrames));
+        /* What showing Display P3 cost: nothing, for a run of sRGB frames. */
+        std::fprintf(
+            stderr,
+            "Native display colour: layer-tags %llu tap-tags %llu\n",
+            static_cast<unsigned long long>(total.colourLayerWrites),
+            static_cast<unsigned long long>(total.colourTapWrites));
     }
 
     void maybeReport() noexcept
@@ -1426,6 +1570,8 @@ struct MetalPresentationState final :
     std::mutex captureMutex;
     FrameCaptureCompletion captureDone;
     std::uint32_t captureSerial {};
+    /* What the codes of the frame the capture in flight reads mean. */
+    CaptureEncoding captureEncoding {};
     /* The readback of the scanout capture in flight; the capture ends with
      * it. */
     ReadbackBox captureReadback;
@@ -1445,6 +1591,13 @@ struct MetalPresentationState final :
     std::uint32_t contentHeight;
     DisplayRotation displayRotation {DisplayRotation::upright};
     bool latestIsCpu {true};
+    /* The colour of the CPU frame the framebuffer holds. */
+    FrameColour latestCpuColour {FrameColour::srgb};
+    /* Whether the layer was last tagged Display P3, for the draw that holds
+     * the presentation; the layer, and the colour space it had before. */
+    bool layerTaggedWide {};
+    __weak CAMetalLayer* taggedLayer;
+    CGColorSpaceRef layerBaseSpace {};
     bool presentationInFlight {};
     std::atomic_bool running {true};
     std::atomic_bool directPathReported {};
@@ -1456,6 +1609,8 @@ struct MetalPresentationState final :
     std::atomic_uint64_t droppedFrames {};
     std::atomic_uint64_t cpuFallbackFrames {};
     std::atomic_uint64_t offeredFrames {};
+    std::atomic_uint64_t colourLayerWrites {};
+    std::atomic_uint64_t colourTapWrites {};
     std::atomic_uint64_t reportedAt {};
     std::uint64_t reportedGuestFrames {};
     std::uint64_t reportedPresentedFrames {};
@@ -1522,6 +1677,12 @@ void MetalPresentation::drawableSizeChanged() noexcept
 void MetalPresentation::publishCpuFrame() noexcept
 {
     state_->publishCpuFrame();
+}
+
+void MetalPresentation::publishCpuFrame(
+    const FrameDescription& description) noexcept
+{
+    state_->publishCpuFrame(&description);
 }
 
 PresentOutcome MetalPresentation::present(

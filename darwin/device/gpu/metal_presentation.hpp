@@ -87,7 +87,13 @@ public:
      * This is independent of the guest frame timeline and therefore must not
      * make a later guest frame look superseded. */
     void drawableSizeChanged() noexcept;
+    /* The framebuffer's image shown again: a resize, or a new guest mode. It
+     * keeps the colour the last frame described. */
     void publishCpuFrame() noexcept;
+    /* A new CPU frame whose description is `description`: the colour of the
+     * whole framebuffer from now on (see frame_colour.hpp). A default
+     * description is the sRGB frame every display always showed. */
+    void publishCpuFrame(const FrameDescription& description) noexcept;
     [[nodiscard]] PresentOutcome present(
         const MetalScanout& scanout) noexcept;
     /* `budget` is what the draw may still wait for a drawable: it asks the

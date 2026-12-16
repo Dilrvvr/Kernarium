@@ -104,13 +104,16 @@ struct CaptureImage {
 };
 
 /* A frame the capture owns, as a presentation hands it over once the GPU is
- * done with it. */
+ * done with it. `encoding` is what the display's frame description says the
+ * codes mean, taken with the pixels from the same frame; the caller gives it
+ * to the writer as the file's encoding. */
 struct CaptureFrame {
     std::vector<std::uint8_t> pixels;
     std::size_t rowBytes{};
     std::uint32_t width{};
     std::uint32_t height{};
     protocol::GpuFormat format{protocol::GpuFormat::b8g8r8a8Unorm};
+    CaptureEncoding encoding{};
 
     [[nodiscard]] CaptureImage image() const noexcept {
         return {pixels, rowBytes, width, height, format};

@@ -123,7 +123,7 @@ void NativeDisplay::releaseResizeNotification() noexcept
 void NativeDisplay::clear() noexcept
 {
     state_->presentation.framebuffer().clear();
-    state_->presentation.publishCpuFrame();
+    state_->presentation.publishCpuFrame(FrameDescription {});
 }
 
 void NativeDisplay::update(
@@ -138,7 +138,7 @@ void NativeDisplay::update(
     std::uint32_t destinationY,
     std::uint32_t width,
     std::uint32_t height,
-    const FrameDescription&)
+    const FrameDescription& description)
 {
     const auto rectangle = state_->presentation.framebuffer().update(
         source,
@@ -154,7 +154,7 @@ void NativeDisplay::update(
         height);
     if (rectangle.width != 0 && rectangle.height != 0) {
         state_->presentation.recordGuestUpdate();
-        state_->presentation.publishCpuFrame();
+        state_->presentation.publishCpuFrame(description);
     }
 }
 
@@ -175,11 +175,12 @@ void NativeDisplay::captureFrame(
     CaptureAdmission admit,
     CaptureCompletion done) noexcept
 {
-    /* The encoding of every frame is sRGB 8-bit until a frame description
-     * says otherwise. */
-    const CaptureEncoding encoding {};
-    auto finish = [geometry, encoding, done = std::move(done)](
+    /* The frame's encoding is the one its description named when the
+     * presentation took the frame (frame_colour.hpp); a capture that made no
+     * frame states the sRGB default. */
+    auto finish = [geometry, done = std::move(done)](
                       CaptureStatus status, CaptureFrame frame) mutable {
+        const CaptureEncoding encoding = frame.encoding;
         if (status == CaptureStatus::captured) {
             encodeCaptureLater(
                 std::move(frame), encoding, geometry, std::move(done));
