@@ -167,10 +167,13 @@ struct DisplayStatistics {
      * frames reports as zero: the frames drawn from a 10-bit source, the
      * writes of the glass layer's pixel format (one when the frames turn to
      * ten bits and one when they turn back, never one a frame), and the
-     * scanout passes of the glass (one a drawn frame, whichever depth). */
+     * scanout passes of the glass (one a drawn frame, whichever depth), and
+     * the builds of the pass that draws into a 10-bit drawable (one, made
+     * when the first frame of ten bits arrives, never in an 8-bit run). */
     std::uint64_t tenBitFrames {};
     std::uint64_t drawableFormatWrites {};
     std::uint64_t scanoutPasses {};
+    std::uint64_t tenBitPassBuilds {};
 };
 
 class Display {

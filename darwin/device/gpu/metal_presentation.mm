@@ -191,6 +191,7 @@ struct MetalPresentationState final :
         const FrameDescription& description,
         const std::function<bool(ScanoutFramebuffer&)>& write)
     {
+        bool tenBit = false;
         {
             /* An exception of `write` (a malformed guest update) leaves the
              * frame as it was and goes to the caller. */
@@ -198,7 +199,13 @@ struct MetalPresentationState final :
             if (!write(framebuffer))
                 return false;
             publishCpuFrameLocked(&description);
+            tenBit = framebuffer.depth() == FrameDepth::ten;
         }
+        /* As for a texture (present): the first frame of ten bits builds the
+         * pass that draws it here, on the guest's thread, and not in the
+         * draw that has the user interface's. */
+        if (tenBit)
+            (void)tenBitPipelines();
         markTapDirty();
         requestRedraw();
         return true;
@@ -1178,7 +1185,8 @@ struct MetalPresentationState final :
              * its drawable here, on the guest's thread, and not in the draw
              * that has the user interface's. A run of 8-bit frames never
              * builds it. */
-            if (isTenBitPixelFormat(texture.pixelFormat))
+            if (scanout.tenBitAllowed &&
+                isTenBitPixelFormat(texture.pixelFormat))
                 (void)tenBitPipelines();
             bool superseded = false;
             {
@@ -1312,6 +1320,7 @@ struct MetalPresentationState final :
             try {
                 tenPipelines = makeScanoutPipelines(
                     device, MTLPixelFormatBGR10A2Unorm);
+                tenBitPassBuilds.fetch_add(1, std::memory_order_relaxed);
             } catch (...) {
                 tenPipelinesFailed = true;
                 std::fputs(
@@ -1547,6 +1556,9 @@ struct MetalPresentationState final :
             DisplayRotation activeRotation = DisplayRotation::upright;
             bool useCpu = false;
             std::optional<FrameColour> activeColour;
+            /* Whether a texture of 10-bit pixels is shown at ten bits
+             * (MetalScanout::tenBitAllowed); a CPU frame's depth is its own. */
+            bool tenBitAllowed = true;
             std::uint32_t cpuWidth = 0;
             std::uint32_t cpuHeight = 0;
             id<MTLTexture> sourceTexture;
@@ -1564,8 +1576,10 @@ struct MetalPresentationState final :
                     presentationGeneration = latestPresentationGeneration;
                     activeRotation = displayRotation;
                     useCpu = latestIsCpu;
-                    if (!useCpu)
+                    if (!useCpu) {
                         activeColour = frameColour(latestScanout.description);
+                        tenBitAllowed = latestScanout.tenBitAllowed;
+                    }
                     cpuWidth = contentWidth;
                     cpuHeight = contentHeight;
                     activeSampling = useCpu ?
@@ -1606,7 +1620,8 @@ struct MetalPresentationState final :
                 if (sourceTexture != nil) {
                     chooseDrawableFormat(
                         view, layer,
-                        isTenBitPixelFormat(sourceTexture.pixelFormat));
+                        tenBitAllowed &&
+                            isTenBitPixelFormat(sourceTexture.pixelFormat));
                 }
                 tagLayerColour(view, layer, activeColour);
                 /* One request, which is the only thing timed. The view's
@@ -1708,7 +1723,8 @@ struct MetalPresentationState final :
                         activeRotation,
                         viewport);
                     scanoutPasses.fetch_add(1, std::memory_order_relaxed);
-                    if (isTenBitPixelFormat(sourceTexture.pixelFormat)) {
+                    if (tenBitAllowed &&
+                        isTenBitPixelFormat(sourceTexture.pixelFormat)) {
                         tenBitFrames.fetch_add(
                             1, std::memory_order_relaxed);
                     }
@@ -1817,6 +1833,8 @@ struct MetalPresentationState final :
             .drawableFormatWrites =
                 drawableFormatWrites.load(std::memory_order_relaxed),
             .scanoutPasses = scanoutPasses.load(std::memory_order_relaxed),
+            .tenBitPassBuilds =
+                tenBitPassBuilds.load(std::memory_order_relaxed),
         };
     }
 
@@ -1844,10 +1862,11 @@ struct MetalPresentationState final :
         std::fprintf(
             stderr,
             "Native display depth: ten-bit-frames %llu drawable-format-writes "
-            "%llu scanout-passes %llu\n",
+            "%llu scanout-passes %llu ten-bit-pass-builds %llu\n",
             static_cast<unsigned long long>(total.tenBitFrames),
             static_cast<unsigned long long>(total.drawableFormatWrites),
-            static_cast<unsigned long long>(total.scanoutPasses));
+            static_cast<unsigned long long>(total.scanoutPasses),
+            static_cast<unsigned long long>(total.tenBitPassBuilds));
     }
 
     void maybeReport() noexcept
@@ -1988,6 +2007,7 @@ struct MetalPresentationState final :
     std::atomic_uint64_t tenBitFrames {};
     std::atomic_uint64_t drawableFormatWrites {};
     std::atomic_uint64_t scanoutPasses {};
+    std::atomic_uint64_t tenBitPassBuilds {};
     std::atomic_uint64_t reportedAt {};
     std::uint64_t reportedGuestFrames {};
     std::uint64_t reportedPresentedFrames {};

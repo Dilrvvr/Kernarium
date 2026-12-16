@@ -136,16 +136,18 @@ rounds once, by that rule, where it reads the frame.
 
 | Path | A ten-bit frame |
 | --- | --- |
-| Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable's pixel format changes only when a frame's depth differs from the last drawn frame's, before the drawable is acquired, and is restored to `BGRA8Unorm` when the presentation stops, so an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A layer that refuses the format stays at 8 bits, which rounds on the store. |
-| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`), so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
+| Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable's pixel format changes only when a frame's depth differs from the last drawn frame's, before the drawable is acquired, and is restored to `BGRA8Unorm` when the presentation stops, so an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A texture of 10-bit pixels is shown at ten bits only behind a scanout the guest declared in a 10-bit format (`MetalScanout::tenBitAllowed`); behind any other it is drawn at 8 bits. A layer that refuses the format stays at 8 bits, which rounds on the store. |
+| VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written or, for a CPU frame at another size than the guest's mode, when its 10-bit staging texture is read (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). |
 | Capture | The `scanout` source reads the 10-bit words and rounds once; a `presented` capture is rendered into an 8-bit target, whose store equals the rule. The PNG is 8 bits. |
 | Picture in Picture | The mirror's buffers stay `BGRA8Unorm`; a 10-bit texture or CPU frame is drawn into them at ten bits and rounded by the store. |
 
-`DisplayStatistics::tenBitFrames`, `drawableFormatWrites` and `scanoutPasses`
-count the glass's frames at ten bits, the changes of the drawable's format and
-the glass's passes (one per frame at either depth); a presentation prints them
-as `Native display depth:` under `UML_GPU_FRAME_STATS`, and an 8-bit-only run
-reports zero ten-bit frames and zero format writes.
+`DisplayStatistics::tenBitFrames`, `drawableFormatWrites`, `scanoutPasses` and
+`tenBitPassBuilds` count the glass's frames at ten bits, the changes of the
+drawable's format, the glass's passes (one per frame at either depth) and the
+builds of the pass that draws into a 10-bit drawable (the first ten-bit frame,
+texture or CPU, makes it); a presentation prints them as `Native display
+depth:` under `UML_GPU_FRAME_STATS`, and an 8-bit-only run reports zero
+ten-bit frames, format writes and pass builds.
 
 `gamut_map.hpp` is the one conversion of a P3 code to sRGB: sRGB decode, the
 P3-to-sRGB matrix, clamp to the sRGB gamut, nearest-code encode. Its

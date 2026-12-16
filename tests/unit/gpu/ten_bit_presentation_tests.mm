@@ -413,10 +413,12 @@ public:
 
     [[nodiscard]] PresentOutcome present(
         id<MTLTexture> texture,
-        const FrameDescription& description = {})
+        const FrameDescription& description = {},
+        bool tenBitAllowed = true)
     {
         auto scanout = uml::gpu::testing::wholeScanout(texture, levels, ramps);
         scanout.description = description;
+        scanout.tenBitAllowed = tenBitAllowed;
         return presentation_->present(scanout);
     }
 
@@ -545,6 +547,10 @@ void glassPaths(id<MTLDevice> device, bool& hostGaveDrawables)
                     privateFormat(format), description);
                 require(presentation.framebuffer().depth() == FrameDepth::ten,
                     "the framebuffer did not keep ten bits");
+                /* The pass of ten bits is built by the frame that needs it,
+                 * on the thread that wrote it, not by the draw. */
+                require(presentation.statistics().tenBitPassBuilds == 1,
+                    "the CPU frame of ten bits did not build its pass");
                 if (!glass.draw(drawn)) {
                     hostGaveDrawables = false;
                     return;
@@ -625,6 +631,7 @@ void eightBitFramesAreUnchanged(id<MTLDevice> device, bool& hostGaveDrawables)
             const auto statistics = presentation.statistics();
             require(statistics.tenBitFrames == 0 &&
                     statistics.drawableFormatWrites == 0 &&
+                    statistics.tenBitPassBuilds == 0 &&
                     statistics.scanoutPasses == statistics.presentedFrames &&
                     statistics.presentedFrames == 3,
                 "an 8-bit run counted ten-bit work or an extra pass");
@@ -717,6 +724,70 @@ void aBlankFrameLeavesTheFormat(id<MTLDevice> device, bool& hostGaveDrawables)
     require(presentation.statistics().drawableFormatWrites == writes &&
             glass.format() == MTLPixelFormatBGR10A2Unorm,
         "a blank frame wrote the layer's format");
+}
+
+[[nodiscard]] bool equalsRule(const std::uint8_t* bgra, std::uint32_t row,
+    std::uint32_t x);
+
+/* A texture that holds ten bits behind a scanout the guest declared in an 8-bit
+ * format (a Venus guest names the format it likes, whatever its image holds)
+ * is shown as it was before the 10-bit scanout: at 8 bits, in a drawable that
+ * stays BGRA8Unorm with no write of the layer's format, no pass of ten bits
+ * built and not a ten-bit frame counted, and the pixels are the ones the
+ * rule gives. The next frame the guest declared at ten bits has the drawable
+ * of ten bits, and one that was not turns it back.
+ * Mutant: the scanout's permission is not looked at. */
+void aTextureOfAnEightBitScanoutIsShownAtEightBits(
+    id<MTLDevice> device, bool& hostGaveDrawables)
+{
+    for (const bool layerOnly : {false, true}) {
+        MetalPresentation presentation(levels, ramps);
+        Glass glass(presentation, layerOnly);
+        std::vector<std::uint8_t> drawn;
+        for (int frame = 0; frame < 2; ++frame) {
+            require(glass.present(tenBitTexture(device, rampWords(),
+                        MTLPixelFormatRGB10A2Unorm), {}, false) !=
+                    PresentOutcome::unsupported,
+                "a 10-bit texture of an 8-bit scanout was refused");
+            if (!glass.draw(drawn)) {
+                hostGaveDrawables = false;
+                return;
+            }
+            require(glass.format() == MTLPixelFormatBGRA8Unorm &&
+                    glass.lastTexture().pixelFormat == MTLPixelFormatBGRA8Unorm,
+                "a texture of an 8-bit scanout changed the drawable's format");
+            for (std::uint32_t row = 0; row < ramps; ++row) {
+                for (std::uint32_t x = 0; x < levels; ++x) {
+                    require(equalsRule(&drawn[(row * levels + x) * 4U], row, x),
+                        "a texture of an 8-bit scanout was not rounded once");
+                }
+            }
+        }
+        auto statistics = presentation.statistics();
+        require(statistics.tenBitFrames == 0 &&
+                statistics.drawableFormatWrites == 0 &&
+                statistics.tenBitPassBuilds == 0,
+            "a texture of an 8-bit scanout counted ten-bit work");
+        /* The same texture behind a scanout declared at ten bits, and back. */
+        require(glass.present(tenBitTexture(device, rampWords(),
+                    MTLPixelFormatRGB10A2Unorm)) != PresentOutcome::unsupported,
+            "a texture of a 10-bit scanout was refused");
+        require(glass.draw(drawn) &&
+                glass.lastTexture().pixelFormat == MTLPixelFormatBGR10A2Unorm,
+            "a texture of a 10-bit scanout was not drawn at ten bits");
+        require(glass.present(tenBitTexture(device, rampWords(),
+                    MTLPixelFormatRGB10A2Unorm), {}, false) !=
+                PresentOutcome::unsupported,
+            "a 10-bit texture of an 8-bit scanout was refused again");
+        require(glass.draw(drawn) &&
+                glass.lastTexture().pixelFormat == MTLPixelFormatBGRA8Unorm,
+            "the drawable did not turn back to 8 bits");
+        statistics = presentation.statistics();
+        require(statistics.tenBitFrames == 1 &&
+                statistics.drawableFormatWrites == 2 &&
+                statistics.tenBitPassBuilds == 1,
+            "the change of the scanout's depth was counted wrongly");
+    }
 }
 
 /* The rounding of the pixels that stay at 8 bits: the mirror's frames and a
@@ -965,6 +1036,9 @@ int main()
                 theLayerIsGivenBackAtStop(device, hostGaveDrawables);
             if (hostGaveDrawables)
                 aBlankFrameLeavesTheFormat(device, hostGaveDrawables);
+            if (hostGaveDrawables)
+                aTextureOfAnEightBitScanoutIsShownAtEightBits(
+                    device, hostGaveDrawables);
             theMirrorRoundsOnce(device);
             capturesRoundOnce(device);
             if (!hostGaveDrawables)
