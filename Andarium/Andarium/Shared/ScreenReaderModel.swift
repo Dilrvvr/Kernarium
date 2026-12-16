@@ -116,6 +116,10 @@ final class ScreenReaderSession {
     var recordedMissed = false
     /// How many Settings sheets watch the state.
     var settingsOpen = 0
+    /// Settings closed over the key bar and VoiceOver's focus went back to the bar's Settings key
+    /// (`AppModel.returnFocusToSettingsKey`): the display's direct-touch element does not take it
+    /// from there, as it does where nothing was asked for.
+    var focusKeptOnKeyBar = false
     /// The sentence that says what the run is, announced as the run began, is
     /// still being spoken to VoiceOver: neither the card that asks nor the
     /// display's direct-touch element takes VoiceOver's focus until it has

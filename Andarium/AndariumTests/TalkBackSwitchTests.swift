@@ -821,6 +821,118 @@ struct TalkBackSwitchTests {
         #expect(!model.displayMayTakeFocus)
     }
 
+    // MARK: Settings closes over the key bar
+
+    /// A run with VoiceOver on, so that the key bar shows, and Android's screen reader as given.
+    private func withTheBar(
+        talkBackOn: Bool, focused: (@MainActor () -> Any?)? = nil
+    ) async throws -> (AppModel, StubDriver) {
+        let (model, driver) = started(
+            voiceOver: true, guestState: reading(talkBackOn ? [talkBack] : []), interval: .milliseconds(20))
+        model.announcer = { _, _, _ in }
+        if let focused { model.voiceOverFocusedElement = focused }
+        model.followVoiceOver()
+        try await settle { model.session.reader.state != nil }
+        return (model, driver)
+    }
+
+    /// Settings is opened by the bar's key and closes by whichever way: the sheet's task is cancelled.
+    private func openAndCloseSettings(_ model: AppModel) async {
+        let watcher = Task { await model.watchSettings() }
+        while model.session.reader.settingsOpen == 0 { await Task.yield() }
+        watcher.cancel()
+        await watcher.value
+    }
+
+    @Test func settingsClosingOverTheBarAsksForTheSettingsKeyWithOrWithoutTalkBack() async throws {
+        for talkBackOn in [true, false] {
+            let (model, _) = try await withTheBar(talkBackOn: talkBackOn)
+            #expect(model.keyBarShown)
+            #expect(model.session.keyBarSettingsFocusRequests == 0)
+            await openAndCloseSettings(model)
+            #expect(model.session.keyBarSettingsFocusRequests == 1, "TalkBack on: \(talkBackOn)")
+            await openAndCloseSettings(model)
+            #expect(model.session.keyBarSettingsFocusRequests == 2, "TalkBack on: \(talkBackOn)")
+        }
+    }
+
+    /// With Android's screen reader on, the display would take VoiceOver's focus as Settings goes, and
+    /// the person would land in Android's touch area; it waits instead, until something else covers it.
+    @Test func theDisplayDoesNotTakeTheFocusFromTheSettingsKeyUntilSomethingCoversIt() async throws {
+        let (model, _) = try await withTheBar(talkBackOn: true)
+        try await settle { model.session.reader.isOn }
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
+        await openAndCloseSettings(model)
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == false)
+        #expect(!model.displayMayTakeFocus)
+        // An alert comes and goes: the display takes the focus as it did before Settings.
+        model.alert = AppAlert(title: "A", message: "B")
+        model.alert = nil
+        #expect(model.displayMayTakeFocus)
+        #expect(GuestLayer.accessibility(of: model)?.takesFocus == true)
+        // The next closing holds it again, and opening Settings lets it go.
+        await openAndCloseSettings(model)
+        #expect(!model.displayMayTakeFocus)
+        let reader = model.settingsOpened()
+        #expect(!reader.focusKeptOnKeyBar)
+        model.settingsClosed(reader)
+        #expect(reader.focusKeptOnKeyBar)
+    }
+
+    @Test func nothingIsAskedOfTheBarWhereItIsNotShownOrSomethingElseHasTheFocus() async throws {
+        // VoiceOver off: no bar.
+        let (off, _) = started(voiceOver: false, guestState: reading([talkBack]))
+        off.followVoiceOver()
+        #expect(!off.keyBarShown)
+        await openAndCloseSettings(off)
+        #expect(off.session.keyBarSettingsFocusRequests == 0)
+        #expect(!off.session.reader.focusKeptOnKeyBar)
+        // The bar shows, and an alert, a card or a busy screen stands over the display as Settings goes.
+        let (alerted, _) = try await withTheBar(talkBackOn: false)
+        let watcher = Task { await alerted.watchSettings() }
+        while alerted.session.reader.settingsOpen == 0 { await Task.yield() }
+        alerted.alert = AppAlert(title: "A", message: "B")
+        watcher.cancel()
+        await watcher.value
+        #expect(alerted.session.keyBarSettingsFocusRequests == 0)
+        #expect(!alerted.session.reader.focusKeptOnKeyBar)
+        let (busy, _) = try await withTheBar(talkBackOn: false)
+        let busyWatcher = Task { await busy.watchSettings() }
+        while busy.session.reader.settingsOpen == 0 { await Task.yield() }
+        busy.busy = BusyState(title: "Working", detail: "Detail", progress: 0)
+        busyWatcher.cancel()
+        await busyWatcher.value
+        #expect(busy.session.keyBarSettingsFocusRequests == 0)
+        #expect(!busy.session.reader.focusKeptOnKeyBar)
+        // The card that asks about Android's screen reader rises as Settings goes and takes the focus.
+        let (asking, _) = try await withTheBar(talkBackOn: false)
+        asking.session.reader.declined = false
+        await openAndCloseSettings(asking)
+        #expect(asking.session.reader.card == .ask)
+        #expect(asking.session.keyBarSettingsFocusRequests == 0)
+    }
+
+    /// The system hands the focus to the presenter's own element as a sheet goes; if it is not on the
+    /// Settings key a little after the request, the bar is asked once more, and no more.
+    @Test func theSettingsKeyIsAskedForAgainOnceWhereTheFocusWentElsewhere() async throws {
+        let stray = UIView()
+        let (model, _) = try await withTheBar(talkBackOn: false, focused: { stray })
+        model.settingsFocusCheck = .milliseconds(30)
+        await openAndCloseSettings(model)
+        #expect(model.session.keyBarSettingsFocusRequests == 1)
+        try await settle { model.session.keyBarSettingsFocusRequests == 2 }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.session.keyBarSettingsFocusRequests == 2)
+        // Where the focus is on the key, it is not asked for again.
+        let key = UIView()
+        key.accessibilityIdentifier = KeyBar.Key.settings.identifier
+        let (kept, _) = try await withTheBar(talkBackOn: false, focused: { key })
+        kept.settingsFocusCheck = .milliseconds(30)
+        await openAndCloseSettings(kept)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(kept.session.keyBarSettingsFocusRequests == 1)
+    }
+
     @Test func theDisplayAsksForFocusOnlyWhileTheScreenReaderIsOnAndNothingCoversIt() async throws {
         let (model, driver) = started(voiceOver: true, interval: .milliseconds(20))
         try await settle { model.session.reader.state != nil }

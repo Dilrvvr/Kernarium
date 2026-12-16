@@ -376,6 +376,7 @@ extension AppModel {
     }
 
     private func present(_ card: ScreenReaderSession.Card, in reader: ScreenReaderSession) {
+        displayCovered()
         reader.card = card
         reader.cardFailure = nil
         if card == .unavailable { reader.toldMissing = true }
@@ -459,7 +460,7 @@ extension AppModel {
         guard case .running = phase else { return false }
         let reader = session.reader
         return !reader.runStartAnnouncing && reader.card == nil && reader.settingsOpen == 0
-            && busy == nil && sheet == nil && spacePause == nil && alert == nil
+            && !reader.focusKeptOnKeyBar && busy == nil && sheet == nil && spacePause == nil && alert == nil
     }
 
     /// What VoiceOver is told of its own accord (`announcer` is a test's). At
@@ -499,6 +500,7 @@ extension AppModel {
     func settingsOpened() -> ScreenReaderSession {
         let reader = session.reader
         reader.settingsOpen += 1
+        displayCovered()
         return reader
     }
 
@@ -506,6 +508,7 @@ extension AppModel {
         reader.settingsOpen = max(0, reader.settingsOpen - 1)
         if reader === session.reader, reader.settingsOpen == 0 {
             evaluateScreenReaderCard()
+            returnFocusToSettingsKey()
             releaseHeldClipboardNotice()
         }
     }

@@ -21,6 +21,9 @@ struct SideKeysBar: View {
 
     @Environment(AppModel.self) private var model: AppModel?
     @State private var keyPresses = 0
+    /// Where VoiceOver's focus is asked to go: the Settings key, as Settings closes
+    /// (`AppModel.returnFocusToSettingsKey`).
+    @AccessibilityFocusState private var focusedKey: KeyBar.Key?
 
     var body: some View {
         let pad = model?.keyBarPad ?? false
@@ -36,6 +39,18 @@ struct SideKeysBar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
+        .onChange(of: model?.session.keyBarSettingsFocusRequests) { _, requests in
+            if (requests ?? 0) > 0 { focusSettingsKey() }
+        }
+    }
+
+    /// The state is set anew each time, so that a key the state already names is asked for again.
+    private func focusSettingsKey() {
+        focusedKey = nil
+        Task { @MainActor in
+            await Task.yield()
+            focusedKey = .settings
+        }
     }
 
     @ViewBuilder
@@ -55,7 +70,7 @@ struct SideKeysBar: View {
         } else {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
-                press: { press(key) }, hold: actions.powerHold)
+                focus: $focusedKey, press: { press(key) }, hold: actions.powerHold)
         }
     }
 
@@ -142,6 +157,7 @@ private struct BarKey: View {
     /// Without VoiceOver (a sighted person uses the bar the run kept) Power is held for
     /// Android's power menu, as the side keys' Power is; with VoiceOver the menu is an action.
     let holdsForMenu: Bool
+    let focus: AccessibilityFocusState<KeyBar.Key?>.Binding
     let press: () -> Void
     let hold: () -> Void
 
@@ -150,6 +166,7 @@ private struct BarKey: View {
             .accessibilityLabel(key.label)
             .power(key, recovery: recovery, hold: hold)
             .accessibilityIdentifier(key.identifier)
+            .accessibilityFocused(focus, equals: key)
     }
 
     @ViewBuilder
@@ -245,6 +262,16 @@ enum KeyBarFocus {
             return identifier == KeyBar.Key.volume.identifier
         }
         return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.volume.label
+    }
+
+    /// Whether `element` is the Settings key, by the identifier it carries or by its name.
+    static func isSettingsKey(_ element: Any?) -> Bool {
+        if let identified = element as? UIAccessibilityIdentification,
+            let identifier = identified.accessibilityIdentifier, !identifier.isEmpty
+        {
+            return identifier == KeyBar.Key.settings.identifier
+        }
+        return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.settings.label
     }
 }
 

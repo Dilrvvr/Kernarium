@@ -137,6 +137,9 @@ final class SessionState {
     @ObservationIgnored var keyBarVolume: KeyBarVolume?
     /// The navigation exchange under way for the bar.
     @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
+    /// How many times the bar was asked to take VoiceOver's focus to its Settings key, as Settings
+    /// closed over it (`AppModel.returnFocusToSettingsKey`).
+    var keyBarSettingsFocusRequests = 0
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -240,7 +243,10 @@ final class AppModel {
         }
     }
     var sheet: SheetKind? {
-        didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
+        didSet {
+            if sheet != nil { displayCovered() }
+            if oldValue == nil, sheet != nil, refusesSheets { sheet = nil }
+        }
     }
     var startBlocked = false
     /// Erase guest is asking to be confirmed.
@@ -987,7 +993,10 @@ final class AppModel {
     }
     /// A long task the screens wait for.
     var busy: BusyState? {
-        didSet { if busy == nil { busyOverSheet = false } }
+        didSet {
+            if busy != nil { displayCovered() }
+            if busy == nil { busyOverSheet = false }
+        }
     }
     /// A sheet that stands over the screens draws the overlay of the task under
     /// way itself, and the screens do not: set for the task a sheet starts,
@@ -1044,6 +1053,7 @@ final class AppModel {
     var spacePause: SpacePause? {
         // The pause for space that held a request to open an Android app is over.
         didSet {
+            if spacePause != nil { displayCovered() }
             if oldValue != nil, spacePause == nil { androidAppsHoldEnded(.space) }
             if oldValue == nil, spacePause != nil { androidAppsSpacePaused() }
         }
@@ -1057,6 +1067,7 @@ final class AppModel {
             guard let newValue else { return alerts = [] }
             guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
             alerts.append(newValue)
+            displayCovered()
             if alerts.count == 1, !alertWaits { closeSheets() }
         }
     }
@@ -1399,6 +1410,12 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// The element VoiceOver's focus is on, if it says; a test answers for it.
+    @ObservationIgnored var voiceOverFocusedElement: @MainActor () -> Any? = {
+        UIAccessibility.focusedElement(using: .notificationVoiceOver)
+    }
+    /// How long after asking for VoiceOver's focus on the Settings key the model looks where it is.
+    @ObservationIgnored var settingsFocusCheck: Duration = .milliseconds(600)
     /// VoiceOver's state as the root last read it, which views and the guest's area
     /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
     var voiceOverIsOn = false

@@ -51,6 +51,42 @@ extension AppModel {
         session.keyBarNavigationTask = nil
     }
 
+    /// Settings, which the bar's Settings key opened, is gone, however it closed: VoiceOver's focus goes
+    /// back to that key. Left alone it goes to Android's screen, the first element, and with Android's
+    /// screen reader on that is the direct-touch element, so the person lands in Android's touch area;
+    /// so the display does not take the focus either (`displayMayTakeFocus`). Nothing is asked where
+    /// something else covers Android's screen and has the focus to give.
+    func returnFocusToSettingsKey() {
+        let reader = session.reader
+        reader.focusKeptOnKeyBar = false
+        guard keyBarShown, voiceOverRunning(), reader.card == nil, !reader.runStartAnnouncing, busy == nil,
+            sheet == nil, spacePause == nil, alert == nil
+        else { return }
+        reader.focusKeptOnKeyBar = true
+        askForSettingsKeyFocus(retry: true)
+    }
+
+    /// Something covers Android's screen: the display takes VoiceOver's focus as that is gone, as it does
+    /// where Settings had not closed over the key bar.
+    func displayCovered() {
+        session.reader.focusKeptOnKeyBar = false
+    }
+
+    /// Asks the bar for VoiceOver's focus on its Settings key, and, once, asks again if the system has put
+    /// it on another element meanwhile (it hands a sheet's presenter its own focus as the sheet goes).
+    private func askForSettingsKeyFocus(retry: Bool) {
+        let current = session
+        current.keyBarSettingsFocusRequests += 1
+        guard retry else { return }
+        Task { @MainActor [weak self, weak current] in
+            try? await Task.sleep(for: self?.settingsFocusCheck ?? .zero)
+            guard let self, let current, current === session, current.reader.focusKeptOnKeyBar, keyBarShown,
+                voiceOverRunning(), let focused = voiceOverFocusedElement(), !KeyBarFocus.isSettingsKey(focused)
+            else { return }
+            askForSettingsKeyFocus(retry: false)
+        }
+    }
+
     /// The guest's shell, as the key bar's keys use it.
     var keyBarShell: (any GuestShell)? { driver?.guestShell ?? guestShellStandIn }
 
