@@ -175,7 +175,8 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   the call flavour of its first use, and the other queues stay on `kevent()`.
   An event that is pending, arrives between the question and the wait, or
   arrives during the wait is handled, and a timer that falls due in between is
-  not slept on (`kernel-darwin-irq-edge`, `kernel-darwin-idle-dispatch`).
+  not slept on (`kernel-darwin-irq-edge`, `kernel-darwin-idle-dispatch`). A
+  poll that fails is reported once; one that is interrupted is asked again.
 - Sleeping uaccess retries faults until refused or dying, and futex updates are
   atomic against native userspace on other vCPUs (`guest-futex-atomic`).
 

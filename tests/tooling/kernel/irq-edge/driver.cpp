@@ -3,8 +3,10 @@
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -37,6 +39,10 @@ void panic(const char*,...) { std::abort(); }
 // which returns without the context switch that a zero timeout costs.
 static std::atomic<int> flavour[1024];
 static std::atomic<long> wide_polls{0}, wide_empty{0};
+// The errno that the next polls of a queue fail with, and the warnings the
+// backend gave.
+static std::atomic<int> failing_polls{0}, warnings{0};
+static char last_warning[160];
 static void use_flavour(int queue, int bit) {
  if (queue < 0 || queue >= 1024) return;
  if (flavour[queue].fetch_or(bit) & (3 ^ bit)) {
@@ -44,8 +50,17 @@ static void use_flavour(int queue, int bit) {
   abort();
  }
 }
+// CPU0's idle queue, as its carrier makes it: the trigger the notification
+// thread posts to end the idle wait, registered before the first entry. The
+// backend does not own it, and it keeps its flavour when the others are closed.
+static int idle_queue=-1;
 // A closed queue gives its number to the next one, which has its own flavour.
-static void close_queues() { for (auto &f : flavour) f = 0; os_close_epoll_fd(); }
+// Closing the queues calls kevent() on two of them first, so what is recorded
+// of them is cleared after it.
+static void close_queues() {
+ os_close_epoll_fd();
+ for (int queue = 0; queue < 1024; queue++) if (queue != idle_queue) flavour[queue] = 0;
+}
 // The number of queues that are called through kevent64().
 static int wide_queues() {
  int count = 0;
@@ -71,6 +86,7 @@ int kevent64(int queue, const struct kevent64_s *changes, int nchanges, struct k
   fprintf(stderr, "a poll with flags %#x and %s timeout\n", flags, timeout ? "a" : "no");
   abort();
  }
+ if (failing_polls) { errno = failing_polls; return -1; }
  wide_polls++;
  int count = real(queue, changes, nchanges, events, nevents, flags, timeout);
  if (count == 0) wide_empty++;
@@ -83,6 +99,12 @@ static thread_local bool notify_thread=false;
 static std::atomic<long> thread_loops{0};
 extern "C" {
 void os_set_thread_name(const char*) { notify_thread=true; }
+void os_warn(const char *format, ...) {
+ va_list arguments; va_start(arguments, format);
+ vsnprintf(last_warning, sizeof last_warning, format, arguments);
+ va_end(arguments);
+ warnings++;
+}
 long long os_nsecs(void) {
  if (notify_thread) thread_loops++;
  timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000000000LL+t.tv_nsec;
@@ -128,9 +150,6 @@ static bool wait_for_wake(int count) {
  for (int i=0;i<5000 && wakes<count;i++) sleep_ms(1);
  return wakes>=count;
 }
-// CPU0's idle queue, as its carrier makes it: the trigger the notification
-// thread posts to end the idle wait, registered before the first entry.
-static int idle_queue=-1;
 static int idle_begin() { return darwin_irq_idle_begin(idle_queue); }
 // Whether the trigger is pending in the queue. A queue is readable while it
 // holds an event, and polling it takes none.
@@ -247,6 +266,32 @@ static void the_dispatch_poll_answers_at_once_and_loses_nothing() {
   assert(os_waiting_for_events_epoll()==0);
   for (int i=0;i<batch;i++) { assert(os_del_epoll_fd(p[i][0])==0); close(p[i][0]); close(p[i][1]); }
  }
+ // More edges than one batch holds: forty descriptors, each registered for
+ // both directions, have a write edge from the start and a read edge once the
+ // peer writes, 80 in all. The first question returns a whole batch, the next
+ // the rest, and every edge comes back once.
+ {
+  const int count=40, batch=64; int pair[count][2];
+  for (int i=0;i<count;i++) {
+   assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair[i])==0);
+   assert(os_add_epoll_fd(3,pair[i][0],reinterpret_cast<void*>(static_cast<uintptr_t>(i+1)<<36|0x4321))==0);
+   assert(write(pair[i][1],"m",1)==1);
+  }
+  bool seen[count][2] = {};
+  int total=0, questions=0, answer=0;
+  while ((answer=os_waiting_for_events_epoll())>0) {
+   assert(++questions<=2 && (questions==2 || answer==batch));
+   for (int i=0;i<answer;i++) {
+    uintptr_t id = reinterpret_cast<uintptr_t>(os_epoll_get_data_pointer(i));
+    assert((id&0xfffff)==0x4321 && id>>36>=1 && id>>36<=static_cast<uintptr_t>(count));
+    const bool read = os_epoll_triggered(i,1), write = os_epoll_triggered(i,2);
+    assert(read!=write && !seen[(id>>36)-1][write]);
+    seen[(id>>36)-1][write]=true; total++;
+   }
+  }
+  assert(answer==0 && total==2*count && questions==2);
+  for (int i=0;i<count;i++) { assert(os_del_epoll_fd(pair[i][0])==0); close(pair[i][0]); close(pair[i][1]); }
+ }
  // A write edge: a full socket is not writable until its peer takes data.
  {
   int pair[2]; assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
@@ -290,6 +335,21 @@ static void the_dispatch_poll_answers_at_once_and_loses_nothing() {
   assert(os_del_epoll_fd(p[0])==0); close(p[0]); close(p[1]);
  }
 }
+// A dispatch poll that fails hands its error on, for the caller to leave its
+// loop on, and says so once; an interrupted one is only handed on, for the
+// caller to ask again, and is not an event worth a message.
+static void a_failed_dispatch_poll_is_reported_once() {
+ assert(wide_queues()==1 && warnings==0);
+ failing_polls=EINTR;
+ assert(os_waiting_for_events_epoll()==-EINTR && warnings==0);
+ failing_polls=EINVAL;
+ assert(os_waiting_for_events_epoll()==-EINVAL && warnings==1);
+ assert(strstr(last_warning,"dispatch queue poll failed: 22")!=nullptr);
+ failing_polls=EBADF;
+ assert(os_waiting_for_events_epoll()==-EBADF && os_waiting_for_events_epoll()==-EBADF && warnings==1);
+ failing_polls=0;
+ assert(os_waiting_for_events_epoll()==0 && warnings==1);
+}
 int main() {
  a_left_reset_is_no_input();
  idle_queue=kqueue(); assert(idle_queue>=0);
@@ -323,6 +383,7 @@ int main() {
  assert(os_waiting_for_events_epoll()==0);
  assert(os_del_epoll_fd(fds[0])==0); close(fds[0]);
  the_dispatch_poll_answers_at_once_and_loses_nothing();
+ a_failed_dispatch_poll_is_reported_once();
  // The dispatch token: CPU0 always dispatches; another CPU only once no
  // dispatch has begun for 20 ms; none while one runs; the stamp never goes back.
  constexpr unsigned long long ms=1000000ULL, t0=1000*ms;
@@ -515,5 +576,5 @@ int main() {
   }
   holder.join(); stress=false;
  }
- close_queues(); puts("PASS IRQ reentry, MOD rearm, wake source, left reset, drain/refill, EOF, early registration, dispatch token and its result, takeover wake, idle wait wake, parked thread, token handshake, shutdown");
+ close_queues(); puts("PASS IRQ reentry, MOD rearm, wake source, left reset, drain/refill, EOF, early registration, dispatch poll batches and failure, dispatch token and its result, takeover wake, idle wait wake, parked thread, token handshake, shutdown");
 }

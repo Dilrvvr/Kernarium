@@ -92,6 +92,7 @@ int kevent64(int queue, const struct kevent64_s* changes, int nchanges, struct k
     assert(flags == KEVENT_FLAG_IMMEDIATE && !timeout &&
         "a poll of the dispatch queue returns at once");
     int count = real(queue, changes, nchanges, events, nevents, flags, timeout);
+    assert(count >= 0 && "a poll of the dispatch queue does not fail");
     if (count > 0) {
         full_polls++;
     } else {
@@ -223,9 +224,15 @@ static long taken_in_all() {
         total += source.taken;
     return total;
 }
+// A source that the host can leave unread for as long as it stalls must not
+// refuse a record: a datagram socket of this host holds 32 of them before it
+// refuses the next with ENOBUFS, which a stall of the reader of some 60 ms
+// reaches, where a stream, or a pipe, holds the 2400 bytes of a source's whole
+// busy run several times over. The readiness filters do not tell the two apart,
+// and the handler reassembles records from bytes.
 static void open_sources() {
     int pair[2];
-    assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     sources[0].reader = pair[0], sources[0].writer = pair[1];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     sources[1].reader = pair[0], sources[1].writer = pair[1];
@@ -309,6 +316,41 @@ int main() {
         assert(source.taken == taken_before + 1 && !timer_fired && ms < 2500);
     }
 
+    // Three edges at once, each written once and never again: the one poll that
+    // takes them returns all three, whether they were pending before the
+    // question or arrived between it and the wait, and no later write makes up
+    // for one that is dropped.
+    for (bool between : {false, true}) {
+        long taken_before[3], runs = hook_runs, sleeps_before = sleeps;
+        for (int number = 0; number < 3; number++) {
+            taken_before[number] = sources[number].taken;
+            if (!between)
+                assert(darwin_irq_set_notification(sources[number].reader, 0) == 0);
+        }
+        auto send_all = [] {
+            for (Source& source : sources)
+                send_record(source);
+        };
+        double ms;
+        if (between) {
+            after_empty_poll = send_all;
+            ms = cycle(5000);
+        } else {
+            send_all();
+            ms = cycle(5000);
+        }
+        std::printf("all three %s: %.2f ms\n",
+            between ? "between the question and the wait" : "pending before the idle wait", ms);
+        for (int number = 0; number < 3; number++) {
+            assert(
+                sources[number].taken == taken_before[number] + 1 && "no edge of several is lost");
+            if (!between)
+                assert(darwin_irq_set_notification(sources[number].reader, 1) == 0);
+        }
+        assert(!timer_fired && ms < 2500);
+        assert(between ? hook_runs == runs + 1 : sleeps == sleeps_before);
+    }
+
     // A timer that falls due between the question and the wait: the wait is
     // made with what is left of the deadline after the question, not before
     // it, so it does not sleep on a time that has gone.
@@ -384,7 +426,8 @@ int main() {
         assert(worst < 400000000 && "no record waits for the deadline of an idle wait");
     }
     close_sources();
+    os_close_epoll_fd();
     std::puts(
-        "PASS idle dispatch: pending, between the question and the wait, during the wait, a timer due, busy guest");
+        "PASS idle dispatch: pending, between the question and the wait, during the wait, three at once, a timer due, busy guest");
     return 0;
 }
