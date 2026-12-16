@@ -38,7 +38,7 @@ struct AndroidTurnWatchTests {
         normalRun: Bool = true, androidIsUp: Bool = true, androidIsGoingDown: Bool = false,
         hostTurnsGuest: Bool = false, inBackground: Bool = false, guestCanBeAsked: Bool = true
     ) -> AndroidTurnWatch.Wish {
-        AndroidTurnWatch.wish(
+        AndroidTurnWatch.wanted(
             normalRun: normalRun, androidIsUp: androidIsUp, androidIsGoingDown: androidIsGoingDown,
             hostTurnsGuest: hostTurnsGuest, inBackground: inBackground, guestCanBeAsked: guestCanBeAsked)
     }

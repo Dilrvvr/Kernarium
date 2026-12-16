@@ -23,7 +23,7 @@ public struct AndroidTurnWatch: Equatable, Sendable {
     /// up, while it goes down and where the host turns the guest itself; the stream closed while the application is
     /// in the background or the guest cannot be asked (`PauseController.guestCanBeAsked`: a guest kept for media can
     /// be, in the background); the stream and the reads otherwise.
-    public static func wish(
+    public static func wanted(
         normalRun: Bool, androidIsUp: Bool, androidIsGoingDown: Bool, hostTurnsGuest: Bool, inBackground: Bool,
         guestCanBeAsked: Bool
     ) -> Wish {
