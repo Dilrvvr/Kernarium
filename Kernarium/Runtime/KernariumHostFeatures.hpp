@@ -156,6 +156,17 @@ static_assert(distinctRows(features),
     return arguments;
 }
 
+/* The bits a boot carries, of the bits the run requested. A run asks for the
+ * sensor once and every boot of it is told the ramdisk it actually has:
+ * Android's recovery has no fingerprint sensor, and the normal boot a person
+ * reboots into from it has the one the run asked for. */
+[[nodiscard]] constexpr std::uint32_t forBoot(
+    std::uint32_t requested, bool recovery) noexcept
+{
+    return recovery ? requested & ~KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC
+                    : requested;
+}
+
 /* Every prefix the table's arguments start with, each once: the launcher
  * prefixes a release's command-line file may not carry. */
 [[nodiscard]] inline std::vector<std::string_view> launcherPrefixes(

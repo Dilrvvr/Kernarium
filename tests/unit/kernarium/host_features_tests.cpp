@@ -266,6 +266,28 @@ void theBiometricBitBecomesTheSkuTheImageHasASensorFor()
     require(std::count(prefixes.begin(), prefixes.end(), skuPrefix) == 1);
 }
 
+void aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked()
+{
+    constexpr std::uint32_t others = KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS |
+        KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD;
+    constexpr std::uint32_t asked =
+        others | KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC;
+    /* The run asked for the sensor once, whatever it starts in: Android's
+     * recovery has none, and the normal boot after it has. */
+    require(forBoot(asked, true) == others);
+    require(forBoot(asked, false) == asked);
+    require(forBoot(others, true) == others);
+    require(forBoot(0U, true) == 0U && forBoot(0U, false) == 0U);
+    require(kernelArguments(forBoot(asked, true)) ==
+        std::vector<std::string> {
+            "androidboot.product.hardware.sku=haptics",
+            "androidboot.kernarium.clipboard=1"});
+    /* Recovery does not end up on the sensor's SKU. */
+    const auto recovery = kernelArguments(
+        forBoot(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC, true));
+    require(recovery.empty());
+}
+
 void rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly()
 {
     const Feature first {"first", 1U << 0, skuPrefix, "one"};
@@ -388,6 +410,8 @@ int main()
          theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn},
         {"the-biometric-bit-becomes-the-sku-the-image-has-a-sensor-for",
          theBiometricBitBecomesTheSkuTheImageHasASensorFor},
+        {"a-recovery-boot-carries-no-sensor-and-every-other-boot-carries-what-the-run-asked",
+         aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked},
         {"rows-share-only-the-sku-argument-and-its-values-join-cleanly",
          rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly},
         {"every-known-bit-makes-one-argument-in-table-order",
