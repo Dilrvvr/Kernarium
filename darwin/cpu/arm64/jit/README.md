@@ -189,12 +189,16 @@ end gets a cold path that makes each of its accesses by a call of its slab's
 shared check (`run_straddle_wanted` in `v2/v2_memory.hpp` says which runs). The
 thunk copy of every slab holds the check, with an entry for each direction and
 size of access, so a member costs the words of its call and its access and no
-probe or stub of its own: the check probes the TLB, finds the member's record
-by the number its call names, and resumes the access with the host's offset,
-and an access that misses or crosses a page end leaves for the memory slow path
-as a stub does. A unit with no room for the cold path leaves the run's miss to
-its stub, which hands the first access to the helper, and is placed all the
-same. Each stub carries the number of its record in the table of records, which
+probe or stub of its own. A member spills the guest's x30 to the frame, calls
+the entry and reloads it; the entry probes the TLB for the member's address,
+touches no other register, flag or stack, and returns with the host's offset
+for the access. An access that misses or crosses a page end leaves for the
+memory slow path as a stub does, with the guest's x30 restored and the site
+named by the word its call returned to, which the table of records finds by
+its resume labels. A hit never reads the table. A unit with no room for the
+cold path leaves the run's miss to its stub, which hands the first access to
+the helper, and is placed all the same. Each other stub carries the number of
+its record in the table of records, which
 is emptied with the arena (`v2/v2_runtime.hpp`).
 
 A fused FEAT_MOPS triple ends its unit at the epilogue. In a linked,
