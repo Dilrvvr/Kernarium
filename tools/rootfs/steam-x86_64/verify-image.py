@@ -83,10 +83,10 @@ USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/d
 PRIVILEGED = {
     "usr/bin/chage": 0o4755, "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755,
     "usr/bin/fusermount": 0o4755, "usr/bin/fusermount3": 0o4755,
-    "usr/bin/ksu": 0o4755, "usr/bin/mount": 0o4755, "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755,
+    "usr/bin/ksu": 0o4755, "usr/bin/mount": 0o4755, "usr/bin/mount.cifs": 0o6755, "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755,
     "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755, "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755,
     "usr/bin/unix_chkpwd": 0o6755, "usr/bin/wall": 0o2755, "usr/bin/write": 0o2755,
-    "usr/lib/dbus-daemon-launch-helper": 0o4110, "usr/lib/utempter/utempter": 0o2755,
+    "usr/lib/dbus-daemon-launch-helper": 0o4110, "usr/lib/utempter/utempter": 0o2711,
 }
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
 # database, the login records, the terminal writers, the system bus's helper). The login user owns only its own home.

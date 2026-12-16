@@ -107,6 +107,7 @@ ARCH_PRIVILEGED = {
     "usr/bin/gpasswd": 0o4755,
     "usr/bin/ksu": 0o4755,
     "usr/bin/mount": 0o4755,
+    "usr/bin/mount.cifs": 0o6755,
     "usr/bin/newgrp": 0o4755,
     "usr/bin/passwd": 0o4755,
     "usr/bin/pkexec": 0o4755,
@@ -117,7 +118,7 @@ ARCH_PRIVILEGED = {
     "usr/bin/wall": 0o2755,
     "usr/bin/write": 0o2755,
     "usr/lib/dbus-daemon-launch-helper": 0o4110,
-    "usr/lib/utempter/utempter": 0o2755,
+    "usr/lib/utempter/utempter": 0o2711,
 }
 # What Debian's packages made setuid or setgid, which no Arch package does at these places.
 DEBIAN_PRIVILEGED = {
@@ -661,7 +662,7 @@ class ImageAudit(unittest.TestCase):
                 self.modes[relative] = mode
                 self.audit()
                 for other in sorted(
-                    {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o1755 | stat.S_ISUID} - {mode}
+                    {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o2711, 0o1755 | stat.S_ISUID} - {mode}
                 ):
                     self.modes[relative] = other
                     with self.assertRaisesRegex(
