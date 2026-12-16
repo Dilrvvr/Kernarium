@@ -133,6 +133,11 @@ public:
 	 * the records that have none. A table that was added labels out of order
 	 * is searched whole. None for a word that is no member's return. */
     [[nodiscard]] const MemSite* find_return(std::uint64_t offset) const noexcept;
+    /* The bytes of the index that a table of `capacity` sites holds beside
+     * its records: the cache budget charges them with the records. */
+    [[nodiscard]] static constexpr std::size_t index_bytes(std::size_t capacity) noexcept {
+        return ((capacity * site_bytes_per_record >> bucket_shift) + 1) * sizeof(std::uint32_t);
+    }
     /* Drops every site and retains the reserved table. */
     void clear() noexcept;
     [[nodiscard]] std::size_t size() const noexcept {

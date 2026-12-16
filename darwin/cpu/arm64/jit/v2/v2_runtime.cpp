@@ -124,7 +124,7 @@ bool SiteTable::reserve_more(std::size_t count) noexcept {
         return true;
     /* An arena holds a site for 64 bytes at the most (site_bytes_per_record),
      * and a smaller one reaches fewer buckets than this holds. */
-    const auto buckets = (capacity_ * site_bytes_per_record >> bucket_shift) + 1;
+    const auto buckets = index_bytes(capacity_) / sizeof(std::uint32_t);
     try {
         /* Reserve the funded backing once. Only installed records are
 		 * constructed, so unused pages need no first touch. */
