@@ -283,6 +283,10 @@ public:
         capture_->revive();
     }
 
+    void recordingStarted() noexcept override {
+        capture_->recordingStarted();
+    }
+
 private:
     std::shared_ptr<MicrophoneActor> capture_;
 #if TARGET_OS_IPHONE

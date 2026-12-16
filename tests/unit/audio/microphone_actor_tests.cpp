@@ -10,7 +10,9 @@
 #include "capture_ring.hpp"
 #include "microphone_actor.hpp"
 #include "require.hpp"
+#include "wait_until.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -33,6 +36,7 @@ using uml::audio::MicrophoneSystem;
 using uml::audio::session::Acquired;
 using uml::audio::session::Guard;
 using uml::testing::require;
+using uml::testing::waitUntil;
 
 /* What an engine did, kept by the test after the actor has dropped the engine. */
 struct EngineRecord final {
@@ -458,6 +462,115 @@ void anAdviceAnsweredAfterAStartDoesNotBringBackWhatTheStartEnded() {
         "an advice that came after a start brought an interruption back");
 }
 
+/* An interruption that nothing ends keeps the microphone closed against an ordinary revive, but not against a
+ * recording that starts on the microphone: the guest's next clip is its own. */
+void aRecordingStartedOnAnInterruptedMicrophoneOpensIt() {
+    Rig rig;
+    rig.start();
+    rig.drain();
+    rig.actor->interrupt();
+    rig.drain();
+    require(!rig.actor->engineUp() && rig.world.builds == 1);
+
+    rig.world.now += 5'000'000'000;
+    rig.actor->revive();
+    rig.drain();
+    require(rig.world.builds == 1, "revive opened the microphone during an interruption");
+
+    rig.actor->recordingStarted();
+    rig.drain();
+    require(rig.world.builds == 2 && rig.actor->engineUp(),
+        "a recording that started stayed closed behind an interruption that nothing ended");
+
+    // An interruption that begins after the recording holds the microphone again, as any does.
+    rig.actor->interrupt();
+    rig.drain();
+    require(!rig.actor->engineUp());
+    rig.world.now += 5'000'000'000;
+    rig.actor->revive();
+    rig.drain();
+    require(rig.world.builds == 2 && !rig.actor->engineUp(),
+        "revive opened the microphone during the second");
+    rig.actor->resume(true);
+    rig.drain();
+    require(rig.world.builds == 3 && rig.actor->engineUp(), "and its end opens it");
+}
+
+/* The recording starts while the close for the interruption is still queued: the engine of the interrupted time is not
+ * the recording's. */
+void aRecordingStartedBeforeTheCloseRunsBuildsAgain() {
+    Rig rig;
+    rig.start();
+    rig.drain();
+    const auto interrupted = rig.last();
+    rig.actor->interrupt();
+    rig.actor->recordingStarted();
+    rig.drain();
+    require(interrupted->closed && rig.world.builds == 2 && rig.actor->engineUp(),
+        "the engine that was open across the interruption was kept for the recording");
+    require(rig.last() != interrupted);
+}
+
+/* With no interruption standing, a recording that starts on an open microphone changes nothing, and with nothing wanted
+ * it asks nothing of the system. */
+void aRecordingStartedOnAnOpenOrUnwantedMicrophoneDoesNothing() {
+    Rig rig;
+    rig.actor->recordingStarted();
+    rig.drain();
+    require(rig.world.builds == 0 && rig.world.acquires == 0,
+        "nothing is wanted, so nothing is opened");
+
+    rig.start();
+    rig.drain();
+    rig.actor->recordingStarted();
+    require(rig.world.queue.empty(), "an open microphone has nothing to settle");
+    rig.drain();
+    require(rig.world.builds == 1 && rig.world.acquires == 1);
+
+    rig.actor->stop();
+    rig.drain();
+    rig.actor->recordingStarted();
+    rig.drain();
+    require(
+        rig.world.builds == 1 && !rig.actor->engineUp(), "a microphone that was stopped stays so");
+}
+
+/* The system posts the end of an interruption while the begin still waits for the relay's conversion, so the end's
+ * task reaches the queue before the close the begin posts. The end is for the interruption it was given for, and the
+ * close that follows does not leave the microphone closed behind it. */
+void anEndPostedBeforeTheCloseOfItsBeginIsNotLost() {
+    using namespace std::chrono_literals;
+    Rig rig;
+    rig.start();
+    rig.drain();
+    const auto engine = rig.last();
+    const std::uint64_t built = engine->gate->version();
+
+    // A conversion under way holds the gate, and the begin waits for it.
+    std::atomic<bool> converting{false};
+    std::atomic<bool> finished{false};
+    std::thread relay([&] {
+        (void)engine->gate->deliver([&] {
+            converting.store(true);
+            (void)waitUntil(
+                [&] { return finished.load(); }, 10s, std::chrono::steady_clock::duration::zero());
+        });
+    });
+    require(waitUntil([&] { return converting.load(); }, 10s), "the conversion never began");
+    std::thread begin([&] { rig.actor->interrupt(); });
+    // The begin has counted itself and moved the version on, and cannot return before the conversion does.
+    const bool counted = waitUntil([&] { return engine->gate->version() != built; }, 10s);
+    rig.actor->resume(true);
+    finished.store(true);
+    relay.join();
+    begin.join();
+    require(counted, "the interruption never began");
+
+    rig.drain();
+    require(rig.world.builds == 2 && rig.actor->engineUp(),
+        "the end of an interruption was lost to the close of its own begin");
+}
+
 /* An advice with nothing wanted does nothing. */
 void anAdviceForAMicrophoneThatIsNotWantedDoesNothing() {
     Rig rig;
@@ -670,6 +783,10 @@ int main() {
     anEndBeingAnsweredDoesNotEndASecondInterruption();
     aStartEndsEveryInterruptionBeforeIt();
     anAdviceAnsweredAfterAStartDoesNotBringBackWhatTheStartEnded();
+    aRecordingStartedOnAnInterruptedMicrophoneOpensIt();
+    aRecordingStartedBeforeTheCloseRunsBuildsAgain();
+    aRecordingStartedOnAnOpenOrUnwantedMicrophoneDoesNothing();
+    anEndPostedBeforeTheCloseOfItsBeginIsNotLost();
     anAdviceForAMicrophoneThatIsNotWantedDoesNothing();
     anEngineThatDoesNotStartIsClosedBeforeTheSessionIsGivenBack();
     anInterruptionDuringTheSessionCallAbandonsTheOpen();

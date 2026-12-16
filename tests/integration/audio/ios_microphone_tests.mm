@@ -564,6 +564,48 @@ void guestRestartsRecording()
     otherAudioPlaying = false;
 }
 
+// A camera's standby opened the microphone, an interruption closed it, and
+// nothing ended the interruption. The guest's recording starts on it: that
+// opens it, which an ordinary revive does not, and a recording that starts on
+// a microphone that runs changes nothing.
+void aRecordingStartedOnAnInterruptedMicrophoneOpensIt()
+{
+    otherAudioPlaying = false;
+    Recording recording;
+    check(recording.start(), "the microphone is open before the guest records");
+    beginInterruption();
+    otherAudioPlaying = true;
+    auto before = Counts::now();
+    recording.input->revive();
+    auto seen = since(before);
+    check(seen == Counts {},
+        "an ordinary revive opens nothing during an interruption",
+        seen.text());
+    before = Counts::now();
+    recording.input->recordingStarted();
+    seen = since(before);
+    check(seen.starts == 1 && seen.activations == 1,
+        "a recording that starts opens it, with no advice and another app "
+        "playing",
+        seen.text());
+    before = Counts::now();
+    recording.input->recordingStarted();
+    seen = since(before);
+    check(seen == Counts {},
+        "a recording that starts on a microphone that runs changes nothing",
+        seen.text());
+
+    // An interruption that begins after the recording closes it again, and
+    // revive leaves it so.
+    beginInterruption();
+    before = Counts::now();
+    recording.input->revive();
+    seen = since(before);
+    check(seen == Counts {}, "a later interruption holds it against revive",
+        seen.text());
+    otherAudioPlaying = false;
+}
+
 void stoppedAndDestroyedMicrophones()
 {
     otherAudioPlaying = false;
@@ -1230,6 +1272,7 @@ int main()
         noAdviceWhileAnotherAppPlays();
         noAdviceWhileNoAppPlays();
         guestRestartsRecording();
+        aRecordingStartedOnAnInterruptedMicrophoneOpensIt();
         stoppedAndDestroyedMicrophones();
         sessionAllowsTheHeadsetMicrophone();
         refusedBluetoothOptionsFallBack();

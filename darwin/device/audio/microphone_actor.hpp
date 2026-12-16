@@ -76,7 +76,8 @@ public:
  *   - an interruption is a count, not a flag: the advice to resume that an
  *     end brings ends the interruptions counted when it was given, and the one
  *     that began while the system was asked whether another app plays is not
- *     over; a start ends every interruption before it;
+ *     over; a start, and a recording that starts on a microphone that is open
+ *     already, end every interruption before them;
  *   - an open that was begun for an older version is abandoned at its next
  *     step, and the session's guard refuses its calls.
  * The gate is also what makes a stop final without waiting for the queue:
@@ -143,7 +144,11 @@ public:
     void resume(bool recommended) noexcept {
         const std::uint64_t began = began_.load(std::memory_order_seq_cst);
         system_->post([self = shared_from_this(), began, recommended] {
-            if (!self->wanted_.load(std::memory_order_acquire) || self->engine_ != nullptr)
+            // An engine that is up while the interruption it was counted for stands is the interrupted one: its close
+            // is still on the queue (the begin waited for a conversion, and this end was posted first), and the end
+            // must not be lost to it.
+            if (!self->wanted_.load(std::memory_order_acquire) ||
+                (self->engine_ != nullptr && self->ended_.load(std::memory_order_seq_cst) >= began))
                 return;
             if (!recommended && self->system_->otherAudioPlaying())
                 return;
@@ -169,6 +174,22 @@ public:
         if (now - last < std::chrono::nanoseconds(reviveInterval).count() ||
             !lastAttempt_.compare_exchange_strong(last, now, std::memory_order_relaxed))
             return;
+        settleLater();
+    }
+
+    /* The transport thread: the guest starts a recording on a microphone that is wanted already (a camera's standby
+     * opened it). A recording is not held back by an interruption that nothing ended, as a start is not, so it ends the
+     * ones that stand and opens the engine; an interruption that begins after it holds the microphone as it would
+     * any. With none standing this is revive(). */
+    void recordingStarted() noexcept {
+        if (!wanted_.load(std::memory_order_acquire))
+            return;
+        if (!interrupted()) {
+            revive();
+            return;
+        }
+        endInterruptions(began_.load(std::memory_order_seq_cst));
+        lastAttempt_.store(system_->steadyNanoseconds(), std::memory_order_relaxed);
         settleLater();
     }
 

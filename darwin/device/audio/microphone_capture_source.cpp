@@ -67,7 +67,7 @@ public:
         // after this start, so the sound is not behind the picture by what
         // came before it.
         ring_.restart(uptimeNanoseconds());
-        reconcile();
+        reconcile(true);
     }
 
     void stop() noexcept override { finish(); }
@@ -99,8 +99,10 @@ private:
      * standby), and the user's setting allows it; a start that fails is tried
      * again on the next change. A microphone opened for a guest that is not
      * recording yet has the channels of its last recording, else mono, and
-     * is opened again if the recording asks for others. */
-    void reconcile() noexcept
+     * is opened again if the recording asks for others. `starting` is that the
+     * guest's recording begins: an open microphone is told so, and a recording
+     * is not held back by an interruption that nothing ended. */
+    void reconcile(bool starting = false) noexcept
     {
         const bool wanted = (recording_ || microphone_->standby()) && microphone_->active();
         const std::uint8_t channels = recording_ && parameters_.channels != 0 ? parameters_.channels
@@ -113,7 +115,10 @@ private:
             capturing_ = input_->start(channels, ring_);
             openChannels_ = capturing_ ? channels : std::uint8_t {};
         } else if (wanted && capturing_) {
-            input_->revive();
+            if (starting)
+                input_->recordingStarted();
+            else
+                input_->revive();
         }
     }
 

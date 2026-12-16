@@ -180,6 +180,9 @@ permission prompt can appear.
   the start is not recorded. The cut is placed from the first block's time at
   each epoch and after each drop; a first block with no host time leaves
   nothing out of that run or of the blocks that continue it.
+  A start that finds the input open (standby) calls
+  `MicrophoneInput::recordingStarted()` and not `revive()`, so that a
+  recording is not held back by an interruption that nothing ended.
 - On iOS, the microphone shares `audio_session.hpp` with playback, never steals
   the session from another active app, and switches to play-and-record with
   Bluetooth hands-free (high-quality recording where supported) only while
@@ -199,7 +202,11 @@ permission prompt can appear.
   step that finds the generation moved stops there and gives back the engine it
   made; a session claim it had taken stays for the task that move queued, which
   uses or releases it. Interruptions are counted: an end notice ends only those
-  begun before it, so a later one stays in force, and `start()` ends them all.
+  begun before it, so a later one stays in force, and `start()` ends them all,
+  as does `recordingStarted()` on an open microphone; `revive()` never does. An
+  end is acted on while its interruption stands even if the engine of that
+  interruption is still up, because the close for the begin is queued behind
+  the end.
   `stop()` closes the gate and waits for the delivery under way, which is one
   conversion of a run of about 40 ms of input, or of a larger first block
   (a run's first block is taken whole, up to 8,192 frames), so nothing reaches

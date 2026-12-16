@@ -31,6 +31,13 @@ public:
      * started and has no engine, without being stopped or interrupted. It is
      * cheap when nothing is wrong, and limits its own retries. */
     virtual void revive() noexcept {}
+    /* The guest starts a recording on a microphone that is open already (the
+     * switch's standby opened it). Like revive(), except that an interruption
+     * that nothing has ended does not hold a new recording back: a start
+     * never is, and a recording that begins on an open microphone is as new. */
+    virtual void recordingStarted() noexcept {
+        revive();
+    }
 };
 
 /* A capture source that records from the real microphone while the guest
