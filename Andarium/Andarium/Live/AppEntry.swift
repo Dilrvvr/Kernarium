@@ -372,7 +372,6 @@ struct AppEntry {
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
-        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
 
         // What a run leaves for the next launch to read (the pause and edges
         // markers, the session and start records and their copies) belongs to
@@ -414,15 +413,11 @@ struct AppEntry {
             model.rootAvailable = carried?.root != nil
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
-            runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
-            // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
-            // offers Bluetooth LE (`AppModel.bluetoothOffered`).
-            model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             // Only a release that names the clipboard gives a run its bridge (`AppModel.clipboardOffered`).
             runtime.clipboardOffered = carried?.bootOptions.clipboard == true
             runtime.speechOffered = system.supportsHostSpeech
@@ -449,7 +444,6 @@ struct AppEntry {
             model.microphone?.refresh()
             model.location?.refresh()
             model.camera?.refresh()
-            model.bluetooth?.refresh()
             #if !NO_JIT
             // A guest the launch is about to make is the one the debugger
             // prepares for once the first screen has rendered.
@@ -518,7 +512,6 @@ struct AppEntry {
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
-        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session

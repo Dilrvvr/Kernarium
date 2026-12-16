@@ -6,10 +6,8 @@ An instance is a directory holding the guest's writable disk, `data.img`, and
 `identity.json`, the installation's serial number and eth0 address, which the
 launcher makes (the emulator, from `--android-identity=`) and this module only
 keeps or deletes with the disk, under the installation's lock (`identity.lock`,
-see `installation_lock`), and `identity.json.bluetooth` beside it, the
-installation's Bluetooth address and salt, which goes the same way: every name
-that starts with `identity.json` is the installation's identity. A
-launcher decides before every start whether the release it carries may run on
+see `installation_lock`): every name that starts with `identity.json` is the
+installation's identity. A launcher decides before every start whether the release it carries may run on
 that disk (`decide`) and applies the decision (`apply`); the moment it sees the
 guest reach `sys.boot_completed` it calls `booted`, which counts a pending
 update as applied, and after the guest has shut down cleanly it calls
@@ -494,9 +492,9 @@ def installation_lock(instance: Path, limit: float = LOCK_SECONDS):
 
 
 def remove_identity(instance: Path) -> None:
-    """Delete the installation's identity and its Bluetooth file, and what a
-    cut-short write of either left (every name that starts with the identity
-    file's), so the next start of the data disk makes a new one."""
+    """Delete the installation's identity and what a cut-short write of it
+    left, or an earlier app kept beside it (every name that starts with the
+    identity file's), so the next start of the data disk makes a new one."""
     for entry in instance.glob(IDENTITY_FILE + "*"):
         entry.unlink(missing_ok=True)
 

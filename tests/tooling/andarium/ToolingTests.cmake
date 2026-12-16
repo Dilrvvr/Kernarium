@@ -107,9 +107,8 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
-# Bluetooth for the guest is compiled into every configuration, with the
-# usage text beside it, and the preview has the condition and no usage text: the
-# resolved build settings of the tracked project.
+# No configuration compiles Bluetooth in or carries its usage text: the resolved
+# build settings of the tracked project.
 uml_add_tooling_test(
     NAME andarium-bluetooth-setting
     COMMAND ${Python3_EXECUTABLE} -B
@@ -185,11 +184,11 @@ uml_add_tooling_test(
 # link to X only with the developer's own handle, none of the build host's
 # paths or a linker debug map in the host code, no test bundle or test
 # framework, no linked test-support library, none of the settings that only
-# the Simulator's runtimes read (the silent audio output), and Bluetooth LE with
-# its usage text, a load command for CoreBluetooth in every slice of the
-# application's own executable and nothing else of Bluetooth. The fixtures are
-# application bundles, some around small linked libraries, that change one
-# thing each; the executable must exist and be a whole Mach-O.
+# the Simulator's runtimes read (the silent audio output), and anything of
+# Bluetooth: its usage texts, background modes and required capabilities, and a
+# load command for CoreBluetooth in any slice of the application's code. The
+# fixtures are application bundles, some around small linked libraries, that
+# change one thing each; the executable must exist and be a whole Mach-O.
 uml_add_tooling_test(
     NAME andarium-release-archive
     COMMAND ${Python3_EXECUTABLE} -B

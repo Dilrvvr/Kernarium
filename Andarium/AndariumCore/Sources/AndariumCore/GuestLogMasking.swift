@@ -3,8 +3,8 @@
 import Foundation
 
 /// Masks identifying values and log shapes (serial numbers, ADB keys, hardware
-/// addresses, Bluetooth salts, IPv6 addresses and interface identifiers, UUIDs,
-/// time zones, and host container paths) from guest diagnostic text.
+/// addresses, IPv6 addresses and interface identifiers, UUIDs, time zones, and
+/// host container paths) from guest diagnostic text.
 public nonisolated enum GuestLogMasking {
     /// The kernel arguments whose value is taken out, and what stands in its
     /// place: the first line may be the end of one of them.
@@ -107,19 +107,14 @@ public nonisolated enum GuestLogMasking {
     // MARK: By value
 
     /// `text` without `identifiers`: the adb key (at least eight characters)
-    /// and the serial number where they stand as a whole word, the Bluetooth
-    /// salts wherever they stand (it is 64 digits, so no word contains one by
-    /// chance): as hexadecimal in either case, with a space or `:` between the
-    /// bytes, and as base64 or base64url of the 32 bytes; a time zone's name (one with a `/`: `UTC` is too
-    /// short a word to take out of a text), and the hardware addresses in every
-    /// spelling a log writes them in (`addressSpellings`), in either case.
+    /// and the serial number where they stand as a whole word, a time zone's
+    /// name (one with a `/`: `UTC` is too short a word to take out of a text),
+    /// and the hardware addresses in every spelling a log writes them in
+    /// (`addressSpellings`), in either case.
     private static func maskedKnownValues(_ text: String, _ identifiers: GuestIdentifiers) -> String {
         var result = text
         if let key = identifiers.adbKey, key.utf8.count >= 8 {
             result = result.replacingOccurrences(of: key, with: "<masked>")
-        }
-        for salt in identifiers.bluetoothSalts where salt.utf8.count >= 32 {
-            result = maskedBluetoothSalt(result, salt)
         }
         if let serial = identifiers.serial, serial.utf8.count >= 4 {
             result = result.replacingOccurrences(
@@ -159,34 +154,6 @@ public nonisolated enum GuestLogMasking {
         var patterns = literals.sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }.map(escaped)
         patterns.insert("[Xx]{2}:[Xx]{2}:[Xx]{2}:[Xx]{2}:\(forward[4]):\(forward[5])", at: 0)
         return patterns
-    }
-
-    /// A Bluetooth salt wherever it stands: as the file spells it in either case, with one space or `:` between its
-    /// bytes, and as base64 or base64url, with or without padding, of its 32 bytes.
-    private static func maskedBluetoothSalt(_ text: String, _ salt: String) -> String {
-        var result = text.replacingOccurrences(of: salt, with: "<masked>", options: .caseInsensitive)
-        let digits = Array(salt.utf8)
-        guard digits.count == 64 else { return result }
-        var bytes: [UInt8] = []
-        for index in 0..<32 {
-            guard let value = UInt8(String(decoding: digits[2 * index..<2 * index + 2], as: UTF8.self), radix: 16) else {
-                return result
-            }
-            bytes.append(value)
-        }
-        let pairs = bytes.map { String(format: "%02x", $0) }
-        for separator in [" ", ":"] {
-            result = result.replacingOccurrences(
-                of: pairs.joined(separator: separator), with: "<masked>", options: .caseInsensitive)
-        }
-        let padded = Data(bytes).base64EncodedString()
-        let unpadded = String(padded.dropLast())
-        let url = { (text: String) in text.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_") }
-        // The padded spellings first: the others are prefixes of them.
-        for spelling in [padded, url(padded), unpadded, url(unpadded)] {
-            result = result.replacingOccurrences(of: spelling, with: "<masked>")
-        }
-        return result
     }
 
     /// The interface identifier an IPv6 address takes from a hardware address

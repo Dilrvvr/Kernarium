@@ -23,29 +23,24 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions.safeModeName == "safe_mode")
     }
 
-    @Test func aReleaseThatNamesBluetoothOffersItAndTheTwoNamesAreIndependent() {
-        #expect(ReleaseBootOptions.bluetoothName == "bluetooth")
-        #expect(ReleaseBootOptions(manifest: manifest(["bluetooth"])) == ReleaseBootOptions(bluetooth: true))
-        #expect(ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])) == ReleaseBootOptions(safeMode: true, bluetooth: true))
-        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode"])).bluetooth)
-        for options in [["Bluetooth"], ["bluetooth "], ["blue_tooth"], ["ble"]] {
-            #expect(!ReleaseBootOptions(manifest: manifest(options)).bluetooth, "options \(options)")
-        }
-        #expect(!ReleaseBootOptions(manifest: manifest(nil)).bluetooth)
-        #expect(!ReleaseBootOptions(manifest: manifest(["bluetooth", "bluetooth"])).bluetooth)
-        #expect(ReleaseBootOptions().bluetooth == false)
+    /// A release made before Bluetooth LE was dropped still names `bluetooth`: it offers nothing now.
+    @Test func aReleaseThatNamesBluetoothOffersNothingAndTheOtherNamesStillCount() {
+        #expect(ReleaseBootOptions(manifest: manifest(["bluetooth"])) == ReleaseBootOptions())
+        #expect(ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])) == ReleaseBootOptions(safeMode: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges", "clipboard"]))
+                == ReleaseBootOptions(safeMode: true, edges: true, clipboard: true))
     }
 
     @Test func aReleaseThatNamesTheClipboardOffersItAndTheNamesAreIndependent() {
         #expect(ReleaseBootOptions.clipboardName == "clipboard")
         #expect(ReleaseBootOptions(manifest: manifest(["clipboard"])) == ReleaseBootOptions(clipboard: true))
         #expect(
-            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges", "clipboard"]))
-                == ReleaseBootOptions(safeMode: true, bluetooth: true, edges: true, clipboard: true))
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "edges", "clipboard"]))
+                == ReleaseBootOptions(safeMode: true, edges: true, clipboard: true))
         for other in ["safe_mode", "bluetooth", "edges"] {
             #expect(!ReleaseBootOptions(manifest: manifest([other])).clipboard, "option \(other)")
         }
-        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"])).bluetooth)
         #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"])).edges)
         for options in [["Clipboard"], ["clipboard "], ["clip_board"], ["copy_paste"]] {
             #expect(!ReleaseBootOptions(manifest: manifest(options)).clipboard, "options \(options)")
@@ -64,11 +59,10 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions.edgesName == "edges")
         #expect(ReleaseBootOptions(manifest: manifest(["edges"])) == ReleaseBootOptions(edges: true))
         #expect(
-            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges"]))
-                == ReleaseBootOptions(safeMode: true, bluetooth: true, edges: true))
-        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])).edges)
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "edges"]))
+                == ReleaseBootOptions(safeMode: true, edges: true))
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode"])).edges)
         #expect(!ReleaseBootOptions(manifest: manifest(["edges"])).safeMode)
-        #expect(!ReleaseBootOptions(manifest: manifest(["edges"])).bluetooth)
         // A release that does not name it is told the shape after boot, as before.
         #expect(!ReleaseBootOptions(manifest: manifest(nil)).edges)
         #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).edges)

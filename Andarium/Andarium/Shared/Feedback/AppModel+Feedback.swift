@@ -40,9 +40,7 @@ extension AppModel {
             runningSeconds: virtualMachineRuns ? feedbackServices.runningSeconds(self) : nil,
             boot: bootingInformation(),
             freeSpaceBytes: host.freeStorageBytes, memoryEntitlements: host.memoryEntitlements,
-            thermalState: Self.thermalName(ProcessInfo.processInfo.thermalState), heatLimitOn: heatLimitOn,
-            bluetooth: SendFeedbackInformation.Bluetooth(
-                switchOn: guest?.bluetooth, offered: bluetoothOffered, access: bluetoothAccess))
+            thermalState: Self.thermalName(ProcessInfo.processInfo.thermalState), heatLimitOn: heatLimitOn)
     }
 
     /// The virtual machine is starting: the boot screen is up and Android has
