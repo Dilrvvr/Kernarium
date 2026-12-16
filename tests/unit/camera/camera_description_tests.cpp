@@ -1024,12 +1024,12 @@ std::vector<CameraInfo> miniCameras()
     return {back, frontCameraOf(uml::testing::miniFrontFormats(), "mini-front")};
 }
 
-// Decision 2, what the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited
-// ones (the guest can ask for nothing larger and the host makes every size it is offered). The pixel array it is told
-// is the camera's full field of view, as it is for every camera: the guest's HAL takes it for the field of view and
-// the RAW size, not as a promise of a JPEG that large. That is how the 12 MP tier cap already treats a 48 MP back
-// camera, whose pixel array stays the sensor's while its JPEG sizes are capped; the two are shown side by side.
-void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
+// What the guest is told of a front camera with the limit. The JPEG sizes it is offered are the limited ones (the guest
+// can ask for nothing larger and the host makes every size it is offered). The pixel array it is told is scaled to the
+// area of the largest of them, in its own shape: a camera without a Bayer still states its largest photo and its field
+// of view in that array and the two must agree. The field of view is the sensor's, unchanged. A back camera's array is
+// the sensor's where the 12 MP tier cap leaves it.
+void testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem()
 {
     const auto infos = miniCameras();
     const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "tablet", CalibrationStore(), {});
@@ -1041,17 +1041,20 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     require(front.jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1920, 1440}}), "it offers 2016x1512 and 1920x1440, not 3088x2316");
     require(front.info.stillSizes == front.jpegSizes, "and its own list is the offer");
     for (const auto& size : front.jpegSizes) require(areaOfStill(size) <= uml::platform::frontStillMaximumPixels, "within the limit");
-    require(front.wire.pixel_array_width == 4032 && front.wire.pixel_array_height == 3024,
-            "the pixel array is the field of view's, as listed, as the back camera's");
-    // The same table as a back camera: 12 MP, and the same pixel array. The tier's 12 MP cap and the limit treat the
-    // pixel array alike.
+    require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512,
+            "the pixel array is that of its largest photo, in the shape of the sensor's");
+    // The same table as a back camera: no front limit, so 3088x2316 is offered, and the array agrees with it all the same.
     auto asBack = infos[1];
     asBack.position = CameraPosition::back;
     asBack.identifier = "mini-as-back";
     const auto back = arrangeCameras(std::vector<CameraInfo> {asBack}, {}, "tablet", CalibrationStore(), {});
-    require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 4032 &&
-                back[0].wire.pixel_array_height == 3024,
-            "listed, the camera offers 3088x2316 and the same pixel array");
+    require(back.size() == 1 && back[0].jpegSizes.front() == CameraStillSize({3088, 2316}) && back[0].wire.pixel_array_width == 3088 &&
+                back[0].wire.pixel_array_height == 2316,
+            "listed, the camera offers 3088x2316 and the pixel array of that");
+    // The field of view the guest takes from the sensor's size and the focal length is the same.
+    const double frontView = double(front.wire.focal_length_um) / front.wire.sensor_width_um;
+    const double backView = double(back[0].wire.focal_length_um) / back[0].wire.sensor_width_um;
+    require(std::abs(frontView - backView) < 0.001, "the field of view of the front camera is the sensor's");
     CameraInfo big;
     big.identifier = "big-back";
     big.position = CameraPosition::back;
@@ -1063,8 +1066,8 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     big.stillSizes = {{8064, 6048}, {4032, 3024}};
     const auto capped = arrangeCameras(std::vector<CameraInfo> {big}, {}, "tablet", CalibrationStore(), optionsOf(CameraTier::small));
     require(capped.size() == 1 && capped[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) &&
-                capped[0].wire.pixel_array_width == 8064 && capped[0].wire.pixel_array_height == 6048,
-            "a 48 MP back camera under the 12 MP tier cap: capped JPEG sizes, the sensor's pixel array");
+                capped[0].wire.pixel_array_width == 4032 && capped[0].wire.pixel_array_height == 3024,
+            "a 48 MP back camera under the 12 MP tier cap: capped JPEG sizes, and the pixel array of the largest");
     // The wire's formats are the offer: the JPEG descriptors list the limited sizes only.
     const auto frontSummary = anchorSummary(front);
     require(frontSummary.find("offers stills 2016x1512 1920x1440") != std::string::npos, "and the log line shows them");
@@ -1084,6 +1087,89 @@ void testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView()
     const auto control = arrangeCameras(std::vector<CameraInfo> {largeAsBack}, {}, "tablet", CalibrationStore(), {});
     require(control.size() == 1 && control[0].jpegSizes == std::vector<CameraStillSize>({{4032, 3024}}) && sameVideo(control[0].video, large[0].video),
             "as a back camera it offers the 12 MP photo, and the same video");
+}
+
+// The pixel array agrees with the photos a camera offers whether or not the platform lists capture formats for it
+// (a host with one format per camera has none, so the camera has no anchor), and for a back camera as for a front one.
+// A camera with a Bayer still keeps the sensor's array: the guest states that camera's array by the still's own size.
+void testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos()
+{
+    CameraInfo front = tabletCamera();
+    front.identifier = "plain-front";
+    front.position = CameraPosition::front;
+    front.captureFormats.clear();
+    front.stillSizes = {{4032, 3024}, {2016, 1512}, {1008, 756}};
+    front.pixelArrayWidth = 4032;
+    front.pixelArrayHeight = 3024;
+    const auto plainFront = arrangeCameras(std::vector<CameraInfo> {front}, {}, "plain", CalibrationStore(), {});
+    require(plainFront.size() == 1 && !plainFront[0].anchor && plainFront[0].jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1008, 756}}),
+            "a front camera with no capture formats is offered the sizes within its limit");
+    require(plainFront[0].wire.pixel_array_width == 2016 && plainFront[0].wire.pixel_array_height == 1512,
+            "and a pixel array of its largest");
+
+    CameraInfo back = tabletCamera();
+    back.identifier = "plain-back";
+    back.captureFormats.clear();
+    back.rawStills = true;
+    back.rawStillSize = {2016, 1512};
+    back.stillSizes = {{8064, 6048}, {4032, 3024}, {2016, 1512}};
+    back.pixelArrayWidth = 8064;
+    back.pixelArrayHeight = 6048;
+    CalibrationStore store;
+    const auto uncalibrated = arrangeCameras(std::vector<CameraInfo> {back}, {}, "plain", store, {});
+    require(uncalibrated.size() == 1 && !uncalibrated[0].raw() && uncalibrated[0].jpegSizes.front() == CameraStillSize({4032, 3024}) &&
+                uncalibrated[0].wire.pixel_array_width == 4032 && uncalibrated[0].wire.pixel_array_height == 3024,
+            "a back camera whose RAW is not advertised takes the array of its largest photo, 12 MP under the cap");
+    require(store.save("plain", CalibrationStore::lensKey(back), colorOf(2016, 1512)), "calibrate the back camera");
+    const auto calibrated = arrangeCameras(std::vector<CameraInfo> {back}, {}, "plain", store, {});
+    require(calibrated.size() == 1 && calibrated[0].raw() && calibrated[0].wire.pixel_array_width == 8064 &&
+                calibrated[0].wire.pixel_array_height == 6048,
+            "with RAW advertised, the sensor's array is left as it is (the still's own size states it)");
+
+    // The array covers every photo in both directions: a 16:9 photo on a 4:3 sensor is wider than the area alone leaves,
+    // and the array is a whole even number each way.
+    CameraInfo wide = tabletCamera();
+    wide.identifier = "plain-wide";
+    wide.position = CameraPosition::front;
+    wide.captureFormats.clear();
+    wide.stillSizes = {{4032, 3024}, {2304, 1296}};
+    wide.pixelArrayWidth = 4032;
+    wide.pixelArrayHeight = 3024;
+    const auto wideFront = arrangeCameras(std::vector<CameraInfo> {wide}, {}, "plain", CalibrationStore(), {});
+    require(wideFront.size() == 1 && wideFront[0].jpegSizes == std::vector<CameraStillSize>({{2304, 1296}}),
+            "a front camera whose largest photo is 16:9");
+    require(wideFront[0].wire.pixel_array_width == 2304 && wideFront[0].wire.pixel_array_height == 1728,
+            "is stated an array as wide as the photo, in the sensor's own shape");
+    for (const auto& camera : {wideFront[0], plainFront[0], uncalibrated[0]})
+        for (const auto& photo : camera.jpegSizes)
+            require(camera.wire.pixel_array_width >= photo.width && camera.wire.pixel_array_height >= photo.height &&
+                        camera.wire.pixel_array_width % 2 == 0 && camera.wire.pixel_array_height % 2 == 0,
+                    "no photo is larger than the array it is taken from, and the array is even");
+
+    // The video is taken from the array too: a video wider than any photo widens the array, and a camera with no photo at all
+    // is fitted to its video.
+    CameraInfo small = tabletCamera();
+    small.identifier = "plain-small-photos";
+    small.position = CameraPosition::front;
+    small.captureFormats.clear();
+    small.stillSizes = {{4032, 3024}, {1600, 1200}};
+    small.pixelArrayWidth = 4032;
+    small.pixelArrayHeight = 3024;
+    CameraInfo none = small;
+    none.identifier = "plain-no-photos";
+    none.stillSizes.clear();
+    const auto smallFront = arrangeCameras(std::vector<CameraInfo> {small}, {}, "plain", CalibrationStore(), {});
+    const auto noPhotos = arrangeCameras(std::vector<CameraInfo> {none}, {}, "plain", CalibrationStore(), {});
+    require(smallFront.size() == 1 && smallFront[0].jpegSizes == std::vector<CameraStillSize>({{1600, 1200}}) && !smallFront[0].video.empty(),
+            "a front camera whose photos are smaller than its video");
+    require(noPhotos.size() == 1 && noPhotos[0].jpegSizes.empty() && !noPhotos[0].video.empty(), "and one that has no photo");
+    for (const auto& camera : {smallFront[0], noPhotos[0]}) {
+        for (const auto& mode : camera.video)
+            require(camera.wire.pixel_array_width >= mode.width && camera.wire.pixel_array_height >= mode.height,
+                    "no video size is larger than the array it is taken from");
+        require(camera.wire.pixel_array_width == 1920 && camera.wire.pixel_array_height == 1440,
+                "the array is as wide as the widest video, in the sensor's own shape");
+    }
 }
 
 // Decision 3, concurrency is unchanged from before the limit. Whether a camera keeps it is decided on the formats as
@@ -1178,7 +1264,7 @@ void testTheFrontStillLimitOnTheSecondRealFrontTable()
                 front.captureFormats[*camera.anchor].height == 1440,
             "in a 1920x1440 multi-camera format");
     require(camera.jpegSizes == std::vector<CameraStillSize>({{2016, 1512}, {1920, 1440}}), "it offers 2016x1512 and 1920x1440");
-    require(camera.wire.pixel_array_width == 4032 && camera.wire.pixel_array_height == 3024, "the pixel array is the field of view's");
+    require(camera.wire.pixel_array_width == 2016 && camera.wire.pixel_array_height == 1512, "the pixel array is that of its largest photo");
     auto asBack = front;
     asBack.position = CameraPosition::back;
     asBack.identifier = "phone-front-as-back";
@@ -1289,7 +1375,8 @@ int main()
     testRates();
     testAnAnchoredCamerasRates();
     testLayout();
-    testAFrontCameraIsToldItsLimitedStillsAndItsFullFieldOfView();
+    testAFrontCameraIsToldItsLimitedStillsAndAPixelArrayThatAgreesWithThem();
+    testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos();
     testTheFrontStillLimitChangesNoConcurrency();
     testTheFrontStillLimitOnTheSecondRealFrontTable();
     testAFormatThatTheLimitLeavesWithNoPhotoMayStillBeTheAnchor();

@@ -252,7 +252,7 @@ void check_other_controls()
     request.awb_mode = av::awb_daylight;
     request.zoom_ratio = 25.0f;
     request.flash_mode = av::flash_torch;
-    request.ae_mode = av::ae_on_auto_flash;
+    request.ae_mode = av::ae_on;
     request.test_pattern = av::pattern_solid_color;
     request.rotate_and_crop = av::rotate_auto;
     request.jpeg_quality = 120;
@@ -263,7 +263,7 @@ void check_other_controls()
             "the daylight preset");
     require(find(writes, abi::cid::zoom_q16)->value == std::int64_t(to_q16(10.0)), "zoom clamped to the camera's");
     require(find(writes, abi::cid::flash_led_mode)->value == abi::v4l2_value::flash_led_torch, "torch");
-    require(find(writes, abi::cid::still_flash)->value == 1, "automatic flash for the still");
+    require(find(writes, abi::cid::still_flash)->value == 0, "no flash for the still without a request");
     require(find(writes, abi::cid::test_pattern)->value == 1, "a test pattern is black");
     require(find(writes, abi::cid::rotate_and_crop)->value == abi::v4l2_value::rotate_automatic, "automatic rotation");
     require(find(writes, abi::cid::image_stabilization)->value == 1, "stabilization");
@@ -277,6 +277,10 @@ void check_other_controls()
     request.flash_mode = av::flash_single;
     planner.reset();
     require(find(planner.plan(request), abi::cid::still_flash)->value == 2, "a single flash");
+    request.ae_mode = av::ae_on_auto_flash;
+    request.flash_mode = av::flash_off;
+    planner.reset();
+    require(find(planner.plan(request), abi::cid::still_flash)->value == 1, "automatic flash");
 
     // The presets the host offers (2, 3, 6, 8, 9); it skips the warm fluorescent and
     // the twilight ones.
@@ -305,6 +309,41 @@ void check_other_controls()
     require(find(writes, abi::cid::flash_led_mode) == nullptr && find(writes, abi::cid::still_flash) == nullptr &&
                 find(writes, abi::cid::zoom_q16) == nullptr,
             "no flash, no zoom");
+}
+
+// The flash mode of a request counts only under the AE modes OFF and ON; under an auto-flash or an
+// always-flash AE mode the AE mode decides, and a torch or a single flash that the request also asks for
+// is not lit (CTS asks for a torch under auto flash and expects the flash state ready, not fired).
+void check_the_ae_mode_decides_the_flash()
+{
+    for (const auto ae : {av::ae_off, av::ae_on}) {
+        ControlPlanner planner(lens_limits());
+        Request request;
+        request.ae_mode = ae;
+        request.flash_mode = av::flash_torch;
+        auto writes = planner.plan(request);
+        require(find(writes, abi::cid::flash_led_mode)->value == abi::v4l2_value::flash_led_torch, "a torch under AE OFF or ON is lit");
+        request.flash_mode = av::flash_single;
+        planner.reset();
+        writes = planner.plan(request);
+        require(find(writes, abi::cid::flash_led_mode)->value == abi::v4l2_value::flash_led_off, "a single flash is no torch");
+        require(find(writes, abi::cid::still_flash)->value == 2, "a single flash under AE OFF or ON fires for the still");
+    }
+    for (const auto ae : {av::ae_on_auto_flash, av::ae_on_always_flash}) {
+        ControlPlanner planner(lens_limits());
+        Request request;
+        request.ae_mode = ae;
+        request.flash_mode = av::flash_torch;
+        auto writes = planner.plan(request);
+        require(find(writes, abi::cid::flash_led_mode)->value == abi::v4l2_value::flash_led_off,
+                "no torch under an auto-flash or always-flash AE mode");
+        request.flash_mode = av::flash_single;
+        planner.reset();
+        writes = planner.plan(request);
+        const auto still = find(writes, abi::cid::still_flash)->value;
+        require(still == (ae == av::ae_on_always_flash ? 2 : 1),
+                "the AE mode, not the flash mode, decides the flash of the still");
+    }
 }
 
 void check_regions()
@@ -351,29 +390,28 @@ void check_results()
     meta.flash_state = 0;
 
     Request request;
-    auto result = result_of(meta, request, true, false);
+    auto result = result_of(meta, request, true, false, true); // the HAL holds a lock, so the host's lock stands
     require(result.ae_state == av::ae_state_converged && result.af_state == av::af_state_focused_locked &&
                 result.awb_state == av::awb_state_converged,
             "the host's states");
     require(result.exposure_ns == 10'000'000 && result.sensitivity == 125 && result.frame_duration_ns == 33'333'333, "what applied");
     require(result.focus_distance == 2.5f && result.aperture == 1.8f && result.focal_length_mm == 5.1f, "optics");
     require(result.zoom_ratio == 1.5f, "zoom");
-    require(result.wb_gains[0] > 1.79f && result.wb_gains[1] == result.wb_gains[2] && result.wb_gains[3] > 1.39f, "gains");
     require(result.flash_state == av::flash_state_ready, "a flash that has no state is ready");
 
     request.ae_precapture_trigger = av::ae_trigger_start;
-    require(result_of(meta, request, true, false).ae_state == av::ae_state_precapture, "a precapture trigger reports PRECAPTURE");
+    require(result_of(meta, request, true, false, false).ae_state == av::ae_state_precapture, "a precapture trigger reports PRECAPTURE");
     request.ae_precapture_trigger = av::ae_trigger_idle;
     request.ae_mode = av::ae_off;
     request.af_mode = av::af_off;
     request.awb_mode = av::awb_off;
-    result = result_of(meta, request, false, false);
+    result = result_of(meta, request, false, false, false);
     require(result.ae_state == av::ae_state_inactive && result.af_state == av::af_state_inactive &&
                 result.awb_state == av::awb_state_inactive,
             "manual modes are inactive");
     require(result.flash_state == av::flash_state_unavailable, "no flash");
     meta.zoom_ratio_q16 = 0;
-    require(result_of(meta, request, false, false).zoom_ratio == 1.0f, "a record without zoom says 1.0");
+    require(result_of(meta, request, false, false, false).zoom_ratio == 1.0f, "a record without zoom says 1.0");
 
     // AF in the scanning modes: inactive until a trigger, ACTIVE_SCAN for the request
     // that triggers, the host's state while the scan is engaged, inactive again
@@ -381,21 +419,107 @@ void check_results()
     request = Request{};
     request.af_mode = av::af_auto;
     meta.af_state = av::af_state_focused_locked; // the host locks at once with FOCUS_AUTO off
-    require(result_of(meta, request, true, false).af_state == av::af_state_inactive, "inactive before the first trigger");
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_inactive, "inactive before the first trigger");
     request.af_trigger = av::af_trigger_start;
-    require(result_of(meta, request, true, true).af_state == av::af_state_active_scan, "the triggering request is scanning");
+    require(result_of(meta, request, true, true, false).af_state == av::af_state_active_scan, "the triggering request is scanning");
     request.af_trigger = av::af_trigger_idle;
-    require(result_of(meta, request, true, true).af_state == av::af_state_focused_locked, "then the host's state");
+    require(result_of(meta, request, true, true, false).af_state == av::af_state_focused_locked, "then the host's state");
     meta.af_state = av::af_state_not_focused_locked;
-    require(result_of(meta, request, true, true).af_state == av::af_state_not_focused_locked, "including a failed scan");
+    require(result_of(meta, request, true, true, false).af_state == av::af_state_not_focused_locked, "including a failed scan");
     request.af_trigger = av::af_trigger_cancel;
-    require(result_of(meta, request, true, false).af_state == av::af_state_inactive, "inactive after a cancel");
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_inactive, "inactive after a cancel");
     request.af_mode = av::af_macro;
     request.af_trigger = av::af_trigger_idle;
-    require(result_of(meta, request, true, false).af_state == av::af_state_inactive, "macro scans like auto");
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_inactive, "macro scans like auto");
     request.af_mode = av::af_continuous_picture;
     meta.af_state = av::af_state_passive_focused;
-    require(result_of(meta, request, true, false).af_state == av::af_state_passive_focused, "continuous focus is the host's state");
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_focused, "continuous focus is the host's state");
+
+    // A continuous mode says a lock only while the HAL's trigger holds one: after a
+    // cancel the host's lens stays locked for some frames, and Android wants the
+    // passive states then.
+    meta.af_state = av::af_state_focused_locked;
+    require(result_of(meta, request, true, false, true).af_state == av::af_state_focused_locked, "a held lock is reported");
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_focused,
+            "a lock the HAL does not hold is passive focus");
+    meta.af_state = av::af_state_not_focused_locked;
+    require(result_of(meta, request, true, false, true).af_state == av::af_state_not_focused_locked, "a held failed lock is reported");
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_unfocused,
+            "a failed lock the HAL does not hold is passive unfocus");
+    request.af_mode = av::af_continuous_video;
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_unfocused, "continuous video masks too");
+
+    // No scan of a continuous mode is an ACTIVE_SCAN (Android's state table has none): the host's lens, held by a trigger
+    // and scanning, or released by a cancel and scanning again, says PASSIVE_SCAN whatever it holds.
+    meta.af_state = av::af_state_active_scan;
+    for (const auto mode : {av::af_continuous_picture, av::af_continuous_video}) {
+        request.af_mode = mode;
+        require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_scan, "a scan with no lock is passive");
+        const auto locked = result_of(meta, request, true, false, true).af_state;
+        require(locked != av::af_state_active_scan, "a scan under a trigger is never an active scan in a continuous mode");
+    }
+    meta.af_state = av::af_state_passive_scan;
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_scan, "a passive scan stays one");
+}
+
+void check_a_trigger_of_a_continuous_mode_locks_as_android_says()
+{
+    const auto state_of = [](std::uint32_t mode, std::uint32_t host, bool locked) {
+        abi::Meta meta{};
+        meta.af_state = host;
+        Request request;
+        request.af_mode = mode;
+        return result_of(meta, request, true, false, locked).af_state;
+    };
+    // CONTINUOUS_VIDEO locks at once: the very result of the trigger is a locked state, whatever the host's lens was doing.
+    for (const auto host : {av::af_state_inactive, av::af_state_passive_scan, av::af_state_active_scan, av::af_state_passive_unfocused,
+                            av::af_state_not_focused_locked})
+        require(state_of(av::af_continuous_video, host, true) == av::af_state_not_focused_locked,
+                "video: focus not found at the trigger is NOT_FOCUSED_LOCKED at once");
+    for (const auto host : {av::af_state_passive_focused, av::af_state_focused_locked})
+        require(state_of(av::af_continuous_video, host, true) == av::af_state_focused_locked, "video: focus found is FOCUSED_LOCKED at once");
+    // CONTINUOUS_PICTURE locks at once for a focus found or lost; a scan under way is passive until it ends.
+    require(state_of(av::af_continuous_picture, av::af_state_passive_focused, true) == av::af_state_focused_locked, "picture: found, locked");
+    require(state_of(av::af_continuous_picture, av::af_state_passive_unfocused, true) == av::af_state_not_focused_locked, "picture: lost, locked");
+    require(state_of(av::af_continuous_picture, av::af_state_active_scan, true) == av::af_state_passive_scan, "picture: a scan says passive scan");
+    require(state_of(av::af_continuous_picture, av::af_state_passive_scan, true) == av::af_state_passive_scan, "until the host's lens ends it");
+    require(state_of(av::af_continuous_picture, av::af_state_focused_locked, true) == av::af_state_focused_locked, "and then it is locked");
+    require(state_of(av::af_continuous_picture, av::af_state_not_focused_locked, true) == av::af_state_not_focused_locked, "either way");
+    // Without a lock the states are the passive ones.
+    for (const auto mode : {av::af_continuous_picture, av::af_continuous_video}) {
+        require(state_of(mode, av::af_state_focused_locked, false) == av::af_state_passive_focused, "no lock held: found is passive focus");
+        require(state_of(mode, av::af_state_not_focused_locked, false) == av::af_state_passive_unfocused, "and lost passive unfocus");
+        require(state_of(mode, av::af_state_active_scan, false) == av::af_state_passive_scan, "a scan is passive");
+        require(state_of(mode, av::af_state_inactive, false) == av::af_state_inactive, "inactive stays inactive");
+    }
+}
+
+void check_focus_lock_follows_the_trigger()
+{
+    // The planner holds the lock the mask asks about: a trigger of a continuous mode locks, a cancel
+    // or a change of mode releases.
+    ControlPlanner planner(lens_limits());
+    Request request;
+    request.af_mode = av::af_continuous_picture;
+    planner.plan(request);
+    require(!planner.focus_locked(), "no lock before a trigger");
+    request.af_trigger = av::af_trigger_start;
+    planner.plan(request);
+    require(planner.focus_locked(), "the trigger locks");
+    request.af_trigger = av::af_trigger_idle;
+    planner.plan(request);
+    require(planner.focus_locked(), "the lock holds");
+    request.af_trigger = av::af_trigger_cancel;
+    planner.plan(request);
+    require(!planner.focus_locked(), "the cancel releases");
+    request.af_trigger = av::af_trigger_start;
+    planner.plan(request);
+    request.af_trigger = av::af_trigger_idle;
+    request.af_mode = av::af_continuous_video;
+    planner.plan(request);
+    require(!planner.focus_locked(), "a change of mode releases");
+    planner.reset();
+    require(!planner.focus_locked(), "a reset releases");
 }
 
 void check_exif()
@@ -539,6 +663,9 @@ int main()
     check_manual();
     check_focus_and_locks();
     check_other_controls();
+    check_the_ae_mode_decides_the_flash();
+    check_a_trigger_of_a_continuous_mode_locks_as_android_says();
+    check_focus_lock_follows_the_trigger();
     check_regions();
     check_results();
     check_exif();

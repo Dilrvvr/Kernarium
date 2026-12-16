@@ -25,9 +25,9 @@ constexpr std::uint64_t virtioGpuFeatureUmlVirglContextFence = 1ULL << 20U;
 // blocks, and, valid only with it, the two 10-bit scanout formats.
 constexpr std::uint64_t virtioGpuFeatureUmlColor = 1ULL << 22U;
 constexpr std::uint64_t virtioGpuFeatureUmlScanout10Bit = 1ULL << 21U;
-// Whether the product offers the 10-bit scanout formats. The host does not
-// present them yet; a test launcher offers them through the display's colour
-// options.
+// Whether the product offers the 10-bit scanout formats. The host presents
+// them (ten_bit.hpp), but no product offers them yet: only a test launcher
+// does, through the display's colour options.
 constexpr bool productOffersScanout10Bit = false;
 
 constexpr std::size_t gpuControlQueue = 0;
@@ -100,6 +100,25 @@ enum class GpuFormat : std::uint32_t {
 // converts has to name them.
 constexpr std::uint32_t gpuFormatUmlR10G10B10X2 = 0x0f01;
 constexpr std::uint32_t gpuFormatUmlR10G10B10A2 = 0x0f02;
+
+// The format R10G10B10A2_UNORM of a Virgl 3D resource (VIRGL_FORMAT_*, which
+// has no X2 variant): the kernel sends no format with a 3D SET_SCANOUT, so a
+// 10-bit 3D scanout is named by the resource's own. It is the private
+// A2 layout (R in bits 0-9) under another name.
+constexpr std::uint32_t virglFormatR10G10B10A2 = 8;
+
+// Where the Virgl2 capset keeps the formats a display can present
+// (virgl_caps_v2::scanout), a mask of one bit per Virgl format, and its size.
+// virgl_renderer.cpp checks both against the renderer's header.
+constexpr std::size_t virgl2CapsetScanoutMaskOffset = 624;
+constexpr std::size_t virglFormatMaskBytes = 64;
+
+// A 10-bit scanout format, by either name.
+[[nodiscard]] constexpr bool isScanout10BitFormat(std::uint32_t format) noexcept
+{
+    return format == gpuFormatUmlR10G10B10X2 ||
+        format == gpuFormatUmlR10G10B10A2;
+}
 
 constexpr std::uint32_t gpuFlagFence = 1U << 0U;
 constexpr std::uint32_t gpuFlagInfoRingIndex = 1U << 1U;

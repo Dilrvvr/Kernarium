@@ -1606,6 +1606,42 @@ def speech_apk_fixture(binary_xml, variant: str | None, *, page: bool) -> bytes:
         "page-meta-data": (element("meta-data", (("name", "x"), ("value", "y"))),),
     }.get(variant, ())
     components = [element("service", service, (intent, metadata))]
+    if page:
+        # The two activities Android's Text-to-speech settings ask of the engine; a variant breaks the first.
+        for index, (name, action) in enumerate(
+            (
+                (".SpeechVoiceDataActivity", "android.speech.tts.engine.CHECK_TTS_DATA"),
+                (".SpeechSampleTextActivity", "android.speech.tts.engine.GET_SAMPLE_TEXT"),
+            )
+        ):
+            answer = {"name": name, "exported": True, "directBootAware": True}
+            filter_action = action
+            if index == 0:
+                answer.update(
+                    {
+                        "answer-unexported": {"exported": False},
+                        "answer-not-direct-boot": {"directBootAware": False},
+                        "answer-disabled": {"enabled": False},
+                        "answer-permission": {"permission": "android.permission.BIND_TEXT_SERVICE"},
+                        "answer-label": {"label": "Data"},
+                    }.get(variant, {})
+                )
+                if variant == "answer-wrong-action":
+                    filter_action = "android.speech.tts.engine.INSTALL_TTS_DATA"
+            filter_children = [
+                element("action", (("name", filter_action),)),
+                element("category", (("name", "android.intent.category.DEFAULT"),)),
+            ]
+            if index == 0 and variant == "answer-second-action":
+                filter_children.append(element("action", (("name", "android.intent.action.VIEW"),)))
+            if not (index == 0 and variant == "answer-missing"):
+                components.append(
+                    element(
+                        "activity",
+                        tuple(answer.items()),
+                        (element("intent-filter", (), tuple(filter_children)),),
+                    )
+                )
     if page and variant != "page-missing":
         components.append(element("activity", tuple(activity.items()), inside))
     if variant == "page-second":
@@ -14413,9 +14449,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 (
                     f"speech-{variant}",
                     {"speech_policy_variant": variant},
-                    "expected one manifest/application/activity",
+                    "expected the engine's activities",
                 )
-                for variant in ("page-missing", "page-second")
+                for variant in ("page-missing", "page-second", "page-renamed", "answer-missing")
             ),
             *(
                 (
@@ -14427,8 +14463,31 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "page-unexported",
                     "page-not-direct-boot",
                     "page-disabled",
-                    "page-renamed",
                 )
+            ),
+            *(
+                (
+                    f"speech-{variant}",
+                    {"speech_policy_variant": variant},
+                    "SpeechVoiceDataActivity exported, enabled and Direct Boot aware",
+                )
+                for variant in ("answer-unexported", "answer-not-direct-boot", "answer-disabled")
+            ),
+            *(
+                (
+                    f"speech-answer-{key}",
+                    {"speech_policy_variant": f"answer-{key}"},
+                    f"unexpected {key} attribute on android.kernarium.speech.SpeechVoiceDataActivity",
+                )
+                for key in ("permission", "label")
+            ),
+            *(
+                (
+                    f"speech-{variant}",
+                    {"speech_policy_variant": variant},
+                    "SpeechVoiceDataActivity to answer android.speech.tts.engine.CHECK_TTS_DATA alone",
+                )
+                for variant in ("answer-wrong-action", "answer-second-action")
             ),
             *(
                 (
@@ -21084,6 +21143,7 @@ def verify_safe_mode(android_root: Path) -> None:
     if common.BOOT_OPTION_ENTRIES != {
         "safe_mode": verifier.SAFE_MODE_RC,
         "clipboard": verifier.CLIP_INIT_RC,
+        "biometric": verifier.FINGERPRINT_BINARY,
     }:
         fail("release_common names a boot option for another file than the verifier requires")
 

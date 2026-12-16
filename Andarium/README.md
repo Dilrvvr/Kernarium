@@ -185,7 +185,10 @@ On Release and AltStore install/archive actions, two gates run:
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and forbids anything of Bluetooth:
   usage texts, background modes, required-device capabilities, and a
   `CoreBluetooth` load command in the application's executable, the
-  executables of its embedded frameworks and the dylibs beside it.
+  executables of its embedded frameworks and the dylibs beside it. It
+  requires what Face ID in Android needs: `NSFaceIDUsageDescription` with the
+  project's text, and a `LocalAuthentication` load command in the
+  application's code.
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
@@ -469,6 +472,37 @@ show the end screen and require reopening the app.
   and the Weaver record in `KeyStoreWeaverRecord`, at most 4096 bytes). The
   golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
   contract; the Swift tests and `keystore_protocol_tests.cpp` both read it.
+- **Face ID in Android.** The host's half of the guest's
+  [fingerprint sensor](../android/lineage-24/README.md#fingerprint) on vsock
+  706 (`BiometricWire`, `BiometricHost`, `BiometricStream` and the
+  application's run, `BiometricLinkRun`, in AndariumCore; `FaceIDLinkSync` and
+  `Live/BiometricConnector.swift` join it to the model). The per-Android
+  switch (`Guest.faceID`, off by default) adds the `biometric` product SKU
+  (`haptics_biometric` with haptics) at the next start, for a release whose
+  manifest names the `biometric` boot option (`ReleaseBootOptions.biometric`)
+  and nowhere else. A match is answered only for a request that a person has
+  tapped and that iOS (`LAContext`) has accepted for that request, within the
+  sensor's 60 seconds; a request nobody acts on is cancelled or left
+  unanswered. A tap, a key or a button acts on the control the person saw (the
+  showing it was drawn for), never on the request the model holds when it
+  runs, and a request is shown, acted on and answered only where Android's
+  picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
+  or reader card) in the key window of an active scene. The pairing secret is an item of this device's Keychain
+  (`KeychainPairingSecrets`, not synchronised, never replaced while
+  unreadable) with a per-machine generation file (`PairingGenerations`)
+  that Erase and deleting the machine retire (an Erase turns the switch off,
+  in memory and on disk, before any data goes, and the machine starts again
+  only once the Erase finished or its settings are read back); a tag is made from both and
+  from the device's face-set state, so a machine copied or imported to another
+  device, one erased since the tag was made, and a changed set of faces
+  answer nothing the guest accepts (`faceIDFacesChanged`). A snapshot
+  restored on the same device keeps its tag and stays usable while the
+  generation, the secret and the faces are the ones it was made with.
+  Neither secret nor tag reaches a log, a session record or a bug report. Command-Return reaches the control through the
+  display's key gate (`FaceIDKeyGate`), a game controller's Home button takes
+  the control while a request shows (`GamepadHomeClaim`), and Android's own
+  display rotation turns the control (`AndroidDisplayRotation`). Opt-in
+  guest coverage: `tests/integration/android/biometric` with `--host-probe`.
 - **Location.** Per-guest switch (off by default, when-in-use permission only,
   never background/Always) feeds the
   [GNSS device](../darwin/device/gnss/README.md) only while foregrounded and
@@ -512,9 +546,19 @@ show the end screen and require reopening the app.
   Extend to bottom and Whole screen the shape with the bar is one more exchange
   with the helper, and when that fails the fallback above applies and the screen
   takes a second size. Volume is one adjustable key that steps Android's media volume through
-  the guest's shell one command at a time and says the level Android reports;
-  a swipe that Android does not carry out is reported once, never lost in
-  silence (`KeyBarVolume`). Without VoiceOver a slide up or down on it presses the key
+  the guest's shell one command at a time and says the level Android reports,
+  as VoiceOver lands on the key (the system's element-focused notification) and
+  after each step; a level that a landing's read corrects is said only while the
+  focus is still on Volume. Swipes that Android does not carry out in time are
+  reported once, however many there were, and the level is read again every few
+  seconds for about a minute, or until Android answers, a swipe or the end
+  of the run, so the key does not keep a level Android does not have beyond that
+  (`KeyBarVolume`). When Settings closes over the bar, VoiceOver's focus is taken
+  to the Settings key once the sheet is gone, and again each time it lands on
+  Android's screen instead, three times at most; any other landing ends it, and
+  Android's screen reader's direct-touch display does not take the focus
+  meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
+  slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Overview reaches Android through the
   shell until the system image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`).
@@ -582,7 +626,10 @@ authorized via `android_adb_public_key`.
   Android's own settings; a reader whose package is gone is never written, and
   one that does not bind is replaced by TalkBack for the rest of the session
   without being forgotten. Under VoiceOver with no reader on, a card offers to
-  turn one on; declining holds for this run or for this guest. During Android's
+  turn one on; declining holds for this run or for this guest. The run's start
+  sentence, and the key bar's where the bar comes up in a run, are spoken at high
+  priority, and the card, the news that a reader is on, Android's alerts and the
+  display's focus wait until VoiceOver has spoken them. During Android's
   setup the display's hint says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed

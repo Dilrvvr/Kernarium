@@ -373,6 +373,19 @@ void controls()
     require(recorder.frames[recorder.frames.size() - 2].second.exposure.af == CameraControlState::searching);
     require(recorder.frames.back().second.exposure.af == CameraControlState::converged);
 
+    // A stop ends a scan: the lens holds where it is, and a stop is not a scan.
+    settings = {};
+    settings.focusTriggerSerial = 2;
+    session->apply(0, settings);
+    camera->pump(0, 1);
+    require(recorder.frames.back().second.exposure.af == CameraControlState::searching);
+    settings.focusStopSerial = 1;
+    session->apply(0, settings);
+    camera->pump(0, 1);
+    require(recorder.frames.back().second.exposure.af == CameraControlState::locked, "a stop holds the lens");
+    camera->pump(0, 1);
+    require(recorder.frames.back().second.exposure.af == CameraControlState::converged, "and continuous focus goes on");
+
     // Digital zoom enlarges the middle: the marker is gone from view.
     settings = {};
     settings.zoomRatio = 2.0f;

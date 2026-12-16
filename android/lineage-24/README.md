@@ -200,7 +200,10 @@ Android renders at the mode rate and steps down per content or thermal cap.
 `ro.surface_flinger.has_wide_color_display`. The composer then lists only the
 colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
-space and HDR metadata to the host. Without the argument, colour handling is
+space and HDR metadata to the host. On a display whose primary plane lists
+`ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
+test launcher), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+in the active mode's dataspace. Without the argument, colour handling is
 stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
 (`tests/integration/android/run_android_colour_policy.py`), the application
@@ -247,7 +250,13 @@ users and profiles use eSpeak NG locally. The image advertises the
 protocol major through `ro.kernarium.speech` and the release manifest's
 `android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
 pins the protocol. The engine's settings button in Android opens a read-only
-page that describes it.
+page that describes it. Android's Text-to-speech settings page also asks the
+engine for its voice data and for a sample text: the engine lists every
+language eSpeak NG serves, those the host has offered, and the language the
+page will ask about (the person's choice for the engine, else the system's)
+where the engine serves it at all, so that the page enables Play before the host
+has answered. It sends no sample of its own, so that the page plays Android's
+sample for the language.
 
 The engine falls back to eSpeak NG for unsupported languages, an unavailable
 host, and unfinished speech. It sends eSpeak markup whole to the inner engine.
@@ -276,7 +285,11 @@ read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
 feature, the component override that enables the fingerprint settings page, and
 the overrides that turn off the Identity Check promotions). Any other SKU has no
 sensor, process, port, KeyMint service, or fingerprint setting, and starts as
-it does without this feature.
+it does without this feature. A recovery boot is never passed it, by either
+host (`kernarium::hostfeatures::forBoot`). A release whose image carries the HAL binary names
+the `biometric` boot option in its manifest, which is how the host application
+knows that the release has the sensor; Andarium offers Face ID in Android for
+no other release.
 
 The HAL stands in for hardware: one rear, strong sensor with ID 1, one template
 per user, interaction detect supported. The host application approves each
@@ -330,7 +343,23 @@ so Android holds the hardware privacy toggle without showing an unblock prompt
 `camera_session.hpp` fails encoder sessions with `ERROR_REQUEST` +
 `ERROR_DEVICE` and silently reopens non-encoder streams; `camera_plan.hpp`,
 `camera_crop.hpp`, `camera_streams.hpp`, and `camera_exif.hpp` own synthesized
-sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata. Smoke test:
+sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata.
+`camera_controls.hpp` lights a torch or fires a single flash only under AE mode
+OFF or ON (an auto-flash or always-flash mode decides the flash itself) and
+reports a continuous focus mode as passive scanning or focused, never as an
+active scan, and as locked (at once in video mode) only while its trigger holds
+one; the torch is out when an open ends (the camera HAL's contract), and the quick
+setting's torch stays on only while no application has the flash camera open.
+`camera_plan.hpp` lists no colour correction mode,
+transform or gains, since the host has no colour matrix (AWB mode OFF stays
+offered, so an application that looks for the gains key does not find manual
+white balance although the mode is there). An
+opened camera stamps all its frames on one boot-time sequence across
+reconfigurations (`camera_clock.hpp`, `camera_session.hpp`): one offset that
+follows a guest's sleep forward, and no stamp at or before the one before it; a
+stream whose buffers the node cannot take as dma-bufs
+copies its frames while the camera's other streams keep sharing theirs, and the
+next configuration tries again. Smoke test:
 `tests/integration/android/run_android_camera.py` (`android-camera`,
 `android-camera-restart`).
 

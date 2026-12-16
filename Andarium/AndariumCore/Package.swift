@@ -49,6 +49,12 @@ let package = Package(
             name: "AndariumFollowXLogic",
             swiftSettings: [.define("FOLLOW_X")]
         ),
+        // A test-only tool that plays the application's side of Android's fingerprint
+        // sensor, with a scripted person and device, to the guest's sensor.
+        .executableTarget(
+            name: "andarium-faceid-probe",
+            dependencies: ["AndariumCore"]
+        ),
         // A test-only tool that plays a gamepad script to the guest's relay.
         .executableTarget(
             name: "andarium-gamepad-probe",

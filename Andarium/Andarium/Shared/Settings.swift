@@ -104,6 +104,7 @@ struct SessionSettingsSheet: View {
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if offersRecoveryLog { recoveryDiagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
+                    if normalSession { FaceIDSettingsSection() }
                     background
                 }
                 .task {
@@ -859,7 +860,7 @@ extension View {
     /// from the session's flips its visibility on every layout until AppKit
     /// ends the application.
     func sessionSettings(isPresented: Binding<Bool>, large: Bool, model: AppModel) -> some View {
-        sheet(isPresented: isPresented) {
+        sheet(isPresented: isPresented, onDismiss: { model.settingsDismissed() }) {
             PresentedSessionSettings(large: large, model: model)
         }
     }

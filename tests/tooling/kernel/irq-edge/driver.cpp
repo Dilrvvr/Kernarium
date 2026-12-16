@@ -27,7 +27,7 @@ int darwin_irq_set_notification(int,int); int os_irq_wake_pending();
 void panic(const char*,...) { std::abort(); }
 }
 // The notification thread names itself first; every pass of its loop reads the
-// clock, so the reads count its wake-ups.
+// poll clock, so the reads count its wake-ups.
 static thread_local bool notify_thread=false;
 static std::atomic<long> thread_loops{0};
 extern "C" {
@@ -36,6 +36,9 @@ long long os_nsecs(void) {
  if (notify_thread) thread_loops++;
  timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000000000LL+t.tv_nsec;
 }
+// The clock the backend reads: the poll clock, which the fixture serves from the
+// same host clock.
+unsigned long long darwin_poll_nsecs(void) { return (unsigned long long)os_nsecs(); }
 }
 // What the dispatch calls, and the idle secondary the notification thread wakes.
 // `shot' names a CPU that tries to dispatch once, from inside the next handler,
