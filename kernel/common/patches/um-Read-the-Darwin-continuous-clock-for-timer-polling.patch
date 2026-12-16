@@ -36,7 +36,7 @@ index f8fd72858927cfb1baac0872a7787984f1b414fc..dfae37b270ab613e21ae709c47c8bed7
  int darwin_reserve_embedded_thread(void);
  void darwin_release_embedded_thread(void);
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index f11c3e99a6858fe67ad0a5d637a4d4e316a10079..9a845f106fd4c6015791e1c01c1d0f9dcda70383 100644
+index 7fd076e7ef01418429fba7af3fa5852deb73ee86..f209e383543d44db33243ad540d967d0c0ffbb73 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
 @@ -272,7 +272,7 @@ static void *notification_thread(void *unused)

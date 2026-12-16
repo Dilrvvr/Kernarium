@@ -3,11 +3,14 @@
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/event.h>
+#include <sys/socket.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -25,6 +28,54 @@ int os_del_epoll_fd(int); int os_waiting_for_events_epoll(); void os_close_epoll
 void *os_epoll_get_data_pointer(int); int os_epoll_triggered(int,int);
 int darwin_irq_set_notification(int,int); int os_irq_wake_pending();
 void panic(const char*,...) { std::abort(); }
+}
+// The backend's kqueue calls pass through here to the system's, so what the
+// dispatch queue's polls are is read from the calls, not inferred from timing.
+// A kqueue takes the flavour of its first call, kevent() or kevent64(), and
+// refuses the other with EINVAL; the dispatch queue is the one that is polled
+// at every tick and idle exit, and it is polled with KEVENT_FLAG_IMMEDIATE,
+// which returns without the context switch that a zero timeout costs.
+static std::atomic<int> flavour[1024];
+static std::atomic<long> wide_polls{0}, wide_empty{0};
+static void use_flavour(int queue, int bit) {
+ if (queue < 0 || queue >= 1024) return;
+ if (flavour[queue].fetch_or(bit) & (3 ^ bit)) {
+  fprintf(stderr, "queue %d is called through both kevent() and kevent64()\n", queue);
+  abort();
+ }
+}
+// A closed queue gives its number to the next one, which has its own flavour.
+static void close_queues() { for (auto &f : flavour) f = 0; os_close_epoll_fd(); }
+// The number of queues that are called through kevent64().
+static int wide_queues() {
+ int count = 0;
+ for (auto &f : flavour) count += (f & 2) != 0;
+ return count;
+}
+template <typename T> static T next_symbol(const char *name) {
+ return reinterpret_cast<T>(dlsym(RTLD_NEXT, name));
+}
+extern "C" {
+int kevent(int queue, const struct kevent *changes, int nchanges, struct kevent *events, int nevents, const timespec *timeout) {
+ static auto real = next_symbol<int (*)(int, const struct kevent *, int, struct kevent *, int, const timespec *)>("kevent");
+ use_flavour(queue, 1);
+ return real(queue, changes, nchanges, events, nevents, timeout);
+}
+int kevent64(int queue, const struct kevent64_s *changes, int nchanges, struct kevent64_s *events, int nevents, unsigned flags, const timespec *timeout) {
+ static auto real = next_symbol<int (*)(int, const struct kevent64_s *, int, struct kevent64_s *, int, unsigned, const timespec *)>("kevent64");
+ use_flavour(queue, 2);
+ if (nevents <= 0) return real(queue, changes, nchanges, events, nevents, flags, timeout);
+ // A question that may not wait: the immediate flag alone, and no timeout. It
+ // is checked before the call, which with another flag would not return.
+ if (flags != KEVENT_FLAG_IMMEDIATE || timeout != nullptr) {
+  fprintf(stderr, "a poll with flags %#x and %s timeout\n", flags, timeout ? "a" : "no");
+  abort();
+ }
+ wide_polls++;
+ int count = real(queue, changes, nchanges, events, nevents, flags, timeout);
+ if (count == 0) wide_empty++;
+ return count;
+}
 }
 // The notification thread names itself first; every pass of its loop reads the
 // poll clock, so the reads count its wake-ups.
@@ -156,6 +207,89 @@ static void a_left_reset_is_no_input() {
  close(console); close(other); close(sender);
  unlink("console"); unlink("other"); unlink("sender");
 }
+// The dispatch poll answers at once, and what is pending when it is asked is
+// what it returns, whole and once: the descriptor, its direction and the
+// caller's 64-bit data, up to one batch at a time, and an edge whose cause had
+// completed before the question began is never missed.
+static void the_dispatch_poll_answers_at_once_and_loses_nothing() {
+ const long polls = wide_polls, empty = wide_empty;
+ assert(os_waiting_for_events_epoll()==0);
+ assert(wide_polls==polls+1 && wide_empty==empty+1);
+ assert(wide_queues()==1);
+ // Pending before the question: returned once, with the data it was added with.
+ {
+  int p[2]; assert(pipe(p)==0);
+  void *id = reinterpret_cast<void*>(0xfedcba9876543210ULL);
+  assert(os_add_epoll_fd(1,p[0],id)==0 && os_waiting_for_events_epoll()==0);
+  assert(write(p[1],"x",1)==1);
+  assert(os_waiting_for_events_epoll()==1 && os_epoll_get_data_pointer(0)==id);
+  assert(os_epoll_triggered(0,1) && !os_epoll_triggered(0,2));
+  assert(os_waiting_for_events_epoll()==0);
+  assert(os_del_epoll_fd(p[0])==0); close(p[0]); close(p[1]);
+ }
+ // A whole batch pending at once comes back from one question.
+ {
+  const int batch=64; int p[batch][2];
+  for (int i=0;i<batch;i++) {
+   assert(pipe(p[i])==0);
+   assert(os_add_epoll_fd(1,p[i][0],reinterpret_cast<void*>(static_cast<uintptr_t>(i+1)<<36|0x1234))==0);
+  }
+  for (int i=0;i<batch;i++) assert(write(p[i][1],"b",1)==1);
+  const long before = wide_polls;
+  assert(os_waiting_for_events_epoll()==batch && wide_polls==before+1);
+  bool seen[batch] = {};
+  for (int i=0;i<batch;i++) {
+   uintptr_t id = reinterpret_cast<uintptr_t>(os_epoll_get_data_pointer(i));
+   assert((id&0xfffff)==0x1234 && id>>36>=1 && id>>36<=static_cast<uintptr_t>(batch));
+   assert(!seen[(id>>36)-1] && os_epoll_triggered(i,1));
+   seen[(id>>36)-1]=true;
+  }
+  assert(os_waiting_for_events_epoll()==0);
+  for (int i=0;i<batch;i++) { assert(os_del_epoll_fd(p[i][0])==0); close(p[i][0]); close(p[i][1]); }
+ }
+ // A write edge: a full socket is not writable until its peer takes data.
+ {
+  int pair[2]; assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+  for (int fd : pair) assert(fcntl(fd,F_SETFL,fcntl(fd,F_GETFL)|O_NONBLOCK)==0);
+  char block[4096] = {};
+  while (write(pair[0],block,sizeof block)>0) {}
+  void *id = reinterpret_cast<void*>(0x5100000000000007ULL);
+  assert(os_add_epoll_fd(2,pair[0],id)==0 && os_waiting_for_events_epoll()==0);
+  while (read(pair[1],block,sizeof block)>0) {}
+  assert(os_waiting_for_events_epoll()==1 && os_epoll_get_data_pointer(0)==id);
+  assert(os_epoll_triggered(0,2) && !os_epoll_triggered(0,1));
+  assert(os_waiting_for_events_epoll()==0);
+  assert(os_del_epoll_fd(pair[0])==0); close(pair[0]); close(pair[1]);
+ }
+ // A write that has returned before a question begins is answered by it, as
+ // the question and the write race at every offset.
+ {
+  int p[2], token_for_race=1; assert(pipe(p)==0 && fcntl(p[0],F_SETFL,fcntl(p[0],F_GETFL)|O_NONBLOCK)==0);
+  assert(os_add_epoll_fd(1,p[0],&token_for_race)==0);
+  std::atomic<int> written{0}, taken{0}; const int rounds=3000;
+  std::thread producer([&] {
+   for (int r=1;r<=rounds;r++) {
+    for (volatile int spin=0; spin<(r*37)%400; spin=spin+1) {}
+    assert(write(p[1],"r",1)==1);
+    written.store(r,std::memory_order_release);
+    while (taken.load(std::memory_order_acquire)<r) std::this_thread::yield();
+   }
+  });
+  for (int r=1;r<=rounds;r++) {
+   for (;;) {
+    bool complete = written.load(std::memory_order_acquire)>=r;
+    int count = os_waiting_for_events_epoll();
+    assert(count==0 || count==1);
+    if (count==1) break;
+    assert(!complete && "a write that returned before the question began was not answered");
+   }
+   char byte; assert(read(p[0],&byte,1)==1);
+   taken.store(r,std::memory_order_release);
+  }
+  producer.join();
+  assert(os_del_epoll_fd(p[0])==0); close(p[0]); close(p[1]);
+ }
+}
 int main() {
  a_left_reset_is_no_input();
  idle_queue=kqueue(); assert(idle_queue>=0);
@@ -188,6 +322,7 @@ int main() {
  close(fds[1]); assert(os_waiting_for_events_epoll()==1);
  assert(os_waiting_for_events_epoll()==0);
  assert(os_del_epoll_fd(fds[0])==0); close(fds[0]);
+ the_dispatch_poll_answers_at_once_and_loses_nothing();
  // The dispatch token: CPU0 always dispatches; another CPU only once no
  // dispatch has begun for 20 ms; none while one runs; the stamp never goes back.
  constexpr unsigned long long ms=1000000ULL, t0=1000*ms;
@@ -346,7 +481,7 @@ int main() {
  darwin_irq_idle_end(); settle();
  assert(write(idle[1],"k",1)==1);
  sleep_ms(5);
- os_close_epoll_fd();
+ close_queues();
  // CPU0 may still idle once after the thread stopped; the queue is gone.
  (void)idle_begin(); darwin_irq_idle_end();
  assert(os_setup_epoll()==0);
@@ -380,5 +515,5 @@ int main() {
   }
   holder.join(); stress=false;
  }
- os_close_epoll_fd(); puts("PASS IRQ reentry, MOD rearm, wake source, left reset, drain/refill, EOF, early registration, dispatch token and its result, takeover wake, idle wait wake, parked thread, token handshake, shutdown");
+ close_queues(); puts("PASS IRQ reentry, MOD rearm, wake source, left reset, drain/refill, EOF, early registration, dispatch token and its result, takeover wake, idle wait wake, parked thread, token handshake, shutdown");
 }
