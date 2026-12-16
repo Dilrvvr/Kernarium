@@ -58,7 +58,11 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   for unknown optical/exposure fields. Blocked, resuming and interrupted
   streams deliver timed black frames and report transitions once
   (`CAMERA_INTERRUPTED`/`CAMERA_UNAVAILABLE`, `CAMERA_RESUMED`/`CAMERA_AVAILABLE`),
-  dropping pre-boundary stale frames by inbox serial. Entering the background
+  dropping pre-boundary stale frames by inbox serial. A capture that only starts
+  (no interruption, no earlier failure) delivers no black stand-in until its
+  first real frame or 1.5 s, so the guest's first picture is a real one. The
+  age the guest gets with a picture never makes its stamp earlier than the
+  camera's previous picture's. Entering the background
   (`interruptedInBackground`) with a video stream open marks that camera's
   video lost—delivering an interrupted meta record then failing video buffers
   until the guest closes all video streams on that camera. `BackgroundVideo`

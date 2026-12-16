@@ -60,6 +60,11 @@ constexpr std::uint64_t captureTimeoutNanoseconds = 10'000'000'000;
 constexpr std::uint64_t abandonedCaptureNanoseconds = 30'000'000'000;
 /* How long a session that failed to open waits before it is tried again. */
 constexpr std::uint64_t sessionRetryNanoseconds = 1'000'000'000;
+/* How long a capture that is only starting waits for its first picture before the guest gets black stand-ins for it
+ * (`quietStart`): the platform's first frame comes within a few hundred milliseconds, and a stand-in that comes before it
+ * is a picture the guest's camera layer takes for a frame (a photo of it is black, and a real one that follows it is
+ * older than it). */
+constexpr std::uint64_t startQuietNanoseconds = 1'500'000'000;
 /* A lost camera's first failed video buffer waits this long for the guest to have read the camera's interrupted record
  * (`lossRecordDelivered`); the buffers fail after it whether the guest has read it or not. */
 constexpr std::uint64_t lossRecordReadNanoseconds = 100'000'000;
@@ -213,6 +218,12 @@ public:
         std::uint64_t boundary {};
         /* The capture is starting and has not delivered a frame yet. */
         bool resuming {};
+        /* Until when, on the device's clock, a start that nothing interrupted owes the guest no stand-in picture
+         * (`quietStart`); zero where it owes them at once (a camera that came back from being down). */
+        std::uint64_t quietUntil {};
+        /* The stamp, on the device's clock, of the last picture or stand-in the guest was given for the camera: the next
+         * is never earlier (`stampOf`). */
+        std::uint64_t lastStamp {};
         bool videoRunning {};
         bool failed {};
         /* The host ended the camera's video: the application left the foreground while the guest had a video stream open on
@@ -424,6 +435,25 @@ public:
     {
         return blocked() || runtime.failed || runtime.lost || runtime.interruption != Interruption::none || runtime.resuming ||
             runtime.controls.testPattern(runtime.values);
+    }
+
+    /* A capture that is only starting, with nothing else keeping its pictures black, gives the guest no stand-in until its
+     * first real picture comes or `startQuietNanoseconds` have passed: the black frames of the wait are the guest's first
+     * pictures otherwise, and the real ones that follow are older than they are. */
+    [[nodiscard]] bool quietStart(const Runtime& runtime) const
+    {
+        return runtime.resuming && runtime.quietUntil != 0 && now() < runtime.quietUntil && !blocked() && !runtime.failed &&
+            !runtime.lost && runtime.interruption == Interruption::none && !runtime.controls.testPattern(runtime.values);
+    }
+
+    /* The stamp the guest is given for a picture taken at `stamp` on the device's clock (the guest takes its own time of the
+     * hand-over less the picture's age, `now - stamp`). The stamps of a camera's pictures never go back whatever kind they
+     * are (a real frame is older than the stand-in before it): one that would is moved to just after the last. */
+    [[nodiscard]] static std::uint64_t stampOf(Runtime& runtime, std::uint64_t stamp) noexcept
+    {
+        if (stamp <= runtime.lastStamp) stamp = runtime.lastStamp + 1;
+        runtime.lastStamp = stamp;
+        return stamp;
     }
 
     [[nodiscard]] static bool down(const Runtime& runtime) noexcept
@@ -707,6 +737,8 @@ public:
             return;
         }
         if (blocked()) return;
+        // Whether the capture is a first try or one again after it failed (a session that opens marks the camera failed).
+        const bool wasFailedBefore = runtime.failed;
         if (!ensureSession()) {
             runtime.failed = true;
             markDown(runtime, VIRTIO_VIDEO_EVENT_CAMERA_INTERRUPTED);
@@ -738,8 +770,11 @@ public:
         runtime.videoRetry = now();
         if (ok) runtime.bufferChecked = false;
         if (ok) {
-            // The capture has to deliver before the stream has a picture of its own.
+            // The capture has to deliver before the stream has a picture of its own. Nothing stands in for it while it only
+            // starts (`quietStart`); a camera that was down, or whose last start failed, gives its stand-ins at once.
             runtime.resuming = true;
+            runtime.quietUntil = !runtime.told && !wasFailedBefore && runtime.interruption == Interruption::none && !runtime.lost
+                ? now() + startQuietNanoseconds : 0;
             applySettings(runtime, true);
             // A capture that failed is not told to be back until it delivers
             // (pump): a start that fails again and again would otherwise tell
@@ -1117,7 +1152,8 @@ public:
         const auto sequence = ++runtime.sequence;
         runtime.latest = frame.exposure;
         const auto time = now();
-        const auto age = time > frame.timestampNanoseconds ? time - frame.timestampNanoseconds : 0;
+        const auto stamp = stampOf(runtime, frame.timestampNanoseconds);
+        const auto age = time > stamp ? time - stamp : 0;
         // The camera's half turn, if it has one, and ROTATE_AND_CROP's turn, in one rotation.
         const auto rotation = (rotationOf(runtime) + presentationTurnOf(runtime)) % 360;
         for (auto& [id, stream] : streams) {
@@ -1139,7 +1175,7 @@ public:
             complete(id, held, age, ok ? 0 : VIRTIO_VIDEO_DEQUEUE_FLAG_ERR,
                      ok ? videoPlaneSize(stream) : 0, sequence);
         }
-        pushMeta(runtime, metaOf(runtime, sequence, frame.exposure, 0), frame.timestampNanoseconds);
+        pushMeta(runtime, metaOf(runtime, sequence, frame.exposure, 0), stamp);
     }
 
     void blackTick(std::uint32_t id)
@@ -1160,6 +1196,8 @@ public:
             disarm(stream);
             return;
         }
+        // The timer stays armed: the wait for the first picture ends by the time, or by the picture.
+        if (quietStart(*runtime)) return;
         if (stream.queued.empty()) return;
         if (runtime->lost && !lossRecordDelivered(*runtime)) return;
         const auto held = stream.queued.front();
@@ -1176,12 +1214,14 @@ public:
         ++stream.framesOut;
         CameraExposure black;
         black.activeCamera = std::uint32_t(runtime->description.platformIndex);
-        if (lost) pushMeta(*runtime, metaOf(*runtime, sequence, black, metaFlags), now());
+        // A stand-in is taken as it is handed over (age 0); the real pictures after it are never stamped before it.
+        const auto stamp = stampOf(*runtime, now());
+        if (lost) pushMeta(*runtime, metaOf(*runtime, sequence, black, metaFlags), stamp);
         complete(id, held, 0,
                  lost ? std::uint32_t(VIRTIO_VIDEO_DEQUEUE_FLAG_ERR) | std::uint32_t(VIRTIO_VIDEO_DEQUEUE_FLAG_CAMERA_INTERRUPTED)
                       : (ok ? blackFlags(*runtime) : VIRTIO_VIDEO_DEQUEUE_FLAG_ERR),
                  ok ? size : 0, sequence);
-        if (!lost) pushMeta(*runtime, metaOf(*runtime, sequence, black, metaFlags), now());
+        if (!lost) pushMeta(*runtime, metaOf(*runtime, sequence, black, metaFlags), stamp);
     }
 
     /* Writes a black picture to a guest's buffer: the luma plane and then the
@@ -1875,6 +1915,7 @@ public:
                 // bridge the gap until it delivers.
                 reconfigure(runtime);
                 runtime.resuming = runtime.videoRunning;
+                runtime.quietUntil = 0;
                 settle(runtime);
                 updateBlackTimers(runtime);
             });
