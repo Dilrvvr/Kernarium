@@ -114,18 +114,29 @@ final class SessionState {
     /// itself reaches the guest and closes them. Setting it is the keys
     /// reporting a side.
     var keysEdge: KeysEdge? {
-        get { keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
+        get { keyBarShowing ? .bottom : keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
         set {
             keysOnAnEdge = newValue != nil
             if let newValue { keysSide = newValue }
         }
     }
+    /// The key bar is up under Android's screen, in place of the side keys
+    /// (`AppModel.keyBarShown`); then the way back names it.
+    var keyBarShowing = false
     /// Android's screen reader in this session: what Android last said of it,
     /// a change under way and the card that asks about it.
     let reader = ScreenReaderSession()
     /// The text message being written in the bar over Android, and how the
     /// last send went. It lasts for this run.
     let textMessage = TextMessageState()
+    /// What the run keeps of the key bar: its space, once VoiceOver has run in it
+    /// (`AppModel+KeyBar.swift`).
+    var keyBarRun = KeyBarRun()
+    /// The key bar's Volume channel; made as the bar first shows (from a view's body, so not
+    /// observed), ended with the run.
+    @ObservationIgnored var keyBarVolume: KeyBarVolume?
+    /// The navigation exchange under way for the bar.
+    @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -494,7 +505,7 @@ final class AppModel {
         guard let screen else { return nil }
         return GuestEdges.need(
             for: screen, bottomDeferred: bottomDeferred, area: option, pixelsPerPoint: pixelsPerPoint,
-            previous: previous)
+            previous: previous, keyBar: keyBarGivesRoom)
     }
 
     /// What this scene needs of Android, which the runtime states to it; nil with a
@@ -548,6 +559,14 @@ final class AppModel {
     /// scene's safe area.
     var guestArea: CGRect? {
         if let plan = sessionPlan { return plan.guest }
+        let area = guestAreaBeforeKeyBar
+        // The key bar's room comes off whichever area the rule gave, the safe area
+        // included, which the scene's layout then no longer places by itself.
+        guard keyBarGivesRoom, let screen else { return area }
+        return KeyBar.guest(area ?? screen.safeArea, safeArea: screen.safeArea, pad: screen.device == .pad)
+    }
+
+    private var guestAreaBeforeKeyBar: CGRect? {
         guard let screen, screen.fillsScreen else { return nil }
         switch guestAreaKind {
         case .safe: return nil
@@ -739,7 +758,7 @@ final class AppModel {
         guard option != areaInForce else { return displayPoints }
         if let size = statedGuestSize(for: option) { return size }
         // Option 1 on a display that does not fold, which nothing states: the session's safe area.
-        if option == .safeArea, let screen, screen.fillsScreen { return screen.safeArea.size }
+        if option == .safeArea, let screen, screen.fillsScreen { return sizeLessKeyBar(screen.safeArea.size) }
         return displayPoints
     }
 
@@ -1380,6 +1399,9 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// VoiceOver's state as the root last read it, which views and the guest's area
+    /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
+    var voiceOverIsOn = false
     /// Whether Switch Control is running; a test answers for it.
     @ObservationIgnored var switchControlRunning: @MainActor () -> Bool = { UIAccessibility.isSwitchControlRunning }
     /// What VoiceOver is told of its own accord; a test collects it.
@@ -1401,6 +1423,11 @@ final class AppModel {
     /// The preview's mock guest screen reader, where no runtime is behind the
     /// screens; nil in the application.
     @ObservationIgnored var screenReaderStandIn: (any ScreenReaderStandIn)?
+    /// The preview's mock guest shell, which the key bar's Volume and the gesture navigation
+    /// run through where no runtime is behind the screens; nil in the application.
+    @ObservationIgnored var guestShellStandIn: (any GuestShell)?
+    /// The wait between the tries of the navigation exchange Android did not answer.
+    @ObservationIgnored var keyBarNavigationRetry: Duration = .seconds(3)
     /// How often the loop reads while VoiceOver runs; a test shortens it.
     @ObservationIgnored var screenReaderWatchInterval = Duration.seconds(3)
     @ObservationIgnored var voiceOverObserver: NSObjectProtocol?
@@ -3118,6 +3145,7 @@ final class AppModel {
         if end.poweredOff {
             sheet = nil
             sessionPreset = SessionPreset()
+            keyBarRunEnded()
             let showStats = session.showStats
             session = SessionState()
             session.showStats = showStats
@@ -3158,10 +3186,18 @@ final class AppModel {
         beginLocationRun()
         frozenBootStage = nil
         sessionPreset = SessionPreset()
+        // The restart is inside the run: the room the key bar took stays, so that Android
+        // boots at the size it had, and is asked about its navigation again once it is up. The
+        // old shell's tasks and the Volume channel go with the guest that ended.
+        var keyBar = session.keyBarRun
+        keyBar.guestRestarted()
+        keyBarRunEnded()
         let showStats = session.showStats
         session = SessionState()
         session.showStats = showStats
+        session.keyBarRun = keyBar
         session.portForwarding.busy = portForwardingRequestOut
+        syncKeyBarShowing()
         statisticsMeter = StatsMeter()
         bootTracker = BootTracker()
         rootAppInstalling = false

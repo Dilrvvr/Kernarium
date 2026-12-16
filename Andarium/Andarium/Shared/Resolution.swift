@@ -84,6 +84,7 @@ struct DisplayAreaProbe: View {
                 }
             }
             .onChange(of: model.statedGuestSize) { publish() }
+            .onChange(of: model.keyBarGivesRoom) { publish() }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -102,8 +103,9 @@ struct DisplayAreaProbe: View {
             return
         }
         model.displayPointsDidChange(
-            SessionDisplayArea.size(
-                home: size, topInset: window.topInset, bottomInset: window.bottomInset, isPhone: window.isPhone))
+            model.sizeLessKeyBar(
+                SessionDisplayArea.size(
+                    home: size, topInset: window.topInset, bottomInset: window.bottomInset, isPhone: window.isPhone)))
     }
 }
 

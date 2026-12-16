@@ -36,6 +36,15 @@ if "--source-root" in sys.argv:
     index = sys.argv.index("--source-root")
     ROOT = pathlib.Path(sys.argv[index + 1]).resolve()
     del sys.argv[index : index + 2]
+# `--part K/N` runs the K-th of N shares of the tests (see load_tests).
+PART: tuple[int, int] | None = None
+if "--part" in sys.argv:
+    index = sys.argv.index("--part")
+    _number, _slash, _count = sys.argv[index + 1].partition("/")
+    if not (_slash and _number.isdigit() and _count.isdigit() and 1 <= int(_number) <= int(_count)):
+        raise SystemExit(f"--part takes K/N with 1 <= K <= N, not {sys.argv[index + 1]!r}")
+    PART = (int(_number), int(_count))
+    del sys.argv[index : index + 2]
 ANDROID = ROOT / "tests/integration/android"
 sys.path.insert(0, str(ANDROID / "cts"))
 sys.path.insert(0, str(ANDROID))
@@ -3144,6 +3153,25 @@ class AaptStandIn(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(aapt_badging.main(["dump", "permissions", "x"]), 0)
             self.assertEqual(aapt_badging.main(["link"]), 1)
+
+
+def load_tests(loader, tests, pattern):
+    """The tests, or with `--part K/N` the K-th of N shares of them. The tests are dealt in turn in the
+    order of their names, so that the shares are about as slow as each other and every test, a new one
+    too, is in exactly one share."""
+    if PART is None:
+        return tests
+
+    def flat(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from flat(item)
+            else:
+                yield item
+
+    number, count = PART
+    ordered = sorted(flat(tests), key=lambda test: test.id())
+    return unittest.TestSuite(test for at, test in enumerate(ordered) if at % count == number - 1)
 
 
 if __name__ == "__main__":

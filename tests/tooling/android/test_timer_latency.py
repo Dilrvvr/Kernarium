@@ -1145,11 +1145,39 @@ raise SystemExit(runner.main(["--arm-a", arm, "--out", out, "--clang", "c", "--l
 
 
 def group_running(group: int) -> bool:
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    """Whether a process of the group lives, judged on its own: an answer must
+    last, because the kernel keeps answering for a group whose leader was just
+    reaped (see KernelLag)."""
+    deadline = time.monotonic() + 0.5
+    while True:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return False
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.005)
+
+
+class KernelLag:
+    """A process group that is empty and still answers killpg.
+
+    The kernel takes a reaped group leader out of its group a few milliseconds
+    after wait() returned it (measured: up to 6 ms on an idle host, longer
+    under load), and killpg answers until then.  This stands that lag in, so
+    that no test depends on the host's load: while it lasts, a probe (signal 0)
+    answers as if the group still had a process."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds, self.until, self.real = seconds, 0.0, os.killpg
+
+    def start(self) -> None:
+        self.until = time.monotonic() + self.seconds
+
+    def killpg(self, group: int, signum: int) -> None:
+        if signum == 0 and time.monotonic() < self.until:
+            return
+        self.real(group, signum)
 
 
 class BootingGuest:
@@ -1504,7 +1532,11 @@ class LifecycleTests(LifecycleHarness):
         self.assertEqual((status, len(processes)), (judge.REFUSED, 1), printed)
         process.kill()
         process.wait(30)
-        runner.check_left_behind(self.comparison)
+        # Reaped: the group is empty, but the kernel still answers for it.
+        lag = KernelLag(0.05)
+        lag.start()
+        with mock.patch.object(runner.os, "killpg", lag.killpg):
+            runner.check_left_behind(self.comparison)
         self.assertFalse(record.exists())
 
     def test_a_failed_stop_leaves_the_boots_own_failure_on_record(self) -> None:
@@ -1543,6 +1575,45 @@ class LifecycleTests(LifecycleHarness):
         self.assertEqual(judge.load_attempts(self.comparison)[-1]["category"], "fatal")
         held = json.loads((self.comparison / "guest.json").read_text())
         shutil.rmtree(held["private"], ignore_errors=True)
+
+
+class GroupAliveTests(unittest.TestCase):
+    def reaped_group(self) -> int:
+        process = subprocess.Popen(
+            ["sleep", "300"], stdout=subprocess.DEVNULL, start_new_session=True
+        )
+        process.kill()
+        process.wait(30)
+        return process.pid
+
+    def test_an_answer_that_ends_within_the_settle_is_not_a_guest(self) -> None:
+        group = self.reaped_group()
+        lag = KernelLag(0.05)
+        with mock.patch.object(runner.os, "killpg", lag.killpg):
+            lag.start()
+            self.assertTrue(runner.group_alive(group, settle=0), "a single sample sees the lag")
+            lag.start()
+            self.assertFalse(runner.group_alive(group))
+
+    def test_a_group_with_a_process_stays_alive_through_the_settle(self) -> None:
+        process = subprocess.Popen(
+            ["sleep", "300"], stdout=subprocess.DEVNULL, start_new_session=True
+        )
+        self.addCleanup(process.wait, 30)
+        self.addCleanup(process.kill)
+        self.assertTrue(runner.group_alive(process.pid, settle=0.1))
+
+    def test_a_group_that_denies_the_probe_is_alive(self) -> None:
+        with mock.patch.object(runner.os, "killpg", side_effect=PermissionError(1, "no")):
+            self.assertTrue(runner.group_alive(4242, settle=0.05))
+
+    def test_a_group_nobody_answers_for_is_dead_without_waiting(self) -> None:
+        with (
+            mock.patch.object(runner.os, "killpg", side_effect=ProcessLookupError) as probe,
+            mock.patch.object(runner.time, "sleep") as slept,
+        ):
+            self.assertFalse(runner.group_alive(4242))
+        self.assertEqual((probe.call_count, slept.call_count), (1, 0))
 
 
 class TracedGuest(BootingGuest):
