@@ -519,7 +519,7 @@ target_link_libraries(
         UML::RuntimeKernelWaits
         UML::RuntimeSessionRecord
         UML::RuntimeStallRecord
-        UML::RuntimeStallWatch
+        UML::RuntimeStallWatchTestVariant
         UML::RuntimeThreadFence
         UML::PlatformContract
         "-framework Foundation"
