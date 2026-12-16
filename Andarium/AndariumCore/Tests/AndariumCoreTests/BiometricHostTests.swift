@@ -48,28 +48,29 @@ struct BiometricHostTests {
         clean()
     }
 
-    @Test func aSensorThatIsNotThereIsAskedEverySecondForAMinuteThenLeftAlone() {
+    @Test func aSensorThatIsNotThereIsAskedTwiceASecondForFiveSecondsThenLeftAloneAndTheLossIsTold() {
+        #expect(BiometricHost.connectMilliseconds == 5_000, "spec: the host's connect is bound to five seconds")
         host.guestWillStart()
         host.guestDidBoot()
+        let started = env.now
         host.linkAttemptFailed()
-        #expect(host.nextWake == env.now + BiometricHost.retryMilliseconds)
-        for _ in 1..<60 {
+        while host.linkState == .connecting, env.now - started <= 2 * BiometricHost.connectMilliseconds {
+            #expect(host.nextWake == env.now + BiometricHost.retryMilliseconds)
             env.advance(BiometricHost.retryMilliseconds)
             host.advance()
             host.linkAttemptFailed()
         }
-        #expect(env.opens == 60)
-        #expect(host.linkState == .connecting)
-        env.advance(BiometricHost.retryMilliseconds)
-        host.advance()
-        #expect(env.opens == 61)
-        host.linkAttemptFailed()
         #expect(host.linkState == .over)
+        #expect(env.now - started == BiometricHost.connectMilliseconds, "the campaign is over after five seconds")
+        let opens = Int(BiometricHost.connectMilliseconds / BiometricHost.retryMilliseconds) + 1
+        #expect(env.opens == opens)
         #expect(host.nextWake == nil)
-        #expect(env.lost == 0, "a sensor that was never reached is not a link that was lost")
-        // It stays over for this boot.
+        #expect(env.lost == 1, "a sensor that could not be reached is told once, as a link that is not there")
+        // It stays over for this boot, and says nothing more.
         host.guestDidBoot()
-        #expect(env.opens == 61)
+        host.linkAttemptFailed()
+        host.linkEnded()
+        #expect(env.opens == opens && env.lost == 1)
     }
 
     @Test func aSensorThatSendsNoHelloInFiveSecondsIsDropped() {
@@ -83,8 +84,41 @@ struct BiometricHostTests {
         host.advance()
         #expect(host.linkState == .over)
         #expect(env.closes >= 1)
-        #expect(env.lost == 0)
+        #expect(env.lost == 1, "a sensor that sent no HELLO is a sensor the person cannot use in this boot")
         #expect(env.sent.isEmpty)
+    }
+
+    @Test func aSensorThatEndsTheLinkBeforeItsHelloIsToldOnce() {
+        host.guestWillStart()
+        host.guestDidBoot()
+        host.linkOpened()
+        host.linkEnded()
+        #expect(host.linkState == .over)
+        #expect(env.lost == 1)
+        host.linkEnded()
+        host.protocolError()
+        env.advance(BiometricHost.helloMilliseconds)
+        host.advance()
+        #expect(env.lost == 1, "once per boot, whatever else the dead link does")
+    }
+
+    @Test func aLossIsToldAgainForTheNextBootAndOnlyOncePerBoot() {
+        host.guestWillStart()
+        host.guestDidBoot()
+        host.linkOpened()
+        env.advance(BiometricHost.helloMilliseconds)
+        host.advance()
+        #expect(env.lost == 1)
+        host.guestWillStart()
+        host.guestDidBoot()
+        host.linkOpened()
+        host.protocolError()
+        #expect(env.lost == 2)
+        host.guestWillStart()
+        h.bringUp()
+        host.linkEnded()
+        host.linkEnded()
+        #expect(env.lost == 3)
     }
 
     @Test func anythingButAHelloFirstEndsTheLinkWithoutAnAnswer() {
@@ -149,13 +183,13 @@ struct BiometricHostTests {
         #expect(env.opens == 1, "no reconnect until a fresh boot")
     }
 
-    @Test func aLinkLostBeforeItWasReadyIsNotReported() {
+    @Test func aLinkLostBeforeItWasReadyIsReportedOnce() {
         host.guestWillStart()
         host.guestDidBoot()
         host.linkOpened()
         host.linkEnded()
         #expect(host.linkState == .over)
-        #expect(env.lost == 0)
+        #expect(env.lost == 1)
     }
 
     @Test func aLinkLostWithARequestOpenEndsTheControlWithoutAnAnswer() {
@@ -365,44 +399,77 @@ struct BiometricHostTests {
         #expect(second == h.expectedTag(nonce: (0..<32).map { UInt8($0) }))
     }
 
-    @Test func aSetupThatCannotMakeItsPairingIsRefusedBeforeIOSIsAsked() throws {
+    @Test func aSetupThatCannotReadItsPairingNowIsOfferedARetryAndAnsweredNothing() throws {
         h.bringUp()
         h.secrets.set(.unreadable)
         host.received(h.sensor.enrol())
-        #expect(h.begin() == .refused(.notReady))
-        #expect(lastAnswer?.outcome == .unavailable)
-        #expect(env.resolved.isEmpty)
+        #expect(h.begin() == .refused(.retry))
+        #expect(lastAnswer == nil, "a temporary failure answers nothing: the person may try again")
+        #expect(env.resolved.isEmpty && env.ended == 0 && h.sensor.outstanding == 1)
         #expect(h.secrets.creations == 0, "a secret that cannot be read is never replaced")
+        // Readable again: the next try of the same request goes on.
+        h.secrets.set(.absent)
+        host.finishCheck(serial: try tap(), result: .matched)
+        #expect(lastAnswer?.outcome == .match && lastAnswer?.tag != nil)
         clean()
     }
 
-    @Test func aSetupWithAGenerationFileThatCannotBeUsedIsRefused() throws {
+    @Test func aSetupWithAGenerationFileThatCannotBeUsedNowIsOfferedARetry() throws {
+        let file = h.folder.appendingPathComponent("ordinary.generation")
         try FileManager.default.createDirectory(at: h.folder, withIntermediateDirectories: true)
-        try Data("not a generation".utf8).write(to: h.folder.appendingPathComponent("ordinary.generation"))
+        try Data("not a generation".utf8).write(to: file)
         h.bringUp()
         host.received(h.sensor.enrol())
-        #expect(h.begin() == .refused(.notReady))
-        #expect(lastAnswer?.outcome == .unavailable)
-        #expect(
-            try Data(contentsOf: h.folder.appendingPathComponent("ordinary.generation"))
-                == Data("not a generation".utf8),
-            "an unreadable file is not replaced")
+        #expect(h.begin() == .refused(.retry))
+        #expect(lastAnswer == nil && h.sensor.outstanding == 1)
+        #expect(try Data(contentsOf: file) == Data("not a generation".utf8), "an unreadable file is not replaced")
         clean()
     }
 
-    @Test func aSetupThatMissesStaysOpenForAnotherTry() throws {
+    @Test func aSetupWhoseTagCannotBeReadBackIsNeverAnsweredAMatch() throws {
+        h.bringUp()
+        h.secrets.set(.present((0..<32).map { UInt8(0x30 + $0) }))
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        // The secret was there for the pairing and is unreadable for the tag.
+        h.secrets.failReads(with: .unreadable)
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(
+            h.sensor.answers.allSatisfy { $0.outcome != .match }, "no setup succeeds without the tag it would carry")
+        #expect(lastAnswer == nil, "a temporary failure is a retry: nothing is answered")
+        #expect(env.resolved.map(\.end) == [.retry])
+        #expect(h.sensor.outstanding == 1 && env.ended == 0)
+        // The next try, with the secret readable, completes the setup with its tag.
+        h.secrets.failReads(with: nil)
+        host.finishCheck(serial: try tap(), result: .matched)
+        #expect(lastAnswer?.outcome == .match)
+        #expect(lastAnswer?.tag != nil)
+        clean()
+    }
+
+    @Test func aSetupWhoseSecretVanishedBeforeItsTagIsAnsweredUnavailable() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        h.secrets.failReads(with: .absent)
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(h.sensor.answers.allSatisfy { $0.outcome != .match })
+        #expect(lastAnswer?.outcome == .unavailable)
+        #expect(env.resolved.map(\.end) == [.notReady])
+        clean()
+    }
+
+    @Test func aSetupThatMissesEndsAsAFailedSetupAndOnlyAScanGetsANewNumber() throws {
         h.bringUp()
         host.received(h.sensor.enrol())
         let first = try tap()
         host.finishCheck(serial: first, result: .notRecognized)
-        #expect(env.resolved.map(\.end) == [.notRecognized])
-        #expect(lastAnswer == nil)
-        #expect(h.sensor.outstanding == 1)
-        let second = try tap()
-        #expect(second != first)
-        host.finishCheck(serial: second, result: .matched)
-        #expect(lastAnswer?.outcome == .match)
-        #expect(lastAnswer?.tag != nil)
+        // Spec: a setup that misses fails (unavailable, once), and the control that asked for it goes.
+        #expect(lastAnswer?.outcome == .unavailable)
+        #expect(h.sensor.answers.count == 1)
+        #expect(env.resolved.map(\.end) == [.cancelled])
+        #expect(h.sensor.outstanding == 0)
+        #expect(h.begin() == .refused(.withdrawn), "a late tap has no request")
         clean()
     }
 
@@ -590,14 +657,58 @@ struct BiometricHostTests {
         #expect(scan(tag, on: run) == .refused(.facesChanged))
     }
 
-    @Test func aMissingOrUnreadableSecretAnswersNothingButUnavailable() throws {
+    @Test func aMissingSecretIsAChangedPairingAnswerUnavailable() throws {
         let tag = try h.pairedTag()
-        for state in [PairingSecretRead.absent, .unreadable] {
-            h.secrets.set(state)
-            let run = BiometricHarness(sharing: h)
-            #expect(scan(tag, on: run) == .refused(.facesChanged))
-            #expect(run.sensor.answers.last?.outcome == .unavailable)
-        }
+        h.secrets.set(.absent)
+        let run = BiometricHarness(sharing: h)
+        #expect(scan(tag, on: run) == .refused(.facesChanged))
+        #expect(run.sensor.answers.last?.outcome == .unavailable)
+    }
+
+    @Test func aSecretThatCannotBeReadNowIsARetryAndNeverAChangedPairing() throws {
+        let tag = try h.pairedTag()
+        let secret = h.secrets.read()
+        h.secrets.set(.unreadable)
+        let run = BiometricHarness(sharing: h)
+        #expect(scan(tag, on: run) == .refused(.retry), "nothing the person did is wrong")
+        #expect(run.sensor.answers.isEmpty && run.sensor.outstanding == 1)
+        #expect(run.environment.resolved.isEmpty && run.environment.ended == 0)
+        // Readable again: the same request goes on, and matches.
+        h.secrets.set(secret)
+        let serial = try #require(startSerial(run.begin()))
+        run.host.finishCheck(serial: serial, result: .matched)
+        #expect(run.sensor.answers.last?.outcome == .match)
+        #expect(run.sensor.violations.isEmpty)
+    }
+
+    @Test func aGenerationThatCannotBeReadNowIsARetryAndNeverAChangedPairing() throws {
+        let tag = try h.pairedTag()
+        let file = h.folder.appendingPathComponent("ordinary.generation")
+        let generation = try Data(contentsOf: file)
+        try Data("not a generation".utf8).write(to: file)
+        let run = BiometricHarness(sharing: h)
+        #expect(scan(tag, on: run) == .refused(.retry))
+        #expect(run.sensor.answers.isEmpty && run.sensor.outstanding == 1)
+        try generation.write(to: file)
+        let serial = try #require(startSerial(run.begin()))
+        run.host.finishCheck(serial: serial, result: .matched)
+        #expect(run.sensor.answers.last?.outcome == .match)
+    }
+
+    @Test func aSecretThatBecomesUnreadableDuringAScanIsARetryAndAnswersNothing() throws {
+        let tag = try h.pairedTag()
+        let run = BiometricHarness(sharing: h)
+        run.bringUp()
+        run.host.received(run.sensor.auth(tag: tag))
+        let serial = try #require(startSerial(run.begin()))
+        h.secrets.failReads(with: .unreadable)
+        run.host.finishCheck(serial: serial, result: .matched)
+        #expect(run.sensor.answers.isEmpty, "iOS's yes is not carried over a read that failed")
+        #expect(run.environment.resolved.map(\.end) == [.retry])
+        h.secrets.failReads(with: nil)
+        run.host.finishCheck(serial: try #require(startSerial(run.begin())), result: .matched)
+        #expect(run.sensor.answers.last?.outcome == .match)
+        #expect(run.sensor.violations.isEmpty)
     }
 
     @Test func anEraseRetiresTheGenerationAndEveryTagMadeUnderItIsWorthless() throws {

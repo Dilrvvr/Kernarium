@@ -88,6 +88,11 @@ private final class FakeScreen: BiometricScreen {
     }
 }
 
+/// A clock a test moves by hand.
+private final class ManualClock: @unchecked Sendable {
+    var now: Int64 = 1_000
+}
+
 @MainActor
 private final class Rig {
     let screen = FakeScreen()
@@ -366,13 +371,29 @@ struct BiometricLinkRunTests {
         #expect(rig.screen.request == nil)
     }
 
-    @Test func aLinkThatEndsBeforeItWasUsedIsNotReportedAsLost() {
+    @Test func aLinkThatEndsBeforeItWasUsedIsReportedOnceAsLost() {
         let rig = Rig()
         rig.run.guestWillStart()
         rig.run.guestDidBoot()
         rig.run.linkEvent(.opened)
         rig.run.linkEvent(.lost)
-        #expect(rig.screen.linkLostCount == 0)
+        #expect(rig.screen.linkLostCount == 1)
+        rig.run.linkEvent(.lost)
+        #expect(rig.screen.linkLostCount == 1)
+    }
+
+    @Test func aSensorThatIsNeverReachedIsReportedOnceWhenTheCampaignEnds() {
+        let time = ManualClock()
+        let rig = Rig(clock: { time.now })
+        rig.run.guestWillStart()
+        rig.run.guestDidBoot()
+        rig.run.linkEvent(.attemptFailed)
+        #expect(rig.screen.linkLostCount == 0, "the campaign goes on until its five seconds are over")
+        time.now += BiometricHost.connectMilliseconds
+        rig.run.linkEvent(.attemptFailed)
+        #expect(rig.screen.linkLostCount == 1)
+        rig.run.linkEvent(.attemptFailed)
+        #expect(rig.screen.linkLostCount == 1)
     }
 
     @Test func aFrameTheWireDoesNotAllowEndsTheLink() {
@@ -438,7 +459,7 @@ struct BiometricLinkRunTests {
         rig.clean()
     }
 
-    @Test func aSensorThatDoesNotAnswerIsAskedAgainAfterASecond() async {
+    @Test func aSensorThatDoesNotAnswerIsAskedAgainAfterHalfASecond() async {
         let rig = Rig()
         rig.run.guestWillStart()
         rig.run.guestDidBoot()

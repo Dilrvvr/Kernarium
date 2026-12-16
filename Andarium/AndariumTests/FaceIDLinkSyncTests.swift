@@ -60,7 +60,15 @@ private final class Asker: BiometricDeviceAsking {
 private final class Secrets: PairingSecretStore, @unchecked Sendable {
     private let lock = NSLock()
     private var secret: [UInt8]?
-    func read() -> PairingSecretRead { lock.withLock { secret.map { .present($0) } ?? .absent } }
+    /// Reads fail, as a Keychain does before its first unlock, while the secret is still there.
+    var unreadable: Bool {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+    private var failing = false
+    func read() -> PairingSecretRead {
+        lock.withLock { failing ? .unreadable : secret.map { .present($0) } ?? .absent }
+    }
     func createIfAbsent() -> PairingSecretRead {
         lock.withLock {
             if secret == nil { secret = (0..<BiometricProtocol.secretSize).map { UInt8($0 &* 7 &+ 1) } }
@@ -78,6 +86,7 @@ private final class Rig {
     let link = SensorLink()
     let domain = Domain()
     let asker = Asker()
+    let secrets = Secrets()
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("faceid-\(UUID().uuidString)")
     private(set) var sync: FaceIDLinkSync!
     let nonce: [UInt8] = (0..<16).map { UInt8($0) }
@@ -97,7 +106,7 @@ private final class Rig {
         model.applicationActive = front
         let link = link
         sync = FaceIDLinkSync(
-            machine: "test", model: model, generations: PairingGenerations(root: directory), secrets: Secrets(),
+            machine: "test", model: model, generations: PairingGenerations(root: directory), secrets: secrets,
             domain: domain, asker: asker, makeLink: { _ in link })
         model.faceIDChecker = sync
     }
@@ -248,6 +257,46 @@ struct FaceIDLinkSyncTests {
         #expect(rig.model.faceID.request == nil)
     }
 
+    @Test func aSetupThatIOSDoesNotRecogniseFailsAndItsControlGoes() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.asker.answers = [.notRecognized]
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 1 })
+        #expect(rig.link.lastOutcome == .unavailable)
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.model.faceID.failure == nil)
+        #expect(!rig.model.faceID.added)
+    }
+
+    @Test func aScanWhoseSecretCannotBeReadNowOffersARetryAndSaysNothing() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        _ = await rig.eventually { rig.link.results.count == 1 }
+        let tag = try #require(rig.issuedTag)
+
+        rig.auth(tag: tag)
+        rig.secrets.unreadable = true
+        await rig.tap()
+        // The control is back as it was, with no notice: nothing the person did is wrong, and Android is not told.
+        #expect(rig.model.faceID.request?.kind == .scan)
+        #expect(rig.model.faceID.request?.stage == .waiting)
+        #expect(rig.model.faceID.failure == nil)
+        #expect(!rig.model.faceID.facesChanged)
+        #expect(rig.link.results.count == 1)
+        #expect(rig.asker.asked == 1)
+        // Readable again: the same request goes on.
+        rig.secrets.unreadable = false
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .match)
+    }
+
     @Test func theCloseOfTheControlAnswersCancelAndAsksNothing() async throws {
         let rig = Rig()
         defer { rig.finish() }
@@ -334,6 +383,37 @@ struct FaceIDLinkSyncTests {
         // A new run starts with the failure forgotten.
         rig.model.faceIDRunBegan()
         #expect(!rig.model.faceID.linkLost)
+    }
+
+    @Test func aLossOfOneBootIsNoNoticeInTheNextOne() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.sync.linkEvent(.lost)
+        #expect(rig.model.faceID.linkLost && rig.model.faceID.failure == .linkLost)
+        // Android restarts in place: its sensor is asked for again, and the old loss is not this boot's.
+        rig.sync.guestWillStart()
+        #expect(!rig.model.faceID.linkLost)
+        #expect(rig.model.faceID.failure == nil)
+    }
+
+    @Test func aSensorThatEndedItsLinkBeforeItsHelloIsSaidToBeLost() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.sync.guestWillStart()
+        rig.sync.guestDidBoot()
+        rig.sync.linkEvent(.opened)
+        rig.sync.linkEvent(.lost)
+        #expect(rig.model.faceID.linkLost)
+        #expect(rig.model.faceID.failure == .linkLost)
+    }
+
+    @Test func aNoticeOfAnotherKindStaysWhenAnotherBootBegins() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.model.faceIDFacesChanged()
+        rig.sync.guestWillStart()
+        #expect(rig.model.faceID.failure == .facesChanged)
     }
 
     @Test func theEndOfTheRunClosesTheLinkTheControlAndAWaitingCheck() async throws {

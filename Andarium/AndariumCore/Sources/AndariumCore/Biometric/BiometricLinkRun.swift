@@ -45,7 +45,8 @@ public protocol BiometricScreen: AnyObject {
     func requestEnded()
     /// A scan's check found other faces or fingers than the setup's.
     func facesChanged()
-    /// The connection to the sensor ended after it had been used: no scan until Android restarts.
+    /// The sensor cannot be used in this boot (its connection never came, or it ended): no scan until Android
+    /// restarts. Once per boot.
     func linkLost()
 }
 

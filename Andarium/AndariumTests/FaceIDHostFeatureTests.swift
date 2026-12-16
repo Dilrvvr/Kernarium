@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import LocalAuthentication
 @preconcurrency import Security
 import Testing
 
@@ -108,6 +109,30 @@ struct FaceIDRequestRuleTests {
         #expect(FaceIDInstall.cannotPair(infoHasFaceIDUsageText: false, keychainMayKeepItems: true))
         #expect(FaceIDInstall.cannotPair(infoHasFaceIDUsageText: true, keychainMayKeepItems: false))
         #expect(FaceIDInstall.cannotPair(infoHasFaceIDUsageText: false, keychainMayKeepItems: false))
+    }
+
+    nonisolated private static let availabilityRows: [(Bool, LAError.Code?, HostBiometry?, FaceIDAvailability)] = [
+        (true, nil, .faceID, .ready),
+        (false, .passcodeNotSet, .faceID, .noPasscode),
+        (false, .biometryNotEnrolled, .touchID, .notEnrolled),
+        (false, .biometryNotAvailable, .faceID, .denied),
+        (false, .biometryNotAvailable, nil, .notEnrolled),
+        // A temporary lockout says nothing of what is enrolled: it affects matching only.
+        (false, .biometryLockout, .faceID, .ready),
+        (false, .biometryLockout, .touchID, .ready),
+        (false, .appCancel, .faceID, .notEnrolled),
+    ]
+
+    @Test(arguments: availabilityRows)
+    func theSwitchIsOfferedWhereFacesAreEnrolledEvenWhileTheyAreLockedOut(
+        canEvaluate: Bool, error: LAError.Code?, biometry: HostBiometry?, expected: FaceIDAvailability
+    ) {
+        #expect(SystemFaceIDCheck.availability(canEvaluate: canEvaluate, error: error, biometry: biometry) == expected)
+    }
+
+    @Test func aLockoutAtMatchingIsLockedOutAndNeverAChangeOfFaces() {
+        #expect(SystemFaceIDCheck.result(.biometryLockout, biometry: .faceID) == .lockedOut)
+        #expect(SystemFaceIDCheck.result(.biometryLockout, biometry: .touchID) == .lockedOut)
     }
 
     @Test func theAvailabilityReadsTheInstallAfterTheDevice() {

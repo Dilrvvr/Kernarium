@@ -13,6 +13,9 @@ public enum BiometricCheckEnd: Equatable, Sendable {
     /// The faces or fingers differ from the ones the setup was made with, or the pairing is not this
     /// device's: Android is told "unavailable", and the person to add the fingerprint again.
     case facesChanged
+    /// The pairing could not be read now (the Keychain, the generation's file): nothing was answered and the request
+    /// is still there for the person's next try. Never a change of faces, never a notice.
+    case retry
     /// The request ended before the check did (Android withdrew it, the minute ended, the link or the
     /// run ended, the application left the front): the control is already gone.
     case withdrawn
@@ -58,7 +61,7 @@ public protocol BiometricHostEnvironment: AnyObject {
     func checkResolved(serial: Int, _ end: BiometricCheckEnd)
     /// The system's sheet of a check that is no longer wanted is to be closed.
     func abandonCheck()
-    /// The link to the sensor ended in this boot, after it had been used.
+    /// The sensor cannot be used in this boot: its link never came, or it ended. Once per boot.
     func linkLost()
     /// A line for the log: event names and numbers only, never what a person or a secret is.
     func trace(_ line: String)
@@ -95,9 +98,10 @@ public final class BiometricHost {
 
     /// The sensor ends a scan after a minute whatever the host does.
     public static let requestMilliseconds: Int64 = 60_000
-    /// How long the host tries to reach a sensor that does not answer, once Android has booted.
-    public static let connectMilliseconds: Int64 = 60_000
-    public static let retryMilliseconds: Int64 = 1_000
+    /// How long the host tries to reach a sensor that does not answer, once Android has booted: the host's
+    /// connect is bound to five seconds.
+    public static let connectMilliseconds: Int64 = 5_000
+    public static let retryMilliseconds: Int64 = 500
     /// The sensor closes a connection that does not send READY within five seconds, and the host
     /// gives its HELLO as long.
     public static let helloMilliseconds: Int64 = 5_000
@@ -198,7 +202,7 @@ public final class BiometricHost {
         }
         if let helloBy, now >= helloBy {
             trace("no HELLO in time")
-            lose(reportable: false)
+            lose()
         }
         guard let current = request else { return }
         if case .checking(let check) = current.phase, let by = check.matchedAwaitingReturn, now >= by {
@@ -282,6 +286,7 @@ public final class BiometricHost {
         guard runNow < connectUntil else {
             trace("the sensor did not answer")
             linkState = .over
+            tellLoss()
             return
         }
         retryAt = runNow + Self.retryMilliseconds
@@ -289,13 +294,13 @@ public final class BiometricHost {
 
     /// The stream ended: an end of stream, an error, a frame or a write that was not whole in time.
     public func linkEnded() {
-        lose(reportable: linkState == .ready)
+        lose()
     }
 
     /// The sensor sent bytes the wire does not allow.
     public func protocolError() {
         trace("the sensor broke the wire")
-        lose(reportable: linkState == .ready)
+        lose()
     }
 
     public func received(_ frame: BiometricFrame) {
@@ -376,6 +381,10 @@ public final class BiometricHost {
         }
         switch pairing(of: current, domain: domain) {
         case .ready: break
+        case .refused(.retry):
+            // Nothing the person did is wrong and nothing is answered: the request stays for the next try.
+            trace("request \(current.number): the pairing cannot be read now, a retry is offered")
+            return .refused(.retry)
         case .refused(let end): return refuse(end, why: "the pairing does not hold")
         }
         nextSerial += 1
@@ -414,8 +423,11 @@ public final class BiometricHost {
                 answer(number: current.number, .miss)
                 request?.phase = .afterMiss(until: runNow + Self.missMilliseconds)
             } else {
-                // A setup that missed stays open for the next try, until the person closes it or the minute ends.
-                request?.phase = .shown
+                // A setup that misses fails (unavailable, once) and its control goes: only a scan gets a new number.
+                answer(number: current.number, .unavailable)
+                request = nil
+                environment.checkResolved(serial: serial, .cancelled)
+                return
             }
             environment.checkResolved(serial: serial, .notRecognized)
         case .cancelled:
@@ -436,14 +448,28 @@ public final class BiometricHost {
             _ = refuse(.facesChanged, why: "the faces changed during the check")
             return
         }
-        // The sensor's tag must stand for the state now too, and a setup's tag is made from it.
+        // The sensor's tag must stand for the state now too, and a setup's tag is made from it: a setup is never
+        // answered a match without the whole tag.
         var tag: [UInt8]?
         switch pairing(of: current, domain: after) {
+        case .refused(.retry):
+            offerRetry(current, check: check)
+            return
         case .refused(let end):
             _ = refuse(end, why: "the pairing no longer holds")
             return
         case .ready:
-            if current.kind == .enrol { tag = makeTag(current, domain: after) }
+            if current.kind == .enrol {
+                switch makeTag(current, domain: after) {
+                case .made(let made): tag = made
+                case .unreadable:
+                    offerRetry(current, check: check)
+                    return
+                case .missing:
+                    _ = refuse(.notReady, why: "no tag can be made for the setup")
+                    return
+                }
+            }
         }
         // Where the person acted, and where they still are: the same window, scene and view.
         guard environment.presentation === current.presentation else {
@@ -476,6 +502,14 @@ public final class BiometricHost {
         environment.checkResolved(serial: check.serial, .matched)
     }
 
+    /// iOS said yes and the pairing could not be read to answer it: nothing is answered, and the request waits for
+    /// the person's next try.
+    private func offerRetry(_ current: Request, check: Check) {
+        trace("request \(current.number): the pairing cannot be read now, a retry is offered")
+        request?.phase = .shown
+        environment.checkResolved(serial: check.serial, .retry)
+    }
+
     private func refuse(_ end: BiometricCheckEnd, why: String) -> BiometricCheckStart {
         trace("refused: \(why)")
         if let current = request {
@@ -492,30 +526,55 @@ public final class BiometricHost {
         case refused(BiometricCheckEnd)
     }
 
-    /// Whether the request can be answered under the app's own secret and this machine's generation:
-    /// a setup makes both where there are none, a scan must reproduce the tag it carries.
+    /// Whether the request can be answered under the app's own secret and this machine's generation: a setup makes
+    /// both where there are none, a scan must reproduce the tag it carries. A secret or a generation that is
+    /// missing, or a tag that differs, is a pairing that is not this device's; one that cannot be read now is a
+    /// retry, never a change of faces.
     private func pairing(of request: Request, domain: [UInt8]) -> PairingJudgement {
         if request.kind == .enrol {
-            guard generations.ensure(machine) != nil, case .present = secrets.createIfAbsent() else {
-                return .refused(.notReady)
+            guard generations.ensure(machine) != nil else { return .refused(.retry) }
+            switch secrets.createIfAbsent() {
+            case .present: return .ready
+            case .unreadable: return .refused(.retry)
+            case .absent: return .refused(.notReady)
+            }
+        }
+        switch makeTag(request, domain: domain) {
+        case .unreadable: return .refused(.retry)
+        case .missing: return .refused(.facesChanged)
+        case .made(let expected):
+            guard let carried = request.subject.tag, PairingTag.equal(expected, carried) else {
+                return .refused(.facesChanged)
             }
             return .ready
         }
-        guard let expected = makeTag(request, domain: domain), let carried = request.subject.tag,
-            PairingTag.equal(expected, carried)
-        else { return .refused(.facesChanged) }
-        return .ready
     }
 
-    private func makeTag(_ request: Request, domain: [UInt8]) -> [UInt8]? {
-        guard case .present(let generation) = generations.read(machine), case .present(let secret) = secrets.read()
-        else {
-            return nil
+    private enum TagMaking {
+        case made([UInt8])
+        /// The generation or the secret is not there.
+        case missing
+        /// One of them is there and cannot be read now.
+        case unreadable
+    }
+
+    private func makeTag(_ request: Request, domain: [UInt8]) -> TagMaking {
+        let generation: [UInt8]
+        switch generations.read(machine) {
+        case .present(let found): generation = found
+        case .absent: return .missing
+        case .unreadable: return .unreadable
+        }
+        let secret: [UInt8]
+        switch secrets.read() {
+        case .present(let found): secret = found
+        case .absent: return .missing
+        case .unreadable: return .unreadable
         }
         let binding = PairingBinding(
             machine: machine, generation: generation, user: request.subject.user,
             template: request.subject.template, enrolmentNonce: request.subject.enrolmentNonce)
-        return PairingTag.make(secret: secret, binding: binding, domain: domain)
+        return .made(PairingTag.make(secret: secret, binding: binding, domain: domain))
     }
 
     /// The control's × (or iOS's own cancel): Android is told the scan was cancelled.
@@ -584,15 +643,17 @@ public final class BiometricHost {
         if notify { environment.requestEnded() }
     }
 
-    private func lose(reportable: Bool) {
+    /// The link ended, or never came, in a boot: it stays over until the next one, and the person is told.
+    private func lose() {
         guard linkState == .connecting || linkState == .awaitingHello || linkState == .ready else { return }
         end(notify: true)
         closeLink()
         linkState = .over
-        if reportable { tellLoss() }
+        tellLoss()
     }
 
-    /// The person is told once for a boot that the sensor cannot be used in it.
+    /// The person is told once for a boot that the sensor cannot be used in it, however it came about: a sensor
+    /// that never answered, that sent no HELLO, that broke the wire or that went away.
     private func tellLoss() {
         guard !lossTold else { return }
         lossTold = true

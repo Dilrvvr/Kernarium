@@ -130,7 +130,8 @@ extension BiometricDeviceResult {
             switch result {
             case .matched: .matched
             case .notRecognized: .notRecognized
-            case .cancelled: .cancelled
+            // A retry is the machine's own answer, never iOS's.
+            case .cancelled, .retry: .cancelled
             case .lockedOut: .lockedOut
             case .denied: .denied
             case .notReady: .notReady
@@ -187,8 +188,15 @@ extension AppModel {
 
     /// A run begins: what the last one said of the connection is over.
     func faceIDRunBegan() {
-        faceID.linkLost = false
+        faceIDBootBegan()
         faceID.request = nil
+    }
+
+    /// A boot begins, the run's first or Android's restart in place: the sensor is asked for again, and what the
+    /// boot before said of the connection is no news of this one.
+    func faceIDBootBegan() {
+        faceID.linkLost = false
+        if faceID.failure == .linkLost { dismissFaceIDFailure() }
     }
 }
 
@@ -232,7 +240,10 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
             trace: { FaceIDLinkSync.logger.debug("\($0, privacy: .public)") }, makeLink: makeLink)
     }
 
-    func guestWillStart() { run.guestWillStart() }
+    func guestWillStart() {
+        screen.bootBegan()
+        run.guestWillStart()
+    }
     func guestDidBoot() { run.guestDidBoot() }
     func guestDidStop() { run.guestDidStop() }
     /// Android booted and the guest's record could not say so: no link opens for this boot.
@@ -256,6 +267,7 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
         case .lockedOut: return .lockedOut
         case .denied: return .denied
         case .notReady: return .notReady
+        case .retry: return .retry
         // The person has been told to add the fingerprint again (`ModelScreen.facesChanged`).
         case .facesChanged: return .cancelled
         // A request the machine still holds (the next try of a scan that missed) stays on the screen as
@@ -291,6 +303,7 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
         func requestEnded() { model?.faceIDRequestEnded() }
         func facesChanged() { model?.faceIDFacesChanged() }
         func linkLost() { model?.faceIDLinkLost() }
+        func bootBegan() { model?.faceIDBootBegan() }
     }
 }
 

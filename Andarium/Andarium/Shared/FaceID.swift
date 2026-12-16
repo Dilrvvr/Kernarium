@@ -129,6 +129,8 @@ enum FaceIDTurn: Equatable {
 /// What iOS answered.
 enum FaceIDCheckResult: Equatable {
     case matched, notRecognized, cancelled, lockedOut, denied, notReady
+    /// The pairing could not be read now: the control is as it was, with nothing said, for the next tap.
+    case retry
 }
 
 /// The one place that asks iOS: a fresh context for every tap, no reuse of an
@@ -177,12 +179,19 @@ final class SystemFaceIDCheck: FaceIDChecking {
             case .touchID: .touchID
             default: nil
             }
-        guard !ready else { return (biometry, .ready) }
-        switch (error as? LAError)?.code {
-        case .passcodeNotSet?: return (biometry, .noPasscode)
-        case .biometryNotEnrolled?: return (biometry, .notEnrolled)
-        case .biometryNotAvailable?: return (biometry, biometry == nil ? .notEnrolled : .denied)
-        default: return (biometry, .notEnrolled)
+        return (biometry, availability(canEvaluate: ready, error: (error as? LAError)?.code, biometry: biometry))
+    }
+
+    /// What `canEvaluatePolicy` said, as the switch's availability. A lockout is temporary and affects matching
+    /// only (`result`): the faces or fingers are enrolled, so the switch may be turned on.
+    static func availability(canEvaluate: Bool, error: LAError.Code?, biometry: HostBiometry?) -> FaceIDAvailability {
+        guard !canEvaluate else { return .ready }
+        switch error {
+        case .biometryLockout?: return .ready
+        case .passcodeNotSet?: return .noPasscode
+        case .biometryNotEnrolled?: return .notEnrolled
+        case .biometryNotAvailable?: return biometry == nil ? .notEnrolled : .denied
+        default: return .notEnrolled
         }
     }
 }
@@ -302,6 +311,8 @@ extension AppModel {
             VoiceOver.announce(FaceIDWords.notRecognized)
         case .cancelled:
             faceID.request = nil
+        case .retry:
+            faceID.request?.stage = .waiting
         case .lockedOut: fail(.lockedOut)
         case .denied: fail(.denied)
         case .notReady: fail(.notReady)

@@ -175,9 +175,13 @@ final class FakeBiometricEnvironment: BiometricHostEnvironment {
 final class FakeSecrets: PairingSecretStore, @unchecked Sendable {
     private let lock = NSLock()
     private var value: PairingSecretRead = .absent
+    private var readFailure: PairingSecretRead?
     private(set) var creations = 0
     func set(_ value: PairingSecretRead) { lock.withLock { self.value = value } }
-    func read() -> PairingSecretRead { lock.withLock { value } }
+    /// What `read` says while the stored secret is as it is: a read that fails now and then, where making still finds
+    /// the secret there.
+    func failReads(with failure: PairingSecretRead?) { lock.withLock { readFailure = failure } }
+    func read() -> PairingSecretRead { lock.withLock { readFailure ?? value } }
     func createIfAbsent() -> PairingSecretRead {
         lock.withLock {
             if case .absent = value {
