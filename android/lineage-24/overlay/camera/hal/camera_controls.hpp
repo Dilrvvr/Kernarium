@@ -443,17 +443,19 @@ private:
 
 // Whether a record states the exposure time that a request wrote (`asked_ns`), as either host states it: the device's own reading
 // (it takes a duration at the nearest of its own line times, a few percent off the one written: five), or the frame's own
-// attachment, which the first host stated and the newer states where the device's reading does not agree (a time as one in N
-// seconds for the whole N that the exposure's reciprocal rounds to: a 667 ms exposure is a 1/1 s). A time of over a second has
-// no such step.
+// attachment, which the first host stated and the newer states where the device's reading does not agree: a time as one in N
+// seconds, for the whole N that the exposure's reciprocal rounds to. The device runs at its own line time, so the reciprocal
+// of a time near the middle between two steps (a 667 ms exposure runs at 666.3 ms) rounds to either neighbour: any N that a time
+// within the five percent rounds to is the step of this one. A time of over a second has no such step.
 [[nodiscard]] inline bool exposure_time_is(std::int64_t asked_ns, std::uint64_t reported_ns) noexcept
 {
     if (asked_ns <= 0 || reported_ns == 0) return false;
     const double asked = double(asked_ns), reported = double(reported_ns);
     if (std::abs(reported - asked) <= 0.05 * asked) return true;
     if (asked > 1e9 || reported > 1e9) return false;
-    const double steps = std::round(1e9 / asked);
-    return steps >= 1.0 && std::abs(reported - 1e9 / steps) <= 2.0;
+    const double steps = std::round(1e9 / reported);
+    if (std::abs(reported - 1e9 / steps) > 2.0) return false;
+    return steps >= std::round(1e9 / (1.05 * asked)) && steps <= std::round(1e9 / (0.95 * asked));
 }
 
 // The same for the sensitivity: the frame's attachment states the series of third-stops (adjacent steps are at most 28 percent
@@ -509,26 +511,33 @@ public:
         sensitivity_ = sensitivity;
         newest_ = newest;
         saw_searching_ = false;
+        run_ = 0;
     }
 
-    // Whether a record ends the hold; the records are offered in sequence order. The host's state ends it: it said
-    // SEARCHING and says so no more, with the exposure asked (exposure_time_is, sensitivity_is). A record that agrees closely
-    // with the exposure asked ends it at once (the device held it already). A record the host made black (blocked,
-    // interrupted, resuming) ends it, for there is nothing to wait for. An old frame (one of the records before the write,
-    // or one the host exposed before it learned of the write) is converged on the old exposure, which is none of these, and
-    // so is an automatic search that ends on its own values just before the write is applied: the search is one the
-    // automatic exposure made, not the manual one's, and only the values tell the two apart. A camera that cannot reach the
-    // exposure (a range the planner did not know) is waited for to the bound, as a host that never answers is.
+    // Whether a record ends the hold; the records are offered in sequence order. A record that states the exposure asked ends it
+    // (agrees, exposure_time_is with sensitivity_is), whatever the host said before: a record before the host learned of the
+    // write is the old exposure's, which states another one, and the host's own SEARCHING for the write is no condition of it (the
+    // released host says none). A record the host made black (blocked, interrupted, resuming) ends it, for there is nothing to
+    // wait for. A camera that does not reach the exposure (it clamps the sensitivity or the time, a range the planner did not
+    // know) states another one for good, and a short run of records that state one and the same ends the hold: the host has
+    // settled. SEARCHING is the host's word that the values move, so the run starts again after it.
     [[nodiscard]] bool settled(const abi::Meta& meta) noexcept
     {
         if (meta.sequence <= newest_) return false;
         if ((meta.flags & unavailable) != 0) return true;
         if (meta.ae_state == android_value::ae_state_searching) {
             saw_searching_ = true;
+            run_ = 0;
             return false;
         }
-        return agrees(meta) || (saw_searching_ && exposure_time_is(exposure_ns_, meta.exposure_ns) &&
-                                sensitivity_is(sensitivity_, meta.iso));
+        if (agrees(meta) || (exposure_time_is(exposure_ns_, meta.exposure_ns) && sensitivity_is(sensitivity_, meta.iso))) {
+            return true;
+        }
+        const bool same = alike(last_exposure_, meta.exposure_ns) && alike(last_sensitivity_, meta.iso);
+        run_ = same ? run_ + 1 : 1;
+        last_exposure_ = meta.exposure_ns;
+        last_sensitivity_ = meta.iso;
+        return run_ >= (saw_searching_ ? run_after_search : run_without_search);
     }
 
 private:
@@ -536,16 +545,36 @@ private:
     static constexpr std::uint32_t unavailable = abi::frame_flag::black | abi::frame_flag::interrupted |
         abi::frame_flag::blocked | abi::frame_flag::resuming;
 
+    // The records that end the hold when they state one and the same exposure and none states the one asked. Three after a
+    // SEARCHING, for iOS pauses two frames at a step on its way to a value, and the one or two records the host exposed before it
+    // learned of the write come before the SEARCHING of the write and are lost to its reset. Six for a host that never says
+    // SEARCHING (200 ms at 30 frames a second), past the frames in which iOS takes up a custom exposure, which state the old one.
+    static constexpr unsigned run_after_search = 3;
+    static constexpr unsigned run_without_search = 6;
+
+    [[nodiscard]] static bool near(double value, double asked) noexcept
+    {
+        return asked > 0.0 && std::abs(value - asked) <= 0.03 * asked;
+    }
+
     [[nodiscard]] bool agrees(const abi::Meta& meta) const noexcept
     {
-        const auto near = [](double value, double asked) { return asked > 0.0 && std::abs(value - asked) <= 0.03 * asked; };
         return near(double(meta.exposure_ns), double(exposure_ns_)) && near(double(meta.iso), double(sensitivity_));
+    }
+
+    // Two readings of the same exposure: each part within three percent of the one before, or none stated in both.
+    [[nodiscard]] static bool alike(std::uint64_t before, std::uint64_t now) noexcept
+    {
+        return before == 0 || now == 0 ? before == now : near(double(now), double(before));
     }
 
     std::int64_t exposure_ns_ = 0;
     std::int64_t sensitivity_ = 0;
     std::uint64_t newest_ = 0;
     bool saw_searching_ = false;
+    unsigned run_ = 0;
+    std::uint64_t last_exposure_ = 0;
+    std::uint64_t last_sensitivity_ = 0;
 };
 
 // What the result of a request says, from the exposure's metadata record.

@@ -307,9 +307,6 @@ void check_the_hold_ends_by_the_records_of_the_host()
     // the same, searching and then converged.
     hold.begin(700'000'000, 330, 20);
     require(!hold.settled(record_of(21, 66'666'666, 100, av::ae_state_converged)), "an old frame");
-    // The values of an old frame can be the ones the host states for the new exposure (a 1 s exposure and a 700 ms one are both a
-    // 1/1 s): only the host's own change of state tells them apart.
-    require(!hold.settled(record_of(21, 1'000'000'000, 320, av::ae_state_converged)), "an old frame of the same steps");
     require(!hold.settled(record_of(22, 1'000'000'000, 320, av::ae_state_searching)), "searching");
     require(hold.settled(record_of(23, 1'000'000'000, 320, av::ae_state_converged)), "converged by the host's steps");
 
@@ -395,8 +392,8 @@ void check_what_a_record_says_of_an_exposure()
     require(exposure_time_is(666'675'000, 1'000'000'000) && exposure_time_is(700'000'000, 1'000'000'000), "1/1 s, as the attachment says it");
     require(exposure_time_is(66'666'667, 66'666'667) && exposure_time_is(65'000'000, 66'666'667), "1/15 s");
     require(exposure_time_is(23'000, 23'001), "a nanosecond");
-    require(!exposure_time_is(700'000'000, 990'000'000) && !exposure_time_is(700'000'000, 500'000'000),
-            "the step is the one in N seconds exactly, not near it");
+    require(!exposure_time_is(700'000'000, 990'000'000) && !exposure_time_is(700'000'000, 333'333'333),
+            "the step is the one in N seconds exactly, not near it, and one that the exposure cannot round to");
     require(!exposure_time_is(666'675'000, 20'000'000) && !exposure_time_is(20'000'000, 666'675'000), "unrelated");
     require(!exposure_time_is(1'000'000'000, 2'000'000'000) && !exposure_time_is(2'000'000'000, 1'000'000'000) &&
                 !exposure_time_is(1'500'000'000, 1'000'000'000),
@@ -407,6 +404,309 @@ void check_what_a_record_says_of_an_exposure()
     require(!sensitivity_is(400, 320) && !sensitivity_is(400, 600) && !sensitivity_is(55, 500) && !sensitivity_is(500, 55),
             "not another step");
     require(!sensitivity_is(0, 400) && !sensitivity_is(400, 0) && !sensitivity_is(-4, 4), "no sensitivity, no agreement");
+}
+
+// The exposure as the frame's own attachment states it (the released host, and the first one): one in N seconds for the whole N
+// that the time rounds to, and the sensitivity of the third-stop series.
+std::uint64_t attachment_time(std::uint64_t actual_ns)
+{
+    if (actual_ns >= 1'000'000'000) return actual_ns;
+    return std::uint64_t(1e9 / std::max(1.0, std::round(1e9 / double(actual_ns))));
+}
+
+std::uint32_t attachment_iso(std::uint32_t actual)
+{
+    constexpr std::array<std::uint32_t, 28> series = {25,  32,  40,  50,   64,   80,   100,  125,  160,  200,  250,  320,  400, 500,
+                                                      640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800};
+    std::uint32_t nearest = series[0];
+    for (const auto step : series)
+        if (std::abs(std::log(double(actual) / double(step))) < std::abs(std::log(double(actual) / double(nearest)))) nearest = step;
+    return nearest;
+}
+
+// The one-based place of the record that ends the hold among `records`, or 0 for none: the hold lasts to its bound.
+unsigned ended_by(ExposureHold& hold, const std::vector<abi::Meta>& records)
+{
+    for (std::size_t at = 0; at < records.size(); ++at)
+        if (hold.settled(records[at])) return unsigned(at + 1);
+    return 0;
+}
+
+// The records of a host, in order from the sequence after `after`: `count` records of one state and one set of values.
+void append(std::vector<abi::Meta>& records, std::uint64_t after, unsigned count, std::uint64_t exposure_ns, std::uint32_t iso,
+            std::uint32_t ae_state)
+{
+    for (unsigned each = 0; each < count; ++each)
+        records.push_back(record_of(after + records.size() + 1, exposure_ns, iso, ae_state));
+}
+
+// N1 of the confirmation of the exposure work: a camera that clamps or steps the values it was asked for states none that matches,
+// and its hold does not last to the bound: a short run of one settled state ends it.
+void check_a_camera_that_clamps_its_values_does_not_hold_every_request_to_the_bound()
+{
+    // A sensitivity past the format's highest (6400 asked, 5280 held, ISO 5000 in the attachment's series).
+    ExposureHold hold;
+    hold.begin(10'000'000, 6400, 100);
+    std::vector<abi::Meta> records;
+    append(records, 100, 2, 20'000'000, 100, av::ae_state_searching);
+    append(records, 100, 5, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 5, "searching, then the third record of the same values: three records after the search");
+
+    // A shutter past the camera's shortest (15 us asked, 22.7 us held).
+    hold.begin(15'000, 100, 10);
+    records.clear();
+    append(records, 10, 1, 10'000'000, 100, av::ae_state_searching);
+    append(records, 10, 5, 22'727, 100, av::ae_state_converged);
+    require(ended_by(hold, records) == 4, "a clamped shutter the same");
+
+    // The run is of values that stay as they are (within three percent in both parts); a record that moves starts it again.
+    hold.begin(15'000, 100, 10);
+    records.clear();
+    append(records, 10, 1, 10'000'000, 100, av::ae_state_searching);
+    append(records, 10, 1, 22'727, 100, av::ae_state_converged);
+    append(records, 10, 1, 22'900, 101, av::ae_state_converged);
+    append(records, 10, 1, 30'000, 101, av::ae_state_converged);
+    append(records, 10, 1, 30'100, 101, av::ae_state_converged);
+    append(records, 10, 1, 30'200, 200, av::ae_state_converged);
+    append(records, 10, 2, 30'200, 200, av::ae_state_converged);
+    require(ended_by(hold, records) == 8, "a time that moved by a third, then a sensitivity that doubled, start it again");
+    // Each record is compared with the one before it: a reading that moves by two percent a record is a run, one that moves by
+    // five is none.
+    hold.begin(15'000, 100, 10);
+    records.clear();
+    append(records, 10, 1, 10'000'000, 100, av::ae_state_searching);
+    for (const std::uint64_t time : {20'000'000, 20'400'000, 20'800'000}) append(records, 10, 1, time, 100, av::ae_state_converged);
+    require(ended_by(hold, records) == 4, "a reading that moves by two percent a record is a run");
+    hold.begin(15'000, 100, 10);
+    records.clear();
+    append(records, 10, 1, 10'000'000, 100, av::ae_state_searching);
+    for (const std::uint64_t time : {20'000'000, 21'000'000, 22'050'000, 23'152'500, 24'310'125, 25'525'631, 26'801'912, 28'142'007})
+        append(records, 10, 1, time, 100, av::ae_state_converged);
+    require(ended_by(hold, records) == 0, "a reading that moves by five percent a record is none");
+
+    // A search that comes in the middle starts the run again: it is the host's own word that the values moved.
+    hold.begin(10'000'000, 6400, 100);
+    records.clear();
+    append(records, 100, 2, 10'000'000, 5000, av::ae_state_converged);
+    append(records, 100, 1, 10'000'000, 5000, av::ae_state_searching);
+    append(records, 100, 3, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 6, "converged twice, searching, then three converged: the search ends the run");
+
+    // A record that carries no values is a state that stays too: a host that states none does not hold every request to the bound.
+    hold.begin(10'000'000, 6400, 100);
+    records.clear();
+    append(records, 100, 1, 0, 0, av::ae_state_searching);
+    append(records, 100, 3, 0, 0, av::ae_state_converged);
+    require(ended_by(hold, records) == 4, "no values, the same run");
+
+    // A record that states no values, among those that do, is not the same exposure as them.
+    hold.begin(10'000'000, 6400, 100);
+    records.clear();
+    append(records, 100, 1, 10'000'000, 1000, av::ae_state_searching);
+    for (unsigned each = 0; each < 4; ++each) {
+        append(records, 100, 1, 10'000'000, 5000, av::ae_state_converged);
+        append(records, 100, 1, 0, 0, av::ae_state_converged);
+    }
+    require(ended_by(hold, records) == 0, "a record of none between the records of one");
+
+    // A hold that begins again starts from nothing: neither the run nor the search of the one before is kept.
+    hold.begin(10'000'000, 6400, 100);
+    records.clear();
+    append(records, 100, 1, 10'000'000, 1000, av::ae_state_searching);
+    append(records, 100, 2, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 0, "two records of a run");
+    hold.begin(10'000'000, 6400, 200);
+    records.clear();
+    append(records, 200, 5, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 0, "the run of the hold before is not this one's, nor the search it saw: six records are the number without one");
+    require(hold.settled(record_of(206, 10'000'000, 5000, av::ae_state_converged)), "the sixth ends it");
+
+    // The run never ends a hold that a record of the exposure asked would not: records of other values, however alike, before
+    // the host's search end nothing while a stale automatic record may sit between them (see the next test).
+    hold.begin(10'000'000, 6400, 100);
+    records.clear();
+    append(records, 100, 1, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 0, "one record is no run");
+}
+
+// An automatic record the host exposed before it learned of the write is not the manual exposure, whatever its state: the search that
+// follows it is the manual one's, and starts the run again.
+void check_a_stale_automatic_record_does_not_end_the_hold()
+{
+    ExposureHold hold;
+    hold.begin(10'000'000, 6400, 100);
+    std::vector<abi::Meta> records;
+    // A scene so dark that the automatic exposure already sits where the camera clamps the manual one: the records before the
+    // write and the ones after it state the same values.
+    append(records, 100, 2, 10'000'000, 5000, av::ae_state_converged);
+    append(records, 100, 1, 10'000'000, 1000, av::ae_state_searching);
+    append(records, 100, 2, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 0, "two stale records, the search, two records: no run of three");
+    require(hold.settled(record_of(106, 10'000'000, 5000, av::ae_state_converged)), "the third record after the search ends it");
+
+    // The one stale record of the review: automatic search, automatic converged, then the manual search and its values.
+    hold.begin(666'675'000, 55, 100);
+    records.clear();
+    append(records, 100, 1, 20'000'000, 500, av::ae_state_searching);
+    append(records, 100, 1, 20'000'000, 500, av::ae_state_converged);
+    append(records, 100, 1, 300'000'000, 80, av::ae_state_searching);
+    append(records, 100, 2, 666'675'000, 55, av::ae_state_converged);
+    require(ended_by(hold, records) == 4, "the stale record ends nothing; the manual exposure ends it at once");
+    hold.begin(666'675'000, 55, 100);
+    records.clear();
+    append(records, 100, 1, 20'000'000, 500, av::ae_state_searching);
+    append(records, 100, 2, 20'000'000, 500, av::ae_state_converged);
+    append(records, 100, 1, 300'000'000, 80, av::ae_state_searching);
+    append(records, 100, 3, 700'000'000, 100, av::ae_state_converged);
+    require(ended_by(hold, records) == 7, "two stale records are no run; the manual search starts it, and a camera that clamps ends it on its third");
+}
+
+// A host that never says searching in a manual exposure (the released host, whose device is not adjusting in the custom mode): its
+// records state the exposure in the attachment's steps, and a camera that clamps is told by a longer run.
+void check_a_host_that_never_says_searching_does_not_hold_every_request_to_the_bound()
+{
+    // The exposure asked, in the attachment's steps, ends the hold at the first record: no search is waited for.
+    std::uint32_t at_once = 0, total = 0;
+    for (std::uint32_t iso = 55; iso <= 5280; ++iso) {
+        ExposureHold hold;
+        hold.begin(10'000'000, iso, 10);
+        ++total;
+        if (hold.settled(record_of(11, attachment_time(10'000'000), attachment_iso(iso), av::ae_state_converged))) ++at_once;
+    }
+    require(at_once == total, "every sensitivity of the camera's range, in the attachment's series, at the first record");
+    for (const std::uint32_t iso : {100u, 150u}) {
+        for (std::int64_t ms = 10; ms <= 1000; ms += 10) {
+            ExposureHold hold;
+            hold.begin(ms * 1'000'000, iso, 10);
+            require(hold.settled(record_of(11, attachment_time(std::uint64_t(ms) * 1'000'000), attachment_iso(iso), av::ae_state_converged)),
+                    "every shutter of a slider, at the first record");
+        }
+    }
+    // A camera that clamps: a run of six of the same values, past the frames of the old exposure that are still on their way.
+    ExposureHold hold;
+    hold.begin(10'000'000, 6400, 10);
+    std::vector<abi::Meta> records;
+    append(records, 10, 8, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 6, "six records of one state");
+    // The old exposure's frames before it, as many as the device takes to apply the new one: they are a run of their own values, and
+    // the new values start another.
+    hold.begin(10'000'000, 6400, 10);
+    records.clear();
+    append(records, 10, 5, 4'000'000, 800, av::ae_state_converged);
+    append(records, 10, 8, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 11, "five old frames, then six of the clamped values");
+    hold.begin(10'000'000, 6400, 10);
+    records.clear();
+    append(records, 10, 5, 4'000'000, 800, av::ae_state_converged);
+    require(ended_by(hold, records) == 0, "five old frames end nothing: a lone old exposure is neither the asked one nor a clamped one yet");
+    // A search once seen is the host's, and its run is the shorter: the number is by what the host has said.
+    hold.begin(10'000'000, 6400, 10);
+    records.clear();
+    append(records, 10, 1, 10'000'000, 1000, av::ae_state_searching);
+    append(records, 10, 4, 10'000'000, 5000, av::ae_state_converged);
+    require(ended_by(hold, records) == 4, "a host that has said searching: three");
+}
+
+// N2 of the confirmation: a time near the middle between two 1/N steps may be reported as either neighbour, for the device runs
+// at its own line time, a little off the one written, and the attachment rounds that to a whole N.
+void check_a_time_near_the_middle_of_two_steps_is_either_neighbour()
+{
+    struct Case {
+        std::int64_t asked_ns;
+        std::uint64_t actual_ns;
+    };
+    const Case cases[] = {
+        {666'666'666, 666'991'000},  // 2/3 s runs at 666.991 ms: 1/1 s
+        {666'000'000, 666'991'000},
+        {667'000'000, 666'300'000},  // 667 ms runs at 666.3 ms: 1/2 s
+        {400'000'000, 401'000'000},  // 1/2 s
+        {285'000'000, 286'500'000},  // 1/3 s
+        {180'000'000, 182'700'000},  // 1/5 s
+    };
+    for (const auto& value : cases) {
+        const std::uint64_t reported = attachment_time(value.actual_ns);
+        require(exposure_time_is(value.asked_ns, reported), "the step the device's time rounds to");
+        require(exposure_time_is(value.asked_ns, attachment_time(std::uint64_t(value.asked_ns))), "and the one the time asked rounds to");
+        ExposureHold hold;
+        hold.begin(value.asked_ns, 100, 10);
+        std::vector<abi::Meta> records;
+        append(records, 10, 1, 20'000'000, 500, av::ae_state_converged);
+        append(records, 10, 1, 20'000'000, 500, av::ae_state_searching);
+        append(records, 10, 1, reported, 100, av::ae_state_converged);
+        require(ended_by(hold, records) == 3, "the first record of the step the host states ends the hold");
+    }
+    // Both neighbours of 2/3 s, and no third.
+    require(exposure_time_is(666'666'666, 1'000'000'000) && exposure_time_is(666'666'666, 500'000'000), "1/1 s and 1/2 s");
+    require(!exposure_time_is(666'666'666, 333'333'333) && !exposure_time_is(666'666'666, 250'000'000), "no step further off");
+    require(!exposure_time_is(666'666'666, 990'000'000) && !exposure_time_is(666'666'666, 510'000'000), "and no time that is no step");
+    // The range of steps is the ones that the times within five percent round to (104.17 ms is 9.6 steps, and 109.4 ms rounds to 9).
+    require(exposure_time_is(104'166'667, 111'111'111) && exposure_time_is(104'166'667, 100'000'000) && !exposure_time_is(104'166'667, 90'909'090) &&
+                !exposure_time_is(104'166'667, 125'000'000),
+            "1/9 s and 1/10 s, not 1/11 s or 1/8 s");
+    // The range of steps is the ones that the times within five percent round to.
+    require(exposure_time_is(100'000'000, 100'000'000) && exposure_time_is(100'000'000, 90'909'090) && !exposure_time_is(100'000'000, 111'111'111) &&
+                !exposure_time_is(100'000'000, 83'333'333),
+            "1/10 s and 1/11 s, not 1/9 s or 1/12 s");
+    require(exposure_time_is(20'000'000, 20'833'333) && exposure_time_is(20'000'000, 18'867'924) && !exposure_time_is(20'000'000, 21'276'595) &&
+                !exposure_time_is(20'000'000, 18'518'518),
+            "1/48 s and 1/53 s, not 1/47 s or 1/54 s");
+    // The longest step is a second, and a time over one has none.
+    require(!exposure_time_is(1'200'000'000, 1'000'000'000) && !exposure_time_is(1'500'000'000, 1'000'000'000), "a time over a second is not a step");
+    require(!exposure_time_is(700'000'000, 1'000'000'001) && exposure_time_is(700'000'000, 1'000'000'000), "and a step is not over a second by a nanosecond");
+    require(exposure_time_is(950'000'000, 1'000'000'000) && exposure_time_is(1'000'000'000, 1'000'000'000) && !exposure_time_is(1'000'000'000, 500'000'000),
+            "1/1 s, and a second is not a half");
+}
+
+// What a person sees who drags a shutter slider at a fixed sensitivity: each position is a request that changes the manual exposure
+// and holds for it, on each host's records. No position holds to the bound, whatever the camera clamps.
+void check_a_slider_drag_holds_no_position_to_the_bound()
+{
+    // The records a host makes after the write of one position, when the position before it was still the device's: the old
+    // exposure's frames (`stale` of them), the host's search when it says one, then the exposure it holds, which a camera that
+    // clamps changes. `attachment` hosts state the frame's own attachment in steps, the others the device's reading.
+    struct Host {
+        const char* name;
+        unsigned stale;
+        unsigned search;
+        bool attachment;
+    };
+    const Host hosts[] = {{"the released host", 3, 0, true}, {"the first host", 2, 2, true}, {"the host with the tracker", 1, 2, false}};
+    constexpr std::int64_t shortest = 22'727;  // a camera does not run a shorter exposure, and states its own for a shorter one asked
+    for (const auto& host : hosts) {
+        for (const std::uint32_t iso : {100u, 150u, 6400u}) {
+            std::uint64_t held_before = 20'000'000;
+            std::uint32_t held_iso_before = std::min<std::uint32_t>(iso, 5280);
+            unsigned slowest = 0, slowest_taken = 0;
+            // The slider runs from below the shortest the camera takes to a second, and back.
+            for (std::int64_t step = 0; step < 200; ++step) {
+                const std::int64_t position = step < 100 ? step : 199 - step;
+                const std::int64_t asked = position == 0 ? 15'000 : position * 10'000'000;
+                const std::uint64_t held = std::uint64_t(std::max(asked, shortest));
+                const std::uint32_t held_iso = std::min<std::uint32_t>(iso, 5280);
+                const auto state = [&](std::uint64_t exposure, std::uint32_t sensitivity) {
+                    return std::pair<std::uint64_t, std::uint32_t>(host.attachment ? attachment_time(exposure) : exposure,
+                                                                   host.attachment ? attachment_iso(sensitivity) : sensitivity);
+                };
+                ExposureHold hold;
+                hold.begin(asked, iso, 10);
+                std::vector<abi::Meta> records;
+                const auto before = state(held_before, held_iso_before), now = state(held, held_iso);
+                append(records, 10, host.stale, before.first, before.second, av::ae_state_converged);
+                append(records, 10, host.search, before.first, before.second, av::ae_state_searching);
+                append(records, 10, 12, now.first, now.second, av::ae_state_converged);
+                const unsigned ended = ended_by(hold, records);
+                require(ended != 0, host.name);
+                slowest = std::max(slowest, ended);
+                if (iso <= 5280 && position != 0) slowest_taken = std::max(slowest_taken, ended);
+                held_before = held;
+                held_iso_before = held_iso;
+            }
+            // A position the camera takes as asked ends at the first record that states it; one it clamps, by a run.
+            const unsigned most = host.stale + host.search + (host.search != 0 ? 3 : 6);
+            require(slowest <= most, host.name);
+            if (iso <= 5280) require(slowest_taken <= host.stale + host.search + 1, "no position that the camera takes as asked waits for a run");
+        }
+    }
 }
 
 // A request that asks for more than the camera takes is held for what the planner wrote, which the camera has: a record of the
@@ -1044,6 +1344,11 @@ int main()
     check_the_hold_ends_by_the_records_of_the_host();
     check_an_old_automatic_record_does_not_end_the_hold();
     check_what_a_record_says_of_an_exposure();
+    check_a_camera_that_clamps_its_values_does_not_hold_every_request_to_the_bound();
+    check_a_stale_automatic_record_does_not_end_the_hold();
+    check_a_host_that_never_says_searching_does_not_hold_every_request_to_the_bound();
+    check_a_time_near_the_middle_of_two_steps_is_either_neighbour();
+    check_a_slider_drag_holds_no_position_to_the_bound();
     check_the_hold_waits_for_what_the_planner_wrote();
     check_no_hold_for_a_camera_the_host_made_black();
     check_the_clock_counts_a_manual_exposure_only_where_there_is_one();

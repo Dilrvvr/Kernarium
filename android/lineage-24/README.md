@@ -353,7 +353,8 @@ setting's torch stays on only while no application has the flash camera open.
 A request that changes a manual exposure holds its buffers, for at most a
 second plus twice the exposure and never past a flush or a close (which ends the
 request before any buffer is queued), until the host's frame records state that
-exposure (a camera the host made black is not waited for); it writes the
+exposure or, for a camera that clamps it, settle on one value (a camera the host
+made black is not waited for); it writes the
 exposure and the sensitivity before the mode (and the lock before the bias),
 sets the frame rate first and rounded down (never faster than the exposure),
 and has one record for its photo, Exif data and result (`camera_controls.hpp`,
