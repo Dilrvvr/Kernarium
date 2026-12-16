@@ -226,6 +226,12 @@ Kernarium attaches:
   runtime answers `-ENODEV` and Kernarium uses none of them;
 - Virtio-GPU Metal framebuffer and `ttyS0` mirrored to a terminal view.
 
+A hardware keyboard types into the guest from launch while the guest runs and
+the framebuffer is in front, with no keyboard button pressed; Settings, the
+serial console and a guest paused for space take the keys away
+(`GuestKeyFocus`). The text path reaches the guest as the English letters,
+digits and symbols `LinuxKeyboard` maps.
+
 Point mode maps safe-area points at 160 DPI; Retina multiplies geometry and DPI
 by `nativeScale`. Hosts short on hibernation space quiesce resident via
 `quiesce_resident` ([architecture](../docs/architecture.md#hibernation)).

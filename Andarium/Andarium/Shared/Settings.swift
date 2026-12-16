@@ -653,24 +653,17 @@ struct SessionSettingsSheet: View {
     private func connectCommand(_ command: ConnectCommand, place: String) -> some View {
         let key = CopiedCommand(place: place, command: command.text)
         return HStack(spacing: 10) {
-            // It is read to be typed: on one line, in a smaller size if it must be; where that is
-            // too wide, the verb over the target, and a target too wide for its line shrinks
-            // before it breaks. (The choice is by ideal size, which a scale factor does not change:
-            // the smaller size is a size of its own.)
+            // It is read to be typed, in one size for every command: on one line, or, where the
+            // line is too narrow for it, the verb over the target.
             ViewThatFits(in: .horizontal) {
                 Text(command.text)
-                    .lineLimit(1)
-                Text(command.text)
-                    .font(.system(.footnote, design: .monospaced).weight(.medium))
                     .lineLimit(1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(command.verb)
                     Text(command.target)
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.3)
             }
-            .font(.system(.callout, design: .monospaced).weight(.medium))
+            .font(.system(.footnote, design: .monospaced).weight(.medium))
             .textSelection(.enabled)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
