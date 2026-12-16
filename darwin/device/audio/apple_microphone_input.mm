@@ -180,7 +180,8 @@ public:
                 relay->shutdown();
                 return nullptr;
             }
-            [created prepare];
+            // No prepare here: it may activate the session, and the actor has not yet asked, just
+            // before the engine starts (which prepares), whether this open is still wanted.
             return std::make_unique<AppleEngine>(created, sink, relay);
         } @catch (NSException*) {
             return nullptr;
