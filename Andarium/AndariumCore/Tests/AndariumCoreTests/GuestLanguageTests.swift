@@ -182,20 +182,20 @@ struct GuestLanguageTests {
 
     @Test func theSystemsListBeatsTheOneWithAnAppLanguageFirst() {
         // Settings can give Andarium a language of its own: the preferred languages then start with it.
-        let domain: [String: Any] = ["AppleLanguages": ["ja-JP", "en-US"]]
-        #expect(GuestLanguage.systemLanguages(globalDomain: domain, preferred: ["en-US", "ja-JP"]) == ["ja-JP", "en-US"])
+        #expect(GuestLanguage.systemLanguages(system: ["de-DE", "en-DE"], preferred: ["ja-JP"]) == ["de-DE", "en-DE"])
         var asked = false
-        _ = GuestLanguage.systemLanguages(globalDomain: domain, preferred: { asked = true; return [] }())
+        _ = GuestLanguage.systemLanguages(system: ["de-DE"], preferred: { asked = true; return [] }())
         #expect(!asked, "the preferred languages are not read when the system has a list")
+        // The first language of the person's list is the one an Android start would take.
+        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: GuestLanguage.systemLanguages(system: ["de-DE", "en-DE"], preferred: ["ja-JP"])) == "de-DE")
     }
 
     @Test func aPhoneWithoutASystemListGivesThePreferredLanguages() {
         let preferred = ["de-DE", "en-US"]
-        #expect(GuestLanguage.systemLanguages(globalDomain: nil, preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(globalDomain: [:], preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(globalDomain: ["AppleLanguages": [String]()], preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(globalDomain: ["AppleLanguages": "ja-JP"], preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(globalDomain: ["AppleLanguages": [1, 2]], preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(system: nil, preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(system: [String](), preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(system: "ja-JP", preferred: preferred) == preferred)
+        #expect(GuestLanguage.systemLanguages(system: [1, 2], preferred: preferred) == preferred)
     }
 
     @Test func theSystemListIsReadInPreferenceOrder() {

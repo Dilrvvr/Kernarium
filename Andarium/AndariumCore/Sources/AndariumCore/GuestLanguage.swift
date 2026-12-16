@@ -89,17 +89,20 @@ public enum GuestLanguage {
         return nil
     }
 
-    /// The languages in iOS Settings, in order of preference. These are the
-    /// system's list (`AppleLanguages` of the global domain), not
-    /// `Locale.preferredLanguages`: that one starts with the language the
-    /// person gave Andarium alone in Settings, which says nothing about the
-    /// guest. A phone whose global domain holds no list gives the preferred
-    /// languages.
+    /// The languages in iOS Settings, in order of preference: the system's
+    /// list, `AppleLanguages` of the domain every application shares. An
+    /// installed app cannot read that domain as a dictionary
+    /// (`persistentDomain(forName:)` is empty there), and `Locale.preferredLanguages`
+    /// starts with the language the person gave Andarium alone in Settings,
+    /// which says nothing about the guest. Reading the key for any
+    /// application gives the system's list in both cases. A phone that gives
+    /// no list gets the preferred languages.
     public static func systemLanguages(
-        globalDomain: [String: Any]? = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain),
+        system: @autoclosure () -> Any? = CFPreferencesCopyAppValue(
+            "AppleLanguages" as CFString, kCFPreferencesAnyApplication),
         preferred: @autoclosure () -> [String] = Locale.preferredLanguages
     ) -> [String] {
-        if let system = globalDomain?["AppleLanguages"] as? [String], !system.isEmpty { return system }
+        if let list = system() as? [String], !list.isEmpty { return list }
         return preferred()
     }
 
