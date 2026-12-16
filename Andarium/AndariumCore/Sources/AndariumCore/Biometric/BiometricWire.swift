@@ -61,6 +61,13 @@ public struct BiometricFrame: Equatable, Sendable {
         public var enrolmentNonce: [UInt8]
         /// The tag the host returned at setup; only a scan carries it.
         public var tag: [UInt8]?
+
+        public init(user: UInt32, template: UInt32, enrolmentNonce: [UInt8], tag: [UInt8]?) {
+            self.user = user
+            self.template = template
+            self.enrolmentNonce = enrolmentNonce
+            self.tag = tag
+        }
     }
 
     /// The user, template, nonce and (for a scan) tag of an ENROL or AUTH; nil for another kind.
