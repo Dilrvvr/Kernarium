@@ -45,30 +45,76 @@ if ! grep -qs '^GSK_RENDERER=' "$overrides"; then
     flatpak override --user --env=GSK_RENDERER=vulkan || true
 fi
 # Steam's own client does not run here, and the launchers on the desktop folder are the image's, put there
-# once: a person who deletes one does not get it back.
+# once: a person who deletes one does not get it back. The marker that says they were put there is written
+# only when both are, so a start that could not place them (a full disk, a failing copy) places them at the
+# next one; each is copied beside its place and renamed into it, and one that is there is never replaced. A
+# desktop without its icons is still a desktop: nothing here stops the session.
+applications=${KERNARIUM_APPLICATIONS:-/usr/share/applications}
 marker="$HOME/.config/kernarium-desktop-launchers"
-if [ ! -e "$marker" ]; then
-    mkdir -p "$HOME/Desktop" "$HOME/.config"
+place_launchers() {
+    mkdir -p "$HOME/Desktop" "$HOME/.config" || return 1
     for launcher in kernarium-bazaar kernarium-return-to-gaming; do
-        install -m 0755 "/usr/share/applications/$launcher.desktop" "$HOME/Desktop/$launcher.desktop" || true
+        target="$HOME/Desktop/$launcher.desktop"
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            continue
+        fi
+        staged="$HOME/Desktop/.$launcher.desktop.new"
+        rm -f "$staged"
+        if ! install -m 0755 "$applications/$launcher.desktop" "$staged" || ! mv -n "$staged" "$target"; then
+            rm -f "$staged"
+            return 1
+        fi
     done
     : > "$marker"
+}
+if [ ! -e "$marker" ] && ! place_launchers; then
+    echo "kernarium-desktop-session: the launchers were not placed on the desktop folder; the next start tries again" >&2
 fi
 
+# An application can lock the screen (`loginctl lock-session` reaches the locker through logind), and the lock
+# screen of an account without a password stays up after its Unlock button. The locker sets the session's
+# LockedHint while it is up, and this session's own login session is unlocked a few times for each lock, and
+# again for the next. Anything else is not touched: the session must be this user's, as logind says, and the
+# one this process runs in. A screen that stays locked ends the session, and the unit then starts Steam.
+uid=$(id -u)
+unlock_tries=${KERNARIUM_UNLOCK_TRIES:-5}
+locked_limit=${KERNARIUM_LOCKED_LIMIT:-30}
+own_session_locked() {
+    case ${XDG_SESSION_ID:-} in '' | *[!0-9A-Za-z]*) return 1 ;; esac
+    state=$(loginctl show-session "$XDG_SESSION_ID" --property=User --property=LockedHint 2>/dev/null) || return 1
+    printf '%s\n' "$state" | grep -qx "User=$uid" || return 1
+    printf '%s\n' "$state" | grep -qx "LockedHint=yes"
+}
 # The desktop lasts as long as its session manager. KWin restarts itself after a crash, but the session
 # manager and the shell do not come back, and the screen stays black: that ends the session, and the unit
 # then starts Steam. A session whose manager never appears is ended too.
 poll=${KERNARIUM_DESKTOP_POLL:-3}
+# The runtime directory outlives a desktop session; what an earlier one's "Return to Gaming Mode" left there
+# (kernarium-desktop-return) is not this one's.
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/kernarium-logout-asked"
 dbus-run-session -- startplasma-wayland &
 session=$!
 terminate() { kill "$session" 2>/dev/null || true; }
 trap terminate TERM INT HUP
 seen=0
 absent=0
+locked=0
 while kill -0 "$session" 2>/dev/null; do
     sleep "$poll" &
     wait "$!" || true
-    if pgrep -u "$(id -u)" -x ksmserver >/dev/null 2>&1; then
+    if own_session_locked; then
+        locked=$((locked + 1))
+        if [ "$locked" -le "$unlock_tries" ]; then
+            loginctl unlock-session "$XDG_SESSION_ID" >/dev/null 2>&1 || true
+        elif [ "$locked" -ge "$locked_limit" ]; then
+            echo "kernarium-desktop-session: the screen stays locked; ending the session" >&2
+            terminate
+            break
+        fi
+    else
+        locked=0
+    fi
+    if pgrep -u "$uid" -x ksmserver >/dev/null 2>&1; then
         seen=1
         absent=0
         continue

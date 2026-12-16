@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -138,18 +139,20 @@ class ClearSeat(Quiet):
         self.assertIn(["systemctl", "stop", "--no-block", "session-7.scope"], runner.calls)
         self.assertNotIn("kill", [call[1] for call in runner.calls])
 
-    def test_a_session_that_stays_is_killed_and_then_given_up(self) -> None:
+    def test_a_session_that_stays_is_killed_tried_once_more_and_then_given_up(self) -> None:
         runner = Runner()
         runner.sessions = [[row("7")]]
         clock = Clock()
         self.assertFalse(session.clear_seat(runner, clock.sleep, clock))
+        kill = ["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", "session-7.scope"]
         self.assertLess(
-            runner.calls.index(["loginctl", "terminate-session", "7"]),
-            runner.calls.index(
-                ["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", "session-7.scope"]
-            ),
+            runner.calls.index(["loginctl", "terminate-session", "7"]), runner.calls.index(kill)
         )
-        self.assertLessEqual(clock.now, session.LEAVE_SECONDS + session.KILLED_SECONDS + 1)
+        self.assertEqual(runner.calls.count(["loginctl", "terminate-session", "7"]), 2)
+        self.assertEqual(runner.calls.count(kill), 2, "each round ends with the kill")
+        self.assertLessEqual(
+            clock.now, session.CLEAR_ROUNDS * (session.LEAVE_SECONDS + session.KILLED_SECONDS) + 1
+        )
 
     def test_a_session_that_leaves_after_the_kill_is_cleared(self) -> None:
         runner = Runner()
@@ -164,77 +167,390 @@ class ClearSeat(Quiet):
 
         self.assertTrue(session.clear_seat(answer, clock.sleep, clock))
 
-    def test_the_command_never_stops_a_start(self) -> None:
+    def test_a_seat_that_is_clear_in_the_second_round_is_cleared(self) -> None:
+        clock = Clock()
+        calls: list[list[str]] = []
+
+        def answer(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+            calls.append(command)
+            if command[:2] == ["loginctl", "list-sessions"]:
+                stuck = sum(c[:2] == ["loginctl", "terminate-session"] for c in calls) < 2
+                return subprocess.CompletedProcess(
+                    command, 0, json.dumps([row("7")] if stuck else []), ""
+                )
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        self.assertTrue(session.clear_seat(answer, clock.sleep, clock))
+
+    def swap(self, name: str, value):
+        original = getattr(session, name)
+        setattr(session, name, value)
+        self.addCleanup(setattr, session, name, original)
+
+    def test_a_seat_that_stays_held_fails_the_start_and_a_broken_logind_does_not(self) -> None:
+        def stuck(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+            rows = [row("7")] if command[:2] == ["loginctl", "list-sessions"] else []
+            return subprocess.CompletedProcess(command, 0, json.dumps(rows), "")
+
         def broken(command: list[str], seconds: float) -> subprocess.CompletedProcess:
             return subprocess.CompletedProcess(command, 1, "", "no logind")
 
         original = session.clear_seat
-        session.clear_seat = lambda *args, **kwargs: original(broken, lambda _: None)
-        try:
-            self.assertEqual(session.main(["clear-seat"]), 0)
-        finally:
-            session.clear_seat = original
+        self.addCleanup(setattr, session, "clear_seat", original)
+
+        def clear_with(runner):
+            clock = Clock()
+            return lambda: original(runner, clock.sleep, clock)
+
+        for runner, expected in ((stuck, 1), (broken, 0)):
+            with self.subTest(runner=runner.__name__):
+                session.clear_seat = clear_with(runner)
+                self.assertEqual(session.main(["clear-seat"]), expected)
+
+
+class Systemd:
+    """A stand-in for systemd and its tools for the switcher: unit states, queued jobs, a start limit and failures.
+
+    Each command takes `step` seconds on the clock; one in `slow` takes its whole bound and times out.
+    """
+
+    UNITS = (session.GAMING, session.DESKTOP)
+
+    def __init__(
+        self, *, active=session.GAMING, clock: Clock | None = None, limit: int = 0
+    ) -> None:
+        self.state = {unit: "inactive" for unit in self.UNITS}
+        if active:
+            self.state[active] = "active"
+        self.clock = clock or Clock()
+        self.calls: list[list[str]] = []
+        self.failing: set[tuple[str, ...]] = set()
+        self.slow: set[tuple[str, ...]] = set()
+        self.dies: dict[tuple[str, ...], Exception] = {}
+        self.jobs: list[str] = []
+        self.running = "running"
+        self.limit = limit
+        self.starts = {unit: 0 for unit in self.UNITS}
+        self.step = 0.1
+
+    @staticmethod
+    def done(command, code=0, out="", err=""):
+        return subprocess.CompletedProcess(command, code, out, err)
+
+    def __call__(self, command: list[str], seconds: float) -> subprocess.CompletedProcess:
+        self.calls.append(command)
+        key = tuple(command)
+        if key in self.dies:
+            raise self.dies.pop(key)
+        if key in self.slow:
+            self.clock.now += seconds
+            if command[:2] == ["systemctl", "start"]:
+                # The job goes on without its client.
+                self.state[command[2]] = "activating"
+            return self.done(command, 124, "", "timed out")
+        self.clock.now += self.step
+        if command[:2] == ["systemctl", "show"]:
+            return self.done(command, 0, f"ActiveState={self.state[command[-1]]}\n")
+        if command[:2] == ["systemctl", "list-jobs"]:
+            return self.done(
+                command, 0, "".join(f"{n} {job}\n" for n, job in enumerate(self.jobs, 1))
+            )
+        if command[:2] == ["systemctl", "is-system-running"]:
+            return self.done(command, 0 if self.running == "running" else 1, self.running + "\n")
+        if command[:2] == ["systemctl", "stop"]:
+            self.state[command[2]] = "inactive"
+            return self.done(command)
+        if command[:2] == ["systemctl", "reset-failed"]:
+            self.starts[command[2]] = 0
+            if self.state[command[2]] == "failed":
+                self.state[command[2]] = "inactive"
+            return self.done(command)
+        if command[:2] == ["systemctl", "start"]:
+            unit = command[2]
+            self.starts[unit] += 1
+            if key in self.failing:
+                self.state[unit] = "failed"
+                return self.done(command, 1, "", "Job failed")
+            if self.limit and self.starts[unit] > self.limit:
+                self.state[unit] = "failed"
+                return self.done(command, 1, "", "start-limit-hit")
+            for other in self.UNITS:
+                if other != unit:
+                    self.state[other] = "inactive"
+            self.state[unit] = "active"
+            return self.done(command)
+        return self.done(command)
+
+    def actions(self) -> list[str]:
+        """The commands that change something, as text."""
+        queries = ("show", "list-jobs", "is-system-running")
+        return [
+            " ".join(call)
+            for call in self.calls
+            if not (call[0] == "systemctl" and call[1] in queries)
+        ]
+
+    def started(self) -> list[str]:
+        return [call[2] for call in self.calls if call[:2] == ["systemctl", "start"]]
+
+    def running_session(self) -> list[str]:
+        return [unit for unit, state in self.state.items() if state in ("active", "activating")]
+
+
+def start_command(unit: str) -> tuple[str, ...]:
+    return ("systemctl", "start", unit)
 
 
 class Switch(Quiet):
-    def commands(self, runner: Runner) -> list[str]:
-        return [" ".join(call) for call in runner.calls]
+    def setUp(self) -> None:
+        super().setUp()
+        self.console = Path(self.enterContext(tempfile.TemporaryDirectory())) / "console"
+        original = session.CONSOLE
+        session.CONSOLE = str(self.console)
+        self.addCleanup(setattr, session, "CONSOLE", original)
 
     def test_to_the_desktop_steam_is_asked_to_exit_then_stopped_and_the_desktop_started(
         self,
     ) -> None:
-        runner = Runner()
-        self.assertEqual(session.switch("desktop", runner), 0)
+        systemd = Systemd()
+        self.assertEqual(session.switch("desktop", systemd, systemd.clock), 0)
         self.assertEqual(
-            self.commands(runner),
+            systemd.actions(),
             [
                 "/usr/local/libexec/steam-shutdown",
                 "systemctl stop steam-gaming.service",
+                "systemctl reset-failed kernarium-desktop.service",
                 "systemctl start kernarium-desktop.service",
             ],
         )
+        self.assertEqual(systemd.running_session(), [session.DESKTOP])
 
     def test_to_gaming_the_desktop_is_stopped_and_steam_started(self) -> None:
-        runner = Runner()
-        self.assertEqual(session.switch("gaming", runner), 0)
+        systemd = Systemd(active=session.DESKTOP)
+        self.assertEqual(session.switch("gaming", systemd, systemd.clock), 0)
         self.assertEqual(
-            self.commands(runner),
-            ["systemctl stop kernarium-desktop.service", "systemctl start steam-gaming.service"],
+            systemd.actions(),
+            [
+                "systemctl stop kernarium-desktop.service",
+                "systemctl reset-failed steam-gaming.service",
+                "systemctl start steam-gaming.service",
+            ],
         )
 
     def test_a_desktop_that_does_not_start_gives_the_seat_back_to_steam(self) -> None:
-        runner = Runner({("systemctl", "start", "kernarium-desktop.service"): (1, "", "failed")})
-        self.assertEqual(session.switch("desktop", runner), 1)
+        systemd = Systemd()
+        systemd.failing.add(start_command(session.DESKTOP))
+        self.assertEqual(session.switch("desktop", systemd, systemd.clock), 1)
         self.assertEqual(
-            self.commands(runner)[-2:],
+            systemd.actions()[-2:],
+            ["systemctl reset-failed steam-gaming.service", "systemctl start steam-gaming.service"],
+        )
+        self.assertEqual(systemd.running_session(), [session.GAMING])
+
+    def test_a_stop_that_fails_still_starts_the_other_session(self) -> None:
+        systemd = Systemd(active=session.DESKTOP)
+        systemd.failing = set()
+        original = systemd.__call__
+
+        def call(command, seconds):
+            if command == ["systemctl", "stop", session.DESKTOP]:
+                systemd.calls.append(command)
+                return systemd.done(command, 1, "", "busy")
+            return original(command, seconds)
+
+        self.assertEqual(session.switch("gaming", call, systemd.clock), 0)
+        self.assertEqual(systemd.actions()[-1], "systemctl start steam-gaming.service")
+
+    def test_steam_that_does_not_start_is_tried_again_and_the_desktop_is_the_last_resort(
+        self,
+    ) -> None:
+        systemd = Systemd(active=session.DESKTOP)
+        systemd.failing.add(start_command(session.GAMING))
+        self.assertEqual(session.switch("gaming", systemd, systemd.clock), 1)
+        self.assertEqual(systemd.started(), [session.GAMING, session.GAMING, session.DESKTOP])
+        self.assertEqual(systemd.running_session(), [session.DESKTOP], "a session runs at the end")
+        self.assertFalse(self.console.exists(), "nobody is told what a working desktop shows")
+
+    def test_when_nothing_starts_the_person_is_told_on_the_console(self) -> None:
+        systemd = Systemd(active=session.DESKTOP)
+        systemd.failing.update({start_command(session.GAMING), start_command(session.DESKTOP)})
+        self.assertEqual(session.switch("gaming", systemd, systemd.clock), 1)
+        self.assertEqual(systemd.running_session(), [])
+        self.assertIn(session.NOTHING_STARTS, self.console.read_text())
+
+    def test_a_switch_that_ends_in_the_middle_leaves_a_session_running(self) -> None:
+        for target, active in (("desktop", session.GAMING), ("gaming", session.DESKTOP)):
+            for step in ("stop", "reset-failed", "start"):
+                with self.subTest(target=target, step=step):
+                    systemd = Systemd(active=active)
+                    leaving = session.GAMING if target == "desktop" else session.DESKTOP
+                    arriving = session.DESKTOP if target == "desktop" else session.GAMING
+                    unit = leaving if step == "stop" else arriving
+                    systemd.dies[("systemctl", step, unit)] = RuntimeError("the worker broke here")
+                    self.assertEqual(session.switch(target, systemd, systemd.clock), 1)
+                    self.assertEqual(
+                        len(systemd.running_session()), 1, "one session, never none or both"
+                    )
+
+    def test_a_worker_that_ends_after_the_stop_is_answered_by_the_failure_handler(self) -> None:
+        # The stop completed and the start was never submitted: neither session runs, and the recover unit
+        # starts Steam.
+        systemd = Systemd(active=None)
+        self.assertTrue(session.restore(systemd, session.Budget(10, systemd.clock)))
+        self.assertEqual(systemd.started(), [session.GAMING])
+        self.assertEqual(systemd.running_session(), [session.GAMING])
+
+    def test_the_failure_handler_starts_nothing_while_a_session_runs_or_starts(self) -> None:
+        for state in ("active", "activating", "reloading"):
+            for unit in (session.GAMING, session.DESKTOP):
+                with self.subTest(state=state, unit=unit):
+                    systemd = Systemd(active=None)
+                    systemd.state[unit] = state
+                    self.assertTrue(session.restore(systemd, session.Budget(10, systemd.clock)))
+                    self.assertEqual(systemd.started(), [])
+        systemd = Systemd(active=None)
+        systemd.jobs = [f"{session.DESKTOP} start waiting"]
+        self.assertTrue(session.restore(systemd, session.Budget(10, systemd.clock)))
+        self.assertEqual(systemd.started(), [], "a queued start is a session that is starting")
+        systemd = Systemd(active=None)
+        systemd.jobs = [f"{session.GAMING} stop running"]
+        session.restore(systemd, session.Budget(10, systemd.clock))
+        self.assertEqual(systemd.started(), [session.GAMING], "a queued stop is not")
+
+    def test_the_failure_handler_resets_a_failed_unit_before_it_starts_it(self) -> None:
+        systemd = Systemd(active=None)
+        systemd.state[session.DESKTOP] = "failed"
+        systemd.state[session.GAMING] = "failed"
+        session.restore(systemd, session.Budget(10, systemd.clock))
+        self.assertEqual(
+            systemd.actions(),
             ["systemctl reset-failed steam-gaming.service", "systemctl start steam-gaming.service"],
         )
 
-    def test_a_stop_that_fails_still_starts_the_other_session(self) -> None:
-        runner = Runner({("systemctl", "stop", "kernarium-desktop.service"): (1, "", "busy")})
-        self.assertEqual(session.switch("gaming", runner), 0)
-        self.assertEqual(self.commands(runner)[-1], "systemctl start steam-gaming.service")
+    def test_nothing_is_started_while_the_system_shuts_down(self) -> None:
+        for label, setup in (
+            ("stopping", lambda systemd: setattr(systemd, "running", "stopping")),
+            (
+                "a power-off job",
+                lambda systemd: systemd.jobs.append("poweroff.target start waiting"),
+            ),
+            ("a reboot job", lambda systemd: systemd.jobs.append("reboot.target start waiting")),
+        ):
+            with self.subTest(label):
+                systemd = Systemd(active=None)
+                setup(systemd)
+                self.assertTrue(session.restore(systemd, session.Budget(10, systemd.clock)))
+                self.assertEqual(systemd.started(), [])
+                for target in session.SESSIONS:
+                    systemd = Systemd()
+                    setup(systemd)
+                    self.assertEqual(session.switch(target, systemd, systemd.clock), 0)
+                    self.assertEqual(
+                        [c for c in systemd.actions() if " stop " in c or " start " in c], []
+                    )
+                self.assertFalse(self.console.exists())
 
-    def test_steam_that_does_not_start_is_reported(self) -> None:
-        runner = Runner({("systemctl", "start", "steam-gaming.service"): (1, "", "failed")})
-        self.assertEqual(session.switch("gaming", runner), 1)
+    def test_a_start_that_outlasted_its_bound_is_not_started_again(self) -> None:
+        systemd = Systemd(active=session.DESKTOP)
+        systemd.slow.add(start_command(session.GAMING))
+        self.assertEqual(session.switch("gaming", systemd, systemd.clock), 0)
+        self.assertEqual(systemd.started(), [session.GAMING], "the job in flight is the session")
+        self.assertFalse(self.console.exists())
+
+    def test_a_deliberate_start_never_counts_towards_the_limit_on_crashes(self) -> None:
+        # Steam's unit allows three starts in a window; a person who returns four times is no crash loop.
+        systemd = Systemd(active=session.GAMING, limit=3)
+        for _ in range(6):
+            self.assertEqual(session.switch("desktop", systemd, systemd.clock), 0)
+            self.assertEqual(session.switch("gaming", systemd, systemd.clock), 0)
+            self.assertEqual(systemd.running_session(), [session.GAMING])
+        mutant = Systemd(active=session.GAMING, limit=3)
+        for _ in range(4):
+            mutant("systemctl start steam-gaming.service".split(), 1)
+        self.assertEqual(mutant.state[session.GAMING], "failed", "the stand-in does count crashes")
+
+    def test_the_whole_switch_and_its_recovery_are_bounded(self) -> None:
+        # The worst case: every step that can wait waits its whole bound and ends without result.
+        clock = Clock()
+        calls: list[list[str]] = []
+
+        def hung(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+            calls.append(command)
+            clock.now += seconds
+            return subprocess.CompletedProcess(command, 124, "", "timed out")
+
+        self.assertEqual(session.switch("desktop", hung, clock), 1)
+        queries = 8 * session.QUERY_SECONDS
+        self.assertLessEqual(
+            clock.now, session.TRANSACTION_SECONDS + session.RECOVERY_SECONDS + queries
+        )
+        self.assertIn(session.NOTHING_STARTS, self.console.read_text())
+        unit = unit_settings(UNITS / "kernarium-session-switch@.service")
+        self.assertGreater(
+            int(unit["TimeoutStartSec"][0]),
+            session.LOCK_SECONDS + session.TRANSACTION_SECONDS + session.RECOVERY_SECONDS + queries,
+            "the unit's own timeout never cuts the recovery short",
+        )
+        recover = unit_settings(UNITS / "kernarium-session-recover.service")
+        self.assertGreater(
+            int(recover["TimeoutStartSec"][0]),
+            session.LOCK_SECONDS + session.RECOVERY_SECONDS + queries,
+        )
 
     def test_the_command_line_names_one_of_two_sessions(self) -> None:
         self.assertEqual(session.main(["switch", "elsewhere"]), 2)
         self.assertEqual(session.main([]), 2)
 
 
-class SelectStandIn(unittest.TestCase):
-    """steamos-session-select, run with its three commands replaced."""
+class SeatLock(Quiet):
+    def test_a_second_switch_waits_for_the_first_a_bounded_time(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "lock")
+            held = session.take_lock(1, path=path)
+            self.assertIsNotNone(held)
+            started = time.monotonic()
+            self.assertIsNone(session.take_lock(0.5, path=path), "not free: no lock")
+            self.assertGreaterEqual(time.monotonic() - started, 0.5)
+            os.close(held)
+            freed = session.take_lock(1, path=path)
+            self.assertIsNotNone(freed)
+            os.close(freed)
 
-    def run_select(self, *arguments: str) -> tuple[int, list[str], str]:
+    def test_a_worker_that_cannot_get_the_lock_ends_with_an_error_for_the_failure_handler(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "lock")
+            held = session.take_lock(1, path=path)
+            originals = (session.LOCK, session.LOCK_SECONDS)
+            session.LOCK, session.LOCK_SECONDS = path, 0.3
+            try:
+                self.assertEqual(session.main(["switch", "gaming"]), 1)
+                self.assertEqual(session.main(["recover"]), 1)
+            finally:
+                session.LOCK, session.LOCK_SECONDS = originals
+                os.close(held)
+
+
+class SelectStandIn(unittest.TestCase):
+    """steamos-session-select, run with its commands replaced."""
+
+    def run_select(
+        self, *arguments: str, desktop_active: bool = False
+    ) -> tuple[int, list[str], str]:
         with tempfile.TemporaryDirectory() as directory:
             bin_directory = Path(directory)
             log = bin_directory / "log"
-            for name in ("logger", "systemctl"):
+            for name in ("logger", "kernarium-desktop-return"):
                 program = bin_directory / name
                 program.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
                 program.chmod(0o755)
+            program = bin_directory / "systemctl"
+            program.write_text(
+                f'#!/bin/sh\necho "systemctl $*" >> "{log}"\n'
+                f'if [ "$1" = is-active ]; then exit {0 if desktop_active else 3}; fi\nexit 0\n'
+            )
+            program.chmod(0o755)
             result = subprocess.run(
                 ["/bin/sh", str(SELECT), *arguments],
                 capture_output=True,
@@ -242,6 +558,7 @@ class SelectStandIn(unittest.TestCase):
                 env={"PATH": f"{bin_directory}:/usr/bin:/bin"},
             )
             lines = log.read_text().splitlines() if log.exists() else []
+            lines = [line for line in lines if not line.startswith("systemctl is-active")]
             return result.returncode, lines, result.stderr
 
     def test_the_sessions_of_the_desktop_ask_for_the_desktop(self) -> None:
@@ -271,12 +588,286 @@ class SelectStandIn(unittest.TestCase):
                     lines[1], "systemctl start --no-block kernarium-session-switch@gaming.service"
                 )
 
+    def test_a_return_from_a_running_desktop_is_the_desktops_own_logout(self) -> None:
+        for arguments in (("gamescope",), ("gaming",), ()):
+            with self.subTest(arguments=arguments):
+                code, lines, _ = self.run_select(*arguments, desktop_active=True)
+                self.assertEqual(code, 0)
+                self.assertEqual(lines[1:], ["kernarium-desktop-return "])
+
+    def test_the_desktop_is_never_asked_for_while_it_runs_through_the_return(self) -> None:
+        code, lines, _ = self.run_select("plasma", desktop_active=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            lines[1:], ["systemctl start --no-block kernarium-session-switch@desktop.service"]
+        )
+
     def test_another_session_is_refused_and_logged(self) -> None:
         code, lines, error = self.run_select("sddm")
         self.assertEqual(code, 1)
         self.assertIn("unknown session", error)
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("logger "))
+
+
+class DesktopReturn(unittest.TestCase):
+    """kernarium-desktop-return, run with its commands replaced: the desktop's own logout, and only a desktop
+    that never answers is ended through the switch unit."""
+
+    COMMAND = OVERLAY / "usr/local/bin/kernarium-desktop-return"
+
+    def run_return(
+        self,
+        *,
+        logout: str = "ok",
+        installing: str = "no",
+        dialog: str = "continue",
+        asked_before: bool = False,
+        lock_held: bool = False,
+    ) -> tuple[int, list[str], bool]:
+        """`logout`: ok, unknown (no Plasma on the bus) or timeout (no reply); `installing`: no, lock or helper;
+        `dialog`: continue or cancel."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_directory = root / "bin"
+            runtime = root / "run"
+            bin_directory.mkdir()
+            runtime.mkdir()
+            log = root / "log"
+            answers = {
+                "ok": "exit 0",
+                "unknown": 'echo "Error org.freedesktop.DBus.Error.ServiceUnknown: no owner" >&2; exit 1',
+                "timeout": 'echo "Error org.freedesktop.DBus.Error.NoReply: did not receive a reply" >&2; exit 1',
+            }
+            stubs = {
+                "dbus-send": f'echo "dbus-send $*" >> "{log}"\n{answers[logout]}',
+                "kdialog": f'echo "kdialog $*" >> "{log}"\n'
+                + ("exit 0" if dialog == "continue" else "exit 1"),
+                "logger": f'echo "logger $*" >> "{log}"',
+                "systemctl": f'echo "systemctl $*" >> "{log}"',
+                "pgrep": "exit 0" if installing == "helper" else "exit 1",
+                "flock": "exit 1" if (installing == "lock" or lock_held) else "exit 0",
+                "sleep": f'echo "sleep $*" >> "{log}"',
+            }
+            for name, body in stubs.items():
+                program = bin_directory / name
+                program.write_text(f"#!/bin/sh\n{body}\n")
+                program.chmod(0o755)
+            if installing == "lock" or lock_held:
+                (runtime / "kernarium-bazaar.lock").touch()
+            if asked_before:
+                (runtime / "kernarium-logout-asked").touch()
+            result = subprocess.run(
+                ["/bin/sh", str(self.COMMAND)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env={
+                    "PATH": f"{bin_directory}:/usr/bin:/bin",
+                    "XDG_RUNTIME_DIR": str(runtime),
+                    "KERNARIUM_RETURN_TRIES": "3",
+                    "KERNARIUM_RETURN_PAUSE": "5",
+                },
+            )
+            lines = log.read_text().splitlines() if log.exists() else []
+            return result.returncode, lines, (runtime / "kernarium-logout-asked").exists()
+
+    def test_the_logout_is_asked_of_plasma_and_nothing_stops_the_desktop(self) -> None:
+        code, lines, asked = self.run_return()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("--dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout", lines[0])
+        self.assertTrue(asked)
+
+    def test_a_logout_that_is_answered_never_reaches_the_hard_path(self) -> None:
+        for kwargs in ({}, {"installing": "lock", "dialog": "continue"}):
+            with self.subTest(kwargs=kwargs):
+                _, lines, _ = self.run_return(**kwargs)
+                self.assertFalse([line for line in lines if line.startswith("systemctl")])
+
+    def test_an_install_in_progress_is_told_and_the_person_chooses(self) -> None:
+        for installing in ("lock", "helper"):
+            with self.subTest(installing=installing, choice="stay"):
+                code, lines, asked = self.run_return(installing=installing, dialog="cancel")
+                self.assertEqual(code, 0)
+                self.assertEqual(len(lines), 1, "the dialog and nothing else")
+                self.assertTrue(lines[0].startswith("kdialog "))
+                self.assertIn("Return anyway", lines[0])
+                self.assertIn("Stay on the desktop", lines[0])
+                self.assertFalse(asked)
+            with self.subTest(installing=installing, choice="return"):
+                code, lines, asked = self.run_return(installing=installing, dialog="continue")
+                self.assertEqual(code, 0)
+                self.assertTrue(lines[0].startswith("kdialog "))
+                self.assertIn("org.kde.Shutdown.logout", lines[1])
+                self.assertTrue(asked)
+
+    def test_no_install_means_no_question(self) -> None:
+        _, lines, _ = self.run_return(installing="no")
+        self.assertFalse([line for line in lines if line.startswith("kdialog")])
+
+    def test_a_desktop_that_does_not_answer_is_asked_a_bounded_number_of_times_and_then_ended(
+        self,
+    ) -> None:
+        code, lines, asked = self.run_return(logout="timeout")
+        self.assertEqual(code, 0)
+        self.assertEqual(len([line for line in lines if line.startswith("dbus-send")]), 3)
+        self.assertEqual(len([line for line in lines if line.startswith("sleep")]), 2)
+        self.assertEqual(
+            lines[-1], "systemctl start --no-block kernarium-session-switch@gaming.service"
+        )
+        self.assertFalse(asked)
+
+    def test_a_bus_without_plasma_is_ended_at_once(self) -> None:
+        _, lines, _ = self.run_return(logout="unknown")
+        self.assertEqual(len([line for line in lines if line.startswith("dbus-send")]), 1)
+        self.assertEqual(
+            lines[-1], "systemctl start --no-block kernarium-session-switch@gaming.service"
+        )
+
+    def test_a_question_to_save_that_may_be_open_is_never_answered_by_a_hard_stop(self) -> None:
+        # Plasma answered the first click and then a click that follows does not get a reply (a save dialog holds
+        # it): the person is still deciding, and nothing ends the desktop.
+        code, lines, _ = self.run_return(logout="timeout", asked_before=True)
+        self.assertEqual(code, 0)
+        self.assertFalse([line for line in lines if line.startswith("systemctl")])
+
+
+class PolkitRule(unittest.TestCase):
+    """The rule the image's polkit reads, evaluated by a JavaScript engine of the host."""
+
+    RULE = OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules"
+    STORE = (
+        "app-install",
+        "runtime-install",
+        "app-update",
+        "runtime-update",
+        "app-uninstall",
+        "runtime-uninstall",
+        "appstream-update",
+        "metadata-update",
+    )
+    OTHER_FLATPAK = (
+        "configure-remote",
+        "modify-repo",
+        "install-bundle",
+        "configure",
+        "update-remote",
+        "override-parental-controls",
+    )
+
+    @staticmethod
+    def engine() -> list[str] | None:
+        for candidate in (
+            shutil.which("node"),
+            "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc",
+            shutil.which("jsc"),
+        ):
+            if candidate and os.access(candidate, os.X_OK):
+                return [candidate]
+        return None
+
+    def evaluate(self, cases: list[dict]) -> list[str | None]:
+        engine = self.engine()
+        if engine is None:
+            self.skipTest("no JavaScript engine on this host")
+        script = (
+            "var rules = [];\n"
+            'var polkit = {addRule: function (rule) { rules.push(rule); }, Result: {YES: "yes", NO: "no"}};\n'
+            + self.RULE.read_text()
+            + f"\nvar cases = {json.dumps(cases)};\n"
+            + "var answers = cases.map(function (item) {\n"
+            + '    var subject = {"local": item.local, active: item.active, user: item.user,\n'
+            + "        isInGroup: function (group) { return item.groups.indexOf(group) >= 0; }};\n"
+            + "    for (var i = 0; i < rules.length; i++) {\n"
+            + "        var answer = rules[i]({id: item.action}, subject);\n"
+            + "        if (answer !== undefined && answer !== null) { return answer; }\n"
+            + "    }\n"
+            + "    return null;\n"
+            + "});\n"
+            + "var text = JSON.stringify(answers);\n"
+            + 'if (typeof print === "function") { print(text); } else { console.log(text); }\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rule.js"
+            path.write_text(script)
+            result = subprocess.run(
+                [*engine, str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    @staticmethod
+    def case(action, *, local=True, active=True, user="deck", groups=("wheel", "users")) -> dict:
+        return {
+            "action": action,
+            "local": local,
+            "active": active,
+            "user": user,
+            "groups": list(groups),
+        }
+
+    def test_the_active_local_session_of_a_wheel_user_is_granted_everything(self) -> None:
+        actions = [
+            "org.freedesktop.NetworkManager.settings.modify.system",
+            "org.freedesktop.udisks2.filesystem-mount",
+        ]
+        actions += [f"org.freedesktop.Flatpak.{name}" for name in self.STORE + self.OTHER_FLATPAK]
+        answers = self.evaluate([self.case(action) for action in actions])
+        self.assertEqual(set(answers), {"yes"})
+
+    def test_an_inactive_session_is_granted_nothing_but_the_stores_own_actions(self) -> None:
+        cases = [
+            self.case(f"org.freedesktop.Flatpak.{name}", active=False)
+            for name in self.OTHER_FLATPAK
+        ]
+        cases += [self.case("org.freedesktop.NetworkManager.settings.modify.system", active=False)]
+        self.assertEqual(set(self.evaluate(cases)), {None})
+
+    def test_a_subject_outside_every_session_gets_the_store_actions_and_no_other(self) -> None:
+        # What Flatpak asks for an app that Bazaar installs: no login session, the user of the image.
+        store = [
+            self.case(f"org.freedesktop.Flatpak.{name}", local=False, active=False)
+            for name in self.STORE
+        ]
+        other = [
+            self.case(f"org.freedesktop.Flatpak.{name}", local=False, active=False)
+            for name in self.OTHER_FLATPAK
+        ]
+        other += [
+            self.case(
+                "org.freedesktop.NetworkManager.settings.modify.system", local=False, active=False
+            )
+        ]
+        self.assertEqual(set(self.evaluate(store)), {"yes"})
+        self.assertEqual(set(self.evaluate(other)), {None})
+
+    def test_another_user_or_a_user_outside_the_wheel_group_is_granted_nothing(self) -> None:
+        cases = []
+        for name in (*self.STORE, *self.OTHER_FLATPAK):
+            action = f"org.freedesktop.Flatpak.{name}"
+            cases.append(
+                self.case(action, user="guest", groups=("wheel",), local=False, active=False)
+            )
+            cases.append(self.case(action, local=False, active=False, groups=("users",)))
+            cases.append(self.case(action, user="guest", groups=("users",)))
+            cases.append(self.case(action, user="guest", groups=("wheel",), active=False))
+        self.assertEqual(set(self.evaluate(cases)), {None})
+        # A foreign user's active local session is not the image's wheel user either.
+        self.assertEqual(
+            self.evaluate(
+                [self.case("org.freedesktop.Flatpak.app-install", user="guest", groups=("users",))]
+            ),
+            [None],
+        )
+
+    def test_the_rule_names_no_flatpak_action_by_prefix(self) -> None:
+        # No wheel-wide Flatpak rule: a store action is granted by its exact name.
+        self.assertNotIn("indexOf", self.RULE.read_text())
 
 
 class Units(unittest.TestCase):
@@ -286,7 +877,7 @@ class Units(unittest.TestCase):
         settings = unit_settings(UNITS / "kernarium-desktop.service")
         # Two different units: systemd does not propagate an exit status to one named by both.
         self.assertEqual(settings["OnSuccess"], ["kernarium-session-switch@gaming.service"])
-        self.assertEqual(settings["OnFailure"], ["steam-gaming.service"])
+        self.assertEqual(settings["OnFailure"], ["kernarium-session-recover.service"])
         self.assertEqual(settings["SuccessExitStatus"], ["143"])
         self.assertIn("steam-gaming.service", settings["Conflicts"][0].split())
         self.assertIn("getty@tty1.service", settings["Conflicts"][0].split())
@@ -326,19 +917,34 @@ class Units(unittest.TestCase):
         self.assertEqual(settings["ExecStart"], ["/usr/local/libexec/kernarium-session switch %i"])
         needed = session.ASK_SECONDS + session.STOP_SECONDS + session.START_SECONDS
         self.assertGreaterEqual(int(settings["TimeoutStartSec"][0]), needed)
-
-    def test_the_polkit_rule_answers_for_the_wheel_user_of_the_session_and_of_flatpak(self) -> None:
-        rule = (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
-        session_rule, _, flatpak_rule = rule.partition(
-            'action.id.indexOf("org.freedesktop.Flatpak.")'
+        self.assertGreaterEqual(
+            int(settings["TimeoutStartSec"][0]),
+            session.LOCK_SECONDS + session.TRANSACTION_SECONDS + session.RECOVERY_SECONDS,
         )
-        for condition in ('subject["local"]', "subject.active", 'subject.isInGroup("wheel")'):
-            self.assertIn(condition, session_rule)
-        # A Flatpak app is not in the login session, so its own install or appstream update is Flatpak's
-        # action of the wheel group alone, and nothing else is answered outside the session.
-        self.assertIn('=== 0 && subject.isInGroup("wheel")', flatpak_rule)
-        self.assertNotIn("subject.active", flatpak_rule)
-        self.assertEqual(rule.count("polkit.Result.YES"), 2)
+
+    def test_a_failed_switch_and_a_failed_desktop_have_the_one_failure_handler(self) -> None:
+        for name in ("kernarium-session-switch@.service", "kernarium-desktop.service"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    unit_settings(UNITS / name)["OnFailure"], ["kernarium-session-recover.service"]
+                )
+        recover = unit_settings(UNITS / "kernarium-session-recover.service")
+        self.assertEqual(recover["Type"], ["oneshot"])
+        self.assertEqual(recover["ExecStart"], ["/usr/local/libexec/kernarium-session recover"])
+        self.assertNotIn("OnFailure", recover, "the failure handler has none of its own")
+        self.assertNotIn("[Install]", (UNITS / "kernarium-session-recover.service").read_text())
+
+    def test_no_failure_handler_starts_a_session_by_itself(self) -> None:
+        # A unit that starts steam-gaming.service from an OnFailure would not wait for the other's lock, would
+        # start while the system shuts down, and would count a deliberate switch against the start limit.
+        for path in UNITS.glob("*.service"):
+            with self.subTest(path=path.name):
+                for value in unit_settings(path).get("OnFailure", []):
+                    self.assertNotIn("steam-gaming.service", value)
+                    self.assertNotIn("kernarium-desktop.service", value)
+
+    def test_the_polkit_rule_exists_and_is_in_the_overlay_only(self) -> None:
+        self.assertTrue((OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").is_file())
 
 
 class Launchers(unittest.TestCase):
@@ -401,14 +1007,29 @@ class DesktopSessionWatch(unittest.TestCase):
     """kernarium-desktop-session with the session and the process list replaced: it ends the desktop when the
     session manager is gone for good, and only then."""
 
-    def start(self, directory: Path, session: str, locale: str | None = None) -> subprocess.Popen:
+    def start(
+        self,
+        directory: Path,
+        session: str,
+        locale: str | None = None,
+        *,
+        marker: bool = True,
+        programs: dict[str, str] | None = None,
+        env: dict[str, str] | None = None,
+    ) -> subprocess.Popen:
         bin_directory = directory / "bin"
-        bin_directory.mkdir()
-        (directory / ".config").mkdir()
-        (directory / ".config/kernarium-desktop-launchers").write_text("")
-        programs = {
+        bin_directory.mkdir(exist_ok=True)
+        (directory / ".config").mkdir(exist_ok=True)
+        if marker:
+            (directory / ".config/kernarium-desktop-launchers").write_text("")
+        applications = directory / "applications"
+        applications.mkdir(exist_ok=True)
+        for launcher in ("kernarium-bazaar", "kernarium-return-to-gaming"):
+            (applications / f"{launcher}.desktop").write_text(f"[Desktop Entry]\nName={launcher}\n")
+        stubs = {
             "dbus-run-session": f"#!/bin/sh\n{session}\n",
-            "pgrep": '#!/bin/sh\n[ -e "$MANAGER" ]\n',
+            # The session manager is there while MANAGER is.
+            "pgrep": '#!/bin/sh\ncase "$*" in\n*ksmserver*) [ -e "$MANAGER" ] ;;\n*) exit 1 ;;\nesac\n',
             "flatpak": '#!/bin/sh\necho "flatpak $*" >> "$FLATPAK_LOG"\n',
             # The helper that reads the client's language: it answers `LOCALE`, or fails when that is "fail".
             "python3": (
@@ -418,8 +1039,19 @@ class DesktopSessionWatch(unittest.TestCase):
             ),
             # Plasma's own settings tool.
             "kwriteconfig6": '#!/bin/sh\necho "kwriteconfig6 $*" >> "$PYTHON_LOG"\n',
+            # logind: this session's own state, and the unlock request. The screen is locked while LOCKED is.
+            "loginctl": (
+                '#!/bin/sh\necho "loginctl $*" >> "$LOGIN_LOG"\n'
+                'case "$1" in\n'
+                "show-session)\n"
+                '    echo "User=${SESSION_USER:-$(id -u)}"\n'
+                '    if [ -e "$LOCKED" ]; then echo LockedHint=yes; else echo LockedHint=no; fi ;;\n'
+                'unlock-session) [ -e "$STUCK" ] || rm -f "$LOCKED" ;;\n'
+                "esac\n"
+            ),
+            **(programs or {}),
         }
-        for name, body in programs.items():
+        for name, body in stubs.items():
             (bin_directory / name).write_text(body)
             (bin_directory / name).chmod(0o755)
         process = subprocess.Popen(
@@ -430,17 +1062,27 @@ class DesktopSessionWatch(unittest.TestCase):
                 "PATH": f"{bin_directory}:/usr/bin:/bin",
                 "HOME": str(directory),
                 "KERNARIUM_DESKTOP_POLL": "0.05",
+                "KERNARIUM_APPLICATIONS": str(applications),
+                "XDG_SESSION_ID": "c3",
                 "MANAGER": str(directory / "manager"),
+                "LOCKED": str(directory / "locked"),
+                "STUCK": str(directory / "stuck"),
+                "LOGIN_LOG": str(directory / "login"),
                 "LOG": str(directory / "log"),
                 "FLATPAK_LOG": str(directory / "flatpak"),
                 "PYTHON_LOG": str(directory / "python"),
                 **({} if locale is None else {"LOCALE": locale}),
+                **(env or {}),
             },
         )
         self.addCleanup(process.stderr.close)
         return process
 
-    RUNNING = "trap 'echo terminated >> \"$LOG\"; exit 143' TERM\nwhile :; do sleep 0.05; done"
+    # The loop ends with the test's directory, so a session a failing test leaves behind does not run on.
+    RUNNING = (
+        "trap 'echo terminated >> \"$LOG\"; exit 143' TERM\n"
+        'while [ -d "$HOME" ]; do sleep 0.05; done'
+    )
 
     def test_a_session_whose_manager_is_gone_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -457,6 +1099,22 @@ class DesktopSessionWatch(unittest.TestCase):
             self.assertEqual((path / "log").read_text(), "terminated\n")
             self.assertEqual(process.returncode, 143)
             self.assertIn("session manager is gone", process.stderr.read())
+
+    def test_what_an_earlier_session_left_of_its_return_is_not_this_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            runtime = path / "run"
+            runtime.mkdir()
+            (runtime / "kernarium-logout-asked").write_text("")
+            (runtime / "kernarium-bazaar.lock").write_text("")
+            (path / "manager").write_text("")
+            process = self.start(path, self.RUNNING, env={"XDG_RUNTIME_DIR": str(runtime)})
+            try:
+                time.sleep(0.5)
+                self.assertFalse((runtime / "kernarium-logout-asked").exists())
+                self.assertTrue((runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own")
+            finally:
+                process.kill()
 
     def test_a_session_whose_manager_never_comes_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -569,48 +1227,274 @@ class DesktopSessionWatch(unittest.TestCase):
             self.assertEqual((path / "log").read_text(), "terminated\n")
             self.assertEqual(process.returncode, 143)
 
+    def launchers(self, path: Path) -> list[str]:
+        folder = path / "Desktop"
+        return sorted(entry.name for entry in folder.iterdir()) if folder.is_dir() else []
+
+    def run_to_the_end(self, path: Path, session: str = "exit 3", **keywords) -> subprocess.Popen:
+        (path / "manager").write_text("")
+        process = self.start(path, session, **keywords)
+        try:
+            process.wait(timeout=20)
+        finally:
+            process.kill()
+        return process
+
+    def test_the_first_start_places_both_launchers_and_then_the_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            process = self.run_to_the_end(path, marker=False)
+            self.assertEqual(process.returncode, 3)
+            self.assertEqual(
+                self.launchers(path),
+                ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
+            )
+            self.assertTrue((path / ".config/kernarium-desktop-launchers").exists())
+            self.assertTrue(os.access(path / "Desktop/kernarium-bazaar.desktop", os.X_OK))
+
+    def test_a_copy_that_failed_is_tried_again_at_the_next_start_and_the_session_runs_anyway(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            failing = {"install": '#!/bin/sh\necho install >> "$LOG"\nexit 1\n'}
+            process = self.run_to_the_end(path, marker=False, programs=failing)
+            self.assertEqual(process.returncode, 3, "the session started and ran")
+            self.assertFalse((path / ".config/kernarium-desktop-launchers").exists())
+            self.assertEqual(self.launchers(path), [], "no half copy under a real name")
+            self.assertIn("launchers were not placed", process.stderr.read())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            # First start: only the second launcher cannot be copied.
+            once = {
+                "install": (
+                    '#!/bin/sh\ncase "$*" in *return-to-gaming*) exit 1 ;; esac\n'
+                    'exec /usr/bin/install "$@"\n'
+                )
+            }
+            self.run_to_the_end(path, marker=False, programs=once)
+            self.assertFalse((path / ".config/kernarium-desktop-launchers").exists())
+            self.assertEqual(self.launchers(path), ["kernarium-bazaar.desktop"])
+            (path / "bin/install").unlink()
+            second = self.run_to_the_end(path, marker=False)
+            self.assertEqual(second.returncode, 3)
+            self.assertEqual(
+                self.launchers(path),
+                ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
+                "the missing one is placed at the next start",
+            )
+            self.assertTrue((path / ".config/kernarium-desktop-launchers").exists())
+
+    def test_a_desktop_folder_that_cannot_be_made_does_not_stop_the_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Desktop").write_text("not a folder")
+            process = self.run_to_the_end(path, 'echo ran >> "$LOG"', marker=False)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual((path / "log").read_text(), "ran\n")
+            self.assertFalse((path / ".config/kernarium-desktop-launchers").exists())
+
+    def test_a_launcher_that_is_there_is_never_replaced_and_a_deleted_one_stays_deleted(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Desktop").mkdir()
+            (path / "Desktop/kernarium-bazaar.desktop").write_text("mine\n")
+            self.run_to_the_end(path, marker=False)
+            self.assertEqual((path / "Desktop/kernarium-bazaar.desktop").read_text(), "mine\n")
+            self.assertTrue((path / "Desktop/kernarium-return-to-gaming.desktop").exists())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Desktop").mkdir()
+            self.run_to_the_end(path, marker=True)
+            self.assertEqual(self.launchers(path), [], "after the marker nothing is put back")
+
+    def locked_session(self, directory: Path, *, stuck: bool = False, env=None) -> subprocess.Popen:
+        (directory / "manager").write_text("")
+        (directory / "locked").write_text("")
+        if stuck:
+            (directory / "stuck").write_text("")
+        return self.start(directory, self.RUNNING, env=env)
+
+    def login_calls(self, path: Path) -> list[str]:
+        log = path / "login"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_a_screen_an_application_locked_is_unlocked_through_its_own_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            process = self.locked_session(path)
+            try:
+                deadline = time.monotonic() + 10
+                while (path / "locked").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse((path / "locked").exists(), "the lock was lifted")
+                self.assertIsNone(process.poll(), "the session goes on")
+                # An application asks again: that lock is lifted too.
+                (path / "locked").write_text("")
+                while (path / "locked").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse((path / "locked").exists(), "the repeated lock was lifted")
+                process.terminate()
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+            calls = self.login_calls(path)
+            self.assertIn("loginctl unlock-session c3", calls)
+            self.assertEqual(
+                [c for c in calls if c.startswith("loginctl unlock")].count(
+                    "loginctl unlock-session c3"
+                ),
+                2,
+            )
+            self.assertEqual(
+                [
+                    c
+                    for c in calls
+                    if not c.startswith(("loginctl show-session c3", "loginctl unlock-session c3"))
+                ],
+                [],
+                "only this session is asked about or unlocked",
+            )
+
+    def test_the_unlock_asks_for_its_own_validated_session_only(self) -> None:
+        for label, env in (
+            ("another user's session", {"SESSION_USER": "0"}),
+            ("no session", {"XDG_SESSION_ID": ""}),
+            ("an odd name", {"XDG_SESSION_ID": "c3;reboot"}),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                process = self.locked_session(path, env={**env, "KERNARIUM_LOCKED_LIMIT": "1000"})
+                try:
+                    time.sleep(0.6)
+                    self.assertIsNone(process.poll())
+                    process.terminate()
+                    process.wait(timeout=10)
+                finally:
+                    process.kill()
+                self.assertFalse([c for c in self.login_calls(path) if "unlock" in c], label)
+                self.assertTrue((path / "locked").exists())
+
+    def test_unlocking_is_bounded_and_a_screen_that_stays_locked_ends_the_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            process = self.locked_session(path, stuck=True)
+            try:
+                process.wait(timeout=20)
+            finally:
+                process.kill()
+            self.assertEqual(process.returncode, 143)
+            self.assertEqual((path / "log").read_text(), "terminated\n")
+            self.assertIn("screen stays locked", process.stderr.read())
+            unlocks = [c for c in self.login_calls(path) if c.startswith("loginctl unlock")]
+            self.assertEqual(len(unlocks), 5, "five tries for one lock, then none")
+
+    def test_a_lock_that_lifts_by_itself_does_not_count_against_the_next_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            process = self.locked_session(path, stuck=True, env={"KERNARIUM_LOCKED_LIMIT": "40"})
+            try:
+                time.sleep(0.4)
+                (path / "locked").unlink()
+                time.sleep(0.4)
+                (path / "locked").write_text("")
+                time.sleep(0.4)
+                self.assertIsNone(process.poll(), "a new lock starts counting again")
+                process.terminate()
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+
 
 class BazaarIcon(unittest.TestCase):
     """kernarium-bazaar with its commands replaced: which one runs, in which order, and what is said."""
 
     def run_bazaar(
-        self, *, installed: bool, network: bool, install_ok: bool, free_kb: int = 20_000_000
+        self,
+        *,
+        installed: bool,
+        network: bool,
+        install_ok: bool,
+        free_kb: int = 20_000_000,
+        mounted: bool = True,
+        bind_ok: bool = True,
+        holder: bool = False,
+        finished_by_holder: bool = False,
+        run_status: int = 0,
+        run_seconds: int = 0,
+        stale_lock: bool = False,
     ) -> tuple[int, list[str]]:
+        """`holder`: another click holds the install's lock; `finished_by_holder`: it has installed Bazaar by the
+        time the lock is free; `run_status` and `run_seconds`: how Bazaar itself ends and after how long."""
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             bin_directory = home / "bin"
             bin_directory.mkdir()
             log = home / "log"
+            clock = home / "clock"
+            clock.write_text("1000\n")
+            lock = home / "kernarium-bazaar.lock"
+            if stale_lock:
+                lock.touch()
+            # The fd 9 test: the store must run with the install's lock released.
+            info_ok = "0" if installed else "1"
             scripts = {
                 "flatpak": (
                     'echo "flatpak $*" >> "$LOG"\n'
                     'case "$1" in\n'
-                    f"    info) exit {0 if installed else 1} ;;\n"
+                    f'    info) echo seen >> "{home}/seen-info"; '
+                    f'[ "{int(finished_by_holder)}" = 1 ] && [ "$(wc -l < "{home}/seen-info")" -gt 2 ] && exit 0; '
+                    f"exit {info_ok} ;;\n"
                     f'    install) echo "Installing org.example"; echo "error: Failed to install: no space"; exit {0 if install_ok else 1} ;;\n'
+                    f'    run) if ( : >&9 ) 2>/dev/null; then echo "the lock is still held by the store" >> "$LOG"; fi\n'
+                    f'        echo $(( $(cat "{clock}") + {run_seconds} )) > "{clock}"; exit {run_status} ;;\n'
                     "esac\n"
                 ),
                 "curl": f'echo "curl $*" >> "$LOG"\nexit {0 if network else 6}\n',
                 "kdialog": 'echo "kdialog $*" >> "$LOG"\ncase "$*" in *--progressbar*) echo "org.kde.kdialog-1 /ProgressDialog" ;; esac\n',
                 "dbus-send": 'echo "dbus-send $*" >> "$LOG"\n',
-                "flock": "exit 0\n",
+                "mountpoint": f'echo "mountpoint $*" >> "$LOG"\nexit {0 if mounted else 1}\n',
+                "sudo": f'echo "sudo $*" >> "$LOG"\nexit {0 if bind_ok else 1}\n',
+                "date": f'cat "{clock}"\n',
                 "df": 'echo "df $*" >> "$LOG"\necho Avail\necho " $FREE_KB"\n',
             }
             for name, body in scripts.items():
                 program = bin_directory / name
                 program.write_text(f"#!/bin/sh\n{body}")
                 program.chmod(0o755)
-            result = subprocess.run(
-                ["/bin/sh", str(BAZAAR)],
-                capture_output=True,
-                text=True,
-                env={
-                    "PATH": f"{bin_directory}:/usr/bin:/bin",
-                    "HOME": str(home),
-                    "XDG_RUNTIME_DIR": str(home),
-                    "LOG": str(log),
-                    "FREE_KB": str(free_kb),
-                },
+            # The real thing: flock(2) on the descriptor the script opened, which a stub of exit 0 would never test.
+            flock = bin_directory / "flock"
+            flock.write_text(
+                f"#!{sys.executable}\nimport fcntl, sys\n"
+                "try:\n    fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                "except BlockingIOError:\n    sys.exit(1)\n"
             )
+            flock.chmod(0o755)
+            held = None
+            if holder:
+                import fcntl
+
+                held = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                fcntl.flock(held, fcntl.LOCK_EX)
+            try:
+                result = subprocess.run(
+                    ["/bin/sh", str(BAZAAR)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    env={
+                        "PATH": f"{bin_directory}:/usr/bin:/bin",
+                        "HOME": str(home),
+                        "XDG_RUNTIME_DIR": str(home),
+                        "LOG": str(log),
+                        "FREE_KB": str(free_kb),
+                    },
+                )
+            finally:
+                if held is not None:
+                    os.close(held)
             return result.returncode, log.read_text().splitlines() if log.exists() else []
 
     def test_an_installed_bazaar_just_starts(self) -> None:
@@ -652,10 +1536,97 @@ class BazaarIcon(unittest.TestCase):
         self.assertLess(lines.index(calls[0]), install)
         self.assertLess(install, lines.index(calls[1]))
 
-    def test_the_store_does_not_keep_the_lock_of_the_install(self) -> None:
-        text = BAZAAR.read_text()
-        self.assertIn('exec flatpak run "$app" 9>&-', text)
-        self.assertLess(text.index("flock -n 9"), text.index('exec flatpak run "$app" 9>&-'))
+    def test_the_store_runs_with_the_lock_of_the_install_released(self) -> None:
+        for installed in (True, False):
+            with self.subTest(installed=installed):
+                code, lines = self.run_bazaar(installed=installed, network=True, install_ok=True)
+                self.assertEqual(code, 0)
+                self.assertEqual(lines[-1], "flatpak run io.github.kolunmi.Bazaar")
+                self.assertNotIn("the lock is still held by the store", lines)
+
+    def test_a_second_click_while_the_first_installs_says_so_and_changes_nothing(self) -> None:
+        code, lines = self.run_bazaar(installed=False, network=True, install_ok=True, holder=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            any("--msgbox" in line and "already being installed" in line for line in lines), lines
+        )
+        self.assertFalse(
+            [
+                line
+                for line in lines
+                if line.startswith(("flatpak install", "flatpak run", "curl", "sudo"))
+            ]
+        )
+
+    def test_an_install_that_the_holder_of_the_lock_finished_is_not_installed_again(self) -> None:
+        # The first click's install ended between this click's check and its lock: the lock is free, and the
+        # recheck under it finds Bazaar installed.
+        code, lines = self.run_bazaar(
+            installed=False, network=True, install_ok=True, finished_by_holder=True
+        )
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len([line for line in lines if line.startswith("flatpak info")]), 3)
+        self.assertFalse([line for line in lines if line.startswith(("flatpak install", "curl"))])
+        self.assertEqual(lines[-1], "flatpak run io.github.kolunmi.Bazaar")
+
+    def test_the_click_after_an_install_that_was_ended_installs_again(self) -> None:
+        # An ended install leaves its lock file and no lock: the kernel released it.
+        code, lines = self.run_bazaar(
+            installed=False, network=True, install_ok=True, stale_lock=True
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(any(line.startswith("flatpak install") for line in lines))
+        self.assertEqual(lines[-1], "flatpak run io.github.kolunmi.Bazaar")
+
+    def test_a_store_that_does_not_start_says_so(self) -> None:
+        code, lines = self.run_bazaar(
+            installed=True, network=True, install_ok=True, run_status=1, run_seconds=2
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("--error" in line and "could not be started" in line for line in lines), lines
+        )
+
+    def test_a_store_that_ran_and_ended_badly_later_is_not_reported(self) -> None:
+        code, lines = self.run_bazaar(
+            installed=True, network=True, install_ok=True, run_status=1, run_seconds=300
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse([line for line in lines if line.startswith("kdialog")])
+
+    def test_a_store_that_ends_well_is_not_reported(self) -> None:
+        code, lines = self.run_bazaar(installed=True, network=True, install_ok=True, run_seconds=1)
+        self.assertEqual(code, 0)
+        self.assertFalse([line for line in lines if line.startswith("kdialog")])
+
+    def test_the_stores_disk_is_bound_when_the_start_could_not_and_there_is_room_now(self) -> None:
+        code, lines = self.run_bazaar(installed=False, network=True, install_ok=True, mounted=False)
+        self.assertEqual(code, 0)
+        sudo = next(i for i, line in enumerate(lines) if line.startswith("sudo"))
+        self.assertEqual(
+            lines[sudo],
+            "sudo -n python3 -B /usr/local/libexec/kernarium-storage.py --bind-flatpak",
+        )
+        install = next(i for i, line in enumerate(lines) if line.startswith("flatpak install"))
+        self.assertLess(sudo, install)
+
+    def test_with_no_room_for_the_stores_disk_nothing_is_installed_into_the_image(self) -> None:
+        code, lines = self.run_bazaar(
+            installed=False, network=True, install_ok=True, mounted=False, bind_ok=False
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any(
+                "--error" in line and "the disk is full" in line and "Free some space" in line
+                for line in lines
+            ),
+            lines,
+        )
+        self.assertFalse([line for line in lines if line.startswith(("flatpak install", "curl"))])
+
+    def test_a_bound_store_is_not_bound_again(self) -> None:
+        _, lines = self.run_bazaar(installed=False, network=True, install_ok=True, mounted=True)
+        self.assertFalse([line for line in lines if line.startswith("sudo")])
 
     def test_without_a_network_it_says_so_and_installs_nothing(self) -> None:
         code, lines = self.run_bazaar(installed=False, network=False, install_ok=True)

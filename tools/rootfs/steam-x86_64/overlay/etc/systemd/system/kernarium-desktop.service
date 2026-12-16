@@ -2,7 +2,8 @@
 # The Plasma desktop session. Nothing enables it: it runs only after someone asks for it
 # (kernarium-session-switch@desktop.service, started by steamos-session-select), and it never
 # runs together with the gaming session, which owns the same seat and screen. However it ends,
-# Steam's session is started, so the screen is never left black.
+# Steam's session is started (a logout through Plasma ends it successfully; a failure goes through
+# the one failure handler), so the screen is never left black.
 [Unit]
 Description=Plasma desktop session
 After=systemd-user-sessions.service network.target
@@ -10,7 +11,7 @@ Wants=network.target
 RequiresMountsFor=/home /var
 Conflicts=getty@tty1.service steam-gaming.service
 OnSuccess=kernarium-session-switch@gaming.service
-OnFailure=steam-gaming.service
+OnFailure=kernarium-session-recover.service
 
 [Service]
 User=deck

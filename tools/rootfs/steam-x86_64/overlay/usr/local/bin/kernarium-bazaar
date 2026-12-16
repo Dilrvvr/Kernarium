@@ -10,14 +10,38 @@ installed()
 {
     flatpak info --system "$app" >/dev/null 2>&1 || flatpak info --user "$app" >/dev/null 2>&1
 }
+# The store runs with the install's lock released. A store that ends badly at once did not start, and the
+# window says so; one that ran for a while and ended is the person's to start again.
+launch()
+{
+    exec 9>&-
+    started=$(date +%s)
+    flatpak run "$app"
+    status=$?
+    if [ "$status" -ne 0 ] && [ $(($(date +%s) - started)) -lt 20 ]; then
+        kdialog --title Bazaar --error "Bazaar could not be started. Click the icon to try again."
+    fi
+    exit "$status"
+}
 if installed; then
-    exec flatpak run "$app"
+    launch
 fi
-# A second click while the first installs says so and does nothing else.
+# A second click while the first installs says so and does nothing else. The lock is the kernel's, so
+# an install that was ended (the session, the power) leaves none behind, and the next click installs again.
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/kernarium-bazaar.lock"
 if ! flock -n 9; then
     kdialog --title Bazaar --msgbox "Bazaar is already being installed."
     exit 0
+fi
+# The click that held the lock before this one may have finished the install.
+if installed; then
+    launch
+fi
+# The system's Flatpak store is on the data disk, bound by the start when it had room. When it had not, it
+# is bound now if the person made room since, and otherwise nothing is installed into the image's read-only copy.
+if ! mountpoint -q /var/lib/flatpak && ! sudo -n python3 -B /usr/local/libexec/kernarium-storage.py --bind-flatpak >/dev/null 2>&1; then
+    kdialog --title Bazaar --error "Bazaar cannot be installed: the disk is full. Free some space and click the icon again."
+    exit 1
 fi
 # Any answer from Flathub is a network; no answer is none.
 if ! curl --silent --output /dev/null --max-time 10 https://dl.flathub.org/; then
@@ -54,5 +78,4 @@ if [ "$result" -ne 0 ]; then
     kdialog --title Bazaar --error "Bazaar could not be installed. ${reason:-Try again later.}"
     exit 1
 fi
-# The lock is the install's, not the store's.
-exec flatpak run "$app" 9>&-
+launch

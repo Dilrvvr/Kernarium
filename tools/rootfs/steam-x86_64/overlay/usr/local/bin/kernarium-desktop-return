@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# "Return to Gaming Mode" on the desktop: Plasma's own logout. The applications may ask to save, the person may
+# cancel and the desktop then stays; when the logout is done the desktop service ends and its OnSuccess path
+# starts Steam. Nothing here stops the desktop. Only a desktop that never answers is ended through the switch
+# unit, after a bounded wait, and not when an earlier request of this session was answered (a question to save
+# may be open).
+set -u
+runtime=${XDG_RUNTIME_DIR:-/tmp}
+asked="$runtime/kernarium-logout-asked"
+tries=${KERNARIUM_RETURN_TRIES:-3}
+pause=${KERNARIUM_RETURN_PAUSE:-5}
+
+# A Flatpak transaction (the store's, or a command's) runs a helper process while it writes, and Bazaar's own
+# install holds a lock for its whole length.
+installing() {
+    lock="$runtime/kernarium-bazaar.lock"
+    if [ -e "$lock" ] && ! flock -n "$lock" true; then
+        return 0
+    fi
+    pgrep -x revokefs-fuse >/dev/null 2>&1
+}
+if installing; then
+    if ! kdialog --title "Return to Gaming Mode" --warningcontinuecancel \
+        "An app is still being installed. Returning now stops the installation; click the app's icon again later to finish it." \
+        --continue-label "Return anyway" --cancel-label "Stay on the desktop"; then
+        exit 0
+    fi
+fi
+
+attempt=0
+while [ "$attempt" -lt "$tries" ]; do
+    attempt=$((attempt + 1))
+    if answer=$(dbus-send --session --print-reply --reply-timeout=15000 --dest=org.kde.Shutdown /Shutdown \
+        org.kde.Shutdown.logout 2>&1 >/dev/null); then
+        : > "$asked"
+        exit 0
+    fi
+    case $answer in
+    # Nobody on this bus to ask: this is not the desktop's session, or its Plasma is gone.
+    *ServiceUnknown* | *"Failed to open connection"*) break ;;
+    esac
+    [ "$attempt" -lt "$tries" ] && sleep "$pause"
+done
+if [ -e "$asked" ]; then
+    # Plasma answered an earlier request of this session, and a question to save may still be open.
+    exit 0
+fi
+logger -t kernarium-desktop-return -- "the desktop does not answer a logout; ending it"
+exec systemctl start --no-block kernarium-session-switch@gaming.service

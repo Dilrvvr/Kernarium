@@ -416,21 +416,33 @@ Every image carries KDE Plasma, Flatpak and the fonts of Steam's languages
 (`packages/desktop.txt`, `packages/fonts.txt`). Nothing starts them with the
 system. The desktop is `kernarium-desktop.service`, which nothing enables:
 Steam's "Switch to Desktop" calls `steamos-session-select`, which starts
-`kernarium-session-switch@desktop.service`, and the desktop's "Return to Gaming
-Mode" starts the `gaming` one. `kernarium-session` ends the session that has
-the seat, waits until none of its processes is left and starts the other, so the
-Gamescope and KWin sessions never run together. The desktop service hands the
-seat back to `steam-gaming.service` however it ends, and a desktop that does not
-start leaves Steam running. A desktop whose session manager is gone (KWin
-restarts itself, the shell does not) is ended, so the screen is never left
-black. The desktop service drops `CAP_WAKE_ALARM` from its bounding set,
-which logind gives a session and Flatpak's bubblewrap refuses. The records the app reads are Steam's: they say
-nothing while the desktop runs.
+`kernarium-session-switch@desktop.service`. The desktop's "Return to Gaming
+Mode" is Plasma's own logout (`kernarium-desktop-return`): applications may ask
+to save, the person may cancel and the desktop stays, and when the session ends
+the desktop service's success path starts Steam. A running Flatpak or Bazaar
+install is named first, and the person chooses to stay or to return; only a
+desktop that never answers is ended through the switch unit. `kernarium-session`
+ends the session that has the seat, waits until none of its processes is left
+(twice, before it gives up) and starts the other, under one lock and one bound,
+so the Gamescope and KWin sessions never run together. A switch that ends in
+the middle, a worker that is killed and a desktop that fails are answered by
+the one failure handler, `kernarium-session-recover.service`: unless a session
+runs or is starting, or the system shuts down, it starts Steam, else the
+desktop, and says on the console when neither starts. A deliberate switch
+resets the start limit of the unit it starts, so no number of returns is a
+crash loop. A desktop whose session manager is gone (KWin restarts itself, the
+shell does not) is ended, so the screen is never left black. An application
+that locks the person's own session is answered by the desktop's wrapper, which
+unlocks it a bounded number of times (the account has no password); a session
+that stays locked is ended. The desktop service drops `CAP_WAKE_ALARM` from its
+bounding set, which logind gives a session and Flatpak's bubblewrap refuses. The
+records the app reads are Steam's: they say nothing while the desktop runs.
 
 The root is read-only, so Plasma, Flatpak and AppImage keep their data in the
 home and in `/var/lib/flatpak`, both on the data disk. polkit answers every
-authorisation of the local session's wheel user, and every Flatpak one of the
-wheel group, because a Flatpak app runs outside the login session. No prompt
+authorisation of an active local session's wheel user and, outside a session,
+only the store's own Flatpak install, update, uninstall and appstream actions
+for the image's account. No prompt
 waits for a password; the lock screen, the wallet, file indexing, dimming and
 suspend are off (`/etc/xdg`), and neither a menu nor a shortcut offers the lock
 screen, which an account without a password cannot leave again. There is no
