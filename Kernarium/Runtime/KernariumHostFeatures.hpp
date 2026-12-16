@@ -30,12 +30,18 @@ struct Feature {
     std::string_view argumentValue;
 };
 
+/* Android reads one hardware SKU, so the features that select a SKU share the
+ * one argument: its value is their values in table order joined by '_'
+ * ("haptics", "biometric", "haptics_biometric"), and the ODM axis of the image
+ * has a manifest for each. Every other argument belongs to one feature. */
+inline constexpr std::string_view skuPrefix =
+    "androidboot.product.hardware.sku=";
+
 inline constexpr Feature features[] = {
     /* Android's per-SKU manifest of the ODM axis declares the vibrator HAL
      * only for this SKU, so a device without haptics runs no HAL and finds no
      * vibrator. */
-    {"haptics", KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS,
-     "androidboot.product.hardware.sku=", "haptics"},
+    {"haptics", KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS, skuPrefix, "haptics"},
     /* The guest's motion sub-HAL lists its device-orientation sensor only when
      * ro.boot.kernarium.orientation is true, because Android's window manager
      * follows such a sensor instead of judging the accelerometer and so must
@@ -60,6 +66,12 @@ inline constexpr Feature features[] = {
      * bit unset) runs an Android that opens no clipboard connection. */
     {"clipboard", KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD,
      "androidboot.kernarium.clipboard=", "1"},
+    /* The guest's fingerprint sensor (its HAL, its KeyMint service and the
+     * fingerprint settings) exists only for a SKU with "biometric" in it, and
+     * the sensor asks the application's own Face ID or Touch ID over vsock
+     * port 706 for every enrolment and scan. */
+    {"biometric", KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC, skuPrefix,
+     "biometric"},
 };
 
 [[nodiscard]] constexpr bool singleBit(std::uint32_t value) noexcept
@@ -68,9 +80,10 @@ inline constexpr Feature features[] = {
 }
 
 /* Whether every row of `table` has a bit of its own, exactly one bit wide, and
- * a name and a kernel argument prefix no other row has: a bit shared by two
- * features would turn one into the other, and one argument written twice would
- * leave the guest the last. */
+ * a name and a kernel argument prefix no other row has (but for the SKU's,
+ * which rows share and the arguments compose): a bit shared by two features
+ * would turn one into the other, and one argument written twice would leave the
+ * guest the last. A value that joins into the SKU has no '_' of its own. */
 [[nodiscard]] constexpr bool distinctRows(std::span<const Feature> table) noexcept
 {
     for (std::size_t row = 0; row < table.size(); ++row) {
@@ -79,10 +92,14 @@ inline constexpr Feature features[] = {
             !feature.argumentPrefix.ends_with('=') ||
             feature.argumentValue.empty())
             return false;
+        if (feature.argumentPrefix == skuPrefix &&
+            feature.argumentValue.find('_') != std::string_view::npos)
+            return false;
         for (std::size_t earlier = 0; earlier < row; ++earlier) {
             if (table[earlier].bit == feature.bit ||
                 table[earlier].name == feature.name ||
-                table[earlier].argumentPrefix == feature.argumentPrefix)
+                (table[earlier].argumentPrefix == feature.argumentPrefix &&
+                 feature.argumentPrefix != skuPrefix))
                 return false;
         }
     }
@@ -110,28 +127,98 @@ static_assert(distinctRows(features),
 }
 
 /* The kernel arguments for the bits of `requested` that `table` names, in
- * table order. */
+ * table order; the SKU's is one argument, where the first of its features
+ * stands, with the values of all of them. */
 [[nodiscard]] inline std::vector<std::string> kernelArguments(
     std::uint32_t requested, std::span<const Feature> table = features)
 {
     std::vector<std::string> arguments;
+    std::size_t skuAt = arguments.max_size();
     for (const Feature& feature : table) {
-        if ((requested & feature.bit) != 0)
-            arguments.push_back(
-                std::string {feature.argumentPrefix} +
-                std::string {feature.argumentValue});
+        if ((requested & feature.bit) == 0)
+            continue;
+        if (feature.argumentPrefix == skuPrefix) {
+            if (skuAt == arguments.max_size()) {
+                skuAt = arguments.size();
+                arguments.push_back(
+                    std::string {skuPrefix} +
+                    std::string {feature.argumentValue});
+            } else {
+                arguments[skuAt] += '_';
+                arguments[skuAt] += feature.argumentValue;
+            }
+            continue;
+        }
+        arguments.push_back(
+            std::string {feature.argumentPrefix} +
+            std::string {feature.argumentValue});
     }
     return arguments;
 }
 
-/* Every prefix the table's arguments start with: the launcher prefixes a
- * release's command-line file may not carry. */
+/* The bits a boot carries, of the bits the run requested. A run asks for the
+ * sensor once and every boot of it is told the ramdisk it actually has:
+ * Android's recovery has no fingerprint sensor, and the normal boot a person
+ * reboots into from it has the one the run asked for. */
+[[nodiscard]] constexpr std::uint32_t forBoot(
+    std::uint32_t requested, bool recovery) noexcept
+{
+    return recovery ? requested & ~KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC
+                    : requested;
+}
+
+/* The command line of a boot, for a launcher that forwards the SKU argument as
+ * its run was given it (the macOS launcher): the SKU carries only the features
+ * `forBoot` leaves the boot, so a recovery boot is never told the sensor
+ * whatever the run's argument says. A SKU left with no value is no argument,
+ * and a value that no row names stays. */
+[[nodiscard]] inline std::vector<std::string> argumentsForBoot(
+    std::vector<std::string> arguments, bool recovery, std::span<const Feature> table = features) {
+    const std::uint32_t carried = forBoot(knownBits(table), recovery);
+    std::vector<std::string> command;
+    for (std::string& argument : arguments) {
+        if (!argument.starts_with(skuPrefix)) {
+            command.push_back(std::move(argument));
+            continue;
+        }
+        std::string kept;
+        std::string_view values = std::string_view{argument}.substr(skuPrefix.size());
+        for (bool more = true; more;) {
+            const std::size_t end = values.find('_');
+            more = end != std::string_view::npos;
+            const std::string_view value = values.substr(0, end);
+            bool left = false;
+            for (const Feature& feature : table)
+                left = left ||
+                    (feature.argumentPrefix == skuPrefix && feature.argumentValue == value &&
+                        (carried & feature.bit) == 0);
+            if (!left) {
+                if (!kept.empty())
+                    kept += '_';
+                kept += value;
+            }
+            if (more)
+                values.remove_prefix(end + 1);
+        }
+        if (!kept.empty())
+            command.push_back(std::string{skuPrefix} + kept);
+    }
+    return command;
+}
+
+/* Every prefix the table's arguments start with, each once: the launcher
+ * prefixes a release's command-line file may not carry. */
 [[nodiscard]] inline std::vector<std::string_view> launcherPrefixes(
     std::span<const Feature> table = features)
 {
     std::vector<std::string_view> prefixes;
-    for (const Feature& feature : table)
-        prefixes.push_back(feature.argumentPrefix);
+    for (const Feature& feature : table) {
+        bool seen = false;
+        for (const std::string_view prefix : prefixes)
+            seen = seen || prefix == feature.argumentPrefix;
+        if (!seen)
+            prefixes.push_back(feature.argumentPrefix);
+    }
     return prefixes;
 }
 

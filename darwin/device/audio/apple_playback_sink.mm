@@ -401,13 +401,17 @@ enum class EngineStart : std::uint8_t {
 };
 
 /* Starts the engine of `output` with the session active. An engine that is to
- * be replaced (`stale`, or its output node has no route) is stopped and
- * dropped, and one made now takes its place; so is one that will not start
- * though it had a route, once. `output` must hold the only references to the
- * old pair, or the old engine outlives its replacement. `replaced` is set when
- * `output` holds a fresh pair for the caller to adopt, and `epoch` is bumped
- * before the old player goes, so that the completion handlers of the buffers
- * it holds stand down. An engine whose output has no route is never started:
+ * be replaced (`stale`, its output node has no route, or it was made with
+ * none and is not connected) is stopped and dropped, and one made now takes
+ * its place; so is one that will not start though it had a route, once,
+ * whether or not it is a fresh one. A planned replacement (the engine it
+ * replaces had a route) whose engine has none is followed by one more at
+ * once, before the wait for the route: the route of a fresh engine can be
+ * late. `output` must hold the only references to the old pair, or the old
+ * engine outlives its replacement. `replaced` is set when `output` holds a
+ * fresh pair for the caller to adopt, and `epoch` is bumped before the old
+ * player goes, so that the completion handlers of the buffers it holds stand
+ * down. An engine whose output has no route is never started:
  * starting it fails and teaches nothing. It runs on the device thread and on
  * the thread that takes the session back, and touches nothing of the sink. */
 [[nodiscard]] EngineStart startEngine(Output& output, AVAudioFormat* format,
@@ -416,8 +420,13 @@ enum class EngineStart : std::uint8_t {
 {
     @try {
         NSError* error = nil;
+        bool retried = false;
         for (;;) {
-            if (mustReplaceEngine(stale, outputRouteUp(output.engine))) {
+            const bool routed = outputRouteUp(output.engine);
+            // A fresh engine whose route was late was left unconnected, and
+            // whatever its output reports now it is replaced, not started.
+            if (mustReplaceEngine(stale, routed) || !output.connected) {
+                const bool planned = stale && routed;
                 epoch.fetch_add(1, std::memory_order_acq_rel);
                 if (output.observer != nil) {
                     [[NSNotificationCenter defaultCenter]
@@ -432,8 +441,12 @@ enum class EngineStart : std::uint8_t {
                 output = makeOutput(format, notifications);
                 replaced = true;
                 stale = false;
-                if (!outputRouteUp(output.engine))
-                    return EngineStart::noRoute;
+                if (!outputRouteUp(output.engine)) {
+                    if (!planned)
+                        return EngineStart::noRoute;
+                    // The next one is not planned: its old engine has no route.
+                    continue;
+                }
                 if (!output.connected)
                     return EngineStart::failed;
             }
@@ -444,8 +457,9 @@ enum class EngineStart : std::uint8_t {
                 return EngineStart::running;
             if (!outputRouteUp(output.engine))
                 return EngineStart::noRoute;
-            if (replaced)
+            if (retried)
                 return EngineStart::failed;
+            retried = true;
             stale = true;
         }
     } @catch (NSException*) {
@@ -657,6 +671,12 @@ public:
 #if TARGET_OS_IPHONE
             endStreamMute();
 #endif
+            // The engine of a stream that is set up again is replaced at the
+            // next start, with the session the start takes; nothing is made
+            // here. A failed set up below leaves the mark.
+            if (replaceEngineWhenSetUpAgain(TARGET_OS_IPHONE != 0, configured_,
+                    effective_ == BackgroundMode::front))
+                health_.invalidate();
             configured_ = false;
             prepared_ = false;
             running_ = false;
@@ -1170,6 +1190,7 @@ public:
 #if TARGET_OS_IPHONE
             serviceHeldStart();
             muteIfStillInterrupted();
+            askAgainInFront();
             // A resumption in flight owns the engine: a configuration change
             // it provokes is acted on once it has ended.
             const bool settled = resumption_ == nullptr;
@@ -1218,7 +1239,7 @@ public:
                 // replaced when the output starts, not prepared again.
                 health_.configurationChanged(
                     engineChanged, claim_.good(), outputRouteUp(engine_));
-                if (!health_.stale())
+                if (mayPrepareEngine(health_.stale(), retryWaiting(), claim_.good()))
                     [engine_ prepare];
                 // A stream that stopped for good after a failure stays
                 // failed, so that no period is held for a player that does
@@ -1740,8 +1761,9 @@ private:
     // Starts taking the session back, unless that is already under way. An
     // attempt the system did not advise (`unadvised`: the poll's, or the end
     // of an interruption with no advice to resume) of a stream with the
-    // cushion's sound looks again whether another app plays, immediately
-    // before the session is taken (mayActivate). `keepsQueue` starts the
+    // cushion's sound, or of the wait that pays a debt (guardsActivation),
+    // looks again whether another app plays, immediately before the session
+    // is taken (mayActivate). `keepsQueue` starts the
     // engine only, for media the host held (beginHeldStart).
     void beginResume(bool unadvised = false, bool keepsQueue = false)
     {
@@ -2352,11 +2374,12 @@ private:
                     return;
                 }
                 // The session is taken already, so another app that plays now
-                // is a reason to stay muted, not to play over it: only for a
-                // stream that waits with the cushion's sound.
+                // is a reason to stay muted, not to play over it: for a
+                // stream that waits with the cushion's sound, and for the
+                // wait that pays a debt, whatever the stream.
                 const bool otherAudio = outcome == Resumption::Outcome::ready &&
-                    cushionStream() && routeWait_.waiting() &&
-                    session::otherAudioPlaying();
+                    guardsActivation(cushionStream(), routeWait_.retrying()) &&
+                    routeWait_.waiting() && session::otherAudioPlaying();
                 switch (handback(
                     outcome, interruptedSince, changedSince, otherAudio)) {
                 case HandbackAction::play:
@@ -2404,7 +2427,7 @@ private:
             // plays: either way it is no longer owed.
             routeWait_.attempted();
             if (action == PollAction::attempt)
-                beginResume(cushionStream());
+                beginResume(guardsActivation(cushionStream(), routeWait_.retrying()));
         }
         armMute();
     }
@@ -2422,6 +2445,7 @@ private:
             : cause == WaitCause::restart
             ? "the output did not restart in time"
             : "the audio session would not activate";
+        const bool wasBehind = routeWait_.wasBehind();
         const ExpiryAction end = expiryAction();
         if (end.sayFailure)
             restartFailed(reason);
@@ -2431,12 +2455,36 @@ private:
             abortPending();
         if (end.releaseSession)
             claim_.release();
-        if (end.sayFailure)
+        if (end.sayFailure) {
             fault(reason);
+            // A wait that ran out behind the screen is asked again once the
+            // app is in front (FrontRetry); the turn that finds it so may be
+            // this one's successor.
+            frontRetry_.failed(wasBehind, cause);
+            if (wasBehind)
+                wake_->notify();
+        }
         if (!end.keepRunning)
             running_ = false;
         if (end.endWait)
             endMute();
+    }
+
+    /* The output that a wait behind the screen gave up on is asked for again,
+     * once, in front (FrontRetry): the stream waits for it afresh, with a full
+     * limit and the first ask at once, and the poll that asks declines while
+     * another app plays, so the sound is never taken from one. */
+    void askAgainInFront()
+    {
+        if (!frontRetry_.due(effective_ == BackgroundMode::front, running_,
+                faulted_,
+                muted_ || interrupted_ || resumption_ != nullptr))
+            return;
+        say("Audio output: the app is in front again, asking for the output "
+            "once more\n");
+        (void)waitForOutput(frontRetry_.cause(), true);
+        nextHintPoll_ = Clock::now();
+        armMute();
     }
 
     // Wakes the device thread when the next period or the next poll is due.
@@ -2775,6 +2823,15 @@ private:
         }
     }
 
+    // The wait that pays a debt (FrontRetry) is under way.
+    [[nodiscard]] bool retryWaiting() const noexcept {
+#if TARGET_OS_IPHONE
+        return routeWait_.retrying();
+#else
+        return false;
+#endif
+    }
+
     // The periods the sink holds are a clock's, not the player's.
     [[nodiscard]] bool mutedNow() const noexcept
     {
@@ -2792,11 +2849,10 @@ private:
      * mute to wait in, and a route that returns there announces itself as a
      * change of the engine's configuration; false says to report the
      * failure. */
-    [[nodiscard]] bool waitForOutput(WaitCause cause)
-    {
+    [[nodiscard]] bool waitForOutput(WaitCause cause, bool retry = false) {
 #if TARGET_OS_IPHONE
         const bool said = routeWait_.waiting() && routeWait_.cause() == cause;
-        routeWait_.begin(Clock::now(), cause);
+        routeWait_.begin(Clock::now(), cause, effective_ != BackgroundMode::front, retry);
         faulted_ = false;
         const char* const line = cause == WaitCause::route
             ? "Audio muted: the output route is not available\n"
@@ -2817,6 +2873,7 @@ private:
         return true;
 #else
         (void)cause;
+        (void)retry;
         return false;
 #endif
     }
@@ -2872,6 +2929,9 @@ private:
     void fault(const char* reason) noexcept
     {
         faulted_ = true;
+#if TARGET_OS_IPHONE
+        frontRetry_.cleared();
+#endif
         const auto now = std::chrono::steady_clock::now();
         if (faultLogged_ != std::chrono::steady_clock::time_point {} &&
             now - faultLogged_ < std::chrono::seconds(10))
@@ -2920,6 +2980,9 @@ private:
             const auto hold = background_ ? background_->hold()
                                           : AudioBackground::Hold {};
             effective_ = hold.on ? BackgroundMode::paused : word.mode;
+#if TARGET_OS_IPHONE
+            routeWait_.noticed(effective_ == BackgroundMode::front);
+#endif
             ackGeneration_ = hold.on ? hold.generation : 0;
             mediaPaused_ = background_ && background_->mediaPaused();
 #if TARGET_OS_IPHONE
@@ -3548,6 +3611,8 @@ private:
     MuteClock muteClock_;
     // The output has no route and the stream plays muted until it returns.
     RouteWait routeWait_;
+    // A wait that ran out behind the screen is asked again in front.
+    FrontRetry frontRetry_;
     // The session and engine being taken back on another thread, if any.
     std::shared_ptr<Resumption> resumption_;
     // The engine is paused, or not started, behind media the host holds, and

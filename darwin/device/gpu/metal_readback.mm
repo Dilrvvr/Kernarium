@@ -135,9 +135,24 @@ readbackFormat(MTLPixelFormat format) noexcept
     case MTLPixelFormatRGBA8Unorm:
     case MTLPixelFormatRGBA8Unorm_sRGB:
         return protocol::GpuFormat::r8g8b8a8Unorm;
+    /* A frame of ten bits is read as the words it is, the private A2
+     * layout, and rounded to 8 bits once by whoever takes it (the VNC
+     * display's framebuffer, the capture's writer). */
+    case MTLPixelFormatRGB10A2Unorm:
+    case MTLPixelFormatBGR10A2Unorm:
+        return static_cast<protocol::GpuFormat>(
+            protocol::gpuFormatUmlR10G10B10A2);
     default:
         return std::nullopt;
     }
+}
+
+/* Whether a copy of the texture's bytes is the private A2 layout: a
+ * BGR10A2Unorm texture holds blue in the low bits, so it is drawn (into
+ * RGB10A2Unorm) rather than copied. */
+[[nodiscard]] bool copiesAsReadbackFormat(MTLPixelFormat format) noexcept
+{
+    return format != MTLPixelFormatBGR10A2Unorm;
 }
 
 /* The drawn image keeps the source's encoding: an sRGB texture is sampled in
@@ -145,6 +160,8 @@ readbackFormat(MTLPixelFormat format) noexcept
  * copied one. */
 [[nodiscard]] MTLPixelFormat drawnFormat(MTLPixelFormat source) noexcept
 {
+    if (isTenBitPixelFormat(source))
+        return MTLPixelFormatRGB10A2Unorm;
     return source == MTLPixelFormatBGRA8Unorm_sRGB ||
             source == MTLPixelFormatRGBA8Unorm_sRGB ?
         MTLPixelFormatBGRA8Unorm_sRGB :
@@ -259,7 +276,8 @@ struct MetalReadbackState final :
          * bottom-up view is drawn instead, which samples the texture. */
         std::optional<ScanoutSampling> sampling;
         if (scanout.flipped || placement.width != scanout.width ||
-            placement.height != scanout.height) {
+            placement.height != scanout.height ||
+            !copiesAsReadbackFormat(texture.pixelFormat)) {
             if ((texture.usage & MTLTextureUsageShaderRead) == 0) {
                 return std::nullopt;
             }
@@ -312,7 +330,9 @@ struct MetalReadbackState final :
     {
         const auto format = drawnFormat(request.texture.pixelFormat);
         auto& pipelines = format == MTLPixelFormatBGRA8Unorm_sRGB ?
-            srgbPipelines : unormPipelines;
+            srgbPipelines :
+            (format == MTLPixelFormatRGB10A2Unorm ? tenBitPipelines :
+                                                    unormPipelines);
         if (!pipelines)
             pipelines = makeScanoutPipelines(device, format);
         if (drawTarget == nil || drawTarget.pixelFormat != format ||
@@ -367,7 +387,11 @@ struct MetalReadbackState final :
                         return false;
                     copySource = drawTarget;
                     copyOrigin = MTLOriginMake(footprint.x, footprint.y, 0);
-                    copy.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                    copy.format = drawTarget.pixelFormat ==
+                            MTLPixelFormatRGB10A2Unorm ?
+                        static_cast<protocol::GpuFormat>(
+                            protocol::gpuFormatUmlR10G10B10A2) :
+                        protocol::GpuFormat::b8g8r8a8Unorm;
                     copy.width = footprint.width;
                     copy.height = footprint.height;
                     copy.destinationX = request.placement.x + footprint.x;
@@ -676,7 +700,8 @@ struct MetalReadbackState final :
         std::span<const std::uint8_t> image,
         std::size_t rowBytes,
         DisplaySize mode,
-        DisplayRectangle damage) noexcept
+        DisplayRectangle damage,
+        bool tenBit) noexcept
     {
         @autoreleasepool {
             try {
@@ -696,13 +721,15 @@ struct MetalReadbackState final :
                     stagingDevice = device;
                 }
                 bool created = false;
+                const MTLPixelFormat wanted = tenBit ?
+                    MTLPixelFormatRGB10A2Unorm : MTLPixelFormatBGRA8Unorm;
                 if (stagingTexture == nil ||
                     stagingTexture.width != mode.width ||
-                    stagingTexture.height != mode.height) {
+                    stagingTexture.height != mode.height ||
+                    stagingTexture.pixelFormat != wanted) {
                     stagingTexture = nil;
                     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
-                        texture2DDescriptorWithPixelFormat:
-                            MTLPixelFormatBGRA8Unorm
+                        texture2DDescriptorWithPixelFormat:wanted
                         width:mode.width
                         height:mode.height
                         mipmapped:NO];
@@ -807,6 +834,9 @@ struct MetalReadbackState final :
     id<MTLTexture> drawTarget;
     std::optional<ScanoutPipelines> unormPipelines;
     std::optional<ScanoutPipelines> srgbPipelines;
+    /* A frame of ten bits is drawn into RGB10A2Unorm, which keeps its ten
+     * bits for the one rounding. */
+    std::optional<ScanoutPipelines> tenBitPipelines;
     /* The display's CPU image of the guest mode, for a CPU fallback that
      * must be scaled. Owned by the display's thread. */
     id<MTLTexture> stagingTexture;
@@ -874,9 +904,10 @@ std::optional<MetalScanout> MetalReadback::stage(
     std::span<const std::uint8_t> image,
     std::size_t rowBytes,
     DisplaySize mode,
-    DisplayRectangle damage) noexcept
+    DisplayRectangle damage,
+    bool tenBit) noexcept
 {
-    return state_->stage(image, rowBytes, mode, damage);
+    return state_->stage(image, rowBytes, mode, damage, tenBit);
 }
 
 void MetalReadback::releaseStaging() noexcept

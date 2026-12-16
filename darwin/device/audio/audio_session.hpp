@@ -31,11 +31,14 @@ enum class Client : std::uint8_t {
 
 /* What a caller asks again, just before each system call an acquire makes: the
  * category change, the preferred IO cycle and the activation. A false answer
- * makes no further call, takes back the client's need and returns
- * `superseded`. It runs under the session's lock, so it must be quick, never
- * call back into this layer, and read live values only. A null `check` always
- * says yes. The call itself, once begun, and the window between the last
- * answer and it, are not covered. */
+ * makes no further call for the client, takes back the client's need and
+ * returns `superseded`. A client that is not given the session, superseded or
+ * refused, may have had the category changed for it by then (play-and-record
+ * for the microphone), and the clients that remain get the category they need
+ * again, with no activation. The guard runs under the session's lock, so it
+ * must be quick, never call back into this layer, and read live values only. A
+ * null `check` always says yes. The call itself, once begun, and the window
+ * between the last answer and it, are not covered. */
 struct Guard final {
     bool (*check)(const void* context) noexcept {nullptr};
     const void* context {nullptr};

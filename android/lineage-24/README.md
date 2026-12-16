@@ -200,7 +200,10 @@ Android renders at the mode rate and steps down per content or thermal cap.
 `ro.surface_flinger.has_wide_color_display`. The composer then lists only the
 colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
-space and HDR metadata to the host. Without the argument, colour handling is
+space and HDR metadata to the host. On a display whose primary plane lists
+`ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
+test launcher), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+in the active mode's dataspace. Without the argument, colour handling is
 stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
 (`tests/integration/android/run_android_colour_policy.py`), the application
@@ -282,7 +285,11 @@ read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
 feature, the component override that enables the fingerprint settings page, and
 the overrides that turn off the Identity Check promotions). Any other SKU has no
 sensor, process, port, KeyMint service, or fingerprint setting, and starts as
-it does without this feature.
+it does without this feature. A recovery boot is never passed it, by either
+host (`kernarium::hostfeatures::forBoot`). A release whose image carries the HAL binary names
+the `biometric` boot option in its manifest, which is how the host application
+knows that the release has the sensor; Andarium offers Face ID in Android for
+no other release.
 
 The HAL stands in for hardware: one rear, strong sensor with ID 1, one template
 per user, interaction detect supported. The host application approves each

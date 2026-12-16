@@ -55,7 +55,9 @@ void everyBitIsOneBitOfItsOwn()
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) != 0U);
     require(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD == 32U);
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) != 0U);
-    require(knownBits() == 47U);
+    require(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC == 64U);
+    require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) != 0U);
+    require(knownBits() == 111U);
 }
 
 void aCollisionBetweenTwoRowsIsDetected()
@@ -222,14 +224,139 @@ void theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn()
             prefixes.end());
 }
 
+void theBiometricBitBecomesTheSkuTheImageHasASensorFor()
+{
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) ==
+            std::vector<std::string> {
+                "androidboot.product.hardware.sku=biometric"});
+    /* Haptics and a sensor are one SKU, which the image has a manifest for. */
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) ==
+            std::vector<std::string> {
+                "androidboot.product.hardware.sku=haptics_biometric"});
+    /* Whatever else the run states, there is one SKU argument, where the
+     * first of its features stands, and the others keep their places. */
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) ==
+            std::vector<std::string> {
+                "androidboot.product.hardware.sku=haptics_biometric",
+                "androidboot.kernarium.compass=1",
+                "androidboot.kernarium.clipboard=1"});
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) ==
+            std::vector<std::string> {
+                "androidboot.kernarium.orientation=1",
+                "androidboot.product.hardware.sku=biometric"});
+    /* No other bit makes a sensor, and without the bit the SKU is what it
+     * was: nothing, or haptics alone. */
+    for (const std::uint32_t bit : {KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD}) {
+        for (const std::string& other : kernelArguments(bit))
+            require(other.find("biometric") == std::string::npos);
+    }
+    require(kernelArguments(knownBits() &
+                            ~KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC)
+                .front() == "androidboot.product.hardware.sku=haptics");
+    /* The reserved prefix is the haptics feature's, once. */
+    const auto prefixes = launcherPrefixes();
+    require(std::count(prefixes.begin(), prefixes.end(), skuPrefix) == 1);
+}
+
+void aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked()
+{
+    constexpr std::uint32_t others = KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS |
+        KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD;
+    constexpr std::uint32_t asked =
+        others | KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC;
+    /* The run asked for the sensor once, whatever it starts in: Android's
+     * recovery has none, and the normal boot after it has. */
+    require(forBoot(asked, true) == others);
+    require(forBoot(asked, false) == asked);
+    require(forBoot(others, true) == others);
+    require(forBoot(0U, true) == 0U && forBoot(0U, false) == 0U);
+    require(kernelArguments(forBoot(asked, true)) ==
+        std::vector<std::string> {
+            "androidboot.product.hardware.sku=haptics",
+            "androidboot.kernarium.clipboard=1"});
+    /* Recovery does not end up on the sensor's SKU. */
+    const auto recovery = kernelArguments(
+        forBoot(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC, true));
+    require(recovery.empty());
+}
+
+void aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses()
+{
+    /* A launcher forwards the run's SKU argument to every boot: the macOS
+     * launcher's recovery boot is told what the iOS runtime's is. */
+    const std::vector<std::string> run{"quiet",
+        "androidboot.product.hardware.sku=haptics_biometric", "androidboot.kernarium.compass=1"};
+    require(argumentsForBoot(run, false) == run);
+    require(argumentsForBoot(run, true) ==
+        std::vector<std::string>{"quiet", "androidboot.product.hardware.sku=haptics",
+            "androidboot.kernarium.compass=1"});
+    /* The order of the values is the run's own. */
+    require(argumentsForBoot({"androidboot.product.hardware.sku=biometric_haptics"}, true) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=haptics"});
+    /* A SKU left with nothing is no argument at all, and recovery does not
+     * end up on the sensor's SKU. */
+    require(argumentsForBoot({"androidboot.product.hardware.sku=biometric"}, true).empty());
+    require(argumentsForBoot({"androidboot.product.hardware.sku=biometric"}, false) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=biometric"});
+    /* A value no row names is the run's, and stays. */
+    require(argumentsForBoot({"androidboot.product.hardware.sku=vendor_biometric"}, true) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=vendor"});
+    require(argumentsForBoot({"androidboot.product.hardware.sku=vendor"}, true) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=vendor"});
+    /* What the runtime composes from the bits is the same line. */
+    require(argumentsForBoot(kernelArguments(knownBits()), true) ==
+        kernelArguments(forBoot(knownBits(), true)));
+    require(argumentsForBoot({}, true).empty());
+}
+
+void rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly()
+{
+    const Feature first {"first", 1U << 0, skuPrefix, "one"};
+    const Feature second {"second", 1U << 1, skuPrefix, "two"};
+    require(distinctRows(std::array {first, second}));
+    require(kernelArguments(3U, std::array {first, second}) ==
+            std::vector<std::string> {
+                "androidboot.product.hardware.sku=one_two"});
+    require(kernelArguments(2U, std::array {first, second}) ==
+            std::vector<std::string> {"androidboot.product.hardware.sku=two"});
+    /* No other argument is shared, and a value that would split the SKU is
+     * refused. */
+    Feature other = second;
+    other.argumentPrefix = "androidboot.other=";
+    Feature same = first;
+    same.name = "third";
+    same.bit = 1U << 2;
+    same.argumentPrefix = "androidboot.other=";
+    require(!distinctRows(std::array {other, same}));
+    Feature joined = second;
+    joined.argumentValue = "a_b";
+    require(!distinctRows(std::array {first, joined}));
+}
+
 void everyKnownBitMakesOneArgumentInTableOrder()
 {
+    /* The SKU's two features make one argument. */
     const auto arguments = kernelArguments(knownBits());
-    require(arguments.size() == std::size(features));
-    for (std::size_t row = 0; row < arguments.size(); ++row) {
-        require(arguments[row] ==
-                std::string {features[row].argumentPrefix} +
-                    std::string {features[row].argumentValue});
+    require(arguments.size() == std::size(features) - 1);
+    std::size_t made = 0;
+    for (const Feature& feature : features) {
+        if (feature.argumentPrefix == skuPrefix) {
+            require(arguments[0] ==
+                    "androidboot.product.hardware.sku=haptics_biometric");
+            continue;
+        }
+        ++made;
+        require(arguments[made] ==
+                std::string {feature.argumentPrefix} +
+                    std::string {feature.argumentValue});
     }
     /* A bit alone makes its own argument and no other. */
     for (const Feature& feature : features) {
@@ -262,7 +389,7 @@ void aReleaseCommandLineCannotSetAFeatureArgument()
     const uml::testing::ScratchSubdirectory scratch {"host-features-XXXXXX"};
     const auto path = scratch.path() / "command-line.txt";
     const auto prefixes = launcherPrefixes();
-    require(prefixes.size() == std::size(features));
+    require(prefixes.size() == std::size(features) - 1);
 
     writeText(path, "quiet " + std::string {bootDevices} + "\n");
     require(uml::android::readKernelCommandLine(path, prefixes) ==
@@ -289,6 +416,7 @@ void theSkuPrefixIsTheOneTheGuestImportsFromTheOdmAxis()
     require(features[0].argumentPrefix ==
             "androidboot.product.hardware.sku=");
     require(features[0].argumentValue == "haptics");
+    require(skuPrefix == features[0].argumentPrefix);
 }
 
 } // namespace
@@ -309,6 +437,14 @@ int main()
          theHighRefreshBitBecomesTheArgumentTheGuestsSchedulerWillRead},
         {"the-clipboard-bit-becomes-the-argument-the-image-starts-its-monitor-on",
          theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn},
+        {"the-biometric-bit-becomes-the-sku-the-image-has-a-sensor-for",
+         theBiometricBitBecomesTheSkuTheImageHasASensorFor},
+        {"a-recovery-boot-carries-no-sensor-and-every-other-boot-carries-what-the-run-asked",
+         aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked},
+        {"a-recovery-boots-command-line-carries-no-sensor-whatever-the-run-passes",
+         aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses},
+        {"rows-share-only-the-sku-argument-and-its-values-join-cleanly",
+         rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly},
         {"every-known-bit-makes-one-argument-in-table-order",
          everyKnownBitMakesOneArgumentInTableOrder},
         {"bits-the-runtime-has-no-row-for-are-reported-and-make-nothing",

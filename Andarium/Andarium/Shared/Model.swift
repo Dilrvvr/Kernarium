@@ -183,6 +183,9 @@ final class AppModel {
                 refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
+            // The switch is the guest's choice: another guest, or none, brings its own.
+            if lifecycle.guest?.faceID != oldValue.guest?.faceID { faceID.on = lifecycle.guest?.faceID ?? false }
+            if lifecycle.phase != oldValue.phase, lifecycle.phase == .home { refreshFaceIDAvailability() }
             // A call to StikDebug that waits for a debugger has nothing to start
             // once Home is left or the virtual machine is erased.
             if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil {
@@ -1187,6 +1190,23 @@ final class AppModel {
     var rootAvailable = false
     /// The alert that asks before root is turned on is up (`Model+Root.swift`).
     var rootWarningShowing = false
+    /// Face ID in Android: the switch, a request of Android's sensor on screen
+    /// and what a failed scan says (`FaceID.swift`).
+    var faceID = FaceIDState() {
+        didSet {
+            // The request is what the device's keys and buttons, and Android's turn, answer to.
+            if faceID.request != oldValue.request { faceIDRequestDidChange?() }
+        }
+    }
+    /// The device application's: a request appeared, changed its stage or went.
+    @ObservationIgnored var faceIDRequestDidChange: (@MainActor () -> Void)?
+    @ObservationIgnored var faceIDRequestNumber = 0
+    @ObservationIgnored var faceIDFailureExpiry: Task<Void, Never>?
+    /// What asks iOS when the person taps; a preview gives its own.
+    @ObservationIgnored var faceIDChecker: any FaceIDChecking = SystemFaceIDCheck()
+    /// What the device has and whether the switch can be turned on, which only the device
+    /// application gives (`refreshFaceIDAvailability`).
+    @ObservationIgnored var faceIDAvailabilityReader: (@MainActor () -> (HostBiometry?, FaceIDAvailability))?
     /// The release this copy carries turns the host's safe-mode argument into
     /// Android's safe mode (`ReleaseBootOptions`): Home offers "Start in safe
     /// mode" only then. The device application reads it from the staged
@@ -1319,6 +1339,12 @@ final class AppModel {
     var guestHasKeys: Bool {
         !sessionSettingsOpen && !session.textMessage.isOpen && sheet == nil && alert == nil
             && legacyInstallQuestion == nil && !shareSheetUp && !askingToTurnOffHeatLimit
+    }
+    /// Android's picture is what a person sees and can act on: nothing of the application's own is over it. That
+    /// is more than the keys: the busy overlay, the low-space screen and the screen reader's card cover the picture
+    /// and leave the keys to the guest.
+    var guestPictureUncovered: Bool {
+        guestHasKeys && busy == nil && spacePause == nil && session.reader.card == nil
     }
     /// An Android application captured the pointer and the guest should have
     /// the pointer lock; the scene's root asks iOS for it.
@@ -1663,6 +1689,7 @@ final class AppModel {
         mediaPassthroughOffered = MediaPassthrough.isOffered(system: system)
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
+        faceID.on = guest?.faceID ?? false
         snapshots.app = self
         profiles.app = self
         jitCoordinator.host = self
@@ -1877,8 +1904,19 @@ final class AppModel {
     /// (`applyRootFallback`) does not go on as if it were saved.
     @discardableResult
     func persistNow() -> Bool {
+        guard let saved = guest else {
+            persistTask?.cancel()
+            return false
+        }
+        return persist(saved)
+    }
+
+    /// Writes `candidate` as the guest's choices, which the model holds as they are until it is written: a choice
+    /// that must outlast the process is published only once this says it was.
+    func persist(_ candidate: Guest) -> Bool {
         persistTask?.cancel()
-        guard let driver, var saved = guest else { return false }
+        guard let driver else { return false }
+        var saved = candidate
         if let held = rootHeldForJitDecision { saved.root = held }
         do {
             try driver.save(saved)
@@ -2003,7 +2041,15 @@ final class AppModel {
             // A choice saved a moment after the last change must not come
             // back after the files are gone.
             self.persistTask?.cancel()
+            // The consent goes first, on disk and then in memory, before any data does: an erase that fails
+            // after its data went leaves a guest whose switch is Off, which nothing can write back On.
+            try await driver.withdrawFaceIDConsent()
+            // Not through `guest`, which would schedule a save of it after the files are gone; the lifecycle's
+            // observer publishes the switch from the guest's choice.
+            self.lifecycle.guest?.faceID = false
+            self.eraseUnfinished = true
             try await driver.erase(progress: progress)
+            self.eraseUnfinished = false
             self.lifecycle.erase()
             self.edgesGuestErased()
             self.smsSender.forget()
@@ -2014,6 +2060,31 @@ final class AppModel {
             self.sheet = nil
             self.refreshPlan()
             self.refreshExistingStorage()
+        }
+    }
+
+    /// An erase turned the consent off and did not finish: the guest's files are not what the model holds. Nothing
+    /// starts from it until the erase is finished or the settings are read back.
+    private(set) var eraseUnfinished = false
+
+    /// Whether a start may go on: it does where no erase is unfinished, or where the guest the disk says now is
+    /// read back (and the person is told where it cannot be).
+    private func settleUnfinishedErase() -> Bool {
+        guard eraseUnfinished else { return true }
+        guard let driver else {
+            eraseUnfinished = false
+            return true
+        }
+        do {
+            // The consent alone: a choice made since is saved a moment later and is newer than the file.
+            if let onDisk = try driver.readGuestBack() { lifecycle.guest?.faceID = onDisk.faceID }
+            eraseUnfinished = false
+            return true
+        } catch {
+            alert = AppAlert(
+                title: String(localized: "The virtual machine could not be erased"),
+                message: error.localizedDescription)
+            return false
         }
     }
 
@@ -3004,6 +3075,7 @@ final class AppModel {
         // while it does, and nothing is written for one (`startWaitsForStikDebug`).
         guard !jitCoordinator.startWaitsForStikDebug else { return }
         guard !snapshotActivity.holdsGuestFiles else { return }
+        guard settleUnfinishedErase() else { return }
         // A pause of root decided from the previous session's record and not
         // saved yet is settled first: the run's own record replaces that one.
         // Without it saved, no run begins (the alert says why).
