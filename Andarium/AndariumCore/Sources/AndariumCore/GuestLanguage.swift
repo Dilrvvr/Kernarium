@@ -49,10 +49,12 @@ public enum GuestLanguage {
 
     /// The tag the wizard stores for the language iOS names with `languageTag`
     /// (`en`, `zh-Hans-CN`, `ja-JP`, `iw`, `es-419`, ...), or nil when the tag
-    /// is not one or Android has no such language: the language, its script and
-    /// its region as Android's list has them (`en-US`, `zh-Hant-TW`, `ar-EG`),
-    /// and the language alone (`ja`, `he`, `id`) when Android lists it with one
-    /// region, as the wizard goes on without asking for one.
+    /// is not one or the wizard has no text in that language: the language, its
+    /// script and its region as Android's list has them (`en-US`, `zh-Hant-TW`,
+    /// `ar-EG`), and the language alone (`ja`, `he`, `id`) when Android lists
+    /// it with one region, as the wizard goes on without asking for one. A
+    /// language the wizard shows in English (`ga`, `yue`) and a script it has
+    /// no text in (`pa-Arab`, `hi-Latn`) are nil, never another script's text.
     ///
     /// The language and its script come from the tag, the script completed
     /// from what the language usually uses (`zh-HK` is Traditional). The
@@ -63,20 +65,37 @@ public enum GuestLanguage {
     /// the current ones.
     public static func androidTag(for languageTag: String) -> String? {
         guard let parts = Parts(languageTag), let keys = table.keys(of: parts.language) else { return nil }
-        // The script the tag leaves out is the one the language usually uses.
-        let script =
-            parts.script
-            ?? Locale.Language(identifier: parts.identifier).maximalIdentifier.split(separator: "-").dropFirst().first
-            .flatMap { $0.count == 4 ? String($0) : nil }
-        let key =
-            script.map { "\(parts.language)-\($0)" }.flatMap { keys.contains($0) ? $0 : nil }
-            ?? (keys.contains(parts.language) ? parts.language : keys[0])
+        // The script the tag leaves out is the one its language and region usually use. Only
+        // the entry for that script will do: the text of another script is not the
+        // person's language, so a script Android lacks leaves the language out.
+        let script = parts.script ?? likelySubtags(of: parts.identifier).script
+        let scripted = script.map { "\(parts.language)-\($0)" }
+        let key: String
+        if let scripted, keys.contains(scripted) {
+            key = scripted
+        } else if keys.contains(parts.language), parts.script == nil || parts.script == likelySubtags(of: parts.language).script {
+            key = parts.language
+        } else {
+            return nil
+        }
         guard let regions = table.regions[key] else { return nil }
         // The wizard stores the language alone where Android lists one region for it.
         if regions.count == 1 { return key }
         // Latin America's Spanish is Android's es-US, the one it has for it.
-        let region = parts.language == "es" && parts.region == "419" ? "US" : parts.region
-        return "\(key)-\(region.flatMap { regions.contains($0) ? $0 : nil } ?? regions[0])"
+        let wanted = parts.language == "es" && parts.region == "419" ? "US" : parts.region
+        let region =
+            [wanted, likelySubtags(of: key).region].lazy.compactMap { $0 }.first(where: regions.contains)
+            ?? regions[0]
+        return "\(key)-\(region)"
+    }
+
+    /// The script and region Foundation's likely-subtags data gives an
+    /// identifier (`zh-TW` is Traditional, Taiwan; `ar` is Arabic, Egypt).
+    private static func likelySubtags(of identifier: String) -> (script: String?, region: String?) {
+        let subtags = Locale.Language(identifier: identifier).maximalIdentifier.split(separator: "-").dropFirst()
+        let script = subtags.first(where: { $0.count == 4 }).map(String.init)
+        let region = subtags.first(where: { $0.count == 3 || $0.count == 2 }).map(String.init)
+        return (script, region)
     }
 
     /// The first tag of `languageTags`, the person's languages in order of
@@ -168,265 +187,10 @@ public enum GuestLanguage {
         }
     }
 
-    /// Android 17's language list: each language, with its script where it
-    /// lists more than one, and the regions it lists, the usual one first.
-    /// These are the `supported_locales` of the platform's resources, in the
-    /// spellings `Locale.toLanguageTag()` gives; the entries with a numbering
-    /// system and the pseudo-locales are left out.
-    private static let table = Table(
-        """
-        af:ZA NA
-        agq:CM
-        ak:GH
-        am:ET
-        ar:EG AE BH DJ DZ EH ER IL IQ JO KM KW LB LY MA MR OM PS QA SA SD SO SS SY TD TN YE
-        as:IN
-        asa:TZ
-        ast:ES
-        az-Cyrl:AZ
-        az-Latn:AZ
-        bas:CM
-        be:BY
-        bem:ZM
-        bez:TZ
-        bg:BG
-        bgc:IN
-        bho:IN
-        blo:BJ
-        bm:ML
-        bn:BD IN
-        bo:CN IN
-        br:FR
-        brx:IN
-        bs-Cyrl:BA
-        bs-Latn:BA
-        ca:ES AD FR IT
-        ce:RU
-        ceb:PH
-        cgg:UG
-        chr:US
-        ckb:IQ IR
-        cs:CZ
-        csw:CA
-        cv:RU
-        cy:GB
-        da:DK GL
-        dav:KE
-        de:DE AT BE CH IT LI LU
-        dje:NE
-        doi:IN
-        dsb:DE
-        dua:CM
-        dyo:SN
-        dz:BT
-        ebu:KE
-        ee:GH TG
-        el:GR CY
-        en:US AE AG AI AS AT AU BB BD BE BI BM BS BW BZ CA CC CH CK CM CO CX CY CZ DE DG DK DM EE ER ES FI \
-        FJ FK FM FR GB GD GE GG GH GI GM GS GU GY HK HU ID IE IL IM IN IO IT JE JM JP KE KI KN KY LC LK LR \
-        LS LT LV MA MG MH MO MP MS MT MU MV MW MX MY NA NF NG NL NO NR NU NZ PG PH PK PL PN PR PT PW RO RW \
-        SA SB SC SD SE SG SH SI SK SL SS SX SZ TC TK TO TT TV TW TZ UA UG UM VC VG VI VU WS ZA ZM ZW
-        eo:001
-        es:ES AR BO BR BZ CL CO CR CU DO EA EC GQ GT HN IC MX NI PA PE PH PR PY SV US UY VE
-        et:EE
-        eu:ES
-        ewo:CM
-        fa:IR AF
-        ff-Adlm:GN BF CM GH GM GW LR MR NE NG SL SN
-        ff-Latn:SN BF CM GH GM GN GW LR MR NE NG SL
-        fi:FI
-        fil:PH
-        fo:FO DK
-        fr:FR BE BF BI BJ BL CA CD CF CG CH CI CM DJ DZ GA GF GN GP GQ HT KM LU MA MC MF MG ML MQ MR MU NC \
-        NE PF PM RE RW SC SN SY TD TG TN VU WF YT
-        fur:IT
-        fy:NL
-        ga:IE GB
-        gaa:GH
-        gd:GB
-        gl:ES
-        gsw:CH FR LI
-        gu:IN
-        guz:KE
-        gv:IM
-        ha:NG GH NE
-        haw:US
-        he:IL
-        hi:IN
-        hi-Latn:IN
-        hr:HR BA
-        hsb:DE
-        hu:HU
-        hy:AM
-        ia:001
-        id:ID
-        ie:EE
-        ig:NG
-        ii:CN
-        is:IS
-        it:IT CH SM VA
-        ja:JP
-        jgo:CM
-        jmc:TZ
-        jv:ID
-        ka:GE
-        kab:DZ
-        kam:KE
-        kde:TZ
-        kea:CV
-        kgp:BR
-        khq:ML
-        ki:KE
-        kk:KZ
-        kkj:CM
-        kl:GL
-        kln:KE
-        km:KH
-        kn:IN
-        ko:KR CN KP
-        kok-Deva:IN
-        kok-Latn:IN
-        ks-Arab:IN
-        ks-Deva:IN
-        ksb:TZ
-        ksf:CM
-        ksh:DE
-        ku-Latn:TR IQ SY
-        kw:GB
-        kxv-Deva:IN
-        kxv-Latn:IN
-        kxv-Orya:IN
-        kxv-Telu:IN
-        ky:KG
-        lag:TZ
-        lb:LU
-        lg:UG
-        lij:IT
-        lkt:US
-        lmo:IT
-        ln:CD AO CF CG
-        lo:LA
-        lt:LT
-        lu:CD
-        luo:KE
-        luy:KE
-        lv:LV
-        mai:IN
-        mas:KE TZ
-        mer:KE
-        mfe:MU
-        mg:MG
-        mgh:MZ
-        mgo:CM
-        mi:NZ
-        mk:MK
-        ml:IN
-        mn:MN
-        mni:IN
-        mr:IN
-        ms:MY BN ID SG
-        mt:MT
-        my:MM
-        mzn:IR
-        naq:NA
-        nb:NO SJ
-        nd:ZW
-        nds:DE NL
-        ne:NP IN
-        nl:NL AW BE BQ CW SR SX
-        nn:NO
-        nnh:CM
-        nqo:GN
-        nso:ZA
-        nus:SS
-        nyn:UG
-        oc:FR ES
-        om:ET KE
-        or:IN
-        os:GE RU
-        pa-Arab:PK
-        pa-Guru:IN
-        pcm:NG
-        pl:PL
-        prg:PL
-        ps:AF PK
-        pt:BR AO CH CV GQ GW LU MO MZ PT ST TL
-        qu:PE BO EC
-        raj:IN
-        rm:CH
-        rn:BI
-        ro:RO MD
-        rof:TZ
-        ru:RU BY EE KG KZ LT LV MD PL UA
-        rw:RW
-        rwk:TZ
-        sa:IN
-        sah:RU
-        saq:KE
-        sat:IN
-        sbp:TZ
-        sc:IT
-        sd-Arab:PK
-        sd-Deva:IN
-        se:NO FI SE
-        seh:MZ
-        ses:ML
-        sg:CF
-        si:LK
-        sk:SK
-        sl:SI
-        smn:FI
-        sn:ZW
-        so:SO DJ ET KE
-        sq:AL MK XK
-        sr-Cyrl:RS BA ME XK
-        sr-Latn:RS BA ME XK
-        st:ZA LS
-        su:ID
-        sv:SE AX FI
-        sw:TZ CD KE UG
-        syr:IQ SY
-        szl:PL
-        ta:IN LK MY SG
-        te:IN
-        teo:UG KE
-        tg:TJ
-        th:TH
-        ti:ET ER
-        tk:TM
-        tn:ZA BW
-        to:TO
-        tr:TR CY
-        tt:RU
-        twq:NE
-        tzm:MA
-        ug:CN
-        uk:UA
-        ur:PK IN
-        uz-Arab:AF
-        uz-Cyrl:UZ
-        uz-Latn:UZ
-        vec:IT
-        vi:VN
-        vmw:MZ
-        vun:TZ
-        wae:CH
-        wo:SN
-        xh:ZA
-        xnr:IN
-        xog:UG
-        yav:CM
-        yo:NG BJ
-        yrl:BR CO VE
-        yue-Hans:CN
-        yue-Hant:HK CN MO
-        za:CN
-        zgh:MA
-        zh-Hans:CN HK MO MY SG
-        zh-Hant:TW HK MO MY
-        zu:ZA
-        """
-    )
+    /// The languages Android's Setup Wizard is translated in, with the regions
+    /// its language list gives each (`GuestLanguageTable.swift`, made from a
+    /// release by `android/lineage-24/tools/guest_language_table.py`).
+    private static let table = Table(androidLanguages)
 
     private struct Table {
         /// The keys of each language: the language itself, or one per script.

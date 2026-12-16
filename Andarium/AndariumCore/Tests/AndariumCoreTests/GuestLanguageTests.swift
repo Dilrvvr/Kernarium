@@ -35,23 +35,21 @@ struct GuestLanguageTests {
             // Other European languages with several regions.
             ("de", "de-DE"), ("de-AT", "de-AT"), ("de-CH", "de-CH"), ("fr", "fr-FR"), ("fr-CA", "fr-CA"),
             ("fr-CH", "fr-CH"), ("it", "it-IT"), ("it-CH", "it-CH"), ("nl-BE", "nl-BE"), ("ru", "ru-RU"),
-            ("ko", "ko-KR"), ("ko-KR", "ko-KR"), ("hi", "hi"), ("tr", "tr-TR"), ("vi", "vi"),
-            // Scripts of languages with more than one.
-            ("sr", "sr-Cyrl-RS"), ("sr-Cyrl", "sr-Cyrl-RS"), ("sr-Latn", "sr-Latn-RS"), ("sr-Latn-RS", "sr-Latn-RS"),
-            ("sr-RS", "sr-Cyrl-RS"), ("uz", "uz-Latn"), ("pa-Arab", "pa-Arab"), ("pa", "pa-Guru"),
-            ("hi-Latn", "hi-Latn"), ("yue-Hant-HK", "yue-Hant-HK"),
+            ("ko", "ko-KR"), ("ko-KR", "ko-KR"), ("tr", "tr-TR"), ("vi", "vi"), ("ca", "ca-ES"), ("ca-AD", "ca-AD"),
+            ("fur", "fur"), ("ast", "ast"), ("cy-GB", "cy"), ("be", "be"), ("uk", "uk"), ("pl-PL", "pl"),
+            // A language the table has with a script: the script is the one iOS names or implies.
+            ("az", "az-Latn"), ("az-AZ", "az-Latn"), ("az-Latn-AZ", "az-Latn"), ("az-Latn", "az-Latn"),
             // Right-to-left languages.
             ("ar", "ar-EG"), ("ar-AE", "ar-AE"), ("ar-SA", "ar-SA"), ("ar-US", "ar-EG"),
             ("he", "he"), ("he-IL", "he"), ("fa", "fa-IR"), ("fa-IR", "fa-IR"), ("fa-AF", "fa-AF"),
-            ("ur", "ur-PK"), ("ur-IN", "ur-IN"), ("ps", "ps-AF"), ("ckb", "ckb-IQ"),
+            ("ckb", "ckb-IQ"), ("ckb-IR", "ckb-IR"),
             // Codes the platform, or an older iOS, spells differently from Android's own tags.
             ("iw", "he"), ("iw-IL", "he"), ("in", "id"), ("in-ID", "id"), ("id", "id"),
-            ("tl", "fil"), ("tl-PH", "fil"), ("fil", "fil"), ("fil-PH", "fil"),
-            ("no", "nb-NO"), ("no-NO", "nb-NO"), ("nb", "nb-NO"), ("nb-NO", "nb-NO"), ("nn", "nn"),
+            ("nn", "nn"), ("nn-NO", "nn"),
             // How the tag is written.
             ("en_US", "en-US"), ("EN-us", "en-US"), ("ja-JP@calendar=japanese", "ja"),
             ("en-US-u-nu-latn", "en-US"), ("ar-EG-u-nu-arab", "ar-EG"), ("de-DE-x-private", "de-DE"),
-            ("zh-Hant-TW@collation=stroke", "zh-Hant-TW"), ("sr-Latn-RS-u-ca-gregory", "sr-Latn-RS"),
+            ("zh-Hant-TW@collation=stroke", "zh-Hant-TW"), ("de-AT-u-ca-gregory", "de-AT"),
         ] as [(String, String)]).map { Mapping(ios: $0.0, android: $0.1) }
 
     @Test(arguments: mappings)
@@ -71,6 +69,51 @@ struct GuestLanguageTests {
     ])
     func aLanguageAndroidLacksHasNoTag(tag: String) {
         #expect(GuestLanguage.androidTag(for: tag) == nil)
+    }
+
+    /// Languages and scripts Android's language list names and the wizard has no text in: it shows
+    /// them in English, so a guest started in one would be in English with that language chosen.
+    static let untranslated = [
+        "ga", "ga-IE", "yue", "yue-Hant-HK", "yue-Hans-CN", "ps", "ak", "agq", "chr", "ee", "kok", "ks", "sd",
+        // Android has resources for these, and the wizard's Welcome page is in English.
+        "hi", "hi-IN", "ur", "ur-PK", "fi", "fi-FI", "af", "sv", "sv-SE", "gl", "eu", "hr", "kk", "th", "lt", "lv",
+        "fil", "fil-PH", "tl", "tl-PH", "nb", "nb-NO", "no", "no-NO", "sr", "sr-Cyrl", "sr-Latn", "sr-RS", "sr-ME",
+        "bs", "uz", "pa", "pa-Guru", "pa-Guru-IN",
+        // The script is the one the wizard lacks, whatever it has for the language.
+        "pa-Arab", "pa-Arab-PK", "uz-Arab", "uz-Cyrl", "az-Cyrl", "bs-Cyrl", "hi-Latn",
+    ]
+
+    @Test(arguments: untranslated)
+    func aLanguageOrScriptTheWizardLacksIsLeftOut(tag: String) {
+        #expect(GuestLanguage.androidTag(for: tag) == nil, "\(tag)")
+    }
+
+    @Test func aLanguageTheWizardLacksIsSkippedForTheNextOne() {
+        // Cantonese and Irish are in Android's `supported_locales`, and neither the framework nor the wizard
+        // has text for them: German is the first language the guest can start in.
+        #expect(GuestLanguage.firstAndroidTag(in: ["yue-Hant-HK", "de-DE"]) == "de-DE")
+        #expect(GuestLanguage.firstAndroidTag(in: ["ga-IE", "de-DE"]) == "de-DE")
+        // The script is never swapped for the language's other one.
+        #expect(GuestLanguage.firstAndroidTag(in: ["pa-Arab", "uz-Cyrl", "en-US"]) == "en-US")
+        #expect(GuestLanguage.firstAndroidTag(in: ["pa-Arab", "ga-IE"]) == nil)
+        // Bokmål and Serbian show English; a Norwegian with Bokmål first gets the next language.
+        #expect(GuestLanguage.firstAndroidTag(in: ["nb-NO", "sr-RS", "fi-FI", "de-DE"]) == "de-DE")
+    }
+
+    @Test func theTableHoldsLanguagesAsTheirScriptAndRegionsAndNothingElse() {
+        let rows = GuestLanguage.androidLanguages.split(separator: "\n").map { $0.split(separator: ":") }
+        #expect(rows.count > 30)
+        #expect(rows.allSatisfy { $0.count == 2 })
+        let keys = rows.map { String($0[0]) }
+        #expect(keys == keys.sorted() && Set(keys).count == keys.count, "one row per language, in order")
+        for row in rows where row.count == 2 {
+            #expect(GuestLanguage.bootTag(String(row[0]) + "-AA") != nil, "\(row[0])")
+            for region in row[1].split(separator: " ") {
+                #expect(GuestLanguage.bootTag("aa-" + region) != nil, "\(row[0]):\(region)")
+            }
+        }
+        // Every language Andarium itself is in.
+        for key in ["en", "zh-Hans", "zh-Hant", "ja", "es"] { #expect(keys.contains(key), "\(key)") }
     }
 
     @Test func theFirstLanguageAndroidHasWins() {
