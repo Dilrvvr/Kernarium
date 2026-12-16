@@ -95,7 +95,8 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   reasons (`camera_still_failure.hpp`). Still exposure comes from Exif/DNG
   (`still_exposure.hpp`), with missing or implausible values reported as zero.
   Each setting is written to the device alone, so one the device refuses costs
-  no other; a manual exposure is brought within the running format's range, and
+  no other; a camera states the sensitivity and exposure range of its anchor
+  format, and a manual exposure is brought within the running format's range;
   frames before a changed exposure applies are reported searching
   (`exposure_control.hpp`). The torch is lit at the brightest level the system
   allows and is reported fired while it is active.

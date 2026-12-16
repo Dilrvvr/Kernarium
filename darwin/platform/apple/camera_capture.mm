@@ -340,6 +340,12 @@ std::optional<VideoFormatFacts> factsOf(AVCaptureDeviceFormat* format, float zoo
 #if TARGET_OS_IOS
     facts.maximumZoom = float(format.videoMaxZoomFactor) * zoomScale;
     facts.aspectRatios = aspectRatiosOf(format);
+    // The sensitivity and the time the format takes: the device takes the range of the format it runs in, and a camera
+    // is stated with its anchor's.
+    facts.isoMinimum = std::uint32_t(std::ceil(format.minISO));
+    facts.isoMaximum = std::uint32_t(std::floor(format.maxISO));
+    facts.exposureMinimumNanoseconds = exposureNanosecondsCeiling({format.minExposureDuration.value, format.minExposureDuration.timescale});
+    facts.exposureMaximumNanoseconds = exposureNanosecondsFloor({format.maxExposureDuration.value, format.maxExposureDuration.timescale});
 #endif
     return facts;
 }
