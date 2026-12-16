@@ -173,7 +173,7 @@ final class ScriptedFaceIDCheck: FaceIDChecking {
         }
     }
 
-    func check(reason: String) async -> FaceIDCheckResult {
+    func check(reason: String, shown: Int) async -> FaceIDCheckResult {
         try? await Task.sleep(for: .milliseconds(1200))
         return results.isEmpty ? .matched : results.removeFirst()
     }

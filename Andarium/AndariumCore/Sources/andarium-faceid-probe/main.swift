@@ -120,13 +120,18 @@ private final class Device: BiometricDeviceAsking {
 @MainActor
 private final class Screen: BiometricScreen {
     var presentationHolds = true
+    let presentation: BiometricPresentation? = BiometricPresentation()
     private(set) var request: BiometricFrame.Kind?
+    /// The showing the control carries: what a person's act names.
+    private(set) var shown = 0
 
     var hasRequest: Bool { request != nil }
-    func requestArrived(_ kind: BiometricFrame.Kind) {
+    func requestArrived(_ kind: BiometricFrame.Kind, shown: Int) {
         request = kind
+        self.shown = shown
         journal.emit("control", ["shown": true, "kind": kind == .enrol ? "enrol" : "auth"])
     }
+    func requestContinued(shown: Int) { self.shown = shown }
     func requestEnded() {
         guard request != nil else { return }
         request = nil
@@ -372,7 +377,8 @@ private final class Probe {
         switch outcome {
         case "match", "miss":
             device.next = outcome == "match" ? .matched : .notRecognized
-            Task { @MainActor in _ = await run.check(reason: "probe") }
+            let act = screen.shown
+            Task { @MainActor in _ = await run.check(reason: "probe", shown: act) }
         case "cancel":
             run.personCancelled()
         case "drop":

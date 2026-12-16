@@ -33,10 +33,14 @@ public protocol BiometricDeviceAsking: AnyObject {
 public protocol BiometricScreen: AnyObject {
     /// The application is in front and active and Android's screen is what it shows.
     var presentationHolds: Bool { get }
+    /// Where a person sees Android's screen (`BiometricHostEnvironment.presentation`).
+    var presentation: BiometricPresentation? { get }
     /// A control is up.
     var hasRequest: Bool { get }
-    /// Android asks (`.enrol` is a setup, `.auth` a scan): the control shows.
-    func requestArrived(_ kind: BiometricFrame.Kind)
+    /// Android asks (`.enrol` is a setup, `.auth` a scan): the control shows. `shown` names this showing.
+    func requestArrived(_ kind: BiometricFrame.Kind, shown: Int)
+    /// Android asks again after a miss: the control stays, and a person's act now is for `shown`.
+    func requestContinued(shown: Int)
     /// The control goes: Android stopped asking or the request was withdrawn.
     func requestEnded()
     /// A scan's check found other faces or fingers than the setup's.
@@ -97,6 +101,11 @@ public final class BiometricLinkRun {
         run { host.setPaused(paused) }
     }
 
+    /// The application, its scene or the guest's view left the front for good (the background, a covering sheet).
+    public func presentationLost() { run { host.presentationLost() } }
+    /// A layout or a scene event: where a person sees Android's screen may be another now.
+    public func presentationMayHaveChanged() { run { host.presentationMayHaveChanged() } }
+
     public func willResignActive() { run { host.applicationWillResignActive() } }
     public func didBecomeActive() { run { host.applicationDidBecomeActive() } }
 
@@ -132,8 +141,8 @@ public final class BiometricLinkRun {
     public func personCancelled() { run { host.personCancelled() } }
 
     /// The control's tap: one check of iOS if the machine allows it, and how it ended.
-    public func check(reason: String) async -> BiometricCheckEnd {
-        switch run({ host.beginCheck() }) {
+    public func check(reason: String, shown: Int) async -> BiometricCheckEnd {
+        switch run({ host.beginCheck(shown: shown) }) {
         case .refused(let end):
             return finished(end)
         case .proceed(let serial):
@@ -141,8 +150,10 @@ public final class BiometricLinkRun {
             let end = await withCheckedContinuation { (continuation: CheckedContinuation<BiometricCheckEnd, Never>) in
                 waiting[serial] = continuation
                 Task { @MainActor [weak self] in
+                    // The request may have ended since the tap: iOS is asked only for a check that is still
+                    // pending, right now.
+                    guard let self, self.waiting[serial] != nil else { return }
                     let answer = await asker.ask(reason: reason)
-                    guard let self else { return }
                     self.run { self.host.finishCheck(serial: serial, result: answer) }
                 }
             }
@@ -224,13 +235,17 @@ public final class BiometricLinkRun {
         func closeLink() { link?.close() }
         func send(_ frame: BiometricFrame) { link?.send(frame) }
         var presentationHolds: Bool { screen?.presentationHolds ?? false }
+        var presentation: BiometricPresentation? { screen?.presentation }
         func readDomain() -> BiometricDomain { domain.read() }
 
-        func requestShown(kind: BiometricFrame.Kind, continuing: Bool) {
+        func requestShown(kind: BiometricFrame.Kind, continuing: Bool, shown: Int) {
             guard let screen else { return }
             // The next try of a scan that missed keeps the card that said so.
-            if continuing, screen.hasRequest { return }
-            screen.requestArrived(kind)
+            if continuing, screen.hasRequest {
+                screen.requestContinued(shown: shown)
+                return
+            }
+            screen.requestArrived(kind, shown: shown)
         }
 
         func requestEnded() { screen?.requestEnded() }

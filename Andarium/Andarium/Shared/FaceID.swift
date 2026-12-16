@@ -61,6 +61,9 @@ struct FaceIDRequest: Equatable, Identifiable {
     let id: Int
     var kind: Kind
     var stage = Stage.waiting
+    /// Which showing of the request this is (its number, its boot, its try): a person's act names it, and an act
+    /// for another showing is nobody's (`BiometricHost.beginCheck`).
+    var shown = 0
 }
 
 /// Why a scan could not be answered, said where the control was.
@@ -132,11 +135,12 @@ enum FaceIDCheckResult: Equatable {
 /// earlier unlock and no passcode instead.
 @MainActor
 protocol FaceIDChecking: AnyObject {
-    func check(reason: String) async -> FaceIDCheckResult
+    /// One check for the showing `shown` of the request, which the person's act named.
+    func check(reason: String, shown: Int) async -> FaceIDCheckResult
 }
 
 final class SystemFaceIDCheck: FaceIDChecking {
-    func check(reason: String) async -> FaceIDCheckResult {
+    func check(reason: String, shown: Int) async -> FaceIDCheckResult {
         let context = LAContext()
         context.localizedFallbackTitle = ""
         context.touchIDAuthenticationAllowableReuseDuration = 0
@@ -233,32 +237,47 @@ extension AppModel {
     // MARK: Requests
 
     /// Android asks: the control shows, and VoiceOver says so. Nothing asks iOS
-    /// before the person taps.
-    func faceIDRequestArrived(_ kind: FaceIDRequest.Kind) {
+    /// before the person taps. `shown` names this showing.
+    func faceIDRequestArrived(_ kind: FaceIDRequest.Kind, shown: Int = 0) {
         faceIDRequestNumber += 1
         faceID.failure = nil
         faceIDFailureExpiry?.cancel()
-        faceID.request = FaceIDRequest(id: faceIDRequestNumber, kind: kind)
+        faceID.request = FaceIDRequest(id: faceIDRequestNumber, kind: kind, shown: shown)
         session.closeSideKeys()
         VoiceOver.announce(kind == .scan ? FaceIDWords.scanTitle : FaceIDWords.setupTitle)
     }
 
-    /// The person's tap (or key, or button) on the control: one check of iOS.
-    func useFaceID() {
+    /// Android asks again after a miss: the control that said so stays, and the next act is for this try. A tap
+    /// made on the earlier try has been refused, so the control is back to saying "not recognized".
+    func faceIDRequestContinued(shown: Int) {
+        guard var request = faceID.request else { return }
+        request.shown = shown
+        request.stage = .notRecognized
+        faceID.request = request
+    }
+
+    /// The person's tap (or key, or button) on the control: one check of iOS. `expected` is the showing a press
+    /// that was queued first (a controller's Home) named; nil is the control that is up now. The act names the
+    /// showing it was made on, so that nothing that happens before it runs can move it to another request.
+    func useFaceID(expected: Int? = nil) {
         guard var request = faceID.request, request.stage != .checking else { return }
+        if let expected, request.shown != expected { return }
         request.stage = .checking
         faceID.request = request
         let checker = faceIDChecker
         let number = request.id
+        let shown = request.shown
         Task { @MainActor in
-            let result = await checker.check(reason: FaceIDWords.reason)
-            self.faceIDChecked(result, request: number)
+            let result = await checker.check(reason: FaceIDWords.reason, shown: shown)
+            self.faceIDChecked(result, request: number, shown: shown)
         }
     }
 
-    /// What iOS answered, for the request it was asked for.
-    func faceIDChecked(_ result: FaceIDCheckResult, request number: Int) {
-        guard let request = faceID.request, request.id == number else { return }
+    /// What iOS answered, for the request and the showing it was asked for.
+    func faceIDChecked(_ result: FaceIDCheckResult, request number: Int, shown: Int? = nil) {
+        guard let request = faceID.request, request.id == number, shown == nil || request.shown == shown else {
+            return
+        }
         switch result {
         case .matched:
             if request.kind == .setup {

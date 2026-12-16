@@ -130,13 +130,17 @@ final class ScriptedSensor {
 final class FakeBiometricEnvironment: BiometricHostEnvironment {
     var now: Int64 = 1_000
     var presentationHolds = true
+    /// Where a person sees Android's screen; another value is another window, scene or view.
+    var presentation: BiometricPresentation? = BiometricPresentation()
     /// What `readDomain` answers, one reading each; the last one repeats.
     var domains: [BiometricDomain] = [.hash([9, 9, 9, 9])]
     private(set) var domainReads = 0
     private(set) var sent: [BiometricFrame] = []
     private(set) var opens = 0
     private(set) var closes = 0
-    private(set) var shown: [(kind: BiometricFrame.Kind, continuing: Bool)] = []
+    private(set) var shown: [(kind: BiometricFrame.Kind, continuing: Bool, serial: Int)] = []
+    /// Runs inside every read of the device's faces: a slow read, or whatever else happens meanwhile.
+    var onReadDomain: (() -> Void)?
     private(set) var ended = 0
     private(set) var resolved: [(serial: Int, end: BiometricCheckEnd)] = []
     private(set) var abandoned = 0
@@ -152,9 +156,12 @@ final class FakeBiometricEnvironment: BiometricHostEnvironment {
     }
     func readDomain() -> BiometricDomain {
         domainReads += 1
+        onReadDomain?()
         return domains.count > 1 ? domains.removeFirst() : domains[0]
     }
-    func requestShown(kind: BiometricFrame.Kind, continuing: Bool) { shown.append((kind, continuing)) }
+    func requestShown(kind: BiometricFrame.Kind, continuing: Bool, shown serial: Int) {
+        shown.append((kind, continuing, serial))
+    }
     func requestEnded() { ended += 1 }
     func checkResolved(serial: Int, _ end: BiometricCheckEnd) { resolved.append((serial, end)) }
     func abandonCheck() { abandoned += 1 }
@@ -215,6 +222,9 @@ final class BiometricHarness {
         sensor = ScriptedSensor(nonce: nonce)
     }
 
+    /// The person's act on the control that is shown now: the first step of asking iOS.
+    func begin() -> BiometricCheckStart { host.beginCheck(shown: environment.shown.last?.serial ?? -1) }
+
     /// The run's boot up to a ready link.
     func bringUp() {
         host.guestWillStart()
@@ -250,7 +260,7 @@ final class BiometricHarness {
         bringUp()
         environment.domains = [.hash([9, 9, 9, 9])]
         host.received(sensor.enrol())
-        guard case .proceed(let serial) = host.beginCheck() else { throw Unpaired() }
+        guard case .proceed(let serial) = begin() else { throw Unpaired() }
         host.finishCheck(serial: serial, result: .matched)
         guard let tag = sensor.answers.last?.tag else { throw Unpaired() }
         return tag

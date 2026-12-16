@@ -62,16 +62,21 @@ private final class FakeAsker: BiometricDeviceAsking {
 @MainActor
 private final class FakeScreen: BiometricScreen {
     var presentationHolds = true
+    var presentation: BiometricPresentation? = BiometricPresentation()
     private(set) var request: BiometricFrame.Kind?
     private(set) var arrivals: [BiometricFrame.Kind] = []
+    /// The showing the control carries now: what a person's act names.
+    private(set) var shown = 0
     private(set) var facesChangedCount = 0
     private(set) var linkLostCount = 0
 
     var hasRequest: Bool { request != nil }
-    func requestArrived(_ kind: BiometricFrame.Kind) {
+    func requestArrived(_ kind: BiometricFrame.Kind, shown: Int) {
         arrivals.append(kind)
         request = kind
+        self.shown = shown
     }
+    func requestContinued(shown: Int) { self.shown = shown }
     func requestEnded() { request = nil }
     func facesChanged() {
         facesChangedCount += 1
@@ -131,7 +136,7 @@ private final class Rig {
     /// The person taps the control and iOS answers.
     @discardableResult
     func tap() async -> BiometricCheckEnd {
-        await run.check(reason: "to unlock")
+        await run.check(reason: "to unlock", shown: screen.shown)
     }
 
     /// The tag the last setup was answered with.
@@ -405,7 +410,7 @@ struct BiometricLinkRunTests {
     @Test func theEndOfTheRunTakesDownAControlTheMachineHasNoRecordOf() {
         let rig = Rig()
         rig.bringUp()
-        rig.screen.requestArrived(.auth)
+        rig.screen.requestArrived(.auth, shown: 99)
         rig.run.stop()
         #expect(rig.screen.request == nil)
     }
@@ -453,6 +458,102 @@ struct BiometricLinkRunTests {
         #expect(rig.sensor.answers.map(\.outcome) == [.cancel])
         rig.run.setGuestPaused(false)
         #expect(rig.link.pauses == [true, false])
+    }
+
+    // MARK: An act answers the request it was made for
+
+    @Test func aTapQueuedBehindACancelAndANewRequestNeverBeginsTheNewOne() async throws {
+        let rig = Rig()
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        let tag = try rig.issuedTag()
+        rig.auth(tag: tag)
+        // The tap is made on the first scan: it names that showing and waits behind what is already queued.
+        let act = rig.screen.shown
+        rig.run.linkEvent(.frame(rig.sensor.cancel()))
+        rig.auth(tag: tag)
+        let answers = rig.sensor.answers.count
+        let asked = rig.asker.asked
+        #expect(await rig.run.check(reason: "to unlock", shown: act) == .withdrawn)
+        #expect(rig.asker.asked == asked, "iOS is not asked for a request nobody acted on")
+        #expect(rig.sensor.answers.count == answers, "the second scan is not answered")
+        #expect(rig.screen.request == .auth, "its control is still waiting for its own tap")
+        // Its own tap works, and only then.
+        #expect(await rig.tap() == .matched)
+        #expect(rig.sensor.answers.last?.outcome == .match)
+        rig.clean()
+    }
+
+    @Test func aTapQueuedBehindARequestThatEndedAsksNothingOfIOS() async {
+        let rig = Rig()
+        rig.bringUp()
+        rig.enrol()
+        let check = Task { await rig.tap() }
+        // The tap has begun its check and its question to iOS is queued.
+        await Task.yield()
+        #expect(rig.asker.asked == 0)
+        // Android withdraws the request before the question runs.
+        rig.run.linkEvent(.frame(rig.sensor.cancel()))
+        #expect(await check.value == .withdrawn)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rig.asker.asked == 0, "no sheet is raised for a request that is gone")
+        #expect(rig.sensor.answers.allSatisfy { $0.outcome != .match })
+        rig.clean()
+    }
+
+    @Test func aTapQueuedBehindARebootAsksNothingOfIOS() async {
+        let rig = Rig()
+        rig.bringUp()
+        rig.enrol()
+        let check = Task { await rig.tap() }
+        await Task.yield()
+        rig.run.guestDidStop()
+        #expect(await check.value == .withdrawn)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rig.asker.asked == 0)
+    }
+
+    @Test func goingToTheBackgroundWhileIOSAsksIsACancelEvenWhereTheGuestKeepsRunning() async {
+        let rig = Rig()
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        let check = Task { await rig.tap() }
+        #expect(await rig.eventually { rig.asker.asked == 1 })
+        // The application goes to the background with media playing: the guest is not paused.
+        rig.screen.presentationHolds = false
+        rig.run.willResignActive()
+        rig.run.presentationLost()
+        #expect(await check.value == .withdrawn)
+        #expect(rig.asker.abandoned == 1)
+        #expect(rig.link.pauses.isEmpty, "nothing paused the guest")
+        rig.asker.answer(.matched)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(rig.sensor.answers.map(\.outcome) == [.cancel])
+        rig.clean()
+    }
+
+    @Test func aCoverOverTheGuestEndsAControlThatIsUp() {
+        let rig = Rig()
+        rig.bringUp()
+        rig.enrol()
+        rig.screen.presentationHolds = false
+        rig.run.presentationLost()
+        #expect(rig.screen.request == nil)
+        #expect(rig.sensor.answers.map(\.outcome) == [.cancel])
+        rig.clean()
+    }
+
+    @Test func aTapAfterTheViewMovedToAnotherWindowIsACancel() async {
+        let rig = Rig()
+        rig.bringUp()
+        rig.enrol()
+        rig.screen.presentation = BiometricPresentation()
+        #expect(await rig.tap() == .withdrawn)
+        #expect(rig.asker.asked == 0)
+        #expect(rig.sensor.answers.map(\.outcome) == [.cancel])
+        rig.clean()
     }
 
     @Test func theTraceHoldsNamesAndNumbersOnly() async throws {

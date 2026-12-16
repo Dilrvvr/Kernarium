@@ -16,7 +16,7 @@ struct BiometricHostTests {
 
     /// The check of the request that is shown, begun as the person's tap does: its serial.
     private func tap() throws -> Int {
-        guard case .proceed(let serial) = host.beginCheck() else { throw Refused() }
+        guard case .proceed(let serial) = h.begin() else { throw Refused() }
         return serial
     }
 
@@ -283,14 +283,14 @@ struct BiometricHostTests {
         host.received(h.sensor.enrol())
         #expect(env.shown.isEmpty)
         #expect(lastAnswer?.outcome == .unavailable)
-        #expect(host.beginCheck() == .refused(.withdrawn))
+        #expect(h.begin() == .refused(.withdrawn))
         #expect(env.domainReads == 0)
         clean()
     }
 
     @Test func aTapWithNothingToTapIsRefusedWithoutReadingAnything() {
         h.bringUp()
-        #expect(host.beginCheck() == .refused(.withdrawn))
+        #expect(h.begin() == .refused(.withdrawn))
         #expect(env.domainReads == 0)
     }
 
@@ -298,7 +298,7 @@ struct BiometricHostTests {
         h.bringUp()
         host.received(h.sensor.enrol())
         env.presentationHolds = false
-        #expect(host.beginCheck() == .refused(.withdrawn))
+        #expect(h.begin() == .refused(.withdrawn))
         #expect(lastAnswer?.outcome == .cancel)
         #expect(env.domainReads == 0)
         clean()
@@ -309,7 +309,7 @@ struct BiometricHostTests {
         host.received(h.sensor.enrol())
         let serial = try tap()
         let reads = env.domainReads
-        #expect(host.beginCheck() == .refused(.withdrawn))
+        #expect(h.begin() == .refused(.withdrawn))
         #expect(env.domainReads == reads)
         host.finishCheck(serial: serial, result: .matched)
         #expect(lastAnswer?.outcome == .match)
@@ -348,7 +348,7 @@ struct BiometricHostTests {
         h.bringUp()
         h.secrets.set(.unreadable)
         host.received(h.sensor.enrol())
-        #expect(host.beginCheck() == .refused(.notReady))
+        #expect(h.begin() == .refused(.notReady))
         #expect(lastAnswer?.outcome == .unavailable)
         #expect(env.resolved.isEmpty)
         #expect(h.secrets.creations == 0, "a secret that cannot be read is never replaced")
@@ -360,7 +360,7 @@ struct BiometricHostTests {
         try Data("not a generation".utf8).write(to: h.folder.appendingPathComponent("ordinary.generation"))
         h.bringUp()
         host.received(h.sensor.enrol())
-        #expect(host.beginCheck() == .refused(.notReady))
+        #expect(h.begin() == .refused(.notReady))
         #expect(lastAnswer?.outcome == .unavailable)
         #expect(
             try Data(contentsOf: h.folder.appendingPathComponent("ordinary.generation"))
@@ -462,7 +462,7 @@ struct BiometricHostTests {
     @Test func aScanWithAnotherTagIsRefusedBeforeIOSIsAsked() throws {
         _ = try h.pairedTag()
         host.received(h.sensor.auth(tag: BiometricFixture.tag))
-        #expect(host.beginCheck() == .refused(.facesChanged))
+        #expect(h.begin() == .refused(.facesChanged))
         #expect(lastAnswer?.outcome == .unavailable)
         #expect(lastAnswer?.number == 2)
         #expect(env.resolved.count == 1, "only the setup's check")
@@ -473,7 +473,7 @@ struct BiometricHostTests {
         let tag = try h.pairedTag()
         env.domains = [.hash([8, 8, 8, 8])]
         host.received(h.sensor.auth(tag: tag))
-        #expect(host.beginCheck() == .refused(.facesChanged))
+        #expect(h.begin() == .refused(.facesChanged))
         #expect(lastAnswer?.outcome == .unavailable)
         clean()
     }
@@ -507,7 +507,7 @@ struct BiometricHostTests {
             run.environment.domains = [domain]
             run.bringUp()
             run.host.received(run.sensor.auth(tag: tag))
-            #expect(run.host.beginCheck() == .refused(.notReady))
+            #expect(run.begin() == .refused(.notReady))
             #expect(run.sensor.answers.last?.outcome == .unavailable)
             #expect(run.sensor.violations.isEmpty)
         }
@@ -528,7 +528,7 @@ struct BiometricHostTests {
     private func scan(_ tag: [UInt8], on other: BiometricHarness) -> BiometricCheckStart {
         other.bringUp()
         other.host.received(other.sensor.auth(tag: tag))
-        return other.host.beginCheck()
+        return other.begin()
     }
 
     @Test func aCopyOfAnAndroidUnderAnotherMachineDoesNotAnswerWithTheOriginalsTag() throws {
@@ -541,7 +541,7 @@ struct BiometricHostTests {
         let other = BiometricHarness(machine: copy.machine, sharing: h)
         other.bringUp()
         other.host.received(other.sensor.enrol())
-        other.host.finishCheck(serial: try #require(startSerial(other.host.beginCheck())), result: .matched)
+        other.host.finishCheck(serial: try #require(startSerial(other.begin())), result: .matched)
         #expect(other.sensor.answers.last?.tag != tag)
     }
 
@@ -557,7 +557,7 @@ struct BiometricHostTests {
         let second = BiometricHarness()
         second.bringUp()
         second.host.received(second.sensor.enrol())
-        second.host.finishCheck(serial: try #require(startSerial(second.host.beginCheck())), result: .matched)
+        second.host.finishCheck(serial: try #require(startSerial(second.begin())), result: .matched)
         let another = BiometricHarness(sharing: second)
         #expect(scan(tag, on: another) == .refused(.facesChanged), "its own secret and generation: its own tags")
     }
@@ -588,7 +588,7 @@ struct BiometricHostTests {
         let fresh = BiometricHarness(sharing: h)
         fresh.bringUp()
         fresh.host.received(fresh.sensor.enrol())
-        fresh.host.finishCheck(serial: try #require(startSerial(fresh.host.beginCheck())), result: .matched)
+        fresh.host.finishCheck(serial: try #require(startSerial(fresh.begin())), result: .matched)
         let renewed = try #require(fresh.sensor.answers.last?.tag)
         #expect(renewed != tag, "the same setup nonce and facts, another life")
     }
@@ -603,7 +603,7 @@ struct BiometricHostTests {
             let run = BiometricHarness(sharing: h)
             run.bringUp()
             run.host.received(run.sensor.auth(user: user, template: template, enrolmentNonce: nonce, tag: tag))
-            #expect(run.host.beginCheck() == .refused(.facesChanged), "user \(user) template \(template)")
+            #expect(run.begin() == .refused(.facesChanged), "user \(user) template \(template)")
         }
     }
 
@@ -653,7 +653,7 @@ struct BiometricHostTests {
         #expect(h.sensor.violations.isEmpty)
         #expect(env.resolved.map(\.end) == [.cancelled])
         // The control is gone: a late tap has no request.
-        #expect(host.beginCheck() == .refused(.withdrawn))
+        #expect(h.begin() == .refused(.withdrawn))
     }
 
     @Test(arguments: [
@@ -829,6 +829,237 @@ struct BiometricHostTests {
         clean()
     }
 
+    // MARK: An act answers the request it was made for
+
+    /// The showing a person's act names, as the control carried it when the act was made.
+    private var shownNow: Int { env.shown.last?.serial ?? -1 }
+
+    @Test func anActMadeForARequestThatEndedNeverBeginsTheNextOne() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        // A person's act on the scan that is shown; a Home press or a queued tap names it and waits its turn.
+        let act = shownNow
+        // Before it runs Android withdraws that scan and asks another.
+        host.received(h.sensor.cancel())
+        let second = h.sensor.auth(tag: tag)
+        host.received(second)
+        let reads = env.domainReads
+        let answers = h.sensor.answers.count
+        let resolved = env.resolved.count
+        #expect(host.beginCheck(shown: act) == .refused(.withdrawn))
+        #expect(env.domainReads == reads, "the second request's person has not acted: nothing is read")
+        #expect(env.resolved.count == resolved)
+        #expect(env.abandoned == 0)
+        #expect(h.sensor.answers.count == answers)
+        #expect(h.sensor.outstanding == second.number, "the second request is still open and untouched")
+        // Its own control's act begins it.
+        let serial = try #require(startSerial(host.beginCheck(shown: shownNow)))
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(lastAnswer?.number == second.number)
+        #expect(lastAnswer?.outcome == .match)
+        clean()
+    }
+
+    @Test func everyShowingOfARequestHasItsOwnIdentity() throws {
+        let tag = try h.pairedTag()
+        let first = h.sensor.auth(tag: tag)
+        host.received(first)
+        let tries = [shownNow]
+        let missed = try tap()
+        host.finishCheck(serial: missed, result: .notRecognized)
+        // The sensor asks again at once, and the control that said so stays: it is another try.
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.last?.continuing == true)
+        #expect(shownNow != tries[0], "a try is not the request it follows")
+        let resolved = env.resolved.count
+        #expect(host.beginCheck(shown: tries[0]) == .refused(.withdrawn), "an act for the earlier try")
+        #expect(env.resolved.count == resolved)
+        let serial = try #require(startSerial(host.beginCheck(shown: shownNow)))
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(lastAnswer?.outcome == .match)
+        clean()
+    }
+
+    @Test func anActForAnEarlierBootNeverReachesALaterOne() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        let act = shownNow
+        // Android restarts in place: the old boot's request is gone, and the new one has the same number.
+        host.guestDidStop()
+        h.reboot()
+        h.bringUp()
+        host.received(h.sensor.auth(tag: tag))
+        #expect(host.beginCheck(shown: act) == .refused(.withdrawn))
+        #expect(h.sensor.answers.isEmpty)
+        #expect(h.sensor.outstanding == 1)
+        clean()
+    }
+
+    @Test func aTapWhileTheNextTryIsNotThereYetIsNotKept() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        let missed = try tap()
+        host.finishCheck(serial: missed, result: .notRecognized)
+        // The control that says "not recognized" is tapped before the sensor's next request comes.
+        let early = shownNow
+        #expect(host.beginCheck(shown: early) == .refused(.withdrawn))
+        let resolved = env.resolved.count
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.resolved.count == resolved, "the tap did not wait for the next try")
+        #expect(h.sensor.outstanding == 3)
+        clean()
+    }
+
+    // MARK: The minute and the second are met where the answer is sent
+
+    @Test func aTapAtTheEndOfTheMinuteIsRefusedBeforeAnythingIsRead() {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        env.advance(BiometricHost.requestMilliseconds)
+        // The timer has not run: the tap meets the deadline itself.
+        #expect(h.begin() == .refused(.withdrawn))
+        #expect(env.domainReads == 0)
+        #expect(lastAnswer?.outcome == .timeout)
+        #expect(env.ended == 1)
+        clean()
+    }
+
+    @Test func aMinuteThatEndsWhileTheDeviceIsReadIsNoMatch() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.advance(BiometricHost.requestMilliseconds - 1)
+        // The reads after iOS's yes are slow, and the minute is over when they are done.
+        env.onReadDomain = { [env] in env.advance(2) }
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(lastAnswer?.outcome == .timeout)
+        #expect(lastAnswer?.tag == nil)
+        #expect(h.sensor.answers.count == 1)
+        clean()
+    }
+
+    @Test func aYesThatReturnsAfterTheSecondIsNoMatchWhereNoTimerRan() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        // A busy main thread: the application is active again well past the second, and no timer has run.
+        env.advance(BiometricHost.returnMilliseconds + 248)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
+        #expect(env.resolved.map(\.end) == [.withdrawn])
+        clean()
+    }
+
+    @Test func aYesThatReturnsJustInsideTheSecondIsDeliveredOnce() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.advance(BiometricHost.returnMilliseconds - 1)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(lastAnswer?.outcome == .match)
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.count == 1)
+        clean()
+    }
+
+    @Test func aSecondThatEndsWhileTheDeviceIsReadOnReturnIsNoMatch() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.advance(BiometricHost.returnMilliseconds - 1)
+        env.presentationHolds = true
+        env.onReadDomain = { [env] in env.advance(2) }
+        host.applicationDidBecomeActive()
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
+        clean()
+    }
+
+    @Test func theMinuteEndingOnReturnIsATimeoutNotAMatch() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.advance(BiometricHost.requestMilliseconds - 100)
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        host.finishCheck(serial: serial, result: .matched)
+        env.advance(200)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(h.sensor.answers.count == 1)
+        #expect(lastAnswer?.outcome != .match)
+        clean()
+    }
+
+    // MARK: The same visible presentation
+
+    @Test func aTapInAnotherPresentationThanTheRequestWasShownInIsACancel() {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        // Another window, scene or view shows Android's screen now: the control was not seen there.
+        env.presentation = BiometricPresentation()
+        #expect(h.begin() == .refused(.withdrawn))
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(env.domainReads == 0)
+        clean()
+    }
+
+    @Test func aYesIsNoMatchWhereThePresentationChangedDuringTheCheck() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentation = BiometricPresentation()
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
+        #expect(env.resolved.map(\.end) == [.withdrawn])
+        clean()
+    }
+
+    @Test func aPresentationThatIsGoneIsNoPlaceToShowARequest() {
+        env.presentation = nil
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        #expect(env.shown.isEmpty)
+        #expect(lastAnswer?.outcome == .unavailable)
+        clean()
+    }
+
+    @Test func aLayoutThatMovesTheViewEndsTheRequestAndOneThatDoesNotLeavesIt() {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        host.presentationMayHaveChanged()
+        #expect(h.sensor.outstanding == 1)
+        #expect(env.ended == 0)
+        env.presentation = BiometricPresentation()
+        host.presentationMayHaveChanged()
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(env.ended == 1)
+        clean()
+    }
+
+    @Test func aCoverOverTheGuestWhileAControlIsUpEndsItEvenThoughTheApplicationIsActive() {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        // Session Settings (or any sheet) comes over the guest: nothing of the control can be seen or acted on.
+        env.presentationHolds = false
+        host.presentationLost()
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(env.ended == 1)
+        clean()
+    }
+
     // MARK: Privacy
 
     @Test func noTraceNamesAFaceATagASecretOrANonce() throws {
@@ -838,7 +1069,7 @@ struct BiometricHostTests {
         host.received(h.sensor.auth(tag: tag))
         host.personCancelled()
         host.received(h.sensor.auth(tag: BiometricFixture.tag))
-        _ = host.beginCheck()
+        _ = h.begin()
         host.linkEnded()
         let text = env.traces.joined(separator: "\n")
         #expect(!env.traces.isEmpty)

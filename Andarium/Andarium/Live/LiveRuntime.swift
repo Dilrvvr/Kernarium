@@ -228,12 +228,16 @@ final class LiveRuntime: RuntimeDriver {
     private var faceIDTurnRequest: Int?
     /// Where the machines' generations are kept; a test supplies its own.
     var faceIDGenerations: () -> PairingGenerations? = { PairingGenerations.standard() }
-    /// How a run makes its half of the sensor; a test supplies its own.
+    /// Where a person sees the guest: the window, the scene and the view as one value while they are the same.
+    private lazy var faceIDSeat = FaceIDPresentationTracker { [weak self] in self?.view }
+    /// How a run makes its half of the sensor, given where a person sees the guest; a test supplies its own.
     var makeFaceIDLink:
-        @MainActor (_ model: AppModel, _ machine: String, _ generations: PairingGenerations) -> FaceIDLinkSync = {
-            model, machine, generations in
+        @MainActor (
+            _ model: AppModel, _ machine: String, _ generations: PairingGenerations,
+            _ presentation: @escaping @MainActor () -> BiometricPresentation?
+        ) -> FaceIDLinkSync = { model, machine, generations, presentation in
             FaceIDLinkSync(
-                machine: machine, model: model, generations: generations,
+                machine: machine, model: model, generations: generations, presentation: presentation,
                 makeLink: { BiometricStream(opener: BiometricConnector(), events: $0) })
         }
     /// How a run makes its bridge, given whether Android's copies reach this device and the way to hand a key to
@@ -715,6 +719,8 @@ final class LiveRuntime: RuntimeDriver {
     /// The display view has a size. The first layout after a run is wanted
     /// starts it.
     func viewDidLayout(_ view: GuestMetalView, _ geometry: GuestDisplayGeometry) {
+        // Where a request was shown may be gone: it ends where the window, the scene or the view changed.
+        faceIDLink?.presentationMayHaveChanged()
         // Removing the guest screen can lay it out once more. A completed
         // run must not take ownership of that retired view again.
         guard pending != nil || launching else { return }
@@ -2088,6 +2094,8 @@ final class LiveRuntime: RuntimeDriver {
             Task { @MainActor in
                 guard self.model != nil else { return }
                 self.updateKeyboardMouse()
+                // What a person was asked cannot be seen under the cover: the request is over.
+                if self.model?.guestHasKeys == false { self.faceIDLink?.presentationLost() }
                 self.observeOverlay()
             }
         }
@@ -2292,7 +2300,7 @@ final class LiveRuntime: RuntimeDriver {
         guard !recovery, let model, model.faceIDRequested(for: guest), let generations = faceIDGenerations() else {
             return false
         }
-        let sync = makeFaceIDLink(model, faceIDMachine, generations)
+        let sync = makeFaceIDLink(model, faceIDMachine, generations, { [weak self] in self?.faceIDSeat.read() })
         faceIDLink = sync
         model.faceIDChecker = sync
         model.faceIDRunBegan()
@@ -2359,8 +2367,14 @@ final class LiveRuntime: RuntimeDriver {
         guard let model, faceIDLink != nil else { return }
         let request = model.faceID.request
         let takesTap = request.map { $0.stage != .checking } ?? false
+        // The press names the showing that was up when the claim was made, which is the one a person saw when
+        // they pressed: the press runs later on the main queue, after whatever Android sent in between.
+        let shown = request?.shown
         gameControllers.claimHome(takesTap) { [weak model] in
-            MainActor.assumeIsolated { model?.useFaceID() }
+            MainActor.assumeIsolated {
+                guard let shown else { return }
+                model?.useFaceID(expected: shown)
+            }
         }
         if request?.id != faceIDTurnRequest {
             faceIDTurnRequest = request?.id
@@ -2742,6 +2756,9 @@ final class LiveRuntime: RuntimeDriver {
                 $0.pause.willResignActive()
             }),
             (UIApplication.didEnterBackgroundNotification, {
+                // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
+                // asked is over, and so is an iOS question that was for it.
+                $0.faceIDLink?.presentationLost()
                 // The output's state as it is now, which the edge decides by.
                 $0.media.audio?.sync()
                 $0.stylus?.release()

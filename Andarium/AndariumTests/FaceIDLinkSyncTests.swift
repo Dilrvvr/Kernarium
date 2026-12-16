@@ -363,4 +363,54 @@ struct FaceIDLinkSyncTests {
         rig.sync.guestDidBoot()
         #expect(rig.link.opens == 2)
     }
+
+    @Test func aHomePressQueuedBeforeACancelAndANewRequestIsForTheFirstOneOnly() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        _ = await rig.eventually { rig.link.results.count == 1 }
+        let tag = try #require(rig.issuedTag)
+        rig.auth(tag: tag)
+        // The press is made on the first scan and runs after Android withdrew it and asked another.
+        let shown = try #require(rig.model.faceID.request?.shown)
+        rig.cancel(2)
+        rig.auth(tag: tag)
+        #expect(rig.model.faceID.request?.shown != shown)
+        rig.model.useFaceID(expected: shown)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.asker.asked == 1, "nobody pressed for the second scan")
+        #expect(rig.model.faceID.request?.stage == .waiting)
+        #expect(rig.link.results.count == 1)
+        // Its own tap answers it.
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .match)
+    }
+
+    @Test func aCoverOverTheGuestEndsTheRequestAndAPressThroughItAsksNothing() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        // Session Settings opens over the guest while Android asks, and the observer has not run yet.
+        rig.model.sessionSettingsOpen = true
+        #expect(!rig.model.guestHasKeys)
+        rig.model.useFaceID()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.asker.asked == 0)
+        #expect(rig.link.lastOutcome == .cancel)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func theViewGoingAwayEndsTheRequest() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.sync.presentationLost()
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.lastOutcome == .cancel)
+    }
 }

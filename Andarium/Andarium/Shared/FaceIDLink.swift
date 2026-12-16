@@ -210,16 +210,21 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     let run: BiometricLinkRun
     private let screen: ModelScreen
 
-    /// `makeLink` builds the connection, which reports its events to the handler it is given.
+    /// `presentation` says where a person sees Android's screen now (the window, the scene and the guest's view,
+    /// as one value while they are the same), nil where there is none; a run that has no windows (a test, a
+    /// preview) leaves the one it is given. `makeLink` builds the connection, which reports its events to the
+    /// handler it is given.
     init(
         machine: String, model: AppModel, generations: PairingGenerations,
         secrets: any PairingSecretStore = KeychainPairingSecrets(),
         domain: (any BiometricDomainReading)? = nil,
         asker: (any BiometricDeviceAsking)? = nil,
+        presentation: (@MainActor () -> BiometricPresentation?)? = nil,
         clock: @escaping () -> Int64 = BiometricLinkRun.systemClock,
         makeLink: (@escaping @Sendable (BiometricStream.Event) -> Void) -> any BiometricSensorLink
     ) {
-        let screen = ModelScreen(model)
+        let fixed = BiometricPresentation()
+        let screen = ModelScreen(model, presentation: presentation ?? { fixed })
         self.screen = screen
         run = BiometricLinkRun(
             machine: machine, screen: screen, generations: generations, secrets: secrets,
@@ -231,14 +236,18 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     func guestDidBoot() { run.guestDidBoot() }
     func guestDidStop() { run.guestDidStop() }
     func setGuestPaused(_ paused: Bool) { run.setGuestPaused(paused) }
+    /// The application went to the background, or a cover came over the guest: what was shown is over.
+    func presentationLost() { run.presentationLost() }
+    /// A layout or a scene event: where a person sees Android's screen may be another now.
+    func presentationMayHaveChanged() { run.presentationMayHaveChanged() }
     func willResignActive() { run.willResignActive() }
     func didBecomeActive() { run.didBecomeActive() }
     func stop() { run.stop() }
     func linkEvent(_ event: BiometricStream.Event) { run.linkEvent(event) }
     func personCancelled() { run.personCancelled() }
 
-    func check(reason: String) async -> FaceIDCheckResult {
-        switch await run.check(reason: reason) {
+    func check(reason: String, shown: Int) async -> FaceIDCheckResult {
+        switch await run.check(reason: reason, shown: shown) {
         case .matched: return .matched
         case .notRecognized: return .notRecognized
         case .cancelled: return .cancelled
@@ -257,19 +266,26 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     @MainActor
     private final class ModelScreen: BiometricScreen {
         private weak var model: AppModel?
-        init(_ model: AppModel) { self.model = model }
+        private let seat: @MainActor () -> BiometricPresentation?
+        init(_ model: AppModel, presentation: @escaping @MainActor () -> BiometricPresentation?) {
+            self.model = model
+            seat = presentation
+        }
 
-        /// The application is in front and active and Android's screen is what it shows.
+        /// The application is in front and active, Android's screen is what it shows, nothing covers it (a sheet,
+        /// an alert, Settings) and it has a window, a scene and a view to be seen in.
         var presentationHolds: Bool {
-            guard let model, model.applicationActive else { return false }
+            guard let model, model.applicationActive, model.guestHasKeys, presentation != nil else { return false }
             if case .running = model.phase { return true }
             return false
         }
 
+        var presentation: BiometricPresentation? { seat() }
         var hasRequest: Bool { model?.faceID.request != nil }
-        func requestArrived(_ kind: BiometricFrame.Kind) {
-            model?.faceIDRequestArrived(kind == .enrol ? .setup : .scan)
+        func requestArrived(_ kind: BiometricFrame.Kind, shown: Int) {
+            model?.faceIDRequestArrived(kind == .enrol ? .setup : .scan, shown: shown)
         }
+        func requestContinued(shown: Int) { model?.faceIDRequestContinued(shown: shown) }
         func requestEnded() { model?.faceIDRequestEnded() }
         func facesChanged() { model?.faceIDFacesChanged() }
         func linkLost() { model?.faceIDLinkLost() }

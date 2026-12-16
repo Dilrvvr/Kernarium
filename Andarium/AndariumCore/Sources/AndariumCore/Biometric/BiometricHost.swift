@@ -26,6 +26,13 @@ public enum BiometricCheckStart: Equatable, Sendable {
     case refused(BiometricCheckEnd)
 }
 
+/// One visible presentation of Android's screen: the window, the scene and the guest's view a person sees it
+/// in. The environment gives one value for as long as those are the same, and another once any of them
+/// changed or went; the machine compares by identity.
+public final class BiometricPresentation: Sendable {
+    public init() {}
+}
+
 /// What the machine needs of its surroundings: a clock, the connection, the device's
 /// own readings and the screens. Every call comes from the one thread the machine runs on.
 @MainActor
@@ -38,10 +45,13 @@ public protocol BiometricHostEnvironment: AnyObject {
     /// A person can see and act on a control now: the application is in front and active, its
     /// scene and window show Android, and Android runs.
     var presentationHolds: Bool { get }
+    /// Where a person sees Android's screen: nil where there is no window, scene or view to see it in.
+    var presentation: BiometricPresentation? { get }
     /// The device's faces or fingers, read on a fresh context.
     func readDomain() -> BiometricDomain
-    /// Android asks, and a control is up. `continuing` is the next try of a scan that missed.
-    func requestShown(kind: BiometricFrame.Kind, continuing: Bool)
+    /// Android asks, and a control is up. `continuing` is the next try of a scan that missed. `shown` names this
+    /// showing (the request, the boot and the try): every act of a person carries it.
+    func requestShown(kind: BiometricFrame.Kind, continuing: Bool, shown: Int)
     /// The control goes: Android stopped asking or the request was withdrawn.
     func requestEnded()
     /// A check that was begun is over, once per `proceed`.
@@ -107,6 +117,7 @@ public final class BiometricHost {
     private var lastNumber: UInt64 = 0
     private var request: Request?
     private var nextSerial = 0
+    private var nextShown = 0
     private var paused = false
     private var pausedAt: Int64 = 0
     private var pausedTotal: Int64 = 0
@@ -120,6 +131,10 @@ public final class BiometricHost {
         var subject: BiometricFrame.Subject
         var arrived: Int64
         var phase: Phase
+        /// The showing a person's act must name: fresh for each request and each try of a scan.
+        var shown: Int
+        /// Where it was shown: the person's act and iOS's yes count only there.
+        var presentation: BiometricPresentation
     }
 
     private enum Phase {
@@ -305,16 +320,18 @@ public final class BiometricHost {
             request = nil
         }
         lastNumber = frame.number
-        guard environment.presentationHolds, !paused else {
+        guard environment.presentationHolds, !paused, let presentation = environment.presentation else {
             trace("request \(frame.number): nobody can act, answered unavailable")
             answer(number: frame.number, .unavailable)
             if continuing { environment.requestEnded() }
             return
         }
+        nextShown += 1
         request = Request(
-            number: frame.number, kind: frame.kind, subject: subject, arrived: runNow, phase: .shown)
+            number: frame.number, kind: frame.kind, subject: subject, arrived: runNow, phase: .shown,
+            shown: nextShown, presentation: presentation)
         trace("request \(frame.number): \(frame.kind == .enrol ? "setup" : "scan") shown")
-        environment.requestShown(kind: frame.kind, continuing: continuing)
+        environment.requestShown(kind: frame.kind, continuing: continuing, shown: nextShown)
     }
 
     private func cancelled(_ number: UInt64) {
@@ -327,12 +344,19 @@ public final class BiometricHost {
 
     // MARK: The person's check
 
-    /// The person acted on the control: the first step of asking iOS.
-    public func beginCheck() -> BiometricCheckStart {
-        guard let current = request, case .shown = current.phase, linkState == .ready else {
+    /// The person acted on the control showing `shown`: the first step of asking iOS. The act names what was on
+    /// screen when it was made; an act for anything else (a request that ended, an earlier boot or try) begins
+    /// nothing and touches the request that is there.
+    public func beginCheck(shown: Int) -> BiometricCheckStart {
+        guard let current = request, current.shown == shown, case .shown = current.phase, linkState == .ready else {
+            if let current = request, current.shown != shown { trace("an act for an earlier showing: ignored") }
             return .refused(.withdrawn)
         }
-        guard environment.presentationHolds, !paused else {
+        guard !isExpired(current) else {
+            withdraw(answer: .timeout, why: "the minute is over")
+            return .refused(.withdrawn)
+        }
+        guard holds(current) else {
             withdraw(answer: .cancel, why: "nobody can act")
             return .refused(.withdrawn)
         }
@@ -349,13 +373,24 @@ public final class BiometricHost {
         return .proceed(serial: nextSerial)
     }
 
+    /// The minute of the request is over, on the machine's own clock read now.
+    private func isExpired(_ current: Request) -> Bool {
+        runNow >= current.arrived + Self.requestMilliseconds
+    }
+
+    /// A person can see and act on the request where it was shown: the application is in front and active, and
+    /// the window, the scene and the guest's view are the same.
+    private func holds(_ current: Request) -> Bool {
+        environment.presentationHolds && !paused && environment.presentation === current.presentation
+    }
+
     /// What iOS answered for the check `serial`. The environment hears the end of the check, now or
     /// when the application is in front again.
     public func finishCheck(serial: Int, result: BiometricDeviceResult) {
         guard let current = request, case .checking(let check) = current.phase, check.serial == serial else {
             return
         }
-        if runNow >= current.arrived + Self.requestMilliseconds {
+        if isExpired(current) {
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
@@ -399,6 +434,11 @@ public final class BiometricHost {
         case .ready:
             if current.kind == .enrol { tag = makeTag(current, domain: after) }
         }
+        // Where the person acted, and where they still are: the same window, scene and view.
+        guard environment.presentation === current.presentation else {
+            withdraw(answer: .cancel, why: "the presentation changed")
+            return
+        }
         guard environment.presentationHolds, !paused else {
             if case .checking(var waiting) = current.phase, waiting.resigned, !paused {
                 // Only inactive, as the sheet itself makes the application: provisional for a second.
@@ -407,6 +447,16 @@ public final class BiometricHost {
                 return
             }
             withdraw(answer: .cancel, why: "the application left")
+            return
+        }
+        // Both limits are met here, on a clock read now: the reads above can be slow, and a timer that has not
+        // run says nothing of whether a deadline has passed.
+        if isExpired(current) {
+            withdraw(answer: .timeout, why: "the minute is over")
+            return
+        }
+        if let by = check.matchedAwaitingReturn, runNow >= by {
+            withdraw(answer: .cancel, why: "not back in time")
             return
         }
         answer(number: current.number, .match, tag: tag)
@@ -488,6 +538,13 @@ public final class BiometricHost {
     public func presentationLost() {
         guard request != nil else { return }
         withdraw(answer: .cancel, why: "the view was lost")
+    }
+
+    /// Where a person sees Android's screen may have changed (a layout, a scene event): the request ends
+    /// where it is no longer the one it was shown in.
+    public func presentationMayHaveChanged() {
+        guard let current = request, environment.presentation !== current.presentation else { return }
+        withdraw(answer: .cancel, why: "the presentation changed")
     }
 
     // MARK: Ending
