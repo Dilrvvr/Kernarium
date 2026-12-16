@@ -158,21 +158,6 @@ nonisolated enum BackgroundModesLaunch {
     }
 }
 
-/// Whether a harness launch offers Bluetooth LE for the guest
-/// (`ANDARIUM_BLUETOOTH_LE=on`; `BluetoothLEAvailability`). Anything else, and
-/// no setting, leaves it off, as in every shipped build: no row names it, no
-/// session is made, iOS is never asked for Bluetooth, and the guest's stored
-/// switch stays as it is. It is read once, at the launch, and is no setting
-/// that `LaunchOverrides` holds, so a launch that states only it is still the
-/// person's own.
-nonisolated enum BluetoothLELaunch {
-    static let environmentName = "ANDARIUM_BLUETOOTH_LE"
-
-    static func availability(in environment: [String: String]) -> BluetoothLEAvailability {
-        BluetoothLEAvailability(launchValue: environment[environmentName])
-    }
-}
-
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
 /// Haptics switch is off, and the stored switch stays as it is. Anything else
@@ -272,26 +257,6 @@ nonisolated enum SpeechCheckLaunch {
         #endif
     }
 }
-
-#if ANDARIUM_BLUETOOTH && DEBUG
-/// A development build's console report of the run's Bluetooth
-/// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`): the period, in whole seconds from 5
-/// to 600, at which a normal run prints the report the bug report carries
-/// (`BluetoothReportConsole`); anything else is no setting. Only a Debug build
-/// reads it, so a Release build neither names nor prints it. It changes nothing
-/// else, so a launch that states only it is still the person's own.
-nonisolated enum BluetoothReportLaunch {
-    static let environmentName = "ANDARIUM_BLUETOOTH_REPORT_SECONDS"
-    static let seconds = 5...600
-
-    static func stated(in environment: [String: String]) -> Duration? {
-        guard let text = environment[environmentName], let value = Int(text), seconds.contains(value) else {
-            return nil
-        }
-        return .seconds(value)
-    }
-}
-#endif
 
 extension AppEntry {
     /// Whether the launch is the person's own, which announces the release

@@ -405,9 +405,8 @@ shutting-down guest cannot hang.
 
 Subsystem contracts: [video](../darwin/device/video/README.md),
 [vsock](../darwin/device/vsock/README.md) (host-to-guest only, e.g. `adbd`),
-[GNSS](../darwin/device/gnss/README.md),
-[camera](../darwin/device/camera/README.md), and Android Bluetooth in
-`AndariumCore` over vsock port 5561.
+[GNSS](../darwin/device/gnss/README.md), and
+[camera](../darwin/device/camera/README.md).
 
 **Lost backend and control socket.** EOF or non-would-block errors on virtqueue
 or backend-request descriptors break virtqueues and unregister the device

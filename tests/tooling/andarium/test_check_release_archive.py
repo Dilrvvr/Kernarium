@@ -10,15 +10,14 @@ frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
 guest section that carries such paths on purpose, the test bundles and
 frameworks that run tests, a linked test-support library, and the name of a
-setting that only the Simulator's runtimes read, and Bluetooth LE, which every
-archive carries (the usage text and a load command for the system's
-CoreBluetooth in every slice of the application's own executable) together with
-the Bluetooth keys and modes it must not carry. The libraries link
-CoreBluetooth unless a case says otherwise, and a bundle with no compiled
-executable has a minimal one that loads it, so that the application executable
-of a fixture that is to pass is one that carries the radio. A malformed
-executable is a valid one with a single field changed, so that it fails for
-that reason alone.
+setting that only the Simulator's runtimes read, and Bluetooth, which no archive
+carries (no usage text, no background mode, no required capability and no load
+command for the system's CoreBluetooth in any slice of the application's
+executable, a dylib beside it or an embedded framework). The libraries link
+CoreBluetooth only where a case says so, and a bundle with no compiled
+executable has a minimal one that loads nothing. A malformed executable is a
+valid one with a single field changed, so that it fails for that reason
+alone.
 """
 
 from __future__ import annotations
@@ -61,8 +60,7 @@ class Fixtures(unittest.TestCase):
         self.count = 0
 
     def app(self, **info: object) -> Path:
-        """A bundle with an Info.plist of `info` and the minimal executable that loads CoreBluetooth; a value of
-        None leaves the key out."""
+        """A bundle with an Info.plist of `info` and the minimal executable; a value of None leaves the key out."""
         return self.app_with(minimal.executable(), **info)
 
     def app_with(self, code: bytes, **info: object) -> Path:
@@ -74,7 +72,6 @@ class Fixtures(unittest.TestCase):
         keys = {
             "CFBundleIdentifier": "org.example.Fixture",
             "CFBundleExecutable": "Andarium",
-            USAGE_KEY: USAGE_TEXT,
             **info,
         }
         (app / "Info.plist").write_bytes(
@@ -350,9 +347,7 @@ HARMLESS_PATHS = (
     "};\n"
 )
 # A symbol of the test-support library, as Swift mangles a type of its module.
-TEST_SUPPORT_SYMBOL = (
-    "int _s23AndariumCoreTestSupport24BluetoothHostFrameReaderVMn(void) { return 1; }\n"
-)
+TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport17NetworkPathScriptVMn(void) { return 1; }\n"
 GUEST_HOST_TEST_SUPPORT_SYMBOL = (
     "int _s24GuestHostCoreTestSupport13GamepadScriptV5namesSaySSGvgZ(void) { return 1; }\n"
 )
@@ -389,8 +384,8 @@ class Libraries(Fixtures):
         cls.addClassCleanup(shutil.rmtree, cls.libraries, True)
 
     @classmethod
-    def build(cls, name: str, source: str, *extra: str, bluetooth: bool = True) -> Path:
-        """A library of `source`; it links CoreBluetooth unless `bluetooth` is False."""
+    def build(cls, name: str, source: str, *extra: str, bluetooth: bool = False) -> Path:
+        """A library of `source`; it links CoreBluetooth only if `bluetooth` is True."""
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
             (cls.libraries / f"{name}.c").write_text(source, encoding="utf-8")
@@ -415,11 +410,10 @@ class Libraries(Fixtures):
             f"stub-{name}",
             f"int stub_{name.replace('-', '_')}(void) {{ return 1; }}\n",
             f"-Wl,-install_name,{install_name}",
-            bluetooth=False,
         )
 
     @classmethod
-    def build_loading(cls, name: str, *stubs: Path, bluetooth: bool = True) -> Path:
+    def build_loading(cls, name: str, *stubs: Path, bluetooth: bool = False) -> Path:
         """A library that links the `stubs`, so that its load commands name their install names."""
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
@@ -478,7 +472,6 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
-                    *LINK_BLUETOOTH,
                 ]
             )
             assert f"/{work_name}/".encode() in output.read_bytes(), (
@@ -495,11 +488,8 @@ class Libraries(Fixtures):
             tool(["xcrun", "--sdk", "iphoneos", "strip", "-S", str(stripped)])
         return stripped
 
-    def bundle(
-        self, executable: Path, framework: Path | None = None, usage: object = USAGE_TEXT
-    ) -> Path:
-        """An application whose executable is `executable`, whose Bluetooth usage text is `usage` (None leaves the key
-        out) and which embeds `framework` as Runtime."""
+    def bundle(self, executable: Path, framework: Path | None = None) -> Path:
+        """An application whose executable is `executable` and which embeds `framework` as Runtime."""
         self.count += 1
         app = self.root / f"bundle-{self.count}" / "Andarium.app"
         app.mkdir(parents=True)
@@ -507,11 +497,8 @@ class Libraries(Fixtures):
         info = {
             "CFBundleIdentifier": "org.example.Fixture",
             "CFBundleExecutable": "Andarium",
-            USAGE_KEY: usage,
         }
-        (app / "Info.plist").write_bytes(
-            plistlib.dumps({key: value for key, value in info.items() if value is not None})
-        )
+        (app / "Info.plist").write_bytes(plistlib.dumps(info))
         if framework is not None:
             runtime = app / "Frameworks" / "Runtime.framework"
             runtime.mkdir(parents=True)
@@ -848,12 +835,11 @@ class DebugOnlySettings(Libraries):
 
 
 class BluetoothArchive(Libraries):
-    """An archive carries Bluetooth LE for the guest, central only: the usage text of its prompt and a load command
-    for CoreBluetooth in the application's own code, and no peripheral usage text, no background mode and no required
-    capability that names Bluetooth."""
+    """An archive carries nothing of Bluetooth: no usage text, no background mode, no required capability that names
+    it and no load command for CoreBluetooth in any code of the application."""
 
     CORE_BLUETOOTH = "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth"
-    NO_BLUETOOTH = "loads no CoreBluetooth.framework"
+    HAS_BLUETOOTH = "loads CoreBluetooth.framework"
 
     @classmethod
     def build_weakly_loading(cls, name: str, stub: Path) -> Path:
@@ -875,37 +861,20 @@ class BluetoothArchive(Libraries):
         return output
 
     @classmethod
-    def without_core_bluetooth(cls) -> Path:
-        return cls.build("without-core-bluetooth", CLEAN, bluetooth=False)
+    def with_core_bluetooth(cls) -> Path:
+        return cls.build("with-core-bluetooth", CLEAN, bluetooth=True)
 
-    @classmethod
-    def debug_loader(cls) -> Path:
-        """An executable that has no CoreBluetooth and loads @rpath/Andarium.debug.dylib, as a debug build's does."""
-        return cls.build_loading(
-            "debug-loader", cls.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False
-        )
-
-    def test_an_application_with_the_text_and_the_framework_passes(self) -> None:
+    def test_an_application_without_the_text_or_the_framework_passes(self) -> None:
         clean = self.build("clean", CLEAN)
-        self.assertIn(self.CORE_BLUETOOTH.encode(), clean.read_bytes())
+        self.assertNotIn(b"CoreBluetooth", clean.read_bytes())
         self.passes(self.bundle(clean))
         self.passes(self.bundle(clean, framework=clean))
 
-    def test_the_text_is_required_as_a_non_empty_string(self) -> None:
-        for text in (None, "", " \n", 7, True, [USAGE_TEXT]):
-            with self.subTest(text=text):
-                self.refuses(self.app(**{USAGE_KEY: text}), USAGE_KEY)
-                self.refuses(self.bundle(self.build("clean", CLEAN), usage=text), USAGE_KEY)
-
-    def test_the_peripheral_usage_text_is_refused_by_name(self) -> None:
-        self.refuses(
-            self.app(NSBluetoothPeripheralUsageDescription="Any text"),
-            "NSBluetoothPeripheralUsageDescription",
-        )
-        self.refuses(
-            self.app(NSBluetoothPeripheralUsageDescription="Any text", **{USAGE_KEY: None}),
-            USAGE_KEY,
-        )
+    def test_a_usage_text_is_refused_by_name(self) -> None:
+        for key in (USAGE_KEY, "NSBluetoothPeripheralUsageDescription"):
+            for text in (USAGE_TEXT, "", " \n", 7, True, [USAGE_TEXT]):
+                with self.subTest(key=key, text=text):
+                    self.refuses_alone(self.app(**{key: text}), key)
 
     def test_a_background_mode_that_names_bluetooth_is_refused(self) -> None:
         self.passes(self.app(UIBackgroundModes=["audio"]))
@@ -940,23 +909,26 @@ class BluetoothArchive(Libraries):
                     "UIRequiredDeviceCapabilities names",
                 )
 
-    def test_an_executable_that_does_not_load_core_bluetooth_is_refused(self) -> None:
-        # The condition that compiles the radio in is not defined: the Home row and the whole feature are gone.
-        without = self.without_core_bluetooth()
-        self.assertNotIn(b"CoreBluetooth", without.read_bytes())
-        self.refuses_alone(self.bundle(without), f"Andarium: {self.NO_BLUETOOTH}")
+    def test_an_executable_that_loads_core_bluetooth_is_refused(self) -> None:
+        radio = self.with_core_bluetooth()
+        self.assertIn(self.CORE_BLUETOOTH.encode(), radio.read_bytes())
+        self.refuses_alone(self.bundle(radio), f"Andarium: {self.HAS_BLUETOOTH}")
         self.refuses_alone(
-            self.bundle(without, framework=self.build("clean", CLEAN)),
-            f"Andarium: {self.NO_BLUETOOTH}",
+            self.bundle(radio, framework=self.build("clean", CLEAN)),
+            f"Andarium: {self.HAS_BLUETOOTH}",
+        )
+        self.refuses_alone(
+            self.app_with(minimal.executable((self.CORE_BLUETOOTH,))),
+            f"Andarium: {self.HAS_BLUETOOTH}",
         )
 
-    def test_a_framework_that_loads_core_bluetooth_is_not_the_applications_radio(self) -> None:
-        self.refuses(
-            self.bundle(self.without_core_bluetooth(), framework=self.build("clean", CLEAN)),
-            self.NO_BLUETOOTH,
+    def test_a_framework_that_loads_core_bluetooth_is_refused_too(self) -> None:
+        self.refuses_alone(
+            self.bundle(self.build("clean", CLEAN), framework=self.with_core_bluetooth()),
+            f"Runtime.framework/Runtime: {self.HAS_BLUETOOTH}",
         )
 
-    def test_a_weak_load_command_is_enough(self) -> None:
+    def test_a_weak_load_command_is_refused_too(self) -> None:
         weak = self.build_weakly_loading(
             "weak-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH)
         )
@@ -969,58 +941,22 @@ class BluetoothArchive(Libraries):
             timeout=120,
         ).stdout
         self.assertIn("LC_LOAD_WEAK_DYLIB", listing)
-        self.passes(self.bundle(weak))
+        self.refuses_alone(self.bundle(weak), f"Andarium: {self.HAS_BLUETOOTH}")
 
-    def test_the_debug_dylib_the_executable_loads_may_carry_it(self) -> None:
+    def test_a_dylib_beside_the_executable_is_refused_when_it_loads_core_bluetooth(self) -> None:
         # A debug build of the application keeps its code in Andarium.debug.dylib, which its executable loads.
-        loader = self.debug_loader()
-        listing = subprocess.run(
-            ["xcrun", "otool", "-L", str(loader)],
-            check=True,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        ).stdout
-        self.assertIn("@rpath/Andarium.debug.dylib", listing)
-        self.assertNotIn("CoreBluetooth", listing)
-        app = self.bundle(loader)
-        shutil.copyfile(self.build("clean", CLEAN), app / "Andarium.debug.dylib")
-        self.passes(app)
-        # The dylib is the code, so it is the one that must carry the radio.
-        app = self.bundle(loader)
-        shutil.copyfile(self.without_core_bluetooth(), app / "Andarium.debug.dylib")
-        self.refuses_alone(app, f"Andarium.debug.dylib: {self.NO_BLUETOOTH}")
-
-    def test_a_dylib_the_executable_does_not_load_is_not_its_code(self) -> None:
         clean = self.build("clean", CLEAN)
-        without = self.without_core_bluetooth()
-        # Beside the executable, with the debug dylib's name, and unrelated: neither is loaded by it.
-        app = self.bundle(without)
-        shutil.copyfile(clean, app / "Andarium.debug.dylib")
-        shutil.copyfile(clean, app / "Unrelated.dylib")
-        self.refuses_alone(app, f"Andarium: {self.NO_BLUETOOTH}")
-        # The executable loads another dylib of the bundle, which is not its own debug dylib.
-        other = self.stub("other-dylib", "@rpath/Other.dylib")
-        app = self.bundle(self.build_loading("loads-other", other, bluetooth=False))
-        shutil.copyfile(clean, app / "Other.dylib")
-        self.refuses_alone(app, f"Andarium: {self.NO_BLUETOOTH}")
-
-    def test_the_debug_dylib_the_executable_loads_must_be_there_and_be_a_mach_o(self) -> None:
-        loader = self.debug_loader()
-        self.refuses_alone(
-            self.bundle(loader),
-            "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O",
+        loader = self.build_loading(
+            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib")
         )
-        script = self.libraries / "script-dylib.sh"
-        script.write_bytes(b"#!/bin/sh\nexit 0\n")
         app = self.bundle(loader)
-        shutil.copyfile(script, app / "Andarium.debug.dylib")
-        self.refuses_alone(
-            app, "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O"
-        )
+        shutil.copyfile(clean, app / "Andarium.debug.dylib")
+        self.passes(app)
+        app = self.bundle(loader)
+        shutil.copyfile(self.with_core_bluetooth(), app / "Andarium.debug.dylib")
+        self.refuses_alone(app, f"Andarium.debug.dylib: {self.HAS_BLUETOOTH}")
 
-    def test_only_the_systems_core_bluetooth_by_its_install_name_is_the_radio(self) -> None:
+    def test_only_the_systems_core_bluetooth_by_its_install_name_is_refused(self) -> None:
         for index, name in enumerate(
             (
                 "@rpath/CoreBluetooth.framework/CoreBluetooth",
@@ -1034,22 +970,20 @@ class BluetoothArchive(Libraries):
         ):
             with self.subTest(name):
                 like = self.stub(f"like-{index}", name)
-                self.refuses_alone(
-                    self.bundle(self.build_loading(f"loading-like-{index}", like, bluetooth=False)),
-                    f"Andarium: {self.NO_BLUETOOTH}",
-                )
+                self.passes(self.bundle(self.build_loading(f"loading-like-{index}", like)))
 
-    def test_the_versioned_install_name_of_the_framework_is_the_radio_too(self) -> None:
+    def test_the_versioned_install_name_of_the_framework_is_refused_too(self) -> None:
         versioned = self.stub(
             "versioned-core-bluetooth",
             "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth",
         )
-        self.passes(
-            self.bundle(self.build_loading("loading-versioned", versioned, bluetooth=False))
+        self.refuses_alone(
+            self.bundle(self.build_loading("loading-versioned", versioned)),
+            f"Andarium: {self.HAS_BLUETOOTH}",
         )
 
     def test_the_message_names_the_framework_and_the_key(self) -> None:
-        app = self.bundle(self.without_core_bluetooth(), usage=None)
+        app = self.app_with(minimal.executable((self.CORE_BLUETOOTH,)), **{USAGE_KEY: USAGE_TEXT})
         done = run(app)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("CoreBluetooth", done.stderr)
@@ -1296,11 +1230,16 @@ class UniversalBinaries(Libraries):
 
     @classmethod
     def thin(
-        cls, name: str, arch: str, guest: bool = False, marked: bool = False, bluetooth: bool = True
+        cls,
+        name: str,
+        arch: str,
+        guest: bool = False,
+        marked: bool = False,
+        bluetooth: bool = False,
     ) -> Path:
         """A library for `arch` that names the setting in its host code (`marked`), or only in the guest
-        section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth unless
-        `bluetooth` is False."""
+        section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth only if
+        `bluetooth` is True."""
         output = cls.libraries / f"lib{name}-{arch}.dylib"
         if not output.exists():
             source = cls.libraries / f"{name}-{arch}.c"
@@ -1412,50 +1351,47 @@ class UniversalBinaries(Libraries):
             with self.subTest(wide=wide):
                 self.passes(self.bundle(self.universal(f"clean-{wide}", clean, other, wide)))
 
-    def test_core_bluetooth_is_required_in_every_slice_of_the_executable(self) -> None:
-        radio, bare = self.thin("radio", "arm64"), self.thin("bare", "arm64", bluetooth=False)
-        radio_e, bare_e = self.thin("radio", "arm64e"), self.thin("bare", "arm64e", bluetooth=False)
+    def test_core_bluetooth_is_refused_in_any_slice_of_the_executable(self) -> None:
+        bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")
+        radio = self.thin("radio", "arm64", bluetooth=True)
+        radio_e = self.thin("radio", "arm64e", bluetooth=True)
         for wide in (False, True):
             with self.subTest(wide=wide):
-                self.passes(self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide)))
+                self.passes(self.bundle(self.universal(f"bare-both-{wide}", bare, bare_e, wide)))
                 self.refuses_alone(
                     self.bundle(self.universal(f"radio-first-{wide}", radio, bare_e, wide)),
-                    "Andarium: loads no CoreBluetooth.framework in its arm64e slice",
+                    "Andarium: loads CoreBluetooth.framework in its arm64 slice",
                 )
                 self.refuses_alone(
                     self.bundle(self.universal(f"radio-last-{wide}", bare, radio_e, wide)),
-                    "Andarium: loads no CoreBluetooth.framework in its arm64 slice",
+                    "Andarium: loads CoreBluetooth.framework in its arm64e slice",
                 )
-                neither = self.bundle(self.universal(f"radio-neither-{wide}", bare, bare_e, wide))
-                self.refuses(
-                    neither, "Andarium: loads no CoreBluetooth.framework in its arm64 slice"
-                )
-                self.refuses(
-                    neither, "Andarium: loads no CoreBluetooth.framework in its arm64e slice"
-                )
+                both = self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide))
+                self.refuses(both, "Andarium: loads CoreBluetooth.framework in its arm64 slice")
+                self.refuses(both, "Andarium: loads CoreBluetooth.framework in its arm64e slice")
 
-    def test_every_slice_of_the_debug_dylib_must_carry_it_too(self) -> None:
-        radio, bare_e = self.thin("radio", "arm64"), self.thin("bare", "arm64e", bluetooth=False)
-        radio_e = self.thin("radio", "arm64e")
+    def test_core_bluetooth_is_refused_in_any_slice_of_the_debug_dylib(self) -> None:
+        bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")
+        radio_e = self.thin("radio", "arm64e", bluetooth=True)
         loader = self.build_loading(
-            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False
+            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib")
         )
         for wide in (False, True):
             with self.subTest(wide=wide):
                 app = self.bundle(loader)
                 shutil.copyfile(
-                    self.universal(f"debug-both-{wide}", radio, radio_e, wide),
+                    self.universal(f"debug-bare-{wide}", bare, bare_e, wide),
                     app / "Andarium.debug.dylib",
                 )
                 self.passes(app)
                 app = self.bundle(loader)
                 shutil.copyfile(
-                    self.universal(f"debug-one-{wide}", radio, bare_e, wide),
+                    self.universal(f"debug-one-{wide}", bare, radio_e, wide),
                     app / "Andarium.debug.dylib",
                 )
                 self.refuses_alone(
                     app,
-                    "Andarium.debug.dylib: loads no CoreBluetooth.framework in its arm64e slice",
+                    "Andarium.debug.dylib: loads CoreBluetooth.framework in its arm64e slice",
                 )
 
     def test_a_container_the_check_does_not_read_is_refused_by_name(self) -> None:

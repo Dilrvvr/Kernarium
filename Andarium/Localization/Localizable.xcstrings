@@ -2426,34 +2426,6 @@
         }
       }
     },
-    "Allow Bluetooth access" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permitir el acceso a Bluetooth"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetoothへのアクセスを許可"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允许访问蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允許取用藍牙"
-          }
-        }
-      }
-    },
     "Allow camera access" : {
       "localizations" : {
         "es" : {
@@ -2847,34 +2819,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium不完整"
-          }
-        }
-      }
-    },
-    "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium no tiene permiso para usar Bluetooth. Al activar esta opción, puedes abrir Ajustes."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AndariumはBluetoothの使用を許可されていません。オンにすると“設定”を開くよう案内されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未获准使用蓝牙。打开此开关会提示你前往“设置”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未獲允許使用藍牙。開啟此開關會提示你前往「設定」。"
           }
         }
       }
@@ -5026,91 +4970,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "備份"
-          }
-        }
-      }
-    },
-    "Bluetooth is restricted" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth está restringido"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetoothが制限されています"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "蓝牙受限"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "藍牙受到限制"
-          }
-        }
-      }
-    },
-    "Bluetooth is restricted on this device. Turning this on explains why." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth está restringido en este dispositivo. Al activar esta opción verás por qué."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスではBluetoothが制限されています。オンにすると理由が表示されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备上的蓝牙受到限制。打开此开关会说明原因。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置上的藍牙受到限制。開啟此開關會說明原因。"
-          }
-        }
-      }
-    },
-    "Bluetooth LE" : {
-      "comment" : "The row under Capabilities that lets the virtual machine use Bluetooth Low Energy devices. LE stands for Low Energy.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗藍牙"
           }
         }
       }
@@ -9845,34 +9704,6 @@
         }
       }
     },
-    "iOS is not allowing Andarium to use Bluetooth. Turn on Bluetooth for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS no permite que Andarium use Bluetooth. Activa el permiso de Bluetooth para Andarium en Ajustes y vuelve a la app."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるBluetoothの使用を許可していません。“設定”でAndariumの“Bluetooth”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用蓝牙。请在“设置”中为Andarium打开“蓝牙”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用藍牙。請在「設定」中為Andarium開啟「藍牙」，然後回來使用。"
-          }
-        }
-      }
-    },
     "is forwarded to port 8080 in Android" : {
       "localizations" : {
         "es" : {
@@ -12814,34 +12645,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有此裝置上的應用程式可以連線。"
-          }
-        }
-      }
-    },
-    "Only Bluetooth Low Energy devices that don’t need pairing." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Solo dispositivos Bluetooth de bajo consumo que no requieran emparejamiento."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ペアリング不要のBluetooth Low Energyデバイスのみ使用できます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅支持无需配对的低功耗蓝牙设备。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅支援無需配對的低功耗藍牙裝置。"
           }
         }
       }
@@ -21209,34 +21012,6 @@
         }
       }
     },
-    "This device has no Bluetooth to share." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este dispositivo no tiene Bluetooth para compartir."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスには利用可能なBluetoothがありません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备没有可供使用的蓝牙。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置沒有可供使用的藍牙。"
-          }
-        }
-      }
-    },
     "This device has no camera to share." : {
       "localizations" : {
         "es" : {
@@ -21347,34 +21122,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "僅限此裝置"
-          }
-        }
-      }
-    },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los ajustes de este dispositivo, como Tiempo de uso o un perfil, impiden que las apps usen Bluetooth, por lo que Andarium no puede compartirlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるBluetoothの使用が許可されていないため、AndariumはBluetoothを共有できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕使用时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用藍牙，因此Andarium無法分享藍牙。"
           }
         }
       }

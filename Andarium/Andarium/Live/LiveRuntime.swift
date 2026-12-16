@@ -202,13 +202,15 @@ final class LiveRuntime: RuntimeDriver {
     private lazy var hapticPlayer = CoreHapticsPlayer(
         source: HapticEngineSources(device: DeviceHapticEngines(), controllers: controllerEngines))
     private lazy var haptics = HapticsSession(opener: HapticsConnector(), player: hapticPlayer)
-    /// Whether the Android release this copy carries offers Bluetooth (`ReleaseBootOptions.bluetooth`), set at launch.
-    var bluetoothOffered = false
     /// Whether the Android release this copy carries offers the clipboard (`ReleaseBootOptions.clipboard`), set at launch.
     var clipboardOffered = false
     var speechOffered = false
     private(set) var speech: SpeechBridge?
-    var makeSpeech: @MainActor () -> SpeechBridge = { SpeechBridge(work: SpeechBridge.processResources) }
+    var makeSpeech: @MainActor () -> SpeechBridge = {
+        SpeechBridge(
+            work: SpeechBridge.processResources, startupTags: SpeechBridge.startupVoiceTags,
+            follow: .live)
+    }
     private var speechCheck: SpeechCheckRunner?
     private var speechDefaultWriter: SpeechDefaultWriter?
     private var speechDefaultWriteTask: Task<Void, Never>?
@@ -221,22 +223,6 @@ final class LiveRuntime: RuntimeDriver {
         @MainActor (_ receivesAndroidCopies: Bool, _ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
             ClipboardSync(capability: true, receivesAndroidCopies: $0, deliver: $1)
         }
-    #if ANDARIUM_BLUETOOTH
-    /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
-    /// stream to the guest's HAL.
-    private lazy var bluetooth = BluetoothRun(
-        identityFile: { [unowned self] in InstanceFiles(directory: storage.locations.directory).identity },
-        // The access the Bluetooth row holds, which a start reads again first (`SystemBluetoothSource` is the one
-        // place that reads Core Bluetooth's authorization).
-        authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined },
-        // The launch's value, which the model holds: without it the run asks for nothing and says so in the report.
-        availability: { [unowned self] in model?.bluetoothLE ?? .off })
-    #endif
-    #if ANDARIUM_BLUETOOTH && DEBUG
-    /// The run's Bluetooth report on the console, for a harness launch that states its period
-    /// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`); a launch that states none has no loop and prints nothing.
-    let bluetoothReportConsole: BluetoothReportConsole
-    #endif
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
     /// not the device has a Taptic Engine.
@@ -441,9 +427,6 @@ final class LiveRuntime: RuntimeDriver {
         #if !NO_JIT
         self.jitDebugger = JitDebugger(environment: environment)
         #endif
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        bluetoothReportConsole = BluetoothReportConsole(period: BluetoothReportLaunch.stated(in: environment))
-        #endif
         self.thermalOpener = thermalOpener
         self.model = model
         self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
@@ -533,16 +516,6 @@ final class LiveRuntime: RuntimeDriver {
         // what the host is doing for it (the notice for other apps sharing the
         // screen), delivered on the main queue.
         model.camera = CameraController(model: model, source: SystemCameraSource())
-        #if ANDARIUM_BLUETOOTH
-        // Bluetooth is read once, when the guest starts, as the camera is: reading the access asks nothing and makes
-        // no manager. Without the launch's value there is no controller, so Core Bluetooth is not read at all.
-        if model.bluetoothLE.isOn { model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource()) }
-        #endif
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        bluetoothReportConsole.report = { [weak self] in
-            self?.bluetoothReportEntry().map { String(decoding: $0.data, as: UTF8.self) }
-        }
-        #endif
         kernarium_runtime_loader_set_camera_state_handler { @Sendable [weak model] state in
             MainActor.assumeIsolated { model?.cameraCaptureChanged(Self.cameraCapture(runtimeState: state)) }
         }
@@ -642,13 +615,9 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func guestIdentifiers() -> GuestIdentifiers {
-        var identifiers = GuestIdentifiers.reading(
+        GuestIdentifiers.reading(
             identityFile: InstanceFiles(directory: storage.locations.directory).identity,
             adbKey: adbIdentity?.publicKeyLine, timeZones: [bootTimeZone, GuestTimeZone.current()].compactMap { $0 })
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.add(to: &identifiers)
-        #endif
-        return identifiers
     }
 
     /// The update's Restore: after the snapshot operation under way, as a
@@ -1080,17 +1049,9 @@ final class LiveRuntime: RuntimeDriver {
         updateHaptics()
         updateGameControllers()
         updateLocation()
-        updateBluetooth()
         inputRunReady = false
         stylus?.runBegan()
         updateKeyboardMouse()
-        #if ANDARIUM_BLUETOOTH
-        // iOS may have changed the access since Home read it: the start asks for what it allows at this moment.
-        model?.bluetooth?.refresh()
-        let bluetoothRequested = bluetooth.begin(switchOn: run.guest.bluetooth, releaseOffers: bluetoothOffered)
-        #else
-        let bluetoothRequested = false
-        #endif
         // The run's clipboard capability is fixed here, from the release, and every boot of the run carries it. What the
         // switch decides, whether Android's copies reach this device, is fixed here too.
         let clipboardRequested = clipboardOffered
@@ -1100,8 +1061,7 @@ final class LiveRuntime: RuntimeDriver {
         beginSpeech()
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
-            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested,
-            clipboard: clipboardRequested)
+            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1268,19 +1228,17 @@ final class LiveRuntime: RuntimeDriver {
     /// (`android_host_features`): a vibrator, on a device with haptics, a
     /// device orientation to follow, where the guest follows it, a magnetic
     /// field, on a device that can give one, a 120 Hz display, where the
-    /// person asked for it and the screen can show it, Bluetooth, where the
-    /// run asked for it (`BluetoothStart`), and the clipboard, where the
-    /// release offers it: a run states it once, and every boot of the run
+    /// person asked for it and the screen can show it, and the clipboard, where
+    /// the release offers it: a run states it once, and every boot of the run
     /// carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, bluetooth: Bool = false, clipboard: Bool = false
+        highRefresh: Bool = false, clipboard: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
             | (compassAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) : 0)
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
-            | (bluetooth ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) : 0)
             | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
     }
 
@@ -1757,11 +1715,6 @@ final class LiveRuntime: RuntimeDriver {
         if !inputRunReady {
             inputRunReady = true
             updateKeyboardMouse()
-            #if ANDARIUM_BLUETOOTH
-            // The runtime has prepared the installation: the controller's identity is read and the session made.
-            bluetooth.runStarted()
-            updateBluetooth()
-            #endif
         }
         let seconds = Int(Date().timeIntervalSince(bootStartedAt))
         // Before the milestones: the boot screen ends at `.ready` and shows
@@ -1853,9 +1806,6 @@ final class LiveRuntime: RuntimeDriver {
         gameControllers.restart()
         thermal.restart()
         location.guestRestarted()
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.guestRestarted()
-        #endif
         // The guest of the clipboard's session is gone, and the one that boots next starts a new session.
         clipboard?.guestDidStop()
         clipboard?.guestWillStart()
@@ -1894,13 +1844,6 @@ final class LiveRuntime: RuntimeDriver {
         shuttingDown = false
         spaceAlertOpen = false
         motion.stop()
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        // The last report, from what the run still holds: before the Bluetooth ends.
-        bluetoothReportConsole.end()
-        #endif
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.end()
-        #endif
         updateGuestRotation()
         updateSpaceWatch()
         updateThermal()
@@ -2017,7 +1960,6 @@ final class LiveRuntime: RuntimeDriver {
         updateHaptics()
         updateGameControllers()
         updateLocation()
-        updateBluetooth()
         updateKeyboardMouse()
     }
 
@@ -2197,6 +2139,7 @@ final class LiveRuntime: RuntimeDriver {
         guard speechOffered else { return }
         let bridge = makeSpeech()
         speech = bridge
+        bridge.attach(hint: SpeechUseHint(files: InstanceFiles(directory: storage.locations.directory)))
         bridge.setAskable(pause.guestCanBeAsked)
         bridge.guestWillStart()
     }
@@ -2306,27 +2249,6 @@ final class LiveRuntime: RuntimeDriver {
         sync.stop()
         clipboard = nil
     }
-
-    // MARK: Bluetooth
-
-    /// Sets the Bluetooth session to what is wanted now: the run's request (fixed at its start), whether a normal run
-    /// goes on and has booted, and whether Andarium is in front and not holding the guest still. A build without
-    /// `ANDARIUM_BLUETOOTH` has none.
-    private func updateBluetooth() {
-        #if ANDARIUM_BLUETOOTH
-        bluetooth.update(running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
-        #endif
-        #if ANDARIUM_BLUETOOTH && DEBUG
-        bluetoothReportConsole.update(normalRun: normalRun)
-        #endif
-    }
-
-    #if ANDARIUM_BLUETOOTH
-    func bluetoothReportEntry() -> BugReportArchive.Entry? {
-        guard let guest = model?.guest else { return nil }
-        return bluetooth.reportEntry(switchOn: guest.bluetooth, releaseOffers: bluetoothOffered)
-    }
-    #endif
 
     // MARK: Microphone
 
@@ -2735,7 +2657,6 @@ final class LiveRuntime: RuntimeDriver {
         if model.spacePause != nil { model.spacePause?.freeBytes = free }
         model.microphone?.refresh()
         model.camera?.refresh()
-        model.bluetooth?.refresh()
     }
 
     private func observeRotationPolicy() {

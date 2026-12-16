@@ -470,8 +470,7 @@ struct RecoveryAdbTests {
             serial: "SECRET12345",
             adbKey: "QAAAABBBBBCCCCCDDDD",
             hardwareAddresses: [[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]],
-            timeZones: ["America/New_York"],
-            bluetoothSalts: []
+            timeZones: ["America/New_York"]
         )
         let report = RecoveryLogReport.text(
             appVersion: "1.0", system: system,
