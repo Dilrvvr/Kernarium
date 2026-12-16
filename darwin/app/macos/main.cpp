@@ -25,6 +25,7 @@
 #include "gpu/native_display_application.hpp"
 #include "gpu/protocol.hpp"
 #include "hardware_input_bridge.hpp"
+#include "kernel_command_line.hpp"
 #include "input/virtio/hardware_input.hpp"
 #include "input/virtio/in_process_service.hpp"
 #include "launcher.hpp"
@@ -663,8 +664,8 @@ PreparedArguments prepare_host_arguments(
 		 * launcher's own argument, made from its --wide-colour-boot-arg:
 		 * no word of any other launcher, however it is spelled or quoted,
 		 * names the property. */
-		if (argument.find(uml::app::wide_colour_property) !=
-		    std::string_view::npos) {
+		if (uml::android::mentionsKey(argument,
+					      uml::app::wide_colour_property)) {
 			if (!configuration.states_wide_colour ||
 			    argument != uml::app::wide_colour_argument)
 				throw std::invalid_argument(
