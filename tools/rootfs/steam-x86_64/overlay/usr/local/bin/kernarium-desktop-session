@@ -28,4 +28,31 @@ if [ ! -e "$marker" ]; then
     done
     : > "$marker"
 fi
-exec dbus-run-session -- startplasma-wayland
+
+# The desktop lasts as long as its session manager. KWin restarts itself after a crash, but the session
+# manager and the shell do not come back, and the screen stays black: that ends the session, and the unit
+# then starts Steam. A session whose manager never appears is ended too.
+poll=${KERNARIUM_DESKTOP_POLL:-3}
+dbus-run-session -- startplasma-wayland &
+session=$!
+terminate() { kill "$session" 2>/dev/null || true; }
+trap terminate TERM INT HUP
+seen=0
+absent=0
+while kill -0 "$session" 2>/dev/null; do
+    sleep "$poll" &
+    wait "$!" || true
+    if pgrep -u "$(id -u)" -x ksmserver >/dev/null 2>&1; then
+        seen=1
+        absent=0
+        continue
+    fi
+    absent=$((absent + 1))
+    if [ "$seen" = 1 ]; then limit=5; else limit=60; fi
+    if [ "$absent" -ge "$limit" ]; then
+        echo "kernarium-desktop-session: the session manager is gone; ending the session" >&2
+        terminate
+        break
+    fi
+done
+wait "$session"

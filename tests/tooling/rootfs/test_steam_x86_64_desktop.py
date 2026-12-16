@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -134,7 +135,8 @@ class ClearSeat(Quiet):
         clock = Clock()
         self.assertTrue(session.clear_seat(runner, clock.sleep, clock))
         self.assertIn(["loginctl", "terminate-session", "7"], runner.calls)
-        self.assertNotIn("kill-session", [call[1] for call in runner.calls])
+        self.assertIn(["systemctl", "stop", "--no-block", "session-7.scope"], runner.calls)
+        self.assertNotIn("kill", [call[1] for call in runner.calls])
 
     def test_a_session_that_stays_is_killed_and_then_given_up(self) -> None:
         runner = Runner()
@@ -143,7 +145,7 @@ class ClearSeat(Quiet):
         self.assertFalse(session.clear_seat(runner, clock.sleep, clock))
         self.assertLess(
             runner.calls.index(["loginctl", "terminate-session", "7"]),
-            runner.calls.index(["loginctl", "kill-session", "--signal=SIGKILL", "7"]),
+            runner.calls.index(["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", "session-7.scope"]),
         )
         self.assertLessEqual(clock.now, session.LEAVE_SECONDS + session.KILLED_SECONDS + 1)
 
@@ -154,7 +156,7 @@ class ClearSeat(Quiet):
         def answer(command: list[str], seconds: float) -> subprocess.CompletedProcess:
             runner.calls.append(command)
             if command[:2] == ["loginctl", "list-sessions"]:
-                rows = [row("7")] if not any(c[1] == "kill-session" for c in runner.calls) else []
+                rows = [row("7")] if not any(c[1] == "kill" for c in runner.calls) else []
                 return subprocess.CompletedProcess(command, 0, json.dumps(rows), "")
             return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -280,8 +282,10 @@ class Units(unittest.TestCase):
         text = (UNITS / "kernarium-desktop.service").read_text()
         self.assertNotIn("[Install]", text)
         settings = unit_settings(UNITS / "kernarium-desktop.service")
-        self.assertEqual(settings["OnSuccess"], ["steam-gaming.service"])
+        # Two different units: systemd does not propagate an exit status to one named by both.
+        self.assertEqual(settings["OnSuccess"], ["kernarium-session-switch@gaming.service"])
         self.assertEqual(settings["OnFailure"], ["steam-gaming.service"])
+        self.assertEqual(settings["SuccessExitStatus"], ["143"])
         self.assertIn("steam-gaming.service", settings["Conflicts"][0].split())
         self.assertIn("getty@tty1.service", settings["Conflicts"][0].split())
         self.assertNotIn("Restart", settings)
@@ -290,6 +294,14 @@ class Units(unittest.TestCase):
         for line in (PRODUCER / "enabled-units.txt").read_text().splitlines():
             self.assertNotIn("desktop", line)
             self.assertNotIn("switch", line)
+
+    def test_no_process_of_the_desktop_holds_a_capability_bubblewrap_would_refuse(self) -> None:
+        # pam_systemd makes CAP_WAKE_ALARM ambient for a local session; the sandbox of Flatpak refuses
+        # to start from a process with a capability that is not setuid. Dropping only that capability
+        # from the bounding set keeps the setuid helpers (FUSE, sudo) working.
+        settings = unit_settings(UNITS / "kernarium-desktop.service")
+        self.assertEqual(settings["CapabilityBoundingSet"], ["~CAP_WAKE_ALARM"])
+        self.assertNotIn("AmbientCapabilities", settings)
 
     def test_each_session_clears_the_seat_before_it_starts(self) -> None:
         for name in ("steam-gaming.service", "kernarium-desktop.service"):
@@ -351,10 +363,95 @@ class Launchers(unittest.TestCase):
 
     def test_the_desktop_session_has_no_display_manager_and_no_user_manager_boot(self) -> None:
         text = SESSION.read_text()
-        self.assertIn("exec dbus-run-session -- startplasma-wayland", text)
+        self.assertIn("dbus-run-session -- startplasma-wayland &", text)
         self.assertEqual(
             unit_settings(OVERLAY / "etc/xdg/startkderc").get("systemdBoot"), ["false"]
         )
+
+
+class DesktopSessionWatch(unittest.TestCase):
+    """kernarium-desktop-session with the session and the process list replaced: it ends the desktop when the
+    session manager is gone for good, and only then."""
+
+    def start(self, directory: Path, session: str) -> subprocess.Popen:
+        bin_directory = directory / "bin"
+        bin_directory.mkdir()
+        (directory / ".config").mkdir()
+        (directory / ".config/kernarium-desktop-launchers").write_text("")
+        programs = {
+            "dbus-run-session": f"#!/bin/sh\n{session}\n",
+            "pgrep": '#!/bin/sh\n[ -e "$MANAGER" ]\n',
+        }
+        for name, body in programs.items():
+            (bin_directory / name).write_text(body)
+            (bin_directory / name).chmod(0o755)
+        process = subprocess.Popen(
+            ["/bin/sh", str(SESSION)],
+            stderr=subprocess.PIPE,
+            text=True,
+            env={
+                "PATH": f"{bin_directory}:/usr/bin:/bin",
+                "HOME": str(directory),
+                "KERNARIUM_DESKTOP_POLL": "0.05",
+                "MANAGER": str(directory / "manager"),
+                "LOG": str(directory / "log"),
+            },
+        )
+        self.addCleanup(process.stderr.close)
+        return process
+
+    RUNNING = 'trap \'echo terminated >> "$LOG"; exit 143\' TERM\nwhile :; do sleep 0.05; done'
+
+    def test_a_session_whose_manager_is_gone_is_ended(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "manager").write_text("")
+            process = self.start(path, self.RUNNING)
+            try:
+                time.sleep(0.5)
+                self.assertIsNone(process.poll(), "a session with its manager stays")
+                (path / "manager").unlink()
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+            self.assertEqual((path / "log").read_text(), "terminated\n")
+            self.assertEqual(process.returncode, 143)
+            self.assertIn("session manager is gone", process.stderr.read())
+
+    def test_a_session_whose_manager_never_comes_is_ended(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            process = self.start(Path(directory), self.RUNNING)
+            try:
+                process.wait(timeout=30)
+            finally:
+                process.kill()
+            self.assertEqual(process.returncode, 143)
+
+    def test_a_session_that_ends_by_itself_ends_with_its_status(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "manager").write_text("")
+            process = self.start(path, "sleep 0.3\nexit 3")
+            try:
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+            self.assertEqual(process.returncode, 3)
+            self.assertFalse((path / "log").exists())
+
+    def test_a_stop_request_reaches_the_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "manager").write_text("")
+            process = self.start(path, self.RUNNING)
+            try:
+                time.sleep(0.5)
+                process.terminate()
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+            self.assertEqual((path / "log").read_text(), "terminated\n")
+            self.assertEqual(process.returncode, 143)
 
 
 class BazaarIcon(unittest.TestCase):

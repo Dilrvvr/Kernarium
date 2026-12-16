@@ -65,7 +65,11 @@ def clear_seat(runner=run, sleep=time.sleep, clock=time.monotonic) -> bool:
         return True
     say(f"the seat is held by session {' '.join(remaining)}; ending it")
     for session in remaining:
+        # terminate-session ends a session that is still live. One whose leader has gone is only waiting for
+        # its other processes (dbus-run-session leaves its bus behind), and logind no longer acts on it, so
+        # its scope is stopped as well.
         runner(["loginctl", "terminate-session", session], 15)
+        runner(["systemctl", "stop", "--no-block", f"session-{session}.scope"], 15)
     killed = False
     while True:
         remaining = seat_sessions(runner)
@@ -77,7 +81,7 @@ def clear_seat(runner=run, sleep=time.sleep, clock=time.monotonic) -> bool:
                 return False
             say(f"session {' '.join(remaining)} did not leave in {LEAVE_SECONDS} s; killing it")
             for session in remaining:
-                runner(["loginctl", "kill-session", "--signal=SIGKILL", session], 15)
+                runner(["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", f"session-{session}.scope"], 15)
             killed = True
             deadline = clock() + KILLED_SECONDS
         sleep(0.5)
