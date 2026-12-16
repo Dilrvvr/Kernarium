@@ -84,6 +84,16 @@ inline void awaitScheduled(
                 vertexCount:3];
 }
 
+/* Whether a texture of this format holds a frame of ten bits a channel (the
+ * private A2 layout: red in the low bits, which is RGB10A2Unorm, or the
+ * renderer's BGR10A2Unorm). Everything the pass samples from such a texture
+ * is a ten-bit frame; the drawable it is shown in is BGR10A2Unorm. */
+[[nodiscard]] inline bool isTenBitPixelFormat(MTLPixelFormat format) noexcept
+{
+    return format == MTLPixelFormatRGB10A2Unorm ||
+        format == MTLPixelFormatBGR10A2Unorm;
+}
+
 /* The pass for one colour attachment format. A one-layer 2D-array texture
  * needs its own fragment stage; forTexture() picks the one that reads it. */
 struct ScanoutPipelines final {

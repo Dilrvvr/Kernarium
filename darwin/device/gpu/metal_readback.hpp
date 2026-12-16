@@ -131,13 +131,17 @@ public:
      * guest mode, BGRA with rowBytes per row, into a host texture of that
      * mode, and return the texture as a scanout of the mode damaged by that
      * rectangle. A texture created for a new mode is filled from the whole
-     * image instead. Returns nothing when Metal cannot hold the image. Only
-     * the display's own thread stages. */
+     * image instead. The image is BGRA bytes, or with `tenBit` the 10-bit
+     * words of ten_bit.hpp, which the texture (RGB10A2Unorm) keeps so that
+     * the one rounding to 8 bits happens where a native texture's does. A
+     * change of depth makes another texture. Returns nothing when Metal
+     * cannot hold the image. Only the display's own thread stages. */
     [[nodiscard]] std::optional<MetalScanout> stage(
         std::span<const std::uint8_t> image,
         std::size_t rowBytes,
         DisplaySize mode,
-        DisplayRectangle damage) noexcept;
+        DisplayRectangle damage,
+        bool tenBit = false) noexcept;
     void releaseStaging() noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
