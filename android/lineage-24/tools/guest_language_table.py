@@ -2,17 +2,18 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The languages Andarium can start a new Android guest in, read from a release.
 
-Android's framework lists every language it knows (`supported_locales`), and the Setup Wizard
-offers the ones the platform has text for. Andarium passes a new guest the first of the
-person's iOS languages that this table has, so a language the wizard shows in English must not
-be in it: the guest would start in English with that language chosen. A language is in the
-table when `supported_locales` lists it and both the framework and the Setup Wizard carry
-resources for it, by language and script as Android's own language list
-(`LocaleStore`, with `translatedOnly`) filters them. Regions stay as `supported_locales` lists
-them. The result is the Swift source of `GuestLanguageTable.swift`.
+Android's framework lists every language it knows (`supported_locales`), and its language lists
+offer the ones the framework has text for. Andarium passes a new guest the first of the
+person's iOS languages that this table has, so a language the framework lacks must not be in
+it: the guest would start in English with that language chosen. A language is in the table
+when `supported_locales` lists it and the framework carries resources for it, by language and
+script as Android's own language list (`LocaleStore`, with `translatedOnly`) filters them.
+What the Setup Wizard has text for does not matter: a page it has not translated shows English
+while the rest of Android is in the language. Regions stay as `supported_locales` lists them.
+The result is the Swift source of `GuestLanguageTable.swift`.
 
-    guest_language_table.py --framework-res FILE --setup-wizard FILE --write
-    guest_language_table.py --framework-res FILE --setup-wizard FILE --check
+    guest_language_table.py --framework-res FILE --write
+    guest_language_table.py --framework-res FILE --check
 
 `--check` is what the release verifier runs on the release being accepted.
 """
@@ -65,9 +66,6 @@ REGION_SCRIPTS = {
 DEFAULT_LANGUAGE = "en"
 
 SUPPORTED_LOCALES = "supported_locales"
-# The Setup Wizard's first page. A language the wizard has other strings for but not this one
-# still opens on it in English, so this string decides whether the wizard speaks the language.
-WELCOME_MESSAGE = "setup_welcome_message"
 
 
 class TableError(ValueError):
@@ -188,21 +186,13 @@ def _entries(table: bytes, chunk: int, keys: list[str]):
         yield keys[size if entry_flags & 0x08 else key], entry, entry_flags
 
 
-def configurations(table: bytes, resource: str | None = None) -> set[tuple[str, str, str]]:
-    """The (language, script, region) of the resource configurations that set a language: every
-    one, or only those that hold a string called `resource`."""
+def configurations(table: bytes) -> set[tuple[str, str, str]]:
+    """The (language, script, region) of the resource configurations that set a language."""
     found = set()
-    for _strings, type_names, keys, chunk in _types(table):
+    for _strings, _type_names, _keys, chunk in _types(table):
         config = _config(table, chunk)
-        if not config[0]:
-            continue
-        if resource is not None:
-            type_id = table[chunk + 8]
-            if type_names[type_id - 1] != "string" or not any(
-                name == resource for name, _entry, _flags in _entries(table, chunk, keys)
-            ):
-                continue
-        found.add(config)
+        if config[0]:
+            found.add(config)
     return found
 
 
@@ -262,16 +252,15 @@ def listed_regions(tags: list[str]) -> dict[str, list[str]]:
     return rows
 
 
-def translated_keys(table: bytes, keys: set[str], resource: str | None = None) -> set[str]:
-    """The keys of the language list the resource table has a configuration for: any, or one
-    that holds the string `resource`."""
+def translated_keys(table: bytes, keys: set[str]) -> set[str]:
+    """The keys of the language list the resource table has a configuration for."""
     scripted: dict[str, set[str]] = {}
     for key in keys:
         if "-" in key:
             language, script = key.split("-")
             scripted.setdefault(language, set()).add(script)
     found = {DEFAULT_LANGUAGE} & keys
-    for language, script, region in configurations(table, resource):
+    for language, script, region in configurations(table):
         language = LEGACY_LANGUAGES.get(language, language)
         if region in PSEUDO_REGIONS:
             continue
@@ -296,27 +285,13 @@ def translated_keys(table: bytes, keys: set[str], resource: str | None = None) -
     return found
 
 
-def has_string(table: bytes, name: str) -> bool:
-    """Whether the default configuration holds the string `name`."""
-    for _strings, type_names, keys, chunk in _types(table):
-        if type_names[table[chunk + 8] - 1] == "string" and _is_default(table, chunk):
-            if any(entry == name for entry, _offset, _flags in _entries(table, chunk, keys)):
-                return True
-    return False
-
-
-def rows(framework: bytes, wizard: bytes) -> list[tuple[str, list[str]]]:
+def rows(framework: bytes) -> list[tuple[str, list[str]]]:
     try:
         listed = listed_regions(string_array(framework, SUPPORTED_LOCALES))
-        keys = set(listed)
-        if not has_string(wizard, WELCOME_MESSAGE):
-            raise TableError(
-                f"the Setup Wizard has no string {WELCOME_MESSAGE}: name its Welcome page's text"
-            )
-        both = translated_keys(framework, keys) & translated_keys(wizard, keys, WELCOME_MESSAGE)
+        translated = translated_keys(framework, set(listed))
     except (struct.error, IndexError) as error:
         raise TableError(f"a resource table is malformed: {error}") from error
-    return [(key, listed[key]) for key in sorted(both)]
+    return [(key, listed[key]) for key in sorted(translated)]
 
 
 def swift_source(table_rows: list[tuple[str, list[str]]]) -> str:
@@ -328,7 +303,7 @@ def swift_source(table_rows: list[tuple[str, list[str]]]) -> str:
         "// Do not edit: run the tool with --write.\n"
         "\n"
         "extension GuestLanguage {\n"
-        "    /// The languages in which the release's Setup Wizard is translated, as\n"
+        "    /// The languages in which the release's framework is translated, as\n"
         "    /// `language[-script]:regions`, one per line: the regions its language list\n"
         "    /// has for each.\n"
         '    static let androidLanguages = """\n'
@@ -338,8 +313,8 @@ def swift_source(table_rows: list[tuple[str, list[str]]]) -> str:
     )
 
 
-def build(framework_res: Path, setup_wizard: Path) -> str:
-    return swift_source(rows(resource_table(framework_res), resource_table(setup_wizard)))
+def build(framework_res: Path) -> str:
+    return swift_source(rows(resource_table(framework_res)))
 
 
 def main() -> int:
@@ -348,9 +323,6 @@ def main() -> int:
     )
     parser.add_argument(
         "--framework-res", type=Path, required=True, help="the release's framework-res.apk"
-    )
-    parser.add_argument(
-        "--setup-wizard", type=Path, required=True, help="the release's Setup Wizard apk"
     )
     parser.add_argument(
         "--table", type=Path, default=REPOSITORY / TABLE_FILE, help="the tracked table"
@@ -362,7 +334,7 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     try:
-        text = build(arguments.framework_res, arguments.setup_wizard)
+        text = build(arguments.framework_res)
     except TableError as error:
         print(f"guest_language_table: {error}", file=sys.stderr)
         return 1

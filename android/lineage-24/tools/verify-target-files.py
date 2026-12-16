@@ -2278,28 +2278,26 @@ def check_guest_language_table(
     archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo], tracked: Path | None
 ) -> None:
     """The table of languages a new guest can start in (Andarium's GuestLanguageTable.swift) is
-    this release's: the languages its framework and Setup Wizard are translated in."""
+    this release's: the languages its framework is translated in."""
     generator = language_table_tool()
     tracked = tracked or generator.REPOSITORY / generator.TABLE_FILE
-    tables = []
-    for member in (FRAMEWORK_RES_APK, SETUP_WIZARD_APK):
-        info = infos.get(member)
-        if info is None:
-            fail(f"{member} is missing")
-        tables.append(
-            generator.resource_table(io.BytesIO(read_small(archive, info, STATISTICS_APK_LIMIT)))
-        )
+    info = infos.get(FRAMEWORK_RES_APK)
+    if info is None:
+        fail(f"{FRAMEWORK_RES_APK} is missing")
+    framework = generator.resource_table(
+        io.BytesIO(read_small(archive, info, STATISTICS_APK_LIMIT))
+    )
     try:
-        text = generator.swift_source(generator.rows(*tables))
+        text = generator.swift_source(generator.rows(framework))
         current = tracked.read_text(encoding="utf-8")
     except (generator.TableError, OSError, UnicodeError) as error:
         fail(f"the table of languages cannot be checked against the release: {error}")
     if current != text:
         fail(
             f"{tracked.name} is not the table of this release's languages: a new guest would start "
-            "in a language its Setup Wizard shows in English, or lack one it speaks; run "
+            "in a language its framework lacks, or skip one it has; run "
             "android/lineage-24/tools/guest_language_table.py --write on the release's "
-            f"{FRAMEWORK_RES_APK} and {SETUP_WIZARD_APK}"
+            f"{FRAMEWORK_RES_APK}"
         )
 
 

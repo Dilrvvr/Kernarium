@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The tool that makes the table of languages a new Android guest can start in.
 
-android/lineage-24/tools/guest_language_table.py reads a release's framework resources and Setup
-Wizard, with synthetic resource tables here: the language list `supported_locales`, the languages
-the framework has resources for, and the languages the wizard's Welcome string is translated in.
-A language stays only when all three agree; scripts, regions, legacy codes and pseudo-locales are
-resolved as Android's own picker does. Each entry layout aapt2 writes reads the same.
+android/lineage-24/tools/guest_language_table.py reads a release's framework resources, with
+synthetic resource tables here: the language list `supported_locales` and the languages the
+framework has resources for. A language stays only when both agree; scripts, regions, legacy codes
+and pseudo-locales are resolved as Android's own picker does. What the Setup Wizard is translated
+in does not matter. Each entry layout aapt2 writes reads the same.
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ import tempfile
 from pathlib import Path
 
 from arsc_fixture import Entry, apk, resource_table
-
-WELCOME = "setup_welcome_message"
 
 
 def fail(message: str) -> None:
@@ -35,7 +33,10 @@ def load(tool: Path):
 
 
 def framework(
-    supported: list[str], configs: list[tuple[str, str, str]], layout: str = "u32"
+    supported: list[str],
+    configs: list[tuple[str, str, str]],
+    layout: str = "u32",
+    compact: bool = False,
 ) -> bytes:
     """A framework resource table: the default-configuration `supported_locales`, an array of the
     same name in German that must be ignored, and a string in each configuration."""
@@ -43,29 +44,12 @@ def framework(
         (("de", "", ""), [Entry("supported_locales", ["xx-YY"])]),
         (("", "", ""), [Entry("supported_locales", supported)]),
     ]
-    strings = [(config, [Entry("app_name", "x")]) for config in [("", "", ""), *configs]]
+    strings = [(config, [Entry("app_name", "x", compact)]) for config in [("", "", ""), *configs]]
     return resource_table(strings=strings, arrays=arrays, layout=layout)
 
 
-def wizard(
-    welcome: list[tuple[str, str, str]],
-    other: list[tuple[str, str, str]] = (),
-    layout: str = "u32",
-    compact: bool = False,
-    default: bool = True,
-) -> bytes:
-    """A Setup Wizard resource table: the Welcome string in the configurations `welcome`, and a
-    different string in the configurations `other`."""
-    strings = [
-        (config, [Entry(WELCOME, "w", compact)]) for config in ([("", "", "")] if default else [])
-    ]
-    strings += [(config, [Entry(WELCOME, "w", compact)]) for config in welcome]
-    strings += [(config, [Entry("other", "o", compact)]) for config in other]
-    return resource_table(strings=strings, layout=layout)
-
-
-def rows(tool, framework_table: bytes, wizard_table: bytes) -> dict[str, list[str]]:
-    return dict(tool.rows(framework_table, wizard_table))
+def rows(tool, framework_table: bytes) -> dict[str, list[str]]:
+    return dict(tool.rows(framework_table))
 
 
 def expect(found, wanted, what: str) -> None:
@@ -73,9 +57,9 @@ def expect(found, wanted, what: str) -> None:
         fail(f"{what}: wanted {wanted}, got {found}")
 
 
-def expect_error(tool, what: str, text: str, framework_table: bytes, wizard_table: bytes) -> None:
+def expect_error(tool, what: str, text: str, framework_table: bytes) -> None:
     try:
-        tool.rows(framework_table, wizard_table)
+        tool.rows(framework_table)
     except tool.TableError as error:
         if text not in str(error):
             fail(f"{what}: the error says {str(error)!r}, not {text!r}")
@@ -86,57 +70,45 @@ def expect_error(tool, what: str, text: str, framework_table: bytes, wizard_tabl
 def cases(tool) -> int:
     count = 0
 
-    def check(what, supported, framework_configs, welcome, wanted, other=(), **options) -> None:
+    def check(what, supported, configs, wanted, **options) -> None:
         nonlocal count
         count += 1
-        found = rows(
-            tool,
-            framework(supported, framework_configs, options.get("layout", "u32")),
-            wizard(welcome, other, **options),
-        )
-        expect(found, wanted, what)
+        expect(rows(tool, framework(supported, configs, **options)), wanted, what)
 
     de, fr, ja = ("de", "", ""), ("fr", "", ""), ("ja", "", "")
-    # The three agree: listed, in the framework, and a Welcome string in the wizard.
+    # Both agree: listed, and in the framework. Finnish, in a list and a framework the
+    # Setup Wizard is not part of, is in; Irish and Korean, which the framework lacks, are not.
     listed = ["en-US", "de-DE", "de-AT", "fr-FR", "ja-JP", "fi-FI", "ga-IE", "ko-KR"]
     check(
-        "the languages all three have",
+        "the languages both have",
         listed,
-        [de, fr, ja, ("fi", "", ""), ("ga", "", "")],
-        [de, fr, ja],
-        {"de": ["DE", "AT"], "en": ["US"], "fr": ["FR"], "ja": ["JP"]},
-        # Finnish has wizard strings, but not the Welcome page: it opens in English.
-        other=[("fi", "", ""), ("ko", "", "")],
+        [de, fr, ja, ("fi", "", "")],
+        {"de": ["DE", "AT"], "en": ["US"], "fi": ["FI"], "fr": ["FR"], "ja": ["JP"]},
     )
     check(
-        "a language the wizard has and the framework lacks",
-        ["ja-JP", "de-DE"],
-        [de],
-        [de, ja],
+        "a language the framework has and the list lacks",
+        ["de-DE"],
+        [de, fr],
         {"de": ["DE"]},
     )
     check(
-        "a language the framework has and the wizard lacks",
+        "a language the list has and the framework lacks",
         ["ja-JP", "de-DE"],
-        [de, ja],
         [de],
         {"de": ["DE"]},
     )
-    check("a language the list lacks", ["de-DE"], [de, fr], [de, fr], {"de": ["DE"]})
-    check("a list without English has none", ["de-DE"], [de], [de], {"de": ["DE"]})
+    check("a list without English has none", ["de-DE"], [de], {"de": ["DE"]})
 
     # A resource configuration for one region is for the language; regions are the list's.
     check(
         "a language only the resources of one region have",
         ["ast-ES", "ast-AD"],
         [("ast", "", "ES")],
-        [("ast", "", "ES")],
         {"ast": ["ES", "AD"]},
     )
     check(
         "the regions of the list in its order, once each",
         ["pt-PT", "pt-BR", "pt-PT", "pt-AO"],
-        [("pt", "", "BR")],
         [("pt", "", "BR"), ("pt", "", "PT")],
         {"pt": ["PT", "BR", "AO"]},
     )
@@ -152,7 +124,6 @@ def cases(tool) -> int:
         "a resource configuration without a script means the language's usual one",
         scripted,
         configs,
-        configs,
         {
             "az-Latn": ["AZ"],
             "pa-Guru": ["IN"],
@@ -166,28 +137,24 @@ def cases(tool) -> int:
         "a script of the configuration is the script",
         scripted,
         [("sr", "Latn", ""), ("uz", "Cyrl", "")],
-        [("sr", "Latn", ""), ("uz", "Cyrl", "")],
         {"sr-Latn": ["RS", "ME"], "uz-Cyrl": ["UZ"]},
     )
     check(
         "Traditional Chinese alone, by its region",
         scripted,
         [zh_tw],
-        [zh_tw],
         {"zh-Hant": ["TW", "HK"]},
     )
-    check("Hong Kong is Traditional", scripted, [zh_hk], [zh_hk], {"zh-Hant": ["TW", "HK"]})
+    check("Hong Kong is Traditional", scripted, [zh_hk], {"zh-Hant": ["TW", "HK"]})
     check(
-        "the script the wizard lacks is left out",
+        "the script the framework lacks is left out",
         scripted,
-        [zh_cn, zh_tw],
         [zh_cn],
         {"zh-Hans": ["CN", "SG"]},
     )
     check(
         "Montenegrin is Latin",
         ["sr-Cyrl-RS", "sr-Latn-ME"],
-        [("sr", "", "ME")],
         [("sr", "", "ME")],
         {"sr-Latn": ["ME"]},
     )
@@ -199,13 +166,11 @@ def cases(tool) -> int:
         "legacy codes in the resources",
         modern,
         legacy,
-        legacy,
         {"fil": ["PH"], "he": ["IL"], "id": ["ID"]},
     )
     check(
         "legacy codes in the list",
         ["in-ID", "iw-IL", "tl-PH"],
-        legacy,
         legacy,
         {"fil": ["PH"], "he": ["IL"], "id": ["ID"]},
     )
@@ -213,20 +178,17 @@ def cases(tool) -> int:
         "pseudo-locales are no language",
         ["en-US", "en-XA", "ar-XB", "ar-EG"],
         [("en", "", "XA"), ("ar", "", "XB")],
-        [("en", "", "XA"), ("ar", "", "XB")],
         {"en": ["US"]},
     )
     check(
         "a numbering system is the language's region",
         ["ar-EG", "ar-EG-u-nu-latn", "ar-AE-u-nu-arab"],
         [("ar", "", "")],
-        [("ar", "", "")],
         {"ar": ["EG"]},
     )
     check(
         "an entry without a region is not listed",
         ["de", "fr-FR"],
-        [de, fr],
         [de, fr],
         {"fr": ["FR"]},
     )
@@ -236,11 +198,9 @@ def cases(tool) -> int:
         for compact in (False, True):
             check(
                 f"{layout} offsets, compact {compact}",
-                ["en-US", "de-DE", "fr-FR"],
+                ["en-US", "de-DE", "fr-FR", "ja-JP"],
                 [de, fr],
-                [de],
-                {"de": ["DE"], "en": ["US"]},
-                other=[fr],
+                {"de": ["DE"], "en": ["US"], "fr": ["FR"]},
                 layout=layout,
                 compact=compact,
             )
@@ -250,45 +210,33 @@ def cases(tool) -> int:
 def errors(tool) -> int:
     supported = ["en-US", "de-DE"]
     good = framework(supported, [("de", "", "")])
-    welcome = wizard([("de", "", "")])
     expect_error(
         tool,
         "a script nothing lists",
         "has the script xx-Xxxx",
         framework(supported, [("xx", "Xxxx", "")]),
-        wizard([("xx", "Xxxx", "")]),
     )
     expect_error(
         tool,
         "a language with scripts and no usual one",
         "no script the language list gives",
         framework(["zz-Latn-AA", "zz-Cyrl-AA"], [("zz", "", "")]),
-        wizard([("zz", "", "")]),
-    )
-    expect_error(
-        tool,
-        "no Welcome string",
-        WELCOME,
-        good,
-        resource_table(strings=[(("", "", ""), [Entry("a", "b")])]),
     )
     expect_error(
         tool,
         "no language list",
         "supported_locales",
         resource_table(strings=[(("", "", ""), [Entry("a", "b")])]),
-        welcome,
     )
-    expect_error(tool, "no resource table", "not a resource table", b"not a table at all", welcome)
-    expect_error(tool, "a cut table", "", good[: len(good) // 2], welcome)
-    return 6
+    expect_error(tool, "no resource table", "not a resource table", b"not a table at all")
+    expect_error(tool, "a cut table", "", good[: len(good) // 2])
+    return 5
 
 
 def command_line(tool_path: Path, directory: Path, tool) -> int:
     (directory / "framework-res.apk").write_bytes(
         apk(framework(["en-US", "de-DE"], [("de", "", "")]))
     )
-    (directory / "wizard.apk").write_bytes(apk(wizard([("de", "", "")])))
     table = directory / "GuestLanguageTable.swift"
 
     def run(*extra: str) -> subprocess.CompletedProcess:
@@ -299,8 +247,6 @@ def command_line(tool_path: Path, directory: Path, tool) -> int:
                 str(tool_path),
                 "--framework-res",
                 str(directory / "framework-res.apk"),
-                "--setup-wizard",
-                str(directory / "wizard.apk"),
                 "--table",
                 str(table),
                 *extra,
@@ -326,11 +272,12 @@ def command_line(tool_path: Path, directory: Path, tool) -> int:
     stale = run("--check")
     if stale.returncode != 1 or "is not this release's table" not in stale.stderr:
         fail(f"--check accepted a table of another release: {stale.returncode} {stale.stderr!r}")
-    (directory / "wizard.apk").write_bytes(b"not an archive")
+    (directory / "framework-res.apk").write_bytes(b"not an archive")
     unreadable = run("--check")
     if unreadable.returncode != 1 or "no readable resource table" not in unreadable.stderr:
         fail(
-            f"an unreadable wizard was not reported: {unreadable.returncode} {unreadable.stderr!r}"
+            f"an unreadable framework was not reported: {unreadable.returncode} "
+            f"{unreadable.stderr!r}"
         )
     if tool.swift_source([("de", ["DE", "AT"])]).count("\n") < 8:
         fail("the Swift source is too short")

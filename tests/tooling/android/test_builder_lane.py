@@ -4069,9 +4069,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         language_rc = language_rc.replace(old, new)
                 if language_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_language.rc", language_rc)
-                # The framework and the Setup Wizard the table of languages is made from: both
-                # translate German, the wizard has other strings in French, and the framework's
-                # list holds English, German and French.
+                # The framework the table of languages is made from: it translates German, its list
+                # holds English, German and French, and the variants add French or take German away.
                 from arsc_fixture import Entry, resource_table
                 from arsc_fixture import apk as resource_apk
 
@@ -4081,8 +4080,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     table=resource_table(
                         strings=[
                             (config, [Entry("app_name", "x")])
-                            for config in (default, french)
+                            for config in (default,)
                             + (() if language_table_variant == "no-german" else (german,))
+                            + ((french,) if language_table_variant == "french" else ())
                         ],
                         arrays=[
                             (
@@ -4091,16 +4091,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             )
                         ],
                     ),
-                )
-                language_wizard_table = resource_table(
-                    strings=[
-                        (config, [Entry("setup_welcome_message", "w", True)])
-                        for config in (default, german)
-                        + ((french,) if language_table_variant == "french" else ())
-                    ]
-                    if language_table_variant != "no-welcome"
-                    else [(default, [Entry("other", "o", True)])]
-                    + [(french, [Entry("other", "o", True)])]
                 )
                 if language_table_variant != "missing-framework":
                     archive.writestr("SYSTEM/framework/framework-res.apk", language_framework)
@@ -5418,7 +5408,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     parts = apk.endswith("/LineageParts.apk")
                     marker = ""
                     dex = b"dex\n035\0 neutral"
-                    table = b"\x00config_fixture\x00" if parts else language_wizard_table
+                    table = b"\x00config_fixture\x00"
                     catalogue = "parts_catalog"
                     if statistics_variant == "parts-manifest" and parts:
                         marker = "org.lineageos.lineageparts.lineagestats.ReportingServiceManager"
@@ -7698,7 +7688,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("language-hint-domain-readable", {"language_variant": "hint-domain-readable"}),
             ("language-table-french", {"language_table_variant": "french"}),
             ("language-table-no-german", {"language_table_variant": "no-german"}),
-            ("language-table-no-welcome", {"language_table_variant": "no-welcome"}),
             ("language-table-missing-framework", {"language_table_variant": "missing-framework"}),
             ("mesa-gles-alignment", {"mesa_gles_alignment": 4096}),
             ("missing-hal-copy", {"init_variant": "missing-hal-copy"}),
@@ -10774,11 +10763,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "language-table-no-german-cause",
                 {"language_table_variant": "no-german"},
                 "GuestLanguageTable.swift is not the table of this release's languages",
-            ),
-            (
-                "language-table-no-welcome-cause",
-                {"language_table_variant": "no-welcome"},
-                "the Setup Wizard has no string setup_welcome_message",
             ),
             (
                 "language-table-missing-framework-cause",
