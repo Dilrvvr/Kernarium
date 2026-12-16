@@ -8,7 +8,7 @@ import SwiftUI
 /// person's tap on it (or ⌘Return, or a game controller's Home button): a
 /// request of Android's never raises it. The control sits at the top, away
 /// from Android's PIN pad and its prompt sheet at the bottom, and goes when
-/// Android stops asking. Three forms are drawn for the owner (`FaceIDDesign`).
+/// Android stops asking.
 struct FaceIDPromptSlot: View {
     @Environment(AppModel.self) private var model
     /// Drawn turned with Android's screen (`FaceIDOverlay`), not in the notices' column.
@@ -17,7 +17,7 @@ struct FaceIDPromptSlot: View {
     /// Whether the slot draws anything in the notices' column, for it to make room.
     static func showing(_ model: AppModel) -> Bool {
         model.faceID.turn == .upright
-            && (model.faceID.failure != nil || (model.faceID.request != nil && FaceIDDesign.moment != .tab))
+            && (model.faceID.failure != nil || model.faceID.request != nil)
     }
 
     var body: some View {
@@ -27,45 +27,28 @@ struct FaceIDPromptSlot: View {
             FaceIDNotice(failure: failure)
                 .transition(.move(edge: .top).combined(with: .opacity))
         } else if let request = model.faceID.request {
-            switch FaceIDDesign.moment {
-            case .banner:
-                FaceIDBanner(request: request)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            case .pill:
-                FaceIDPill(request: request)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            case .tab:
-                if turned {
-                    FaceIDTab(request: request, leading: false)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-            }
+            FaceIDBanner(request: request)
+                .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }
 
-/// The control's places outside the notices' column: the tab at the side
-/// keys' edge, and everything turned with Android's screen on an iPhone held
-/// sideways.
+/// The control outside the notices' column: turned with Android's screen on
+/// an iPhone held sideways.
 struct FaceIDOverlay: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let turn = model.faceID.turn
-        if turn != .upright {
-            if model.faceID.failure != nil || model.faceID.request != nil {
-                GeometryReader { geo in
-                    FaceIDPromptSlot(turned: true)
-                        .padding(.top, keysAtTop(turn) ? ClosedKeysPlacement.size.width + 8 : 12)
-                        .padding(.horizontal, 16)
-                        .frame(width: geo.size.height, height: geo.size.width, alignment: .top)
-                        .rotationEffect(turn.angle)
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                }
+        if turn != .upright, model.faceID.failure != nil || model.faceID.request != nil {
+            GeometryReader { geo in
+                FaceIDPromptSlot(turned: true)
+                    .padding(.top, keysAtTop(turn) ? ClosedKeysPlacement.size.width + 8 : 12)
+                    .padding(.horizontal, 16)
+                    .frame(width: geo.size.height, height: geo.size.width, alignment: .top)
+                    .rotationEffect(turn.angle)
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
             }
-        } else {
-            FaceIDTabOverlay()
         }
     }
 
@@ -81,21 +64,6 @@ struct FaceIDOverlay: View {
 
 /// The key or button that answers as a tap does, shown only while a keyboard
 /// or a controller is connected. The symbols are the keys' own.
-/// The same keys without caps, inside a button.
-private struct FaceIDInlineKeys: View {
-    let state: FaceIDState
-
-    var body: some View {
-        if state.keyboard || state.controller {
-            HStack(spacing: 4) {
-                if state.keyboard { FaceIDCommandReturn() }
-                if state.controller { Image(systemName: "house.circle") }
-            }
-            .accessibilityHidden(true)
-        }
-    }
-}
-
 struct FaceIDKeyHints: View {
     @Environment(AppModel.self) private var model
 
@@ -134,8 +102,6 @@ private struct FaceIDCommandReturn: View {
 private struct FaceIDAnswerLabel: View {
     let request: FaceIDRequest
     let name: String
-    let symbol: String
-    var showsSymbol = false
 
     var body: some View {
         switch request.stage {
@@ -143,11 +109,7 @@ private struct FaceIDAnswerLabel: View {
             ProgressView()
                 .accessibilityLabel(FaceIDWords.use(name))
         case .waiting:
-            if showsSymbol {
-                Label(FaceIDWords.use(name), systemImage: symbol)
-            } else {
-                Text(FaceIDWords.use(name))
-            }
+            Text(FaceIDWords.use(name))
         case .notRecognized:
             Text(FaceIDWords.tryAgain)
         }
@@ -171,7 +133,7 @@ private struct FocusOnArrival: ViewModifier {
     }
 }
 
-// MARK: A: the banner
+// MARK: The notice card
 
 /// A notice like the others over Android: the glyph, what Android asks, the
 /// button and a close that cancels the scan.
@@ -195,7 +157,7 @@ struct FaceIDBanner: View {
             }
             Spacer(minLength: 0)
             Button(action: { model.useFaceID() }) {
-                FaceIDAnswerLabel(request: request, name: state.name, symbol: state.symbol)
+                FaceIDAnswerLabel(request: request, name: state.name)
                     .font(.subheadline.weight(.semibold))
                     .noticeButtonWords()
                     .lineLimit(1)
@@ -231,131 +193,6 @@ struct FaceIDBanner: View {
     }
 
     private var title: String { request.kind == .scan ? FaceIDWords.scanTitle : FaceIDWords.setupTitle }
-}
-
-// MARK: B: the pill
-
-/// One prominent button at the top centre, no sentence: Android's own screen
-/// says what it asks.
-struct FaceIDPill: View {
-    @Environment(AppModel.self) private var model
-    let request: FaceIDRequest
-
-    var body: some View {
-        let state = model.faceID
-        VStack(spacing: 6) {
-            Button(action: { model.useFaceID() }) {
-                HStack(spacing: 10) {
-                    FaceIDAnswerLabel(request: request, name: state.name, symbol: state.symbol, showsSymbol: true)
-                        .font(.headline)
-                    FaceIDInlineKeys(state: state).font(.caption.weight(.semibold)).opacity(0.75)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-            }
-            .noticePrimaryButton()
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            .shadow(color: .black.opacity(NoticeBacking.shadowOpacity), radius: NoticeBacking.shadowRadius, y: 2)
-            .disabled(request.stage == .checking)
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel(
-                request.stage == .notRecognized
-                    ? "\(FaceIDWords.notRecognized), \(FaceIDWords.tryAgain)" : FaceIDWords.use(state.name)
-            )
-            .accessibilityHint(FaceIDWords.useHint(state.name))
-            .accessibilityIdentifier("faceid-use")
-            .modifier(FocusOnArrival(id: request.id))
-            if request.stage == .notRecognized {
-                Text(FaceIDWords.notRecognized)
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .noticeBacking(.capsule)
-                    .accessibilityHidden(true)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("faceid-pill")
-        .interfaceFeedback(.impact(weight: .light), trigger: request.id)
-    }
-}
-
-// MARK: C: the tab on the keys' edge
-
-/// A tab on the edge where the side keys are, near the top: Andarium's own
-/// edge, with the glyph and the name, breathing while it waits.
-struct FaceIDTabOverlay: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if FaceIDDesign.moment == .tab, model.faceID.failure == nil, let request = model.faceID.request {
-            let leading = model.session.keysSide == .left
-            FaceIDTab(request: request, leading: leading)
-                .padding(
-                    .top, StatsPlacement.noticeTop(statsShowing: model.session.showStats, lift: model.hudLift) + 36
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leading ? .topLeading : .topTrailing)
-                .transition(.move(edge: leading ? .leading : .trailing).combined(with: .opacity))
-        }
-    }
-}
-
-struct FaceIDTab: View {
-    @Environment(AppModel.self) private var model
-    let request: FaceIDRequest
-    let leading: Bool
-
-    var body: some View {
-        let state = model.faceID
-        Button(action: { model.useFaceID() }) {
-            VStack(spacing: 6) {
-                if request.stage == .checking {
-                    ProgressView().frame(height: 30)
-                } else {
-                    Image(systemName: request.stage == .notRecognized ? "arrow.clockwise" : state.symbol)
-                        .font(.system(size: 28, weight: .regular))
-                        .symbolEffect(.pulse, options: .repeating, isActive: request.stage == .waiting)
-                }
-                Text(request.stage == .notRecognized ? FaceIDWords.tryAgain : state.name)
-                    .font(.caption.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                FaceIDInlineKeys(state: state).font(.caption2.weight(.semibold)).opacity(0.7)
-            }
-            .foregroundStyle(Color(NoticeBacking.buttonWords))
-            .frame(width: 76)
-            .padding(.vertical, 14)
-            .padding(leading ? .trailing : .leading, 4)
-            .noticeBacking(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: leading ? 0 : 20, bottomLeadingRadius: leading ? 0 : 20,
-                    bottomTrailingRadius: leading ? 20 : 0, topTrailingRadius: leading ? 20 : 0))
-        }
-        .buttonStyle(.plain)
-        .disabled(request.stage == .checking)
-        .keyboardShortcut(.return, modifiers: .command)
-        .accessibilityLabel(
-            request.stage == .notRecognized
-                ? "\(FaceIDWords.notRecognized), \(FaceIDWords.tryAgain)" : FaceIDWords.use(state.name)
-        )
-        .accessibilityHint(FaceIDWords.useHint(state.name))
-        .accessibilityIdentifier("faceid-tab")
-        .modifier(FocusOnArrival(id: request.id))
-        .interfaceFeedback(.impact(weight: .light), trigger: request.id)
-        .overlay(alignment: leading ? .bottomLeading : .bottomTrailing) {
-            if request.stage == .notRecognized {
-                Text(FaceIDWords.notRecognized)
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .noticeBacking(.capsule)
-                    .fixedSize()
-                    .offset(x: leading ? 8 : -8, y: 34)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
 }
 
 // MARK: When it fails

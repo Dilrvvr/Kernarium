@@ -2286,34 +2286,6 @@
         }
       }
     },
-    "Add a fingerprint there." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Añade allí una huella."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "そこで指紋を追加します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "然后在那里添加指纹。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "然後在那裡新增指紋。"
-          }
-        }
-      }
-    },
     "Add a name" : {
       "localizations" : {
         "es" : {
@@ -5244,62 +5216,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android中的應用程式將改為要求輸入PIN碼，部分應用程式可能需要重新登入。你的設定會保留，重新開啟後即可使用。"
-          }
-        }
-      }
-    },
-    "Apps in Android will see a strong fingerprint check, and anyone whose face this %@ knows can pass it. Android keeps the keys in software, so root can get past the check." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Las apps de Android verán una comprobación de huella segura, y cualquier persona cuya cara reconozca este %@ podrá superarla. Android guarda las claves en software, así que root puede saltarse la comprobación."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidのアプリには強力な指紋認証として扱われ、この%@に顔が登録されている人なら誰でも通過できます。Androidは鍵をソフトウェアで保管するため、rootなら認証を回避できます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android中的应用会将其视为强指纹验证，凡是面容已录入此%@的人都能通过。Android将密钥保存在软件中，因此Root可以绕过验证。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android中的應用程式會將其視為高強度指紋驗證，凡是臉孔已加入此%@的人都能通過。Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
-          }
-        }
-      }
-    },
-    "Apps in Android will see a strong fingerprint check, and anyone whose fingerprint this %@ knows can pass it. Android keeps the keys in software, so root can get past the check." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Las apps de Android verán una comprobación de huella segura, y cualquier persona cuya huella reconozca este %@ podrá superarla. Android guarda las claves en software, así que root puede saltarse la comprobación."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidのアプリには強力な指紋認証として扱われ、この%@に指紋が登録されている人なら誰でも通過できます。Androidは鍵をソフトウェアで保管するため、rootなら認証を回避できます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android中的应用会将其视为强指纹验证，凡是指纹已录入此%@的人都能通过。Android将密钥保存在软件中，因此Root可以绕过验证。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android中的應用程式會將其視為高強度指紋驗證，凡是指紋已加入此%@的人都能通過。Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
           }
         }
       }
@@ -12166,34 +12082,6 @@
         }
       }
     },
-    "Next, in Android" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ahora, en Android"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次に、Androidで"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接下来在Android中"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接下來在Android中"
-          }
-        }
-      }
-    },
     "Next, in Android: set a PIN, then add a fingerprint in Settings." : {
       "localizations" : {
         "es" : {
@@ -17002,34 +16890,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已傳送給Android"
-          }
-        }
-      }
-    },
-    "Set a PIN in Android’s Settings." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Configura un PIN en los Ajustes de Android."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidの“設定”でPINを設定します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android的“设置”中设置PIN码。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android的「設定」中設定PIN碼。"
           }
         }
       }
@@ -23049,34 +22909,6 @@
         }
       }
     },
-    "Turn on %@ in Android?" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Activar %@ en Android?"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidで%@をオンにしますか？"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要在Android中开启%@吗？"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要在Android中開啟%@嗎？"
-          }
-        }
-      }
-    },
     "Turn on Camera for Andarium in Settings." : {
       "localizations" : {
         "es" : {
@@ -24230,34 +24062,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新功能"
-          }
-        }
-      }
-    },
-    "When Android asks, tap Use %@." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cuando Android lo pida, toca Usar %@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidから求められたら、“%@を使用”をタップします。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android请求时，轻点“使用%@”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android要求時，點一下「使用%@」。"
           }
         }
       }

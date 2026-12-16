@@ -34,24 +34,8 @@ enum FaceIDWords {
 
     // MARK: Turning it on
 
-    static func turnOnTitle(_ name: String) -> String { String(localized: "Turn on \(name) in Android?") }
-    /// The risks, said before the person agrees: what apps see, who can approve,
-    /// and where the keys are.
-    static func turnOnMessage(_ biometry: HostBiometry, device: String) -> String {
-        switch biometry {
-        case .faceID:
-            String(
-                localized:
-                    "Apps in Android will see a strong fingerprint check, and anyone whose face this \(device) knows can pass it. Android keeps the keys in software, so root can get past the check."
-            )
-        case .touchID:
-            String(
-                localized:
-                    "Apps in Android will see a strong fingerprint check, and anyone whose fingerprint this \(device) knows can pass it. Android keeps the keys in software, so root can get past the check."
-            )
-        }
-    }
-    /// The same risks as three short lines, for the sheet.
+    /// The sheet before the switch turns on: what apps see, who can approve,
+    /// and, set apart as a warning, where the keys are.
     static let riskStrong = String(localized: "Apps see a strong fingerprint check.")
     static func riskAnyone(_ biometry: HostBiometry, device: String) -> String {
         switch biometry {
@@ -62,12 +46,6 @@ enum FaceIDWords {
     static let riskSoftware = String(localized: "Android keeps the keys in software, so root can get past the check.")
     static let turnOn = String(localized: "Turn On")
     static let notNow = String(localized: "Not now")
-    /// The sheet's second page: what to do in Android.
-    static let nextTitle = String(localized: "Next, in Android")
-    static let stepPIN = String(localized: "Set a PIN in Android’s Settings.")
-    static let stepAdd = String(localized: "Add a fingerprint there.")
-    static func stepTap(_ name: String) -> String { String(localized: "When Android asks, tap Use \(name).") }
-    static let done = String(localized: "Done")
 
     /// iOS does not let Andarium use it: the way there.
     static func allowTitle(_ name: String) -> String { String(localized: "Allow \(name) access") }

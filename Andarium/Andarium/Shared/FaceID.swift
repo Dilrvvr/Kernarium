@@ -41,24 +41,6 @@ enum FaceIDAvailability: Equatable {
     case install
 }
 
-// MARK: The design under the owner's choice
-
-/// The variants drawn for the owner. The preview chooses one by launch
-/// argument; the application keeps the recommended one. The rest goes once
-/// the owner has chosen.
-enum FaceIDDesign {
-    /// Where the control shows when Android asks.
-    enum Moment: String { case banner, pill, tab }
-    /// Where Home puts the switch.
-    enum Place: String { case security, capabilities }
-    /// What asks before the switch turns on.
-    enum Consent: String { case alert, sheet }
-
-    static var moment = Moment.banner
-    static var place = Place.security
-    static var consent = Consent.alert
-}
-
 // MARK: State
 
 /// A request of Android's sensor that the person can answer: a scan (the lock
@@ -88,7 +70,7 @@ enum FaceIDFailure: Equatable {
 
 /// The questions on Home.
 enum FaceIDQuestion: Equatable {
-    case turnOn, nextSteps, turnOff, allowInSettings
+    case turnOn, turnOff, allowInSettings
 }
 
 /// Face ID in Android, as the screens see it. Off and absent until a release
@@ -208,8 +190,9 @@ extension AppModel {
     /// device has Face ID or Touch ID.
     var faceIDRowShown: Bool { guest != nil && faceID.offered && faceID.biometry != nil }
 
-    /// The switch, as the person turns it. On asks first (`FaceIDDesign.consent`);
-    /// off asks too, because apps that used it may sign the person out.
+    /// The switch, as the person turns it. On asks first, in a sheet that says
+    /// what it means; off asks too, because apps that used it may sign the
+    /// person out.
     func setFaceID(_ on: Bool) {
         guard faceIDRowShown else { return }
         if on {
@@ -225,10 +208,12 @@ extension AppModel {
         }
     }
 
+    /// Turn On on the sheet: the switch is on and the sheet closes; the note
+    /// under the switch says what to do next in Android.
     func confirmFaceIDOn() {
         faceID.on = true
         faceID.facesChanged = false
-        faceID.asking = FaceIDDesign.consent == .sheet ? .nextSteps : nil
+        faceID.asking = nil
     }
 
     func confirmFaceIDOff() {
