@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:01:05 +0900
+Subject: [PATCH] um: Skip clock reads between distant timer deadlines
+
+Keep polling IPIs at each cooperative checkpoint. While a checked
+deadline is at least a millisecond away, allow up to seven checkpoints
+to skip the clock read. A changed deadline, an idle entry or a nearby
+deadline invalidates that budget.
+
+Keep each carrier's checkpoint writes off other carriers' cache lines.
+---
+ arch/um/os-Darwin/time.c | 42 ++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/arch/um/os-Darwin/time.c b/arch/um/os-Darwin/time.c
+index ce12545935cc9f7e3f6bb4914afe97c30f229b67..afbcc27892f7300362ceab946bda5a38842635ec 100644
+--- a/arch/um/os-Darwin/time.c
++++ b/arch/um/os-Darwin/time.c
+@@ -45,6 +45,19 @@ struct darwin_cpu_timer {
+ 
+ static struct darwin_cpu_timer cpu_timers[CONFIG_NR_CPUS];
+ 
++#define DARWIN_TIMER_POLL_STRIDE 8
++#define DARWIN_TIMER_POLL_NEAR_NS (UM_NSEC_PER_SEC / 1000)
++
++/* Each carrier writes its own budget at checkpoints. Keep those writes off
++ * other carriers' cache lines and off the clock-event state.
++ */
++struct darwin_timer_poll_gate {
++	unsigned long long checked_deadline_ns;
++	unsigned int remaining;
++} __attribute__((aligned(128)));
++
++static struct darwin_timer_poll_gate timer_poll_gates[CONFIG_NR_CPUS];
++
+ static struct darwin_cpu_timer *timer_for_cpu(int cpu)
+ {
+ 	if (cpu < 0 || cpu >= CONFIG_NR_CPUS)
+@@ -75,12 +88,14 @@ long long os_nsecs(void)
+ 
+ int os_timer_create(void)
+ {
+-	struct darwin_cpu_timer *state = timer_for_cpu(uml_curr_cpu());
++	int cpu = uml_curr_cpu();
++	struct darwin_cpu_timer *state = timer_for_cpu(cpu);
+ 	struct darwin_idle_wait idle = state->idle;
+ 
+ 	/* A re-onlined CPU keeps the queue its carrier already created. */
+ 	memset(state, 0, sizeof(*state));
+ 	state->idle = idle;
++	timer_poll_gates[cpu].remaining = 0;
+ 	return 0;
+ }
+ 
+@@ -141,10 +156,12 @@ void darwin_timer_enable_cooperative(void)
+ 	 * context.
+ 	 */
+ 	setitimer(ITIMER_REAL, &timer, NULL);
+-	for (cpu = 0; cpu < CONFIG_NR_CPUS; cpu++)
++	for (cpu = 0; cpu < CONFIG_NR_CPUS; cpu++) {
++		timer_poll_gates[cpu].remaining = 0;
+ 		if (cpu_timers[cpu].active)
+ 			cpu_timers[cpu].deadline_ns = now +
+ 				cpu_timers[cpu].delay_ns;
++	}
+ }
+ 
+ static int consume_expired_timer(struct darwin_cpu_timer *state,
+@@ -166,16 +183,32 @@ static int consume_expired_timer(struct darwin_cpu_timer *state,
+ void darwin_timer_poll(struct uml_pt_regs *registers)
+ {
+ 	struct darwin_cpu_timer *state;
+-	unsigned long long now;
++	struct darwin_timer_poll_gate *gate;
++	unsigned long long now, deadline;
+ 	int cpu;
+ 
+ 	darwin_ipi_poll();
+ 	/* IPI completion may schedule this task on another virtual CPU. */
+ 	cpu = uml_curr_cpu();
+ 	state = timer_for_cpu(cpu);
+-	if (!darwin_timers_cooperative() || !state->active)
++	gate = &timer_poll_gates[cpu];
++	if (!darwin_timers_cooperative() || !state->active) {
++		gate->remaining = 0;
++		return;
++	}
++
++	/* A reprogrammed clock event spends none of the old deadline's budget. */
++	deadline = state->deadline_ns;
++	if (gate->remaining && gate->checked_deadline_ns == deadline) {
++		gate->remaining--;
+ 		return;
++	}
++
+ 	now = (unsigned long long)os_nsecs();
++	gate->checked_deadline_ns = deadline;
++	gate->remaining = deadline > now &&
++		deadline - now >= DARWIN_TIMER_POLL_NEAR_NS ?
++		DARWIN_TIMER_POLL_STRIDE - 1 : 0;
+ 	if (consume_expired_timer(state, now)) {
+ 		int previous = darwin_mask_irqs_trace();
+ 
+@@ -296,6 +329,7 @@ static void idle_wait(struct darwin_cpu_timer *state, int cpu)
+ 	int count;
+ 	int index;
+ 
++	timer_poll_gates[cpu].remaining = 0;
+ 	if (!idle->created)
+ 		idle_queue_create(idle, cpu);
+ 	if (stop_fd != idle->stop_fd)

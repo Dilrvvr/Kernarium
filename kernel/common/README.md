@@ -157,7 +157,11 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
 - Darwin's cooperative scheduler services timers and IPIs at safe quiescent
   boundaries (`cond_resched()`, `schedule()`, retry/TLB walks). Idle vCPUs wait
   in one `kevent()` with a critical one-shot deadline timer, never blocking
-  with pending IPIs (`kernel-darwin-ipi-drain`).
+  with pending IPIs (`kernel-darwin-ipi-drain`). With an unchanged deadline
+  at least a millisecond away, checkpoints can skip up to seven clock reads.
+  They check IPIs every time.
+- Elapsed time uses the sleep-inclusive, rate-unadjusted Darwin continuous
+  clock. The persistent wall clock still uses `CLOCK_REALTIME`.
 - Host descriptor events are dispatched by one CPU at a time under a
   non-blocking token: CPU0 normally dispatches (and skips sleeping if its
   pre-idle dispatch handled an event, `kernel-darwin-irq-edge`), while another

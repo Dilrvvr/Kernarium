@@ -133,3 +133,5 @@ patch	arm64-keep-address-authentication-keys-disabled-in-UML.patch
 patch	arm64-expose-UML-pointer-authentication-regsets.patch
 patch	um-serve-the-console-on-a-socket-the-host-passes-in.patch
 patch	drm-virtio-give-a-Virgl-file-s-submissions-a-fence-timeline-of-its-o.patch
+patch	um-Skip-clock-reads-between-distant-timer-deadlines.patch
+patch	um-Read-the-Darwin-continuous-clock-in-os_nsecs.patch

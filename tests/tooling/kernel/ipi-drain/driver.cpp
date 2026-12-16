@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <cstdint>
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <functional>
+#include <mach/mach_time.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -27,12 +29,15 @@
 
 extern "C" {
 #include "irq.h"
+int darwin_clock_init(void);
 void os_init_smp(void);
 void os_idle_sleep(void);
 int os_send_ipi(int cpu, int vector);
 void os_raise_local_ipi(int vector);
 int os_timer_create(void);
 int os_timer_one_shot(int cpu, unsigned long long nsecs);
+int os_timer_set_interval(int cpu, unsigned long long nsecs);
+void darwin_timer_poll(struct uml_pt_regs *regs);
 void os_timer_disable(int cpu);
 long long os_nsecs(void);
 }
@@ -40,6 +45,12 @@ long long os_nsecs(void);
 // The host calls an idle cycle makes, counted while the tracked thread runs.
 // A wait is a kevent() that may block: it asks for events.
 static thread_local bool tracked = false;
+// Exercise the fractional timebase used by Apple silicon without relying
+// on the local machine's timebase or the resolution of a live reading.
+static constexpr uint32_t clock_numer = 125, clock_denom = 3;
+static thread_local bool simulated_clock = false;
+static thread_local uint64_t simulated_clock_ticks;
+static thread_local unsigned simulated_clock_reads;
 static std::atomic<int> polls{0}, reads{0}, selects{0}, sigmasks{0}, kevents{0}, waits{0};
 // The last wait's change list and timeout, as it was called.
 struct Wait { int changes; bool timer_add, timer_delete, timeout; long long timeout_ns; };
@@ -55,6 +66,24 @@ template <typename T> static T next_symbol(const char *name) {
 	return reinterpret_cast<T>(dlsym(RTLD_NEXT, name));
 }
 extern "C" {
+kern_return_t mach_timebase_info(mach_timebase_info_t value) {
+	if (simulated_clock) {
+		*value = {clock_numer, clock_denom};
+		return KERN_SUCCESS;
+	}
+	static auto real = next_symbol<kern_return_t (*)(mach_timebase_info_t)>("mach_timebase_info");
+	return real(value);
+}
+
+uint64_t mach_continuous_time(void) {
+	if (simulated_clock) {
+		++simulated_clock_reads;
+		return simulated_clock_ticks;
+	}
+	static auto real = next_symbol<uint64_t (*)(void)>("mach_continuous_time");
+	return real();
+}
+
 int poll(struct pollfd *fds, nfds_t count, int timeout) {
 	static auto real = next_symbol<int (*)(struct pollfd *, nfds_t, int)>("poll");
 	if (tracked) polls++;
@@ -256,12 +285,85 @@ static Cycle cycle_ended_by_ipi(double deadline_ms, unsigned vector) {
 	return Cycle{};
 }
 
+static void check_clock_conversion() {
+	constexpr uint64_t first_overflow = UINT64_MAX / clock_numer + 1;
+	for (uint64_t ticks : {uint64_t{101}, first_overflow}) {
+		simulated_clock_ticks = ticks;
+		auto expected = static_cast<unsigned __int128>(ticks) * clock_numer / clock_denom;
+		assert(os_nsecs() == static_cast<long long>(expected));
+	}
+	std::puts("continuous clock conversion ok");
+}
+
+static void advance_clock(uint64_t nsecs) {
+	assert(nsecs % clock_numer == 0);
+	simulated_clock_ticks += nsecs / clock_numer * clock_denom;
+}
+
+static void check_deadline_poll() {
+	constexpr long long ms = 1000000;
+	simulated_clock_ticks = 0;
+	advance_clock(1000 * ms);
+	assert(os_timer_one_shot(0, 10 * ms) == 0);
+	simulated_clock_reads = 0;
+	darwin_timer_poll(nullptr);
+	assert(simulated_clock_reads == 1 && !timer_fired);
+
+	// A pending IPI is still consumed on a skipped clock read.
+	handled.clear();
+	os_raise_local_ipi(5);
+	darwin_timer_poll(nullptr);
+	assert(handled.size() == 1 && handled.front().mask == (1u << 5));
+	simulated_clock_reads = 0;
+
+	advance_clock(10 * ms);
+	for (int skipped = 0; skipped < 6; ++skipped) {
+		darwin_timer_poll(nullptr);
+		assert(!timer_fired && simulated_clock_reads == 0);
+	}
+	darwin_timer_poll(nullptr);
+	assert(timer_fired && simulated_clock_reads == 1);
+
+	// An earlier rearm must take effect before the old budget runs out.
+	timer_fired = false;
+	assert(os_timer_one_shot(0, 10 * ms) == 0);
+	darwin_timer_poll(nullptr);
+	assert(os_timer_one_shot(0, ms / 2) == 0);
+	advance_clock(ms / 2);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+
+	// A nearby deadline is never gated. A periodic timer keeps its phase
+	// across a delayed checkpoint and fires only once on that checkpoint.
+	timer_fired = false;
+	assert(os_timer_set_interval(0, 10 * ms) == 0);
+	advance_clock(35 * ms);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+	timer_fired = false;
+	advance_clock(5 * ms - clock_numer);
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	advance_clock(clock_numer);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+
+	os_timer_disable(0);
+	std::puts("deadline poll gate ok");
+}
+
 int main() {
+	simulated_clock = true;
+	assert(darwin_clock_init() == 0);
+	check_clock_conversion();
 	assert(pipe(stop_pipe) == 0 && os_set_fd_block(stop_pipe[0], 0) == 0);
 	initializing = true;
 	if (setjmp(init_escape) == 0) os_init_smp();
 	initializing = false;
 	assert(os_timer_create() == 0);
+	check_deadline_poll();
+	simulated_clock = false;
+	assert(darwin_clock_init() == 0);
 	pthread_t self = pthread_self();
 
 	// The first wait creates the CPU's queue; later ones only use it.
