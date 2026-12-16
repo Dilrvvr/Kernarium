@@ -232,7 +232,7 @@ void verifyClearDiscardsEarlierReadbacks(VncDisplay& display)
 /* RFB carries 24-bit sRGB and no colour tag, so a Display P3 frame is
  * converted by the gamut map, and every other frame is read back as it
  * always was. The expected codes are derived from the published primaries
- * (tests/unit/gpu/fixtures/generate-p3-to-srgb.py), not from the display's
+ * (tests/tooling/gpu/generate_p3_to_srgb.py), not from the display's
  * code. A frame whose colour differs from the previous frame's reads its
  * whole view, though its damage is smaller, because the rest of the
  * framebuffer is in the other colour; the CPU path asks for a whole frame

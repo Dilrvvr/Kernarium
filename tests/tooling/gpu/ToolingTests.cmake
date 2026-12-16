@@ -109,3 +109,14 @@ uml_add_tooling_test(
     LABELS gpu;kernarium
     TIMEOUT 60
 )
+
+# The Display P3 to sRGB fixture of the gamut map's unit test is what its
+# generator writes: the expected codes are derived there, in exact arithmetic.
+uml_add_tooling_test(
+    NAME gpu-p3-to-srgb-fixture-current
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/generate_p3_to_srgb.py
+        --check ${PROJECT_SOURCE_DIR}/tests/unit/gpu/fixtures/p3-to-srgb.txt
+    LABELS gpu
+    TIMEOUT 60
+)

@@ -2,7 +2,7 @@
 
 /* The gamut map of a Display P3 frame onto sRGB (gamut_map.hpp). Its expected
  * numbers are a fixture computed from the published primaries and transfer
- * function in exact arithmetic (fixtures/generate-p3-to-srgb.py), not from the
+ * function in exact arithmetic (tests/tooling/gpu/generate_p3_to_srgb.py), not from the
  * header: the matrix, every case's codes, in both byte orders and with the
  * fourth byte kept. CoreGraphics' own conversion of the same colours is the
  * cross-check on this Mac: it must agree within one code. */

@@ -113,7 +113,7 @@ and costs nothing more: `DisplayStatistics::colourLayerWrites`,
 `gamut_map.hpp` is the one conversion of a P3 code to sRGB: sRGB decode, the
 P3-to-sRGB matrix, clamp to the sRGB gamut, nearest-code encode. Its
 `gpu-gamut-map` test checks every case of an exact-arithmetic fixture
-(`tests/unit/gpu/fixtures/generate-p3-to-srgb.py`) and agrees with
+(`tests/tooling/gpu/generate_p3_to_srgb.py`) and agrees with
 CoreGraphics within one code.
 
 ## Capture

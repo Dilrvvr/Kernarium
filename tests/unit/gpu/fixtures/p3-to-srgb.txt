@@ -1,6 +1,7 @@
 # Display P3 codes and the sRGB codes the gamut map gives them, from
-# generate-p3-to-srgb.py, which states the derivation. Both are 8-bit codes
-# of the sRGB transfer function. A line that starts with `#` is a comment.
+# tests/tooling/gpu/generate_p3_to_srgb.py, which states the derivation. Both
+# are 8-bit codes of the sRGB transfer function. A line that starts with `#`
+# is a comment.
 #
 # `matrix <row> <three coefficients>`: linear Display P3 to linear sRGB.
 matrix 0 1.22494017628055995001 -0.22494017628055995001 0.00000000000000000000

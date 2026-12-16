@@ -15,9 +15,13 @@ engine:
 A case whose 255 * OETF lies within 1e-6 of a rounding tie is left out, so that
 a correct evaluation in double precision cannot differ from the table.
 
-    python3 generate-p3-to-srgb.py > p3-to-srgb.txt
+    python3 tests/tooling/gpu/generate_p3_to_srgb.py > tests/unit/gpu/fixtures/p3-to-srgb.txt
+
+`--check <file>` compares the table with <file> instead and exits 1 when they
+differ (the `gpu-p3-to-srgb-fixture-current` tooling test).
 """
 
+import sys
 from decimal import Decimal, getcontext
 from fractions import Fraction
 
@@ -127,20 +131,34 @@ def cases():
         yield from add(tuple(code))
 
 
-def main():
-    print("# Display P3 codes and the sRGB codes the gamut map gives them, from")
-    print("# generate-p3-to-srgb.py, which states the derivation. Both are 8-bit codes")
-    print("# of the sRGB transfer function. A line that starts with `#` is a comment.")
-    print("#")
-    print("# `matrix <row> <three coefficients>`: linear Display P3 to linear sRGB.")
+def table():
+    lines = [
+        "# Display P3 codes and the sRGB codes the gamut map gives them, from",
+        "# tests/tooling/gpu/generate_p3_to_srgb.py, which states the derivation. Both",
+        "# are 8-bit codes of the sRGB transfer function. A line that starts with `#`",
+        "# is a comment.",
+        "#",
+        "# `matrix <row> <three coefficients>`: linear Display P3 to linear sRGB.",
+    ]
     for i, row in enumerate(MATRIX):
-        print(f"matrix {i} " + " ".join(f"{decimal(v):.20f}" for v in row))
-    print("#")
-    print("# `<r> <g> <b> <r'> <g'> <b'>`")
+        lines.append(f"matrix {i} " + " ".join(f"{decimal(v):.20f}" for v in row))
+    lines += ["#", "# `<r> <g> <b> <r'> <g'> <b'>`"]
     for code in cases():
         mapped = convert(code)
         if mapped is not None:
-            print(" ".join(str(v) for v in code + mapped))
+            lines.append(" ".join(str(v) for v in code + mapped))
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        with open(sys.argv[2], encoding="utf-8") as committed:
+            if committed.read() != table():
+                sys.exit(f"{sys.argv[2]} is not what generate_p3_to_srgb.py writes; regenerate it")
+        return
+    if len(sys.argv) != 1:
+        sys.exit("usage: generate_p3_to_srgb.py [--check <file>]")
+    sys.stdout.write(table())
 
 
 if __name__ == "__main__":
