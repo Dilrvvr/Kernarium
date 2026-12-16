@@ -1281,10 +1281,11 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     """The application's own host code against the real sensor: what a person's tap and iOS's yes do, and every way a
     scan must not be matched. Run with --host-probe; the last step retires the pairing, so it ends the run's use of the
     enrolment."""
-    host = session.r
-    if not isinstance(host, host_probe.ProbeHandle):
+    if not getattr(session.options, "host_probe", None):
         raise guests.Blocked("this stage plays the application's host code: run with --host-probe")
     prepare(session, sensor=True)
+    host = session.r
+    assert isinstance(host, host_probe.ProbeHandle)
     guest = session.g
     ensure_enrolled(session, checks)
     make_keys(guest, checks, [("bio-peruse-aes", "aes", "biometric", 0)], "")

@@ -1091,6 +1091,11 @@ class ProbeHandleTests(unittest.TestCase):
         self.addCleanup(handle.stop)
         return handle
 
+    def test_the_faceid_stage_is_blocked_before_any_boot_without_the_probe(self) -> None:
+        session = types.SimpleNamespace(options=types.SimpleNamespace(host_probe=None))
+        with self.assertRaises(guests.Blocked):
+            stages.stage_faceid(session, stages.Checks())
+
     def test_a_connect_makes_the_link_and_the_status_reads_the_log(self) -> None:
         handle = self.handle()
         handle.scenario(default="hold", queue=["miss", "match"])
