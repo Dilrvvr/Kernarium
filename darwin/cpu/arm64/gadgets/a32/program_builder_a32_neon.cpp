@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 
 namespace uml::cpu::arm64::gadgets::a32::detail {
 
@@ -24,7 +25,24 @@ Translator::Result Translator::emit_neon(const Instruction& in, const FormPlan& 
     unsigned sign = 0;
     unsigned alt = 0;
     switch (group.selector) {
-    case NeonSelector::none:
+    case NeonSelector::product_sum:
+        /* VMUL.F32 q15,q15,q11 and VADD.F32 q14,q14,q15 right after it, both
+         * A32 words, are one gadget that takes no operand. Only the second
+         * word can complete the pair, and a miss reads nothing else. The
+         * multiply must really have emitted its gadget and one operand word
+         * last: the pair takes the gadget's place and the operand leaves. */
+        if (in.word == 0xf24c'cdeeU && !thumb_ && unit_ != 0 && words_.size() >= 2) {
+            std::uint32_t previous;
+            std::memcpy(&previous, input_.code.data() + (unit_ - 1) * 4, sizeof(previous));
+            const auto first = words_.size() - 2;
+            if (previous == 0xf34e'edf6U && words_[first] == gadget(G::neon_vmul_f_32qs)) {
+                words_.truncate(first + 1);
+                words_[first] = gadget(G::neon_vmul_vadd_q15_q14);
+                return {};
+            }
+        }
+        break;
+    [[likely]] case NeonSelector::none:
         break;
     case NeonSelector::usign:
         sign = o.unsigned_ ? 1U : 0U;
