@@ -107,7 +107,51 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
 Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
 capability or offers the 10-bit feature (`colour_test_options.hpp`).
 
+## Capture
+
+`Display::captureFrame` writes the guest's newest frame as a PNG
+(`capture_writer.hpp`) and completes once, on a host queue and never inside the
+call. The runtime offers it to an application as
+[`capture_guest_frame`](../../../Kernarium/README.md#guest-display-capture).
+
+- **Held GPU:** one rule, the request gate's. The service answers `gpuHeld`
+  at once while the gate is held, and a capture takes a gate entry
+  (`capture_admission.hpp`) right before its GPU work, so no GPU work begins
+  after a hold and a hold waits for work already committed.
+- **Threads:** the caller books the capture and returns; it waits for no lock,
+  frame copy or texture upload (the view's size is the only thing read on the
+  main thread). The GPU work runs on the presentation's own queue and command
+  queue, and the picture is copied and encoded off the draw path.
+- **Memory:** a capture's readback buffer and draw target are released when it
+  ends, whichever way it ends.
+- **Stop:** `MetalPresentation::shutdown` ends the capture in flight as `failed`
+  and waits for the capture thread, so no capture of that display allocates,
+  encodes or commits anything once it returns. A stop made from the capture
+  thread itself (a completion that stops the display) does not wait for it.
+
+- **Geometries:** `scanout` is the frame at its own size and way up, whatever
+  the view's rotation. `presented` is the picture the display view shows: the
+  presentation's own pass (sampling, rotation, aspect-fit bars), at the size
+  of the view's drawable. The pixels of `presented` are drawn on the GPU and
+  only encoded by the writer.
+- **Encoding:** an 8-bit RGB PNG whose tag is the frame's encoding: sRGB with
+  an `sRGB` chunk, Display P3 with its profile. Every frame is 8-bit sRGB
+  today. The writer never changes a code, so another encoding is refused
+  (`unsupportedEncoding`).
+- **Refusals:** `noGuest` (no display), `noFrame` (nothing drawn yet, or a
+  cleared CPU display for `scanout`; a cleared CPU display is black for
+  `presented`), `notOnScreen` (`presented` while the view is in no window,
+  hidden, without a drawable, or absent), `busy` (a capture is running),
+  `gpuHeld` (the guest's GPU is held), and `failed` (a failed command buffer,
+  no completion within ten seconds, or the presentation stopped). A `presented`
+  capture whose view is gone first is `notOnScreen`.
+- **Displays:** `scanout` of a GPU frame reads it through `MetalReadback`,
+  shared with VNC. The VNC display captures nothing (`noFrame`); the offscreen
+  display captures `scanout` and has no view for `presented`.
+
 ## Build and test
 
 `ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
 `ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.
+`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-shutdown|service-capture-hold)$'`
+holds the capture contract.
