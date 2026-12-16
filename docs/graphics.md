@@ -32,11 +32,14 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   itself waits for the writer's work to reach the GPU first; an explicit flush
   of a mapped range and an unsynchronized unmap are that work too. A
   texture's copy to its shared-memory segment rides the fence of the context
-  that wrote it, so one client's export never waits behind another's draw, and
-  the host memory of a released resource stays mapped until a fence on every
-  GL context has signalled. A query result the caller only polls is answered
-  "not yet" without waiting for the driver thread, and a context queues up to
-  32 batches, so one that fences and flushes while it compiles keeps going. An
+  that wrote it, so one client's export never waits behind another's draw.
+  Host pages a driver reads in place (a coherent buffer, an image over an
+  exporter's segment) are counted: the driver drops its reference when it
+  destroys what it made over them (`EGL_MESA_host_memory_release`), so
+  releasing a resource waits for no context. A query result the caller only
+  polls is answered "not yet" without waiting for the driver thread, and a
+  context queues up to 32 batches, so one that fences and flushes while it
+  compiles keeps going. An
   image uploaded to a busy texture goes through a staging buffer, and naming a
   texture for display answers "busy" while the work that writes it has not
   reached the GPU. A query result or readback the caller waits for, and a

@@ -44,15 +44,10 @@ constexpr std::uintptr_t memoryTickTimerIdentifier = 3;
 constexpr std::uintptr_t memoryDeadlineTimerIdentifier = 4;
 constexpr std::int64_t memoryTickMicroseconds = 250'000;
 constexpr std::int64_t memoryRefusalTickMicroseconds = 1'000;
-/* How often the renderer is polled for host memory it retired and has not
- * freed, when no query waits and no fence of the guest's drives a poll. */
-constexpr std::intptr_t retiredMemoryPollMicroseconds = 10'000;
 /* How often a flushed scanout whose texture is not ready is looked at again:
  * a frame shown within this of its texture's completion is on time at 60 Hz
  * with room to spare, and each look costs a few atomic reads. */
 constexpr std::intptr_t pendingScanoutPollMicroseconds = 500;
-constexpr std::chrono::microseconds retiredMemoryPollInterval {
-    retiredMemoryPollMicroseconds};
 
 template<typename Value>
 Value loadUnaligned(const void* address)
@@ -933,7 +928,6 @@ public:
                 return;
             const ScopedGraphicsCall call(
                 waitFiguresOfGpu(), GraphicsActivity::fencePoll);
-            rendererPolledAt_ = DeferredFences::Clock::now();
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
             gpu_.pollPendingScanout();
@@ -1106,14 +1100,9 @@ private:
                 throw std::runtime_error("polling GPU fences failed");
         });
         /* Only a Virgl context's poll goes through the renderer's own, which
-         * is what releases retired host memory and checks a waiting query:
-         * held Venus fences alone would leave them until a fence of the
-         * other kind came. A query is looked at at every poll; memory, which
-         * a GPU that is busy elsewhere may hold for long, only so often. */
-        if (!polledVirgl && gpu_.rendererHasPendingWork() &&
-            (gpu_.rendererNeedsQuickPoll() ||
-             now - rendererPolledAt_ >= retiredMemoryPollInterval)) {
-            rendererPolledAt_ = now;
+         * is what checks a waiting query: held Venus fences alone would leave
+         * it until a fence of the other kind came. */
+        if (!polledVirgl && gpu_.rendererHasWaitingQueries()) {
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
         }
@@ -1148,14 +1137,12 @@ private:
      * guest's drives one. A waiting query is a guest that spins on the buffer
      * the renderer fills, and is polled within the first interval; a flushed
      * scanout whose texture is not ready is looked at every half
-     * millisecond; retired host memory waits for a GPU that finishes in its
-     * own time, and is looked at every few milliseconds. */
+     * millisecond. */
     void armRendererPoll()
     {
         armPoll(
             gpu_.rendererHasWaitingQueries() ? fencePollSchedule.front()
-            : gpu_.hasPendingScanout()       ? pendingScanoutPollMicroseconds
-                                             : retiredMemoryPollMicroseconds);
+                                             : pendingScanoutPollMicroseconds);
     }
 
     /* Has the poll timer fire within the first interval, unless it is due
@@ -1374,8 +1361,6 @@ private:
     DeferredFences fences_;
     /* When the fence poll timer is due, as this thread last programmed it. */
     FencePollDeadline pollDeadline_;
-    /* When the renderer was last polled for what no fence drives. */
-    DeferredFences::Clock::time_point rendererPolledAt_ {};
 #if UML_GPU_DEVICE_TESTING
     testing::VirtioGpuDeviceDependencies& dependencies_;
 #endif

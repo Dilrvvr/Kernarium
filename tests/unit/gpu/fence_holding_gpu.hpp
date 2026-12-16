@@ -118,12 +118,10 @@ public:
     }
 
     /* Whether the renderer owns work that only a poll of its own completes:
-     * retired host memory that the host's GPU may still read, or a query that
-     * a guest thread spins on. Until the test says there is none, and the
-     * times the device polled the renderer itself. */
-    void setRendererWork(bool memory, bool queries)
+     * a query that a guest thread spins on. Until the test says there is
+     * none, and the times the device polled the renderer itself. */
+    void setRendererWork(bool queries)
     {
-        rendererMemory_.store(memory, std::memory_order_release);
         rendererQueries_.store(queries, std::memory_order_release);
     }
     [[nodiscard]] std::vector<Clock::time_point> rendererPolls() const
@@ -588,12 +586,6 @@ public:
     [[nodiscard]] bool hasPendingWork() noexcept override
     {
         touch();
-        return rendererMemory_.load(std::memory_order_acquire) ||
-            rendererQueries_.load(std::memory_order_acquire);
-    }
-    [[nodiscard]] bool hasWaitingQueries() noexcept override
-    {
-        touch();
         return rendererQueries_.load(std::memory_order_acquire);
     }
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
@@ -765,7 +757,6 @@ private:
     std::atomic_uint submissions_ {};
     std::atomic_uint retirementsRead_ {};
     std::atomic<std::int64_t> submitDelay_ {};
-    std::atomic_bool rendererMemory_ {};
     std::atomic_bool rendererQueries_ {};
     std::vector<Clock::time_point> rendererPolls_;
     std::atomic<int> quiesceResult_ {};

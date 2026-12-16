@@ -238,7 +238,6 @@ public:
         std::uint32_t contextId) noexcept;
     [[nodiscard]] int pollRenderer() noexcept;
     [[nodiscard]] bool hasPendingWork() noexcept;
-    [[nodiscard]] bool hasWaitingQueries() noexcept;
     [[nodiscard]] int contextFenceStatus(
         std::uint32_t contextId,
         std::uint32_t ringIndex,

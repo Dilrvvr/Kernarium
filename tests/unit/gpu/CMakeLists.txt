@@ -614,6 +614,20 @@ if(TARGET uml_gpu_service)
         TIMEOUT 180
     )
 
+    # A driver that reads host memory in place says when it is done with it:
+    # EGL_MESA_host_memory_release calls the caller's function once, after the
+    # driver has destroyed what it made over the memory, and not while a
+    # command that reads it is queued behind another draw's compile.
+    uml_add_gpu_unit_test(
+        gpu-host-memory-releaser
+        uml_gpu_host_memory_releaser_tests
+        host_gl_memory_releaser_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
     # The renderer reports the host memory the drivers hold by import, which
     # Metal counts in full and the device memory pool must not charge.
     uml_add_gpu_unit_test(
@@ -1048,6 +1062,17 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # The host pages under a scanout stay mapped for as long as the Metal
+    # texture over them lives, however long the display keeps it.
+    uml_add_gpu_unit_test(
+        gpu-host-backing-lifetime
+        uml_gpu_host_backing_lifetime_tests
+        host_gl_host_backing_lifetime_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+    )
+
     # A 3D resource in R10G10B10A2 reaches the display as a Metal texture of
     # ten bits a channel that holds every code the guest stored.
     uml_add_gpu_unit_test(
@@ -1144,6 +1169,8 @@ if(TARGET uml_gpu_service)
         gpu-scanout-caps
         gpu-import-bounds
         gpu-resource-metal-texture
+        gpu-host-backing-lifetime
+        gpu-host-memory-releaser
         gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
         gpu-cross-context-order

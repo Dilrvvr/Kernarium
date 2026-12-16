@@ -102,13 +102,14 @@ deadline asks the renderer for nothing. A guest capture's permission to begin
 GPU work ([Capture](#capture)) is an entry of the same gate, so the hold waits
 for the capture to have committed and for the device's answer together.
 
-Host memory a GPU unit may still read after its resource is gone (a pinned
-buffer or an exported texture's pages) is kept in a retired list of at most 64
-entries and 64 MiB, and freed once a fence made on every context after the
-release has signalled. Nothing waits for it: the server looks at the renderer
-every 10 ms while memory is retired (every tick while a query waits), also when
-only Venus fences are held, and a new pinned buffer is refused, and given
-ordinary storage, while the list is full.
+Host memory a GPU unit reads in place (a pinned buffer, an exported
+texture's pages, an image over an exporter's segment) is counted. The resource
+holds one reference and the host GL driver one for each object it made over
+the pages, dropped when it destroys that object, so releasing a resource waits
+for no context and nothing is polled for it. A driver that cannot report the
+release is given no pages to read in place. A Metal texture that outlives a
+resource over an aliased image holds the pages too. The server polls the
+renderer for a waiting query, also when only Venus fences are held.
 
 ## Colour description
 

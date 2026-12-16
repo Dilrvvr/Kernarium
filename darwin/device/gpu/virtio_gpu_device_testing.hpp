@@ -198,12 +198,6 @@ public:
         std::uint32_t contextId) noexcept = 0;
     [[nodiscard]] virtual int pollRenderer() noexcept = 0;
     [[nodiscard]] virtual bool hasPendingWork() noexcept = 0;
-    /* A renderer that does not tell a waiting query from retired memory
-     * reports both as one. */
-    [[nodiscard]] virtual bool hasWaitingQueries() noexcept
-    {
-        return hasPendingWork();
-    }
     [[nodiscard]] virtual std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept = 0;
     virtual void trimIdleContexts() noexcept = 0;

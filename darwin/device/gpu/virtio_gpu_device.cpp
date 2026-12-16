@@ -2412,12 +2412,7 @@ bool VirtioGpuDevice::rendererHasPendingWork() noexcept
 
 bool VirtioGpuDevice::rendererHasWaitingQueries() noexcept
 {
-    return UML_GPU_RENDERER.hasWaitingQueries();
-}
-
-bool VirtioGpuDevice::rendererNeedsQuickPoll() noexcept
-{
-    return pendingScanout_.has_value() || UML_GPU_RENDERER.hasWaitingQueries();
+    return UML_GPU_RENDERER.hasPendingWork();
 }
 
 std::optional<std::chrono::steady_clock::duration>

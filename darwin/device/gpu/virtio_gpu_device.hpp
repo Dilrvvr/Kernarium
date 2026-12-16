@@ -282,8 +282,8 @@ public:
         std::uint32_t contextId) noexcept;
     [[nodiscard]] int pollRenderer() noexcept;
     /* Work that only a poll completes: a waiting query, which a guest spins
-     * on and wants polled quickly, and retired host memory, which a poll
-     * releases once the GPU has passed it and which has no hurry. */
+     * on and wants polled quickly, and a flushed scanout whose texture is
+     * not ready. */
     [[nodiscard]] bool rendererHasPendingWork() noexcept;
     [[nodiscard]] bool rendererHasWaitingQueries() noexcept;
     /* A flush of a Virgl scanout whose texture a context's driver thread has
@@ -296,9 +296,6 @@ public:
         return pendingScanout_.has_value();
     }
     void pollPendingScanout() noexcept;
-    /* Work that waits for a guest-visible result and is polled in
-     * microseconds: a waiting query, or a pending scanout. */
-    [[nodiscard]] bool rendererNeedsQuickPoll() noexcept;
     /* Whether the context runs on the Venus render server, whose fences
      * retire per context, and not on the Virgl renderer, whose fences retire
      * together. */

@@ -86,9 +86,8 @@ void withBusyScanout(
  * ready, and then shows one picture that holds the damage of every flush that
  * came meanwhile. Nothing is polled afterwards.
  * Mutants: EAGAIN is read back at once; the transport never looks again; it
- * looks at the pace of retired memory (ten milliseconds), or in a spin; the
- * damage of the first flush is lost; the poll goes on once the picture has
- * been shown. */
+ * looks only every ten milliseconds, or in a spin; the damage of the first
+ * flush is lost; the poll goes on once the picture has been shown. */
 void aBusyTextureIsShownOnceItIsReady()
 {
     withBusyScanout([](FenceHoldingRenderer& renderer, GpuGuest& guest,

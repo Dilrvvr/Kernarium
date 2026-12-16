@@ -2532,7 +2532,6 @@ void aTextureNotYetReadyKeepsThePictureUntilItIs()
         "a texture that was not ready was read back");
     require(device.hasPendingScanout());
     require(device.rendererHasPendingWork());
-    require(device.rendererNeedsQuickPoll());
 
     /* Still busy at the poll: still held, and still nothing shown. */
     device.pollPendingScanout();
@@ -2557,7 +2556,7 @@ void aTextureNotYetReadyKeepsThePictureUntilItIs()
         "the pending flush lost the damage of a flush that came meanwhile");
     require(dependencies.readResourceCount == 0);
     require(!device.hasPendingScanout());
-    require(!device.rendererNeedsQuickPoll());
+    require(!device.rendererHasPendingWork());
     device.pollPendingScanout();
     require(dependencies.directPresentationCount == 1,
         "a flush that was shown was shown again");

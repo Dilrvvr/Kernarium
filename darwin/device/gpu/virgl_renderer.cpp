@@ -1202,11 +1202,6 @@ bool VirglRenderer::hasPendingWork() noexcept
     return virgl_renderer_has_pending_work();
 }
 
-bool VirglRenderer::hasWaitingQueries() noexcept
-{
-    return virgl_renderer_has_waiting_queries();
-}
-
 int VirglRenderer::contextFenceStatus(
     std::uint32_t contextId,
     std::uint32_t ringIndex,
