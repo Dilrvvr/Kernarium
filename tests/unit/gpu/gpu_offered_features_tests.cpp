@@ -84,6 +84,29 @@ void theReportIsOfferedWhileTheRendererHasABudget()
     });
 }
 
+/* A product's device offers the features it offered before the 10-bit
+ * scanout and no other: its own bits 0 to 23 (the 3D renderer, the blob
+ * resources, the context-init flags, the context fence, the colour extension
+ * and the memory report; the EDID too, for a display with a pixel density,
+ * which this connection has not), none of them the 10-bit scanout, which only
+ * the colour-test launcher's option offers. The set is spelled out, not
+ * derived from the device.
+ * Mutant: the 10-bit scanout is offered whatever the display says. */
+void aProductOffersTheFeaturesItAlwaysDid()
+{
+    withBudgetedConnection([](FenceHoldingRenderer&, int socket) {
+        const auto offered = getFeatures(socket);
+        const std::uint64_t today = (1ULL << 0U) | (1ULL << 3U) |
+            (1ULL << 4U) | (1ULL << 20U) | (1ULL << 22U) | (1ULL << 23U);
+        constexpr std::uint64_t deviceBits = (1ULL << 24U) - 1U;
+        require((offered & deviceBits) == today,
+                "the device's own features are not those of before: " +
+                    std::to_string(offered & deviceBits));
+        require((offered & (1ULL << 21U)) == 0,
+                "the 10-bit scanout is offered with no option");
+    });
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -97,6 +120,7 @@ int main(int argc, char** argv)
     const std::vector<Case> cases {
         {"only-feature-requests-ask", onlyTheFeatureRequestsAskTheDevice},
         {"report-follows-the-budget", theReportIsOfferedWhileTheRendererHasABudget},
+        {"product-offers-todays-features", aProductOffersTheFeaturesItAlwaysDid},
     };
     try {
         for (const auto& test : cases) {

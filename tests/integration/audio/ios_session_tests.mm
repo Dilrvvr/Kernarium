@@ -349,6 +349,51 @@ void aCategoryChangeThatMovesTheEpochStopsTheRest()
     }
 }
 
+[[nodiscard]] bool categoryIs(NSString* name)
+{
+    return [[AVAudioSession sharedInstance].category isEqualToString:name];
+}
+
+/* T1.5 The microphone's acquire sets play-and-record for itself and is then
+ * superseded (the app left the front for media while the category changed):
+ * the output that holds the session gets its own category back, and nothing is
+ * activated for it. */
+void aSupersededMicrophoneGivesTheOutputItsCategoryBack()
+{
+    for (const bool move : {true, false}) {
+        reset();
+        check(uml::audio::session::acquire(Client::playback, {}) == Acquired::activated,
+            "the output takes the session");
+        check(categoryIs(AVAudioSessionCategoryPlayback), "and its category is playback");
+        clearCounts();
+        afterCategory = move ? movesTheEpoch : nullptr;
+        const EpochGuard decision {epoch.load()};
+        const auto result =
+            uml::audio::session::acquire(Client::capture, decision.guard());
+        afterCategory = nullptr;
+        if (move) {
+            check(result == Acquired::superseded,
+                "a microphone whose epoch moved during the category change is superseded");
+            check(categoryIs(AVAudioSessionCategoryPlayback),
+                "and the output has its playback category back");
+            check(categories.load() == 2 && activations.load() == 0 && deactivations.load() == 0,
+                "with one category set for the microphone, one for the output and no activation",
+                std::to_string(categories.load()) + " categories " +
+                    std::to_string(activations.load()) + " activations");
+        } else {
+            check(result == Acquired::activated &&
+                    categoryIs(AVAudioSessionCategoryPlayAndRecord),
+                "control: the same acquire with the epoch still is play-and-record");
+            check(categories.load() == 1 && activations.load() == 1,
+                "with its category and its activation each once");
+            uml::audio::session::release(Client::capture);
+            check(categoryIs(AVAudioSessionCategoryPlayback),
+                "and its release gives the output's category back");
+        }
+        uml::audio::session::release(Client::playback);
+    }
+}
+
 /* The cycle a client asks for reaches a session it holds at once, and a
  * session nobody holds is left alone. */
 void aCycleChangedWhileTheSessionIsHeldIsSentAtOnce()
@@ -376,6 +421,7 @@ int main()
         aFalseGuardMakesNoSystemCall();
         aQueuedAcquireIsSupersededWhenTheEpochMoves();
         aCategoryChangeThatMovesTheEpochStopsTheRest();
+        aSupersededMicrophoneGivesTheOutputItsCategoryBack();
         aCycleChangedWhileTheSessionIsHeldIsSentAtOnce();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);

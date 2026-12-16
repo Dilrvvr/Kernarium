@@ -91,10 +91,11 @@ enum class CaptureStatus : std::uint8_t {
     return "the capture failed";
 }
 
-/* An 8-bit frame read back from the host GPU, or from the display's CPU image
- * of the guest, borrowed for the call that takes it. Only the two orders the
- * readback produces (BGRA and RGBA, four bytes a pixel, the fourth byte
- * ignored) are frames. */
+/* A frame read back from the host GPU, or from the display's CPU image of the
+ * guest, borrowed for the call that takes it. Only the orders the readback
+ * produces are frames: BGRA and RGBA, four bytes a pixel, the fourth byte
+ * ignored, and the 10-bit words of the private A2 and X2 formats (ten_bit.hpp),
+ * which the writer rounds to 8 bits, once, as the file is 8-bit. */
 struct CaptureImage {
     std::span<const std::uint8_t> pixels;
     std::size_t rowBytes{};

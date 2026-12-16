@@ -5,15 +5,19 @@
 The guest's wide-colour argument (androidboot.kernarium.wide_colour) and the
 display's colour test options (--display-colour, --offer-scanout-10bit) belong
 to the colour test launcher, which nothing installs or packages: 8-bit Display
-P3 is never shipped alone. This checks the repository from its sources, for
-the three applications' product builds: Andarium and Kernarium here, and the
-runtime and GuestHost sources that Deckarium, a separate repository, builds
-from the same way.
+P3 is never shipped alone, and the 10-bit scanout formats (the second UML
+feature bit of the GPU) are offered to no guest outside it. This checks the
+repository from its sources, for the three applications' product builds:
+Andarium and Kernarium here, and the runtime and GuestHost sources that
+Deckarium, a separate repository, builds from the same way.
 
   - the application runtime reserves the argument, so that no release's
     kernel command line turns wide colour on for a user's boot;
   - no product file (any text file of the three source trees) names a lab
     switch, the colour test options or the symbols that carry them;
+  - the host offers the 10-bit scanout feature bit only when the product
+    constant (false) or the lab's option says so, and only the lab block of
+    the desktop launcher sets that option;
   - the CMake wiring: a COLOUR_TEST launcher is a TEST_ONLY target, only it
     links the colour test options and defines UML_APP_COLOUR_TEST, and the
     sources test that macro only with `#if`;
@@ -54,6 +58,7 @@ LAB_SWITCHES = re.compile(
     r"|display-colour"
     r"|offer-scanout-10bit"
     r"|offerScanout10Bit"
+    r"|(?i:scanout[-_]?10[-_]?bit)"
     r"|DisplayColourOptions"
     r"|setColourOptions"
     r"|colour_test_options"
@@ -107,6 +112,28 @@ def read(relative: pathlib.Path) -> str | None:
     if b"\0" in data:
         return None
     return data.decode("utf-8", errors="replace")
+
+
+def conditions_by_line(text: str) -> dict[int, list[str]]:
+    """The preprocessor conditions that enclose each line of a C++ file, as
+    the directive texts, innermost last. An `#else` or `#elif` negates its
+    `#if`'s text."""
+    stack: list[str] = []
+    found: dict[int, list[str]] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        directive = re.match(r"\s*#\s*(\w+)\s*(.*)", line)
+        if directive:
+            word, rest = directive.groups()
+            if word in {"if", "ifdef", "ifndef"}:
+                stack.append(f"{word} {rest.strip()}")
+            elif word == "endif":
+                stack.pop()
+            elif word == "else":
+                stack[-1] = f"not ({stack[-1]})"
+            elif word == "elif":
+                stack[-1] = f"not ({stack[-1]}) and {rest.strip()}"
+        found[number] = list(stack)
+    return found
 
 
 def is_test_path(relative: pathlib.Path) -> bool:
@@ -469,6 +496,109 @@ class ProductColourLabTests(unittest.TestCase):
             {"darwin/app/macos/main.cpp", "darwin/device/gpu/colour_test_options.cpp"},
         )
 
+    # ---- the 10-bit scanout's offer ----------------------------------------
+
+    def test_the_product_offers_no_ten_bit_scanout(self) -> None:
+        protocol = (ROOT / "darwin/device/gpu/protocol.hpp").read_text()
+        self.assertRegex(
+            protocol,
+            r"constexpr\s+bool\s+productOffersScanout10Bit\s*=\s*false\s*;",
+        )
+        device = (ROOT / "darwin/device/gpu/virtio_gpu_device.cpp").read_text()
+        match = re.search(
+            r"VirtioGpuDevice::offersScanout10Bit\(\)\s*const\s*noexcept\s*\{(.*?)\}",
+            device,
+            re.S,
+        )
+        self.assertIsNotNone(match, "the offer's one function is gone")
+        self.assertEqual(
+            " ".join(match.group(1).split()),
+            "return protocol::productOffersScanout10Bit || "
+            "UML_GPU_DISPLAY.colourOptions().test.offerScanout10Bit;",
+        )
+        # Nothing else of the host reads the constant or the option to decide
+        # the offer: the one function is the only way to the feature bit.
+        readers = {}
+        for path in repository_files():
+            if path.suffix not in CODE_SUFFIXES or path.parts[0] in {"tests", "docs"}:
+                continue
+            for number, line in enumerate((read(path) or "").splitlines(), 1):
+                if "productOffersScanout10Bit" in line:
+                    readers.setdefault(path.as_posix(), []).append(number)
+        self.assertEqual(
+            sorted(readers),
+            [
+                "darwin/device/gpu/protocol.hpp",
+                "darwin/device/gpu/virtio_gpu_device.cpp",
+                "darwin/device/gpu/virtio_gpu_device.hpp",
+            ],
+        )
+
+    def test_the_ten_bit_feature_bit_is_offered_only_by_that_function(self) -> None:
+        naming = set()
+        for path in repository_files():
+            if path.suffix not in CODE_SUFFIXES or path.parts[0] in {"tests", "docs"}:
+                continue
+            if "virtioGpuFeatureUmlScanout10Bit" in (read(path) or ""):
+                naming.add(path.as_posix())
+        self.assertEqual(
+            naming,
+            {
+                "darwin/device/gpu/protocol.hpp",
+                "darwin/device/gpu/virtio_gpu_device.cpp",
+                "darwin/device/gpu/gpu_vhost_user_server.cpp",
+            },
+        )
+        server = (ROOT / "darwin/device/gpu/gpu_vhost_user_server.cpp").read_text()
+        self.assertEqual(server.count("virtioGpuFeatureUmlScanout10Bit"), 1)
+        self.assertRegex(
+            server,
+            r"gpu_\.offersScanout10Bit\(\)\s*\?\s*protocol::virtioGpuFeatureUmlScanout10Bit\s*:\s*0U",
+        )
+
+    def test_only_the_lab_block_of_the_desktop_launcher_sets_the_ten_bit_option(self) -> None:
+        setters = {}
+        for path in repository_files():
+            if path.suffix not in CODE_SUFFIXES | {".inc"} or path.parts[0] in {"tests", "docs"}:
+                continue
+            text = read(path) or ""
+            if "offerScanout10Bit" not in text:
+                continue
+            conditions = conditions_by_line(text)
+            for number, line in enumerate(text.splitlines(), 1):
+                # An assignment, not a read; a designated initialiser too.
+                if re.search(r"offerScanout10Bit\s*=[^=]", line):
+                    setters.setdefault(path.as_posix(), []).append((number, conditions[number]))
+        self.assertEqual(
+            sorted(setters),
+            ["darwin/app/macos/main.cpp", "darwin/device/gpu/display.hpp"],
+        )
+        for number, conditions in setters["darwin/app/macos/main.cpp"]:
+            self.assertEqual(
+                conditions,
+                [f"if {LAB_MACRO}"],
+                f"darwin/app/macos/main.cpp:{number} sets the option outside the lab block",
+            )
+        # The display's own word carries the option to the helper process
+        # that the colour test launcher starts; it only decodes it.
+        self.assertEqual(
+            [
+                line.strip()
+                for line in (ROOT / "darwin/device/gpu/display.hpp").read_text().splitlines()
+                if re.search(r"offerScanout10Bit\s*=[^=]", line)
+            ],
+            [".offerScanout10Bit = (word & 4U) != 0,"],
+        )
+        # Every other launcher refuses the argument: the only lines that name
+        # it are the lab's setter and the refusal in the `#else` branch.
+        main = (ROOT / "darwin/app/macos/main.cpp").read_text()
+        conditions = conditions_by_line(main)
+        seen = set()
+        for number, line in enumerate(main.splitlines(), 1):
+            if "offer-scanout-10bit" in line:
+                seen.add(tuple(conditions[number]))
+        self.assertEqual(seen, {(f"if {LAB_MACRO}",), (f"not (if {LAB_MACRO})",)})
+
     # ---- install and package rules ---------------------------------------
 
     def test_nothing_installs_or_packages_a_colour_test_launcher(self) -> None:
@@ -624,6 +754,17 @@ class CMakeScannerTests(unittest.TestCase):
         self.assertTrue(in_branch_of(by_name["three"], "A", negated=True))
         self.assertFalse(in_branch_of(by_name["three"], "A"))
         self.assertFalse(in_branch_of(by_name["four"], "A"))
+
+    def test_the_conditions_of_a_line(self) -> None:
+        found = conditions_by_line(
+            "a\n#if X\nb\n#if defined(Y)\nc\n#endif\nd\n#else\ne\n#endif\nf\n"
+        )
+        self.assertEqual(found[1], [])
+        self.assertEqual(found[3], ["if X"])
+        self.assertEqual(found[5], ["if X", "if defined(Y)"])
+        self.assertEqual(found[7], ["if X"])
+        self.assertEqual(found[9], ["not (if X)"])
+        self.assertEqual(found[11], [])
 
     def test_values_that_are_off(self) -> None:
         for value in ("OFF", "off", "false", "0", '"OFF"', "NO"):
