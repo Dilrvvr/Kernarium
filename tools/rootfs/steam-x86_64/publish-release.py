@@ -31,6 +31,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import graphics_inputs  # noqa: E402
 import image_release as release  # noqa: E402
 from image_release import fail, release_inputs  # noqa: E402
 import steam_inputs  # noqa: E402
@@ -125,6 +126,10 @@ def check_provenance(provenance: dict, repository: Path) -> None:
         fail("the provenance records no guest graphics receipt")
     if graphics.get("source_receipt_sha256") != provenance["vulkan_runtime_receipt_sha256"]:
         fail("the installed graphics runtime was not staged from the receipt the build supplied")
+    try:
+        graphics_inputs.check_provenance(provenance)
+    except graphics_inputs.BindingError as failure:
+        fail(str(failure))
     built = provenance.get("graphics_sources")
     if not isinstance(built, list):
         fail("the provenance records no graphics sources")

@@ -49,6 +49,9 @@ producer_require_absent "output directory" "$output_dir"
 inputs=$(realpath "$inputs")
 graphics=$(realpath "$graphics")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
+# The graphics runtime is imported only if it was built in these prepared roots: its sources being the pinned ones
+# says nothing of the toolchain and the base libraries it was built with.
+python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --verify "$graphics/runtime.receipt.json"
 mkdir -p "$work_dir" "$(dirname "$output_dir")"
 work_dir=$(realpath "$work_dir")
 # The build inputs as they are before any is copied; provenance.py refuses a record if one changed since.

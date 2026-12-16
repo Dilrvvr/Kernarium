@@ -33,6 +33,9 @@ inputs=$(realpath "$inputs")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
 mkdir -p "$work_dir" "$(dirname "$output")"
 work_dir=$(realpath "$work_dir")
+# The roots this runtime is built in, taken before either archive is extracted: the receipt names them, so a build
+# whose toolchain is not the prepared one cannot pass as one that is (build.sh compares them before it imports).
+python3 -B "$here/graphics_inputs.py" --inputs "$inputs" --write-identity "$work_dir/prepared-roots.json"
 builder=$work_dir/builder
 mkdir -p "$builder"
 sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/builder.tar.zst" -C "$builder"
@@ -76,6 +79,8 @@ sudo -n cp -a "$builder/graphics/runtime" "$stage/runtime"
 sudo -n cp "$builder/graphics/runtime.receipt.json" "$stage/runtime.receipt.json"
 sudo -n python3 -B "$here/licences.py" --measure-graphics "$stage/runtime.receipt.json" \
 	"$builder/graphics/work/sources"
+sudo -n python3 -B "$here/graphics_inputs.py" --bind "$stage/runtime.receipt.json" \
+	--identity "$work_dir/prepared-roots.json"
 python3 -B "$here/licences.py" --verify-graphics "$stage/runtime.receipt.json" "$inputs/graphics-sources"
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
 chmod -R u+rwX "$stage"

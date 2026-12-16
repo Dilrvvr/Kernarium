@@ -220,6 +220,7 @@ deferred	tools/rootfs/steam-x86_64/arch_repo.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/build-graphics.sh	Deckarium image
 deferred	tools/rootfs/steam-x86_64/build.sh	Deckarium image
 deferred	tools/rootfs/steam-x86_64/enabled-units.txt	Deckarium image
+deferred	tools/rootfs/steam-x86_64/graphics_inputs.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/image_release.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/licences.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/metadata/disk-policy.json	Deckarium image

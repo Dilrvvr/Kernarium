@@ -140,6 +140,16 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# The guest graphics runtime's binding to the prepared roots it was built in: the receipt, build.sh's gate,
+# provenance, publication and release verification.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-graphics-inputs
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_graphics_inputs.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
 # scripts/check-embedded-artifacts.py --deckarium-image.
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-embedded-image

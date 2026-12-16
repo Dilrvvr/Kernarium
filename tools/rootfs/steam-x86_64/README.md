@@ -93,10 +93,14 @@ tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphi
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
 through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime).
 The replay commits carry the author and committer Git resolves for the user
-running the script, so that user needs a configured identity. `build.sh`
-assembles the root and seals the image and its inventories. The VA-API backend is compiled
-in the builder root, so it links exactly the libraries the image ships; the
-builder never enters the image.
+running the script, so that user needs a configured identity. The graphics
+receipt records the preparation policy and the package inventories of the
+builder and base roots it was built in
+([`graphics_inputs.py`](graphics_inputs.py)). `build.sh` refuses a graphics
+directory built in other roots, naming what differs, before it extracts
+anything, then assembles the root and seals the image and its inventories. The
+VA-API backend is compiled in the builder root, so it links exactly the
+libraries the image ships; the builder never enters the image.
 
 ## Release
 
@@ -124,9 +128,10 @@ publisher hashes the image once as it stages it and refuses the candidate unless
 that digest is the candidate's sum and the receipt's, the receipt names this
 commit's audit script and lock, the image's superblock accounts for the whole
 file, and the build consumed exactly this commit's input files and built the
-guest graphics runtime from the pinned sources. New verification and acceptance
-require schema 6, the Arch image. An older release can be installed against its
-committed acceptance descriptor. A candidate may carry pending licences;
+guest graphics runtime from the pinned sources, in the prepared roots the
+provenance records; verification checks that record again. New verification
+and acceptance require schema 6, the Arch image. An older release can be
+installed against its committed acceptance descriptor. A candidate may carry pending licences;
 acceptance, staging and verification against a descriptor refuse a release that
 does. Accepting is the commit of
 [`metadata/accepted-release.env`](metadata/accepted-release.env), whose text

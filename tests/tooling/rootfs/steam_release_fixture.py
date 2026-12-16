@@ -105,6 +105,9 @@ TEXT_FILES = {
     f"{RELATIVE}/verify-image.py": "# audit\n",
 }
 VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv")
+# The prepared roots a build is made in: the policy and the package inventories of the builder and base roots.
+POLICY_DIGEST = "11" * 32
+INVENTORY_DIGESTS = {"builder.packages.tsv": "33" * 32, "base.packages.tsv": "44" * 32}
 
 
 def load_tool(name: str, file: str, directory: Path = PRODUCER):
@@ -269,7 +272,11 @@ class Fixture:
             )
         return {
             **lock,
-            "policy_sha256": "11" * 32,
+            "policy_sha256": POLICY_DIGEST,
+            "payloads": [
+                {"url": f"prepared:arch-{ARCH_SNAPSHOT}", "file": name, "sha256": digest}
+                for name, digest in INVENTORY_DIGESTS.items()
+            ],
             # What the build records of its own tree, by the code a build runs.
             "build_inputs": self.provenance_tool.consumed_inputs(
                 self.repo, self.repo / image_release.INPUT_LIST
@@ -285,6 +292,11 @@ class Fixture:
             ],
             "vulkan_runtime": runtime,
             "vulkan_runtime_receipt_sha256": "22" * 32,
+            "vulkan_runtime_prepared_roots": {
+                "policy_sha256": POLICY_DIGEST,
+                "builder_packages_sha256": INVENTORY_DIGESTS["builder.packages.tsv"],
+                "base_packages_sha256": INVENTORY_DIGESTS["base.packages.tsv"],
+            },
         }
 
     def audit_receipt(self, image: bytes, binaries: bytes, **changes: object) -> str:

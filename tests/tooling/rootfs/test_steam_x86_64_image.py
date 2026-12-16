@@ -6161,17 +6161,32 @@ class Provenance(unittest.TestCase):
             base = Path(directory)
             prepared = base / "inputs"
             prepared.mkdir()
+            inventories = []
+            for name in ("builder.packages.tsv", "base.packages.tsv"):
+                (prepared / name).write_text(f"{name}\tbash\t5.3\n")
+                inventories.append(
+                    {
+                        "url": "prepared:arch-2026/12/15",
+                        "file": name,
+                        "sha256": hashlib.sha256((prepared / name).read_bytes()).hexdigest(),
+                    }
+                )
+            roots = {
+                "policy_sha256": "ab" * 32,
+                "builder_packages_sha256": inventories[0]["sha256"],
+                "base_packages_sha256": inventories[1]["sha256"],
+            }
+            package = {
+                "url": "https://example.invalid/pkg.zip",
+                "file": str(prepared / "graphics-archives/pkg.zip"),
+                "sha256": "11" * 32,
+            }
             (prepared / "inputs.json").write_text(
                 json.dumps(
                     {
                         **lockfile.read_lock(),
-                        "payloads": [
-                            {
-                                "url": "https://example.invalid/pkg.zip",
-                                "file": str(prepared / "graphics-archives/pkg.zip"),
-                                "sha256": "11" * 32,
-                            }
-                        ],
+                        "policy_sha256": roots["policy_sha256"],
+                        "payloads": [package, *inventories],
                         "graphics_sources": [
                             {
                                 "component": "mesa",
@@ -6187,7 +6202,7 @@ class Provenance(unittest.TestCase):
             metadata.parent.mkdir(parents=True)
             metadata.write_text(json.dumps({"mesa": {"patched_tree": "0" * 40}}))
             receipt = base / "receipt.json"
-            receipt.write_text("{}")
+            receipt.write_text(json.dumps({"prepared_roots": roots}))
             output = base / "provenance.json"
             sample = base / "build-inputs.json"
             with mock.patch.object(sys, "argv", ["provenance.py", "--sample-inputs", str(sample)]):
@@ -6211,13 +6226,13 @@ class Provenance(unittest.TestCase):
             ):
                 record.main()
             recorded = json.loads(output.read_text())
+            receipt_sha256 = hashlib.sha256(receipt.read_bytes()).hexdigest()
         self.assertEqual(recorded["vulkan_runtime"]["mesa"]["patched_tree"], "0" * 40)
-        self.assertEqual(
-            recorded["vulkan_runtime_receipt_sha256"], hashlib.sha256(b"{}").hexdigest()
-        )
+        self.assertEqual(recorded["vulkan_runtime_receipt_sha256"], receipt_sha256)
+        self.assertEqual(recorded["vulkan_runtime_prepared_roots"], roots)
         self.assertEqual(
             recorded["payloads"],
-            [{"url": "https://example.invalid/pkg.zip", "file": "pkg.zip", "sha256": "11" * 32}],
+            [{**package, "file": "pkg.zip"}, *inventories],
         )
         self.assertEqual(recorded["graphics_sources"], [{"component": "mesa", "commit": "22" * 20}])
         self.assertNotIn("steam_installer", recorded)

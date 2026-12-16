@@ -35,6 +35,7 @@ for _tools in (HERE, REPOSITORY / "kernel/common/artifacts", REPOSITORY / "andro
         sys.path.insert(0, str(_tools))
 import android_image  # noqa: E402
 import contract_checks  # noqa: E402
+import graphics_inputs  # noqa: E402
 import release_inputs  # noqa: E402
 
 _licence_spec = importlib.util.spec_from_file_location("deckarium_licences", HERE / "licences.py")
@@ -661,6 +662,12 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
             fail("the provenance names another installer manifest version than the manifest")
     elif any(key.startswith("steam_installer") for key in provenance):
         fail("current provenance records a bundled installer")
+    if manifest["schema_version"] >= ARCH_SCHEMA:
+        # The image's graphics runtime was built in the prepared roots the image itself was made from.
+        try:
+            graphics_inputs.check_provenance(provenance)
+        except graphics_inputs.BindingError as exc:
+            fail(f"invalid release graphics provenance: {exc}")
     if manifest["schema_version"] >= LICENCE_ARCHIVE_SCHEMA:
         verify_licence_inventory(release_root, manifest, receipt, provenance, repository)
 

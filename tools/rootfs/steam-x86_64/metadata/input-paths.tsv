@@ -27,6 +27,7 @@ input	tools/rootfs/steam-x86_64/arch_repo.py	reads the pinned repository lists a
 input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
 input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
 input	tools/rootfs/steam-x86_64/enabled-units.txt	the units the image enables
+input	tools/rootfs/steam-x86_64/graphics_inputs.py	binds the graphics runtime to the prepared roots it was built in
 input	tools/rootfs/steam-x86_64/image_release.py	derives the manifest's tracked fields and its constants
 input	tools/rootfs/steam-x86_64/licences.py	writes the licence inventory the release carries
 input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the data disk's layout version and capacity, shipped in the release as it is
