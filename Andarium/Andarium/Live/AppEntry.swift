@@ -157,9 +157,15 @@ struct AppEntry {
     /// What a deleted virtual machine leaves outside its folder: its adb key
     /// and its remembered text-message sender. False where the key could not be
     /// removed, which the next start tries again.
-    static func forgetMachine(_ id: VirtualMachineID, defaults: UserDefaults = .standard) -> Bool {
+    static func forgetMachine(
+        _ id: VirtualMachineID, defaults: UserDefaults = .standard,
+        generations: () -> PairingGenerations? = { PairingGenerations.standard() }
+    ) -> Bool {
         GuestSms.SenderMemory(defaults: defaults, owner: id).forget()
-        return machineKeyStore(id).delete()
+        // No tag the machine made is made again, whoever restores its files.
+        // A store that cannot be opened retires nothing: the delete stays pending and is tried again.
+        let generation = generations()?.retire(PairingMachine.key(id)) ?? false
+        return machineKeyStore(id).delete() && generation
     }
 
     /// The folder of the guest this launch runs.
@@ -427,6 +433,12 @@ struct AppEntry {
                 runtime.observeSpeechCheck(appVersion: version)
             }
             model.clipboardOffered = runtime.clipboardOffered
+            // Only a release that names the sensor offers Face ID, and only then is the device asked what it has.
+            runtime.faceIDOffered = carried?.bootOptions.biometric == true
+            runtime.faceIDMachine = PairingMachine.key(target.machineID, instance: launch.instance)
+            model.faceID.offered = runtime.faceIDOffered
+            model.faceIDAvailabilityReader = { FaceIDInstall.reading() }
+            model.refreshFaceIDAvailability()
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.

@@ -8,6 +8,8 @@
 #include "camera/camera_layout.hpp"
 #include "options.hpp"
 
+#include "KernariumHostFeatures.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -65,9 +67,10 @@ constexpr std::string_view adb_authorization_prefix{
  * KernariumHostFeatures.hpp states it from the boot request). A Mac has no
  * Taptic Engine, so this launcher states none itself; a run that wants the
  * guest's vibrator for a CTS, VTS or protocol check passes the argument, which
- * is forwarded as given. A release's own command line may not carry it, nor
- * the camera layout (the vendor SKU), which a run passes itself or has
- * composed (--camera-layout=auto). */
+ * is forwarded as given, but for a recovery boot, which has no fingerprint
+ * sensor and is never told one (`kernarium::hostfeatures::forBoot`). A release's
+ * own command line may not carry it, nor the camera layout (the vendor SKU),
+ * which a run passes itself or has composed (--camera-layout=auto). */
 constexpr std::string_view hardware_sku_prefix{
 	"androidboot.product.hardware.sku="};
 /* Makes the guest list a device-orientation sensor, which Android's window
@@ -509,7 +512,10 @@ std::vector<std::string> boot_command_line(
 	bool safe_mode, unsigned boot_index, std::string_view display_edges,
 	std::string_view language)
 {
-	auto forwarded = host_arguments;
+	/* The run's arguments reach every boot, and the SKU in them is the boot's
+	 * to state: the rule the iOS runtime states its features by. */
+	auto forwarded = kernarium::hostfeatures::argumentsForBoot(
+		host_arguments, boot.mode == uml::android::BootMode::recovery);
 	for (auto &argument : storage.kernelArguments(boot))
 		forwarded.push_back(std::move(argument));
 	/* The release the guest boots, as its files state it: the ahead-of-time

@@ -2362,7 +2362,9 @@ private:
             request_.guestProcessorCount,
             request_.adbPublicKey,
             request_.timeZone,
-            request_.hostFeatures,
+            kernarium::hostfeatures::forBoot(
+                request_.hostFeatures,
+                androidBoot_.kind() == uml::android::RamdiskKind::recovery),
             cameras_.layout,
             request_.identity.serial);
         /* The person's safe start is the run's first boot alone: a restart

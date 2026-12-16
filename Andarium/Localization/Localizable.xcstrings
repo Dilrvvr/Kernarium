@@ -86,6 +86,62 @@
         }
       }
     },
+    "%@ can’t reach Android" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ no puede comunicarse con Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がAndroidに接続できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@无法连接Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@無法連線到Android"
+          }
+        }
+      }
+    },
+    "%@ changed on this %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ha cambiado en este %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%2$@の%1$@が変更されました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@上的%1$@已更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@上的%1$@已變更"
+          }
+        }
+      }
+    },
     "%@ exported" : {
       "localizations" : {
         "es" : {
@@ -171,6 +227,34 @@
         }
       }
     },
+    "%@ in Android" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ en Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android用%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于Android的%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用於Android的%@"
+          }
+        }
+      }
+    },
     "%@ is free. Free up space, then resume: %@ needs %@ free." : {
       "localizations" : {
         "es" : {
@@ -223,6 +307,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@已安裝到虛擬機器中。"
+          }
+        }
+      }
+    },
+    "%@ is locked" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está bloqueado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がロックされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@已锁定"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@已鎖定"
           }
         }
       }
@@ -364,6 +476,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@是最大容量"
+          }
+        }
+      }
+    },
+    "%@ isn’t set up" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ no está configurado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@が設定されていません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@未设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@未設定"
+          }
+        }
+      }
+    },
+    "%@ isn’t set up on this %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ no está configurado en este %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%2$@では%1$@が設定されていません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@未设置%1$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@未設定%1$@"
           }
         }
       }
@@ -2174,6 +2342,34 @@
         }
       }
     },
+    "Add the fingerprint again in Android" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a añadir la huella en Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで指紋を追加し直してください"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在Android中重新添加指纹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在Android中重新新增指紋"
+          }
+        }
+      }
+    },
     "Add to Home Screen" : {
       "localizations" : {
         "es" : {
@@ -2226,6 +2422,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將「%@」加入主畫面"
+          }
+        }
+      }
+    },
+    "Adding a fingerprint" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadiendo una huella"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指紋を追加中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在添加指纹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在新增指紋"
           }
         }
       }
@@ -2422,6 +2646,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有快照"
+          }
+        }
+      }
+    },
+    "Allow %@ access" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir el acceso a %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@へのアクセスを許可"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许使用%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許使用%@"
+          }
+        }
+      }
+    },
+    "Allow %@ in Settings, then try again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permite el acceso a %@ en Ajustes y vuelve a intentarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”で%@を許可してから、もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中允许使用%@，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中允許使用%@，然後再試一次。"
           }
         }
       }
@@ -3134,6 +3414,62 @@
         }
       }
     },
+    "Android asks for a fingerprint" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pide una huella"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが指紋を求めています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在请求指纹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在要求指紋"
+          }
+        }
+      }
+    },
+    "Android asks for a fingerprint." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pide una huella."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが指紋を求めています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在请求指纹。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在要求指紋。"
+          }
+        }
+      }
+    },
     "Android can’t tell whether the message arrived. Check before you send it again." : {
       "localizations" : {
         "es" : {
@@ -3694,6 +4030,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android在小視窗中繼續執行。關閉即可暫停。"
+          }
+        }
+      }
+    },
+    "Android keeps the keys in software, so root can get past the check." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android guarda las claves en software, así que root puede saltarse la comprobación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは鍵をソフトウェアで保管するため、rootなら認証を回避できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android将密钥保存在软件中，因此Root可以绕过验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
           }
         }
       }
@@ -4349,6 +4713,34 @@
         }
       }
     },
+    "Answers Android with %@." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Responde a Android con %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@でAndroidに応答します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用%@回应Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用%@回應Android。"
+          }
+        }
+      }
+    },
     "answers on port 8080" : {
       "localizations" : {
         "es" : {
@@ -4401,6 +4793,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同一網路上的任何裝置都可以未經確認直接連線。"
+          }
+        }
+      }
+    },
+    "Anyone whose face this %@ knows can approve." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cualquier persona cuya cara reconozca este %@ puede superarla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@に顔が登録されている人なら誰でも承認できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是面容已录入此%@的人都能通过验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是臉孔已加入此%@的人都能通過驗證。"
+          }
+        }
+      }
+    },
+    "Anyone whose fingerprint this %@ knows can approve." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cualquier persona cuya huella reconozca este %@ puede superarla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@に指紋が登録されている人なら誰でも承認できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是指纹已录入此%@的人都能通过验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是指紋已加入此%@的人都能通過驗證。"
           }
         }
       }
@@ -4740,6 +5188,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "應用程式和檔案會納入iCloud備份和電腦備份。"
+          }
+        }
+      }
+    },
+    "Apps in Android will ask for your PIN instead, and some may ask you to sign in again. Your setup stays for when you turn it back on." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps de Android te pedirán el PIN en su lugar, y algunas pueden pedirte que vuelvas a iniciar sesión. Tu configuración se guarda para cuando lo vuelvas a activar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのアプリでは代わりにPINが求められ、再度サインインが必要になるアプリもあります。設定は残るので、もう一度オンにすればそのまま使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的应用将改为要求输入PIN码，部分应用可能需要重新登录。你的设置会保留，重新开启后即可使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的應用程式將改為要求輸入PIN碼，部分應用程式可能需要重新登入。你的設定會保留，重新開啟後即可使用。"
+          }
+        }
+      }
+    },
+    "Apps see a strong fingerprint check." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps ven una comprobación de huella segura."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリには強力な指紋認証として扱われます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用会将其视为强指纹验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式會將其視為高強度指紋驗證。"
           }
         }
       }
@@ -8028,6 +8532,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "延伸至底部"
+          }
+        }
+      }
+    },
+    "Face ID" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "面容ID"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
           }
         }
       }
@@ -11381,6 +11913,34 @@
         }
       }
     },
+    "Needs a passcode on this %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita un código en este %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@にパスコードが必要です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@需要设置密码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@需要設定密碼"
+          }
+        }
+      }
+    },
     "New" : {
       "localizations" : {
         "es" : {
@@ -11518,6 +12078,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次啟動：%@"
+          }
+        }
+      }
+    },
+    "Next, in Android: set a PIN, then add a fingerprint in Settings." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahora, en Android: configura un PIN y luego añade una huella en Ajustes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次に、Androidの“設定”でPINを設定してから指紋を追加してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接下来在Android的“设置”中设置PIN码，然后添加指纹。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接下來在Android的「設定」中設定PIN碼，然後新增指紋。"
           }
         }
       }
@@ -12003,6 +12591,34 @@
         }
       }
     },
+    "Not available in this install" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No disponible en esta instalación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このインストールでは使用できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此安装方式不可用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此安裝方式無法使用"
+          }
+        }
+      }
+    },
     "Not confirmed. Send it again to check; it won’t arrive twice." : {
       "localizations" : {
         "es" : {
@@ -12280,6 +12896,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "稍後再說"
+          }
+        }
+      }
+    },
+    "Not recognized" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se ha reconocido"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "認識されませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能识别"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法辨識"
           }
         }
       }
@@ -14893,6 +15537,34 @@
         }
       }
     },
+    "Remove the fingerprint in Android and add it again. Some apps may ask you to sign in again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elimina la huella en Android y vuelve a añadirla. Algunas apps pueden pedirte que vuelvas a iniciar sesión."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで指紋を削除して、もう一度追加してください。再度サインインが必要になるアプリもあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在Android中删除指纹并重新添加。部分应用可能需要你重新登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在Android中刪除指紋並重新新增。部分應用程式可能需要你重新登入。"
+          }
+        }
+      }
+    },
     "Rename snapshot" : {
       "localizations" : {
         "es" : {
@@ -15144,6 +15816,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請正常重新啟動Android以打開「%@」。"
+          }
+        }
+      }
+    },
+    "Restart Android to use it again. Your PIN still works." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reinicia Android para volver a usarlo. Tu PIN sigue funcionando."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度使うにはAndroidを再起動してください。PINは引き続き使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启Android后才能再次使用。PIN码仍然可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動Android後才能再次使用。PIN碼仍然可用。"
           }
         }
       }
@@ -15884,6 +16584,34 @@
         }
       }
     },
+    "Security" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguridad"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セキュリティ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全性"
+          }
+        }
+      }
+    },
     "Security patch" : {
       "comment" : "Android's security patch level (a date).",
       "localizations" : {
@@ -16162,6 +16890,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已傳送給Android"
+          }
+        }
+      }
+    },
+    "Set up %@ on this %@, then try again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configura %1$@ en este %2$@ y vuelve a intentarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%2$@で%1$@を設定してから、もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在此%2$@上设置%1$@，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在此%2$@上設定%1$@，然後再試一次。"
           }
         }
       }
@@ -18051,6 +18807,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止並關閉"
+          }
+        }
+      }
+    },
+    "Stop Android to change this." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detén Android para cambiar esto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更するにはAndroidを停止してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止Android后才能更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止Android後才能更改。"
           }
         }
       }
@@ -21610,6 +22394,34 @@
         }
       }
     },
+    "Touch ID" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触控ID"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        }
+      }
+    },
     "Touches go to Android." : {
       "localizations" : {
         "es" : {
@@ -21897,6 +22709,34 @@
         }
       }
     },
+    "Turn off %@ in Android?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desactivar %@ en Android?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで%@をオフにしますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要在Android中关闭%@吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要在Android中關閉%@嗎？"
+          }
+        }
+      }
+    },
     "Turn off for “%@”?" : {
       "comment" : "The title of the alert that asks before Old app compatibility is turned off for an app that is open; the app's own name is quoted.",
       "localizations" : {
@@ -22037,6 +22877,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開啟"
+          }
+        }
+      }
+    },
+    "Turn on %@ for Andarium in Settings." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activa %@ para Andarium en Ajustes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの%@をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium开启%@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟%@。"
           }
         }
       }
@@ -22465,6 +23333,34 @@
         }
       }
     },
+    "Unlock this %@ with its passcode, then try again." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquea este %@ con su código y vuelve a intentarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@をパスコードでロック解除してから、もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请用密码解锁此%@，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請用密碼解鎖此%@，然後再試一次。"
+          }
+        }
+      }
+    },
     "Up" : {
       "localizations" : {
         "es" : {
@@ -22714,6 +23610,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "USB與此裝置"
+          }
+        }
+      }
+    },
+    "Use %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を使用"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@"
+          }
+        }
+      }
+    },
+    "Use %@ to unlock Android and sign in to apps." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa %@ para desbloquear Android e iniciar sesión en apps."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@でAndroidのロックを解除したり、アプリにサインインしたりできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@解锁Android并登录应用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@解鎖Android並登入應用程式。"
           }
         }
       }

@@ -21548,6 +21548,7 @@ def verify_safe_mode(android_root: Path) -> None:
     if common.BOOT_OPTION_ENTRIES != {
         "safe_mode": verifier.SAFE_MODE_RC,
         "clipboard": verifier.CLIP_INIT_RC,
+        "biometric": verifier.FINGERPRINT_BINARY,
     }:
         fail("release_common names a boot option for another file than the verifier requires")
 

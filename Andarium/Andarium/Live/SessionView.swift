@@ -58,6 +58,7 @@ struct SessionView: View {
                 .overlay(alignment: .top) {
                     SessionNoticesOverlay()
                 }
+                .overlay { FaceIDOverlay() }
                 .overlay {
                     if !model.keyBarShown {
                         SideKeysOverlay(

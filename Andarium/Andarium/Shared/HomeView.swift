@@ -97,6 +97,7 @@ struct HomeView: View {
         .cameraAccessAlert()
         .rootWarningAlert()
         .rootSafeStartAlert()
+        .faceIDQuestions()
         .virtualMachineAlerts()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
             Button("Erase virtual machine", role: .destructive) { model.erase() }
@@ -273,7 +274,7 @@ struct HomeView: View {
     @ViewBuilder
     private var guestSections: some View {
         CapabilitiesSection()
-        RootSection()
+        SecuritySection()
         BackupSection()
     }
 
