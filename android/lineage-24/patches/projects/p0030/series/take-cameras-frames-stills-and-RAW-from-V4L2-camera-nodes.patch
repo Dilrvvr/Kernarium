@@ -29,13 +29,14 @@ such a picture is cropped to its aspect ratio before it is scaled, never stretch
 
 The frame source queues the framework's gralloc buffer as a dma-buf where the node can import it
 (its chroma may start where the node's image puts it, padding included) and copies from the node's
-own buffer where it cannot, with the reason logged once per stream. It writes the request's controls
-before the first frame, and a control is retired only when the node says it does not exist, never for
-a refused value. A request has one deadline; a wait that ends without its buffer takes the stream's
-buffers back, so the rest of the request fails at once and a late frame cannot land in memory the
-framework has reused. The exposure's values (exposure, gain, white balance, focus, 3A states, the
-neutral color point and the noise profile of a RAW) come from the metadata node's record, matched by
-sequence.
+own buffer where it cannot, with the reason logged once per stream. The refusal is the stream's: the
+camera's other streams keep sharing their buffers, and the next frame source tries again. It writes
+the request's controls before the first frame, and a control is retired only when the node says it
+does not exist, never for a refused value. A request has one deadline; a wait that ends without its
+buffer takes the stream's buffers back, so the rest of the request fails at once and a late frame
+cannot land in memory the framework has reused. The exposure's values (exposure, gain, white
+balance, focus, 3A states, the neutral color point and the noise profile of a RAW) come from the
+metadata node's record, matched by sequence.
 
 Each video output of a request has its own host stream, so that one exposure fills a preview and a
 recording of one size (on one stream they took an exposure each, which halved the frame rate), and
@@ -86,8 +87,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/SensorCharacteristics.h               |    8 +-
  .../hwl/V4l2Characteristics.cpp               |  445 ++++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1013 +++++++++++++++++
- devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  182 +++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1015 +++++++++++++++++
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  187 +++
  devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  468 ++++++++
  devices/EmulatedCamera/hwl/V4l2Stream.h       |  181 +++
  devices/EmulatedCamera/hwl/V4l2Thumbnail.cpp  |  180 +++
@@ -98,7 +99,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/configs/emu_camera_v4l2.json          |  592 ++++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 3932 insertions(+), 33 deletions(-)
+ 21 files changed, 3939 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -860,10 +861,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422d2beedea
+index 0000000000000000000000000000000000000000..777627ff5de2e2e4babc72fdb6b02b83cb1facf7
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1013 @@
+@@ -0,0 +1,1015 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1129,7 +1130,8 @@ index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422
 +  params.height = key.height;
 +  params.fps = camera->fps;
 +  params.buffers = camera->buffers;
-+  params.try_dmabuf = camera->use_dmabuf && !key.derived;
++  const bool refused = camera->dmabuf_refusals.refused(key);
++  params.try_dmabuf = camera->use_dmabuf && !key.derived && !refused;
 +  params.boottime_offset = camera->boottime_offset;
 +  auto stream = V4l2Stream::Create(params);
 +  if (stream == nullptr) {
@@ -1137,8 +1139,9 @@ index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422
 +  }
 +  if (!key.derived && !stream->uses_dmabuf()) {
 +    ALOGI("%s: the %ux%u stream copies its frames (%s)", __FUNCTION__, key.width, key.height,
-+          camera->use_dmabuf ? "the node would not take dma-bufs"
-+                             : "dma-bufs were given up for this camera");
++          !camera->use_dmabuf ? "dma-bufs are off for this camera"
++          : refused           ? "the node refused this stream's dma-bufs before"
++                              : "the node would not take dma-bufs");
 +  }
 +  auto* raw = stream.get();
 +  camera->streams[key] = std::move(stream);
@@ -1255,7 +1258,7 @@ index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422
 +  if (stream->uses_dmabuf() && !DmabufOf(*buffer, *stream, &dma_fd, &dma_length, &why)) {
 +    ALOGI("%s: the %ux%u stream copies its frames from now on: %s", __FUNCTION__,
 +          stream->params().width, stream->params().height, why);
-+    camera->use_dmabuf = false;
++    camera->dmabuf_refusals.refuse(route.key);
 +    if (stream->SwitchToMmap() != OK) {
 +      return false;
 +    }
@@ -1264,7 +1267,7 @@ index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422
 +  if (slot < 0 && stream->uses_dmabuf()) {
 +    ALOGW("%s: the node refused the dma-buf; the %ux%u stream copies from now on", __FUNCTION__,
 +          stream->params().width, stream->params().height);
-+    camera->use_dmabuf = false;
++    camera->dmabuf_refusals.refuse(route.key);
 +    if (stream->SwitchToMmap() != OK) {
 +      return false;
 +    }
@@ -1879,10 +1882,10 @@ index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c580fd5dc785dadf3d3ede4120adbf00c8bb8fec
+index 0000000000000000000000000000000000000000..be94cc58ad4cf269179c11203a4dfb4417544ee5
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,187 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1915,6 +1918,7 @@ index 0000000000000000000000000000000000000000..c580fd5dc785dadf3d3ede4120adbf00
 +#include "V4l2Utils.h"
 +#include "camera_controls.hpp"
 +#include "camera_request.hpp"
++#include "camera_streams.hpp"
 +
 +namespace android {
 +namespace framesource {
@@ -2016,6 +2020,10 @@ index 0000000000000000000000000000000000000000..c580fd5dc785dadf3d3ede4120adbf00
 +    // The CLOCK_BOOTTIME time of the first buffer of the request that completed.
 +    nsecs_t request_timestamp = 0;
 +    bool use_dmabuf = true;
++    // The streams whose buffers the node could not take as dma-bufs: each copies
++    // its frames from then on, and the camera's other streams keep sharing theirs.
++    // A new source (a reconfiguration) tries again.
++    andarium::camera::DmabufRefusals<StreamKey> dmabuf_refusals;
 +    // CLOCK_BOOTTIME less CLOCK_MONOTONIC, the same for every stream of the camera.
 +    nsecs_t boottime_offset = 0;
 +    // The sizes the camera serves, with how each is made.

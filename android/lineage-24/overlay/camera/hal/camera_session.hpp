@@ -23,8 +23,7 @@
 //
 // The session also keeps what its camera has taught it, so that a reconfiguration
 // (which makes a new frame source) does not teach it again: the offset of the
-// camera's frame stamps to boot time, which is read once for the opened camera, and
-// a refusal of dma-bufs, which lasts until the camera is opened again.
+// camera's frame stamps to boot time, which is read once for the opened camera.
 #pragma once
 
 #include <atomic>
@@ -141,17 +140,10 @@ public:
         return *offset_;
     }
 
-    // The camera's nodes refused to take the framework's buffers as dma-bufs. The streams
-    // of every configuration after copy their frames, until the camera is opened again.
-    void give_up_dmabufs() noexcept { dmabufs_given_up_.store(true, std::memory_order_relaxed); }
-
-    [[nodiscard]] bool dmabufs_given_up() const noexcept { return dmabufs_given_up_.load(std::memory_order_relaxed); }
-
 private:
     std::atomic<bool> encoder_{false};
     std::atomic<bool> lost_{false};
     std::atomic<bool> told_{false};
-    std::atomic<bool> dmabufs_given_up_{false};
     std::mutex offset_mutex_;
     std::optional<std::int64_t> offset_;
 };

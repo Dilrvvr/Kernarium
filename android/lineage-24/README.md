@@ -289,8 +289,10 @@ OFF or ON (an auto-flash or always-flash mode decides the flash itself) and
 reports a continuous focus mode's lock only while its trigger holds one;
 `camera_plan.hpp` lists no colour correction mode, transform or gains, since the
 host has no colour matrix. An opened camera keeps one boot-time offset for its
-frame stamps and its refusal of dma-bufs across reconfigurations
-(`camera_clock.hpp`, `camera_session.hpp`). Smoke test:
+frame stamps across reconfigurations (`camera_clock.hpp`,
+`camera_session.hpp`); a stream whose buffers the node cannot take as dma-bufs
+copies its frames while the camera's other streams keep sharing theirs, and the
+next configuration tries again. Smoke test:
 `tests/integration/android/run_android_camera.py` (`android-camera`,
 `android-camera-restart`).
 

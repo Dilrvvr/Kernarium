@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 14:07:17 +0900
+Subject: [PATCH] keep the clock offset of a camera's open through a
+ reconfiguration
+
+A reconfiguration (every createCaptureSession of an application) destroys the
+pipelines and builds them again, and the new pipeline makes a new frame source.
+The offset of the frame stamps to CLOCK_BOOTTIME that the first source measured
+was lost with it and measured again, a little differently each time, so the
+stamps of one opened camera stepped by a few hundred microseconds at each
+reconfiguration.
+
+The opened session already outlives its sources (SessionHealth,
+camera_session.hpp). The offset is now what the session's first source
+measured, kept by the session for every source after it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ devices/EmulatedCamera/hwl/V4l2FrameSource.cpp | 10 ++++++++++
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h   |  5 +++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
+index cbda51f87ec894b523d4645b746432a658ab7122..e981fc2047cb068459fdcf6940c1f367ead821c8 100644
+--- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
++++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
+@@ -167,6 +167,16 @@ std::unique_ptr<V4l2FrameSource> V4l2FrameSource::Create(const LogicalCharacteri
+   return source;
+ }
+ 
++void V4l2FrameSource::TakeSessionMemory() {
++  if (health_ == nullptr) {
++    return;
++  }
++  for (auto& entry : cameras_) {
++    Camera& camera = entry.second;
++    camera.boottime_offset = health_->keep_boottime_offset(camera.boottime_offset);
++  }
++}
++
+ V4l2FrameSource::~V4l2FrameSource() {
+   pending_.clear();
+   cameras_.clear();
+diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
+index 8f900a837db42ece7ede94f0aefeb12d23e42ae9..016e3aa1947382ad63b805f11b3fc065b7fb103f 100644
+--- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
++++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
+@@ -70,6 +70,7 @@ class V4l2FrameSource : public IFrameSource {
+   }
+   void SetSessionHealth(std::shared_ptr<andarium::camera::SessionHealth> health) override {
+     health_ = std::move(health);
++    TakeSessionMemory();
+   }
+   status_t ProduceBlob(uint32_t camera_id, const SensorSettings& settings,
+                        SensorBuffer* buffer, HalCameraMetadata* result_metadata,
+@@ -160,6 +161,10 @@ class V4l2FrameSource : public IFrameSource {
+ 
+   V4l2FrameSource() = default;
+ 
++  // What the opened session learned of its cameras before this source (a reconfiguration makes a new
++  // source): the offset of their frame stamps.
++  void TakeSessionMemory();
++
+   static Route RouteOf(const Camera& camera, const SensorBuffer& buffer);
+   v4l2cam::V4l2Stream* StreamFor(Camera* camera, const StreamKey& key);
+   void CloseIdleStreams(Camera* camera, const std::set<StreamKey>& used);

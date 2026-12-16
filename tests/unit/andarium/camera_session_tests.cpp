@@ -149,30 +149,24 @@ void check_the_reopening_of_a_cameras_streams()
 
 } // namespace
 
-// What a reconfiguration must not unlearn: the offset of the frame stamps and the refusal of dma-bufs belong to the
-// opened session, so the sources a reconfiguration makes meet them and a session opened afterwards does not.
+// What a reconfiguration must not unlearn: the offset of the frame stamps belongs to the opened session, so the
+// sources a reconfiguration makes meet it and a session opened afterwards does not.
 void check_what_the_camera_taught_the_session_is_kept()
 {
     SessionHealth health;
-    require(!health.dmabufs_given_up(), "a session starts with dma-bufs");
     require(health.keep_boottime_offset(5'000'000) == 5'000'000, "the first source's offset is kept");
     // The sources a reconfiguration makes measure the clocks again, a little differently; the session's stays.
     require(health.keep_boottime_offset(5'000'400) == 5'000'000, "a later source gets the kept offset back");
     require(health.keep_boottime_offset(4'999'900) == 5'000'000, "and again");
-    health.give_up_dmabufs();
-    require(health.dmabufs_given_up(), "the refusal is kept");
-    health.give_up_dmabufs();
-    require(health.dmabufs_given_up(), "and stays");
     // The offset of 0 is an offset as much as any: it is kept as well.
     SessionHealth zero;
     require(zero.keep_boottime_offset(0) == 0 && zero.keep_boottime_offset(7) == 0, "an offset of zero is kept");
     // A camera opened again is a new session with its own.
     SessionHealth reopened;
-    require(!reopened.dmabufs_given_up(), "a session opened afterwards tries dma-bufs again");
-    require(reopened.keep_boottime_offset(6'000'000) == 6'000'000, "and reads its own offset");
+    require(reopened.keep_boottime_offset(6'000'000) == 6'000'000, "a session opened afterwards reads its own offset");
     // The loss of a session and what it keeps do not touch each other.
     health.latch_lost();
-    require(health.keep_boottime_offset(1) == 5'000'000 && health.dmabufs_given_up(), "a session that is over keeps them");
+    require(health.keep_boottime_offset(1) == 5'000'000, "a session that is over keeps its offset");
 }
 
 int main()
