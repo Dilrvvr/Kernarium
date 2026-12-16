@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import importlib.util
+import io
 import json
 import lzma
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -306,6 +309,36 @@ class DebianHostPackages(unittest.TestCase):
         self.assertNotIn("folded", stanzas["a"])
         self.assertEqual(stanzas["b"]["Version"], "3")
 
+    def run_gpgv(self, returncode: int) -> bool:
+        path = self.work / "InRelease"
+        path.write_bytes(b"x")
+        keyring = self.work / "keyring.pgp"
+        keyring.write_bytes(b"k")
+        completed = subprocess.CompletedProcess([], returncode, "", "")
+        with (
+            mock.patch.object(resolver, "DEBIAN_KEYRING", keyring),
+            mock.patch.object(resolver.shutil, "which", return_value="/bin/gpgv"),
+            mock.patch.object(resolver.subprocess, "run", return_value=completed),
+        ):
+            return resolver.verify_inrelease(path, self.report)
+
+    def test_a_release_signature_that_gpgv_accepts_is_checked(self) -> None:
+        self.assertIs(self.run_gpgv(0), True)
+        self.assertEqual(self.report.lines[-1], "InRelease signature: good")
+
+    def test_a_release_signature_that_gpgv_rejects_is_an_error(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "no good signature"):
+            self.run_gpgv(2)
+        self.assertEqual(self.report.lines[-1], "InRelease signature: BAD")
+
+    def test_a_bad_release_signature_stops_the_resolution_of_the_host_packages(self) -> None:
+        def bad(path: Path, report: object) -> bool:
+            raise RuntimeError("the Debian InRelease file has no good signature")
+
+        with mock.patch.object(resolver, "verify_inrelease", bad):
+            with self.assertRaisesRegex(RuntimeError, "no good signature"):
+                self.resolve(self.answers())
+
     def test_the_signature_is_reported_unchecked_without_gpgv(self) -> None:
         path = self.work / "InRelease"
         path.write_bytes(b"x")
@@ -316,6 +349,62 @@ class DebianHostPackages(unittest.TestCase):
         finally:
             resolver.shutil.which = original
         self.assertIn("NOT checked", self.report.lines[-1])
+
+
+class Completeness(unittest.TestCase):
+    @staticmethod
+    def pins(signed: bool, **sources: dict) -> dict:
+        return {"debian": {"signature_checked": signed}, "graphics_sources": sources}
+
+    def test_pins_are_complete_only_with_a_checked_signature_and_matching_sources(self) -> None:
+        self.assertEqual(
+            resolver.incomplete_reasons(
+                self.pins(True, mesa={"checked": True, "ok": True}, loader={"checked": False})
+            ),
+            [],
+        )
+
+    def test_an_unchecked_release_signature_leaves_the_pins_incomplete(self) -> None:
+        reasons = resolver.incomplete_reasons(self.pins(False, mesa={"checked": True, "ok": True}))
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("signature was not checked", reasons[0])
+
+    def test_a_source_that_differs_from_its_tag_leaves_the_pins_incomplete(self) -> None:
+        reasons = resolver.incomplete_reasons(
+            self.pins(
+                True, mesa={"checked": True, "ok": False}, loader={"checked": True, "ok": True}
+            )
+        )
+        self.assertEqual(reasons, ["the pinned commit of mesa differs from its release tag"])
+
+    def test_main_exits_with_three_unless_every_reason_is_cleared(self) -> None:
+        for signed, code in ((True, 0), (False, 3)):
+            with self.subTest(signed=signed):
+                work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+                pins_arch = ({"day": "2026/10/15", "lists": {}, "keyring": {}}, mock.Mock())
+                hosts = {
+                    "snapshot": "20261125T034512Z",
+                    "signature_checked": signed,
+                    "packages": [],
+                }
+                with (
+                    mock.patch.object(resolver, "resolve_arch", return_value=pins_arch),
+                    mock.patch.object(resolver, "resolve_host_packages", return_value=hosts),
+                    mock.patch.object(resolver, "check_graphics_sources", return_value={}),
+                    mock.patch.object(resolver, "proposed_lock", return_value={}),
+                    mock.patch.object(
+                        resolver, "estimate_arch", return_value={"download_bytes": 0}
+                    ),
+                    mock.patch.object(resolver.inputs, "read_lock", return_value={}),
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        result = resolver.main(
+                            ["--work", str(work / "w"), "--out", str(work / "o")]
+                        )
+                self.assertEqual(result, code)
+                report = (work / "o" / "report.txt").read_text()
+                self.assertIn("pins: complete" if signed else "pins: INCOMPLETE", report)
+                self.assertEqual("INCOMPLETE:" in report, not signed)
 
 
 class Proposal(unittest.TestCase):

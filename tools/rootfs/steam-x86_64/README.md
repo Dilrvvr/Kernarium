@@ -38,7 +38,9 @@ lock's digests pin them, and a list pins every package it names. The resolver
 (`arch_repo.py`) follows pacman's rules for `depends` and refuses a
 dependency that several packages provide until a package list names one.
 
-`resolve-pins.py` proposes a lock for a newer day. Both tools refuse a day
+`resolve-pins.py` proposes a lock for a newer day. It stops on a Debian
+Release file whose signature `gpgv` rejects, and exits 3 with the pins marked
+incomplete when the signature could not be checked. Both tools refuse a day
 whose Gamescope is outside the 3.16 series: the 3.17 series asks the guest
 Vulkan driver to export a timeline semaphore as a file descriptor, which it
 cannot do, and the compositor crashes in every session. `prepare-base.sh` makes

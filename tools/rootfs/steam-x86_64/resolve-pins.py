@@ -192,7 +192,11 @@ def release_hash(release: bytes, path: str) -> tuple[str, int]:
 
 
 def verify_inrelease(path: Path, report: Report) -> bool:
-    """Whether gpgv, given Debian's archive keyring, accepts the clear-signed Release file."""
+    """Whether gpgv, given Debian's archive keyring, accepts the clear-signed Release file.
+
+    A signature that gpgv rejects is an error: the Release file's hashes vouch for the host packages.
+    False means the check could not run, which leaves the pins incomplete.
+    """
     gpgv = shutil.which("gpgv")
     if gpgv is None or not DEBIAN_KEYRING.is_file():
         report.say(
@@ -208,7 +212,9 @@ def verify_inrelease(path: Path, report: Report) -> bool:
         check=False,
     )
     report.say(f"InRelease signature: {'good' if result.returncode == 0 else 'BAD'}")
-    return result.returncode == 0
+    if result.returncode != 0:
+        raise RuntimeError(f"the Debian InRelease file {path} has no good signature")
+    return True
 
 
 def resolve_host_packages(
@@ -337,6 +343,20 @@ def proposed_lock(arch: dict, hosts: dict, sources: Path) -> dict:
     }
 
 
+def incomplete_reasons(pins: dict) -> list[str]:
+    """Why the proposed pins cannot stand as complete: an unchecked Debian release signature, or a
+    guest graphics source whose pinned commit is not where its release tag says."""
+    reasons = []
+    if not pins["debian"]["signature_checked"]:
+        reasons.append(
+            "the Debian InRelease signature was not checked (gpgv or the keyring is missing)"
+        )
+    for name, item in sorted(pins["graphics_sources"].items()):
+        if item.get("checked") and not item.get("ok", False):
+            reasons.append(f"the pinned commit of {name} differs from its release tag")
+    return reasons
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True, help="scratch directory this tool owns")
@@ -378,13 +398,13 @@ def main(argv: list[str] | None = None) -> int:
     report.say(
         "master keys carry over from the current lock: compare them with archlinux.org before accepting a lock"
     )
-    complete = all(
-        item.get("ok", False) for item in pins["graphics_sources"].values() if item.get("checked")
-    )
-    report.say("pins: complete" if complete else "pins: INCOMPLETE, see report")
+    reasons = incomplete_reasons(pins)
+    for reason in reasons:
+        report.say(f"INCOMPLETE: {reason}")
+    report.say("pins: INCOMPLETE, see report" if reasons else "pins: complete")
     (options.out / "pins.json").write_text(json.dumps(pins, indent=2, sort_keys=True) + "\n")
     (options.out / "report.txt").write_text("\n".join(report.lines) + "\n")
-    return 0 if complete else 3
+    return 3 if reasons else 0
 
 
 if __name__ == "__main__":
