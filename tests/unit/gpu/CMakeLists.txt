@@ -1435,6 +1435,32 @@ if(TARGET uml_gpu_display)
         UNIT_DIRECTORY
     )
 
+    # What a display makes of a frame's description (Display P3, sRGB or
+    # neither), and the gamut map of a Display P3 frame onto sRGB against a
+    # table derived from the published primaries; CoreGraphics' own
+    # conversion is its cross-check. Neither needs a Metal device.
+    uml_add_gpu_unit_test(
+        gpu-frame-colour
+        uml_gpu_frame_colour_tests
+        frame_colour_tests.cpp
+        LIBRARIES uml_gpu_display
+    )
+    add_executable(uml_gpu_gamut_map_tests gamut_map_tests.mm)
+    target_link_libraries(
+        uml_gpu_gamut_map_tests
+        PRIVATE
+            uml_gpu_display
+            uml_gpu_test_metal_shader_cache
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+    )
+    uml_add_unit_test(NAME gpu-gamut-map
+        COMMAND uml_gpu_gamut_map_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/p3-to-srgb.txt
+        LABELS gpu
+        WORKING_DIRECTORY "${_uml_unit_binary_directory}"
+    )
+
     # The capture writer's PNG files decode in ImageIO with the frame's own
     # profile and exactly its codes. It needs no Metal device.
     uml_add_gpu_unit_test(
