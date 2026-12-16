@@ -38,7 +38,9 @@ def _pool(strings: list[str]) -> bytes:
         body += item
     body += b"\0" * (-len(body) % 4)
     header = 28 + 4 * len(strings)
-    chunk = struct.pack("<HHIIIIII", RES_STRING_POOL, 28, header + len(body), len(strings), 0, 0x100, header, 0)
+    chunk = struct.pack(
+        "<HHIIIIII", RES_STRING_POOL, 28, header + len(body), len(strings), 0, 0x100, header, 0
+    )
     return chunk + struct.pack(f"<{len(offsets)}I", *offsets) + body
 
 
@@ -106,7 +108,9 @@ def _type_chunk(
         table = b"".join(struct.pack("<HH", key, offsets[key] // 4) for key in present)
         count = len(present)
     elif layout == "u16":
-        table = struct.pack(f"<{count}H", *[0xFFFF if value == NO_ENTRY else value // 4 for value in offsets])
+        table = struct.pack(
+            f"<{count}H", *[0xFFFF if value == NO_ENTRY else value // 4 for value in offsets]
+        )
     else:
         table = struct.pack(f"<{count}I", *offsets)
     header = 20 + len(config)

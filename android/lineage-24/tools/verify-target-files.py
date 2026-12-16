@@ -6179,7 +6179,9 @@ def check_language_policy(
             f"{LANGUAGE_HINT_TYPE} labels {LANGUAGE_HINT} as a prefix: it would label every longer "
             "name too, and the entry is exact in the product's property contexts"
         )
-    if LANGUAGE_HINT_TYPE not in cil_attribute_members(system_ext_policy, "system_internal_property_type"):
+    if LANGUAGE_HINT_TYPE not in cil_attribute_members(
+        system_ext_policy, "system_internal_property_type"
+    ):
         fail(
             f"{LANGUAGE_HINT_TYPE} is not a system_internal_prop: the platform would let "
             "application domains that are not core domains read it"

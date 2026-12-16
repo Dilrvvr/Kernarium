@@ -34,7 +34,9 @@ def load(tool: Path):
     return module
 
 
-def framework(supported: list[str], configs: list[tuple[str, str, str]], layout: str = "u32") -> bytes:
+def framework(
+    supported: list[str], configs: list[tuple[str, str, str]], layout: str = "u32"
+) -> bytes:
     """A framework resource table: the default-configuration `supported_locales`, an array of the
     same name in German that must be ignored, and a string in each configuration."""
     arrays = [
@@ -54,7 +56,9 @@ def wizard(
 ) -> bytes:
     """A Setup Wizard resource table: the Welcome string in the configurations `welcome`, and a
     different string in the configurations `other`."""
-    strings = [(config, [Entry(WELCOME, "w", compact)]) for config in ([("", "", "")] if default else [])]
+    strings = [
+        (config, [Entry(WELCOME, "w", compact)]) for config in ([("", "", "")] if default else [])
+    ]
     strings += [(config, [Entry(WELCOME, "w", compact)]) for config in welcome]
     strings += [(config, [Entry("other", "o", compact)]) for config in other]
     return resource_table(strings=strings, layout=layout)
@@ -104,8 +108,20 @@ def cases(tool) -> int:
         # Finnish has wizard strings, but not the Welcome page: it opens in English.
         other=[("fi", "", ""), ("ko", "", "")],
     )
-    check("a language the wizard has and the framework lacks", ["ja-JP", "de-DE"], [de], [de, ja], {"de": ["DE"]})
-    check("a language the framework has and the wizard lacks", ["ja-JP", "de-DE"], [de, ja], [de], {"de": ["DE"]})
+    check(
+        "a language the wizard has and the framework lacks",
+        ["ja-JP", "de-DE"],
+        [de],
+        [de, ja],
+        {"de": ["DE"]},
+    )
+    check(
+        "a language the framework has and the wizard lacks",
+        ["ja-JP", "de-DE"],
+        [de, ja],
+        [de],
+        {"de": ["DE"]},
+    )
     check("a language the list lacks", ["de-DE"], [de, fr], [de, fr], {"de": ["DE"]})
     check("a list without English has none", ["de-DE"], [de], [de], {"de": ["DE"]})
 
@@ -179,7 +195,13 @@ def cases(tool) -> int:
     # The codes Java dropped, the pseudo-locales and numbering systems.
     modern = ["id-ID", "he-IL", "fil-PH"]
     legacy = [("in", "", ""), ("iw", "", ""), ("tl", "", "")]
-    check("legacy codes in the resources", modern, legacy, legacy, {"fil": ["PH"], "he": ["IL"], "id": ["ID"]})
+    check(
+        "legacy codes in the resources",
+        modern,
+        legacy,
+        legacy,
+        {"fil": ["PH"], "he": ["IL"], "id": ["ID"]},
+    )
     check(
         "legacy codes in the list",
         ["in-ID", "iw-IL", "tl-PH"],
@@ -201,7 +223,13 @@ def cases(tool) -> int:
         [("ar", "", "")],
         {"ar": ["EG"]},
     )
-    check("an entry without a region is not listed", ["de", "fr-FR"], [de, fr], [de, fr], {"fr": ["FR"]})
+    check(
+        "an entry without a region is not listed",
+        ["de", "fr-FR"],
+        [de, fr],
+        [de, fr],
+        {"fr": ["FR"]},
+    )
 
     # Every entry layout aapt2 writes.
     for layout in ("u32", "u16", "sparse"):
@@ -237,7 +265,13 @@ def errors(tool) -> int:
         framework(["zz-Latn-AA", "zz-Cyrl-AA"], [("zz", "", "")]),
         wizard([("zz", "", "")]),
     )
-    expect_error(tool, "no Welcome string", WELCOME, good, resource_table(strings=[(("", "", ""), [Entry("a", "b")])]))
+    expect_error(
+        tool,
+        "no Welcome string",
+        WELCOME,
+        good,
+        resource_table(strings=[(("", "", ""), [Entry("a", "b")])]),
+    )
     expect_error(
         tool,
         "no language list",
@@ -251,17 +285,24 @@ def errors(tool) -> int:
 
 
 def command_line(tool_path: Path, directory: Path, tool) -> int:
-    (directory / "framework-res.apk").write_bytes(apk(framework(["en-US", "de-DE"], [("de", "", "")])))
+    (directory / "framework-res.apk").write_bytes(
+        apk(framework(["en-US", "de-DE"], [("de", "", "")]))
+    )
     (directory / "wizard.apk").write_bytes(apk(wizard([("de", "", "")])))
     table = directory / "GuestLanguageTable.swift"
 
     def run(*extra: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [
-                sys.executable, "-I", str(tool_path),
-                "--framework-res", str(directory / "framework-res.apk"),
-                "--setup-wizard", str(directory / "wizard.apk"),
-                "--table", str(table),
+                sys.executable,
+                "-I",
+                str(tool_path),
+                "--framework-res",
+                str(directory / "framework-res.apk"),
+                "--setup-wizard",
+                str(directory / "wizard.apk"),
+                "--table",
+                str(table),
                 *extra,
             ],  # fmt: skip
             capture_output=True,
@@ -288,7 +329,9 @@ def command_line(tool_path: Path, directory: Path, tool) -> int:
     (directory / "wizard.apk").write_bytes(b"not an archive")
     unreadable = run("--check")
     if unreadable.returncode != 1 or "no readable resource table" not in unreadable.stderr:
-        fail(f"an unreadable wizard was not reported: {unreadable.returncode} {unreadable.stderr!r}")
+        fail(
+            f"an unreadable wizard was not reported: {unreadable.returncode} {unreadable.stderr!r}"
+        )
     if tool.swift_source([("de", ["DE", "AT"])]).count("\n") < 8:
         fail("the Swift source is too short")
     return 6

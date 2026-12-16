@@ -165,9 +165,14 @@ def _is_default(table: bytes, chunk: int) -> bool:
 
 def _entries(table: bytes, chunk: int, keys: list[str]):
     """The (name, offset of the entry) of every entry a type chunk holds."""
-    _kind, header, _size, _type, flags, _reserved, count, entries = struct.unpack_from("<HHIBBHII", table, chunk)
+    _kind, header, _size, _type, flags, _reserved, count, entries = struct.unpack_from(
+        "<HHIBBHII", table, chunk
+    )
     if flags & 0x01:  # sparse
-        offsets = [struct.unpack_from("<HH", table, chunk + header + 4 * index)[1] * 4 for index in range(count)]
+        offsets = [
+            struct.unpack_from("<HH", table, chunk + header + 4 * index)[1] * 4
+            for index in range(count)
+        ]
     elif flags & 0x02:  # 16-bit offsets
         offsets = [
             0xFFFFFFFF if value == 0xFFFF else value * 4
@@ -213,7 +218,9 @@ def string_array(table: bytes, name: str) -> list[str]:
             _parent, items = struct.unpack_from("<II", table, entry + 8)
             values = []
             for index in range(items):
-                _name, _size, _zero, kind, data = struct.unpack_from("<IHBBI", table, entry + 16 + 12 * index)
+                _name, _size, _zero, kind, data = struct.unpack_from(
+                    "<IHBBI", table, entry + 16 + 12 * index
+                )
                 if kind != TYPE_STRING:
                     raise TableError(f"{name} holds an item that is not a string")
                 values.append(strings[data])
@@ -303,7 +310,9 @@ def rows(framework: bytes, wizard: bytes) -> list[tuple[str, list[str]]]:
         listed = listed_regions(string_array(framework, SUPPORTED_LOCALES))
         keys = set(listed)
         if not has_string(wizard, WELCOME_MESSAGE):
-            raise TableError(f"the Setup Wizard has no string {WELCOME_MESSAGE}: name its Welcome page's text")
+            raise TableError(
+                f"the Setup Wizard has no string {WELCOME_MESSAGE}: name its Welcome page's text"
+            )
         both = translated_keys(framework, keys) & translated_keys(wizard, keys, WELCOME_MESSAGE)
     except (struct.error, IndexError) as error:
         raise TableError(f"a resource table is malformed: {error}") from error
@@ -334,13 +343,23 @@ def build(framework_res: Path, setup_wizard: Path) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--framework-res", type=Path, required=True, help="the release's framework-res.apk")
-    parser.add_argument("--setup-wizard", type=Path, required=True, help="the release's Setup Wizard apk")
-    parser.add_argument("--table", type=Path, default=REPOSITORY / TABLE_FILE, help="the tracked table")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--framework-res", type=Path, required=True, help="the release's framework-res.apk"
+    )
+    parser.add_argument(
+        "--setup-wizard", type=Path, required=True, help="the release's Setup Wizard apk"
+    )
+    parser.add_argument(
+        "--table", type=Path, default=REPOSITORY / TABLE_FILE, help="the tracked table"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="write the table")
-    mode.add_argument("--check", action="store_true", help="fail unless the tracked table is the release's")
+    mode.add_argument(
+        "--check", action="store_true", help="fail unless the tracked table is the release's"
+    )
     arguments = parser.parse_args()
     try:
         text = build(arguments.framework_res, arguments.setup_wizard)

@@ -213,7 +213,9 @@ def problems(script: Path, vectors: list[tuple[bool, str]]) -> list[str]:
     # One of them absent is not enough: all must be.
     for path in DATABASES:
         outcome = run(script, "ja", listing={path: ABSENT})
-        expect(len(outcome.sets()) == 1 and outcome.locale == "ja", f"an absent {path} is not absent")
+        expect(
+            len(outcome.sets()) == 1 and outcome.locale == "ja", f"an absent {path} is not absent"
+        )
     outcome = run(script, "ja", listing={path: f"ls: {path}: {ABSENT}" for path in DATABASES})
     expect(outcome.locale == "ja", "three absent databases did not leave the guest new")
     # The script looks at each file by its own name.
@@ -295,7 +297,10 @@ def mutants(text: str) -> list[tuple[str, str]]:
         ),
         (
             "no-backup-check",
-            swap(" /data/system/packages-backup.xml \\\n    /data/system/packages.xml.reservecopy", " \\\n    /data/system/packages.xml.reservecopy"),
+            swap(
+                " /data/system/packages-backup.xml \\\n    /data/system/packages.xml.reservecopy",
+                " \\\n    /data/system/packages.xml.reservecopy",
+            ),
         ),
         (
             "no-reserve-copy-check",
@@ -379,7 +384,12 @@ def verify_wiring(android_root: Path) -> None:
         for line in (sepolicy / "property_contexts").read_text().splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    if ["ro.boot.kernarium.language", "u:object_r:kernarium_language_boot_prop:s0", "exact", "string"] not in properties:
+    if [
+        "ro.boot.kernarium.language",
+        "u:object_r:kernarium_language_boot_prop:s0",
+        "exact",
+        "string",
+    ] not in properties:
         fail("the property contexts do not give the host's language a label of its own")
     contexts = (sepolicy / "file_contexts").read_text()
     if (

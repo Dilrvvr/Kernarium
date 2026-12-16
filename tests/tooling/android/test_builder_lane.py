@@ -4033,7 +4033,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "logtag=kernarium_language\n",
                         "logtag=kernarium_language\nsetprop sys.kernarium.language_seen 1\n",
                     ),
-                    "guard-off": ('if [ -n "$(getprop persist.sys.locale)" ]; then', "if false; then"),
+                    "guard-off": (
+                        'if [ -n "$(getprop persist.sys.locale)" ]; then',
+                        "if false; then",
+                    ),
                     "no-set": ('setprop persist.sys.locale "$language"', "true"),
                     "writes-setting": (
                         "logtag=kernarium_language\n",
@@ -4085,7 +4088,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                 [Entry("supported_locales", ["en-US", "de-DE", "fr-FR"])],
                             )
                         ],
-                    )
+                    ),
                 )
                 language_wizard_table = resource_table(
                     strings=[
