@@ -196,6 +196,14 @@ void testAliases()
     require(values.focusDistanceWrites == 2 && controls.settings(values).focusDistanceSerial == 2,
             "each write of the distance counts, even of the same value");
     require(controls.settings(values).focusTriggerSerial == 3, "and a write is not a press");
+    // The stop button counts its presses, whether FOCUS_AUTO is on or off: it ends the scan that is under way.
+    controls.store(values, UML_V4L2_CID_AUTO_FOCUS_STOP, 1);
+    set(controls, values, UML_V4L2_CID_FOCUS_AUTO, 1);
+    controls.store(values, UML_V4L2_CID_AUTO_FOCUS_STOP, 1);
+    require(values.scalars.at(UML_V4L2_CID_AUTO_FOCUS_STOP) == 2, "stops are counted");
+    require(controls.read(values, UML_V4L2_CID_AUTO_FOCUS_STOP, nullptr) == 0, "the stop button reads zero");
+    require(controls.settings(values).focusStopSerial == 2 && controls.settings(values).focusTriggerSerial == 3,
+            "the platform sees the stop, and it is not a press of the start button");
     set(controls, values, UML_V4L2_CID_FOCUS_AUTO, 1);
 
     // A compound control keeps what the guest sent.
