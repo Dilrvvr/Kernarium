@@ -1518,7 +1518,7 @@ def fingerprint_in_settings(guest: guests.Guest) -> bool | None:
 
 #: The fingerprint list's own buttons and entries in Settings (English).
 DELETE_WORDS = ("Delete", "Remove")
-FINGERPRINT_ITEMS = (r"fingerprint \d+",)
+FINGERPRINT_ITEMS = (r"delete finger(print)? \d+",)
 FINGERPRINT_SETTINGS = "android.settings.FINGERPRINT_SETTINGS"
 #: The seconds a user's stale templates have to be gone after the boot, and the penalty of a timed lock-out (the sensor
 #: re-arms it from each boot, so a scan made within this time of a boot has the lock-out to meet when the PIN did not end
@@ -1575,7 +1575,7 @@ def unlock(session: guests.Session, pin: str | None) -> float:
     if state is None or not state.showing:
         return 0.0
     if pin is not None:
-        return guest.unlock_with_pin(pin)
+        return guest.unlock_with_pin(pin, attempts=3)
     started = time.monotonic()
     guest.key("KEYCODE_WAKEUP")
     guest.shell("wm dismiss-keyguard")
@@ -2053,6 +2053,16 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
         f"user {user} has no template and user 0 keeps its own",
         f"templates per user {counts}",
     )
+    # The owner's scan, and the token of it in Keystore for the next 10 minutes, while the second user uses its key.
+    responder.scenario(default="match")
+    scanned = scan_prompt(session, "us-owner-bio", "decrypt")
+    checks.expect(
+        "owner-scan-before-switch",
+        succeeded(scanned),
+        "the owner's scan opens the owner's key just before the second user's turn",
+        prompt_line(scanned),
+        control=True,
+    )
     switch_user(session, user, pin)
     try:
         with guest.as_user(user):
@@ -2067,17 +2077,16 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
                 "the second user has no fingerprint enrolled (canAuthenticate 11)",
                 f"the second user's availability: {seen}",
             )
-            make_keys(guest, checks, [("us-second-bio", "aes", "biometric", 0)], "second user ")
-            responder.scenario(default="match")
+            # Keystore will not make a key for every use before a fingerprint is enrolled; a timed one it will.
+            make_keys(guest, checks, [("us-second-timed", "aes", "biometric", 600)], "second user ")
             mark = responder.mark()
-            outcome, how = scan_ended(session, "us-second-bio", "encrypt")
-            requests = responder.events(mark, "request", kind="auth")
+            used = guest.use_key("us-second-timed", "encrypt")
             checks.expect(
-                "second-user-scan-opens-nothing",
-                outcome.outcome != "succeeded" and not requests,
-                f"the owner's matching scan does not open the second user's key ({how}: {outcome.outcome}, "
-                f"error {outcome.error_code}) and the host is not asked",
-                f"the second user's prompt gave {prompt_line(outcome)}, {len(requests)} requests to the host",
+                "second-user-key-refused",
+                parsers.key_refused(used) and not responder.events(mark, "request", kind="auth"),
+                "the owner's scan of a moment ago does not open the second user's timed key "
+                "and the host is not asked",
+                f"the second user's key gave {key_line(used)}",
             )
     finally:
         switch_user(session, 0, options.pin)
