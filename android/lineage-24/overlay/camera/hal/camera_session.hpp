@@ -20,11 +20,18 @@
 // request, flush and configuration with the internal error, drains what it accepted
 // before with error results, and a close succeeds. The tests hold these rules where
 // no Android library is needed.
+//
+// The session also keeps what its camera has taught it, so that a reconfiguration
+// (which makes a new frame source) does not teach it again: the offset of the
+// camera's frame stamps to boot time, which is read once for the opened camera, and
+// a refusal of dma-bufs, which lasts until the camera is opened again.
 #pragma once
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <optional>
 
 namespace andarium::camera {
 
@@ -123,10 +130,30 @@ public:
         return lost() && !told_.exchange(true, std::memory_order_acq_rel);
     }
 
+    // The offset of the camera's frame stamps to boot time (camera_clock.hpp). The first
+    // source of the session states what it measured and keeps it; every source after it,
+    // whatever a reconfiguration made of the first, gets that one back. So the stamps of
+    // one opened camera never step between configurations.
+    [[nodiscard]] std::int64_t keep_boottime_offset(std::int64_t measured)
+    {
+        std::lock_guard<std::mutex> lock(offset_mutex_);
+        if (!offset_) offset_ = measured;
+        return *offset_;
+    }
+
+    // The camera's nodes refused to take the framework's buffers as dma-bufs. The streams
+    // of every configuration after copy their frames, until the camera is opened again.
+    void give_up_dmabufs() noexcept { dmabufs_given_up_.store(true, std::memory_order_relaxed); }
+
+    [[nodiscard]] bool dmabufs_given_up() const noexcept { return dmabufs_given_up_.load(std::memory_order_relaxed); }
+
 private:
     std::atomic<bool> encoder_{false};
     std::atomic<bool> lost_{false};
     std::atomic<bool> told_{false};
+    std::atomic<bool> dmabufs_given_up_{false};
+    std::mutex offset_mutex_;
+    std::optional<std::int64_t> offset_;
 };
 
 } // namespace andarium::camera

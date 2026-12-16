@@ -67,6 +67,14 @@ passed) as failed as a whole, by the rules of camera_request.hpp, which also hol
 deadline: 3 seconds, or 15 with a still (the host gives a started still 10 and the rest of its group
 2 more).
 
+A frame's stamp is the host's CLOCK_MONOTONIC time plus one offset to CLOCK_BOOTTIME that the
+frame source reads for its camera from several samples and gives to every stream (camera_clock.hpp);
+an offset read for each frame carried the jitter of two system calls into the stamps, and a frame
+stamped before the one ahead of it is a frame the camera service drops. In a continuous focus mode the
+result says a focus lock only while the HAL's own trigger holds one, as Android requires (the host's
+lens stays locked for a few frames after a cancel). The result's colour correction gains are no
+longer overwritten by the host's white balance: the camera lists no colour correction key.
+
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
  devices/EmulatedCamera/hwl/Android.bp         |    8 +
@@ -78,19 +86,19 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/SensorCharacteristics.h               |    8 +-
  .../hwl/V4l2Characteristics.cpp               |  445 ++++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1011 +++++++++++++++++
- devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  180 +++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1013 +++++++++++++++++
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  182 +++
  devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  468 ++++++++
- devices/EmulatedCamera/hwl/V4l2Stream.h       |  179 +++
+ devices/EmulatedCamera/hwl/V4l2Stream.h       |  181 +++
  devices/EmulatedCamera/hwl/V4l2Thumbnail.cpp  |  180 +++
  devices/EmulatedCamera/hwl/V4l2Thumbnail.h    |   36 +
- devices/EmulatedCamera/hwl/V4l2Utils.cpp      |  479 ++++++++
- devices/EmulatedCamera/hwl/V4l2Utils.h        |  154 +++
+ devices/EmulatedCamera/hwl/V4l2Utils.cpp      |  494 ++++++++
+ devices/EmulatedCamera/hwl/V4l2Utils.h        |  158 +++
  devices/EmulatedCamera/hwl/configs/Android.bp |    6 +
  .../hwl/configs/emu_camera_v4l2.json          |  592 ++++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 3907 insertions(+), 33 deletions(-)
+ 21 files changed, 3932 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -852,10 +860,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402046b4831
+index 0000000000000000000000000000000000000000..d0b951f8fe15d2fc2f4474cf690d1422d2beedea
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1013 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1011,6 +1019,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  camera.sizes = andarium::camera::derive_sizes(nodes.formats);
 +  camera.buffers = kStreamSlots;
 +  camera.use_dmabuf = property_get_bool("vendor.camera.v4l2.dmabuf", true);
++  camera.boottime_offset = v4l2cam::BoottimeOffset();
 +
 +  camera.control_fd.reset(open(nodes.capture_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
 +  if (!camera.control_fd.valid()) {
@@ -1121,6 +1130,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  params.fps = camera->fps;
 +  params.buffers = camera->buffers;
 +  params.try_dmabuf = camera->use_dmabuf && !key.derived;
++  params.boottime_offset = camera->boottime_offset;
 +  auto stream = V4l2Stream::Create(params);
 +  if (stream == nullptr) {
 +    return nullptr;
@@ -1789,7 +1799,8 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  }
 +  const bool flash = (camera.nodes.desc.flags & (abi::feature::flash | abi::feature::torch)) != 0;
 +  const auto values = andarium::camera::result_of(camera.last_meta, camera.last_request, flash,
-+                                                   camera.planner->af_engaged());
++                                                   camera.planner->af_engaged(),
++                                                   camera.planner->focus_locked());
 +
 +  const uint8_t ae_state = static_cast<uint8_t>(values.ae_state);
 +  const uint8_t af_state = static_cast<uint8_t>(values.af_state);
@@ -1806,7 +1817,6 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  Replace(result, ANDROID_LENS_APERTURE, &values.aperture, 1);
 +  Replace(result, ANDROID_LENS_FOCAL_LENGTH, &values.focal_length_mm, 1);
 +  Replace(result, ANDROID_CONTROL_ZOOM_RATIO, &values.zoom_ratio, 1);
-+  Replace(result, ANDROID_COLOR_CORRECTION_GAINS, values.wb_gains.data(), 4);
 +  return true;
 +}
 +
@@ -1869,10 +1879,10 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391c448e75e
+index 0000000000000000000000000000000000000000..c580fd5dc785dadf3d3ede4120adbf00c8bb8fec
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,182 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2006,6 +2016,8 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +    // The CLOCK_BOOTTIME time of the first buffer of the request that completed.
 +    nsecs_t request_timestamp = 0;
 +    bool use_dmabuf = true;
++    // CLOCK_BOOTTIME less CLOCK_MONOTONIC, the same for every stream of the camera.
++    nsecs_t boottime_offset = 0;
 +    // The sizes the camera serves, with how each is made.
 +    andarium::camera::StreamSizes sizes;
 +  };
@@ -2055,7 +2067,7 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +#endif  // HW_EMULATOR_CAMERA_V4L2_FRAME_SOURCE_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.cpp b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a72eb4df5da4d068f588026c028401d11e9af01
+index 0000000000000000000000000000000000000000..79c97a19ccc1adeaecaea836f99187fb79f2f1be
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
 @@ -0,0 +1,468 @@
@@ -2318,7 +2330,7 @@ index 0000000000000000000000000000000000000000..7a72eb4df5da4d068f588026c028401d
 +  slot.queued = false;
 +  slot.done = true;
 +  slot.completion.sequence = buffer.sequence;
-+  slot.completion.timestamp = BufferTimeAsBoottime(buffer.timestamp);
++  slot.completion.timestamp = BufferTimeAsBoottime(buffer.timestamp, params_.boottime_offset);
 +  slot.completion.bytes_used = planes[0].bytesused;
 +  slot.completion.error = (buffer.flags & V4L2_BUF_FLAG_ERROR) != 0;
 +  return OK;
@@ -2529,10 +2541,10 @@ index 0000000000000000000000000000000000000000..7a72eb4df5da4d068f588026c028401d
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.h b/devices/EmulatedCamera/hwl/V4l2Stream.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd25344247a2c
+index 0000000000000000000000000000000000000000..f83b774a1c04abb896b68ec1b93a9ecaa211f175
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Stream.h
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,181 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2585,6 +2597,8 @@ index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd253
 +    uint32_t fps = 0;
 +    uint32_t buffers = 4;
 +    bool try_dmabuf = true;
++    // What turns a buffer's CLOCK_MONOTONIC stamp into CLOCK_BOOTTIME (BoottimeOffset()).
++    nsecs_t boottime_offset = 0;
 +  };
 +
 +  struct Completion {
@@ -2942,10 +2956,10 @@ index 0000000000000000000000000000000000000000..e671cdfd7b004559427cc93beb7c47c7
 +#endif  // HW_EMULATOR_CAMERA_V4L2_THUMBNAIL_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2Utils.cpp b/devices/EmulatedCamera/hwl/V4l2Utils.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba260ebe57d2
+index 0000000000000000000000000000000000000000..f520bf7cc269da27b4306917aa919b71777831ec
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Utils.cpp
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,494 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2980,6 +2994,7 @@ index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba26
 +#include <set>
 +#include <span>
 +
++#include "camera_clock.hpp"
 +#include "camera_ids.hpp"
 +
 +namespace android {
@@ -3006,18 +3021,32 @@ index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba26
 +  return ret;
 +}
 +
-+nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp) {
-+  struct timespec monotonic;
-+  struct timespec boottime;
-+  clock_gettime(CLOCK_MONOTONIC, &monotonic);
-+  clock_gettime(CLOCK_BOOTTIME, &boottime);
-+  const nsecs_t offset = (static_cast<nsecs_t>(boottime.tv_sec) -
-+                          static_cast<nsecs_t>(monotonic.tv_sec)) *
-+                             1000000000LL +
-+                         (static_cast<nsecs_t>(boottime.tv_nsec) -
-+                          static_cast<nsecs_t>(monotonic.tv_nsec));
-+  return static_cast<nsecs_t>(timestamp.tv_sec) * 1000000000LL +
-+         static_cast<nsecs_t>(timestamp.tv_usec) * 1000LL + offset;
++namespace {
++
++nsecs_t ClockNanoseconds(clockid_t clock) {
++  struct timespec now;
++  clock_gettime(clock, &now);
++  return static_cast<nsecs_t>(now.tv_sec) * 1000000000LL + static_cast<nsecs_t>(now.tv_nsec);
++}
++
++}  // namespace
++
++nsecs_t BoottimeOffset() {
++  constexpr size_t kSamples = 8;
++  andarium::camera::ClockSample samples[kSamples];
++  for (auto& sample : samples) {
++    sample.monotonic_before_ns = ClockNanoseconds(CLOCK_MONOTONIC);
++    sample.boottime_ns = ClockNanoseconds(CLOCK_BOOTTIME);
++    sample.monotonic_after_ns = ClockNanoseconds(CLOCK_MONOTONIC);
++  }
++  return andarium::camera::best_clock_offset(samples);
++}
++
++nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp, nsecs_t offset) {
++  return andarium::camera::boottime_of(
++      static_cast<nsecs_t>(timestamp.tv_sec) * 1000000000LL +
++          static_cast<nsecs_t>(timestamp.tv_usec) * 1000LL,
++      offset);
 +}
 +
 +namespace {
@@ -3427,10 +3456,10 @@ index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba26
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2Utils.h b/devices/EmulatedCamera/hwl/V4l2Utils.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..61c0f8a25514b7bbd1782ef8e79e3a4d9db0f071
+index 0000000000000000000000000000000000000000..448384f62cc8ad25a98095bd8de715b951caffa1
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Utils.h
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,158 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -3516,8 +3545,12 @@ index 0000000000000000000000000000000000000000..61c0f8a25514b7bbd1782ef8e79e3a4d
 +// ioctl() that retries when a signal interrupts it.
 +int Ioctl(int fd, unsigned long request, void* arg);
 +
-+// The CLOCK_MONOTONIC time of a V4L2 buffer's timestamp as CLOCK_BOOTTIME.
-+nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp);
++// CLOCK_BOOTTIME less CLOCK_MONOTONIC, read from a few samples (camera_clock.hpp). A camera that
++// is opened reads it once, so that the stamps of its frames keep the interval of the frames.
++nsecs_t BoottimeOffset();
++
++// The CLOCK_MONOTONIC time of a V4L2 buffer's timestamp as CLOCK_BOOTTIME, by that offset.
++nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp, nsecs_t offset);
 +
 +// One camera as its nodes present it.
 +struct CameraNodes {

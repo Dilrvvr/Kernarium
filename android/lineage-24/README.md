@@ -283,7 +283,14 @@ so Android holds the hardware privacy toggle without showing an unblock prompt
 `camera_session.hpp` fails encoder sessions with `ERROR_REQUEST` +
 `ERROR_DEVICE` and silently reopens non-encoder streams; `camera_plan.hpp`,
 `camera_crop.hpp`, `camera_streams.hpp`, and `camera_exif.hpp` own synthesized
-sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata. Smoke test:
+sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata.
+`camera_controls.hpp` lights a torch or fires a single flash only under AE mode
+OFF or ON (an auto-flash or always-flash mode decides the flash itself) and
+reports a continuous focus mode's lock only while its trigger holds one;
+`camera_plan.hpp` lists no colour correction mode, transform or gains, since the
+host has no colour matrix. An opened camera keeps one boot-time offset for its
+frame stamps and its refusal of dma-bufs across reconfigurations
+(`camera_clock.hpp`, `camera_session.hpp`). Smoke test:
 `tests/integration/android/run_android_camera.py` (`android-camera`,
 `android-camera-restart`).
 

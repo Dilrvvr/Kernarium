@@ -97,6 +97,9 @@ inline std::array<std::int32_t, 3> max_regions_of(const abi::Desc& desc) noexcep
 
 // Tags of camera_metadata_tags.h that unlisted_keys and state_raw_metadata name; the HAL asserts them.
 namespace tag {
+constexpr std::int32_t color_correction_mode = 0x0;
+constexpr std::int32_t color_correction_transform = 0x1;
+constexpr std::int32_t color_correction_gains = 0x2;
 constexpr std::int32_t control_ae_regions = 0x10004;
 constexpr std::int32_t control_af_regions = 0x10008;
 constexpr std::int32_t control_awb_regions = 0x1000c;
@@ -125,11 +128,18 @@ constexpr std::int32_t statistics_lens_shading_map_mode = 0x110010;
 // its own picture, so there is no curve to take and no tone map to select, and
 // CTS runs its tone map test, which wants a curve size, for any camera that
 // lists the mode. The modes that the camera states (unstated_characteristics)
-// go with the mode key.
+// go with the mode key. The colour correction mode, transform and gains are listed
+// by no camera either: the host's camera has no colour matrix and its white balance
+// gains are three, not four, so a request of TRANSFORM_MATRIX with gains of its own
+// could not be honoured (CTS runs its colour correction test for any camera that
+// lists the three, and finds the result gains the host's, not the request's). The
+// camera still takes an AWB preset; the three keys are those of MANUAL_POST_PROCESSING,
+// which no camera states.
 inline std::vector<std::int32_t> unlisted_keys(const abi::Desc& desc, const Capabilities& caps)
 {
-    std::vector<std::int32_t> keys = {tag::tonemap_mode, tag::tonemap_curve_red, tag::tonemap_curve_green,
-                                      tag::tonemap_curve_blue};
+    std::vector<std::int32_t> keys = {tag::tonemap_mode,         tag::tonemap_curve_red,      tag::tonemap_curve_green,
+                                      tag::tonemap_curve_blue,   tag::color_correction_mode,  tag::color_correction_transform,
+                                      tag::color_correction_gains};
     if (!caps.manual_sensor) {
         keys.push_back(tag::sensor_frame_duration);
         keys.push_back(tag::black_level_lock);
