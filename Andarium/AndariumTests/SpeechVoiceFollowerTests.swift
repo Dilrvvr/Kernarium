@@ -225,7 +225,9 @@ struct SpeechVoiceFollowerTests {
         let quiet = wave.map { $0 * 0.07 }
         #expect(SpeechVoiceFollower.matches(Array(quiet.dropFirst(91).dropLast(700)), wave))
         #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropFirst(WaveformMatch.maxLag))))
-        #expect(!SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(1200))))
+        // A lead and a cut at the end add up within the length slack; a render longer or shorter than that is another.
+        #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(1200))))
+        #expect(!SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(WaveformMatch.lengthSlack + 100))))
     }
 
     @Test func theRenderThatDetectsNamesAnyVoiceWithTheAssistiveSettingsOnAndAnUnusualRate() throws {
