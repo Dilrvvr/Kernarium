@@ -164,6 +164,17 @@ permission prompt can appear.
   Bluetooth hands-free (high-quality recording where supported) only while
   recording, returning to playback/A2DP afterwards (`audio_session_category.hpp`).
   Route changes rebuild the input engine and remeasure output latency.
+- Opening and closing the input never block the thread that serves the guest:
+  `AppleMicrophoneInput` makes the engine what is wanted on a serial queue of
+  its own, `start()` returns at once, and a failed open is asked for again about
+  once a second (`revive()`). `CaptureDeliveryGate` makes `stop()` final
+  without waiting for the system: nothing reaches the ring once it returns.
+- The input is an `AVAudioSinkNode`, so audio arrives in the I/O cycle's
+  blocks (a few milliseconds), not the 100 ms an input tap is limited to. The
+  real-time callback only copies the planes into `CaptureBlockRing`; the
+  relay thread (`apple_microphone_relay.hpp`) converts them in short runs and
+  writes the ring. A rate change (a Bluetooth headset) builds a new relay off
+  the real-time thread.
 
 macOS enables host capture with `--audio-input=host` (default `silent`).
 Kernarium's setting is in [`../../../Kernarium/README.md`](../../../Kernarium/README.md).
@@ -179,6 +190,7 @@ output when `KERNARIUM_AUDIO_OUTPUT=null`
 ## Tests
 
 Unit: `virtio-sound-protocol`, `virtio-sound-microphone`,
+`virtio-sound-microphone-relay`, `audio-capture-block-ring`,
 `audio-background-hold`, `audio-mute-clock`, `audio-output-recovery`,
 `audio-output-cycle`, `audio-interruption-record`, `audio-underrun`,
 `audio-service-thread`, `audio-session-category`, `audio-output-rest`,
