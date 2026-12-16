@@ -18,6 +18,13 @@ export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE
 export XDG_DATA_DIRS="$HOME/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+# A Flatpak app's own graphics stack cannot show a GTK 4 window through the default renderer (the
+# window stays transparent and still takes the pointer), and shows it through Vulkan. A renderer the
+# person chose stays.
+overrides="$HOME/.local/share/flatpak/overrides/global"
+if ! grep -qs '^GSK_RENDERER=' "$overrides"; then
+    flatpak override --user --env=GSK_RENDERER=vulkan || true
+fi
 # Steam's own client does not run here, and the launchers on the desktop folder are the image's, put there
 # once: a person who deletes one does not get it back.
 marker="$HOME/.config/kernarium-desktop-launchers"

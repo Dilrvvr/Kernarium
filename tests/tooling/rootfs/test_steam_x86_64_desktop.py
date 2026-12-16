@@ -145,7 +145,9 @@ class ClearSeat(Quiet):
         self.assertFalse(session.clear_seat(runner, clock.sleep, clock))
         self.assertLess(
             runner.calls.index(["loginctl", "terminate-session", "7"]),
-            runner.calls.index(["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", "session-7.scope"]),
+            runner.calls.index(
+                ["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", "session-7.scope"]
+            ),
         )
         self.assertLessEqual(clock.now, session.LEAVE_SECONDS + session.KILLED_SECONDS + 1)
 
@@ -325,11 +327,18 @@ class Units(unittest.TestCase):
         needed = session.ASK_SECONDS + session.STOP_SECONDS + session.START_SECONDS
         self.assertGreaterEqual(int(settings["TimeoutStartSec"][0]), needed)
 
-    def test_the_polkit_rule_answers_for_the_local_active_wheel_user_only(self) -> None:
+    def test_the_polkit_rule_answers_for_the_wheel_user_of_the_session_and_of_flatpak(self) -> None:
         rule = (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
+        session_rule, _, flatpak_rule = rule.partition(
+            'action.id.indexOf("org.freedesktop.Flatpak.")'
+        )
         for condition in ('subject["local"]', "subject.active", 'subject.isInGroup("wheel")'):
-            self.assertIn(condition, rule)
-        self.assertEqual(rule.count("polkit.Result.YES"), 1)
+            self.assertIn(condition, session_rule)
+        # A Flatpak app is not in the login session, so its own install or appstream update is Flatpak's
+        # action of the wheel group alone, and nothing else is answered outside the session.
+        self.assertIn('=== 0 && subject.isInGroup("wheel")', flatpak_rule)
+        self.assertNotIn("subject.active", flatpak_rule)
+        self.assertEqual(rule.count("polkit.Result.YES"), 2)
 
 
 class Launchers(unittest.TestCase):
@@ -369,6 +378,25 @@ class Launchers(unittest.TestCase):
         )
 
 
+class Panel(unittest.TestCase):
+    LAYOUT = (
+        OVERLAY
+        / "usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js"
+    )
+
+    def test_the_panel_pins_only_programs_the_image_has(self) -> None:
+        text = self.LAYOUT.read_text()
+        pinned = re.findall(r'"applications:([^"]+)"', text)
+        self.assertEqual(
+            pinned,
+            ["systemsettings.desktop", "org.kde.dolphin.desktop", "org.kde.konsole.desktop"],
+        )
+        self.assertNotIn("preferred://", text)
+        self.assertIn('panel.addWidget("org.kde.plasma.systemtray")', text)
+        self.assertEqual(text.count("{"), text.count("}"))
+        self.assertEqual(text.count("["), text.count("]"))
+
+
 class DesktopSessionWatch(unittest.TestCase):
     """kernarium-desktop-session with the session and the process list replaced: it ends the desktop when the
     session manager is gone for good, and only then."""
@@ -381,6 +409,7 @@ class DesktopSessionWatch(unittest.TestCase):
         programs = {
             "dbus-run-session": f"#!/bin/sh\n{session}\n",
             "pgrep": '#!/bin/sh\n[ -e "$MANAGER" ]\n',
+            "flatpak": '#!/bin/sh\necho "flatpak $*" >> "$FLATPAK_LOG"\n',
         }
         for name, body in programs.items():
             (bin_directory / name).write_text(body)
@@ -395,12 +424,13 @@ class DesktopSessionWatch(unittest.TestCase):
                 "KERNARIUM_DESKTOP_POLL": "0.05",
                 "MANAGER": str(directory / "manager"),
                 "LOG": str(directory / "log"),
+                "FLATPAK_LOG": str(directory / "flatpak"),
             },
         )
         self.addCleanup(process.stderr.close)
         return process
 
-    RUNNING = 'trap \'echo terminated >> "$LOG"; exit 143\' TERM\nwhile :; do sleep 0.05; done'
+    RUNNING = "trap 'echo terminated >> \"$LOG\"; exit 143' TERM\nwhile :; do sleep 0.05; done"
 
     def test_a_session_whose_manager_is_gone_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -438,6 +468,35 @@ class DesktopSessionWatch(unittest.TestCase):
                 process.kill()
             self.assertEqual(process.returncode, 3)
             self.assertFalse((path / "log").exists())
+
+    def flatpak_calls(self, overrides: str | None) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "manager").write_text("")
+            if overrides is not None:
+                (path / ".local/share/flatpak/overrides").mkdir(parents=True)
+                (path / ".local/share/flatpak/overrides/global").write_text(overrides)
+            process = self.start(path, self.RUNNING)
+            try:
+                time.sleep(0.5)
+                process.terminate()
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+            log = path / "flatpak"
+            return log.read_text().splitlines() if log.exists() else []
+
+    def test_flatpak_apps_get_the_vulkan_renderer_for_gtk(self) -> None:
+        self.assertEqual(
+            self.flatpak_calls(None), ["flatpak override --user --env=GSK_RENDERER=vulkan"]
+        )
+        self.assertEqual(
+            self.flatpak_calls("[Context]\n\n[Environment]\nOTHER=1\n"),
+            ["flatpak override --user --env=GSK_RENDERER=vulkan"],
+        )
+
+    def test_a_renderer_the_person_chose_for_flatpak_stays(self) -> None:
+        self.assertEqual(self.flatpak_calls("[Environment]\nGSK_RENDERER=cairo\n"), [])
 
     def test_a_stop_request_reaches_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -519,6 +578,11 @@ class BazaarIcon(unittest.TestCase):
             any(line.startswith("dbus-send") and "ProgressDialog.close" in line for line in lines)
         )
         self.assertEqual(lines[-1], "flatpak run io.github.kolunmi.Bazaar")
+
+    def test_the_store_does_not_keep_the_lock_of_the_install(self) -> None:
+        text = BAZAAR.read_text()
+        self.assertIn('exec flatpak run "$app" 9>&-', text)
+        self.assertLess(text.index("flock -n 9"), text.index('exec flatpak run "$app" 9>&-'))
 
     def test_without_a_network_it_says_so_and_installs_nothing(self) -> None:
         code, lines = self.run_bazaar(installed=False, network=False, install_ok=True)

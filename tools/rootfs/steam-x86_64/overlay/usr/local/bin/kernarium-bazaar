@@ -41,4 +41,5 @@ if [ "$result" -ne 0 ]; then
     kdialog --title Bazaar --error "Bazaar could not be installed. ${reason:-Try again later.}"
     exit 1
 fi
-exec flatpak run "$app"
+# The lock is the install's, not the store's.
+exec flatpak run "$app" 9>&-

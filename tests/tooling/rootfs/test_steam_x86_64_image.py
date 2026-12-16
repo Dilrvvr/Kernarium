@@ -541,6 +541,11 @@ class ImageAudit(unittest.TestCase):
         power = tracked("etc/xdg/powerdevilrc")
         for profile in ("AC", "Battery", "LowBattery"):
             self.assertEqual(power[(f"{profile}][SuspendAndShutdown", "AutoSuspendAction")], "0")
+            self.assertEqual(
+                power[(f"{profile}][SuspendAndShutdown", "AutoSuspendWhenIdle")], "false"
+            )
+            for key in ("DimDisplayWhenIdle", "TurnOffDisplayWhenIdle", "LockBeforeTurnOff"):
+                self.assertEqual(power[(f"{profile}][Display", key)], "false")
         self.assertIn(
             "polkit.Result.YES", (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
         )

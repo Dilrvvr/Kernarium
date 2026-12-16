@@ -412,16 +412,23 @@ Mode" starts the `gaming` one. `kernarium-session` ends the session that has
 the seat, waits until none of its processes is left and starts the other, so the
 Gamescope and KWin sessions never run together. The desktop service hands the
 seat back to `steam-gaming.service` however it ends, and a desktop that does not
-start leaves Steam running. The records the app reads are Steam's: they say
+start leaves Steam running. A desktop whose session manager is gone (KWin
+restarts itself, the shell does not) is ended, so the screen is never left
+black. The desktop service drops `CAP_WAKE_ALARM` from its bounding set,
+which logind gives a session and Flatpak's bubblewrap refuses. The records the app reads are Steam's: they say
 nothing while the desktop runs.
 
 The root is read-only, so Plasma, Flatpak and AppImage keep their data in the
 home and in `/var/lib/flatpak`, both on the data disk. polkit answers every
-authorisation of the local session's wheel user, so no prompt waits for a
-password; the lock screen, the wallet, file indexing and suspend are off
-(`/etc/xdg`). There is no software centre or system updater: updates come with
-the app. The Bazaar icon on the desktop installs Bazaar from Flathub on its
-first click (`kernarium-bazaar`).
+authorisation of the local session's wheel user, and every Flatpak one of the
+wheel group, because a Flatpak app runs outside the login session. No prompt
+waits for a password; the lock screen, the wallet, file indexing, dimming and
+suspend are off (`/etc/xdg`). There is no software centre or system updater:
+updates come with the app. The Bazaar icon on the desktop installs Bazaar from
+Flathub on its first click (`kernarium-bazaar`). Flatpak apps use the GTK 4
+Vulkan renderer (a user override the desktop session sets unless the person
+chose one): through the default renderer their window is transparent. The
+panel is the image's own layout, pinning only programs the image has.
 
 ## Video decode
 
