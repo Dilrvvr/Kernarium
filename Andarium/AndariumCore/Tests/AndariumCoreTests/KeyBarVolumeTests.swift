@@ -121,15 +121,29 @@ private final class Events {
 /// Polls from outside the main actor, so that the channel's own tasks (which run on it) get their turns
 /// while the test waits. (Not named `eventually`: the module's blocking helper of that name would be picked
 /// for a closure that has no `await`, and would hold the main actor.)
-private func volumeSettles(_ condition: @escaping @MainActor @Sendable () async -> Bool) async -> Bool {
+private func volumeSettles(
+    polls: Int = 2000, _ condition: @escaping @MainActor @Sendable () async -> Bool
+) async -> Bool {
     // The wait is a count of polls, about ten seconds of them, and not a time: in the whole run of the
     // module's tests the process can be starved for longer than that, and a wait that counts the clock
     // would give up on a channel that has not been given a turn.
-    for _ in 0..<2000 {
+    for _ in 0..<polls {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(5))
     }
     return await condition()
+}
+
+/// Reads Android's level on a channel with a short deadline, and asks again if the read ran out of it: the
+/// whole run of the module's tests can starve the process for longer than the deadline, and the tests of the
+/// deadline need a level confirmed before they begin, not a read that was given its turn in time.
+@MainActor
+private func volumeRead(_ volume: KeyBarVolume, level: Int) async -> Bool {
+    for _ in 0..<100 {
+        volume.refresh()
+        if await volumeSettles(polls: 100, { volume.shown?.level == level }) { return true }
+    }
+    return false
 }
 
 struct VolumeLevelTests {
@@ -497,8 +511,7 @@ struct KeyBarVolumeTests {
     @Test func aGuestThatNeverReturnsIsGivenUpOnAtTheDeadline() async {
         let android = FakeAndroid(level: 9)
         let volume = channel(android, deadline: .milliseconds(200))
-        volume.refresh()
-        #expect(await volumeSettles { volume.shown?.level == 9 })
+        #expect(await volumeRead(volume, level: 9))
         await android.set(hangs: true)
         volume.step(up: true)
         #expect(await volumeSettles { volume.isUnanswered })
@@ -511,8 +524,7 @@ struct KeyBarVolumeTests {
         let android = FakeAndroid(level: 9)
         let events = Events()
         let volume = channel(android, events: events, deadline: .milliseconds(150))
-        volume.refresh()
-        #expect(await volumeSettles { volume.shown?.level == 9 })
+        #expect(await volumeRead(volume, level: 9))
         let gate = Gate()
         await android.set(gate: gate)
         defer { gate.open() }
@@ -527,8 +539,7 @@ struct KeyBarVolumeTests {
         let android = FakeAndroid(level: 9)
         let events = Events()
         let volume = channel(android, events: events, deadline: .milliseconds(150))
-        volume.refresh()
-        #expect(await volumeSettles { volume.shown?.level == 9 })
+        #expect(await volumeRead(volume, level: 9))
         let gate = Gate()
         await android.set(gate: gate)
         volume.step(up: true)
@@ -556,8 +567,7 @@ struct KeyBarVolumeTests {
         let android = FakeAndroid(level: 9)
         let events = Events()
         let volume = channel(android, events: events, deadline: .milliseconds(150))
-        volume.refresh()
-        #expect(await volumeSettles { volume.shown?.level == 9 })
+        #expect(await volumeRead(volume, level: 9))
         let gate = Gate()
         await android.set(gate: gate)
         volume.step(up: true)
