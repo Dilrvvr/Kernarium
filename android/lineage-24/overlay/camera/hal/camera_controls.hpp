@@ -183,17 +183,19 @@ public:
     std::vector<ControlWrite> plan(const Request& request)
     {
         std::vector<ControlWrite> writes;
-        const bool manual_exposure = request.ae_mode == android_value::ae_off && limits_.manual_sensor;
+        const bool manual_exposure = manual_exposure_of(request);
 
-        value(writes, abi::cid::exposure_auto,
-              manual_exposure ? abi::v4l2_value::exposure_manual : abi::v4l2_value::exposure_auto);
-        value(writes, abi::cid::iso_sensitivity_auto,
-              manual_exposure ? abi::v4l2_value::iso_manual : abi::v4l2_value::iso_automatic);
+        // The device applies each control as it arrives (one message each), and a manual exposure is applied with the time
+        // and the sensitivity it holds then: the manual mode is the write that applies it, so it comes after the values, and
+        // a request changes the exposure once, not once for the mode and again for each value. Leaving manual is one write.
         if (manual_exposure) {
             value(writes, abi::cid::exposure_ns, clamp_exposure(request.exposure_ns));
             value(writes, abi::cid::iso, clamp_iso(request.sensitivity));
+            value(writes, abi::cid::iso_sensitivity_auto, abi::v4l2_value::iso_manual);
+            value(writes, abi::cid::exposure_auto, abi::v4l2_value::exposure_manual);
         } else {
-            value(writes, abi::cid::auto_exposure_bias, bias_of(request.ae_compensation_steps));
+            value(writes, abi::cid::exposure_auto, abi::v4l2_value::exposure_auto);
+            value(writes, abi::cid::iso_sensitivity_auto, abi::v4l2_value::iso_automatic);
         }
 
         const bool has_af = (limits_.flags & abi::feature::autofocus) != 0;
@@ -243,6 +245,10 @@ public:
             region(writes, abi::cid::af_region, request.af_region, last_af_words_);
         }
         value(writes, abi::cid::lock_3a, locks);
+        // The bias after the lock: a request that locks and moves the bias in one (an application that locks the exposure and
+        // reads the effect of a bias on it) has the device lock first and move the locked exposure by the bias, which it does
+        // exactly; the bias first would be taken back by the lock that follows it.
+        if (!manual_exposure) value(writes, abi::cid::auto_exposure_bias, bias_of(request.ae_compensation_steps));
 
         // White balance.
         const bool manual_white_balance =
@@ -326,6 +332,12 @@ public:
     // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
     // time a continuous mode reports a locked state.
     [[nodiscard]] bool focus_locked() const noexcept { return focus_locked_; }
+
+    // The request's exposure is manual (the camera has the sensor controls and the AE mode is off).
+    [[nodiscard]] bool manual_exposure_of(const Request& request) const noexcept
+    {
+        return request.ae_mode == android_value::ae_off && limits_.manual_sensor;
+    }
 
     // The host takes exposure times and sensitivities from 1 up (its ranges, not
     // below the description's minimum), and the HAL's range may be wider.
@@ -470,7 +482,9 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
     }
     result.awb_state = request.awb_mode == android_value::awb_off ? android_value::awb_state_inactive : meta.awb_state;
     result.exposure_ns = std::int64_t(meta.exposure_ns);
-    result.frame_duration_ns = std::int64_t(meta.frame_duration_ns);
+    // A frame is never shorter than its exposure (the host reports the rate's interval, which a long manual exposure
+    // outlasts).
+    result.frame_duration_ns = std::int64_t(std::max(meta.frame_duration_ns, meta.exposure_ns));
     result.sensitivity = std::int32_t(meta.iso);
     result.focus_distance = from_q16(meta.lens_position_q16);
     result.aperture = float(meta.aperture_x100) / 100.0f;

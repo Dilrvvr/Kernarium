@@ -49,6 +49,14 @@ const ControlWrite* find(const std::vector<ControlWrite>& writes, std::uint32_t 
     return nullptr;
 }
 
+// Where a control sits among a request's writes (the order the device applies them in), or -1.
+int position(const std::vector<ControlWrite>& writes, std::uint32_t id)
+{
+    for (std::size_t index = 0; index < writes.size(); ++index)
+        if (writes[index].id == id) return int(index);
+    return -1;
+}
+
 // The camera accepted every write.
 std::vector<ControlWrite> accepted(ControlPlanner& planner, std::vector<ControlWrite> writes)
 {
@@ -144,6 +152,88 @@ void check_manual()
     loose.iso_min = 200;
     loose.iso_max = 100;
     require(ControlPlanner(loose).clamp_iso(5000) == 200, "an inverted range holds the minimum");
+}
+
+// The device applies each control as the message arrives, and a manual exposure is applied by the write of the manual mode with
+// the time and the sensitivity it holds then.
+void check_a_manual_exposure_is_applied_by_one_write()
+{
+    ControlPlanner planner(lens_limits());
+    Request request;
+    request.ae_mode = av::ae_off;
+    request.exposure_ns = 8'333'333;
+    request.sensitivity = 400;
+    auto writes = planner.plan(request);
+    const int mode = position(writes, abi::cid::exposure_auto);
+    require(mode >= 0 && position(writes, abi::cid::exposure_ns) >= 0 && position(writes, abi::cid::iso) >= 0,
+            "a manual exposure writes the mode and both values");
+    require(position(writes, abi::cid::exposure_ns) < mode && position(writes, abi::cid::iso) < mode,
+            "the values before the manual mode that applies them");
+    require(position(writes, abi::cid::iso_sensitivity_auto) < mode, "the mode is the last write of the exposure");
+    accepted(planner, writes);
+
+    // A new value of a manual exposure is its own write, and nothing else is.
+    request.exposure_ns = 16'666'666;
+    writes = planner.plan(request);
+    require(writes.size() == 1 && writes[0].id == abi::cid::exposure_ns && writes[0].value == 16'666'666,
+            "a new time is one write");
+    accepted(planner, writes);
+
+    // Leaving it is one write of the mode, whichever the bias is.
+    request.ae_mode = av::ae_on;
+    writes = planner.plan(request);
+    require(position(writes, abi::cid::exposure_auto) == 0 && writes[0].value == abi::v4l2_value::exposure_auto,
+            "automatic exposure first");
+    require(position(writes, abi::cid::exposure_ns) < 0 && position(writes, abi::cid::iso) < 0, "no values in automatic exposure");
+}
+
+// A request that locks the exposure and moves the bias (the compensation test of the camera tests, and an application that
+// locks before it meters a different bias): the locked exposure moves by the bias, which the device does exactly; a bias
+// the lock follows is a bias the lock takes back.
+void check_the_lock_is_written_before_the_bias()
+{
+    ControlPlanner planner(lens_limits());
+    Request request;
+    request.ae_lock = true;
+    request.ae_compensation_steps = -6;
+    auto writes = planner.plan(request);
+    require(position(writes, abi::cid::lock_3a) >= 0 && position(writes, abi::cid::auto_exposure_bias) >= 0 &&
+                position(writes, abi::cid::lock_3a) < position(writes, abi::cid::auto_exposure_bias),
+            "the lock before the bias");
+    require(find(writes, abi::cid::auto_exposure_bias)->value == -2000, "two stops down");
+    accepted(planner, writes);
+
+    // The unlock that resets the bias: the lock is released, and then the bias moves the running exposure.
+    request.ae_lock = false;
+    request.ae_compensation_steps = 0;
+    writes = planner.plan(request);
+    require(writes.size() == 2 && writes[0].id == abi::cid::lock_3a && writes[1].id == abi::cid::auto_exposure_bias,
+            "the unlock, then the reset bias");
+
+    // A bias alone is its own write, and a lock alone leaves the bias be.
+    accepted(planner, writes);
+    request.ae_compensation_steps = 3;
+    writes = planner.plan(request);
+    require(writes.size() == 1 && writes[0].id == abi::cid::auto_exposure_bias, "a new bias is one write");
+    accepted(planner, writes);
+    request.ae_lock = true;
+    writes = planner.plan(request);
+    require(writes.size() == 1 && writes[0].id == abi::cid::lock_3a, "a new lock is one write");
+}
+
+void check_a_frame_lasts_as_long_as_its_exposure()
+{
+    abi::Meta meta{};
+    meta.exposure_ns = 667'000'000;
+    meta.frame_duration_ns = 33'333'333;
+    meta.ae_state = av::ae_state_converged;
+    Request request;
+    request.ae_mode = av::ae_off;
+    auto result = result_of(meta, request, false, false, false);
+    require(result.exposure_ns == 667'000'000 && result.frame_duration_ns == 667'000'000,
+            "a long exposure's frame is as long as the exposure");
+    meta.exposure_ns = 8'333'333;
+    require(result_of(meta, request, false, false, false).frame_duration_ns == 33'333'333, "a short exposure leaves the duration");
 }
 
 void check_focus_and_locks()
@@ -661,6 +751,9 @@ int main()
 {
     check_automatic();
     check_manual();
+    check_a_manual_exposure_is_applied_by_one_write();
+    check_the_lock_is_written_before_the_bias();
+    check_a_frame_lasts_as_long_as_its_exposure();
     check_focus_and_locks();
     check_other_controls();
     check_the_ae_mode_decides_the_flash();
