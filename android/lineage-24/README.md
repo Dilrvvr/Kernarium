@@ -551,6 +551,43 @@ applies it via `cmd alarm set-timezone` only if the current zone matches the
 last zone it applied (`persist.sys.kernarium.timezone_applied`), preserving
 user-chosen zones.
 
+### Language
+
+A new guest's Setup Wizard starts in the language of the host's person. For a
+guest that has not finished its first start, the host passes
+`androidboot.kernarium.language`, the tag Android itself stores when a language
+is chosen in the wizard (`ja`, `ar-EG`, `zh-Hans-CN`;
+[`android_language.hpp`](../../darwin/device/block/android_language.hpp) owns
+the form, and the standalone macOS launcher passes it only for
+`--android-language`). Init runs `kernarium_language.sh` in `post-fs-data`,
+after the persistent properties load and before the zygote starts, so the
+framework reads the language as it starts: Android is in it, and the wizard's
+first screen where the wizard has text in it, every language is still offered,
+and nothing restarts. The script stores the tag as `persist.sys.locale` only
+while it is of that form, the guest holds no language, and Android has never
+run on its data (`/data/system/packages.xml`, its backup and its reserve copy
+are all absent; the platform keeps no provisioned property, and a database that
+cannot be read counts as present). A set-up, restored or updated guest, and one
+whose wizard was left half way, keeps its language. Keyboard, spell checker and speech follow the stored
+language as they follow a language chosen in the wizard, which additionally
+writes `system_locales` and pins the keyboard's subtype.
+
+The host passes only a language in which the framework is translated: one it
+lacks is skipped for the next of the person's, never given another script.
+[`GuestLanguageTable.swift`](../../Andarium/AndariumCore/Sources/AndariumCore/GuestLanguageTable.swift)
+lists, for each such language and script, the regions of Android's language
+list. A language the Setup Wizard has no text in still counts: its pages show
+English and the rest of Android the language. A row without a script serves the
+language's usual script only, so a tag whose region implies another (Kazakh in
+China is Arabic) is skipped too, and the generator takes a region's resources
+for such a row only where the list gives that region for it.
+`tools/guest_language_table.py` generates the table from a release's
+`framework-res.apk`, and
+`verify-target-files.py` fails a release whose table differs. The hint has a
+property type of its own, `kernarium_language_boot_prop`, that only the script
+reads. The script logs what came of the tag and never the tag, and the verifier
+requires the packaged script and init file to be the tracked ones.
+
 ### Old application switch
 
 Per-package compatibility state lives in
