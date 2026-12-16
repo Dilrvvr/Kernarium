@@ -290,7 +290,10 @@ languages is compiled.
   client's registry file; the supervisor starts the client with the matching
   `LANG` and keeps it, and with the chosen zone as `TZ`. The desktop session
   reads the registry file itself at its start, so a language chosen in the
-  first-start pages is the desktop's before the client has started again.
+  first-start pages is the desktop's before the client has started again, and
+  writes it to Plasma's own locale file, which Plasma prefers to the
+  environment. The language is Steam's choice: one set in Plasma's settings
+  does not stay.
   `kernarium-system.service` polls the two files and switches the running
   system when either changes, and the storage stage does so on every boot,
   through `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which

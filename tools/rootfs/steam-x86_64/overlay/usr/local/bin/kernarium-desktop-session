@@ -23,6 +23,12 @@ LANG=?*)
     export LANG
     ;;
 esac
+# Plasma starts with the language of its own settings file when it has one, whatever the environment says,
+# and writes that file at its first start. The desktop speaks the language Steam has now.
+if [ -n "${LANG:-}" ]; then
+    kwriteconfig6 --file plasma-localerc --group Formats --key LANG "$LANG" || true
+    kwriteconfig6 --file plasma-localerc --group Translations --key LANGUAGE --delete || true
+fi
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE

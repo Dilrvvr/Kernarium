@@ -416,6 +416,8 @@ class DesktopSessionWatch(unittest.TestCase):
                 '[ "${LOCALE:-}" != fail ] || exit 1\n'
                 '[ -z "${LOCALE:-}" ] || echo "$LOCALE"\n'
             ),
+            # Plasma's own settings tool.
+            "kwriteconfig6": '#!/bin/sh\necho "kwriteconfig6 $*" >> "$PYTHON_LOG"\n',
         }
         for name, body in programs.items():
             (bin_directory / name).write_text(body)
@@ -506,7 +508,7 @@ class DesktopSessionWatch(unittest.TestCase):
     def test_a_renderer_the_person_chose_for_flatpak_stays(self) -> None:
         self.assertEqual(self.flatpak_calls("[Environment]\nGSK_RENDERER=cairo\n"), [])
 
-    def language_of_session(self, locale: str | None) -> list[str]:
+    def language_of_session(self, locale: str | None) -> tuple[list[str], list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / "manager").write_text("")
@@ -515,22 +517,31 @@ class DesktopSessionWatch(unittest.TestCase):
                 process.wait(timeout=10)
             finally:
                 process.kill()
-            return [
-                (path / "python").read_text().strip(),
-                *(path / "log").read_text().splitlines(),
-            ]
+            return (path / "python").read_text().splitlines(), (
+                path / "log"
+            ).read_text().splitlines()
 
     def test_the_language_the_person_chose_in_steam_is_the_desktops(self) -> None:
-        log = self.language_of_session("LANG=ja_JP.UTF-8")
-        command, registry = log[0].split(" -B ")[1].rsplit(" ", 1)
+        calls, session = self.language_of_session("LANG=ja_JP.UTF-8")
+        command, registry = calls[0].split(" -B ")[1].rsplit(" ", 1)
         self.assertEqual(command, "/usr/local/libexec/kernarium_system.py --client-locale")
         self.assertTrue(registry.endswith("/.steam/registry.vdf"))
-        self.assertEqual(log[1:], ["lang=ja_JP.UTF-8"])
+        self.assertEqual(session, ["lang=ja_JP.UTF-8"])
+        # Plasma's own settings file follows, and a language list of its own goes.
+        self.assertEqual(
+            calls[1:],
+            [
+                "kwriteconfig6 --file plasma-localerc --group Formats --key LANG ja_JP.UTF-8",
+                "kwriteconfig6 --file plasma-localerc --group Translations --key LANGUAGE --delete",
+            ],
+        )
 
     def test_a_desktop_without_a_chosen_language_keeps_the_environments_own(self) -> None:
         for answer in (None, "fail", "rm -rf /", "LANG="):
             with self.subTest(answer=answer):
-                self.assertEqual(self.language_of_session(answer)[1:], ["lang=none"])
+                calls, session = self.language_of_session(answer)
+                self.assertEqual(session, ["lang=none"])
+                self.assertEqual(len(calls), 1, "Plasma's settings file stays as it is")
 
     def test_a_stop_request_reaches_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
