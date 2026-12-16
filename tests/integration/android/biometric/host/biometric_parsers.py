@@ -29,6 +29,9 @@ SENSOR_LOG = re.compile(
 )
 #: The exception classes a key use that was refused for want of an authentication ends with.
 REFUSAL_EXCEPTIONS = frozenset({"UserNotAuthenticatedException"})
+#: What Keystore says of a per-use key that an operation reaches without a scan: it refuses at the first update, and
+#: the provider wraps that in another exception class (IllegalBlockSizeException at the end of the operation).
+KEYSTORE_NOT_AUTHENTICATED = re.compile(r"Key user not authenticated|internal Keystore code: -26\b")
 
 
 class Failure(RuntimeError):
@@ -112,7 +115,12 @@ def key_outcome(result: dict) -> str:
 
 def key_refused(result: dict) -> bool:
     """Whether a key operation was refused for want of an authentication (and not for another reason)."""
-    return result.get("outcome") == "failed" and result.get("exception") in REFUSAL_EXCEPTIONS
+    if result.get("outcome") != "failed":
+        return False
+    if result.get("exception") in REFUSAL_EXCEPTIONS:
+        return True
+    said = f"{result.get('message', '')} {result.get('causeMessage', '')}"
+    return KEYSTORE_NOT_AUTHENTICATED.search(said) is not None
 
 
 def key_worked(result: dict) -> bool:

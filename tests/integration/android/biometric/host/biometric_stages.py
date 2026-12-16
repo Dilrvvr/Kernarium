@@ -958,8 +958,10 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
         control=True,
     )
     guest.unlock_with_pin(options.pin, attempts=3)
-    responder.scenario(default="match")
+    # The keyguard asks for a scan as the screen goes off; it is held until the screen is on again.
+    responder.scenario(default="hold")
     guest.sleep_locked()
+    responder.scenario(default="match")
     mark = responder.mark()
     guest.wake()
     try:
@@ -1012,14 +1014,6 @@ def stage_hold(session: guests.Session, checks: Checks) -> None:
     checks.ok("request-held", f"AUTH request {held} is held by the host")
     middle = started + options.hold_seconds / 3
     time.sleep(max(0.0, middle - time.monotonic()))
-    verify = pin_verify(session)
-    checks.expect(
-        "pin-verified-during-hold",
-        verify is True,
-        f"locksettings verifies the PIN {seconds_text(time.monotonic() - started)} into the hold",
-        f"PIN verify during the hold gave {verify}",
-        control=True,
-    )
     plain = guest.use_key("hold-plain", "encrypt")
     timed = guest.use_key("hold-pin-timed", "encrypt")
     checks.expect(
@@ -1037,6 +1031,30 @@ def stage_hold(session: guests.Session, checks: Checks) -> None:
     time.sleep(max(0.0, started + options.hold_seconds - time.monotonic()))
     checks.facts["held_to_the_end"] = responder.status().get("held") == held
     checks.timing("hold", time.monotonic() - started)
+    checks.expect(
+        "held-to-the-end",
+        bool(checks.facts["held_to_the_end"]),
+        f"nothing ended the held request in {seconds_text(options.hold_seconds)}",
+        "the held request ended by itself before the end of the hold",
+    )
+    # The PIN is checked last: a verified credential resets the lock-out counters, and the framework's reset
+    # interrupts a pending scan (stock behaviour), so the host sees the CANCEL and the prompt ends.
+    verified_at = time.monotonic()
+    verify = pin_verify(session)
+    checks.expect(
+        "pin-verified-during-hold",
+        verify is True,
+        f"locksettings verifies the PIN in {seconds_text(time.monotonic() - verified_at)} with the scan held",
+        f"PIN verify during the hold gave {verify}",
+        control=True,
+    )
+    deadline = time.monotonic() + CANCEL_SECONDS
+    while (
+        guests.PromptOutcome(guest.events(command_id)).outcome == "open"
+        and time.monotonic() < deadline
+    ):
+        guest.alive()
+        time.sleep(1)
     early = guests.PromptOutcome(guest.events(command_id)).outcome != "open"
     if not early:
         guest.broadcast("cancelprompt")
@@ -1050,9 +1068,9 @@ def stage_hold(session: guests.Session, checks: Checks) -> None:
     )
     cancels = responder.events(mark, "cancel", n=held)
     how = (
-        "ended by itself before the end of the hold"
+        "ended by the framework's lock-out reset after the PIN"
         if early
-        else "cancelled by the runner at the end of the hold"
+        else "cancelled by the runner after the PIN"
     )
     checks.expect(
         "cancellation",

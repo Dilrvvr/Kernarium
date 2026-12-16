@@ -181,6 +181,14 @@ class Parsers(unittest.TestCase):
             parsers.key_refused({**failed, "exception": "KeyPermanentlyInvalidatedException"})
         )
         self.assertFalse(parsers.key_refused({"outcome": "ok"}))
+        wrapped = {
+            "outcome": "failed",
+            "exception": "IllegalBlockSizeException",
+            "stage": "final",
+            "causeMessage": "Key user not authenticated (internal Keystore code: -26 message: x)",
+        }
+        self.assertTrue(parsers.key_refused(wrapped))
+        self.assertFalse(parsers.key_refused({**wrapped, "causeMessage": "Invalid input length"}))
         self.assertTrue(parsers.key_worked({"outcome": "ok", "matches": True}))
         self.assertFalse(parsers.key_worked(failed))
 
