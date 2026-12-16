@@ -116,6 +116,19 @@ La32fpswitch\@:
 La32fpdone\@:
 .endm
 
+/* Activates the native environment when it is not active, for a gadget that
+ * needs it only for the status register (a saturating instruction's QC flag
+ * is FPSR's, and a32_neon.py's gadgets of it run under either FPCR). The
+ * environment starts under the guest's FPCR, which La32_fp_activate records;
+ * one that is active already is left in whichever mode it holds. Clobbers
+ * x5, x6 and lr, as ensure_fp_environment does. */
+.macro a32_fp_active
+	ldrb w6, [_vcpu, #UML_GADGET_CPU_FP_ACTIVE]
+	cbnz w6, La32fpdone\@
+	bl La32_fp_activate
+La32fpdone\@:
+.endm
+
 /* Runs one instruction through the AArch32 semantic library
  * (uml_arm64_gadget_a32_execute): x21 is the instruction's key, or a block
  * transfer's position as a32_position_pc forms it, x8 the library operand
@@ -504,6 +517,18 @@ La32_fp_to_guest:
 	ldr w6, [_vcpu, #UML_GADGET_CPU_FPCR]
 	msr fpcr, x6
 	strb wzr, [_vcpu, #UML_ARM64_CPU_A32_FP_STANDARD]
+	ret
+
+/* Activates the native environment, which starts under the guest's FPCR, and
+ * records that: the byte an earlier run left in CpuState means nothing while
+ * the environment is inactive. x5 and x6 only; lr stays on the stack across
+ * the activation routine's own return. */
+.p2align 4
+La32_fp_activate:
+	str x30, [sp, #-16]!
+	bl uml_arm64_gadget_activate_native_fp_environment
+	strb wzr, [_vcpu, #UML_ARM64_CPU_A32_FP_STANDARD]
+	ldr x30, [sp], #16
 	ret
 
 /* Faults the memory gadgets share: the key of the instruction is in x21 and

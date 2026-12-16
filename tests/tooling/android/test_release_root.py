@@ -1078,13 +1078,11 @@ class ProducerTests(unittest.TestCase):
         carried = ["SYSTEM/build.prop", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"]
         self.assertEqual(release_common.boot_options_of(carried), ["safe_mode"])
         self.assertEqual(release_common.boot_options_of(iter(carried)), ["safe_mode"])
-        # The Bluetooth HAL's binary is what makes an image take the "bluetooth" option, on its own or
-        # beside the other.
+        # The Bluetooth HAL of earlier images makes an image take no option: no release names
+        # "bluetooth" any more.
         hal = "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"
-        self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop", hal]), ["bluetooth"])
-        self.assertEqual(
-            release_common.boot_options_of([*carried, hal]), ["safe_mode", "bluetooth"]
-        )
+        self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop", hal]), [])
+        self.assertEqual(release_common.boot_options_of([*carried, hal]), ["safe_mode"])
         # An image without the file claims nothing, whatever else it holds: the key is then left out.
         for entries in (
             [],
@@ -1094,18 +1092,12 @@ class ProducerTests(unittest.TestCase):
                 "VENDOR/etc/init/kernarium_safe_mode.rc",
                 "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc/",
             ],
-            [
-                "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc",
-                "VENDOR/bin/android.hardware.bluetooth-service.andarium",
-                "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium/",
-            ],
         ):
             self.assertEqual(release_common.boot_options_of(entries), [], entries)
         self.assertEqual(
             release_common.BOOT_OPTION_ENTRIES,
             {
                 "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
-                "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
                 "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
             },
         )
@@ -1113,14 +1105,15 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(
             release_common.BOOT_OPTION_PROPERTIES, {"edges": "ro.kernarium.display_edges_boot"}
         )
-        self.assertEqual(
-            release_common.BOOT_OPTIONS, ("safe_mode", "bluetooth", "clipboard", "edges")
-        )
+        self.assertEqual(release_common.BOOT_OPTIONS, ("safe_mode", "clipboard", "edges"))
+        # A release that names the retired option still verifies, and nothing derives the name.
+        self.assertEqual(release_common.RETIRED_BOOT_OPTIONS, ("bluetooth",))
+        self.assertNotIn("bluetooth", release_common.BOOT_OPTIONS)
         marked = {"ro.kernarium.display_edges_boot": "1"}
         self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop"], marked), ["edges"])
         self.assertEqual(
             release_common.boot_options_of([*carried, hal], marked),
-            ["safe_mode", "bluetooth", "edges"],
+            ["safe_mode", "edges"],
         )
         for value in ("0", "2", "", "true", "1 "):
             self.assertEqual(

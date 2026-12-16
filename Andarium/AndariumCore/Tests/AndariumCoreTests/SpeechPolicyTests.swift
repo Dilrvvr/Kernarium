@@ -86,6 +86,138 @@ struct SpeechPolicyTests {
         #expect(voices.select("zh-HK") == nil)
     }
 
+    @Test func theVoiceAPersonChoseInVoiceOverOutranksOthersForItsOwnLanguageAndScript() {
+        let tingting = SpeechVoice(identifier: "tingting", tag: "zh-CN", quality: .standard, systemChoice: true)
+        let limu = SpeechVoice(identifier: "limu", tag: "zh-CN", quality: .standard)
+        let meijia = SpeechVoice(identifier: "meijia", tag: "zh-TW", quality: .standard, systemChoice: true)
+        let samantha = SpeechVoice(identifier: "samantha", tag: "en-US", quality: .standard, systemChoice: true)
+        let premium = SpeechVoice(identifier: "premium", tag: "zh-CN", quality: .premium)
+        var voices = SpeechVoices()
+        voices.update([tingting, limu, meijia, samantha, premium])
+        #expect(voices.select("zh-CN") == premium)
+        voices.follow("limu")
+        // Quality, the system's choice and the identifier give way, and the voice speaks as itself.
+        let followed = voices.select("zh-CN")
+        #expect(followed?.identifier == "limu" && followed?.systemChoice == false)
+        voices.follow("tingting")
+        let choice = voices.select("zh-CN")
+        #expect(choice?.identifier == "tingting" && choice?.systemChoice == false)
+        voices.follow("limu")
+        // Another script and another language keep the voices they had.
+        #expect(voices.select("zh-TW") == meijia)
+        #expect(voices.select("en-US") == samantha)
+        #expect(voices.select("zh-CN", following: false) == premium)
+        #expect(voices.select("zh-CN", silentCheck: true) == premium)
+        // The choice survives an inventory change while the voice is installed, and lapses without it.
+        voices.update([premium, limu, tingting])
+        #expect(voices.select("zh-CN")?.identifier == "limu")
+        voices.update([premium, tingting])
+        #expect(voices.select("zh-CN") == premium)
+        voices.update([premium, limu, tingting])
+        voices.follow(nil)
+        #expect(voices.select("zh-CN") == premium)
+    }
+
+    @Test func aFollowedVoiceThatFailsIsSetAsideLikeAnyOther() {
+        let enhanced = SpeechVoice(identifier: "enhanced", tag: "en-US", quality: .enhanced)
+        let samantha = SpeechVoice(identifier: "samantha", tag: "en-US", quality: .standard, systemChoice: true)
+        var voices = SpeechVoices()
+        voices.update([enhanced, samantha])
+        voices.follow("enhanced")
+        #expect(voices.select("en-US")?.identifier == "enhanced")
+        for _ in 0..<3 { _ = voices.missedFirstOutput(enhanced) }
+        #expect(voices.select("en-US") == samantha)
+    }
+
+    @Test func onlyEloquenceIdentifiersAreEloquence() {
+        #expect(SpeechVoice(identifier: "com.apple.eloquence.en-US.Reed", tag: "en-US", quality: .standard).isEloquence)
+        #expect(
+            !SpeechVoice(
+                identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
+                quality: .standard
+            ).isEloquence)
+    }
+
+    @Test func systemChoiceOutranksIdentifierOrderOnlyAmongEqualVoices() {
+        let eddy = SpeechVoice(identifier: "com.apple.eloquence.en-US.Eddy", tag: "en-US", quality: .standard)
+        let samantha = SpeechVoice(
+            identifier: "com.apple.voice.compact.en-US.Samantha", tag: "en-US",
+            quality: .standard, systemChoice: true)
+        let tingting = SpeechVoice(
+            identifier: "com.apple.voice.compact.zh-CN.Tingting", tag: "zh-CN",
+            quality: .standard, systemChoice: true)
+        let binbin = SpeechVoice(identifier: "com.apple.eloquence.zh-CN.Binbin", tag: "zh-CN", quality: .standard)
+        var voices = SpeechVoices()
+        voices.update([eddy, binbin, samantha, tingting])
+        // Identifier order alone would choose the Eloquence voices.
+        #expect(voices.select("en-US") == samantha)
+        #expect(voices.select("zh-CN") == tingting)
+        #expect(voices.select("en-US", silentCheck: true) == samantha)
+        #expect(voices.select("zh-CN", silentCheck: true) == tingting)
+        voices.update([tingting, samantha, binbin, eddy])
+        #expect(voices.select("en-US") == samantha)
+
+        // Distance still decides first: another region's choice does not beat the tag asked for.
+        let british = SpeechVoice(
+            identifier: "com.apple.voice.compact.en-GB.Daniel", tag: "en-GB",
+            quality: .standard, systemChoice: true)
+        let ruralBritish = SpeechVoice(identifier: "a.en-GB.Other", tag: "en-GB", quality: .standard)
+        voices.update([samantha, eddy, ruralBritish])
+        #expect(voices.select("en-GB") == ruralBritish)
+        voices.update([samantha, eddy, british, ruralBritish])
+        #expect(voices.select("en-GB") == british)
+
+        // Quality still decides before the system's choice, so an installed better voice is the one heard.
+        let enhanced = SpeechVoice(identifier: "z.en-US.Enhanced", tag: "en-US", quality: .enhanced)
+        let premium = SpeechVoice(identifier: "z.en-US.Premium", tag: "en-US", quality: .premium)
+        voices.update([samantha, eddy, enhanced])
+        #expect(voices.select("en-US") == enhanced)
+        #expect(voices.select("en-US", silentCheck: true) == samantha)
+        voices.update([samantha, eddy, enhanced, premium])
+        #expect(voices.select("en-US") == premium)
+        // An enhanced voice that three misses set aside leaves the system's choice.
+        voices.update([samantha, eddy, enhanced])
+        for _ in 0..<3 { _ = voices.missedFirstOutput(enhanced) }
+        #expect(voices.select("en-US") == samantha)
+    }
+
+    @Test func aTagWithoutASystemChoiceKeepsTheOldOrderAndARenameDoesNotMoveTheChoice() {
+        let a = SpeechVoice(identifier: "voice.b.fr-FR", tag: "fr-FR", quality: .standard)
+        let b = SpeechVoice(identifier: "voice.a.fr-FR", tag: "fr-FR", quality: .standard)
+        var voices = SpeechVoices()
+        voices.update([a, b])
+        #expect(voices.select("fr-FR") == b)
+        // The system's choice was `voice.super-compact.es-ES.Monica` and is `voice.compact.es-ES.Monica` the next day.
+        let before = SpeechVoice(
+            identifier: "com.apple.voice.super-compact.es-ES.Monica", tag: "es-ES",
+            quality: .standard, systemChoice: true)
+        let after = SpeechVoice(
+            identifier: "com.apple.voice.compact.es-ES.Monica", tag: "es-ES",
+            quality: .standard, systemChoice: true)
+        let eloquence = SpeechVoice(identifier: "com.apple.eloquence.es-ES.Reed", tag: "es-ES", quality: .standard)
+        voices.update([eloquence, before])
+        #expect(voices.select("es-ES") == before)
+        voices.update([eloquence, after])
+        #expect(voices.select("es-ES") == after)
+        // A person who changed the choice gets the new one, whatever its identifier.
+        let other = SpeechVoice(
+            identifier: "com.apple.voice.compact.es-ES.Jorge", tag: "es-ES",
+            quality: .standard, systemChoice: true)
+        let monica = SpeechVoice(identifier: after.identifier, tag: "es-ES", quality: .standard)
+        voices.update([eloquence, monica, other])
+        #expect(voices.select("es-ES") == other)
+    }
+
+    @Test func aTagNamesItsLanguageWhateverItsSpellingOrScript() {
+        #expect(SpeechVoices.language(of: "cmn-CN") == "zh")
+        #expect(SpeechVoices.language(of: "zh-Hans-JP") == "zh")
+        #expect(SpeechVoices.language(of: "ZH_tw") == "zh")
+        #expect(SpeechVoices.language(of: "zh-HK") == "yue")
+        #expect(SpeechVoices.language(of: "yue_HK") == "yue")
+        #expect(SpeechVoices.language(of: "en-US") == "en")
+        #expect(SpeechVoices.language(of: "").isEmpty)
+    }
+
     @Test func advertisedTagsAreReducedAndBounded() {
         var voices = SpeechVoices()
         let inventory = (0..<300).map { index in
@@ -136,6 +268,19 @@ struct SpeechPolicyTests {
         retention.released()
         retention.reader = false
         #expect(retention.releaseAt == nil)
+    }
+
+    @Test func theAssistiveRateNeverRequestsTheDefaultRateExactly() {
+        // VoiceOver replaces a request for exactly 0.5 with its own speaking rate. Android's normal speed is 0.5.
+        let normal = SpeechRate(rate: 100, pitch: 100)
+        #expect(normal.apple == 0.5)
+        #expect(normal.appleKeepingRate != 0.5)
+        #expect(normal.appleKeepingRate < 0.5 && 0.5 - normal.appleKeepingRate < 1e-6)
+        // Every other rate, the two ends of the scale and the stretched rates stay as they are.
+        for rate in [10, 50, 56, 91, 99, 101, 159, 185, 211, 282, 352, 402, 403, 600] as [UInt16] {
+            let value = SpeechRate(rate: rate, pitch: 100)
+            #expect(value.appleKeepingRate == value.apple, "\(rate)")
+        }
     }
 
     @Test func invertedRateAndMarkerBases() {

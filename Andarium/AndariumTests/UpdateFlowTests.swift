@@ -250,9 +250,6 @@ final class StubDriver: RuntimeDriver {
     func createBugReport(update: @escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         try await bugReport(update)
     }
-    /// The words about Bluetooth the driver gives the bug report; none for a driver with no session.
-    var bluetoothReport: BugReportArchive.Entry?
-    func bluetoothReportEntry() -> BugReportArchive.Entry? { bluetoothReport }
     var install: (@Sendable (@Sendable (BusyUpdate) -> Void) async throws -> Void) = { _ in }
     private(set) var installed = 0
     /// Whether each attempt carried the flag, in order.

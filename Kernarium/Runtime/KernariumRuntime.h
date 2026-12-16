@@ -18,8 +18,9 @@
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
- * to the boot request; 65 adds the image data layout mismatch result. */
-#define KERNARIUM_RUNTIME_API_VERSION 65U
+ * to the boot request; 65 adds the image data layout mismatch result;
+ * 66 adds capture_guest_frame at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 66U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -102,12 +103,6 @@ enum {
      * the display and the guest are what they have always been. The
      * statistics' display_refresh_hz says what the run was granted. */
     KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH = 1u << 3,
-    /* The application serves the guest a Bluetooth Low Energy controller
-     * (runtime API 48): it is the application's own, which the runtime neither
-     * starts nor reaches. The guest then declares Bluetooth Low Energy and runs
-     * its Bluetooth stack against that controller; without the bit it declares
-     * neither and starts no Bluetooth at all, as an image that has none does. */
-    KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
     /* The application copies text between the guest's clipboard and the
      * device's (runtime API 59): it is the application's own, which the runtime
      * neither starts nor reaches. The guest's image then starts its clipboard
@@ -252,11 +247,9 @@ enum {
  * or a measurement wants. An Android guest otherwise has an identity of its
  * own: the runtime keeps a random serial number and a random eth0 address in
  * identity.json beside the data disk, made at the first start of a data disk
- * (and of an installation that has none), and gives them to the guest; the
- * file beside it, identity.json.bluetooth, keeps the Bluetooth address and salt
- * that the application's controller reads (runtime API 48), which no request
- * states and no guest argument carries. A request that states either value gets that one value, and the
- * file is neither read nor written. The other stays what the release and the
+ * (and of an installation that has none), and gives them to the guest. A
+ * request that states either value gets that one value, and the file is
+ * neither read nor written. The other stays what the release and the
  * user network have without an identity: a request that states only the address
  * gets the release's own fallback serial number, and one that states only the
  * serial number gets the user network's default eth0 address. The serial is 6 through 20 characters of A-Z a-z
@@ -1673,6 +1666,86 @@ typedef int (*kernarium_runtime_port_forward_states_function)(
     kernarium_runtime_port_forward_state* states, size_t capacity);
 typedef int (*kernarium_runtime_check_port_forwards_function)(void);
 
+/* A picture of the guest's display, as a PNG file tagged with the encoding of
+ * its codes. KERNARIUM_RUNTIME_CAPTURE_SCANOUT is the guest's own frame at its
+ * own size and way up. KERNARIUM_RUNTIME_CAPTURE_PRESENTED is the picture the
+ * display view shows: its size is the view's drawable, its rotation, bars and
+ * aspect fit are the view's, and its codes are the ones on the glass. */
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_SCANOUT = 0,
+    KERNARIUM_RUNTIME_CAPTURE_PRESENTED = 1,
+};
+
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_OK = 0,
+    /* No guest runs, or its display has not started. */
+    KERNARIUM_RUNTIME_CAPTURE_NO_GUEST = 1,
+    /* The display holds no frame of the guest's to read. */
+    KERNARIUM_RUNTIME_CAPTURE_NO_FRAME = 2,
+    /* A presented capture while the display view is in no window, hidden, or
+     * has no drawable, or on a display with no view. */
+    KERNARIUM_RUNTIME_CAPTURE_NOT_ON_SCREEN = 3,
+    /* The frame's encoding is not one the capture writes without changing a
+     * code. */
+    KERNARIUM_RUNTIME_CAPTURE_UNSUPPORTED_ENCODING = 4,
+    /* Another capture has not finished. */
+    KERNARIUM_RUNTIME_CAPTURE_BUSY = 5,
+    KERNARIUM_RUNTIME_CAPTURE_FAILED = 6,
+    /* The guest's GPU is held, as it is for the application's time in the
+     * background: no GPU work was begun. */
+    KERNARIUM_RUNTIME_CAPTURE_GPU_HELD = 7,
+};
+
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_SRGB = 0,
+    KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_DISPLAY_P3 = 1,
+    KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_BT2020 = 2,
+};
+
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_TRANSFER_SRGB = 0,
+    KERNARIUM_RUNTIME_CAPTURE_TRANSFER_PQ = 1,
+    KERNARIUM_RUNTIME_CAPTURE_TRANSFER_HLG = 2,
+};
+
+/* What a capture was. `png` holds the file and is valid only during the
+ * callback, and only for KERNARIUM_RUNTIME_CAPTURE_OK; `width` and `height` are
+ * the picture's pixels. The encoding fields state the codes in the file: the
+ * primaries, the transfer function and the bits of each colour code. */
+typedef struct kernarium_runtime_capture {
+    uint32_t struct_size;
+    uint32_t status;
+    uint32_t geometry;
+    uint32_t primaries;
+    uint32_t transfer;
+    uint32_t bit_depth;
+    uint32_t width;
+    uint32_t height;
+    const uint8_t* png;
+    size_t png_size;
+} kernarium_runtime_capture;
+
+typedef void (*kernarium_runtime_capture_callback)(
+    void* context, const kernarium_runtime_capture* capture);
+
+/* Runtime API 66. Starts a capture and returns 0, or -EINVAL for a null
+ * callback or a geometry this API does not name, in which case nothing runs.
+ * The callback then runs exactly once, on a runtime thread, never on the
+ * calling thread inside this function, with the capture or the reason it was
+ * not made. It may begin on its own thread before this function has returned
+ * to the caller, so the context is complete before the call. A capture that
+ * nothing completes within fifteen seconds is completed as
+ * KERNARIUM_RUNTIME_CAPTURE_FAILED. Only one capture runs at a time; another
+ * made meanwhile completes as KERNARIUM_RUNTIME_CAPTURE_BUSY. While the
+ * guest's GPU is held, or when it is held before the capture's GPU work
+ * begins, the capture completes as KERNARIUM_RUNTIME_CAPTURE_GPU_HELD.
+ * This function never waits for the runtime's locks, the guest's GPU or the
+ * display: it only queues the capture, so the main thread may call it. */
+typedef int (*kernarium_runtime_capture_guest_frame_function)(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback callback,
+    void* context);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1747,6 +1820,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_enable_port_forwarding_function enable_port_forwarding;
     kernarium_runtime_port_forward_states_function port_forward_states;
     kernarium_runtime_check_port_forwards_function check_port_forwards;
+    kernarium_runtime_capture_guest_frame_function capture_guest_frame;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

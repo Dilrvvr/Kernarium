@@ -75,12 +75,6 @@ constexpr std::string_view orientation_prefix{
  * the field passes it; a release's own command line may not carry it. */
 constexpr std::string_view compass_prefix{
 	"androidboot.kernarium.compass="};
-/* Tells the guest its host offers Bluetooth: init starts the Bluetooth HAL, the
- * framework declares the Low Energy features and the stack comes up. Only a run
- * that serves the HAL's stream passes it; a release's own command line may not
- * carry it, or a host with no controller would start the stack. */
-constexpr std::string_view bluetooth_prefix{
-	"androidboot.kernarium.bluetooth="};
 /* Tells the guest its display is a 120 Hz one (the iOS runtime's
  * KernariumHostFeatures.hpp states it too). This launcher's display keeps its
  * 60 Hz mode and passes none; a release's own command line may not carry it. */
@@ -500,7 +494,6 @@ std::vector<std::string> boot_command_line(
 		uml::camera::layoutArgumentPrefix,
 		orientation_prefix,
 		compass_prefix,
-		bluetooth_prefix,
 		high_refresh_prefix,
 		uml::android::lcdDensityPrefix,
 		uml::android::hwTimeoutMultiplierPrefix,
@@ -561,18 +554,6 @@ std::vector<std::string> boot_command_line(
  * own and this host message carries neither. */
 void announce_identity(const uml::android::ResolvedIdentity &resolved)
 {
-	/* The Bluetooth values are the application's controller's: the launcher
-	 * has none and says only what became of them. */
-	if (resolved.outcome == uml::android::IdentityOutcome::kept &&
-	    resolved.bluetoothOutcome == uml::android::BluetoothOutcome::created)
-		std::fputs("Android: made the installation's Bluetooth values\n",
-			   stderr);
-	else if (resolved.outcome != uml::android::IdentityOutcome::unsaved &&
-		 resolved.bluetoothOutcome ==
-			 uml::android::BluetoothOutcome::unsaved)
-		std::fputs("Android: the Bluetooth values cannot be kept; this "
-			   "start uses values it will not keep\n",
-			   stderr);
 	switch (resolved.outcome) {
 	case uml::android::IdentityOutcome::created:
 		std::fputs("Android: made the installation's identity\n", stderr);

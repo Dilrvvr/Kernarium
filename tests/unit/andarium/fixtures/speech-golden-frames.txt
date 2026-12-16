@@ -131,9 +131,9 @@ const credit-step 8192
 const range-per-start 3
 const ack-wait 200
 const first-warm 150
-const first-cold 333
+const first-cold 600
 const first-after-stop 303
-const first-cold-after-stop 333
+const first-cold-after-stop 600
 const progress 250
 const memory-hold 10000
 const frame-deadline 2000
