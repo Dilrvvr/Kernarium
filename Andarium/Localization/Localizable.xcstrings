@@ -109,7 +109,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@無法連線Android"
+            "value" : "%@無法連線到Android"
           }
         }
       }
@@ -2711,7 +2711,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Permite %@ en Ajustes y vuelve a intentarlo."
+            "value" : "Permite el acceso a %@ en Ajustes y vuelve a intentarlo."
           }
         },
         "ja" : {
@@ -2723,13 +2723,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在“设置”中允许%@，然后重试。"
+            "value" : "请在“设置”中允许使用%@，然后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在「設定」中允許%@，然後再試一次。"
+            "value" : "請在「設定」中允許使用%@，然後再試一次。"
           }
         }
       }
@@ -4079,13 +4079,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android将密钥保存在软件中，因此root可以绕过验证。"
+            "value" : "Android将密钥保存在软件中，因此Root可以绕过验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android將金鑰保存在軟體中，因此root可以繞過驗證。"
+            "value" : "Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
           }
         }
       }
@@ -4830,7 +4830,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cualquier persona cuya cara reconozca este %@ puede aprobarla."
+            "value" : "Cualquier persona cuya cara reconozca este %@ puede superarla."
           }
         },
         "ja" : {
@@ -4842,13 +4842,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "凡是面容已录入此%@的人都能批准。"
+            "value" : "凡是面容已录入此%@的人都能通过验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "凡是臉孔已加入此%@的人都能核准。"
+            "value" : "凡是臉孔已加入此%@的人都能通過驗證。"
           }
         }
       }
@@ -4858,7 +4858,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cualquier persona cuya huella reconozca este %@ puede aprobarla."
+            "value" : "Cualquier persona cuya huella reconozca este %@ puede superarla."
           }
         },
         "ja" : {
@@ -4870,13 +4870,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "凡是指纹已录入此%@的人都能批准。"
+            "value" : "凡是指纹已录入此%@的人都能通过验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "凡是指紋已加入此%@的人都能核准。"
+            "value" : "凡是指紋已加入此%@的人都能通過驗證。"
           }
         }
       }
@@ -5265,13 +5265,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android中的应用会看到一次强指纹验证，凡是面容已录入此%@的人都能通过。Android将密钥保存在软件中，因此root可以绕过验证。"
+            "value" : "Android中的应用会将其视为强指纹验证，凡是面容已录入此%@的人都能通过。Android将密钥保存在软件中，因此Root可以绕过验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android中的應用程式會看到一次高強度指紋驗證，凡是臉孔已加入此%@的人都能通過。Android將金鑰保存在軟體中，因此root可以繞過驗證。"
+            "value" : "Android中的應用程式會將其視為高強度指紋驗證，凡是臉孔已加入此%@的人都能通過。Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
           }
         }
       }
@@ -5293,13 +5293,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android中的应用会看到一次强指纹验证，凡是指纹已录入此%@的人都能通过。Android将密钥保存在软件中，因此root可以绕过验证。"
+            "value" : "Android中的应用会将其视为强指纹验证，凡是指纹已录入此%@的人都能通过。Android将密钥保存在软件中，因此Root可以绕过验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android中的應用程式會看到一次高強度指紋驗證，凡是指紋已加入此%@的人都能通過。Android將金鑰保存在軟體中，因此root可以繞過驗證。"
+            "value" : "Android中的應用程式會將其視為高強度指紋驗證，凡是指紋已加入此%@的人都能通過。Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
           }
         }
       }
@@ -5321,13 +5321,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "应用会看到一次强指纹验证。"
+            "value" : "应用会将其视为强指纹验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "應用程式會看到一次高強度指紋驗證。"
+            "value" : "應用程式會將其視為高強度指紋驗證。"
           }
         }
       }
