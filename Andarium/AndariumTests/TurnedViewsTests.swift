@@ -227,7 +227,7 @@ struct TurnedViewsTests {
     /// that looks up has its mass below the middle.
     private func massCentre(turn: AndroidTurn, rightToLeft: Bool = false) throws -> CGPoint {
         let triangle = Image(systemName: "triangle.fill")
-            .resizable().aspectRatio(contentMode: .fit).frame(width: 100, height: 100)
+            .resizable().scaledToFit().frame(width: 100, height: 100)
             .foregroundStyle(.black).turnedGlyph().environment(\.androidTurn, turn)
             .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
         let renderer = ImageRenderer(content: triangle)
