@@ -153,7 +153,10 @@ public final class BiometricHost {
         var serial: Int
         var domain: [UInt8]
         var resigned = false
-        /// iOS said yes and the application is not in front yet: delivery waits until then.
+        /// The second the application has to be back in, which iOS's yes began: fixed when the yes arrives and carried
+        /// through every read after it, never made again.
+        var returnBy: Int64?
+        /// iOS said yes and the application is not in front yet: delivery waits until then, but never past `returnBy`.
         var matchedAwaitingReturn: Int64?
     }
 
@@ -179,6 +182,7 @@ public final class BiometricHost {
     public var nextWake: Int64? {
         guard !paused else { return nil }
         var due: [Int64] = []
+        if linkState == .connecting { due.append(connectUntil) }
         if let retryAt { due.append(retryAt) }
         if let helloBy { due.append(helloBy) }
         if let request {
@@ -196,6 +200,10 @@ public final class BiometricHost {
     /// The deadlines that have come, in the order they fall.
     public func advance() {
         let now = runNow
+        if linkState == .connecting, now >= connectUntil {
+            // The five seconds are over: an attempt under way is stopped and none is made after them.
+            giveUpConnecting()
+        }
         if let retryAt, now >= retryAt, linkState == .connecting {
             self.retryAt = nil
             environment.openLink()
@@ -277,19 +285,25 @@ public final class BiometricHost {
             environment.closeLink()
             return
         }
+        // An open that reports after the five seconds is as late as one that was made after them.
+        guard runNow < connectUntil else { return giveUpConnecting() }
         linkState = .awaitingHello
         helloBy = runNow + Self.helloMilliseconds
     }
 
     public func linkAttemptFailed() {
         guard linkState == .connecting else { return }
-        guard runNow < connectUntil else {
-            trace("the sensor did not answer")
-            linkState = .over
-            tellLoss()
-            return
-        }
+        guard runNow < connectUntil else { return giveUpConnecting() }
         retryAt = runNow + Self.retryMilliseconds
+    }
+
+    /// The host's connect is bound to five seconds from the boot: at their end the attempt under way is stopped, no
+    /// other is made, and the person is told once that this boot has no sensor.
+    private func giveUpConnecting() {
+        trace("the sensor did not answer")
+        closeLink()
+        linkState = .over
+        tellLoss()
     }
 
     /// The stream ended: an end of stream, an error, a frame or a write that was not whole in time.
@@ -416,7 +430,11 @@ public final class BiometricHost {
         }
         switch result {
         case .matched:
-            deliverMatch(current, check: check)
+            // The second to be back in begins here, before any read the delivery makes.
+            var yes = check
+            yes.returnBy = runNow + Self.returnMilliseconds
+            request?.phase = .checking(yes)
+            deliverMatch(current, check: yes)
         case .notRecognized:
             if current.kind == .auth {
                 // The sensor counts the miss and asks again.
@@ -477,9 +495,15 @@ public final class BiometricHost {
             return
         }
         guard environment.presentationHolds, !paused else {
-            if case .checking(var waiting) = current.phase, waiting.resigned, !paused {
-                // Only inactive, as the sheet itself makes the application: provisional for a second.
-                waiting.matchedAwaitingReturn = waiting.matchedAwaitingReturn ?? runNow + Self.returnMilliseconds
+            if check.resigned, !paused, let by = check.returnBy {
+                // Only inactive, as the sheet itself makes the application: provisional until the second that the
+                // yes began is over, which the reads above may already have used up.
+                guard runNow < by else {
+                    withdraw(answer: .cancel, why: "not back in time")
+                    return
+                }
+                var waiting = check
+                waiting.matchedAwaitingReturn = by
                 request?.phase = .checking(waiting)
                 return
             }

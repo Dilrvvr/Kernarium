@@ -62,7 +62,8 @@ struct BiometricHostTests {
         }
         #expect(host.linkState == .over)
         #expect(env.now - started == BiometricHost.connectMilliseconds, "the campaign is over after five seconds")
-        let opens = Int(BiometricHost.connectMilliseconds / BiometricHost.retryMilliseconds) + 1
+        // The sixth second's first moment is no moment to open: the last open is half a second before the bound.
+        let opens = Int(BiometricHost.connectMilliseconds / BiometricHost.retryMilliseconds)
         #expect(env.opens == opens)
         #expect(host.nextWake == nil)
         #expect(env.lost == 1, "a sensor that could not be reached is told once, as a link that is not there")
@@ -71,6 +72,65 @@ struct BiometricHostTests {
         host.linkAttemptFailed()
         host.linkEnded()
         #expect(env.opens == opens && env.lost == 1)
+    }
+
+    @Test func aRetryThatFallsDueAfterTheFiveSecondsIsNoOpen() {
+        host.guestWillStart()
+        host.guestDidBoot()
+        let started = env.now
+        var lastOpen = started
+        // Each attempt fails after 12 ms, and the next waits half a second: the ninth open is at 4,608 ms and the next
+        // retry would fall due at 5,120 ms, past the bound.
+        while host.linkState == .connecting, env.now - started < 2 * BiometricHost.connectMilliseconds {
+            env.advance(12)
+            host.linkAttemptFailed()
+            guard let wake = host.nextWake else { break }
+            env.advance(max(0, wake - env.now))
+            let before = env.opens
+            host.advance()
+            if env.opens != before { lastOpen = env.now }
+        }
+        #expect(host.linkState == .over)
+        #expect(lastOpen - started < BiometricHost.connectMilliseconds, "no open starts at or after the bound")
+        #expect(env.now - started == BiometricHost.connectMilliseconds, "the machine woke at the bound itself")
+        #expect(env.lost == 1)
+    }
+
+    @Test func aConnectStillUnderWayWhenTheFiveSecondsEndIsStoppedAtTheirEnd() {
+        host.guestWillStart()
+        host.guestDidBoot()
+        let started = env.now
+        #expect(host.nextWake == started + BiometricHost.connectMilliseconds, "the bound wakes the machine at its end")
+        env.advance(BiometricHost.connectMilliseconds - 1)
+        host.advance()
+        #expect(host.linkState == .connecting)
+        env.advance(1)
+        host.advance()
+        #expect(host.linkState == .over)
+        #expect(env.closes >= 1, "the attempt that is under way is stopped")
+        #expect(env.lost == 1)
+        #expect(host.nextWake == nil)
+        // An open that reports itself after that is refused: nothing is said to a sensor that was given up on.
+        host.linkOpened()
+        host.received(h.sensor.hello)
+        #expect(host.linkState == .over)
+        #expect(env.sent.isEmpty)
+        #expect(env.lost == 1)
+    }
+
+    @Test func anOpenThatReportsAtTheBoundBeforeTheTimerRanIsRefused() {
+        host.guestWillStart()
+        host.guestDidBoot()
+        host.linkAttemptFailed()
+        env.advance(BiometricHost.connectMilliseconds - 1)
+        host.advance()
+        // The attempt made at the last millisecond is open when the bound has just passed, and no timer has run.
+        env.advance(1)
+        host.linkOpened()
+        #expect(host.linkState == .over)
+        #expect(env.lost == 1)
+        host.received(h.sensor.hello)
+        #expect(env.sent.isEmpty)
     }
 
     @Test func aSensorThatSendsNoHelloInFiveSecondsIsDropped() {
@@ -1116,6 +1176,57 @@ struct BiometricHostTests {
         host.applicationDidBecomeActive()
         #expect(lastAnswer?.outcome == .cancel)
         #expect(h.sensor.answers.map(\.outcome) == [.cancel])
+        clean()
+    }
+
+    @Test func aSlowReadAfterAnInactiveYesDoesNotMoveTheSecondOfReturn() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        let yes = env.now
+        // The reads after iOS's yes take a quarter second.
+        env.onReadDomain = { [env] in env.advance(250) }
+        host.finishCheck(serial: serial, result: .matched)
+        env.onReadDomain = nil
+        #expect(lastAnswer == nil, "iOS's yes waits for the application to be in front again")
+        #expect(
+            host.nextWake == yes + BiometricHost.returnMilliseconds, "the second began at the yes, not after the reads")
+        // The application is back 861 ms after the reads ended, 1,111 ms after the yes: the second is over.
+        env.advance(yes + 1_111 - env.now)
+        env.presentationHolds = true
+        host.applicationDidBecomeActive()
+        #expect(lastAnswer?.outcome == .cancel)
+        #expect(h.sensor.answers.map(\.outcome) == [.cancel])
+        #expect(env.resolved.map(\.end) == [.withdrawn])
+        clean()
+    }
+
+    @Test func readsThatOutlastTheSecondOfReturnEndItAtOnce() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        env.presentationHolds = false
+        host.applicationWillResignActive()
+        env.onReadDomain = { [env] in env.advance(BiometricHost.returnMilliseconds + 100) }
+        host.finishCheck(serial: serial, result: .matched)
+        env.onReadDomain = nil
+        #expect(lastAnswer?.outcome == .cancel, "no second was left to wait for")
+        #expect(host.nextWake == nil)
+        #expect(h.sensor.outstanding == 0)
+        clean()
+    }
+
+    @Test func aYesIsStillAMatchWhereTheReadsAreSlowAndThePersonNeverLeft() throws {
+        h.bringUp()
+        host.received(h.sensor.enrol())
+        let serial = try tap()
+        // The application stays in front: the reads take longer than the second of return, which is only for
+        // an application that was away.
+        env.onReadDomain = { [env] in env.advance(BiometricHost.returnMilliseconds + 500) }
+        host.finishCheck(serial: serial, result: .matched)
+        #expect(lastAnswer?.outcome == .match)
         clean()
     }
 
