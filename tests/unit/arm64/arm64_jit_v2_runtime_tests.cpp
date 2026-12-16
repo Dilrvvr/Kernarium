@@ -15,6 +15,7 @@
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
+#include "cpu/jit_memory/executable_memory.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -2465,6 +2467,618 @@ void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit() {
     }
 }
 
+/* The shared probe of a run's straddle (Lv2_straddle in v2_trampolines.S).
+ *
+ * A run whose span may cross a page end is followed, after its unit's last
+ * word, by each of its accesses again: the address, the number of the site
+ * and a branch to the entry of the slab's thunk for its direction and size.
+ * The units below hold the two kinds of run that get one, two accesses off a
+ * register 32 bytes apart and two pairs off SP, placed so that the first
+ * access lies in the guest's page below a boundary and the second in the page
+ * above it: the run's own probe misses, and each member is a call of the
+ * shared one. */
+constexpr std::uint64_t straddle_page = 0x6000'0000'1000ULL;
+constexpr std::uint64_t straddle_x1 = straddle_page + 0x1000U - 8U;
+constexpr std::uint64_t straddle_sp = straddle_page + 0x1000U - 16U;
+
+struct StraddleKind final {
+    const char* name;
+    std::array<std::uint32_t, 3> words;
+    bool write;
+    bool pair;
+    bool sp_base;
+};
+
+constexpr std::array straddle_kinds{
+    StraddleKind{"load registers", {0xf940'0023U, 0xf940'1024U, add_x0_one}, false, false, false},
+    StraddleKind{"store registers", {0xf900'0023U, 0xf900'1024U, add_x0_one}, true, false, false},
+    StraddleKind{"load pairs of SP", {0xa940'13e3U, 0xa941'1be5U, add_x0_one}, false, true, true},
+    StraddleKind{"store pairs of SP", {0xa900'13e3U, 0xa901'1be5U, add_x0_one}, true, true, true},
+};
+
+/* The host pages of the two guest pages. */
+alignas(4096) std::array<std::uint64_t, 512> straddle_low_page;
+alignas(4096) std::array<std::uint64_t, 512> straddle_high_page;
+bool straddle_high_refused = false;
+
+[[nodiscard]] std::uintptr_t straddle_host_page(std::uint64_t address) {
+    return reinterpret_cast<std::uintptr_t>((address >> 12U) == (straddle_page >> 12U)
+            ? straddle_low_page.data()
+            : straddle_high_page.data());
+}
+
+/* A refill that serves the guest's two pages from the host pages above, and
+ * refuses the second when it is told to. */
+v2::RefillResult straddle_refill(v2::RuntimeContext* context, uml::memory::Tlb*, std::uint64_t stub,
+    std::uint64_t address, std::uint64_t guest_sp, std::byte*, std::byte*, std::int64_t) noexcept {
+    ++refill_seen.calls;
+    refill_seen.stub = stub;
+    refill_seen.address = address;
+    refill_seen.guest_sp = guest_sp;
+    const auto* site = context->sites.find(stub);
+    if (site == nullptr || (straddle_high_refused && (address >> 12U) != (straddle_page >> 12U)))
+        return {0, reinterpret_cast<std::uint64_t>(site)};
+    return {reinterpret_cast<std::uint64_t>(context->sites.base()) + site->resume,
+        straddle_host_page(address) + (address & 0xfffU) - address};
+}
+
+void straddle_fill_tlb(uml::memory::Tlb& tlb, unsigned pages) {
+    for (unsigned page = 0; page < 2; ++page) {
+        const std::uint64_t guest = straddle_page + 0x1000ULL * page;
+        auto& entry = tlb.entries[(guest >> 12U) & (uml::memory::tlb_entry_count - 1)];
+        if (page >= pages) {
+            entry = {};
+            continue;
+        }
+        const auto delta = straddle_host_page(guest) - guest;
+        entry = {guest >> 12U, delta, guest >> 12U, delta};
+    }
+}
+
+/* What a straddling run's two members meet: a TLB that holds both pages, none
+ * (a refill serves each), or the second page refused, from a TLB that holds
+ * the first or from none. */
+enum class Straddle { cached, refilled, refused_after_hit, refused_after_refill };
+
+constexpr std::array all_straddles{Straddle::cached, Straddle::refilled,
+    Straddle::refused_after_hit, Straddle::refused_after_refill};
+
+[[nodiscard]] constexpr bool refuses_second(Straddle scenario) {
+    return scenario == Straddle::refused_after_hit || scenario == Straddle::refused_after_refill;
+}
+
+[[nodiscard]] constexpr bool refills_first(Straddle scenario) {
+    return scenario == Straddle::refilled || scenario == Straddle::refused_after_refill;
+}
+
+/* The memory the run reads and writes: the last four words of the first page
+ * and the first four of the second. */
+using StraddleMemory = std::array<std::uint64_t, 8>;
+
+[[nodiscard]] StraddleMemory straddle_memory() {
+    StraddleMemory memory;
+    std::copy_n(straddle_low_page.data() + 508, 4, memory.data());
+    std::copy_n(straddle_high_page.data(), 4, memory.data() + 4);
+    return memory;
+}
+
+struct StraddleRunState final {
+    Outcome outcome{};
+    std::array<std::uint64_t, 31> registers{};
+    std::uint64_t sp{};
+    std::uint64_t pc{};
+    std::uint32_t nzcv{};
+    StraddleMemory memory{};
+    unsigned refills{};
+    unsigned terminals{};
+
+    [[nodiscard]] bool operator==(const StraddleRunState& other) const {
+        return outcome.event == other.outcome.event && outcome.retired == other.outcome.retired &&
+            registers == other.registers && sp == other.sp && pc == other.pc &&
+            nzcv == other.nzcv && memory == other.memory && refills == other.refills &&
+            terminals == other.terminals;
+    }
+};
+
+[[nodiscard]] CpuState straddle_cpu(const StraddleKind& kind) {
+    CpuState cpu = distinct_state();
+    cpu.registers[1] = straddle_x1;
+    cpu.registers[3] = 0xa3a3'0000'a3a3'0003ULL;
+    cpu.registers[4] = 0xa4a4'0000'a4a4'0004ULL;
+    cpu.registers[5] = 0xa5a5'0000'a5a5'0005ULL;
+    cpu.registers[6] = 0xa6a6'0000'a6a6'0006ULL;
+    cpu.registers[9] = 0x9999'0000'9999'0009ULL;
+    cpu.registers[10] = 0xaaaa'0000'aaaa'000aULL;
+    cpu.sp = kind.sp_base ? straddle_sp : 0x7fff'1234'5670ULL;
+    cpu.nzcv = 0xa000'0000U;
+    cpu.pc = unit_pc;
+    return cpu;
+}
+
+void straddle_reset_memory() {
+    for (std::size_t word = 0; word < straddle_low_page.size(); ++word) {
+        straddle_low_page[word] = 0xb0b0'0000'0000'0000ULL | word;
+        straddle_high_page[word] = 0xc0c0'0000'0000'0000ULL | word;
+    }
+}
+
+/* The unit of a straddling run: its code, the slab thunk it leaves through,
+ * and the words of the call sequences of its two members. */
+struct StraddleUnit final {
+    const std::uint32_t* code{};
+    std::size_t words{};
+    const std::byte* thunk{};
+    std::uint32_t first_member{};
+    std::uint32_t last_resume{};
+};
+
+/* Lowers the kind's words, installs them in `fixture`'s arena and records
+ * their sites. */
+[[nodiscard]] StraddleUnit install_straddle_run(
+    Fixture& fixture, UnitBuilder& unit, const StraddleKind& kind) {
+    v2::lower_unit(unit, kind.words);
+    require(unit.ok());
+    /* Each member calls the entry of its direction and size, once. */
+    const auto entry = v2::thunk_straddle_offset(kind.write, kind.pair ? 16U : 8U);
+    require(entry != 0);
+    unsigned calls = 0;
+    for (const auto& fixup : unit.fixups().fixups())
+        calls += fixup.external && fixup.kind == v2::FixupKind::branch26 && fixup.target == entry;
+    require(calls == 2);
+    unsigned inline_members = 0;
+    StraddleUnit result;
+    for (const auto& site : unit.sites()) {
+        if (site.run)
+            continue;
+        /* The call sequence: movz x28, the number's low half; movk x28, its
+         * high half; b the entry; and the access, which the entry resumes. */
+        require(site.stub_word != 0 && site.resume_word == site.stub_word + 3U);
+        require((unit.words()[site.stub_word] & 0xffe0'001fU) == (0xd280'0000U | v2::scratch2));
+        require(
+            (unit.words()[site.stub_word + 1U] & 0xffe0'001fU) == (0xf2a0'0000U | v2::scratch2));
+        require((unit.words()[site.stub_word + 2U] & 0xfc00'0000U) == 0x1400'0000U);
+        if (inline_members++ == 0)
+            result.first_member = site.stub_word;
+        result.last_resume = site.resume_word;
+    }
+    require(inline_members == 2);
+    const auto place = fixture.arena.placement(unit.words().size_bytes());
+    require(place && place.thunk != nullptr);
+    const auto* code = install_lowered(fixture, unit);
+    require(code == static_cast<const void*>(place.code));
+    record_sites(fixture.context, unit, code);
+    result.code = static_cast<const std::uint32_t*>(code);
+    result.words = unit.words().size();
+    result.thunk = place.thunk;
+    return result;
+}
+
+/* Runs the unit once as the scenario says, with the guest's x9 and x10 and the
+ * flags set to values the shared probe must hand back. */
+[[nodiscard]] StraddleRunState run_straddle(Fixture& fixture, const StraddleUnit& unit,
+    const StraddleKind& kind, Straddle scenario, bool step = false) {
+    straddle_reset_memory();
+    straddle_high_refused = refuses_second(scenario);
+    straddle_fill_tlb(*fixture.tlb,
+        scenario == Straddle::cached                  ? 2U
+            : scenario == Straddle::refused_after_hit ? 1U
+                                                      : 0U);
+    fixture.context.entries.refill = &straddle_refill;
+    fixture.context.entries.terminal = &recording_terminal;
+    refill_seen = {};
+    terminal_seen = {};
+    terminal_event = Event::memory_fault;
+    terminal_retired = 0;
+    CpuState cpu = straddle_cpu(kind);
+    StraddleRunState state;
+    state.outcome = step
+        ? unpack(v2::enter(cpu, *fixture.tlb, fixture.context, unit.code, kind.words.size(), true))
+        : fixture.run(unit.code, cpu);
+    std::copy_n(cpu.registers.data(), 31, state.registers.data());
+    state.sp = cpu.sp;
+    state.pc = cpu.pc;
+    state.nzcv = cpu.nzcv;
+    state.memory = straddle_memory();
+    state.refills = refill_seen.calls;
+    state.terminals = terminal_seen.calls;
+    return state;
+}
+
+/* What the guest's own instructions do on the pages, which the first run of
+ * each scenario must show: the first access always, the second unless its
+ * page is refused, where it leaves for the terminal exit with the first
+ * retired. */
+void require_straddle_result(
+    const StraddleRunState& state, const StraddleKind& kind, Straddle scenario) {
+    const bool refuses = refuses_second(scenario);
+    auto registers = straddle_cpu(kind).registers;
+    straddle_reset_memory();
+    auto memory = straddle_memory();
+    /* memory[3] is the last word of the first page, memory[4] the first of
+     * the second. */
+    if (kind.pair) {
+        if (kind.write) {
+            memory[2] = registers[3];
+            memory[3] = registers[4];
+            if (!refuses) {
+                memory[4] = registers[5];
+                memory[5] = registers[6];
+            }
+        } else {
+            registers[3] = memory[2];
+            registers[4] = memory[3];
+            if (!refuses) {
+                registers[5] = memory[4];
+                registers[6] = memory[5];
+            }
+        }
+    } else if (kind.write) {
+        memory[3] = registers[3];
+        if (!refuses)
+            memory[7] = registers[4];
+    } else {
+        registers[3] = memory[3];
+        if (!refuses)
+            registers[4] = memory[7];
+    }
+    require(state.memory == memory);
+    if (!refuses)
+        ++registers[0];
+    require(state.registers == registers);
+    /* The registers the probe borrows, the flags and SP are the guest's. */
+    const auto guest = straddle_cpu(kind);
+    require(state.nzcv == guest.nzcv && state.sp == guest.sp);
+    if (refuses) {
+        require(state.outcome.event == Event::memory_fault && state.outcome.retired == 1);
+        require(state.terminals == 1 && state.pc == unit_pc + 4);
+        require(state.refills == (refills_first(scenario) ? 2U : 1U));
+    } else {
+        require(state.outcome.event == Event::continued && state.outcome.retired == 3);
+        require(state.terminals == 0 && state.pc == unit_pc + 12);
+        require(state.refills == (refills_first(scenario) ? 2U : 0U));
+    }
+}
+
+/* Patching a word of translated code to `brk #0` and putting it back, as the
+ * write window of the JIT memory owner asks. */
+constexpr std::uint32_t brk_zero = 0xd420'0000U;
+
+void write_code_word(const std::uint32_t* word, std::uint32_t value) {
+    auto* code = const_cast<std::uint32_t*>(word);
+    uml::cpu::jit_memory::set_writable(true);
+    *static_cast<std::uint32_t*>(uml::cpu::jit_memory::writable_alias(code)) = value;
+    uml::cpu::jit_memory::set_writable(false);
+    uml::cpu::jit_memory::invalidate_instruction_cache(code, sizeof(std::uint32_t));
+}
+
+/* What the handler of the `brk` saw at the word it stopped at. It records and
+ * does not require: a failure inside a handler could not be reported. */
+struct TrapProbe final {
+    const std::uint32_t* word{};
+    std::uint32_t original{};
+    std::uint64_t guest_x9{};
+    std::uint64_t guest_x10{};
+    unsigned traps{};
+    unsigned nested{};
+    unsigned unaligned_sp{};
+    unsigned bad_frame{};
+    unsigned lost_guest{};
+};
+
+TrapProbe trap_probe;
+
+void on_nested_signal(int) {
+    ++trap_probe.nested;
+}
+
+void on_unit_trap(int, siginfo_t*, void* context) {
+    auto& state = static_cast<ucontext_t*>(context)->uc_mcontext->__ss;
+    const std::uintptr_t pc = __darwin_arm_thread_state64_get_pc(state);
+    if (pc != reinterpret_cast<std::uintptr_t>(trap_probe.word))
+        std::_Exit(99); /* a stray `brk` would trap again and again */
+    const std::uintptr_t sp = __darwin_arm_thread_state64_get_sp(state);
+    const std::uintptr_t fp = __darwin_arm_thread_state64_get_fp(state);
+    trap_probe.unaligned_sp += (sp & 15U) != 0;
+    /* The frame is the unit's own (sp == x29), or holds the pair that the
+     * probe spilled just below it: the guest's x9 and x10 are in their
+     * registers or on the stack, never below it. */
+    trap_probe.bad_frame += fp != sp && fp != sp + 16U;
+    if (fp == sp) {
+        trap_probe.lost_guest +=
+            state.__x[9] != trap_probe.guest_x9 || state.__x[10] != trap_probe.guest_x10;
+    } else {
+        const auto* spilled = reinterpret_cast<const std::uint64_t*>(sp);
+        trap_probe.lost_guest +=
+            spilled[0] != trap_probe.guest_x9 || spilled[1] != trap_probe.guest_x10;
+    }
+    /* A handler that ignores the red zone below the interrupted sp. */
+    std::memset(reinterpret_cast<void*>(sp - 128U), 0xa5, 128);
+    write_code_word(trap_probe.word, trap_probe.original);
+    ::raise(SIGUSR1);
+    ++trap_probe.traps;
+}
+
+/* A signal that arrives between any two instructions of a straddling run, in
+ * the unit and in the shared probe, finds the frame record and the guest's
+ * registers where an unwinder and the guest expect them, whether the handler
+ * runs on the interrupted stack or on one of its own, with a handler that
+ * clobbers the 128 bytes below the stack pointer and signals again; and the
+ * run's result is the one an undisturbed run has. */
+void a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alone() {
+    struct sigaction trap_action{};
+    trap_action.sa_sigaction = on_unit_trap;
+    sigemptyset(&trap_action.sa_mask);
+    struct sigaction nested_action{};
+    nested_action.sa_handler = on_nested_signal;
+    sigemptyset(&nested_action.sa_mask);
+    static std::array<std::byte, 128 * 1024> alternate_stack;
+    stack_t alternate{};
+    alternate.ss_sp = alternate_stack.data();
+    alternate.ss_size = alternate_stack.size();
+    stack_t previous_stack{};
+    struct sigaction previous_trap{};
+    struct sigaction previous_nested{};
+    require(::sigaltstack(&alternate, &previous_stack) == 0);
+    require(::sigaction(SIGUSR1, &nested_action, &previous_nested) == 0);
+
+    std::size_t patched_total = 0;
+    std::size_t trapped_total = 0;
+    for (const auto& kind : straddle_kinds) {
+        Fixture fixture;
+        UnitBuilder unit{unit_pc, kind.words.size()};
+        const auto run = install_straddle_run(fixture, unit, kind);
+        /* Every word of the unit, and of the slab's straddle entries and tail. */
+        std::vector<const std::uint32_t*> targets;
+        for (std::size_t word = 0; word < run.words; ++word)
+            targets.push_back(run.code + word);
+        const auto first_entry = v2::thunk_straddle_offset(false, 1);
+        const auto thunk_end = static_cast<std::uint32_t>(v2::thunk_words().size_bytes());
+        require(first_entry != 0 && first_entry < thunk_end);
+        for (auto offset = first_entry; offset < thunk_end; offset += 4)
+            targets.push_back(reinterpret_cast<const std::uint32_t*>(run.thunk + offset));
+        /* The words that are the straddle's: its members' call sequences and
+         * what follows them, the entry of the direction and size, and the
+         * tail all entries share. */
+        std::set<const std::uint32_t*> required;
+        for (auto word = run.first_member; word <= run.last_resume; ++word)
+            required.insert(run.code + word);
+        const auto entry = v2::thunk_straddle_offset(kind.write, kind.pair ? 16U : 8U);
+        for (auto offset = entry; offset < entry + 6 * 4; offset += 4)
+            required.insert(reinterpret_cast<const std::uint32_t*>(run.thunk + offset));
+        for (auto offset = v2::thunk_straddle_offset(true, 32) + 6 * 4; offset < thunk_end;
+            offset += 4)
+            required.insert(reinterpret_cast<const std::uint32_t*>(run.thunk + offset));
+        std::set<const std::uint32_t*> trapped;
+
+        for (const auto scenario : all_straddles) {
+            const auto expected = run_straddle(fixture, run, kind, scenario);
+            require_straddle_result(expected, kind, scenario);
+            for (const bool on_stack : {false, true}) {
+                trap_action.sa_flags = SA_SIGINFO | (on_stack ? SA_ONSTACK : 0);
+                require(::sigaction(SIGTRAP, &trap_action, &previous_trap) == 0);
+                for (const auto* target : targets) {
+                    trap_probe = {};
+                    trap_probe.word = target;
+                    trap_probe.original = *target;
+                    trap_probe.guest_x9 = 0x9999'0000'9999'0009ULL;
+                    trap_probe.guest_x10 = 0xaaaa'0000'aaaa'000aULL;
+                    write_code_word(target, brk_zero);
+                    const auto state = run_straddle(fixture, run, kind, scenario);
+                    if (trap_probe.traps == 0)
+                        write_code_word(target, trap_probe.original);
+                    ++patched_total;
+                    trapped_total += trap_probe.traps;
+                    require(trap_probe.traps <= 1 && trap_probe.nested == trap_probe.traps);
+                    require(trap_probe.unaligned_sp == 0 && trap_probe.bad_frame == 0 &&
+                        trap_probe.lost_guest == 0);
+                    require(*target == trap_probe.original);
+                    require(state == expected);
+                    if (trap_probe.traps != 0)
+                        trapped.insert(target);
+                }
+                require(::sigaction(SIGTRAP, &previous_trap, nullptr) == 0);
+            }
+        }
+        for (const auto* word : required)
+            require(trapped.count(word) == 1);
+    }
+    require(::sigaction(SIGUSR1, &previous_nested, nullptr) == 0);
+    /* A thread that had no stack of its own has none again. */
+    if ((previous_stack.ss_flags & SS_DISABLE) != 0) {
+        stack_t disabled = alternate;
+        disabled.ss_flags = SS_DISABLE;
+        require(::sigaltstack(&disabled, nullptr) == 0);
+    } else {
+        require(::sigaltstack(&previous_stack, nullptr) == 0);
+    }
+    require(trapped_total > 0 && patched_total > trapped_total);
+}
+
+/* A member whose site the table cannot give is a miss of the shared probe
+ * like any other: a number past the table's end (its record is stale in
+ * memory), the number of a stub no install numbered, a table with no records,
+ * and a record with no label to resume at. The member leaves by the slow path
+ * with the guest's x9, x10, SP and flags where they were: for no record, by the
+ * fatal exit, and for a record that does not resume, by the terminal exit,
+ * which runs the member's own instruction. */
+void a_member_the_site_table_cannot_resume_leaves_for_the_slow_path_with_the_guest_intact() {
+    enum class Missing { past_the_end, unnumbered, empty_table, no_resume };
+    for (const auto& kind : straddle_kinds) {
+        for (const auto missing : {Missing::past_the_end, Missing::unnumbered, Missing::empty_table,
+                 Missing::no_resume}) {
+            Fixture fixture;
+            /* One record of another unit, below the numbers of the unit's. */
+            UnitBuilder other{unit_pc + 0x100, 1};
+            lower_access(other, 0xf940'0020U, 0);  // ldr x0, [x1]
+            other.exit(ExitKind::end, 0, unit_pc + 0x104);
+            const auto* other_code = fixture.install(other);
+            record_sites(fixture.context, other, other_code);
+            UnitBuilder unit{unit_pc, kind.words.size()};
+            StraddleUnit run;
+            std::uint64_t first_member = 0;
+            if (missing == Missing::unnumbered) {
+                v2::lower_unit(unit, kind.words);
+                require(unit.ok());
+                const auto raw = v2::install(fixture.arena, unit.words(), unit.fixups());
+                require(raw.status == v2::InstallStatus::installed);
+                run.code = static_cast<const std::uint32_t*>(raw.code);
+                for (const auto& site : unit.sites())
+                    if (!site.run)
+                        require(
+                            stub_number(unit, &site - unit.sites().data()) == v2::unnumbered_site);
+            } else {
+                run = install_straddle_run(fixture, unit, kind);
+                while (unit.sites()[first_member].run)
+                    ++first_member;
+                first_member += 1;  /* the number of the table's first record of the unit */
+            }
+            if (missing == Missing::past_the_end || missing == Missing::empty_table)
+                fixture.context.sites.clear();
+            if (missing == Missing::past_the_end)
+                record_sites(fixture.context, other, other_code);
+            const std::size_t records = missing == Missing::empty_table ? 0U
+                : missing == Missing::no_resume                         ? 1U + unit.sites().size()
+                                                                        : 1U;
+            require(fixture.context.sites.size() == records);
+            if (missing == Missing::no_resume) {
+                const auto* record = fixture.context.sites.find(first_member);
+                require(record != nullptr && record->resume != 0 && !record->run);
+                const_cast<v2::MemSite*>(record)->resume = 0;
+                fixture.context.entries.refill = &refusing_refill;
+                fixture.context.entries.terminal = &recording_terminal;
+            }
+            straddle_reset_memory();
+            const auto pristine = straddle_memory();
+            straddle_fill_tlb(*fixture.tlb, 2);
+            terminal_seen = {};
+            terminal_event = Event::memory_fault;
+            terminal_retired = 0;
+            CpuState cpu = straddle_cpu(kind);
+            const auto outcome = fixture.run(run.code, cpu);
+            if (missing == Missing::no_resume) {
+                require(outcome.event == Event::memory_fault && outcome.retired == 0);
+                require(terminal_seen.calls == 1 && terminal_seen.instruction == kind.words[0]);
+                require(terminal_seen.pc == unit_pc);
+            } else {
+                require(outcome.event == Event::fatal);
+            }
+            const auto guest = straddle_cpu(kind);
+            require(
+                cpu.registers[9] == guest.registers[9] && cpu.registers[10] == guest.registers[10]);
+            require(cpu.sp == guest.sp && cpu.nzcv == guest.nzcv);
+            require(
+                cpu.registers[1] == guest.registers[1] && cpu.registers[3] == guest.registers[3]);
+            /* Nothing was read or written on either page. */
+            require(straddle_memory() == pristine);
+        }
+    }
+}
+
+/* The shared probe is the slab's own. A unit of a later slab calls the entry
+ * of its slab's copy of the thunk, and runs; so do units of a slab the arena
+ * has reset and filled again, with the site table cleared and numbered anew
+ * from a base that is not zero. */
+void a_straddle_in_a_later_slab_or_a_reused_one_calls_its_own_probe() {
+    constexpr std::size_t slab = 16 * 1024;
+    for (const auto& kind : straddle_kinds) {
+        Fixture fixture{4 * slab, slab};
+        const auto entry = v2::thunk_straddle_offset(kind.write, kind.pair ? 16U : 8U);
+        const auto thunk_bytes = v2::thunk_words().size_bytes();
+        const auto lands_in = [&](const StraddleUnit& run, UnitBuilder& unit) {
+            unsigned landed = 0;
+            for (const auto& fixup : unit.fixups().fixups()) {
+                if (!fixup.external || fixup.kind != v2::FixupKind::branch26 ||
+                    fixup.target != entry)
+                    continue;
+                const auto word = unit.words()[fixup.word];
+                const auto displacement =
+                    (static_cast<std::int64_t>(word & 0x03ff'ffffU) << 38 >> 38) * 4;
+                const auto landing =
+                    reinterpret_cast<std::uintptr_t>(run.code) + 4U * fixup.word + displacement;
+                const auto start = reinterpret_cast<std::uintptr_t>(run.thunk);
+                require(landing == start + entry && landing < start + thunk_bytes);
+                ++landed;
+            }
+            require(landed == 2);
+        };
+        const auto check_all = [&](const StraddleUnit& run) {
+            for (const auto scenario : all_straddles) {
+                const auto state = run_straddle(fixture, run, kind, scenario);
+                require_straddle_result(state, kind, scenario);
+            }
+        };
+        UnitBuilder first{unit_pc, kind.words.size()};
+        const auto first_run = install_straddle_run(fixture, first, kind);
+        lands_in(first_run, first);
+        check_all(first_run);
+
+        /* Units with no access fill the first slab, to where the next does
+         * not fit in it. */
+        UnitBuilder probe{unit_pc, kind.words.size()};
+        v2::lower_unit(probe, kind.words);
+        const auto bytes = probe.words().size_bytes();
+        for (;;) {
+            const auto place = fixture.arena.placement(bytes);
+            require(static_cast<bool>(place));
+            if (place.thunk != first_run.thunk)
+                break;
+            UnitBuilder filler{unit_pc, 8};
+            for (unsigned index = 0; index < 7; ++index)
+                filler.emit(add_x0_one);
+            filler.exit(ExitKind::system_call, 7);
+            filler.finish();
+            require(filler.ok());
+            require(v2::install(fixture.arena, filler,
+                        static_cast<std::uint32_t>(fixture.context.sites.size()))
+                        .status == v2::InstallStatus::installed);
+        }
+        UnitBuilder second{unit_pc, kind.words.size()};
+        const auto second_run = install_straddle_run(fixture, second, kind);
+        require(second_run.thunk != first_run.thunk);
+        require(reinterpret_cast<std::uintptr_t>(second_run.code) -
+                reinterpret_cast<std::uintptr_t>(fixture.arena.base()) >=
+            slab);
+        lands_in(second_run, second);
+        /* Both units, from their own slabs, with numbers that are not zero. */
+        check_all(second_run);
+        check_all(first_run);
+
+        /* A reset arena and a cleared table: the unit is numbered from one
+         * record of another unit, and its members are the table's. */
+        fixture.arena.reset();
+        fixture.context.sites.clear();
+        UnitBuilder other{unit_pc + 0x100, 1};
+        lower_access(other, 0xf940'0020U, 0);  // ldr x0, [x1]
+        other.exit(ExitKind::end, 0, unit_pc + 0x104);
+        const auto* other_code = fixture.install(other);
+        record_sites(fixture.context, other, other_code);
+        UnitBuilder third{unit_pc, kind.words.size()};
+        const auto third_run = install_straddle_run(fixture, third, kind);
+        require(fixture.context.sites.size() == 1 + third.sites().size());
+        lands_in(third_run, third);
+        check_all(third_run);
+    }
+}
+
+/* A step runs the unit with the budget of one pass and no chaining, and
+ * counts the instructions it retired: a straddling run that hits, that
+ * refills, or that leaves at its second member for the terminal exit retires
+ * the same as the unit does, the second member's own instruction being the
+ * one that did not. */
+void a_step_through_a_straddling_run_retires_what_it_runs() {
+    for (const auto& kind : straddle_kinds) {
+        Fixture fixture;
+        UnitBuilder unit{unit_pc, kind.words.size()};
+        const auto run = install_straddle_run(fixture, unit, kind);
+        for (const auto scenario : all_straddles) {
+            const auto stepped = run_straddle(fixture, run, kind, scenario, true);
+            require_straddle_result(stepped, kind, scenario);
+            /* Entered with the full budget the unit does the same. */
+            require(stepped == run_straddle(fixture, run, kind, scenario));
+        }
+    }
+}
+
 /* A failed requirement aborts; this names the row that was running. */
 const char* current_row = "";
 
@@ -2535,6 +3149,10 @@ int main(int argc, char** argv) {
     ROW(a_mops_bridge_restores_fp_and_respects_the_link_budget);
     ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
     ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);
+    ROW(a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alone);
+    ROW(a_member_the_site_table_cannot_resume_leaves_for_the_slow_path_with_the_guest_intact);
+    ROW(a_straddle_in_a_later_slab_or_a_reused_one_calls_its_own_probe);
+    ROW(a_step_through_a_straddling_run_retires_what_it_runs);
     if (rows_run == 0) {
         std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
         return 1;
