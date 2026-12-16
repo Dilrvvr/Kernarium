@@ -145,6 +145,17 @@ public class BiometricActivity extends Activity {
         return SystemClock.elapsedRealtime();
     }
 
+    /** `record` under the id of a command that is not the active one (a callback of an earlier prompt). */
+    private JSONObject recordFor(String id, String kind, Object... pairs) {
+        String saved = activeId;
+        activeId = id;
+        try {
+            return record(kind, pairs);
+        } finally {
+            activeId = saved;
+        }
+    }
+
     /** An event of kind `kind` with the given name and value pairs, the command's id and the time since boot. */
     private JSONObject record(String kind, Object... pairs) {
         JSONObject entry = new JSONObject();
@@ -184,6 +195,9 @@ public class BiometricActivity extends Activity {
         Throwable cause = problem.getCause();
         if (cause != null) {
             out.put("cause", cause.getClass().getName());
+            String causeMessage = String.valueOf(cause.getMessage());
+            out.put("causeMessage",
+                    causeMessage.length() > MESSAGE_LIMIT ? causeMessage.substring(0, MESSAGE_LIMIT) : causeMessage);
         }
     }
 
@@ -596,27 +610,27 @@ public class BiometricActivity extends Activity {
         BiometricPrompt.Builder builder = new BiometricPrompt.Builder(this).setTitle("Biometric probe")
                 .setConfirmationRequired(false).setAllowedAuthenticators(allowed);
         if ((allowed & BiometricManager.Authenticators.DEVICE_CREDENTIAL) == 0) {
-            builder.setNegativeButton("Cancel", getMainExecutor(), (dialog, which) -> record("negativeButton"));
+            builder.setNegativeButton("Cancel", getMainExecutor(), (dialog, which) -> recordFor(id, "negativeButton"));
         }
         CancellationSignal signal = new CancellationSignal();
         activeCancel = signal;
         BiometricPrompt.AuthenticationCallback callback = new BiometricPrompt.AuthenticationCallback() {
             @Override public void onAuthenticationError(int errorCode, CharSequence errString) {
                 finishPrompt(id, "error");
-                record("onAuthenticationError", "code", errorCode, "message", String.valueOf(errString));
+                recordFor(id, "onAuthenticationError", "code", errorCode, "message", String.valueOf(errString));
             }
 
             @Override public void onAuthenticationHelp(int helpCode, CharSequence helpString) {
-                record("onAuthenticationHelp", "code", helpCode, "message", String.valueOf(helpString));
+                recordFor(id, "onAuthenticationHelp", "code", helpCode, "message", String.valueOf(helpString));
             }
 
             @Override public void onAuthenticationFailed() {
-                record("onAuthenticationFailed");
+                recordFor(id, "onAuthenticationFailed");
             }
 
             @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                 finishPrompt(id, "succeeded");
-                record("onAuthenticationSucceeded", "cryptoObject", result.getCryptoObject() != null,
+                recordFor(id, "onAuthenticationSucceeded", "cryptoObject", result.getCryptoObject() != null,
                         "authenticationType", result.getAuthenticationType());
                 onSucceeded(id, alias, op, result.getCryptoObject(), store, delay, after);
             }
@@ -632,7 +646,7 @@ public class BiometricActivity extends Activity {
             handler.postDelayed(() -> {
                 if (activeCancel == signal) {
                     signal.cancel();
-                    record("promptCancelled", "afterMs", cancelAfter);
+                    recordFor(id, "promptCancelled", "afterMs", cancelAfter);
                 }
             }, cancelAfter);
         }

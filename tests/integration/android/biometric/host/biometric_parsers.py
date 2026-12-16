@@ -467,6 +467,8 @@ def lookup_blocked(app_service: dict, shell_service: dict) -> str:
 #: itself, which a call that got through gets, is `denied`.
 REFUSED_AT_BINDER = ("transport:DeadObjectException", "transport:SecurityException")
 DENIED_BY_SERVICE = ("denied",)
+#: A call that libbinder refuses in the caller's own process (a system context calling a vendor-stability binder).
+REFUSED_BY_STABILITY = ("transport:IllegalArgumentException",)
 
 
 def calls_all_in(service: dict, words: tuple[str, ...]) -> bool:

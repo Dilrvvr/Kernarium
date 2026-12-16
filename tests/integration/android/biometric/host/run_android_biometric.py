@@ -318,6 +318,9 @@ def run_stage(session: guests.Session, stage: stages.Stage) -> tuple[StageResult
                     f"SIGILL: after {stage.name}: {found_after[0]}",
                     True,
                 )
+        # The next stage starts from a boot of its own: a stage that stopped half way may have cut the link, left a
+        # sheet or a page open, or changed the PIN.
+        session.stop_guest()
     result = StageResult(
         stage.name,
         status,

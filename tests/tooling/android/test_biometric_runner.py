@@ -555,7 +555,11 @@ class Reporting(unittest.TestCase):
 
     def session(self, **fields: object) -> types.SimpleNamespace:
         session = types.SimpleNamespace(
-            guest=None, log_notes=[], boots=[], collect_logs=lambda label: []
+            guest=None,
+            log_notes=[],
+            boots=[],
+            collect_logs=lambda label: [],
+            stop_guest=lambda: None,
         )
         for name, value in fields.items():
             setattr(session, name, value)
@@ -638,6 +642,14 @@ class Reporting(unittest.TestCase):
         _, results = self.run_all([("one", parsers.Failure("x"))], session)
         self.assertIn("SIGILL", results[0].detail)
         self.assertIn("after one", results[0].detail)
+
+    def test_a_stage_that_failed_half_way_leaves_the_next_one_a_fresh_boot(self) -> None:
+        stopped: list[int] = []
+        session = self.session(guest=object(), stop_guest=lambda: stopped.append(1))
+        self.run_all(
+            [("one", parsers.Failure("x")), ("two", lambda checks: checks.ok("c", "d"))], session
+        )
+        self.assertEqual(stopped, [1])
 
     def test_an_unreadable_log_after_a_failed_stage_does_not_hide_the_failure(self) -> None:
         def collect(label):

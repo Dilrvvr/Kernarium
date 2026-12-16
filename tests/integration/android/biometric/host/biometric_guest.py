@@ -457,20 +457,29 @@ class Guest:
         self.sleep_locked()
         self.wake()
 
-    def unlock_with_pin(self, pin: str) -> float:
-        """Brings up the bouncer, types the PIN and waits for the keyguard to go; the seconds from the typing to the
-        keyguard's end (the `input` commands' own start-up is part of it)."""
+    def unlock_with_pin(self, pin: str, attempts: int = 1) -> float:
+        """Brings up the bouncer, types the PIN and waits for the keyguard to go; the seconds from the first typing to
+        the keyguard's end (the `input` commands' own start-up is part of it). A setup step passes `attempts` above one:
+        a bouncer that is still animating drops the typed keys, and the typing is repeated; the seconds then include the
+        wait, so a measurement of the unlock itself keeps the one attempt."""
         state = self.keyguard()
         if state is not None and not state.showing:
             return 0.0
-        self.key("KEYCODE_WAKEUP")
-        self.shell("wm dismiss-keyguard")
-        time.sleep(PIN_SETTLE_SECONDS)
-        started = time.monotonic()
-        self.shell(f"input text {pin}")
-        self.key("KEYCODE_ENTER")
-        self.wait_keyguard(False, 30)
-        return time.monotonic() - started
+        started = 0.0
+        for attempt in range(attempts):
+            self.key("KEYCODE_WAKEUP")
+            self.shell("wm dismiss-keyguard")
+            time.sleep(PIN_SETTLE_SECONDS)
+            started = started or time.monotonic()
+            self.shell(f"input text {pin}")
+            self.key("KEYCODE_ENTER")
+            try:
+                self.wait_keyguard(False, 30 if attempt + 1 == attempts else 15)
+                return time.monotonic() - started
+            except parsers.Failure:
+                if attempt + 1 == attempts:
+                    raise
+        raise AssertionError("no attempt")
 
     def ui(self) -> list[parsers.UiNode]:
         return parsers.parse_ui_dump(
@@ -580,11 +589,13 @@ class ResponderHandle:
         self.log_path = private / "responder-log.jsonl"
         self.log_file = self.log_path.open("a", buffering=1)
         self.responder = responder_module.Responder(sink=self.write_log)
+        self.current = ("match", [])
 
     def write_log(self, entry: dict) -> None:
         self.log_file.write(json.dumps(entry) + "\n")
 
     def scenario(self, default: str = "match", queue: list[str] | None = None) -> None:
+        self.current = (default, list(queue or []))
         self.responder.set_scenario(responder_module.Scenario(default, queue or []))
 
     def connect(self, port: int, seconds: float) -> float:
@@ -850,7 +861,7 @@ class Session:
         if guest.try_shell("locksettings get-disabled").strip() != "true":
             # The probe is not direct-boot aware: a guest that has a credential starts it after the PIN.
             guest.wait_keyguard(True, KEYGUARD_SECONDS)
-            guest.unlock_with_pin(self.options.pin)
+            guest.unlock_with_pin(self.options.pin, attempts=3)
         guest.shell(f"am start -n {PROBE_ACTIVITY}")
         deadline = time.monotonic() + PROBE_SECONDS
         while time.monotonic() < deadline:

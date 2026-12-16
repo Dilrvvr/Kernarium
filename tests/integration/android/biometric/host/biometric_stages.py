@@ -36,7 +36,25 @@ SETTINGS = parsers.SETTINGS_PACKAGE
 FINGERPRINT_ENROLL = "android.settings.FINGERPRINT_ENROLL"
 FINGERPRINT_PAGE = f"{SETTINGS}/{SETTINGS}.Settings$FingerprintSettingsActivity"
 #: The pages' buttons the driver may tap, in English. Cancel, Skip and No thanks are never tapped by the driver.
-ENROL_NEXT = ("I agree", "Agree", "Next", "More", "Start", "Continue", "Get started", "Yes, I'm in")
+ENROL_NEXT = (
+    "I agree",
+    "Agree",
+    "Next",
+    "More",
+    "Scroll down",
+    "Start",
+    "Continue",
+    "Get started",
+    "Yes, I'm in",
+)
+#: BiometricService's log line for an error that the sensor gave a prompt: error 2 is UNABLE_TO_PROCESS.
+UNABLE_TO_PROCESS_ANSWER = re.compile(
+    r"BiometricService: handleOnError\(\) sensorId: \d+, cookie: \d+, error: 2,"
+)
+#: libbinder's refusal of a call from the system's stability context to a vendor-stability binder.
+STABILITY_REFUSAL = re.compile(
+    r"Cannot do a user transaction on a vendor stability binder \(kernarium\.fingerprint\.IFingerprintTokens\)"
+)
 ENROL_DONE = ("Done", "Finish")
 ENROL_CANCEL = ("Cancel", "Stop", "Exit", "Stop setup")
 #: BiometricManager.canAuthenticate results.
@@ -165,14 +183,22 @@ def ensure_unlocked(session: guests.Session) -> None:
     guest = session.g
     state = guest.keyguard()
     if state is not None and state.showing:
-        guest.unlock_with_pin(session.options.pin)
+        guest.unlock_with_pin(session.options.pin, attempts=3)
 
 
 def reauthenticate(session: guests.Session) -> None:
-    """A fresh PIN unlock, so that a timed PIN-bound key is inside its window, and the probe in front again."""
+    """A fresh PIN unlock, so that a timed PIN-bound key is inside its window, and the probe in front again. The
+    responder holds every scan meanwhile (the keyguard asks for one when the screen goes off and a match would
+    open it), and its scenario is restored after."""
     guest = session.g
+    responder = session.responder
+    before = responder.current if responder is not None else None
+    if responder is not None:
+        responder.scenario(default="hold")
     guest.lock()
-    guest.unlock_with_pin(session.options.pin)
+    guest.unlock_with_pin(session.options.pin, attempts=3)
+    if responder is not None and before is not None:
+        responder.scenario(default=before[0], queue=before[1])
     guest.foreground_probe()
 
 
@@ -206,7 +232,10 @@ def make_keys(
 
 
 def key_line(result: dict) -> str:
-    return parsers.key_outcome(result)
+    """One word for the result, and for a failure what the platform said of its cause."""
+    line = parsers.key_outcome(result)
+    cause = result.get("causeMessage")
+    return f"{line} ({cause})" if cause and result.get("outcome") == "failed" else line
 
 
 def enumeration(availability: dict) -> bool | None:
@@ -241,6 +270,7 @@ def drive_settings(
     typed = 0.0
     tapped: list[str] = []
     packages: list[str] = []
+    shown: list[str] = []
     while time.monotonic() < deadline:
         guest.alive()
         if until():
@@ -251,6 +281,7 @@ def drive_settings(
             time.sleep(2)
             continue
         packages = parsers.window_packages(nodes)
+        shown = [node.text[:40] for node in nodes if node.text and node.package == SETTINGS][:6]
         if parsers.pin_entry(nodes) is not None:
             if time.monotonic() - typed > 8:
                 guest.shell(f"input text {session.options.pin}")
@@ -268,12 +299,14 @@ def drive_settings(
         time.sleep(2)
     raise parsers.Failure(
         f"{label} was not reached in {seconds:.0f} s (tapped {', '.join(tapped[-8:]) or 'nothing'}; "
-        f"windows {', '.join(packages) or 'none'})"
+        f"windows {', '.join(packages) or 'none'}; texts {' | '.join(shown) or 'none'})"
     )
 
 
 def start_enrolment(session: guests.Session) -> None:
     guest = session.g
+    # A Settings task that an earlier run left keeps its old enrolling page and the intent only resumes it.
+    guest.try_shell("am force-stop com.android.settings")
     guest.go_home()
     opened = guest.adb_run("shell", f"am start -a {FINGERPRINT_ENROLL}")
     refusal = parsers.start_refusal(opened.stdout)
@@ -924,7 +957,7 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
         f"keyguard {state}, answers {responder.events(mark, 'answer')}",
         control=True,
     )
-    guest.unlock_with_pin(options.pin)
+    guest.unlock_with_pin(options.pin, attempts=3)
     responder.scenario(default="match")
     guest.sleep_locked()
     mark = responder.mark()
@@ -940,7 +973,7 @@ def stage_prompt(session: guests.Session, checks: Checks) -> None:
         )
     except parsers.Failure as failure:
         checks.fail("keyguard-by-scan", f"{failure}; answers {responder.events(mark, 'answer')}")
-        guest.unlock_with_pin(options.pin)
+        guest.unlock_with_pin(options.pin, attempts=3)
     guest.foreground_probe()
 
 
@@ -1129,13 +1162,18 @@ def stage_linkcut(session: guests.Session, checks: Checks) -> None:
     checks.timing("pin unlock, link cut", seconds)
     checks.ok("pin-unlocks", f"the PIN unlocks the keyguard in {seconds_text(seconds)}")
     guest.foreground_probe()
-    quick = guest.prompt("bio-peruse-aes", "encrypt", "biometric", seconds=60)
+    # The sensor answers a request it cannot send at once, with UNABLE_TO_PROCESS, which the platform's sheet shows
+    # and then waits on (the app cancels after a few seconds): the framework's own log carries the answer.
+    errors_before = len(parsers.log_lines_matching(guest.logcat(), UNABLE_TO_PROCESS_ANSWER))
+    started = time.monotonic()
+    quick = guest.prompt("bio-peruse-aes", "encrypt", "biometric", cancel_ms=10000, seconds=60)
     assert isinstance(quick, guests.PromptOutcome)
+    answered = len(parsers.log_lines_matching(guest.logcat(), UNABLE_TO_PROCESS_ANSWER))
     checks.expect(
         "next-request-fails-fast",
-        quick.outcome in ("error", "not-started"),
-        f"a request with no link ends in error {quick.error_code}",
-        f"a request with no link gave {quick.outcome}",
+        answered > errors_before and quick.outcome != "succeeded" and quick.crypto is None,
+        f"a request with no link is answered UNABLE_TO_PROCESS (the prompt ended {seconds_text(time.monotonic() - started)} after its start: {quick.outcome})",
+        f"a request with no link: {answered - errors_before} such answers, prompt {quick.outcome}, crypto {quick.crypto}",
     )
     if options.no_retry_boot:
         checks.block("retry", "--no-retry-boot: the retry after a fresh boot was not made")
@@ -1218,11 +1256,20 @@ def stage_refusals(session: guests.Session, checks: Checks) -> None:
         f"shell uid {shell.get('uid')}, application uid {app.get('uid')}",
         f"uids shell {shell.get('uid')} app {app.get('uid')}",
     )
-    # The shell may find both (shell.te), but only KeyMint's process admits its calls (shell.te: binder_call to
-    # hal_keymint), where the service answers EX_SECURITY; the policy refuses its calls to the sensor at the binder. An
+    # The shell may find both (shell.te); the policy refuses its calls to the sensor at the binder. The tokens
+    # service has vendor stability, so libbinder refuses any call from the shell's or an application's (system)
+    # context before it leaves the process: that refusal says nothing of the service's own caller check, which
+    # only the sensor's (vendor) calls reach, and is told from a failed argument by its line in the log. An
     # application finds neither (a protected service type, and no find rule for the vendor type).
+    stability = bool(parsers.log_lines_matching(guest.logcat(), STABILITY_REFUSAL))
     caller_reading("sensor", shell["sensor"], app["sensor"], checks, parsers.REFUSED_AT_BINDER)
-    caller_reading("tokens", shell["tokens"], app["tokens"], checks, parsers.DENIED_BY_SERVICE)
+    caller_reading(
+        "tokens",
+        shell["tokens"],
+        app["tokens"],
+        checks,
+        parsers.DENIED_BY_SERVICE + (parsers.REFUSED_BY_STABILITY if stability else ()),
+    )
     denials = parsers.selinux_denials(
         guest.logcat(),
         (
