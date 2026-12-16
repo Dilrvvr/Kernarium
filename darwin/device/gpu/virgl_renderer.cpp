@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +41,14 @@ epoxy_resolver_failure_handler_t epoxy_set_resolver_failure_handler(
 
 namespace uml::gpu {
 namespace {
+
+// The device edits the scanout mask of the Virgl2 capset where protocol.hpp
+// says it is.
+static_assert(
+    offsetof(virgl_caps_v2, scanout) == protocol::virgl2CapsetScanoutMaskOffset);
+static_assert(
+    sizeof(virgl_supported_format_mask) == protocol::virglFormatMaskBytes);
+static_assert(protocol::virglFormatR10G10B10A2 == VIRGL_FORMAT_R10G10B10A2_UNORM);
 
 // A renderer fence normally retires in milliseconds. A finite wait prevents a
 // malformed guest command or a lost emulator callback from hanging the whole
