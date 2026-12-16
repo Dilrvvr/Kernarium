@@ -2315,6 +2315,7 @@ class SessionLauncher(unittest.TestCase):
             stream.write("[2026-12-16 10:00:00] BuildPageMenu\nSetOOBEComplete\n")
 
     def test_a_first_start_runs_the_deck_interface_with_its_first_start_pages(self) -> None:
+        self.assertEqual(self.DECK, ["-steamos3", "-steamdeck", "-gamepadui"])
         self.runs = [{"visible_after": 1}]
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"]])
