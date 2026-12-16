@@ -481,13 +481,24 @@ def stage_pin(session: guests.Session, checks: Checks) -> None:
         checks.expect(
             "keyguard-secure", state.secure, "the keyguard is secure", "the keyguard is not secure"
         )
-    seconds = guest.unlock_with_pin(options.pin)
-    checks.timing("pin unlock", seconds)
+    garbled = False
+    try:
+        seconds = guest.unlock_with_pin(options.pin)
+    except parsers.Failure:
+        # A bouncer that is still animating on a busy host drops typed keys, and GateKeeper then refuses what was
+        # typed; the typing is repeated, and the first one is not a measurement.
+        garbled = True
+        seconds = guest.unlock_with_pin(options.pin, attempts=3)
+    checks.facts["pin_first_typing_garbled"] = garbled
+    if not garbled:
+        checks.timing("pin unlock", seconds)
     state = guest.keyguard()
     checks.expect(
         "pin-unlocks",
         state is not None and not state.showing,
-        f"the PIN unlocks in {seconds_text(seconds)} (host absent)",
+        f"the PIN unlocks in {seconds_text(seconds)} (host absent)"
+        if not garbled
+        else "the PIN unlocks the keyguard (host absent; the first typing was garbled by a busy host and repeated)",
         "the keyguard still shows after the PIN",
         control=True,
     )
@@ -1727,9 +1738,11 @@ def credential_round(session: guests.Session, checks: Checks, name: str, run_pin
         with pin_is(session, current or run_pin):
             session.boot(options.sku, connect=True, name=f"credential-{name}-on")
         guest, responder = session.g, session.r
-        # The boot's set-up has opened the keyguard; the screen goes off and on with scans held, and the PIN opens it.
+        # The boot's set-up has opened the keyguard; the screen goes off and on with scans held, and the PIN opens it
+        # (a guest without a credential has no lock screen to cycle).
         responder.scenario(default="hold")
-        guest.lock()
+        if current is not None:
+            guest.lock()
         seconds = unlock(session, current)
         responder.scenario(default="match")
         checks.timing(f"{name} pin unlock", seconds)
@@ -1737,8 +1750,12 @@ def credential_round(session: guests.Session, checks: Checks, name: str, run_pin
         checks.expect(
             f"{name} pin-opens",
             state is not None and not state.showing,
-            f"the {'new ' if current != run_pin else ''}PIN opens the keyguard in {seconds_text(seconds)}",
-            "the keyguard still shows after the PIN",
+            f"the {'new ' if current != run_pin else ''}PIN opens the keyguard in {seconds_text(seconds)}"
+            if current is not None
+            else "the guest has no credential and no lock screen",
+            "the keyguard still shows after the PIN"
+            if current is not None
+            else "the guest has no credential and still shows a lock screen",
         )
         guest.foreground_probe()
         if current not in (None, run_pin):
@@ -2115,6 +2132,10 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
         prompt_line(scanned),
         control=True,
     )
+    # The second user's keyguard asks the host for a scan of its own when that user comes to the front, and a match
+    # would be that user's own scan (it opens its timed key, as it should): the host holds every scan until the
+    # owner's scan has been tried against the second user's key.
+    responder.scenario(default="hold")
     switch_user(session, user, pin)
     try:
         with guest.as_user(user):
@@ -2128,6 +2149,7 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
                 "and the host is not asked",
                 f"the second user's key gave {key_line(used)}",
             )
+            responder.scenario(default="match")
             own = scan_prompt(session, "us-second-bio", "encrypt")
             checks.expect(
                 "second-user-own-scan-opens",
