@@ -288,8 +288,9 @@ sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata.
 OFF or ON (an auto-flash or always-flash mode decides the flash itself) and
 reports a continuous focus mode as passive scanning or focused, never as an
 active scan, and as locked (at once in video mode) only while its trigger holds
-one; the torch an open's requests lit goes out when the open ends, one the quick
-setting lit stays on. `camera_plan.hpp` lists no colour correction mode,
+one; the torch is out when an open ends (the camera HAL's contract), and the quick
+setting's torch stays on only while no application has the flash camera open.
+`camera_plan.hpp` lists no colour correction mode,
 transform or gains, since the host has no colour matrix (AWB mode OFF stays
 offered, so an application that looks for the gains key does not find manual
 white balance although the mode is there). An
