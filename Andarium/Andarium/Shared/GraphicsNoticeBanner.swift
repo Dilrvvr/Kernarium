@@ -71,8 +71,10 @@ struct SessionNoticesOverlay: View {
         let showing = denial != nil || model.graphicsNotice.isShowing || model.edgesNoticeShowing
             || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
             || model.locationBanner != nil || model.locationConfirmationShowing || model.clipboardNotice != nil
-            || model.clipboardOffer != nil
+            || model.clipboardOffer != nil || FaceIDPromptSlot.showing(model)
         VStack(spacing: StatsPlacement.noticeGap) {
+            // Android's sensor asks, or a scan could not be answered: first, over everything else.
+            FaceIDPromptSlot()
             // The Paste card neither moves nor fades while it can be tapped: iOS asks the person for permission
             // when a tap lands on a control that does. So it is above the column, where no later notice pushes it
             // and no scroll view clips it, it comes and goes with no transition, and it draws over a notice that
@@ -97,6 +99,8 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
         .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
         .animation(.easeInOut(duration: 0.2), value: model.clipboardNotice)
+        .animation(.easeInOut(duration: 0.25), value: model.faceID.request?.id)
+        .animation(.easeInOut(duration: 0.25), value: model.faceID.failure)
         .animation(.easeInOut(duration: 0.2), value: opening)
         .animation(.easeInOut(duration: 0.2), value: failure)
         // The thermal notice's words ask before the frame rate limit goes. The

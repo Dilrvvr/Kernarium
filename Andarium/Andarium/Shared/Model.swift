@@ -1159,6 +1159,13 @@ final class AppModel {
     var rootAvailable = false
     /// The alert that asks before root is turned on is up (`Model+Root.swift`).
     var rootWarningShowing = false
+    /// Face ID in Android: the switch, a request of Android's sensor on screen
+    /// and what a failed scan says (`FaceID.swift`).
+    var faceID = FaceIDState()
+    @ObservationIgnored var faceIDRequestNumber = 0
+    @ObservationIgnored var faceIDFailureExpiry: Task<Void, Never>?
+    /// What asks iOS when the person taps; a preview gives its own.
+    @ObservationIgnored var faceIDChecker: any FaceIDChecking = SystemFaceIDCheck()
     /// The release this copy carries turns the host's safe-mode argument into
     /// Android's safe mode (`ReleaseBootOptions`): Home offers "Start in safe
     /// mode" only then. The device application reads it from the staged

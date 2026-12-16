@@ -103,6 +103,40 @@
         }
       }
     },
+    "NSFaceIDUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium uses Face ID only when you turn on Face ID in Android, so that apps in the virtual machine can check it's you."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo usa Face ID cuando activas Face ID en Android, para que las apps de la máquina virtual puedan comprobar que eres tú."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumは、AndroidでFace IDをオンにしたときだけFace IDを使用し、仮想マシン内のアプリが本人であることを確認できるようにします。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有在你于Android中开启面容ID时，Andarium才会使用面容ID，以供虚拟机中的应用确认是你本人。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有在你於Android中開啟Face ID時，Andarium才會使用Face ID，以供虛擬機器中的應用程式確認是你本人。"
+          }
+        }
+      }
+    },
     "NSLocalNetworkUsageDescription" : {
       "localizations" : {
         "en" : {
