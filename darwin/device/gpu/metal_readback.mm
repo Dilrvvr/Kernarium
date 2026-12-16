@@ -46,6 +46,8 @@ struct ReadbackRequest {
     std::optional<ScanoutSampling> sampling;
     std::uint32_t generation {};
     ReadbackSource source {};
+    /* What the scanout's description says the pixels are. */
+    FrameColour colour {FrameColour::srgb};
 
     [[nodiscard]] ReadbackTarget target() const noexcept
     {
@@ -64,6 +66,7 @@ struct ReadbackCopy {
     ReadbackTarget target;
     std::uint32_t generation {};
     ReadbackSource source {};
+    FrameColour colour {FrameColour::srgb};
     bool complete {};
 };
 
@@ -89,7 +92,7 @@ void coverView(ReadbackRequest& request) noexcept
  * texture holds the whole newest image, so reading the union of both damages
  * from it shows everything the replaced request would have. A different view
  * or target has no common damage, so the newer request reads its whole
- * view. */
+ * view. (A different colour is placeLocked's, which sees it first.) */
 void absorb(ReadbackRequest& next, const ReadbackRequest& replaced) noexcept
 {
     if (next.viewX != replaced.viewX || next.viewY != replaced.viewY ||
@@ -282,6 +285,7 @@ struct MetalReadbackState final :
             .placement = placement,
             .epoch = target.epoch,
             .sampling = sampling,
+            .colour = frameColour(scanout.description),
         };
     }
 
@@ -349,6 +353,7 @@ struct MetalReadbackState final :
                     .target = request.target(),
                     .generation = request.generation,
                     .source = request.source,
+                    .colour = request.colour,
                     .complete = coversView(request),
                 };
                 id<MTLRenderPipelineState> pipeline;
@@ -511,6 +516,7 @@ struct MetalReadbackState final :
                         .target = copy.target,
                         .generation = copy.generation,
                         .complete = copy.complete,
+                        .colour = copy.colour,
                     });
                     if (guest) {
                         (published ? presentedFrames : droppedFrames)
@@ -565,14 +571,18 @@ struct MetalReadbackState final :
         }
     }
 
-    /* A request for a target other than the previous request's reads its
-     * whole view: the framebuffer holds nothing of this target's image
-     * outside the damage. */
+    /* A request for a target other than the previous request's, or of other
+     * colour, reads its whole view: the framebuffer holds nothing of this
+     * target's image outside the damage, and a colour class that changed has
+     * left the rest of it in the old one. */
     void placeLocked(ReadbackRequest& request) noexcept
     {
-        if (coverNext || (lastTarget && *lastTarget != request.target()))
+        if (coverNext || (lastTarget && *lastTarget != request.target()) ||
+            (lastColour && *lastColour != request.colour)) {
             coverView(request);
+        }
         lastTarget = request.target();
+        lastColour = request.colour;
         coverNext = false;
     }
 
@@ -821,6 +831,7 @@ struct MetalReadbackState final :
     /* The whole view of the newest scanout nobody read back. */
     std::optional<ReadbackRequest> latest;
     std::optional<ReadbackTarget> lastTarget;
+    std::optional<FrameColour> lastColour;
     bool coverNext {};
     bool running {true};
     bool inFlight {};

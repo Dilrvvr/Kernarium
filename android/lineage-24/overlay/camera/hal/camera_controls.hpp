@@ -264,14 +264,18 @@ public:
 
         if (limits_.flags & abi::feature::zoom) value(writes, abi::cid::zoom_q16, zoom_of(request.zoom_ratio));
 
-        // Flash: a torch lights the lens at once, a single flash is for the still.
+        // Flash: a torch lights the lens at once, a single flash is for the still. The request's flash mode counts only
+        // when the AE mode leaves the flash to it (OFF or ON): under an auto-flash or always-flash AE mode the AE mode
+        // decides and the flash mode is ignored, so a torch the application asks for there is not lit.
+        const bool flash_mode_counts = request.ae_mode == android_value::ae_off || request.ae_mode == android_value::ae_on;
         if (limits_.flags & abi::feature::torch)
             value(writes, abi::cid::flash_led_mode,
-                  request.flash_mode == android_value::flash_torch ? abi::v4l2_value::flash_led_torch
-                                                                   : abi::v4l2_value::flash_led_off);
+                  flash_mode_counts && request.flash_mode == android_value::flash_torch ? abi::v4l2_value::flash_led_torch
+                                                                                        : abi::v4l2_value::flash_led_off);
         if (limits_.flags & abi::feature::flash) {
             std::int64_t still = 0;
-            if (request.flash_mode == android_value::flash_single || request.ae_mode == android_value::ae_on_always_flash)
+            if (request.ae_mode == android_value::ae_on_always_flash ||
+                (flash_mode_counts && request.flash_mode == android_value::flash_single))
                 still = 2;
             else if (request.ae_mode == android_value::ae_on_auto_flash)
                 still = 1;
@@ -318,6 +322,10 @@ public:
     // A scan the request asked for (AF mode auto or macro, a trigger) is under way
     // or done, and no cancel or mode change has ended it.
     [[nodiscard]] bool af_engaged() const noexcept { return af_engaged_; }
+
+    // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
+    // time a continuous mode reports a locked state.
+    [[nodiscard]] bool focus_locked() const noexcept { return focus_locked_; }
 
     // The host takes exposure times and sensitivities from 1 up (its ranges, not
     // below the description's minimum), and the HAL's range may be wider.
@@ -403,9 +411,35 @@ struct ResultValues {
     float aperture = 0.0f;
     float focal_length_mm = 0.0f;
     float zoom_ratio = 1.0f;
-    std::array<float, 4> wb_gains = {1.0f, 1.0f, 1.0f, 1.0f};
     std::uint32_t flash_state = 0;
 };
+
+// The state a continuous focus mode (video or picture) reports for the host's, which says ACTIVE_SCAN for a scan and a lock
+// for the lens the host locked: Android's state table for the continuous modes has no ACTIVE_SCAN (a scan is a PASSIVE_SCAN
+// whether or not a trigger is waiting for it), and a lock only while the HAL's trigger holds one (`locked`): the host's lens
+// stays locked for some frames after a cancel, and the modes then say passive focus. While the trigger holds a lock the
+// state is a locked one: CONTINUOUS_VIDEO locks at once (the lens, scanning or not, is locked where it is, and a scan that
+// had not found focus is NOT_FOCUSED_LOCKED); CONTINUOUS_PICTURE locks at once for a focus found or lost, and a scan under
+// way says PASSIVE_SCAN until it ends. A mode that had no state yet (INACTIVE) locks as unfocused.
+[[nodiscard]] constexpr std::uint32_t continuous_af_state(std::uint32_t host, bool locked, bool video) noexcept
+{
+    using namespace android_value;
+    if (!locked) {
+        switch (host) {
+        case af_state_focused_locked: return af_state_passive_focused;
+        case af_state_not_focused_locked: return af_state_passive_unfocused;
+        case af_state_active_scan: return af_state_passive_scan;
+        default: return host;
+        }
+    }
+    switch (host) {
+    case af_state_passive_focused:
+    case af_state_focused_locked: return af_state_focused_locked;
+    case af_state_passive_scan:
+    case af_state_active_scan: return video ? af_state_not_focused_locked : af_state_passive_scan;
+    default: return af_state_not_focused_locked;
+    }
+}
 
 // The request's AE precapture trigger reports PRECAPTURE for the exposure it
 // arrives with, and the host's own state after it (iOS meters while it takes a
@@ -413,9 +447,9 @@ struct ResultValues {
 // inactive when focus is off; in the scanning modes (auto, macro) it is inactive
 // until a trigger and after a cancel or a change of mode (`af_engaged`), ACTIVE_SCAN
 // for the request that triggers, and the host's state after that; in the continuous
-// modes it is the host's state.
+// modes it is the host's state as continuous_af_state() puts it.
 inline ResultValues result_of(const abi::Meta& meta, const Request& request, bool flash_available,
-                              bool af_engaged) noexcept
+                              bool af_engaged, bool focus_locked) noexcept
 {
     ResultValues result;
     result.ae_state = request.ae_precapture_trigger == android_value::ae_trigger_start
@@ -430,6 +464,9 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
             result.af_state = android_value::af_state_active_scan;
         else if (!af_engaged)
             result.af_state = android_value::af_state_inactive;
+    } else {
+        // A continuous mode (video or picture): no scan of it is an ACTIVE_SCAN, and a lock is the HAL's.
+        result.af_state = continuous_af_state(meta.af_state, focus_locked, request.af_mode == android_value::af_continuous_video);
     }
     result.awb_state = request.awb_mode == android_value::awb_off ? android_value::awb_state_inactive : meta.awb_state;
     result.exposure_ns = std::int64_t(meta.exposure_ns);
@@ -439,8 +476,6 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
     result.aperture = float(meta.aperture_x100) / 100.0f;
     result.focal_length_mm = float(meta.focal_length_um) / 1000.0f;
     result.zoom_ratio = meta.zoom_ratio_q16 ? from_q16(meta.zoom_ratio_q16) : 1.0f;
-    const float red = from_q16(meta.wb_gain_q16[0]), green = from_q16(meta.wb_gain_q16[1]), blue = from_q16(meta.wb_gain_q16[2]);
-    result.wb_gains = {red, green, green, blue};
     result.flash_state = flash_available ? (meta.flash_state != 0 ? meta.flash_state : android_value::flash_state_ready)
                                          : android_value::flash_state_unavailable;
     return result;

@@ -376,6 +376,7 @@ extension AppModel {
     }
 
     private func present(_ card: ScreenReaderSession.Card, in reader: ScreenReaderSession) {
+        displayCovered()
         reader.card = card
         reader.cardFailure = nil
         if card == .unavailable { reader.toldMissing = true }
@@ -430,7 +431,16 @@ extension AppModel {
     /// for the sentence: VoiceOver does not speak it.
     func announceRunStart(_ phase: Phase) {
         VoiceOver.screenChanged()
-        guard let words = RootView.spoken(phase), voiceOverRunning() else { return }
+        guard let words = RootView.spoken(phase, keyBar: keyBarApplies), voiceOverRunning() else { return }
+        holdForRunSentence(words)
+    }
+
+    /// Says one of the run's two sentences (the run's start, and the key bar's coming up in a run under
+    /// way) at high priority and holds back what would cut it: the card that asks about Android's screen
+    /// reader, the news that it is on, Android's alert, and the display's focus, until the sentence's
+    /// end is reported or `runStartBound` passes. Each sentence has its own hold; a later one replaces
+    /// an earlier one's.
+    func holdForRunSentence(_ words: String) {
         let current = session
         let reader = current.reader
         reader.runStartGeneration += 1
@@ -452,14 +462,28 @@ extension AppModel {
         }
     }
 
-    /// Whether VoiceOver's focus may go to the display's direct-touch element:
-    /// the run shows it with nothing over it, and the sentence of the run's
-    /// start has been spoken.
-    var displayMayTakeFocus: Bool {
+    /// The run shows Android's screen with nothing over it (Settings' sheet counts until it starts to go),
+    /// and the sentence of the run's start has been spoken: the display's direct-touch element is where
+    /// VoiceOver's focus goes as it appears or as the cover goes.
+    var displayUncovered: Bool {
         guard case .running = phase else { return false }
         let reader = session.reader
-        return !reader.runStartAnnouncing && reader.card == nil && reader.settingsOpen == 0
+        return !reader.runStartAnnouncing && reader.card == nil && !sessionSettingsOpen
             && busy == nil && sheet == nil && spacePause == nil && alert == nil
+    }
+
+    /// Whether VoiceOver's focus may go to the display's direct-touch element: the display is uncovered
+    /// and the focus is not being taken to the bar's Settings key (`KeyBarFocusReturn`).
+    var displayMayTakeFocus: Bool { displayUncovered && !session.reader.focusKeptOnKeyBar }
+
+    /// VoiceOver turned off: nothing is being spoken, so nothing waits for it.
+    func endRunSentenceHold() {
+        let reader = session.reader
+        reader.runStartGeneration += 1
+        if reader.runStartAnnouncing {
+            reader.runStartAnnouncing = false
+            evaluateScreenReaderCard()
+        }
     }
 
     /// What VoiceOver is told of its own accord (`announcer` is a test's). At
@@ -499,6 +523,7 @@ extension AppModel {
     func settingsOpened() -> ScreenReaderSession {
         let reader = session.reader
         reader.settingsOpen += 1
+        displayCovered()
         return reader
     }
 

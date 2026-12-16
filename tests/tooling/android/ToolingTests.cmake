@@ -669,6 +669,41 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The fingerprint sensor's host-side codec without a guest: the guest's golden frames
+# and C++ constants against what the codec produces and refuses, and the contract's
+# rules for frames, streams and the order of a link.
+uml_add_tooling_test(
+    NAME android17-biometric-wire
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_wire.py
+    LABELS android
+    TIMEOUT 60
+)
+
+# The fingerprint proof's phone stand-in without a guest: the handshake, the tag a
+# match returns and an AUTH must carry, the scenario's queue and default (a default of
+# hold stops the sensor's retry), a held request and its CANCEL, the faults it must
+# survive and the log (no nonce, tag or secret).
+uml_add_tooling_test(
+    NAME android17-biometric-responder
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_responder.py
+    LABELS android
+    TIMEOUT 120
+)
+
+# The fingerprint proof's runner without a guest: its parsers, the verdict rules, the
+# reading of the caller probe, how stages are reported and the exit status (an
+# illegal instruction fails the run), the launcher command, the responder handle and
+# the commands it sends against the probe application's source.
+uml_add_tooling_test(
+    NAME android17-biometric-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_runner.py
+    LABELS android
+    TIMEOUT 120
+)
+
 # The text-message runner without a guest: its frames and requests against the
 # golden file, the record file it writes, its readers of the guest's logs and
 # dumps, its judgements of a round of rows, its host and adb-server client
@@ -806,12 +841,17 @@ uml_add_tooling_test(
 
 # The Android CTS campaign without a guest: its tracked module and known-failure lists, the
 # planner and shards, tradefed's arguments, the resume of a campaign folder, the followup jobs,
-# the verdict, the device worker against a stand-in device, and the aapt stand-in.
-uml_add_tooling_test(
-    NAME android17-cts-campaign
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
-        --source-root ${PROJECT_SOURCE_DIR}
-    LABELS android;cts
-    TIMEOUT 180
-)
+# the verdict, the device worker against a stand-in device, and the aapt stand-in. The device
+# worker's waits are real, so the tests run in three shares that each take a third of the time.
+set(_uml_cts_campaign_shares 3)
+foreach(_uml_cts_campaign_share RANGE 1 ${_uml_cts_campaign_shares})
+    uml_add_tooling_test(
+        NAME android17-cts-campaign-${_uml_cts_campaign_share}
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
+            --source-root ${PROJECT_SOURCE_DIR}
+            --part ${_uml_cts_campaign_share}/${_uml_cts_campaign_shares}
+        LABELS android;cts
+        TIMEOUT 180
+    )
+endforeach()

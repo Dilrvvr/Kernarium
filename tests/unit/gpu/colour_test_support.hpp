@@ -60,6 +60,9 @@ public:
          * direct frame carried. */
         FrameDescription held;
         FrameDescription carried;
+        /* The description the device asked the display about (whether it
+         * needs the frame whole) right before it read this frame. */
+        FrameDescription asked;
     };
     std::vector<Frame> frames;
     std::vector<std::string> lines;
@@ -106,7 +109,8 @@ public:
         const FrameDescription& description) override
     {
         held_ = description;
-        frames.push_back({.direct = false, .held = held_, .carried = {}});
+        frames.push_back(
+            {.direct = false, .held = held_, .carried = {}, .asked = asked_});
     }
     [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t) const override
     {
@@ -212,6 +216,12 @@ public:
     {
         return false;
     }
+    [[nodiscard]] bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept override
+    {
+        asked_ = next;
+        return false;
+    }
     void recordCpuFallbackFrame() noexcept override {}
     [[nodiscard]] int createFenceAndWait(std::uint32_t, std::uint32_t,
         std::uint64_t, const std::atomic_bool*) noexcept override
@@ -261,6 +271,7 @@ public:
 
 private:
     FrameDescription held_;
+    mutable FrameDescription asked_;
     int textureStorage_ {};
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>
         textureSizes_;

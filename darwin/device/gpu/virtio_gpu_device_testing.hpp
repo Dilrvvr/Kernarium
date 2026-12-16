@@ -178,6 +178,12 @@ public:
     [[nodiscard]] virtual PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept = 0;
     [[nodiscard]] virtual bool needsFullCpuFallback() const noexcept = 0;
+    [[nodiscard]] virtual bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept
+    {
+        (void)next;
+        return needsFullCpuFallback();
+    }
     virtual void recordCpuFallbackFrame() noexcept = 0;
     [[nodiscard]] virtual int createFenceAndWait(
         std::uint32_t contextId,

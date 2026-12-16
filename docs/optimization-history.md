@@ -596,20 +596,8 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Enable high-resolution timers on the mainline kernels | Accepted; Android already had them. One-millisecond sleeps became twice as accurate with host CPU neutral; the 100 Hz tick policy, not timer resolution, bounds host wakeups. |
 | Skip the idle exit's IPI pipe drain when the wait found the pipe empty | Accepted in narrow form. Skipping the drain when the wait reports the pipe unreadable removes an unnecessary `poll()`, while keeping the drain when a pending vector exists avoids leaving a stale byte that immediately wakes the next wait. |
 | Wait for idle with one `kevent()` per virtual CPU | Accepted. Folding the critical one-shot deadline timer into the idle `kevent()` (with CPU0's notification wake moved to a user event) replaced multi-call `pselect()` setup/teardown while preserving non-coalesced wake deadlines. |
-
-Reading the continuous Mach clock was expected to reduce timer-poll cost.
-Rejected after the cheaper read sped up signal and copy workloads while
-slowing a tight syscall loop on the JIT. That loss was G302's shared
-lifecycle lock, which the faster path reached more often. Compare
-whole-workload latency on both engines, including the slowest worker, when
-changing a hot clock read.
-
-Skipping timer-poll clock reads while a deadline was distant was expected
-to speed up syscall-heavy workloads. Rejected after the gate cut clock
-reads and sped up signal delivery and large cross-process reads but missed
-the required improvement on the tight syscall loop. Its multi-vCPU loss
-was also G302's lock. Measure syscall latency on both engines and at
-multiple vCPU counts when reducing work at a checkpoint.
+| Read the continuous Mach clock for the timer poll | Carried for the poll, the idle wait and IRQ dispatch only. The earlier form also served the guest's clocksource and scheduler clock; the guest has no NTP, so its time then ran at the host's unadjusted rate and drifted from the host's. A rate-unadjusted clock may drive only values the guest hands over as delays and compares with that same clock. At four vCPUs on both engines it made the syscall, signal, cross-process read and file rows 5 to 11 percent faster where it decided, no row slower, with timer latency inside the one-millisecond bound. The first measured loss, on a tight syscall loop, was G302's shared lifecycle lock; compare whole-workload latency on both engines, including the slowest vCPU, when changing a hot clock read. |
+| Skip timer-poll clock reads while a deadline is distant | Not carried. On top of the new clock it made the syscall-bound rows another 1 to 4 percent faster and the JIT's memory row 9 percent faster, no row slower, and timer latency under a compute-bound guest stayed inside the bound at four vCPUs on both engines; one vCPU on the gadget engine could not be measured, because the Android root setup there outlasts the harness. A count of skipped checkpoints still bounds no time: a dispatch of a product without a JIT runs tens of thousands of instructions between checkpoints, so the skips can pass a deadline by far more than the gate's millisecond, and the four-vCPU probe did not show it. A skip bounded by elapsed time is the form to try. Judge a skip by the time it can add, and measure compute-bound guests on both engines at one and several vCPUs. |
 
 ## Kernel frame pointers
 
@@ -1018,6 +1006,7 @@ Single-core Geekbench 5 armv7 gadget runs compared against the native armv7/aarc
 | G248 | Run a conditional VMOV between VFP registers as a select | Accepted, small. A conditional VMOV of D registers went behind a skip like any other conditional instruction; FCSEL copies the bits without raising anything, so the select needs no environment. |
 | G249 | Let an A32 block hold all 64 instructions | Accepted, small. The translator stopped every block five instructions short of its window so a started IT block could complete, which only T32 needs; an A32 block holds 64, a bound (`a32::block_limit`) that gadget words carrying a position may rely on. |
 | G250 | Fuse the dependent VMUL and VADD chains of Gaussian Blur and Machine Learning | Not built. The quad-register VMUL and VADD gadgets are over a third of Gaussian Blur's samples and each reloads the register the one before stored; a pair gadget saves a dispatch and a reload but needs one per pairing of operations and shapes. |
+| G304 | Run the one VMUL.F32 and VADD.F32 pair of Gaussian Blur's inner loop as one gadget | Accepted, small. G250 saw a gadget per pairing and shape; this one is two exact words (`VMUL.F32 q15,q15,q11` then `VADD.F32 q14,q14,q15`) that the builder turns into one gadget, which hands the product to the add's own range guard in a register so the add still picks its own floating-point environment. Gaussian Blur gained about half a percent and a 32-bit app's cold start stayed level; the pair is about 1.4 in 100 vector operations there and absent from Machine Learning. A recognised pair pays only as often as it occurs. |
 
 ## AArch32 gadget stream size
 

@@ -114,18 +114,41 @@ final class SessionState {
     /// itself reaches the guest and closes them. Setting it is the keys
     /// reporting a side.
     var keysEdge: KeysEdge? {
-        get { keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
+        get { keyBarShowing ? .bottom : keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
         set {
             keysOnAnEdge = newValue != nil
             if let newValue { keysSide = newValue }
         }
     }
+    /// The key bar is up under Android's screen, in place of the side keys
+    /// (`AppModel.keyBarShown`); then the way back names it.
+    var keyBarShowing = false
     /// Android's screen reader in this session: what Android last said of it,
     /// a change under way and the card that asks about it.
     let reader = ScreenReaderSession()
     /// The text message being written in the bar over Android, and how the
     /// last send went. It lasts for this run.
     let textMessage = TextMessageState()
+    /// What the run keeps of the key bar: its space, once VoiceOver has run in it
+    /// (`AppModel+KeyBar.swift`).
+    var keyBarRun = KeyBarRun()
+    /// The key bar's Volume channel; made as the bar first shows (from a view's body, so not
+    /// observed), ended with the run.
+    @ObservationIgnored var keyBarVolume: KeyBarVolume?
+    /// The navigation exchange under way for the bar.
+    @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
+    /// How many times the bar's focus state was asked to take VoiceOver's focus to its Settings key, as
+    /// Settings closed over it, where no element of the key was known to ask for (`AppModel.settingsDismissed`).
+    var keyBarSettingsFocusRequests = 0
+    /// The sentence that says what the keys are now, which the bar's coming up in this run owes the person,
+    /// held while an alert is up (`AppModel.followVoiceOver`).
+    @ObservationIgnored var keyBarSentenceWaiting: String?
+    /// The Settings key's element, as VoiceOver's notice of the person's landing on it named it, which the
+    /// request to take the focus back to it posts (`AppModel.voiceOverLanded`).
+    @ObservationIgnored weak var keyBarSettingsKey: AnyObject?
+    /// VoiceOver's focus is on the Volume key, by its own notice of where it landed or by an adjustment
+    /// made there: a level read as it landed is said only meanwhile.
+    @ObservationIgnored var keyBarFocusOnVolume = false
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -229,7 +252,10 @@ final class AppModel {
         }
     }
     var sheet: SheetKind? {
-        didSet { if oldValue == nil, sheet != nil, refusesSheets { sheet = nil } }
+        didSet {
+            if sheet != nil { displayCovered() }
+            if oldValue == nil, sheet != nil, refusesSheets { sheet = nil }
+        }
     }
     var startBlocked = false
     /// Erase guest is asking to be confirmed.
@@ -494,7 +520,7 @@ final class AppModel {
         guard let screen else { return nil }
         return GuestEdges.need(
             for: screen, bottomDeferred: bottomDeferred, area: option, pixelsPerPoint: pixelsPerPoint,
-            previous: previous)
+            previous: previous, keyBar: keyBarGivesRoom)
     }
 
     /// What this scene needs of Android, which the runtime states to it; nil with a
@@ -548,6 +574,14 @@ final class AppModel {
     /// scene's safe area.
     var guestArea: CGRect? {
         if let plan = sessionPlan { return plan.guest }
+        let area = guestAreaBeforeKeyBar
+        // The key bar's room comes off whichever area the rule gave, the safe area
+        // included, which the scene's layout then no longer places by itself.
+        guard keyBarGivesRoom, let screen else { return area }
+        return KeyBar.guest(area ?? screen.safeArea, safeArea: screen.safeArea, pad: screen.device == .pad)
+    }
+
+    private var guestAreaBeforeKeyBar: CGRect? {
         guard let screen, screen.fillsScreen else { return nil }
         switch guestAreaKind {
         case .safe: return nil
@@ -739,7 +773,7 @@ final class AppModel {
         guard option != areaInForce else { return displayPoints }
         if let size = statedGuestSize(for: option) { return size }
         // Option 1 on a display that does not fold, which nothing states: the session's safe area.
-        if option == .safeArea, let screen, screen.fillsScreen { return screen.safeArea.size }
+        if option == .safeArea, let screen, screen.fillsScreen { return sizeLessKeyBar(screen.safeArea.size) }
         return displayPoints
     }
 
@@ -968,7 +1002,10 @@ final class AppModel {
     }
     /// A long task the screens wait for.
     var busy: BusyState? {
-        didSet { if busy == nil { busyOverSheet = false } }
+        didSet {
+            if busy != nil { displayCovered() }
+            if busy == nil { busyOverSheet = false }
+        }
     }
     /// A sheet that stands over the screens draws the overlay of the task under
     /// way itself, and the screens do not: set for the task a sheet starts,
@@ -1025,6 +1062,7 @@ final class AppModel {
     var spacePause: SpacePause? {
         // The pause for space that held a request to open an Android app is over.
         didSet {
+            if spacePause != nil { displayCovered() }
             if oldValue != nil, spacePause == nil { androidAppsHoldEnded(.space) }
             if oldValue == nil, spacePause != nil { androidAppsSpacePaused() }
         }
@@ -1035,17 +1073,26 @@ final class AppModel {
     var alert: AppAlert? {
         get { alerts.first }
         set {
-            guard let newValue else { return alerts = [] }
+            guard let newValue else {
+                alerts = []
+                return alertsAnswered()
+            }
             guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
             alerts.append(newValue)
+            displayCovered()
             if alerts.count == 1, !alertWaits { closeSheets() }
         }
     }
     private var alerts: [AppAlert] = []
     /// The answer to `alert`: only the one that was on screen goes.
     func answerAlert(_ id: AppAlert.ID) {
-        if alerts.first?.id == id { alerts.removeFirst() }
+        guard alerts.first?.id == id else { return }
+        alerts.removeFirst()
+        if alerts.isEmpty { alertsAnswered() }
     }
+    /// The root does not offer the alert yet: it waits behind what `alertWaits` names, and behind a sentence of the run
+    /// that VoiceOver is still speaking, whose end its own title would cut.
+    var alertOfferWaits: Bool { alertWaits || session.reader.runStartAnnouncing }
     /// The alert is not offered yet, and closes nothing: a Send feedback sheet
     /// is open, with a draft and perhaps something of its own over it, or the
     /// share sheet of a bug report, whose closing deletes the report.
@@ -1228,7 +1275,14 @@ final class AppModel {
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false {
-        didSet { if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false } }
+        didSet {
+            if !oldValue, sessionSettingsOpen, refusesSheets { sessionSettingsOpen = false }
+            if sessionSettingsOpen, !oldValue {
+                displayCovered()
+            } else if oldValue, !sessionSettingsOpen {
+                settingsClosing()
+            }
+        }
     }
     /// The share sheet of a bug report is up over the session.
     var shareSheetUp = false
@@ -1380,6 +1434,13 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// Moves VoiceOver's focus to an element it has focused before; a test collects the asks.
+    @ObservationIgnored var settingsKeyFocuser: @MainActor (AnyObject) -> Void = {
+        UIAccessibility.post(notification: .layoutChanged, argument: $0)
+    }
+    /// VoiceOver's state as the root last read it, which views and the guest's area
+    /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
+    var voiceOverIsOn = false
     /// Whether Switch Control is running; a test answers for it.
     @ObservationIgnored var switchControlRunning: @MainActor () -> Bool = { UIAccessibility.isSwitchControlRunning }
     /// What VoiceOver is told of its own accord; a test collects it.
@@ -1401,6 +1462,11 @@ final class AppModel {
     /// The preview's mock guest screen reader, where no runtime is behind the
     /// screens; nil in the application.
     @ObservationIgnored var screenReaderStandIn: (any ScreenReaderStandIn)?
+    /// The preview's mock guest shell, which the key bar's Volume and the gesture navigation
+    /// run through where no runtime is behind the screens; nil in the application.
+    @ObservationIgnored var guestShellStandIn: (any GuestShell)?
+    /// The wait between the tries of the navigation exchange Android did not answer.
+    @ObservationIgnored var keyBarNavigationRetry: Duration = .seconds(3)
     /// How often the loop reads while VoiceOver runs; a test shortens it.
     @ObservationIgnored var screenReaderWatchInterval = Duration.seconds(3)
     @ObservationIgnored var voiceOverObserver: NSObjectProtocol?
@@ -3118,6 +3184,7 @@ final class AppModel {
         if end.poweredOff {
             sheet = nil
             sessionPreset = SessionPreset()
+            keyBarRunEnded()
             let showStats = session.showStats
             session = SessionState()
             session.showStats = showStats
@@ -3158,10 +3225,18 @@ final class AppModel {
         beginLocationRun()
         frozenBootStage = nil
         sessionPreset = SessionPreset()
+        // The restart is inside the run: the room the key bar took stays, so that Android
+        // boots at the size it had, and is asked about its navigation again once it is up. The
+        // old shell's tasks and the Volume channel go with the guest that ended.
+        var keyBar = session.keyBarRun
+        keyBar.guestRestarted()
+        keyBarRunEnded()
         let showStats = session.showStats
         session = SessionState()
         session.showStats = showStats
+        session.keyBarRun = keyBar
         session.portForwarding.busy = portForwardingRequestOut
+        syncKeyBarShowing()
         statisticsMeter = StatsMeter()
         bootTracker = BootTracker()
         rootAppInstalling = false

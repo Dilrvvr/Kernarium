@@ -111,12 +111,21 @@ struct RootView: View {
 
     /// What VoiceOver is told as a run begins (`AppModel.announceRunStart`);
     /// other screens speak for themselves from their first element.
-    static func spoken(_ phase: Phase) -> String? {
+    /// `keyBar`: the run has the key bar in place of the side keys (`AppModel.keyBarApplies`).
+    static func spoken(_ phase: Phase, keyBar: Bool = false) -> String? {
         switch phase {
         case .running(.normal):
-            String(localized: "Android is running. The side keys on the screen edge have Back, Home and Settings.")
+            if keyBar {
+                String(localized: "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings, and Power.")
+            } else {
+                String(localized: "Android is running. The side keys on the screen edge have Back, Home and Settings.")
+            }
         case .running(.recovery):
-            String(localized: "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings.")
+            if keyBar {
+                String(localized: "Recovery is running. The keys at the bottom of the screen are Up and Down to move, Power to choose, and Settings.")
+            } else {
+                String(localized: "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings.")
+            }
         case .home, .booting, .failed:
             nil
         }
@@ -165,6 +174,13 @@ struct RootView: View {
         // Toggles take the jade accent too, not the system green.
         .tint(Color.accentColor)
         .animation(.easeInOut(duration: 0.4), value: model.phase)
+        // The key bar follows VoiceOver and the run (`AppModel+KeyBar.swift`).
+        .task { model.followVoiceOver() }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+            model.followVoiceOver()
+        }
+        .onChange(of: model.phase) { model.followRunForKeyBar() }
+        .onChange(of: model.keyBarShown) { model.syncKeyBarShowing() }
         // A new screen replaces the old one under VoiceOver's cursor: it
         // starts again at the top, and hears what the run now is.
         .onChange(of: model.phase) { _, phase in
@@ -195,7 +211,7 @@ struct RootView: View {
 /// The screens' alert (`AppModel.alert`). UIKit refuses it while a sheet is
 /// coming or going or another alert or a share sheet is up, and SwiftUI does
 /// not ask again: it is offered until it shows, and only its button puts it
-/// away. It waits while `AppModel.alertWaits`.
+/// away. It waits while `AppModel.alertOfferWaits`.
 private struct RootAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     /// The alert is taken away for a moment so that it is presented again.
@@ -205,17 +221,17 @@ private struct RootAlert: ViewModifier {
         content
             .alert(
                 model.alert?.title ?? "",
-                isPresented: Binding(get: { model.alert != nil && !model.alertWaits && !withdrawn }, set: { _ in }),
+                isPresented: Binding(get: { model.alert != nil && !model.alertOfferWaits && !withdrawn }, set: { _ in }),
                 presenting: model.alert
             ) { shown in
                 Button("OK", role: .cancel) { model.answerAlert(shown.id) }
             } message: { alert in
                 Text(alert.message.keepingTogether)
             }
-            .taskFollowingActive(id: model.alertWaits ? nil : model.alert?.id) { active in
+            .taskFollowingActive(id: model.alertOfferWaits ? nil : model.alert?.id) { active in
                 guard active else { return }
                 await PresentedAlert.offer(
-                    $withdrawn, while: { model.alert != nil && !model.alertWaits },
+                    $withdrawn, while: { model.alert != nil && !model.alertOfferWaits },
                     unless: { PresentedAlert.holdsTheScreen })
             }
     }

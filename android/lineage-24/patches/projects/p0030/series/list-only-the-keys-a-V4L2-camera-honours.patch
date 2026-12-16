@@ -24,6 +24,13 @@ and CTS reads that as a contradiction:
   android.tonemap.availableToneMapModes, which CameraDeviceTest wants
   listed together with the mode key. With no modes the templates carry
   no tone map key, and the camera is not refused for lacking them.
+- The colour correction mode, transform and gains were listed for every
+  camera. CTS runs its colour correction test for a camera that lists the
+  three, asks for TRANSFORM_MATRIX with gains and a matrix of its own,
+  and finds the host's white balance in the result: the host's camera has
+  no colour matrix and takes three white balance gains, not four. No
+  camera lists the three now (they are the keys of MANUAL_POST_PROCESSING,
+  which no camera states).
 
 Take the keys that the camera's description does not earn out of both
 lists, and the characteristic out of the metadata, from the rules in
@@ -34,8 +41,8 @@ the rules name by number are asserted against camera_metadata_tags.h.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../hwl/EmulatedCameraDeviceInfo.cpp          |  5 ++++
- .../hwl/V4l2Characteristics.cpp               | 26 ++++++++++++++++++-
- 2 files changed, 30 insertions(+), 1 deletion(-)
+ .../hwl/V4l2Characteristics.cpp               | 29 ++++++++++++++++++-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
 
 diff --git a/devices/EmulatedCamera/hwl/EmulatedCameraDeviceInfo.cpp b/devices/EmulatedCamera/hwl/EmulatedCameraDeviceInfo.cpp
 index 4b21c5ab4e8f1c8239b35d0f90dcd0891c3848af..8738c6dd5eb4b33864e42b1e3d419f4fb622ae96 100644
@@ -54,14 +61,17 @@ index 4b21c5ab4e8f1c8239b35d0f90dcd0891c3848af..8738c6dd5eb4b33864e42b1e3d419f4f
        ALOGE("%s: No available tonemap modes!", __FUNCTION__);
        return BAD_VALUE;
 diff --git a/devices/EmulatedCamera/hwl/V4l2Characteristics.cpp b/devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
-index f4237ca777f78b4078eb9de9c868072a84daafec..b3fd28a51febec81356c5d87a45fcdaec86e6e89 100644
+index f4237ca777f78b4078eb9de9c868072a84daafec..0fcf561fd3d6312a7a4c8cf500d9bdd67ff368db 100644
 --- a/devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
-@@ -44,6 +44,19 @@ namespace {
+@@ -44,6 +44,22 @@ namespace {
  namespace abi = andarium::camera::abi;
  namespace plan = andarium::camera;
  
 +// camera_plan.hpp has no Android headers and states the tags of the keys it unlists by number.
++static_assert(plan::tag::color_correction_mode == ANDROID_COLOR_CORRECTION_MODE);
++static_assert(plan::tag::color_correction_transform == ANDROID_COLOR_CORRECTION_TRANSFORM);
++static_assert(plan::tag::color_correction_gains == ANDROID_COLOR_CORRECTION_GAINS);
 +static_assert(plan::tag::control_ae_regions == ANDROID_CONTROL_AE_REGIONS);
 +static_assert(plan::tag::control_af_regions == ANDROID_CONTROL_AF_REGIONS);
 +static_assert(plan::tag::control_awb_regions == ANDROID_CONTROL_AWB_REGIONS);
@@ -77,7 +87,7 @@ index f4237ca777f78b4078eb9de9c868072a84daafec..b3fd28a51febec81356c5d87a45fcdae
  constexpr char kTemplateFile[] = "emu_camera_v4l2.json";
  
  template <typename T>
-@@ -286,7 +299,18 @@ status_t Specialize(const v4l2cam::CameraNodes& nodes, HalCameraMetadata* m) {
+@@ -286,7 +302,18 @@ status_t Specialize(const v4l2cam::CameraNodes& nodes, HalCameraMetadata* m) {
    } else {
      Put<uint8_t>(m, ANDROID_CONTROL_AF_AVAILABLE_MODES, {ANDROID_CONTROL_AF_MODE_OFF});
    }

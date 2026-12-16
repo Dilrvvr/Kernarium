@@ -200,14 +200,27 @@ class Guests:
         return None
 
 
-def group_alive(group: int) -> bool:
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
+# The kernel takes a reaped group leader out of its process group a few
+# milliseconds after wait() returned it (measured: 0.03 to 6 ms on an idle
+# host, longer under load), and killpg answers until then for a group that has
+# no process.  An answer therefore counts only once it has lasted this long.
+GROUP_SETTLE_SECONDS = 0.5
+
+
+def group_alive(group: int, settle: float = GROUP_SETTLE_SECONDS) -> bool:
+    """Whether a process of the group lives: killpg still answered `settle`
+    seconds after it first did."""
+    deadline = time.monotonic() + settle
+    while True:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.005)
 
 
 def check_left_behind(out: pathlib.Path) -> None:
