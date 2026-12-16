@@ -227,6 +227,35 @@ void whatWasCapturedBeforeTheBoundaryIsLeftOut() {
     }
 }
 
+/* A block the raw ring dropped leaves a mark: the audio after it is a new run for the boundary, whose own time
+ * places the cut. Without it the 200 ms the first block was behind the boundary would still be owed when the
+ * recording's blocks come, and they would be left out as the continuation of a stream they are not. */
+void aDropMarksTheRecordingsFirstBlock() {
+    for (const Case& config : cases) {
+        // Only at 48 kHz is 180 ms more than the raw ring's block limit (8,192 frames).
+        if (config.inputRate != 48000)
+            continue;
+        Rig rig(config);
+        const std::uint64_t boundary = uptime();
+        rig.ring.restart(boundary);
+        // 20 ms 200 ms before the boundary: the tap owes 200 ms of the stream, and takes 20 of them.
+        rig.capture(20, earlierLevel, boundary - 200 * millisecond);
+        // 180 ms, the rest of that stretch in one block: 8,640 frames, which the raw ring does not take.
+        rig.capture(180, earlierLevel, boundary - 180 * millisecond);
+        for (int block = 0; block < 12; ++block)
+            rig.capture(10, recordingLevel,
+                boundary + static_cast<std::uint64_t>(block) * 10 * millisecond);
+        require(
+            rig.relay->dropped() == 8640, rig.name("the block over the limit is dropped, whole"));
+        require(waitUntil([&] { return rig.ring.size() > 1000; }, 10s),
+            rig.name("the recording after the drop reaches the ring"));
+        std::this_thread::sleep_for(50ms);
+        const auto kept = rig.drain();
+        require(loudSamples(kept) == 0, rig.name("none of the earlier sound is in the recording"));
+        require(recordingSamples(kept) > 100, rig.name("the recording's own audio is"));
+    }
+}
+
 /* The real-time call allocates nothing, locks nothing of its own, and is the same call for a block the ring cannot
  * take. */
 void theRealTimeCallAllocatesNothing() {
@@ -499,6 +528,7 @@ int main() {
     @autoreleasepool {
         smallBlocksReachTheRingConverted();
         whatWasCapturedBeforeTheBoundaryIsLeftOut();
+        aDropMarksTheRecordingsFirstBlock();
         theRealTimeCallAllocatesNothing();
         nothingReachesTheRingAfterTheGateClosed();
         audioThatArrivesLaterIsDeliveredToo();
