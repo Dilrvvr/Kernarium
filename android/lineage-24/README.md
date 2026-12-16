@@ -40,7 +40,9 @@ a guest bundle.
 
 Every series uses [`scripts/patch_series.py`](../../scripts/patch_series.py)
 and is identified by its final tree. Never edit generated patch files; amend
-clean topic branches and run the matching regenerator under `tools/`.
+clean topic branches and run the matching regenerator under `tools/`. No host
+test compiles the composer (`p0017`), so its hwc3 service is built for both
+ABIs on the build host before a colour change merges.
 
 ## Android product
 

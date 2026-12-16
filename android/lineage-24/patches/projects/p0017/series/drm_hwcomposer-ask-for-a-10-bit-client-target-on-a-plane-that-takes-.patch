@@ -19,12 +19,12 @@ still skips the accept roundtrip.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  hwc/HwcDisplay.cpp         | 21 ++++++++++++++++-----
- hwc/HwcDisplay.h           |  4 ++++
+ hwc/HwcDisplay.h           |  5 +++++
  hwc3/CommandResultWriter.h | 24 ++++++++++++++++++++++++
  hwc3/ComposerClient.cpp    |  9 +++++++++
  utils/ColourPolicy.h       | 22 ++++++++++++++++++----
  utils/ColourPolicyTest.cpp | 17 +++++++++++++++++
- 6 files changed, 88 insertions(+), 9 deletions(-)
+ 6 files changed, 89 insertions(+), 9 deletions(-)
 
 diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
 index 4f3e0513b67a505d2185812a857f0ea6628bafb2..b73f3253b369bf62980b135b16d39e1ed06ae4bc 100644
@@ -64,20 +64,21 @@ index 4f3e0513b67a505d2185812a857f0ea6628bafb2..b73f3253b369bf62980b135b16d39e1e
  
  std::optional<OutputType> HwcDisplay::ColourOutputType() const {
 diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
-index ec9464c2bf3a15863cf66848053f0fc2590d60f0..f6b6fcb23e59791f4f2efc1867973ee2b243acfe 100644
+index ec9464c2bf3a15863cf66848053f0fc2590d60f0..b67f1a5800fbc6d7f8868f417672201ff6fe7fb9 100644
 --- a/hwc/HwcDisplay.h
 +++ b/hwc/HwcDisplay.h
-@@ -350,6 +350,9 @@ class HwcDisplay : public ICompositorDisplay {
-   }
-   void InitColourPolicy();
-   std::optional<OutputType> ColourOutputType() const;
+@@ -238,6 +238,10 @@ class HwcDisplay : public ICompositorDisplay {
+ 
+   bool ForcedScalingWithGpu() const override;
+ 
 +  // The dataspace of the 10-bit client target to ask for, if the display
 +  // takes one (utils/ColourPolicy.h).
 +  std::optional<int32_t> ColourTenBitClientTarget() const;
-   int32_t ScannedDataspace(
-       const CompositionPlanner::CompositionTypeMap &composition_types) const;
-   void DescribeColour(AtomicCommitArgs &args, int32_t dataspace) const;
-@@ -384,6 +387,7 @@ class HwcDisplay : public ICompositorDisplay {
++
+   bool NeedsClientForColour(const HwcLayer *layer) const override;
+ 
+   const std::map<CompositionAttributes, CompositionStats> &comp_stats() const {
+@@ -384,6 +388,7 @@ class HwcDisplay : public ICompositorDisplay {
    const bool colour_policy_;
    ColorMode colour_mode_ = ColorMode::kNative;
    std::vector<ColorMode> colour_modes_;
