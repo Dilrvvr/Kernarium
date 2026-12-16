@@ -142,9 +142,15 @@ final class KeyboardMouse: GuestHardwareSink {
 
     // MARK: Plugging
 
+    /// Whether a hardware keyboard is connected to the device.
+    var keyboardConnected: Bool { presence.keyboardConnected }
+    /// Told whenever a keyboard connects or goes (the control that asks for Face ID shows the key that answers).
+    var keyboardPresenceChanged: ((Bool) -> Void)?
+
     private func presenceChanged() {
         let now = clock()
         let keyboard = presence.keyboardConnected
+        if keyboard != keyboardWasConnected { keyboardPresenceChanged?(keyboard) }
         // A keyboard that goes takes the release of its keys with it: UIKit
         // sends none.
         if keyboardWasConnected, !keyboard { input.releaseKeys() }

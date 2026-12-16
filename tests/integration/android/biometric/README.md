@@ -5,14 +5,33 @@ This directory is the host-side test kit for the guest's fingerprint sensor
 connects to the phone over vsock port 706 with the wire the
 `android/lineage-24/overlay/biometric` sources define). It proves the guest
 only: no iPhone, iOS code or phone enrolment is involved, and nothing here is
-part of a product image.
+part of a product image. With `--host-probe` the phone stand-in is the
+application's own host code instead
+([The application's host code](#the-applications-host-code)).
 
 | Piece | What it is |
 |-------|------------|
 | `host/biometric_wire.py` | The R16 frame codec: encode, decode, the order rules both ends keep, and the tag derivation. The golden frames in `tests/unit/andarium/fixtures/biometric-golden-frames.txt` are the one format check the C++ unit tests and the codec's test share. |
 | `host/responder.py` | The phone stand-in, on threads of the runner's process. It connects to the forwarded port after boot, answers HELLO with READY, serves ENROL and AUTH under a scenario (a queue of outcomes taken one per request, then a default: match, miss, cancel, unavailable, timeout, hold, drop), and logs every request without a nonce, tag or secret. The sensor asks again at once after a miss, so a scenario that must not be retried has the default `hold`. |
+| `host/host_probe.py` | The same handle over `andarium-faceid-probe`, the application's host code on the Mac (see below); the `staletap` and `faceid` stages need it. |
 | `app/`, `build-apk.sh` | `AndariumBiometricProbe`, a foreground application that uses AndroidKeyStore and BiometricPrompt the way an application does, and probes the callers of the two new Binder services. |
 | `host/run_android_biometric.py` | The runner. Its modules are `biometric_guest.py` (adb, the launcher, the responder handle), `biometric_stages.py` (the stages) and `biometric_parsers.py` (the readers of platform output). |
+
+## The application's host code
+
+`andarium-faceid-probe` is a SwiftPM executable of the AndariumCore package
+(`swift build --product andarium-faceid-probe` in `Andarium/AndariumCore`; it is
+test-only and never linked into the application). It runs the application's own
+link, state machine, pairing and run (`BiometricStream`, `BiometricHost`,
+`PairingGenerations`, `BiometricLinkRun`) against the guest's sensor through the
+launcher's vsock forward. What is scripted around them is what a device and a
+person supply: the screen, a person's tap and cancel, iOS's yes, the device's
+face-set state and a file-backed secret. `host/host_probe.py` drives it with
+one line per command on its standard input and reads one JSON line per event
+from its output, which the run keeps as `probe-log.jsonl`; an event holds names
+and numbers, never a template, a tag or a secret. The model, the screens, the
+real `LAContext` and the Keychain are not in this loop; the application's own
+unit tests cover them.
 
 ## The probe application
 
@@ -89,6 +108,10 @@ of the `off` stage on that release). The `prompt`, `hold`, `linkcut` and
 and a control boot of `--control-sku` shows its checks can see a sensor.
 
 ## CTest
+
+`android-biometric-host` also registers when `UML_ANDROID_BIOMETRIC_HOST_PROBE`
+names the built `andarium-faceid-probe`; it runs the `enrol`, `prompt`, `hold`,
+`linkcut`, `staletap` and `faceid` stages against it.
 
 `android-biometric` registers when `UML_ANDROID_BIOMETRIC_RELEASE` and
 `UML_ANDROID_BIOMETRIC_PROBE_APK` name a release and the built APK and the

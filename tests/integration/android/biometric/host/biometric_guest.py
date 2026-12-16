@@ -35,6 +35,7 @@ REPOSITORY = HERE.parents[4]
 sys.path.insert(0, str(HERE))
 import biometric_parsers as parsers  # noqa: E402
 import biometric_wire as wire  # noqa: E402
+import host_probe  # noqa: E402
 import responder as responder_module  # noqa: E402
 
 PROBE_PACKAGE = "org.example.andarium.biometricprobe"
@@ -744,7 +745,7 @@ class Session:
         self.private = private
         self.instance = options.instance or private / "instance"
         self.guest: Guest | None = None
-        self.responder: ResponderHandle | None = None
+        self.responder: ResponderHandle | host_probe.ProbeHandle | None = None
         self.boot_android = None
         self.identity = None
         self.boots: list[BootRecord] = []
@@ -762,7 +763,7 @@ class Session:
         return self.guest
 
     @property
-    def r(self) -> ResponderHandle:
+    def r(self) -> ResponderHandle | host_probe.ProbeHandle:
         if self.responder is None:
             raise Blocked("no responder is running (the run was started without one)")
         return self.responder
@@ -882,9 +883,14 @@ class Session:
         time.sleep(self.options.settle)
         guest.shell(f"am start -n {PROBE_ACTIVITY}")
 
-    def start_responder(self) -> ResponderHandle:
+    def start_responder(self) -> ResponderHandle | host_probe.ProbeHandle:
+        """The host's end of the link: the phone stand-in, or with `--host-probe` the application's own host code."""
         if self.responder is None:
-            self.responder = ResponderHandle(self.private)
+            probe = getattr(self.options, "host_probe", None)
+            if probe:
+                self.responder = host_probe.ProbeHandle(self.private, probe)
+            else:
+                self.responder = ResponderHandle(self.private)
         return self.responder
 
     def connect_responder(self, record: BootRecord | None = None) -> float:
@@ -923,6 +929,8 @@ class Session:
             return
         self.guest = None
         self.connected = False
+        if isinstance(self.responder, host_probe.ProbeHandle):
+            self.responder.guest_stopped()
         with contextlib.suppress(parsers.Failure, OSError, subprocess.SubprocessError):
             guest.scan_host_log()
         # The launcher is stopped, not shut down: what the guest has not written out is lost, among it gatekeeperd's file

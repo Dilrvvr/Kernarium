@@ -103,6 +103,9 @@ struct OptionRow<Control: View>: View {
     var detailAction: (() -> Void)?
     /// The capability is off and unreachable: the tile and the words dim.
     var dimmed = false
+    /// The line under the title asks the person to do something: orange, as
+    /// Home's other calls to act are.
+    var detailAsks = false
     @ViewBuilder var control: Control
 
     private var tile: IconTile {
@@ -138,7 +141,7 @@ struct OptionRow<Control: View>: View {
                         // translation or a narrow window gives it.
                         Text(detail)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(detailAsks ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
