@@ -923,25 +923,114 @@ struct KeyBarVolumeTests {
         #expect(await android.level == 9)
     }
 
-    @Test func theReadThatFollowsAnUnansweredStepIsAskedForOnceAndNotAgainIfItFailsToo() async {
+    // MARK: A guest that stays silent
+
+    /// Runs the pause before the next read out, once the channel waits for it.
+    private func letThePauseRunOut(_ rig: Rig) async {
+        await rig.until { rig.time.sleeping == [KeyBarVolume.readPause] }
+        rig.time.advance(by: KeyBarVolume.readPause)
+    }
+
+    @Test func aReadThatFailsAfterAnUnansweredStepIsAskedAgainAfterAPauseAndTheLateLevelIsSaidWithoutASwipe() async {
+        let rig = Rig(level: 9)
+        let (volume, android, events) = (rig.volume, rig.android, rig.events)
+        await rig.confirm(9)
+        // Android hangs: the step, the read that follows it and the next read all fail.
+        await android.failNext(3)
+        volume.step(up: true)
+        await rig.arrives(3)
+        await rig.until { rig.time.sleeping == [KeyBarVolume.readPause] }
+        #expect(events.list == [.unanswered])
+        #expect(volume.shown?.level == 9)
+        await letThePauseRunOut(rig)
+        await rig.arrives(4)
+        await rig.until { rig.time.sleeping == [KeyBarVolume.readPause] }
+        // Android carries the step out late, and answers the next read with the level it made.
+        await android.set(level: 10)
+        await letThePauseRunOut(rig)
+        await rig.until { volume.shown?.level == 10 && !volume.isUnanswered }
+        #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 10, maximum: 15))])
+        #expect(await android.commands.count == 5)
+        // Nothing is waited for now, and nothing asks again.
+        #expect(rig.time.sleeping.isEmpty)
+        await rig.giveTurns()
+        #expect(await android.commands.count == 5)
+    }
+
+    @Test func theReadIsAskedAgainOnlyUpToItsBoundAndNeverAfter() async {
         let rig = Rig(level: 9)
         let (volume, android, events) = (rig.volume, rig.android, rig.events)
         await rig.confirm(9)
         await android.set(fails: true)
         volume.step(up: true)
-        await rig.arrives(3)
-        await rig.until { volume.isUnanswered }
+        // The step, the read that follows it, and a read after each pause.
+        for retry in 1...KeyBarVolume.readRetries {
+            await letThePauseRunOut(rig)
+            await rig.arrives(2 + retry)
+        }
+        await rig.arrives(3 + KeyBarVolume.readRetries)
         await rig.giveTurns()
-        // The step, and the one read; nothing else asks for a guest that does not answer.
-        #expect(await android.commands.count == 3)
+        #expect(rig.time.sleeping.isEmpty, "no pause is waited for once the tries are used up")
+        #expect(await android.commands.count == 3 + KeyBarVolume.readRetries)
         #expect(events.list == [.unanswered])
         #expect(volume.isUnanswered)
         // The next read, when VoiceOver comes to the key again, tries again.
         await android.set()
         volume.refresh()
         await rig.until { !volume.isUnanswered }
-        #expect(await android.commands.count == 4)
+        #expect(await android.commands.count == 4 + KeyBarVolume.readRetries)
         #expect(events.list == [.unanswered])
+    }
+
+    @Test func aSwipeStopsThePausesAndItsOwnCommandReadsTheLevel() async {
+        let rig = Rig(level: 9)
+        let (volume, android, events) = (rig.volume, rig.android, rig.events)
+        await rig.confirm(9)
+        await android.failNext(2)
+        volume.step(up: true)
+        await rig.until { rig.time.sleeping == [KeyBarVolume.readPause] }
+        volume.step(up: true)
+        // The pause is not waited out: the swipe's command carries the read, and Android answers it.
+        await rig.until { !volume.isUnanswered }
+        #expect(await android.commands.count == 4)
+        #expect(rig.time.sleeping.isEmpty)
+        // The first step was never carried out, the second was.
+        #expect(volume.shown?.level == 10)
+        #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 10, maximum: 15))])
+        rig.time.advance(by: .seconds(60))
+        await rig.giveTurns()
+        #expect(await android.commands.count == 4)
+    }
+
+    @Test func aReadThatIsUnderstoodStopsThePauses() async {
+        let rig = Rig(level: 9)
+        let (volume, android) = (rig.volume, rig.android)
+        await rig.confirm(9)
+        await android.failNext(2)
+        volume.step(up: true)
+        await rig.until { rig.time.sleeping == [KeyBarVolume.readPause] }
+        // VoiceOver comes to the key again meanwhile, and Android answers.
+        volume.refresh()
+        await rig.until { !volume.isUnanswered }
+        #expect(rig.time.sleeping.isEmpty)
+        rig.time.advance(by: .seconds(60))
+        await rig.giveTurns()
+        #expect(await android.commands.count == 4)
+    }
+
+    @Test func theEndOfTheRunStopsThePauses() async {
+        let rig = Rig(level: 9)
+        let (volume, android) = (rig.volume, rig.android)
+        await rig.confirm(9)
+        await android.set(fails: true)
+        volume.step(up: true)
+        await rig.until { rig.time.sleeping == [KeyBarVolume.readPause] }
+        let sent = await android.commands.count
+        volume.end()
+        #expect(rig.time.sleeping.isEmpty, "the pause is given up as the run ends")
+        rig.time.advance(by: .seconds(60))
+        await rig.giveTurns()
+        #expect(await android.commands.count == sent)
     }
 
     @Test func twoSwipesWhileTheFirstIsOutAreOneSentenceWhetherItThrowsOrExpires() async {
