@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+
+@testable import Andarium
+
+/// The model's end of Android's fingerprint sensor (`FaceIDLinkSync`: the control, what a person sees and
+/// what Android is told), over a fake connection, a fake device check and a scripted guest. The machine and
+/// its run are tested in AndariumCore.
+private final class SensorLink: BiometricSensorLink, @unchecked Sendable {
+    private(set) var opens = 0
+    private(set) var closes = 0
+    private(set) var sent: [BiometricFrame] = []
+
+    func open() { opens += 1 }
+    func close() { closes += 1 }
+    func send(_ frame: BiometricFrame) { sent.append(frame) }
+    func setPaused(_ paused: Bool) {}
+
+    /// The answers (RESULT frames) sent so far.
+    var results: [BiometricFrame] { sent.filter { $0.kind == .result } }
+    var lastOutcome: BiometricFrame.Outcome? { results.last?.payload.first.flatMap(BiometricFrame.Outcome.init) }
+}
+
+@MainActor
+private final class Domain: BiometricDomainReading {
+    var state = BiometricDomain.hash([1, 2, 3, 4])
+    func read() -> BiometricDomain { state }
+}
+
+/// The device's own check, which answers what a test says and tells when it was asked.
+@MainActor
+private final class Asker: BiometricDeviceAsking {
+    private(set) var asked = 0
+    private(set) var abandoned = 0
+    var answers: [BiometricDeviceResult] = []
+    /// A check that does not answer until the test says.
+    var held = false
+    private var waiting: CheckedContinuation<BiometricDeviceResult, Never>?
+
+    func ask(reason: String) async -> BiometricDeviceResult {
+        asked += 1
+        if held { return await withCheckedContinuation { waiting = $0 } }
+        return answers.isEmpty ? .matched : answers.removeFirst()
+    }
+
+    func answer(_ result: BiometricDeviceResult) {
+        waiting?.resume(returning: result)
+        waiting = nil
+    }
+
+    func abandon() {
+        abandoned += 1
+        answer(.cancelled)
+    }
+}
+
+private final class Secrets: PairingSecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var secret: [UInt8]?
+    func read() -> PairingSecretRead { lock.withLock { secret.map { .present($0) } ?? .absent } }
+    func createIfAbsent() -> PairingSecretRead {
+        lock.withLock {
+            if secret == nil { secret = (0..<BiometricProtocol.secretSize).map { UInt8($0 &* 7 &+ 1) } }
+            return .present(secret!)
+        }
+    }
+}
+
+@MainActor
+private final class Rig {
+    let host = HostDevice(
+        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
+    )
+    let model: AppModel
+    let link = SensorLink()
+    let domain = Domain()
+    let asker = Asker()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("faceid-\(UUID().uuidString)")
+    private(set) var sync: FaceIDLinkSync!
+    let nonce: [UInt8] = (0..<16).map { UInt8($0) }
+    let enrolmentNonce: [UInt8] = (0..<32).map { UInt8(0x20 + $0) }
+    private var number: UInt64 = 0
+
+    init(front: Bool = true) {
+        model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.driver = StubDriver(plan: .normal)
+        model.faceID.offered = true
+        model.faceID.biometry = .faceID
+        model.phase = .running(.normal)
+        model.applicationActive = front
+        let link = link
+        sync = FaceIDLinkSync(
+            machine: "test", model: model, generations: PairingGenerations(root: directory), secrets: Secrets(),
+            domain: domain, asker: asker, makeLink: { _ in link })
+        model.faceIDChecker = sync
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    /// Android has booted and the sensor has said hello.
+    func bringUp() {
+        sync.guestWillStart()
+        sync.guestDidBoot()
+        sync.didBecomeActive()
+        sync.linkEvent(.opened)
+        sync.linkEvent(.frame(BiometricFrame(kind: .hello, nonce: nonce, number: 0)))
+    }
+
+    @discardableResult
+    func enrol() -> UInt64 {
+        number += 1
+        let subject = BiometricFrame.Subject(user: 10, template: 7, enrolmentNonce: enrolmentNonce, tag: nil)
+        sync.linkEvent(
+            .frame(
+                BiometricFrame(
+                    kind: .enrol, nonce: nonce, number: number, payload: BiometricFrame.subjectPayload(subject))))
+        return number
+    }
+
+    @discardableResult
+    func auth(tag: [UInt8]) -> UInt64 {
+        number += 1
+        let subject = BiometricFrame.Subject(user: 10, template: 7, enrolmentNonce: enrolmentNonce, tag: tag)
+        sync.linkEvent(
+            .frame(
+                BiometricFrame(
+                    kind: .auth, nonce: nonce, number: number, payload: BiometricFrame.subjectPayload(subject))))
+        return number
+    }
+
+    func cancel(_ request: UInt64) {
+        sync.linkEvent(.frame(BiometricFrame(kind: .cancel, nonce: nonce, number: request)))
+    }
+
+    /// The tag a matching setup was answered with.
+    var issuedTag: [UInt8]? {
+        link.results.first.flatMap {
+            $0.payload.count == 1 + BiometricProtocol.secretSize ? Array($0.payload.dropFirst()) : nil
+        }
+    }
+
+    func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    /// The person taps the control and iOS answers.
+    func tap() async {
+        let before = asker.asked
+        model.useFaceID()
+        _ = await eventually { asker.asked > before || model.faceID.request?.stage != .checking }
+    }
+
+    func finish() { sync.stop() }
+}
+
+@MainActor
+@Suite(.serialized)
+struct FaceIDLinkSyncTests {
+    @Test func theLinkOpensWhenAndroidHasBootedAndTheControlWaitsForAPerson() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.sync.guestWillStart()
+        #expect(rig.link.opens == 0, "nothing connects before Android has booted")
+        rig.sync.guestDidBoot()
+        #expect(rig.link.opens == 1)
+        rig.sync.didBecomeActive()
+        rig.sync.linkEvent(.opened)
+        rig.sync.linkEvent(.frame(BiometricFrame(kind: .hello, nonce: rig.nonce, number: 0)))
+        #expect(rig.link.sent.map(\.kind) == [.ready])
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func noTapNoScan() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        let request = rig.enrol()
+        #expect(request == 1)
+        #expect(rig.model.faceID.request?.kind == .setup)
+        #expect(rig.model.faceID.request?.stage == .waiting)
+        // Android is waiting, the control is up, and nothing has asked iOS or told Android anything.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(rig.asker.asked == 0)
+        #expect(rig.link.results.isEmpty)
+        // A request that no person acts on is left to Android's own minute: nothing says it matched.
+        rig.cancel(request)
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.asker.asked == 0)
+        #expect(rig.link.results.allSatisfy { $0.payload.first != BiometricFrame.Outcome.match.rawValue })
+    }
+
+    @Test func aSetupAndAScanMatchOnlyAfterATapAndIOSsYes() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.lastOutcome == .match })
+        #expect(rig.asker.asked == 1)
+        let tag = try #require(rig.issuedTag)
+        #expect(tag.count == BiometricProtocol.secretSize)
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.model.faceID.added)
+
+        rig.auth(tag: tag)
+        #expect(rig.model.faceID.request?.kind == .scan)
+        #expect(rig.asker.asked == 1, "a scan asks nothing before the person's tap")
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .match)
+        #expect(rig.asker.asked == 2)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func aScanThatIOSDoesNotRecogniseIsAMissAndTheNextTryTakesATap() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        _ = await rig.eventually { rig.link.results.count == 1 }
+        let tag = try #require(rig.issuedTag)
+
+        rig.asker.answers = [.notRecognized, .matched]
+        rig.auth(tag: tag)
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .miss)
+        #expect(rig.model.faceID.request?.stage == .notRecognized)
+        // Android asks again at once; the card that said so stays, and nothing asks iOS before the next tap.
+        rig.auth(tag: tag)
+        #expect(rig.model.faceID.request?.stage == .notRecognized)
+        #expect(rig.asker.asked == 2)
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 3 })
+        #expect(rig.link.lastOutcome == .match)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func theCloseOfTheControlAnswersCancelAndAsksNothing() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.model.cancelFaceIDRequest()
+        #expect(rig.link.lastOutcome == .cancel)
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.asker.asked == 0)
+    }
+
+    @Test func aCheckThatIOSCancelsIsACancelAndAWithdrawnRequestClosesTheSheet() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.asker.answers = [.cancelled]
+        let first = rig.enrol()
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.lastOutcome == .cancel })
+        _ = first
+
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        #expect(rig.model.faceID.request?.stage == .checking)
+        #expect(rig.asker.asked == 2)
+        // Android's own minute ends the request while iOS's sheet is up: the sheet is closed, nothing matches.
+        rig.cancel(2)
+        #expect(await rig.eventually { rig.asker.abandoned == 1 })
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.results.allSatisfy { $0.payload.first != BiometricFrame.Outcome.match.rawValue })
+    }
+
+    @Test func changedFacesMakeTheOldTagWorthlessAndSayTheFingerprintIsToBeAddedAgain() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        _ = await rig.eventually { rig.link.results.count == 1 }
+        let tag = try #require(rig.issuedTag)
+
+        rig.domain.state = .hash([9, 9, 9, 9])
+        rig.auth(tag: tag)
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 2 })
+        #expect(rig.link.lastOutcome == .unavailable)
+        #expect(rig.model.faceID.facesChanged)
+        #expect(rig.model.faceID.failure == .facesChanged)
+        #expect(rig.model.faceID.request == nil)
+    }
+
+    @Test func aRequestWhileTheApplicationIsNotInFrontIsAnsweredUnavailableAtOnce() async throws {
+        let rig = Rig(front: false)
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.lastOutcome == .unavailable)
+        #expect(rig.asker.asked == 0)
+    }
+
+    @Test func leavingTheFrontWhileTheControlWaitsCancelsTheRequest() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.model.applicationActive = false
+        rig.sync.willResignActive()
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.lastOutcome == .cancel)
+        #expect(rig.asker.asked == 0)
+    }
+
+    @Test func aLostLinkIsSaidAndNeverAWait() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.sync.linkEvent(.lost)
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.model.faceID.linkLost)
+        #expect(rig.model.faceID.failure == .linkLost)
+        // A new run starts with the failure forgotten.
+        rig.model.faceIDRunBegan()
+        #expect(!rig.model.faceID.linkLost)
+    }
+
+    @Test func theEndOfTheRunClosesTheLinkTheControlAndAWaitingCheck() async throws {
+        let rig = Rig()
+        rig.bringUp()
+        rig.asker.held = true
+        rig.enrol()
+        await rig.tap()
+        #expect(rig.model.faceID.request?.stage == .checking)
+        rig.sync.stop()
+        #expect(rig.link.closes >= 1)
+        #expect(rig.model.faceID.request == nil)
+        // Nothing a stopped run hears reaches the screens.
+        rig.sync.linkEvent(.frame(BiometricFrame(kind: .enrol, nonce: rig.nonce, number: 9, payload: [])))
+        #expect(rig.model.faceID.request == nil)
+        rig.asker.answer(.matched)
+    }
+
+    @Test func aGuestThatRestartsHasItsLinkOpenedAgainAndOldRequestsGone() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.enrol()
+        rig.sync.guestDidStop()
+        #expect(rig.model.faceID.request == nil)
+        rig.sync.guestWillStart()
+        rig.sync.guestDidBoot()
+        #expect(rig.link.opens == 2)
+    }
+}

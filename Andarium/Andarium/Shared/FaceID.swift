@@ -212,6 +212,7 @@ extension AppModel {
     /// off asks too, because apps that used it may sign the person out.
     func setFaceID(_ on: Bool) {
         guard faceIDRowShown else { return }
+        refreshFaceIDAvailability()
         if on {
             guard !faceID.on else { return }
             switch faceID.availability {
@@ -226,12 +227,16 @@ extension AppModel {
     }
 
     func confirmFaceIDOn() {
+        guest?.faceID = true
+        persistNow()
         faceID.on = true
         faceID.facesChanged = false
         faceID.asking = FaceIDDesign.consent == .sheet ? .nextSteps : nil
     }
 
     func confirmFaceIDOff() {
+        guest?.faceID = false
+        persistNow()
         faceID.on = false
         faceID.asking = nil
     }
@@ -289,6 +294,7 @@ extension AppModel {
 
     /// The person closed the control: Android hears that the scan was cancelled.
     func cancelFaceIDRequest() {
+        (faceIDChecker as? FaceIDLinking)?.personCancelled()
         faceID.request = nil
     }
 

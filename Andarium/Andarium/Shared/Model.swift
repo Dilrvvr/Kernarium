@@ -171,6 +171,9 @@ final class AppModel {
                 refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
+            // The switch is the guest's choice: another guest, or none, brings its own.
+            if lifecycle.guest?.faceID != oldValue.guest?.faceID { faceID.on = lifecycle.guest?.faceID ?? false }
+            if lifecycle.phase != oldValue.phase, lifecycle.phase == .home { refreshFaceIDAvailability() }
             // A call to StikDebug that waits for a debugger has nothing to start
             // once Home is left or the virtual machine is erased.
             if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil {
@@ -1161,11 +1164,21 @@ final class AppModel {
     var rootWarningShowing = false
     /// Face ID in Android: the switch, a request of Android's sensor on screen
     /// and what a failed scan says (`FaceID.swift`).
-    var faceID = FaceIDState()
+    var faceID = FaceIDState() {
+        didSet {
+            // The request is what the device's keys and buttons, and Android's turn, answer to.
+            if faceID.request != oldValue.request { faceIDRequestDidChange?() }
+        }
+    }
+    /// The device application's: a request appeared, changed its stage or went.
+    @ObservationIgnored var faceIDRequestDidChange: (@MainActor () -> Void)?
     @ObservationIgnored var faceIDRequestNumber = 0
     @ObservationIgnored var faceIDFailureExpiry: Task<Void, Never>?
     /// What asks iOS when the person taps; a preview gives its own.
     @ObservationIgnored var faceIDChecker: any FaceIDChecking = SystemFaceIDCheck()
+    /// What the device has and whether the switch can be turned on, which only the device
+    /// application gives (`refreshFaceIDAvailability`).
+    @ObservationIgnored var faceIDAvailabilityReader: (@MainActor () -> (HostBiometry?, FaceIDAvailability))?
     /// The release this copy carries turns the host's safe-mode argument into
     /// Android's safe mode (`ReleaseBootOptions`): Home offers "Start in safe
     /// mode" only then. The device application reads it from the staged
@@ -1631,6 +1644,7 @@ final class AppModel {
         mediaPassthroughOffered = MediaPassthrough.isOffered(system: system)
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
+        faceID.on = guest?.faceID ?? false
         snapshots.app = self
         profiles.app = self
         jitCoordinator.host = self
