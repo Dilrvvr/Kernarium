@@ -30,6 +30,7 @@ using uml::audio::MuteClock;
 using uml::audio::PollAction;
 using uml::audio::pollAction;
 using uml::audio::PollInputs;
+using uml::audio::replaceEngineWhenSetUpAgain;
 using uml::audio::ResumeResult;
 using uml::audio::RouteWait;
 using uml::audio::WaitCause;
@@ -999,6 +1000,28 @@ void aRetryThatHoldsNoSessionDoesNotPrepare() {
         "a stale engine is never prepared again");
 }
 
+// Only a stream that is set up again, in front, on iOS, makes its engine stale: every other set up keeps the engine, and
+// whatever the set up does, an engine that is stale already stays so.
+void aStreamSetUpAgainInFrontOnIosReplacesItsEngine() {
+    for (int flags = 0; flags < 8; ++flags) {
+        const bool ios = (flags & 4) != 0;
+        const bool wasSetUp = (flags & 2) != 0;
+        const bool inFront = (flags & 1) != 0;
+        const bool replaces = replaceEngineWhenSetUpAgain(ios, wasSetUp, inFront);
+        require(replaces == (flags == 7), "iOS, a stream already set up, and the front mode are all needed");
+
+        EngineHealth fit;
+        if (replaces)
+            fit.invalidate();
+        require(fit.stale() == replaces, "the engine of a set up that does not replace it stays fit");
+        EngineHealth stale;
+        stale.invalidate();
+        if (replaces)
+            stale.invalidate();
+        require(stale.stale() && stale.mustReplace(true), "a stale engine stays stale, whatever the set up says");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1037,5 +1060,6 @@ int main()
     theRetryWaitOwesNothingWhateverTheAppDoes();
     theRetryIsGuardedOnEveryStream();
     aRetryThatHoldsNoSessionDoesNotPrepare();
+    aStreamSetUpAgainInFrontOnIosReplacesItsEngine();
     return 0;
 }

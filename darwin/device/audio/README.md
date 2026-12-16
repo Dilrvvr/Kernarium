@@ -64,6 +64,14 @@ device reset, so single-stream guests allocate only one audio-session client.
   `guardsActivation`, `mayPrepareEngine`, `playback_output_recovery.hpp`).
   That wait owes nothing; a wait that was in front throughout, and every other
   failure, asks again only on a change of the route or a start.
+- **A stream set up again.** On iOS the second and later set ups of a stream
+  in the front mode make the output's engine stale
+  (`replaceEngineWhenSetUpAgain`, `playback_output_recovery.hpp`): the next
+  start the session allows replaces it with an engine made for the stream,
+  and the set up itself makes none. A kept engine can stall at its first play
+  after the session's category changes under it, as a recording that starts
+  over reopened playback changes it. The first set up, a start with no new set
+  up (underrun recovery), any other mode and macOS keep the engine.
 
 ## Background
 

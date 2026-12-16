@@ -2776,6 +2776,110 @@ void aReleaseThatAStartFollowsKeepsTheEngineAndTheSession()
         std::to_string(deactivations.load() - gone) + " deactivations");
 }
 
+/* A stream the guest sets up again while the app is in front plays on an engine
+ * made at the start that follows, with the session that start takes: the set up
+ * itself makes nothing, a refused start makes none and the retry makes one. A
+ * first set up, a restart with no new set up (underrun recovery) and a set up in
+ * the media mode keep the engine they find. */
+void aStreamSetUpAgainInFrontPlaysOnAFreshEngine()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    auto counted = enginesMade.load();
+    // The engines made since the last look. The route of a fresh engine can
+    // come late, and the wait for it makes one engine at each of its polls: a
+    // step that replaces the engine asks for one at least, once the output
+    // plays, and a step that keeps it for none.
+    const auto made = [&] {
+        const auto now = enginesMade.load();
+        const auto fresh = now - counted;
+        counted = now;
+        return fresh;
+    };
+    const auto text = [](std::uint64_t fresh) {
+        return std::to_string(fresh) + " made";
+    };
+    // The output plays, a period reaches the player, whatever its route took.
+    const auto plays = [&](const char* what) {
+        check(stream.untilPlayed(5000ms) < 5000ms, what);
+        const auto seen = stream.window(200ms, 600ms);
+        check(seen.playing(), "and plays", seen.text());
+    };
+
+    check(stream.open(), "the first stream opens in front");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "and plays", seen.text());
+    auto fresh = made();
+    check(fresh == 0, "the first set up plays on the engine the sink made",
+        text(fresh));
+
+    stream.close();
+    check(stream.recover(), "the guest recovers from an underrun");
+    seen = stream.window(200ms, 600ms);
+    fresh = made();
+    check(seen.playing() && fresh == 0,
+        "a restart with no new set up keeps the engine", text(fresh));
+
+    stream.close();
+    check(stream.openUnstarted(), "the guest sets the stream up again");
+    stream.idle(200ms);
+    fresh = made();
+    check(fresh == 0, "the set up makes no engine of its own", text(fresh));
+    check(stream.startOpened(), "and starts it");
+    plays("it plays");
+    fresh = made();
+    check(fresh >= 1, "on an engine made at the start", text(fresh));
+
+    stream.close();
+    check(stream.open(), "the guest sets it up a third time");
+    plays("it plays");
+    fresh = made();
+    check(fresh >= 1, "and every set up that follows one has a fresh engine",
+        text(fresh));
+
+    // A start the session refuses makes no engine, and the retry makes one.
+    stream.close();
+    check(stream.openUnstarted(), "the guest sets the stream up once more");
+    activationsToFail = 1;
+    check(stream.startOpened(), "and starts it with the session refused");
+    seen = stream.window(200ms, 600ms);
+    fresh = made();
+    check(seen.muted() && fresh == 0,
+        "a refused start plays muted on the engine it has", text(fresh));
+    const auto taken = stream.untilPlayed(5000ms);
+    fresh = made();
+    check(taken < 5000ms && fresh >= 1,
+        "the retry plays on an engine made for it", text(fresh));
+
+    // The media mode and a reset keep the engine; the front mode after them
+    // does not.
+    stream.close();
+    stream.reset();
+    check(stream.open(), "the guest sets the stream up after a reset");
+    seen = stream.window(300ms, 600ms);
+    fresh = made();
+    check(seen.playing() && fresh == 0,
+        "a set up that follows a reset is a first one", text(fresh));
+    stream.close();
+    background->setMode(BackgroundMode::media);
+    stream.idle(200ms);
+    check(stream.open(), "the guest sets it up again in the media mode");
+    seen = stream.window(300ms, 600ms);
+    fresh = made();
+    check(seen.playing() && fresh == 0, "which keeps the engine", text(fresh));
+    stream.close();
+    background->setMode(BackgroundMode::front);
+    stream.idle(200ms);
+    check(stream.open(), "and back in front the next set up replaces it");
+    plays("it plays");
+    fresh = made();
+    check(fresh >= 1, "on a fresh engine", text(fresh));
+    stream.close();
+    stream.settleRelease();
+}
+
 /* A paused output plays nothing and holds no session, and the device paces
  * the guest, which never sees an error, so that the system can suspend the
  * application even if the guest went on sounding. */
@@ -5661,6 +5765,7 @@ int main(int argc, char** argv)
         {"aSessionThatNeverActivatesIsReported", aSessionThatNeverActivatesIsReported},
         {"theMediaModeKeepsTheSessionAcrossAStreamRelease", theMediaModeKeepsTheSessionAcrossAStreamRelease},
         {"aReleaseThatAStartFollowsKeepsTheEngineAndTheSession", aReleaseThatAStartFollowsKeepsTheEngineAndTheSession},
+        {"aStreamSetUpAgainInFrontPlaysOnAFreshEngine", aStreamSetUpAgainInFrontPlaysOnAFreshEngine},
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},

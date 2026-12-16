@@ -59,6 +59,24 @@ private:
     bool stale_ {};
 };
 
+/* Whether a stream that is set up again makes the output's engine stale, so
+ * that the next start the session allows begins on a fresh one. On iOS an
+ * engine that played a stream and is kept for the next one can stall for most
+ * of a second at its first play after the session's category changes under it,
+ * which a recording starting over the reopened playback does; an engine made
+ * for the stream does not. It is a matter of the stream's second set up and
+ * later ones, in front: the first set up finds an engine that has played
+ * nothing, a restart with no new parameters keeps the engine and the session
+ * (ReleaseDeferral), and a mode that is not the front one starts nothing of
+ * its own accord. macOS keeps the engine. `wasSetUp` is whether the sink was
+ * set up when the new set up came, which a reset undoes. The mark is only
+ * ever made: an engine that is stale already stays so. */
+[[nodiscard]] constexpr bool replaceEngineWhenSetUpAgain(
+    bool ios, bool wasSetUp, bool inFront) noexcept
+{
+    return ios && wasSetUp && inFront;
+}
+
 /* How long a sink whose output cannot start yet keeps asking, and how often.
  * The route comes back some seconds after the app returns, and nothing
  * announces it, so a sink that starts into a missing route plays muted (the

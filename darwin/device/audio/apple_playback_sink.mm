@@ -657,6 +657,12 @@ public:
 #if TARGET_OS_IPHONE
             endStreamMute();
 #endif
+            // The engine of a stream that is set up again is replaced at the
+            // next start, with the session the start takes; nothing is made
+            // here. A failed set up below leaves the mark.
+            if (replaceEngineWhenSetUpAgain(TARGET_OS_IPHONE != 0, configured_,
+                    effective_ == BackgroundMode::front))
+                health_.invalidate();
             configured_ = false;
             prepared_ = false;
             running_ = false;
