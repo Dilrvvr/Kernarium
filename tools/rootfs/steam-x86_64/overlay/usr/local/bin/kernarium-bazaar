@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The Bazaar icon of the desktop: starts Bazaar, the store of Flathub's apps, and on the first click
+# installs it from Flathub first, with a window that says so.
+set -u
+app=io.github.kolunmi.Bazaar
+log="${XDG_CACHE_HOME:-$HOME/.cache}/kernarium-bazaar.log"
+installed()
+{
+    flatpak info --system "$app" >/dev/null 2>&1 || flatpak info --user "$app" >/dev/null 2>&1
+}
+if installed; then
+    exec flatpak run "$app"
+fi
+mkdir -p "$(dirname "$log")"
+# A second click while the first installs says so and does nothing else.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/kernarium-bazaar.lock"
+if ! flock -n 9; then
+    kdialog --title Bazaar --msgbox "Bazaar is already being installed."
+    exit 0
+fi
+# Any answer from Flathub is a network; no answer is none.
+if ! curl --silent --output /dev/null --max-time 10 https://dl.flathub.org/; then
+    kdialog --title Bazaar --sorry "Bazaar cannot be installed now: this system has no connection to Flathub. Connect it to a network and click the icon again."
+    exit 1
+fi
+progress=$(kdialog --title Bazaar --progressbar "Installing Bazaar from Flathub. This can take several minutes." 0 2>/dev/null) || progress=
+if flatpak install --system --noninteractive --assumeyes flathub "$app" >"$log" 2>&1; then
+    result=0
+else
+    result=$?
+fi
+if [ -n "$progress" ]; then
+    # kdialog answers with the bus name and the object path of its window.
+    # shellcheck disable=SC2086
+    set -- $progress
+    dbus-send --session --type=method_call --dest="$1" "$2" org.kde.kdialog.ProgressDialog.close >/dev/null 2>&1 || true
+fi
+if [ "$result" -ne 0 ]; then
+    reason=$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)
+    kdialog --title Bazaar --error "Bazaar could not be installed. ${reason:-Try again later.}"
+    exit 1
+fi
+exec flatpak run "$app"

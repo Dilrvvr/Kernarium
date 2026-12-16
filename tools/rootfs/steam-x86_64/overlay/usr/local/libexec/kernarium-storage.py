@@ -66,7 +66,7 @@ SYSTEM_DIRECTORY = "system"
 REFUSAL_TARGET = "kernarium-storage-refused.target"
 SYSTEMD = "/usr/lib/systemd/systemd"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
-            "lib/NetworkManager")
+            "lib/NetworkManager", "lib/flatpak")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
 VAR_TMPFS_SIZE = "32m"

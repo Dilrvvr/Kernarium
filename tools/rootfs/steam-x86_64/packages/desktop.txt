@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The KDE Plasma desktop every image carries, from [core] and [extra] of the pinned Arch
+# Linux Archive day: the shell, the window manager, the settings, the file manager, the
+# terminal, the text editor, the archive tool and the Flatpak stack. A name here makes the
+# image's root with `base.txt` and `fonts.txt`, and is never a second list's: one list per
+# package. There is no display manager, no software centre, no office or mail suite and no
+# web browser; the person installs what else they want through Flathub.
+
+# The session: shell and panel, window manager and Wayland compositor, settings, displays.
+plasma-desktop
+kwin
+systemsettings
+kscreen
+breeze
+breeze-gtk
+qt6-wayland
+# The applets that talk to NetworkManager and to PipeWire, and the prompt of an action that
+# needs an authorisation (a rule file answers it, so nobody types a password).
+plasma-nm
+plasma-pa
+polkit-kde-agent
+# The portal backend: file dialogs and permissions for Flatpak apps and for the desktop.
+xdg-desktop-portal-kde
+# The on-screen keyboard of a touch screen, and the windows that tell the person what the
+# image's own launchers are doing.
+plasma-keyboard
+kdialog
+# The applications.
+dolphin
+konsole
+kate
+ark
+# Flatpak, and the loader AppImage files need (their libfuse is the second major version).
+flatpak
+fuse2
+# A dependency with several providers must be named: the JACK provider of Qt's audio stack
+# (PipeWire is in the base) and Qt multimedia's backend, FFmpeg's of its two.
+pipewire-jack
+qt6-multimedia-ffmpeg

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Move the one seat between Steam's gaming session and the Plasma desktop session.
+
+The seat has one display server at a time: the session of `steam-gaming.service` (Gamescope) or the one
+of `kernarium-desktop.service` (KWin), never both. `switch` ends the one that has the seat, waits until
+none of its processes is left, and starts the other; when the desktop does not start, Steam is started
+instead, so the screen does not stay black. `clear-seat` is that wait alone, run before either session
+starts, so a session another one left behind never holds the display.
+"""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+
+GAMING = "steam-gaming.service"
+DESKTOP = "kernarium-desktop.service"
+USER_ID = 1000
+SEAT = "seat0"
+LOCK = "/run/kernarium-session.lock"
+LEAVE_SECONDS = 45
+KILLED_SECONDS = 5
+# Steam is asked to exit before its session is stopped (steam-shutdown allows itself 55 seconds).
+ASK_SECONDS = 60
+START_SECONDS = 150
+STOP_SECONDS = 90
+SESSIONS = ("desktop", "gaming")
+
+
+def say(message: str) -> None:
+    print(f"kernarium-session: {message}", flush=True)
+
+
+def run(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=seconds)
+    except (OSError, subprocess.SubprocessError) as error:
+        return subprocess.CompletedProcess(command, 124, "", str(error))
+
+
+def seat_sessions(runner=run) -> list[str]:
+    """The login sessions of the session user that have the seat, whatever their state."""
+    answer = runner(["loginctl", "list-sessions", "--json=short"], 15)
+    if answer.returncode != 0:
+        raise RuntimeError(f"loginctl list-sessions failed: {answer.stderr.strip()}")
+    try:
+        rows = json.loads(answer.stdout or "[]")
+    except ValueError as error:
+        raise RuntimeError(f"loginctl list-sessions answered no JSON: {error}") from error
+    return [str(row["session"]) for row in rows if row.get("seat") == SEAT and row.get("uid") == USER_ID]
+
+
+def clear_seat(runner=run, sleep=time.sleep, clock=time.monotonic) -> bool:
+    """End the sessions that have the seat and wait until none is left; False when one is."""
+    deadline = clock() + LEAVE_SECONDS
+    remaining = seat_sessions(runner)
+    if not remaining:
+        return True
+    say(f"the seat is held by session {' '.join(remaining)}; ending it")
+    for session in remaining:
+        runner(["loginctl", "terminate-session", session], 15)
+    killed = False
+    while True:
+        remaining = seat_sessions(runner)
+        if not remaining:
+            return True
+        if clock() >= deadline:
+            if killed:
+                say(f"session {' '.join(remaining)} did not leave the seat")
+                return False
+            say(f"session {' '.join(remaining)} did not leave in {LEAVE_SECONDS} s; killing it")
+            for session in remaining:
+                runner(["loginctl", "kill-session", "--signal=SIGKILL", session], 15)
+            killed = True
+            deadline = clock() + KILLED_SECONDS
+        sleep(0.5)
+
+
+def ask_steam_to_exit(runner=run) -> None:
+    """Ask the client to exit and wait, as a power-off does; it never fails the switch."""
+    runner(["/usr/local/libexec/steam-shutdown"], ASK_SECONDS + 10)
+
+
+def switch(target: str, runner=run) -> int:
+    if target == "desktop":
+        leaving, arriving = GAMING, DESKTOP
+        ask_steam_to_exit(runner)
+    else:
+        leaving, arriving = DESKTOP, GAMING
+    say(f"stopping {leaving}")
+    answer = runner(["systemctl", "stop", leaving], STOP_SECONDS)
+    if answer.returncode != 0:
+        say(f"stopping {leaving} ended with {answer.returncode}: {answer.stderr.strip()}")
+    say(f"starting {arriving}")
+    answer = runner(["systemctl", "start", arriving], START_SECONDS)
+    if answer.returncode == 0:
+        return 0
+    say(f"starting {arriving} ended with {answer.returncode}: {answer.stderr.strip()}")
+    if arriving == GAMING:
+        return 1
+    # The desktop did not start: Steam gets the seat back.
+    runner(["systemctl", "reset-failed", GAMING], 15)
+    answer = runner(["systemctl", "start", GAMING], START_SECONDS)
+    if answer.returncode != 0:
+        say(f"starting {GAMING} ended with {answer.returncode}: {answer.stderr.strip()}")
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["clear-seat"]:
+        # Whatever happens here, the session that follows is still started: a seat that stays held makes
+        # that start fail, and the unit's own fallback answers it.
+        try:
+            clear_seat()
+        except Exception as error:  # noqa: BLE001 - the start must not depend on this step
+            say(f"the seat was not cleared: {error}")
+        return 0
+    if len(argv) == 2 and argv[0] == "switch" and argv[1] in SESSIONS:
+        # One switch at a time: a second request waits for the first and then finds the seat as it left it.
+        descriptor = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        return switch(argv[1])
+    print("usage: kernarium-session clear-seat | switch desktop|gaming", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

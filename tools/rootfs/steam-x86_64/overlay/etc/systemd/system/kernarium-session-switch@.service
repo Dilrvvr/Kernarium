@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Moves the seat to the session its instance name gives (`desktop` or `gaming`). It is a unit of
+# its own because the session that asks for it, Steam's or the desktop's, is the one it ends.
+[Unit]
+Description=Switch the seat to the %i session
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/kernarium-session switch %i
+TimeoutStartSec=420

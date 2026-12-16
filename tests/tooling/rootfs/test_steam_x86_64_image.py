@@ -102,6 +102,8 @@ ARCH_PRIVILEGED = {
     "usr/bin/chage": 0o4755,
     "usr/bin/chfn": 0o4755,
     "usr/bin/chsh": 0o4755,
+    "usr/bin/fusermount": 0o4755,
+    "usr/bin/fusermount3": 0o4755,
     "usr/bin/gpasswd": 0o4755,
     "usr/bin/ksu": 0o4755,
     "usr/bin/mount": 0o4755,
@@ -115,6 +117,7 @@ ARCH_PRIVILEGED = {
     "usr/bin/wall": 0o2755,
     "usr/bin/write": 0o2755,
     "usr/lib/dbus-daemon-launch-helper": 0o4110,
+    "usr/lib/utempter/utempter": 0o2755,
 }
 # What Debian's packages made setuid or setgid, which no Arch package does at these places.
 DEBIAN_PRIVILEGED = {
@@ -226,6 +229,9 @@ def build_image(root: Path) -> None:
         write_elf(root / relative, AMD64)
     for relative in image.REQUIRED_ELF:
         (root / relative).chmod(0o755)
+    for relative in image.DESKTOP_REQUIRED:
+        write_elf(root / relative, AMD64)
+        (root / relative).chmod(0o755)
     relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
     relay_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
@@ -243,7 +249,7 @@ def build_image(root: Path) -> None:
     # The packages' own files, as pacman's database lists them: the real paths of the merged /usr.
     packaged = [
         relative
-        for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES)
+        for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES, *image.DESKTOP_REQUIRED)
         if relative not in image.BUILD_OUTPUTS
     ]
     write_package(root, "fixture", "1-1", [*packaged, "usr/bin/pkexec", "usr/bin/sh"])
@@ -454,10 +460,73 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no compatibility tool"):
             self.audit()
 
-    def test_desktop_environment_is_rejected(self) -> None:
-        write_elf(self.root / "usr/bin/startplasma-wayland", AMD64)
-        with self.assertRaisesRegex(RuntimeError, "desktop environment"):
-            self.audit()
+    def test_another_desktop_or_a_display_manager_or_a_software_centre_is_rejected(self) -> None:
+        for relative in image.DESKTOP_REJECTED:
+            with self.subTest(relative=relative):
+                write_elf(self.root / relative, AMD64)
+                add_listed(self.root, relative)
+                with self.assertRaisesRegex(RuntimeError, f"must not carry {relative}"):
+                    self.audit()
+                (self.root / relative).unlink()
+        self.audit()
+
+    def test_the_plasma_desktop_is_required(self) -> None:
+        for relative in image.DESKTOP_REQUIRED:
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, f"desktop is incomplete: /{relative}"):
+                    self.audit()
+                path.write_bytes(original)
+                path.chmod(0o755)
+        self.audit()
+
+    def test_no_unit_that_starts_the_desktop_is_enabled(self) -> None:
+        for unit in (
+            "kernarium-desktop.service",
+            "sddm.service",
+            "plasma-kwin_wayland.service",
+            "packagekit.service",
+        ):
+            for directory in ("etc/systemd/system", "usr/lib/systemd/user"):
+                with self.subTest(unit=unit, directory=directory):
+                    link = self.root / directory / "default.target.wants" / unit
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to("/dev/null")
+                    with self.assertRaisesRegex(
+                        RuntimeError, "enables a unit that starts the desktop"
+                    ):
+                        self.audit()
+                    link.unlink()
+        self.audit()
+
+    def test_the_desktop_defaults_keep_it_quiet(self) -> None:
+        # The files are overlay files, so the audit holds an image to these bytes.
+        def tracked(relative: str) -> dict[tuple[str, str], str]:
+            return image.parse_settings((OVERLAY / relative).read_text())
+
+        self.assertEqual(tracked("etc/xdg/startkderc")[("General", "systemdBoot")], "false")
+        locker = tracked("etc/xdg/kscreenlockerrc")
+        self.assertEqual(locker[("Daemon", "Autolock")], "false")
+        self.assertEqual(locker[("Daemon", "LockOnResume")], "false")
+        self.assertEqual(tracked("etc/xdg/kwalletrc")[("Wallet", "Enabled")], "false")
+        self.assertEqual(
+            tracked("etc/xdg/baloofilerc")[("Basic Settings", "Indexing-Enabled")], "false"
+        )
+        power = tracked("etc/xdg/powerdevilrc")
+        for profile in ("AC", "Battery", "LowBattery"):
+            self.assertEqual(power[(f"{profile}][SuspendAndShutdown", "AutoSuspendAction")], "0")
+        self.assertIn(
+            "polkit.Result.YES", (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
+        )
+        for relative in ("etc/xdg/startkderc", "etc/polkit-1/rules.d/49-deckarium.rules"):
+            with self.subTest(relative=relative):
+                (self.root / relative).write_text("changed\n")
+                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+                    self.audit()
+                (self.root / relative).write_bytes((OVERLAY / relative).read_bytes())
+        self.audit()
 
     # ---- the overlay, ELF class, privilege and ownership, and the accounting of programs
 
@@ -4437,7 +4506,7 @@ class Lock(unittest.TestCase):
 
     def test_the_package_lists_are_plain_and_distinct(self) -> None:
         seen: set[str] = set()
-        for name in ("base", "builder"):
+        for name in ("base", "desktop", "fonts", "builder"):
             names = lockfile.package_list(name)
             self.assertTrue(names)
             self.assertFalse(seen & set(names), name)

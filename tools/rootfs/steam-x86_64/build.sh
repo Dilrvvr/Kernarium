@@ -95,7 +95,7 @@ sudo -n install -d -m 0755 -o 1000 -g 1000 "$root$login_home"
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
-for name in log cache tmp spool lib/systemd lib/private lib/dbus lib/polkit-1 lib/NetworkManager; do
+for name in log cache tmp spool lib/systemd lib/private lib/dbus lib/polkit-1 lib/NetworkManager lib/flatpak; do
 	sudo -n install -d "$root/var/$name"
 done
 sudo -n chmod 1777 "$root/var/tmp"

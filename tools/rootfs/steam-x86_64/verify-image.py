@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -44,6 +45,19 @@ REQUIRED_ELF = (
 FORMER_INSTALLER_SIZE = 11917320
 FORMER_INSTALLER_SHA256 = "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387"
 FORMER_INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
+# The desktop every image carries, and the display managers, software centres and other desktops it never does.
+DESKTOP_REQUIRED = (
+    "usr/bin/startplasma-wayland", "usr/bin/kwin_wayland", "usr/bin/plasmashell", "usr/bin/systemsettings",
+    "usr/bin/dolphin", "usr/bin/konsole", "usr/bin/kate", "usr/bin/ark", "usr/bin/kdialog", "usr/bin/flatpak",
+    "usr/bin/bwrap", "usr/bin/fusermount3", "usr/bin/dbus-send", "usr/lib/libfuse.so.2",
+)
+DESKTOP_REJECTED = (
+    "usr/bin/startxfce4", "usr/bin/gnome-session", "usr/bin/sddm", "usr/bin/gdm", "usr/bin/lightdm",
+    "usr/bin/plasma-discover", "usr/bin/plasma-welcome",
+)
+# A unit of these names enabled anywhere starts a desktop, a display manager or an updater with the system.
+DESKTOP_NEVER_ENABLED = re.compile(r"^(kernarium-desktop|kernarium-session-switch|sddm|gdm|lightdm|plasma-|kde|"
+                                   r"packagekit|flatpak-|pcscd|bluetooth|upower|udisks|accounts-daemon)")
 REQUIRED_LIBRARIES = (
     "usr/lib/libX11.so.6",
     "usr/lib/libdrm.so.2",
@@ -59,15 +73,16 @@ VALVE_NAMES = frozenset({
     "ubuntu12_32", "ubuntu12_64", "steam-runtime-steamrt-amd64",
 })
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
-            "lib/NetworkManager")
+            "lib/NetworkManager", "lib/flatpak")
 
 # The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
     "usr/bin/chage": 0o4755, "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755,
+    "usr/bin/fusermount": 0o4755, "usr/bin/fusermount3": 0o4755,
     "usr/bin/ksu": 0o4755, "usr/bin/mount": 0o4755, "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755,
     "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755, "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755,
     "usr/bin/unix_chkpwd": 0o6755, "usr/bin/wall": 0o2755, "usr/bin/write": 0o2755,
-    "usr/lib/dbus-daemon-launch-helper": 0o4110,
+    "usr/lib/dbus-daemon-launch-helper": 0o4110, "usr/lib/utempter/utempter": 0o2755,
 }
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
 # database, the login records, the terminal writers, the system bus's helper). The login user owns only its own home.
@@ -304,6 +319,24 @@ def check_system_settings(root: Path) -> None:
             raise RuntimeError(f"logind's effective {key} is not ignore")
     if logind.get(("Login", "HandlePowerKey"), "poweroff") != "poweroff":
         raise RuntimeError("logind's power key must power off")
+
+
+def check_desktop(root: Path) -> None:
+    """The Plasma desktop is there, and no unit starts it or a display manager with the system.
+
+    Its settings are overlay files, which the overlay check holds to the tracked bytes.
+    """
+    for relative in DESKTOP_REJECTED:
+        if os.path.lexists(root / relative):
+            raise RuntimeError(f"the image must not carry {relative}")
+    for relative in DESKTOP_REQUIRED:
+        path = root / relative
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"the desktop is incomplete: /{relative} is missing")
+    for directory in ("etc/systemd/system", "usr/lib/systemd/system", "usr/lib/systemd/user", "etc/systemd/user"):
+        for link in (root / directory).glob("*.wants/*"):
+            if DESKTOP_NEVER_ENABLED.match(link.name):
+                raise RuntimeError(f"the image enables a unit that starts the desktop or its services: {link.relative_to(root)}")
 
 
 def check_locales(root: Path) -> None:
@@ -570,9 +603,7 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
     check_contract(root)
     if (root / "opt").exists() and any((root / "opt").iterdir()):
         raise RuntimeError("the image bundles no compatibility tool")
-    for executable in ("usr/bin/startxfce4", "usr/bin/gnome-session", "usr/bin/startplasma-wayland"):
-        if os.path.lexists(root / executable):
-            raise RuntimeError(f"desktop environment was installed: {executable}")
+    check_desktop(root)
     if not list((root / "usr/share/vulkan/icd.d").glob("*.json")):
         raise RuntimeError("Mesa Vulkan ICDs are absent")
     graphics = root / "usr/share/uml-vulkan/guest-runtime.json"

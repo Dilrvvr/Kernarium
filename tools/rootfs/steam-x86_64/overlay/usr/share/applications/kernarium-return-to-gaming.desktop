@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Return to Gaming Mode
+Comment=Leave the desktop and go back to Steam
+Exec=steamos-session-select gamescope
+Icon=input-gaming
+Terminal=false
+Categories=System;

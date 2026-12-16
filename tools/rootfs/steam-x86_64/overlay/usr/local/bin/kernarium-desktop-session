@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The Plasma desktop session of kernarium-desktop.service, started from a virtual terminal.
+set -eu
+# The graphics are the guest's Vulkan driver, as in the gaming session.
+if [ -f /usr/share/uml-vulkan/guest-runtime.json ]; then
+    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export GALLIUM_DRIVER=zink
+fi
+# The language the person chose in Steam: the image's locale file points at the choice.
+if [ -r /etc/locale.conf ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . /etc/locale.conf
+    set +a
+fi
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_DESKTOP=KDE
+export XDG_DATA_DIRS="$HOME/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+# Steam's own client does not run here, and the launchers on the desktop folder are the image's, put there
+# once: a person who deletes one does not get it back.
+marker="$HOME/.config/kernarium-desktop-launchers"
+if [ ! -e "$marker" ]; then
+    mkdir -p "$HOME/Desktop" "$HOME/.config"
+    for launcher in kernarium-bazaar kernarium-return-to-gaming; do
+        install -m 0755 "/usr/share/applications/$launcher.desktop" "$HOME/Desktop/$launcher.desktop" || true
+    done
+    : > "$marker"
+fi
+exec dbus-run-session -- startplasma-wayland

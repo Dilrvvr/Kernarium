@@ -2,8 +2,8 @@
 
 This producer builds the Deckarium image: an Arch Linux x86-64 Steam appliance
 with Gamescope, Xwayland and Valve's own native x86-64 Linux Steam client
-started in its Deck mode, as one read-only EROFS image and the release that
-accepts it. It installs no desktop environment and no compatibility tool: the
+started in its Deck mode, and a KDE Plasma desktop, as one read-only EROFS image
+and the release that accepts it. It installs no compatibility tool: the
 guest runs the client Valve ships for this architecture, and Steam manages
 Proton itself. The image has no 32-bit libraries and no 32-bit system loader;
 the audit rejects every i386 ELF and every non-x86 ELF.
@@ -199,9 +199,9 @@ with no Big Picture window or update phase observed in the session.
 installation screen: the app shows the start's progress from the console records
 below. The audit (`verify-image.py`) requires Gamescope, the
 guest graphics runtime and the VA-API backend with its
-session wiring. It rejects files named for Valve's client and copies of the
-previously bundled installer, including copies under other names. It also
-rejects an installed desktop environment.
+session wiring and the Plasma desktop. It rejects files named for Valve's client
+and copies of the previously bundled installer, including copies under other
+names, and any other desktop environment, display manager or software centre.
 
 The audit runs on the tree that is sealed and, in `build.sh`, on the extraction
 of the sealed file. It requires the tracked overlay byte for byte, as regular
@@ -280,8 +280,8 @@ languages is compiled.
   guest's one wired link, ready when the app starts the guest; without a link
   the page stays and says so. The system never suspends (logind ignores the
   suspend and hibernate keys and `AllowSuspend=no`), and the power key keeps
-  logind's clean power-off. The client's "Switch to Desktop" has no desktop to
-  switch to in this image.
+  logind's clean power-off. The client's "Switch to Desktop" runs
+  `steamos-session-select` (see [The desktop](#the-desktop)).
 - **Language and time zone.** The root is read-only, so the choices of the
   first-start pages live on the data disk in `/userdata/system`
   (`timezone`, `locale.conf`), a directory of the session user. The client's
@@ -400,6 +400,28 @@ lift the start and trigger limits, so quick changes cannot rate-limit away
 installer fetch and each download pass start their counts again. The app lists
 the same phases and reasons (`SteamBootProgress.swift`); a tooling test keeps
 the lists equal.
+
+## The desktop
+
+Every image carries KDE Plasma, Flatpak and the fonts of Steam's languages
+(`packages/desktop.txt`, `packages/fonts.txt`). Nothing starts them with the
+system. The desktop is `kernarium-desktop.service`, which nothing enables:
+Steam's "Switch to Desktop" calls `steamos-session-select`, which starts
+`kernarium-session-switch@desktop.service`, and the desktop's "Return to Gaming
+Mode" starts the `gaming` one. `kernarium-session` ends the session that has
+the seat, waits until none of its processes is left and starts the other, so the
+Gamescope and KWin sessions never run together. The desktop service hands the
+seat back to `steam-gaming.service` however it ends, and a desktop that does not
+start leaves Steam running. The records the app reads are Steam's: they say
+nothing while the desktop runs.
+
+The root is read-only, so Plasma, Flatpak and AppImage keep their data in the
+home and in `/var/lib/flatpak`, both on the data disk. polkit answers every
+authorisation of the local session's wheel user, so no prompt waits for a
+password; the lock screen, the wallet, file indexing and suspend are off
+(`/etc/xdg`). There is no software centre or system updater: updates come with
+the app. The Bazaar icon on the desktop installs Bazaar from Flathub on its
+first click (`kernarium-bazaar`).
 
 ## Video decode
 
