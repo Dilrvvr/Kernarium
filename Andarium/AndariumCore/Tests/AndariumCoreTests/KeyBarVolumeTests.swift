@@ -149,6 +149,8 @@ private actor FakeAndroid {
     /// cancellation is made, not when the command notices.
     nonisolated let cancelled: Tally
     var fails = false
+    private var failuresLeft = 0
+    private var failuresApply = false
     var answersGarbage = false
     var answersNothing = false
     /// While set, a command waits after it arrives, as one does that Android is slow to answer, until the test lets
@@ -175,6 +177,13 @@ private actor FakeAndroid {
     }
 
     func set(level: Int) { self.level = level }
+
+    /// The next `count` commands fail, as one does that the shell gave up on. With `applying` the guest carries out
+    /// their steps all the same, late, as Android does that was only slow.
+    func failNext(_ count: Int, applying: Bool = false) {
+        failuresLeft = count
+        failuresApply = applying
+    }
 
     func set(gate: Gate?) { self.gate = gate }
 
@@ -215,7 +224,14 @@ private actor FakeAndroid {
         let waits = holding
         if let gate { await gate.wait() }
         if waits { try await hold() }
-        if fails { throw Unreachable() }
+        var failing = fails
+        var carriesOut = !fails
+        if failuresLeft > 0 {
+            failuresLeft -= 1
+            failing = true
+            carriesOut = failuresApply
+        }
+        if failing && !carriesOut { throw Unreachable() }
         var output = ""
         for part in command.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
             if part.hasSuffix("RAISE") { level = min(maximum, level + 1) }
@@ -225,6 +241,7 @@ private actor FakeAndroid {
                     answersNothing ? "" : answersGarbage ? "Error" : "volume is \(level) in range [0..\(maximum)]\n"
             }
         }
+        if failing { throw Unreachable() }
         return output
     }
 
@@ -548,14 +565,18 @@ struct KeyBarVolumeTests {
         volume.refresh()
         await rig.arrives(2)
         volume.step(up: true)
-        await android.letGo()
+        await android.release()
         await rig.until { volume.isUnanswered }
-        await android.set()
-        await rig.atRest(commands: 3)
+        // The one read that follows is held, so that this is looked at before it comes through.
+        await rig.arrives(3)
         #expect(events.list == [.unanswered])
         #expect(await android.stepsSent() == 0)
         #expect(volume.shown?.level == 9)
+        await android.set()
         await android.letGo()
+        await rig.until { !volume.isUnanswered }
+        #expect(events.list == [.unanswered])
+        #expect(await android.stepsSent() == 0)
     }
 
     @Test func aSwipeBehindTheFirstReadThatFailsOrIsNotUnderstoodIsReportedOnce() async {
@@ -568,17 +589,19 @@ struct KeyBarVolumeTests {
             volume.refresh()
             await rig.arrives(1)
             volume.step(up: true)
-            await android.letGo()
+            await android.release()
             await rig.until { volume.isUnanswered }
-            await android.set()
-            await rig.atRest(commands: 2)
+            // The read that follows is held, so that this is looked at before it comes through.
+            await rig.arrives(2)
             #expect(events.list == [.unanswered], "\(why)")
             #expect(await android.stepsSent() == 0, "\(why)")
             #expect(volume.shown == nil, "\(why)")
-            // The swipe is not carried over: the next read confirms a level and says nothing of it.
+            // The swipe is not carried over: the read that follows confirms a level and says nothing of it.
+            await android.set()
             await android.letGo()
             await rig.until { volume.shown?.level == 9 && !volume.isUnanswered }
             #expect(events.list == [.unanswered], "\(why)")
+            #expect(await android.stepsSent() == 0, "\(why)")
         }
     }
 
@@ -592,12 +615,13 @@ struct KeyBarVolumeTests {
         await rig.runOutTheDeadline()
         await rig.until { volume.isUnanswered }
         #expect(events.list == [.unanswered])
-        // The swipe was dropped with the read, not kept for the next command.
+        // The swipe was dropped with the read, not kept for the next command: the read that follows asks only for
+        // the level.
+        await rig.arrives(2)
         await android.letGo()
-        await rig.atRest(commands: 2)
+        await rig.until { volume.shown?.level == 9 && !volume.isUnanswered }
         #expect(events.list == [.unanswered])
         #expect(await android.stepsSent() == 0)
-        await android.letGo()
     }
 
     @Test func swipesBehindTheFirstReadAreConfirmedOnceWhenTheirLevelIsKnown() async {
@@ -643,15 +667,22 @@ struct KeyBarVolumeTests {
         let (volume, android, events) = (rig.volume, rig.android, rig.events)
         await rig.confirm(9)
         await android.set(fails: true)
+        await android.hold()
         for _ in 0..<3 { volume.step(up: true) }
+        await rig.arrives(2)
+        await android.release()
         await rig.until { volume.isUnanswered }
         #expect(volume.shown?.level == 9, "the key shows a level Android never confirmed")
-        // The steps behind the failed one were dropped, not sent late: one failure, one report.
-        await android.set()
-        await rig.atRest(commands: 3)
+        // The steps behind the failed one were dropped, not sent late: one failure, one report. The read that
+        // follows is held, so that this is looked at before it comes through.
+        await rig.arrives(3)
         #expect(events.list == [.unanswered])
         #expect(await android.level == 9)
+        await android.set()
         await android.letGo()
+        await rig.until { !volume.isUnanswered }
+        #expect(events.list == [.unanswered])
+        #expect(await android.level == 9)
     }
 
     @Test func theSwipesBehindAFailedCommandAreDroppedNotSentLate() async {
@@ -665,16 +696,20 @@ struct KeyBarVolumeTests {
         await rig.arrives(2)
         volume.step(up: true)
         volume.step(up: true)
-        await android.letGo()
+        await android.release()
         await rig.until { volume.isUnanswered }
-        await android.set()
-        await rig.atRest(commands: 3)
-        // Nothing was sent after the failure but the question that asks again, and the failure was said once.
+        // Nothing was sent after the failure but the one read that follows it, and the failure was said once.
+        await rig.arrives(3)
         #expect(await android.commands.count == 3)
+        #expect(await android.commands.last == VolumeLevel.readCommand)
         #expect(events.list == [.unanswered])
         #expect(volume.shown?.level == 9)
         #expect(await android.level == 9)
+        await android.set()
         await android.letGo()
+        await rig.until { !volume.isUnanswered }
+        #expect(await android.commands.count == 3)
+        #expect(events.list == [.unanswered])
     }
 
     @Test func aReadThatFailsIsSilentAndKeepsTheLastLevel() async {
@@ -717,12 +752,19 @@ struct KeyBarVolumeTests {
         let (volume, android) = (rig.volume, rig.android)
         await rig.confirm(9)
         await android.set(fails: true)
+        await android.hold()
         volume.step(up: true)
+        await rig.arrives(2)
+        await android.release()
         await rig.until { volume.isUnanswered }
+        // The read that follows is held; the swipe waits behind it.
+        await rig.arrives(3)
         await android.set(fails: false)
-        // The failed step never reached Android's audio service, so the next one is the first.
         volume.step(up: true)
-        await rig.until { !volume.isUnanswered && volume.shown?.level == 10 }
+        await android.letGo()
+        // The failed step never reached Android's audio service, so the next one is the first.
+        await rig.until { !volume.isUnanswered && volume.shown?.level == 10 && android.cancelled.value == 0 }
+        await rig.until { await android.isIdle(at: 10) }
         #expect(await android.level == 10)
     }
 
@@ -802,7 +844,8 @@ struct KeyBarVolumeTests {
         await android.set(gate: nil)
         volume.step(up: true)
         volume.step(up: true)
-        #expect(volume.shown?.level == 11)
+        // The level is not known, as the step that expired may have been carried out: the key keeps its level.
+        #expect(volume.shown?.level == 9)
         await rig.giveTurns()
         // The expired command returns, late, having done its step; then the kept swipes go out, in one command.
         gate.open()
@@ -821,7 +864,7 @@ struct KeyBarVolumeTests {
         await android.letGo()
     }
 
-    @Test func whatAnExpiredCommandBringsIsIgnored() async {
+    @Test func whatAnExpiredCommandBringsIsNotTakenForTheLevelButIsReadOnce() async {
         let rig = Rig(level: 9)
         let (volume, android, events) = (rig.volume, rig.android, rig.events)
         await rig.confirm(9)
@@ -832,16 +875,118 @@ struct KeyBarVolumeTests {
         await rig.arrives(2)
         await rig.runOutTheDeadline()
         await rig.until { volume.isUnanswered }
+        await android.set(gate: nil)
+        await android.hold()
         gate.open()
         // It answers, late, with a level: the channel asks again only when that is over, and neither the key nor
         // what was said has changed for it.
-        await android.set(gate: nil)
-        await rig.atRest(commands: 3)
+        await rig.arrives(3)
         #expect(await android.level == 10)
+        #expect(await android.commands.last == VolumeLevel.readCommand)
         #expect(volume.shown?.level == 9)
         #expect(volume.isUnanswered)
         #expect(events.list == [.unanswered])
+        // The read that follows finds what the late step made of the level, and it is said, once.
         await android.letGo()
+        await rig.until { volume.shown?.level == 10 && !volume.isUnanswered }
+        #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 10, maximum: 15))])
+        await rig.giveTurns()
+        #expect(await android.commands.count == 3)
+    }
+
+    // MARK: A step that Android carries out late
+
+    @Test func aStepThatWasCarriedOutLateIsReadAndSaidAfterTheSentenceThatSaidItWasNot() async {
+        let rig = Rig(level: 9)
+        let (volume, android, events) = (rig.volume, rig.android, rig.events)
+        await rig.confirm(9)
+        // The shell gave up, and Android, being slow, took the step after all.
+        await android.failNext(1, applying: true)
+        volume.step(up: true)
+        await rig.until { events.list.count == 2 }
+        #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 10, maximum: 15))])
+        #expect(volume.shown?.level == 10)
+        #expect(!volume.isUnanswered)
+        await rig.giveTurns()
+        #expect(await android.commands.count == 3, "one read follows, and no more")
+    }
+
+    @Test func aStepThatAndroidDidNotCarryOutIsNotSaidAgain() async {
+        let rig = Rig(level: 9)
+        let (volume, android, events) = (rig.volume, rig.android, rig.events)
+        await rig.confirm(9)
+        await android.failNext(1)
+        volume.step(up: true)
+        await rig.until { await android.commands.count == 3 && !volume.isUnanswered }
+        #expect(events.list == [.unanswered])
+        #expect(volume.shown?.level == 9)
+        #expect(await android.level == 9)
+    }
+
+    @Test func theReadThatFollowsAnUnansweredStepIsAskedForOnceAndNotAgainIfItFailsToo() async {
+        let rig = Rig(level: 9)
+        let (volume, android, events) = (rig.volume, rig.android, rig.events)
+        await rig.confirm(9)
+        await android.set(fails: true)
+        volume.step(up: true)
+        await rig.arrives(3)
+        await rig.until { volume.isUnanswered }
+        await rig.giveTurns()
+        // The step, and the one read; nothing else asks for a guest that does not answer.
+        #expect(await android.commands.count == 3)
+        #expect(events.list == [.unanswered])
+        #expect(volume.isUnanswered)
+        // The next read, when VoiceOver comes to the key again, tries again.
+        await android.set()
+        volume.refresh()
+        await rig.until { !volume.isUnanswered }
+        #expect(await android.commands.count == 4)
+        #expect(events.list == [.unanswered])
+    }
+
+    @Test func twoSwipesWhileTheFirstIsOutAreOneSentenceWhetherItThrowsOrExpires() async {
+        for expires in [false, true] {
+            let rig = Rig(level: 9)
+            let (volume, android, events) = (rig.volume, rig.android, rig.events)
+            await rig.confirm(9)
+            await android.hold()
+            if !expires { await android.set(fails: true) }
+            volume.step(up: true)
+            await rig.arrives(2)
+            volume.step(up: true)
+            if expires { await rig.runOutTheDeadline() } else { await android.release() }
+            await rig.until { volume.isUnanswered }
+            await rig.arrives(3)
+            #expect(events.list == [.unanswered], "expires \(expires)")
+            // Neither swipe was kept for later: the guest was asked for the level and for nothing more.
+            #expect(await android.commands.last == VolumeLevel.readCommand, "expires \(expires)")
+            await android.set()
+            await android.letGo()
+            await rig.until { !volume.isUnanswered }
+            #expect(events.list == [.unanswered], "expires \(expires)")
+        }
+    }
+
+    @Test func aSwipeMadeWhileTheLevelIsNotKnownDoesNotAddToAStaleLevel() async {
+        let rig = Rig(level: 9)
+        let (volume, android, events) = (rig.volume, rig.android, rig.events)
+        await rig.confirm(9)
+        // The step gave out, and Android took it all the same: it stands at 10 while the key says 9.
+        await android.hold()
+        await android.failNext(1, applying: true)
+        volume.step(up: true)
+        await rig.arrives(2)
+        await android.release()
+        await rig.until { volume.isUnanswered }
+        await rig.arrives(3)
+        #expect(await android.level == 10)
+        // A swipe now would show 10 on top of 9. It shows what the key showed, and is sent.
+        volume.step(up: true)
+        #expect(volume.shown?.level == 9)
+        await android.letGo()
+        await rig.until { await android.isIdle(at: 11) && volume.shown?.level == 11 && !volume.isUnanswered }
+        // The sentence said the step was not carried out; the level that the two came to is said once.
+        #expect(events.list == [.unanswered, .changed(VolumeLevel(level: 11, maximum: 15))])
     }
 
     // MARK: The run is over

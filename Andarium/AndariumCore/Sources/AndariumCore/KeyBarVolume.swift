@@ -94,11 +94,20 @@ public struct KeyBarSlide: Equatable, Sendable {
 /// were out are unknown, so `shown` goes back to the last level that was confirmed (none if
 /// there was none), the steps still waiting behind them are dropped (a volume that jumps later
 /// would surprise more than one that did not move), and, if steps were out or waiting,
-/// `Event.unanswered` is reported once: a swipe is never lost without a word. A failed read
-/// that no swipe went with is silent. The next swipe or read tries again, and swipes made
-/// after the deadline are kept: they wait in a fresh queue for the command that expired to be
-/// over, so that two commands are never out at once, and what the expired one brings is
-/// ignored.
+/// `Event.unanswered` is reported once, however many swipes it took: a swipe is never lost
+/// without a word. A failed read that no swipe went with is silent.
+///
+/// A step that was sent may still be carried out late, whatever the host heard of it, so the
+/// level is not known until a read comes through. One read follows the unanswered command, as
+/// soon as it is over (for a command that is still out at the deadline, when it returns, however
+/// late): the level it finds is shown and reported (`Event.changed`) if it is not the one
+/// shown, so a step that came to pass after the sentence that said it did not is said as the
+/// level it made. That read is asked for once, not again if it fails too: the next swipe or
+/// read tries again. While the level is not known a swipe is not added to the last level
+/// confirmed, which may be stale: it is sent, and the level it comes to is reported when known.
+/// Swipes made after the deadline are kept: they wait in a fresh queue for the command that
+/// expired to be over, so that two commands are never out at once, and what the expired one
+/// brings is not taken for the level, the read after it is.
 @MainActor @Observable
 public final class KeyBarVolume {
     /// Runs one command in the guest's shell and returns its output. It returns or throws by
@@ -132,8 +141,11 @@ public final class KeyBarVolume {
     @ObservationIgnored private let deadline: Duration
     @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private var confirmed: VolumeLevel?
-    /// A swipe was made while no level was confirmed, and its level is not yet.
+    /// A swipe was made while the level was not known, and its level is not yet.
     @ObservationIgnored private var swipedBlind = false
+    /// Steps were sent or waiting and Android did not answer: they may have been carried out, or may
+    /// yet be, so `confirmed` may be stale. A read that is understood ends it.
+    @ObservationIgnored private var stepsUnknown = false
     @ObservationIgnored private var inFlight: [Bool] = []
     @ObservationIgnored private var queued: [Bool] = []
     @ObservationIgnored private var wantsRead = false
@@ -156,7 +168,7 @@ public final class KeyBarVolume {
     /// A swipe up (louder) or down (softer).
     public func step(up: Bool) {
         guard !ended else { return }
-        if confirmed == nil { swipedBlind = true }
+        if confirmed == nil || stepsUnknown { swipedBlind = true }
         queued.append(up)
         shown = projected()
         run()
@@ -180,10 +192,13 @@ public final class KeyBarVolume {
         inFlight = []
         wantsRead = false
         swipedBlind = false
+        stepsUnknown = false
     }
 
     private func projected() -> VolumeLevel? {
         guard var level = confirmed else { return nil }
+        // The level a swipe would add to is not known: the key keeps what it shows until Android says.
+        if stepsUnknown { return level }
         for up in inFlight + queued { level = level.stepped(up: up) }
         return level
     }
@@ -214,6 +229,7 @@ public final class KeyBarVolume {
                 let before = shown
                 confirmed = level
                 isUnanswered = false
+                stepsUnknown = false
                 shown = projected()
                 // A read says a level that is not the one shown; the level that swipes made
                 // before any was confirmed come to is said too, once they are all carried out.
@@ -229,7 +245,13 @@ public final class KeyBarVolume {
                 shown = confirmed
                 isUnanswered = true
                 swipedBlind = false
-                if !steps.isEmpty || dropped { report(.unanswered) }
+                if !steps.isEmpty || dropped {
+                    stepsUnknown = true
+                    report(.unanswered)
+                    // One read, once the command that was out is over: what Android did with the steps
+                    // after all is said when it differs from what the key shows.
+                    wantsRead = true
+                }
             }
         }
         worker = nil
