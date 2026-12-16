@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Testing
+
+@testable import AndariumCore
+
+/// What Android sees of the keys while the control for Face ID is up, and what is the control's.
+struct FaceIDKeyChordTests {
+    private let command: UInt32 = 0xE3
+    private let rightCommand: UInt32 = 0xE7
+    private let shift: UInt32 = 0xE1
+    private let returnKey = FaceIDKeyChord.returnUsage
+    private let letterA: UInt32 = 0x04
+
+    private struct Seen: Equatable {
+        var usage: UInt32
+        var pressed: Bool
+    }
+
+    private final class Rig {
+        var claimed = true
+        var android: [Seen] = []
+        var uses = 0
+        lazy var chord = FaceIDKeyChord(
+            deliver: { [unowned self] in android.append(Seen(usage: $0, pressed: $1)) },
+            claims: { [unowned self] in claimed },
+            use: { [unowned self] in uses += 1 })
+
+        func press(_ usages: UInt32...) { for usage in usages { chord.key(usage: usage, pressed: true) } }
+        func release(_ usages: UInt32...) { for usage in usages { chord.key(usage: usage, pressed: false) } }
+    }
+
+    @Test func commandReturnWhileClaimedIsTheControlsAndAndroidSeesNothing() {
+        let rig = Rig()
+        rig.press(command, returnKey)
+        #expect(rig.uses == 1)
+        rig.release(returnKey, command)
+        #expect(rig.android.isEmpty)
+        #expect(rig.uses == 1)
+    }
+
+    @Test func eitherCommandKeyDoesIt() {
+        let rig = Rig()
+        rig.press(rightCommand, returnKey)
+        rig.release(returnKey, rightCommand)
+        #expect(rig.uses == 1)
+        #expect(rig.android.isEmpty)
+    }
+
+    @Test func withNothingClaimedEveryKeyGoesStraightToAndroidInOrder() {
+        let rig = Rig()
+        rig.claimed = false
+        rig.press(command, returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.uses == 0)
+        #expect(
+            rig.android == [
+                Seen(usage: command, pressed: true), Seen(usage: returnKey, pressed: true),
+                Seen(usage: returnKey, pressed: false), Seen(usage: command, pressed: false),
+            ])
+    }
+
+    @Test func aReturnWithNoCommandIsAndroidsEvenWhileClaimed() {
+        let rig = Rig()
+        rig.press(returnKey)
+        rig.release(returnKey)
+        #expect(rig.uses == 0)
+        #expect(rig.android == [Seen(usage: returnKey, pressed: true), Seen(usage: returnKey, pressed: false)])
+    }
+
+    @Test func anotherKeyUnderCommandSendsCommandFirstAndThenItself() {
+        let rig = Rig()
+        rig.press(command, letterA)
+        rig.release(letterA, command)
+        #expect(rig.uses == 0)
+        #expect(
+            rig.android == [
+                Seen(usage: command, pressed: true), Seen(usage: letterA, pressed: true),
+                Seen(usage: letterA, pressed: false), Seen(usage: command, pressed: false),
+            ])
+    }
+
+    @Test func aModifierBetweenCommandAndReturnIsAndroidsAndTheReturnWithItToo() {
+        let rig = Rig()
+        rig.press(command, shift, returnKey)
+        rig.release(returnKey, shift, command)
+        #expect(rig.uses == 0, "Command-Shift-Return is no tap of the control")
+        #expect(
+            rig.android == [
+                Seen(usage: command, pressed: true), Seen(usage: shift, pressed: true),
+                Seen(usage: returnKey, pressed: true), Seen(usage: returnKey, pressed: false),
+                Seen(usage: shift, pressed: false), Seen(usage: command, pressed: false),
+            ])
+    }
+
+    @Test func aLoneTapOfCommandIsAndroidsAfterAll() {
+        let rig = Rig()
+        rig.press(command)
+        #expect(rig.android.isEmpty, "held back until the next key says what it is for")
+        rig.release(command)
+        #expect(rig.android == [Seen(usage: command, pressed: true), Seen(usage: command, pressed: false)])
+        #expect(rig.uses == 0)
+    }
+
+    @Test func aChordThatTookItsReturnLeavesNoTapOfCommandForAndroid() {
+        let rig = Rig()
+        rig.press(command, returnKey)
+        rig.release(command, returnKey)
+        #expect(rig.android.isEmpty)
+        #expect(rig.uses == 1)
+    }
+
+    @Test func aSecondReturnUnderTheSameCommandIsStillTheControlsButNoSecondTap() {
+        let rig = Rig()
+        rig.press(command, returnKey)
+        rig.release(returnKey)
+        rig.claimed = false
+        rig.press(returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.uses == 1)
+        #expect(rig.android.isEmpty)
+    }
+
+    @Test func aCommandAlreadyDownWhenTheControlAppearsIsAndroidsToItsEnd() {
+        let rig = Rig()
+        rig.claimed = false
+        rig.press(command)
+        rig.claimed = true
+        rig.press(returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.uses == 0, "Android has the Command: the Return is its chord, not the control's")
+        #expect(
+            rig.android == [
+                Seen(usage: command, pressed: true), Seen(usage: returnKey, pressed: true),
+                Seen(usage: returnKey, pressed: false), Seen(usage: command, pressed: false),
+            ])
+    }
+
+    @Test func aClaimThatEndsWhileCommandIsHeldBackLetsTheNextKeyThroughWithCommand() {
+        let rig = Rig()
+        rig.press(command)
+        rig.claimed = false
+        rig.press(returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.uses == 0)
+        #expect(rig.android.first == Seen(usage: command, pressed: true))
+        #expect(rig.android.count == 4)
+    }
+
+    @Test func releasingEveryKeyLiftsWhatAndroidHasAndForgetsTheRest() {
+        let rig = Rig()
+        rig.claimed = false
+        rig.press(command, letterA)
+        rig.chord.keysReleased()
+        #expect(rig.android.suffix(2).map(\.pressed) == [false, false])
+        #expect(Set(rig.android.suffix(2).map(\.usage)) == [command, letterA])
+        rig.claimed = true
+        rig.android = []
+        // Nothing of the old chord is left: a fresh Command-Return is the control's.
+        rig.press(command, returnKey)
+        rig.release(returnKey, command)
+        #expect(rig.uses == 1)
+        #expect(rig.android.isEmpty)
+    }
+
+    @Test func aReleaseOfAKeyAndroidNeverSawGoesNowhere() {
+        let rig = Rig()
+        rig.release(letterA)
+        rig.release(command)
+        #expect(rig.android.isEmpty)
+    }
+}
