@@ -1219,7 +1219,7 @@ public:
                 // replaced when the output starts, not prepared again.
                 health_.configurationChanged(
                     engineChanged, claim_.good(), outputRouteUp(engine_));
-                if (!health_.stale())
+                if (mayPrepareEngine(health_.stale(), retryWaiting(), claim_.good()))
                     [engine_ prepare];
                 // A stream that stopped for good after a failure stays
                 // failed, so that no period is held for a player that does
@@ -1741,8 +1741,9 @@ private:
     // Starts taking the session back, unless that is already under way. An
     // attempt the system did not advise (`unadvised`: the poll's, or the end
     // of an interruption with no advice to resume) of a stream with the
-    // cushion's sound looks again whether another app plays, immediately
-    // before the session is taken (mayActivate). `keepsQueue` starts the
+    // cushion's sound, or of the wait that pays a debt (guardsActivation),
+    // looks again whether another app plays, immediately before the session
+    // is taken (mayActivate). `keepsQueue` starts the
     // engine only, for media the host held (beginHeldStart).
     void beginResume(bool unadvised = false, bool keepsQueue = false)
     {
@@ -2353,11 +2354,12 @@ private:
                     return;
                 }
                 // The session is taken already, so another app that plays now
-                // is a reason to stay muted, not to play over it: only for a
-                // stream that waits with the cushion's sound.
+                // is a reason to stay muted, not to play over it: for a
+                // stream that waits with the cushion's sound, and for the
+                // wait that pays a debt, whatever the stream.
                 const bool otherAudio = outcome == Resumption::Outcome::ready &&
-                    cushionStream() && routeWait_.waiting() &&
-                    session::otherAudioPlaying();
+                    guardsActivation(cushionStream(), routeWait_.retrying()) &&
+                    routeWait_.waiting() && session::otherAudioPlaying();
                 switch (handback(
                     outcome, interruptedSince, changedSince, otherAudio)) {
                 case HandbackAction::play:
@@ -2405,7 +2407,7 @@ private:
             // plays: either way it is no longer owed.
             routeWait_.attempted();
             if (action == PollAction::attempt)
-                beginResume(cushionStream());
+                beginResume(guardsActivation(cushionStream(), routeWait_.retrying()));
         }
         armMute();
     }
@@ -2423,7 +2425,7 @@ private:
             : cause == WaitCause::restart
             ? "the output did not restart in time"
             : "the audio session would not activate";
-        const bool beganBehind = routeWait_.beganBehind();
+        const bool wasBehind = routeWait_.wasBehind();
         const ExpiryAction end = expiryAction();
         if (end.sayFailure)
             restartFailed(reason);
@@ -2438,8 +2440,8 @@ private:
             // A wait that ran out behind the screen is asked again once the
             // app is in front (FrontRetry); the turn that finds it so may be
             // this one's successor.
-            frontRetry_.failed(beganBehind, cause);
-            if (beganBehind)
+            frontRetry_.failed(wasBehind, cause);
+            if (wasBehind)
                 wake_->notify();
         }
         if (!end.keepRunning)
@@ -2460,7 +2462,7 @@ private:
             return;
         say("Audio output: the app is in front again, asking for the output "
             "once more\n");
-        (void)waitForOutput(frontRetry_.cause());
+        (void)waitForOutput(frontRetry_.cause(), true);
         nextHintPoll_ = Clock::now();
         armMute();
     }
@@ -2801,6 +2803,15 @@ private:
         }
     }
 
+    // The wait that pays a debt (FrontRetry) is under way.
+    [[nodiscard]] bool retryWaiting() const noexcept {
+#if TARGET_OS_IPHONE
+        return routeWait_.retrying();
+#else
+        return false;
+#endif
+    }
+
     // The periods the sink holds are a clock's, not the player's.
     [[nodiscard]] bool mutedNow() const noexcept
     {
@@ -2818,12 +2829,10 @@ private:
      * mute to wait in, and a route that returns there announces itself as a
      * change of the engine's configuration; false says to report the
      * failure. */
-    [[nodiscard]] bool waitForOutput(WaitCause cause)
-    {
+    [[nodiscard]] bool waitForOutput(WaitCause cause, bool retry = false) {
 #if TARGET_OS_IPHONE
         const bool said = routeWait_.waiting() && routeWait_.cause() == cause;
-        routeWait_.begin(
-            Clock::now(), cause, effective_ != BackgroundMode::front);
+        routeWait_.begin(Clock::now(), cause, effective_ != BackgroundMode::front, retry);
         faulted_ = false;
         const char* const line = cause == WaitCause::route
             ? "Audio muted: the output route is not available\n"
@@ -2844,6 +2853,7 @@ private:
         return true;
 #else
         (void)cause;
+        (void)retry;
         return false;
 #endif
     }
@@ -2950,6 +2960,9 @@ private:
             const auto hold = background_ ? background_->hold()
                                           : AudioBackground::Hold {};
             effective_ = hold.on ? BackgroundMode::paused : word.mode;
+#if TARGET_OS_IPHONE
+            routeWait_.noticed(effective_ == BackgroundMode::front);
+#endif
             ackGeneration_ = hold.on ? hold.generation : 0;
             mediaPaused_ = background_ && background_->mediaPaused();
 #if TARGET_OS_IPHONE

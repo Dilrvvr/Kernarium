@@ -96,7 +96,12 @@ enum class WaitCause : std::uint8_t {
  * Its budget is awake time: `look` moves the deadline on by a gap that was a
  * suspension, and owes one attempt, which comes before any expiry, so that a
  * wait that slept through a suspension never expires at the wake with no
- * attempt made. */
+ * attempt made.
+ *
+ * A wait remembers whether the app was behind the screen at any time while it
+ * lasted (`noticed`), for the debt its expiry leaves (FrontRetry). The wait
+ * that pays that debt (`retry`) is asked for once and owes none, whatever the
+ * app does while it lasts. */
 class RouteWait final {
 public:
     using Clock = std::chrono::steady_clock;
@@ -106,10 +111,10 @@ public:
 
     /* Starts waiting at `now`, unless a wait is under way: asking again does
      * not extend it, but says what is awaited now. `behindTheScreen` is
-     * whether the app was not in front when the wait began (FrontRetry). */
-    void begin(Clock::time_point now, WaitCause cause,
-        bool behindTheScreen = false) noexcept
-    {
+     * whether the app was not in front when the wait began (FrontRetry);
+     * `retry` is that the wait is the one that pays such a debt. */
+    void begin(Clock::time_point now, WaitCause cause, bool behindTheScreen = false,
+        bool retry = false) noexcept {
         cause_ = cause;
         if (!waiting_) {
             waiting_ = true;
@@ -117,7 +122,15 @@ public:
             looked_ = now;
             owed_ = false;
             behind_ = behindTheScreen;
+            retry_ = retry;
         }
+    }
+
+    /* The app's mode is seen to be `inFront` or not. A wait that has begun
+     * in front and then lost the screen is a wait behind it from then on. */
+    void noticed(bool inFront) noexcept {
+        if (waiting_ && !retry_ && !inFront)
+            behind_ = true;
     }
 
     void end() noexcept
@@ -130,10 +143,14 @@ public:
 
     [[nodiscard]] WaitCause cause() const noexcept { return cause_; }
 
-    // The wait began while the app was not in front.
-    [[nodiscard]] bool beganBehind() const noexcept
-    {
+    // The app was not in front when the wait began, or at some time since.
+    [[nodiscard]] bool wasBehind() const noexcept {
         return waiting_ && behind_;
+    }
+
+    // The wait is the one that pays the debt of a wait that ended behind the screen.
+    [[nodiscard]] bool retrying() const noexcept {
+        return waiting_ && retry_;
     }
 
     /* The wait is looked at, on the device thread, at every turn and wherever
@@ -175,6 +192,7 @@ private:
     bool waiting_ {};
     bool owed_ {};
     bool behind_ {};
+    bool retry_{};
     WaitCause cause_ {WaitCause::route};
     Clock::time_point since_ {};
     Clock::time_point looked_ {};
@@ -239,17 +257,18 @@ struct ExpiryAction final {
  * pauses and plays again is the result, so the expiry of such a wait leaves one
  * debt, which the first look in front pays: the output waits again, with a
  * full limit of its own, through the poll that declines while another app
- * plays. That wait begins in front and so owes nothing: an output that cannot
- * come back is asked once for each wait that ended behind the screen, never in
- * a loop. A wait that began in front, and every other failure, asks again only
- * by a change of the route or a new start. */
+ * plays, and with the guards that an attempt the system did not advise has
+ * (guardsActivation): the retry never takes the sound from another app. That
+ * wait owes nothing: an output that cannot come back is asked once for each
+ * wait that was behind the screen at some time, never in a loop. A wait that
+ * was in front throughout, and every other failure, asks again only by a
+ * change of the route or a new start. */
 class FrontRetry final {
 public:
     /* The output failed by the expiry of a wait that awaited `cause`; the
-     * debt is owed only if the wait began behind the screen. */
-    void failed(bool beganBehind, WaitCause cause) noexcept
-    {
-        owed_ = beganBehind;
+     * debt is owed only if the wait was behind the screen at some time. */
+    void failed(bool wasBehind, WaitCause cause) noexcept {
+        owed_ = wasBehind;
         cause_ = cause;
     }
 
@@ -324,14 +343,30 @@ struct PollInputs final {
 
 /* Whether the thread that takes the session back may activate it. An attempt
  * the system did not advise (the poll's, or the end of an interruption with no
- * advice to resume) of a stream with the cushion's sound checks that no other
- * app plays immediately before, inside the session's own guard, which is the
- * only place that keeps another app's session from being taken; one that the
- * system advised is not asked again. */
+ * advice to resume) checks that no other app plays immediately before, inside
+ * the session's own guard, which is the only place that keeps another app's
+ * session from being taken; one that the system advised is not asked again. */
 [[nodiscard]] constexpr bool mayActivate(
     bool unadvised, bool otherAudioPlaying) noexcept
 {
     return !unadvised || !otherAudioPlaying;
+}
+
+/* Whether the poll's attempts, and the hand-back of what they started, check
+ * that no other app plays: those of a stream with the cushion's sound, and
+ * those of the wait that pays a debt (FrontRetry), whatever the stream: the
+ * app comes back to a session that another app may have taken meanwhile. */
+[[nodiscard]] constexpr bool guardsActivation(bool cushionStream, bool retryWait) noexcept {
+    return cushionStream || retryWait;
+}
+
+/* Whether a change of the engine's configuration prepares the engine that
+ * is kept. Preparing may activate the session of its own accord, before the
+ * poll has asked whether another app plays, so the wait that pays a debt
+ * and holds no session does not prepare: its attempt starts a new engine. */
+[[nodiscard]] constexpr bool mayPrepareEngine(
+    bool stale, bool retryWait, bool sessionHeld) noexcept {
+    return !stale && (!retryWait || sessionHeld);
 }
 
 /* How an attempt to take the session and the engine back, made on another
@@ -365,7 +400,8 @@ enum class HandbackAction : std::uint8_t {
  * the stream again, whatever the attempt found) or, for an engine that runs,
  * when the engine's configuration or the route changed since (the engine the
  * attempt started may be gone already), or another app plays
- * (`otherAudioPlaying` is read only for a stream that waits with a cushion). */
+ * (`otherAudioPlaying` is read only where the attempt is guarded:
+ * guardsActivation). */
 [[nodiscard]] constexpr HandbackAction handback(ResumeResult result,
     bool interruptedSince, bool changedSince,
     bool otherAudioPlaying = false) noexcept
