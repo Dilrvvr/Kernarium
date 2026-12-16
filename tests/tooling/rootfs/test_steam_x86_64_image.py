@@ -6611,6 +6611,10 @@ class Licences(unittest.TestCase):
             "(c) Neither the name of the organisation",
             "(c) A",
             "COPYRIGHT A",
+            # A number that is no year names no holder either.
+            "Copyright 3001 A",
+            "(c) 42 times",
+            "(C) 20245",
         ):
             with self.subTest(statement=statement):
                 notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
@@ -6667,6 +6671,17 @@ class Licences(unittest.TestCase):
             "                       Version 3, 29 June 2007\n"
             "Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n"
         )
+        for title in (
+            "GNU LESSER GENERAL PUBLIC LICENSE",
+            "GNU LIBRARY GENERAL PUBLIC LICENSE",
+            "GNU AFFERO GENERAL PUBLIC LICENSE",
+            "GNU Free Documentation License",
+        ):
+            with self.subTest(title=title):
+                text = gnu.replace("GNU GENERAL PUBLIC LICENSE", title)
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: MIT\n{text}".encode()), ""
+                )
         for declared, rest, expected in (
             ("BSD-3-Clause; SISSL", holder, ""),
             ("BSD-3-Clause; SISSL", holder + second, "BSD-3-Clause; SISSL"),
@@ -6736,8 +6751,17 @@ class Licences(unittest.TestCase):
         # The texts are wrapped where the packages wrap them.
         pcre2 = (
             "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
-            "The second condition in the BSD licence (covering binary redistributions) does\n"
+            "The second\ncondition in the BSD licence (covering binary\nredistributions) does\n"
             "not apply all the way down a chain of software. If binary package A includes\n"
+        )
+        # A part of the sentence does not say it.
+        pcre2_start = (
+            "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
+            "The second condition in the BSD licence (covering binary redistributions) is met.\n"
+        )
+        pcre2_end = (
+            "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
+            "This does not apply all the way down a chain of software.\n"
         )
         qt = (
             "== package file usr/share/licenses/qt6-base/Qt-GPL-exception-1.0.txt ==\n"
@@ -6765,6 +6789,8 @@ class Licences(unittest.TestCase):
                 "GPL-3.0-only WITH Qt-GPL-exception-1.0",
             ),
             ("BSD-3-Clause WITH PCRE2-exception", self.HOLDER, ""),
+            ("BSD-3-Clause WITH PCRE2-exception", pcre2_start + self.HOLDER, ""),
+            ("BSD-3-Clause WITH PCRE2-exception", pcre2_end + self.HOLDER, ""),
             ("BSD-3-Clause WITH PCRE2-exception", qt + self.HOLDER, ""),
             ("GPL-3.0-only WITH Qt-GPL-exception-1.0", pcre2 + spdx("GPL-3.0-only"), ""),
             ("GPL-3.0-or-later WITH GCC-exception-3.1", spdx("GPL-3.0-or-later"), ""),
