@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:56:27 +0900
+Subject: [PATCH] gatekeeperd: sync the file of a secure user id
+
+store_sid wrote the secure user id of a user into its file and closed
+it, without looking at the result of the write and without a sync. A
+credential set for the first time is therefore lost when the guest is
+stopped within a few seconds, before its filesystem commits, and the
+user then has no secure user id, so the keys and enrollments bound to
+it stop answering.
+
+Log a write that fails or comes up short, and sync the file before it
+is closed.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ gatekeeperd/gatekeeperd.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/gatekeeperd/gatekeeperd.cpp b/gatekeeperd/gatekeeperd.cpp
+index 7cea05313661778fa8f3993d7ac9333d791b8e13..933a0c29ecca1528a120afbcb509048c3cddc386 100644
+--- a/gatekeeperd/gatekeeperd.cpp
++++ b/gatekeeperd/gatekeeperd.cpp
+@@ -135,7 +135,11 @@ void GateKeeperProxy::store_sid(uint32_t userId, uint64_t sid) {
+         ALOGE("could not open file: %s: %s", filename, strerror(errno));
+         return;
+     }
+-    write(fd, &sid, sizeof(sid));
++    if (write(fd, &sid, sizeof(sid)) != static_cast<ssize_t>(sizeof(sid))) {
++        ALOGE("could not write file: %s: %s", filename, strerror(errno));
++    } else if (fsync(fd) < 0) {
++        ALOGE("could not sync file: %s: %s", filename, strerror(errno));
++    }
+     close(fd);
+ }
+ 
