@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "ten_bit.hpp"
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace uml::gpu::gamut {
 
@@ -18,6 +22,10 @@ namespace uml::gpu::gamut {
  *   out    = displayP3ToSrgb * linear
  *   out    = out clamped to [0, 1] per channel
  *   code   = the sRGB OETF of out, times 255, rounded half up
+ *
+ * A 10-bit frame (ten_bit.hpp) takes the same steps from its codes / 1023 and
+ * gives 8-bit codes, rounded once, at the end: it is not first reduced to 8
+ * bits, which would round twice.
  *
  * Display P3 and sRGB both have a D65 white, so no adaptation is involved.
  * The glass and the frame mirror do not use this: they tag a P3 frame and the
@@ -57,16 +65,21 @@ public:
     [[nodiscard]] std::array<std::uint8_t, 3> map(
         std::uint8_t red, std::uint8_t green, std::uint8_t blue) const noexcept
     {
-        const std::array<double, 3> linear {
-            decoded_[red], decoded_[green], decoded_[blue]};
-        std::array<std::uint8_t, 3> result {};
-        for (std::size_t row = 0; row < 3; ++row) {
-            const auto& m = displayP3ToSrgb[row];
-            const double value =
-                m[0] * linear[0] + m[1] * linear[1] + m[2] * linear[2];
-            result[row] = encode(std::clamp(value, 0.0, 1.0));
-        }
-        return result;
+        return encodeLinear({decoded_[red], decoded_[green], decoded_[blue]});
+    }
+
+    /* The same for a colour of 10-bit codes (0 to 1023 each). */
+    [[nodiscard]] std::array<std::uint8_t, 3> mapTen(
+        std::uint32_t red, std::uint32_t green, std::uint32_t blue) const noexcept
+    {
+        return mapTenWith(decodedTen(), red, green, blue);
+    }
+
+    /* Whether a 10-bit colour has been mapped: the table of the 10-bit codes
+     * is made by the first one, and an 8-bit frame never makes it. */
+    [[nodiscard]] bool tenBitTableBuilt() const noexcept
+    {
+        return tenBitTableBuilt_.load(std::memory_order_acquire);
     }
 
     /* `count` four-byte pixels in place: red, green, blue with `redFirst`,
@@ -94,6 +107,33 @@ public:
         }
     }
 
+    /* `count` 10-bit words (red in the low bits, ten_bit.hpp) to four-byte
+     * pixels, blue, green, red and an opaque fourth byte. */
+    void mapTenBitPixels(
+        const std::uint32_t* words,
+        std::uint8_t* pixels,
+        std::size_t count) const noexcept
+    {
+        const auto& table = decodedTen();
+        std::uint32_t previousIn = 0;
+        std::array<std::uint8_t, 3> previousOut {};
+        bool have = false;
+        for (std::size_t index = 0; index < count; ++index, pixels += 4) {
+            const std::uint32_t colour = words[index] & 0x3fffffffU;
+            if (!have || colour != previousIn) {
+                previousOut = mapTenWith(
+                    table, tenbit::red(colour), tenbit::green(colour),
+                    tenbit::blue(colour));
+                previousIn = colour;
+                have = true;
+            }
+            pixels[0] = previousOut[2];
+            pixels[1] = previousOut[1];
+            pixels[2] = previousOut[0];
+            pixels[3] = 0xffU;
+        }
+    }
+
     /* The map every caller shares. */
     [[nodiscard]] static const DisplayP3ToSrgb8& shared() noexcept
     {
@@ -102,6 +142,44 @@ public:
     }
 
 private:
+    using TenBitTable = std::array<double, tenbit::maximumCode + 1U>;
+
+    /* The sRGB decode of every 10-bit code, made when the first 10-bit colour
+     * is mapped and then only read. */
+    [[nodiscard]] const TenBitTable& decodedTen() const noexcept
+    {
+        std::call_once(tenBitTableOnce_, [this] {
+            for (std::size_t code = 0; code < decodedTen_.size(); ++code) {
+                decodedTen_[code] = srgbDecode(
+                    static_cast<double>(code) / tenbit::maximumCode);
+            }
+            tenBitTableBuilt_.store(true, std::memory_order_release);
+        });
+        return decodedTen_;
+    }
+
+    [[nodiscard]] std::array<std::uint8_t, 3> mapTenWith(
+        const TenBitTable& table,
+        std::uint32_t red,
+        std::uint32_t green,
+        std::uint32_t blue) const noexcept
+    {
+        return encodeLinear({table[red], table[green], table[blue]});
+    }
+
+    [[nodiscard]] std::array<std::uint8_t, 3> encodeLinear(
+        const std::array<double, 3>& linear) const noexcept
+    {
+        std::array<std::uint8_t, 3> result {};
+        for (std::size_t row = 0; row < 3; ++row) {
+            const auto& m = displayP3ToSrgb[row];
+            const double value =
+                m[0] * linear[0] + m[1] * linear[1] + m[2] * linear[2];
+            result[row] = encode(std::clamp(value, 0.0, 1.0));
+        }
+        return result;
+    }
+
     [[nodiscard]] std::uint8_t encode(double linear) const noexcept
     {
         return static_cast<std::uint8_t>(
@@ -111,6 +189,9 @@ private:
 
     std::array<double, 256> decoded_ {};
     std::array<double, 255> boundaries_ {};
+    mutable std::once_flag tenBitTableOnce_;
+    mutable std::atomic_bool tenBitTableBuilt_ {false};
+    mutable TenBitTable decodedTen_ {};
 };
 
 } // namespace uml::gpu::gamut

@@ -110,6 +110,11 @@ struct MetalScanout {
     bool flipped {};
     /* What the guest said this frame holds. */
     FrameDescription description {};
+    /* The glass may show a texture of 10-bit pixels at ten bits. A scanout the
+     * guest declared in an 8-bit format is shown at 8 bits whatever its
+     * texture holds: only a scanout the guest declared with a 10-bit format
+     * has the right to the drawable's. */
+    bool tenBitAllowed {true};
 };
 
 /* A direct presentation either cannot be expressed by this display at all, or
@@ -158,6 +163,17 @@ struct DisplayStatistics {
     std::uint64_t colourLayerWrites {};
     std::uint64_t colourTapWrites {};
     std::uint64_t convertedFrames {};
+    /* What showing ten bits cost, which a display that has shown only 8-bit
+     * frames reports as zero: the frames drawn from a 10-bit source, the
+     * writes of the glass layer's pixel format (one when the frames turn to
+     * ten bits and one when they turn back, never one a frame), and the
+     * scanout passes of the glass (one a drawn frame, whichever depth), and
+     * the builds of the pass that draws into a 10-bit drawable (one, made
+     * when the first frame of ten bits arrives, never in an 8-bit run). */
+    std::uint64_t tenBitFrames {};
+    std::uint64_t drawableFormatWrites {};
+    std::uint64_t scanoutPasses {};
+    std::uint64_t tenBitPassBuilds {};
 };
 
 class Display {
