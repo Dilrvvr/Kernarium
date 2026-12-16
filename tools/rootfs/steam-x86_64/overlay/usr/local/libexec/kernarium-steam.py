@@ -339,11 +339,17 @@ class LogReader:
             return None
 
 
+# The title of the client's window follows the language its person chose ("Big-Picture-Modus"), so the window
+# is known by its class (instance, then class) as well.
+BIG_PICTURE_TITLE = "Steam Big Picture Mode"
+BIG_PICTURE_CLASS = '("steamwebhelper" "steam")'
+
+
 def big_picture_visible() -> bool:
     try:
         tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True, timeout=5)
         for line in tree.stdout.splitlines():
-            if "Steam Big Picture Mode" not in line:
+            if BIG_PICTURE_TITLE not in line and BIG_PICTURE_CLASS not in line:
                 continue
             window = re.search(r"0x[0-9a-f]+", line)
             if window:

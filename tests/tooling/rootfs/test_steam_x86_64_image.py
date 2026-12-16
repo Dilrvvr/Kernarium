@@ -3278,6 +3278,44 @@ class SessionLauncher(unittest.TestCase):
             ):
                 self.assertFalse(real_big_picture_visible())
 
+    def x_tree(self, window: str, viewable: bool = True):
+        """A fake `xwininfo`: the root's tree holds the web helper's windows and `window`'s line."""
+        tree = (
+            "xwininfo: Window id: 0x305 (the root window) (has no name)\n"
+            "     10 children:\n"
+            f"     {window}\n"
+            '     0x1200003 "steamwebhelper": ("steamwebhelper" "Steamwebhelper")  200x200+0+0  +0+0\n'
+            '     0xc00001 "steam": ("steam" "Steam")  10x10+10+10  +10+10\n'
+            '     0x200001 "steamcompmgr": ()  1x1+0+0  +0+0\n'
+        )
+        state = "  Map State: IsViewable\n" if viewable else "  Map State: IsUnMapped\n"
+
+        def run(command, **_):
+            return subprocess.CompletedProcess(
+                command, 0, stdout=state if "-id" in command else tree, stderr=""
+            )
+
+        return mock.patch.object(session_launcher.subprocess, "run", side_effect=run)
+
+    def test_the_client_window_is_found_in_every_language_of_its_title(self) -> None:
+        for window in (
+            '0x2200034 "Steam Big Picture Mode": ("steamwebhelper" "steam")  1280x800+0+0  +0+0',
+            '0x2200034 "Big-Picture-Modus": ("steamwebhelper" "steam")  1280x800+0+0  +0+0',
+            '0x2200034 "Mode Big Picture": ("steamwebhelper" "steam")  1280x800+0+0  +0+0',
+            '0x2200034 "Steam Big Picture Mode": ()  1280x800+0+0  +0+0',
+        ):
+            with self.subTest(window=window), self.x_tree(window):
+                self.assertTrue(real_big_picture_visible())
+
+    def test_the_client_window_counts_only_when_it_is_viewable(self) -> None:
+        window = '0x2200034 "Big-Picture-Modus": ("steamwebhelper" "steam")  1280x800+0+0  +0+0'
+        with self.x_tree(window, viewable=False):
+            self.assertFalse(real_big_picture_visible())
+
+    def test_the_windows_of_the_launcher_and_the_web_helper_are_not_the_client_window(self) -> None:
+        with self.x_tree('0x2200035 "Steam": ("steam" "Steam")  10x10+0+0  +0+0'):
+            self.assertFalse(real_big_picture_visible())
+
     def test_sigterm_runs_the_cleanup_and_stops_the_clients_whole_group(self) -> None:
         self.runs = [{"polls": 10**9}]
         sleeps = 0
