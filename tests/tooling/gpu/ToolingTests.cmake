@@ -98,7 +98,9 @@ uml_add_tooling_test(
 
 # The colour lab switches (the guest's wide-colour argument, the display's
 # colour test options) reach no application a user can start: the runtime
-# reserves the argument and the product trees name none of them.
+# reserves the argument, the product trees, packaging scripts and presets name
+# none of them or build the test launcher, the CMake wiring gives the options
+# to a TEST_ONLY launcher alone, and no install or package rule exists for it.
 uml_add_tooling_test(
     NAME product-colour-lab-unreachable
     COMMAND ${Python3_EXECUTABLE} -B
