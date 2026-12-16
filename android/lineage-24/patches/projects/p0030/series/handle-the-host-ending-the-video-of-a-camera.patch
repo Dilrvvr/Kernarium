@@ -380,10 +380,10 @@ index cea72f2711ef850a568d7fc8830a4414dc430326..9627a5c5d186c88327be7bf600c5cb4d
    // result's metadata, and the trailing blob header.
    virtual status_t ProduceBlob(uint32_t /*camera_id*/,
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index 674514cd5ea4be79ec5b5beab015a0e35c4baa50..d0110b66552752aad3428abca1afe2b1c5796b3b 100644
+index ca7a3d97422058fa710d31eb86c469a08fe9f4c1..b757cbe13599101b85e48eeb98b19abdbd4ac637 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -461,6 +461,15 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
+@@ -470,6 +470,15 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
      }
      pending_.clear();
    }
@@ -399,7 +399,7 @@ index 674514cd5ea4be79ec5b5beab015a0e35c4baa50..d0110b66552752aad3428abca1afe2b1
    // The stills the device takes in this request are one capture. A JPEG made
    // here from a video frame is not one of them. The whole request has one
    // deadline.
-@@ -618,6 +627,49 @@ bool V4l2FrameSource::MetaOf(Camera* camera, uint64_t sequence, abi::Meta* meta)
+@@ -637,6 +646,49 @@ bool V4l2FrameSource::MetaOf(Camera* camera, uint64_t sequence, abi::Meta* meta)
    return camera->meta->Latest(meta);
  }
  
@@ -449,7 +449,7 @@ index 674514cd5ea4be79ec5b5beab015a0e35c4baa50..d0110b66552752aad3428abca1afe2b1
  bool V4l2FrameSource::WaitFor(const SensorBuffer* buffer, V4l2Stream::Completion* completion,
                                const uint8_t** mapped, Pending* pending) {
    auto found = pending_.find(buffer);
-@@ -657,6 +709,7 @@ status_t V4l2FrameSource::ProduceFrame(uint32_t camera_id, nsecs_t /*timestamp*/
+@@ -676,6 +728,7 @@ status_t V4l2FrameSource::ProduceFrame(uint32_t camera_id, nsecs_t /*timestamp*/
      return BAD_VALUE;
    }
    if (completion.error) {

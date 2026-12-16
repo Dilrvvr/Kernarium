@@ -84,9 +84,14 @@ is bounded (a second and two frames of the exposure), needs a running video stre
 ends at once with a flush or a close (V4l2MetaReader::WaitUntil and Wake). A request that writes no manual
 exposure is never held. The frame rate is set before the controls and, for a manual exposure, rounds down and
 follows the exposure (frame_rate_of): a rate set after a long exposure shortened it. The request's budget grows
-by two exposures of a long one and starts after the hold. The result and the Exif data of a JPEG state one
-record, a still's when the request has one (RequestRecord): a preview collected after the JPEG no longer
-replaces the record that the results are built from.
+by two exposures of a long one, as the planner writes it (a camera without the sensor controls adds none),
+and starts after the hold. The hold ends on a record of the exposure asked (exposure_time_is and
+sensitivity_is), not on an automatic search that ended on its own values just before the write was applied, and
+not at all while the host's newest record says the camera is black. A flush or a close that comes during the
+hold ends the request: none of its buffers is queued, so no still is fired and no running stream is reset. The
+result and the Exif data of a JPEG state one record, a still's when the request has one (RequestRecord): a
+preview collected after the JPEG no longer replaces the record that the results are built from, and a
+picture that is not made brings none.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
@@ -99,7 +104,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/SensorCharacteristics.h               |    8 +-
  .../hwl/V4l2Characteristics.cpp               |  445 +++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1071 +++++++++++++++++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1095 +++++++++++++++++
  devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  198 +++
  devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  508 ++++++++
  devices/EmulatedCamera/hwl/V4l2Stream.h       |  197 +++
@@ -111,7 +116,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/configs/emu_camera_v4l2.json          |  592 +++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 4062 insertions(+), 33 deletions(-)
+ 21 files changed, 4086 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -873,10 +878,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e35c4baa50
+index 0000000000000000000000000000000000000000..ca7a3d97422058fa710d31eb86c469a08fe9f4c1
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1071 @@
+@@ -0,0 +1,1095 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1311,6 +1316,15 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +// close ends the wait, and so does the bound.
 +void V4l2FrameSource::HoldForExposure(Camera* camera, int64_t exposure_ns, int64_t sensitivity,
 +                                      uint64_t newest) {
++  // A camera the host made black (blocked, interrupted, starting again) sends no record while no buffer is queued, and this
++  // request queues none until the hold ends: there would be nothing to end the wait but its bound.
++  abi::Meta latest{};
++  const bool has_record = camera->meta->Latest(&latest);
++  if (!andarium::camera::ExposureHold::needed(has_record, latest.flags)) {
++    ALOGV("%s: the camera is black (flags %x): the exposure is not waited for", __FUNCTION__,
++          static_cast<unsigned>(latest.flags));
++    return;
++  }
 +  andarium::camera::ExposureHold hold;
 +  hold.begin(exposure_ns, sensitivity, newest);
 +  const nsecs_t started = systemTime(SYSTEM_TIME_MONOTONIC);
@@ -1368,8 +1382,10 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +  // A frame under a manual exposure takes that long (RequestClock).
 +  int64_t manual_exposure = 0;
 +  for (const auto& entry : settings) {
-+    if (entry.second.host.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
-+      manual_exposure = std::max<int64_t>(manual_exposure, entry.second.exposure_time);
++    const auto camera_entry = cameras_.find(entry.first);
++    if (camera_entry != cameras_.end() && camera_entry->second.planner != nullptr) {
++      manual_exposure = std::max(
++          manual_exposure, camera_entry->second.planner->manual_exposure_ns(RequestOf(entry.second)));
 +    }
 +  }
 +  request_clock_.begin(systemTime(SYSTEM_TIME_MONOTONIC), any_still, manual_exposure);
@@ -1420,7 +1436,7 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +      // the controls: a manual exposure that the device lengthens the frame interval for
 +      // would be shortened by a rate that came after it.
 +      const bool manual = planner->manual_exposure_of(camera.last_request);
-+      const int64_t exposure = manual ? planner->clamp_exposure(camera.last_request.exposure_ns) : 0;
++      const int64_t exposure = planner->manual_exposure_ns(camera.last_request);
 +      double wanted = 0;
 +      if (sensor_settings.host.ae_mode != ANDROID_CONTROL_AE_MODE_OFF &&
 +          sensor_settings.host.ae_max_fps > 0) {
@@ -1453,6 +1469,14 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +        // The request's own deadline starts after the hold.
 +        request_clock_.begin(systemTime(SYSTEM_TIME_MONOTONIC), any_still, manual_exposure);
 +      }
++    }
++
++    // A flush or a close that came (also while the request waited for its exposure) ends the request: nothing more of it is
++    // queued, so that no still is fired for it and the waits that find the cancel set have no stream to reset.
++    if (!andarium::camera::may_queue(interrupted_.load())) {
++      buffer->stream_buffer.status = google_camera_hal::BufferStatus::kError;
++      result = DEAD_OBJECT;
++      continue;
 +    }
 +
 +    const Route route = RouteOf(camera, *buffer);
@@ -1644,11 +1668,14 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +    return UNKNOWN_ERROR;
 +  }
 +  // The record of the JPEG's own capture (or of the frame a derived JPEG is made from) is the request's: the results and the
-+  // Exif data say the same exposure, whichever order the request's buffers are collected in.
-+  if (camera->request_record.adopt(true)) {
-+    camera->last_meta = meta;
-+  }
-+  camera->have_meta = true;
++  // Exif data say the same exposure, whichever order the request's buffers are collected in. A picture that is not made
++  // brings none: its sibling's record states the request.
++  const auto adopt_record = [&]() {
++    if (camera->request_record.adopt(true)) {
++      camera->last_meta = meta;
++    }
++    camera->have_meta = true;
++  };
 +  if (pending.derived) {
 +    // The device completes a frame it made black (blocked, interrupted, or
 +    // starting after a restart) as a good frame; a picture of it is no picture,
@@ -1661,6 +1688,7 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +    }
 +    // A picture made here from a video frame: the results first, as the Exif
 +    // data says what the exposure did.
++    adopt_record();
 +    nsecs_t unused = 0;
 +    FrameResult(camera_id, result_metadata, &unused);
 +    return EncodeDerived(camera, pending, mapped, buffer, result_metadata, chars);
@@ -1680,6 +1708,7 @@ index 0000000000000000000000000000000000000000..674514cd5ea4be79ec5b5beab015a0e3
 +  }
 +
 +  // The results first, so that the Exif data says what the still did.
++  adopt_record();
 +  nsecs_t unused = 0;
 +  FrameResult(camera_id, result_metadata, &unused);
 +
