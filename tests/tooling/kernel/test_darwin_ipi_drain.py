@@ -37,10 +37,22 @@ FILES = (
     "arch/um/os-Darwin/irq.h",
     "arch/um/os-Darwin/irq.c",
     "arch/um/os-Darwin/signal.c",
+    "arch/um/os-Darwin/main.c",
 )
 # Sources that compare a reading with a deadline made from the poll clock: they
-# must not read the adjusted clock, whose rate differs from it.
+# read it through darwin_poll_nsecs() alone, never the adjusted clock, whose rate
+# differs from it, nor a host clock call of their own.
 POLL_CLOCK_USERS = ("arch/um/os-Darwin/irq.c", "arch/um/os-Darwin/signal.c")
+HOST_CLOCK_CALLS = (
+    "os_nsecs",
+    "clock_gettime",
+    "clock_gettime_nsec_np",
+    "gettimeofday",
+    "mach_absolute_time",
+    "mach_continuous_time",
+    "mach_approximate_time",
+    "mach_timebase_info",
+)
 # Kernel headers the two files include and the fixture's os.h stands in for.
 KERNEL_HEADERS = (
     "as-layout.h",
@@ -83,14 +95,31 @@ def check_clock_users(work):
     time.c os_nsecs() is only defined."""
     for name in POLL_CLOCK_USERS:
         code = code_only((work / name).read_text())
-        if "os_nsecs" in code:
-            raise SystemExit(f"{name} reads os_nsecs(), the adjusted clock")
+        for call in HOST_CLOCK_CALLS:
+            if re.search(rf"\b{call}\b", code):
+                raise SystemExit(f"{name} reads a host clock itself with {call}")
         if "darwin_poll_nsecs()" not in code:
             raise SystemExit(f"{name} does not read the poll clock")
     code = code_only((work / "arch/um/os-Darwin/time.c").read_text())
     calls = re.findall(r"\bos_nsecs\s*\(", code)
     if len(calls) != 1:
         raise SystemExit("time.c uses os_nsecs() beyond defining it")
+
+
+def check_main(work):
+    """main() publishes the timebase before it starts Linux or a carrier, and
+    refuses to run without it."""
+    code = code_only((work / "arch/um/os-Darwin/main.c").read_text())
+    start = code.find("int main(")
+    if start < 0:
+        raise SystemExit("main.c has no main()")
+    body = code[start:]
+    init = body.find("darwin_clock_init()")
+    later = [at for at in (body.find(name) for name in ("install_fatal_handler(", "change_sig(", "linux_main(")) if at >= 0]
+    if init < 0 or not later or init > min(later):
+        raise SystemExit("main() does not call darwin_clock_init() before it starts anything")
+    if not re.search(r"\breturn\s+2\s*;", body[init : min(later)]):
+        raise SystemExit("main() goes on when darwin_clock_init() fails")
 
 
 def main():
@@ -103,6 +132,7 @@ def main():
             work = Path(temporary)
             materialize(work, line)
             check_clock_users(work)
+            check_main(work)
             include = work / "include"
             for name in KERNEL_HEADERS:
                 (include / name).parent.mkdir(parents=True, exist_ok=True)

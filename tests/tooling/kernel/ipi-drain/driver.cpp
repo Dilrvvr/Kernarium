@@ -43,6 +43,7 @@ int os_timer_create(void);
 int os_timer_one_shot(int cpu, unsigned long long nsecs);
 int os_timer_set_interval(int cpu, unsigned long long nsecs);
 void darwin_timer_poll(struct uml_pt_regs *regs);
+void darwin_timer_enable_cooperative(void);
 void os_timer_disable(int cpu);
 long long os_nsecs(void);
 }
@@ -64,7 +65,7 @@ static thread_local unsigned simulated_clock_reads, simulated_timebase_calls, ad
 static thread_local long long adjusted_clock_offset_ns;
 static std::atomic<int> polls{0}, reads{0}, selects{0}, sigmasks{0}, kevents{0}, waits{0};
 // The last wait's change list and timeout, as it was called.
-struct Wait { int changes; bool timer_add, timer_delete, timeout; long long timeout_ns; long long timer_ns; };
+struct Wait { int changes; bool timer_add, timer_delete, timeout; long long timeout_ns; long long timer_ns; unsigned timer_fflags; };
 static Wait last_wait;
 // Run once, on the tracked thread, as the next wait returns or as the next
 // vectors are handed over: a sender that races exactly there.
@@ -134,13 +135,14 @@ int kevent(int queue, const struct kevent *changes, int nchanges, struct kevent 
 	kevents++;
 	if (nevents <= 0) return real(queue, changes, nchanges, events, nevents, timeout);
 	waits++;
-	Wait seen{nchanges, false, false, timeout != nullptr, timeout ? timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0, 0};
+	Wait seen{nchanges, false, false, timeout != nullptr, timeout ? timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0, 0, 0};
 	for (int i = 0; i < nchanges; i++)
 		if (changes[i].filter == EVFILT_TIMER) {
 			seen.timer_add |= (changes[i].flags & EV_ADD) != 0;
 			seen.timer_delete |= (changes[i].flags & EV_DELETE) != 0;
 			if (changes[i].flags & EV_ADD) {
-				assert((changes[i].fflags & NOTE_NSECONDS) != 0);
+				seen.timer_fflags = changes[i].fflags;
+				assert(seen.timer_fflags == (NOTE_NSECONDS | NOTE_CRITICAL));
 				seen.timer_ns = changes[i].data;
 			}
 		}
@@ -455,6 +457,34 @@ static void check_deadline_poll() {
 	std::puts("deadline poll clock ok");
 }
 
+// Taking the clock over from the process timer re-bases every armed deadline
+// on the poll clock: one read of it, none of the adjusted clock, and the whole
+// delay from that read.
+static void check_enable_cooperative() {
+	constexpr long long ms = 1000000;
+	timer_fired = false;
+	assert(os_timer_one_shot(0, 40 * ms) == 0);
+	advance_clock(30 * ms);
+	adjusted_clock_reads = simulated_clock_reads = 0;
+	adjusted_clock_offset_ns = 3600 * 1000 * ms;
+	darwin_timer_enable_cooperative();
+	adjusted_clock_offset_ns = 0;
+	assert(simulated_clock_reads == 1 && adjusted_clock_reads == 0);
+	advance_clock(40 * ms - apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	advance_clock(apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+	// A timer that is no longer armed stays so.
+	timer_fired = false;
+	advance_clock(100 * ms);
+	darwin_timer_enable_cooperative();
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	std::puts("cooperative takeover on the poll clock ok");
+}
+
 // The idle wait asks the host for the time left on the poll clock, hands the
 // dispatches that clock, and an early wake leaves the timer for the next wait
 // to ask for the rest: it neither fires early nor loops.
@@ -473,6 +503,9 @@ static void check_idle_deadline() {
 	Cycle early = run_cycle();
 	assert(adjusted_clock_reads == 0);
 	assert(one_wait(early) && early.wait.timer_add && early.wait.timer_ns == 25 * ms);
+	// A relative critical timer: the host's stall watch relies on both flags,
+	// and a continuous or absolute one would count another clock.
+	assert(early.wait.timer_fflags == (NOTE_NSECONDS | NOTE_CRITICAL));
 	assert(!early.timer);
 	assert(dispatch_nows.size() == 2 && dispatch_nows[0] == before && dispatch_nows[1] == before + 10 * ms);
 	after_wait = [] { advance_clock(15 * ms); };
@@ -496,6 +529,7 @@ int main() {
 	initializing = false;
 	assert(os_timer_create() == 0);
 	check_deadline_poll();
+	check_enable_cooperative();
 	check_idle_deadline();
 	simulated_clock = false;
 	assert(darwin_clock_init() == 0);
