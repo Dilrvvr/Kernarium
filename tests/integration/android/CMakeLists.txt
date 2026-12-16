@@ -929,7 +929,9 @@ endif()
 # numbers; android-biometric-off (SKU none: no sensor, process, registration, port
 # or Settings entry, and the same processes and log as a baseline release's off
 # stage) and android-biometric-boot-time (the keyguard against a baseline
-# release's) are registered only when their baseline is named. Each boots Android
+# release's) are registered only when their baseline is named; android-biometric-host
+# replaces the phone stand-in with the application's own host code, when the
+# built probe is named. Each boots Android
 # with the macOS launcher, so they are opt-in: name the release under test and the
 # probe application's APK (tests/integration/android/biometric/build-apk.sh).
 set(UML_ANDROID_BIOMETRIC_RELEASE
@@ -941,6 +943,11 @@ set(UML_ANDROID_BIOMETRIC_PROBE_APK
     ""
     CACHE FILEPATH
     "AndariumBiometricProbe.apk that the android-biometric tests install"
+)
+set(UML_ANDROID_BIOMETRIC_HOST_PROBE
+    ""
+    CACHE FILEPATH
+    "andarium-faceid-probe, built from Andarium/AndariumCore (android-biometric-host)"
 )
 set(UML_ANDROID_BIOMETRIC_BASELINE_JSON
     ""
@@ -977,6 +984,19 @@ if(
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4
     )
+    if(UML_ANDROID_BIOMETRIC_HOST_PROBE)
+        # The application's own host code in the phone's place (biometric/README.md).
+        uml_add_integration_test(
+            NAME android-biometric-host
+            COMMAND ${_biometric_command}
+                --host-probe ${UML_ANDROID_BIOMETRIC_HOST_PROBE}
+                --stages enrol,prompt,hold,linkcut,staletap,faceid
+            LABELS guest;boot;android
+            TIMEOUT 7200
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4
+        )
+    endif()
     if(UML_ANDROID_BIOMETRIC_BASELINE_JSON)
         uml_add_integration_test(
             NAME android-biometric-off

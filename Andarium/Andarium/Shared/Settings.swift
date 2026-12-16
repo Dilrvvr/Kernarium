@@ -104,6 +104,7 @@ struct SessionSettingsSheet: View {
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if offersRecoveryLog { recoveryDiagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
+                    if normalSession { FaceIDSettingsSection() }
                     background
                 }
                 .task {
