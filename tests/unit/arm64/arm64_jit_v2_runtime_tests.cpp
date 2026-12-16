@@ -1557,6 +1557,52 @@ void a_site_table_finds_the_member_that_returned_to_a_word() {
         require(unlabelled.find_return(offset) == nullptr);
 }
 
+/* What the slow path hands the refill names a record by its form: a stub's
+ * number, the one-instruction unit's, the address of a MOPS record with the
+ * marker bit, or a straddle member's call, the offset of its return with the
+ * call bit. A call from below the table's base has an offset that wraps into
+ * the marker's bit as well as carrying its own, and no record has both: it
+ * names none, and the address the marker bit would give is never used. */
+void a_stub_operand_with_the_call_and_marker_bits_both_names_no_record() {
+    constexpr auto marker = std::uint64_t{1} << UML_V2_MOPS_SITE_BIT;
+    constexpr auto call = std::uint64_t{1} << UML_V2_CALL_SITE_BIT;
+    v2::RuntimeContext context;
+    context.sites.set_base(reinterpret_cast<const void*>(std::uintptr_t{0x10000}));
+    require(context.sites.reserve_more(3));
+    for (const std::uint32_t label : {0U, 0x104U, 0x204U}) {
+        v2::MemSite site;
+        site.pc = 0x4000 + label;
+        site.resume = label;
+        context.sites.add(site);
+    }
+    context.single_site.pc = 0x9000;
+    v2::MemSite marked;
+    marked.pc = 0x7000;
+    /* A number of the table, the unit of one instruction's, a MOPS record. */
+    require(v2::refill_site(context, 0) == context.sites.find(0));
+    require(v2::refill_site(context, 2)->pc == 0x4000 + 0x204);
+    require(v2::refill_site(context, v2::single_site_number) == &context.single_site);
+    require(v2::refill_site(context, reinterpret_cast<std::uint64_t>(&marked) | marker) == &marked);
+    /* A member's call: the record whose label is the word after its return. */
+    require(v2::refill_site(context, call | 0x100)->pc == 0x4000 + 0x104);
+    require(v2::refill_site(context, call | 0x200)->pc == 0x4000 + 0x204);
+    require(v2::refill_site(context, call | 0x1fc) == nullptr);
+    /* The return of a call below the base, as the slow path forms it: the
+     * difference wraps, and the call's bit is set over the marker's. */
+    const auto wrapped = [&](std::uint64_t returned) {
+        const auto base = reinterpret_cast<std::uint64_t>(context.sites.base());
+        return (returned - base) | call;
+    };
+    require((wrapped(0x8000) & marker) != 0 && (wrapped(0x8000) & call) != 0);
+    require(v2::refill_site(context, wrapped(0x8000)) == nullptr);
+    require(v2::refill_site(context, wrapped(0xfffc)) == nullptr);
+    /* Neither the offset of a record nor a marked record's address reads. */
+    require(v2::refill_site(context, marker | call | 0x100) == nullptr);
+    require(v2::refill_site(context, marker | call | reinterpret_cast<std::uint64_t>(&marked)) ==
+        nullptr);
+    require(v2::refill_site(context, marker | call) == nullptr);
+}
+
 /* The search by a return word is the same over a table that spans many
  * buckets of its index: labels on both sides of each 4 KiB boundary, gaps of
  * several empty buckets, records with no label, a label past the last bucket,
@@ -3378,6 +3424,7 @@ int main(int argc, char** argv) {
     ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
     ROW(a_site_table_refuses_what_would_pass_its_capacity);
     ROW(a_site_table_finds_the_member_that_returned_to_a_word);
+    ROW(a_stub_operand_with_the_call_and_marker_bits_both_names_no_record);
     ROW(the_search_by_a_return_word_agrees_with_a_scan_in_every_shape_of_table);
     ROW(a_plain_sites_kind_has_no_padding);
     ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);

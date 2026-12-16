@@ -284,15 +284,17 @@ struct RuntimeContext final {
 
 /* The guard has already resolved MOPS' site. The ordinary stubs pass a
  * 32-bit number, including the single-instruction form, and a straddle
- * member's call passes the offset of its return with a bit set. */
+ * member's call passes the offset of its return with a bit set. The offset of
+ * a call from below the table's base wraps into the marker's bit as well: no
+ * site has both bits, so it names none. */
 [[nodiscard]] inline const MemSite* refill_site(
     const RuntimeContext& context, std::uint64_t stub) noexcept {
     constexpr auto marker = std::uint64_t{1} << UML_V2_MOPS_SITE_BIT;
     constexpr auto call = std::uint64_t{1} << UML_V2_CALL_SITE_BIT;
+    if ((stub & call) != 0)
+        return (stub & marker) != 0 ? nullptr : context.sites.find_return(stub & ~call);
     if ((stub & marker) != 0)
         return reinterpret_cast<const MemSite*>(stub & ~marker);
-    if ((stub & call) != 0)
-        return context.sites.find_return(stub & ~call);
     return stub == single_site_number ? &context.single_site : context.sites.find(stub);
 }
 
