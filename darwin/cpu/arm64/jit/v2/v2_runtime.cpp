@@ -109,8 +109,10 @@ std::uint32_t thunk_mops_offset() noexcept {
 }
 
 SiteTable::~SiteTable() {
-    if (begin_ != nullptr)
+    if (begin_ != nullptr) {
         std::allocator<MemSite>{}.deallocate(begin_, capacity_);
+        std::allocator<std::uint32_t>{}.deallocate(buckets_, bucket_count_);
+    }
 }
 
 bool SiteTable::reserve_more(std::size_t count) noexcept {
@@ -120,13 +122,24 @@ bool SiteTable::reserve_more(std::size_t count) noexcept {
         return false;
     if (count == 0)
         return true;
+    /* An arena holds a site for 64 bytes at the most (site_bytes_per_record),
+     * and a smaller one reaches fewer buckets than this holds. */
+    const auto buckets = (capacity_ * site_bytes_per_record >> bucket_shift) + 1;
     try {
         /* Reserve the funded backing once. Only installed records are
 		 * constructed, so unused pages need no first touch. */
         begin_ = std::allocator<MemSite>{}.allocate(capacity_);
+        try {
+            buckets_ = std::allocator<std::uint32_t>{}.allocate(buckets);
+        } catch (const std::bad_alloc&) {
+            std::allocator<MemSite>{}.deallocate(begin_, capacity_);
+            begin_ = nullptr;
+            return false;
+        }
     } catch (const std::bad_alloc&) {
         return false;
     }
+    bucket_count_ = buckets;
     next_ = begin_;
     end_ = begin_ + capacity_;
     return true;
@@ -134,10 +147,22 @@ bool SiteTable::reserve_more(std::size_t count) noexcept {
 
 void SiteTable::clear() noexcept {
     next_ = begin_;
+    filled_ = 0;
+    last_resume_ = 0;
+    ordered_ = true;
 }
 
 void SiteTable::add(const MemSite& site) noexcept {
+    const auto index = static_cast<std::uint32_t>(next_ - begin_);
     std::construct_at(next_++, site);
+    if (site.resume == 0)
+        return;
+    if (site.resume < last_resume_)
+        ordered_ = false;
+    last_resume_ = site.resume;
+    const auto bucket = std::min<std::size_t>(site.resume >> bucket_shift, bucket_count_ - 1);
+    while (filled_ <= bucket)
+        buckets_[filled_++] = index;
 }
 
 const MemSite* SiteTable::find(std::uint64_t number) const noexcept {
@@ -148,8 +173,20 @@ const MemSite* SiteTable::find_return(std::uint64_t offset) const noexcept {
     /* The label of the member is the word the call returns to, and the
      * word after it. */
     const auto label = offset + sizeof(std::uint32_t);
-    std::size_t low = 0;
-    std::size_t high = size();
+    if (begin_ == nullptr)
+        return nullptr;
+    if (!ordered_) {
+        for (auto* record = begin_; record != next_; ++record) {
+            if (record->resume != 0 && record->resume == label)
+                return record;
+        }
+        return nullptr;
+    }
+    const auto bucket = std::min<std::uint64_t>(label >> bucket_shift, bucket_count_ - 1);
+    if (bucket >= filled_)
+        return nullptr;
+    std::size_t low = buckets_[bucket];
+    std::size_t high = bucket + 1 < filled_ ? buckets_[bucket + 1] : size();
     while (low < high) {
         const auto middle = low + (high - low) / 2;
         auto probe = middle;

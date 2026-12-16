@@ -1557,6 +1557,92 @@ void a_site_table_finds_the_member_that_returned_to_a_word() {
         require(unlabelled.find_return(offset) == nullptr);
 }
 
+/* The search by a return word is the same over a table that spans many
+ * buckets of its index: labels on both sides of each 4 KiB boundary, gaps of
+ * several empty buckets, records with no label, a label past the last bucket,
+ * a table cleared and filled again, and a table whose labels were added out of
+ * order, which is searched whole. */
+void the_search_by_a_return_word_agrees_with_a_scan_in_every_shape_of_table() {
+    constexpr std::size_t capacity = 16384;
+    const auto agrees = [](const v2::SiteTable& table, const std::vector<std::uint32_t>& labels) {
+        std::vector<std::uint64_t> probes;
+        for (const auto label : labels) {
+            if (label == 0)
+                continue;
+            for (const std::int64_t around : {-8, -4, 0, 4, 8})
+                probes.push_back(
+                    static_cast<std::uint64_t>(static_cast<std::int64_t>(label) - 4 + around));
+        }
+        for (std::uint64_t offset = 0; offset < (24U << 14); offset += 0x1ffc)
+            probes.push_back(offset);
+        probes.push_back(~std::uint64_t{0} - 3);
+        for (const auto offset : probes) {
+            const auto* found = table.find_return(offset);
+            const auto wanted = std::find(labels.begin(), labels.end(), offset + 4);
+            if (offset + 4 == 0 || wanted == labels.end()) {
+                if (found != nullptr)
+                    return false;
+            } else if (found == nullptr || found->resume != offset + 4 ||
+                found->pc != 0x4000 + static_cast<std::uint64_t>(wanted - labels.begin())) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto fill = [](v2::SiteTable& table, const std::vector<std::uint32_t>& labels) {
+        require(table.reserve_more(labels.size()));
+        for (std::size_t index = 0; index < labels.size(); ++index) {
+            v2::MemSite site;
+            site.pc = 0x4000 + index;
+            site.resume = labels[index];
+            table.add(site);
+        }
+    };
+    /* Ascending labels: dense in some buckets, none in others, a pair that
+     * straddles a boundary, and some past the last bucket (257 for 16384). */
+    std::vector<std::uint32_t> labels;
+    std::uint32_t at = 0x20;
+    for (std::size_t index = 0; index < 3000; ++index) {
+        at += 4 + 4 * static_cast<std::uint32_t>((index * 7919) % 60);
+        if (index % 400 == 399)
+            at += 3U << 12;
+        labels.push_back(index % 37 == 5 ? 0U : at);
+    }
+    labels.push_back(0x3fffU & ~3U);
+    labels.back() = std::max(labels.back(), *std::max_element(labels.begin(), labels.end()) + 4);
+    for (const std::uint32_t label : {0x1004'0000U, 0x1004'0004U})
+        labels.push_back(label);
+    v2::SiteTable table{capacity};
+    fill(table, labels);
+    require(agrees(table, labels));
+    /* Boundary words of every bucket in range. */
+    std::vector<std::uint32_t> edges;
+    for (std::uint32_t bucket = 1; bucket < 40; ++bucket)
+        for (const std::uint32_t edge : {(bucket << 12) - 4, bucket << 12, (bucket << 12) + 4})
+            edges.push_back(edge);
+    std::sort(edges.begin(), edges.end());
+    v2::SiteTable edge_table{capacity};
+    fill(edge_table, edges);
+    require(agrees(edge_table, edges));
+    /* The same table after a clear holds nothing and takes the next records. */
+    table.clear();
+    require(table.find_return(labels[40] - 4) == nullptr);
+    std::vector<std::uint32_t> again(labels.begin() + 100, labels.begin() + 600);
+    fill(table, again);
+    require(agrees(table, again));
+    require(table.find_return(labels[40] - 4) == nullptr);
+    /* Labels out of order: every one is found. */
+    std::vector<std::uint32_t> shuffled(labels.begin(), labels.begin() + 500);
+    std::reverse(shuffled.begin() + 100, shuffled.begin() + 300);
+    v2::SiteTable unordered{capacity};
+    fill(unordered, shuffled);
+    require(agrees(unordered, shuffled));
+    /* Order is the table's again once it is cleared. */
+    unordered.clear();
+    fill(unordered, again);
+    require(agrees(unordered, again));
+}
+
 /* The thunk reads a site's helper and flags as one halfword, which is zero
  * for a plain read whatever the memory the record was made in held. */
 void a_plain_sites_kind_has_no_padding() {
@@ -3292,6 +3378,7 @@ int main(int argc, char** argv) {
     ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
     ROW(a_site_table_refuses_what_would_pass_its_capacity);
     ROW(a_site_table_finds_the_member_that_returned_to_a_word);
+    ROW(the_search_by_a_return_word_agrees_with_a_scan_in_every_shape_of_table);
     ROW(a_plain_sites_kind_has_no_padding);
     ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
     ROW(the_terminal_exit_reports_the_instruction_and_its_count);

@@ -128,9 +128,10 @@ public:
 	 * `offset` bytes from the arena's base: the one whose label is the word
 	 * after it. Records are added in the order their code was placed, and
 	 * the labels of a unit's sites ascend in the order they were added, so
-	 * the nonzero labels ascend over the table and a binary search finds
-	 * it, stepping over the records that have none. None for a word that
-	 * is no member's return. */
+	 * the nonzero labels ascend over the table: an index of the first label
+	 * in each 4 KiB of the arena bounds the binary search, which steps over
+	 * the records that have none. A table that was added labels out of order
+	 * is searched whole. None for a word that is no member's return. */
     [[nodiscard]] const MemSite* find_return(std::uint64_t offset) const noexcept;
     /* Drops every site and retains the reserved table. */
     void clear() noexcept;
@@ -155,6 +156,15 @@ private:
     MemSite* begin_{};
     MemSite* next_{};
     MemSite* end_{};
+    /* The index of find_return: for each 4 KiB of the arena that the labels
+     * reach, the index of the first record whose label is in it or beyond. A
+     * label past the last bucket takes the last. */
+    static constexpr unsigned bucket_shift = 12;
+    std::uint32_t* buckets_{};
+    std::size_t bucket_count_{};
+    std::size_t filled_{};
+    std::uint32_t last_resume_{};
+    bool ordered_{true};
 
     friend struct RuntimeContext;
 };
