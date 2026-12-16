@@ -68,10 +68,9 @@ final class SpeechBridge {
          work: SpeechHostResources? = nil, center: NotificationCenter = .default,
          now: @escaping @MainActor () -> TimeInterval = SpeechClock.now,
          recording: @escaping @MainActor () -> Bool = { AVAudioSession.sharedInstance().category == .playAndRecord },
-        voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
-        startupTags: @escaping @MainActor () -> [String] = { [] },
-        follow: SpeechVoiceFollower.Environment? = nil
-    ) {
+         voiceList: @escaping @Sendable () -> [SpeechVoice] = SpeechRenderer.availableVoices,
+         startupTags: @escaping @MainActor () -> [String] = { [] },
+         follow: SpeechVoiceFollower.Environment? = nil) {
         self.opener = opener
         let renderer = renderer ?? SpeechRenderer()
         let work = work ?? SpeechHostResources()
