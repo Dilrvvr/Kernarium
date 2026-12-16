@@ -2,6 +2,8 @@
 
 #include "scanout_framebuffer.hpp"
 
+#include "gamut_map.hpp"
+
 #include <arm_neon.h>
 
 #include <algorithm>
@@ -221,7 +223,8 @@ ScanoutRectangle ScanoutFramebuffer::update(
     std::uint32_t destinationX,
     std::uint32_t destinationY,
     std::uint32_t width,
-    std::uint32_t height)
+    std::uint32_t height,
+    bool displayP3ToSrgb)
 {
     const auto framebufferDimensions =
         dimensions_.load(std::memory_order_acquire);
@@ -321,6 +324,15 @@ ScanoutRectangle ScanoutFramebuffer::update(
                 pixels_.data() + destinationOffset + rowOffset,
                 rows + static_cast<std::size_t>(row) * rowStride,
                 convertedRowBytes);
+        }
+    }
+    if (displayP3ToSrgb) {
+        const auto& map = gamut::DisplayP3ToSrgb8::shared();
+        auto* row = pixels_.data() + destinationOffset;
+        for (std::uint32_t y = 0; y < rectangleHeight; ++y) {
+            map.mapPixels(row, rectangleWidth, false);
+            row += static_cast<std::size_t>(destinationWidth) *
+                protocol::gpuBytesPerPixel;
         }
     }
     return {.x = destinationX, .y = destinationY,

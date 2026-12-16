@@ -64,6 +64,10 @@ public:
     void resize(std::uint32_t width, std::uint32_t height);
     void clear() noexcept;
     void clearLocked() noexcept;
+    /* Writes the rectangle of the source into the framebuffer, which holds
+     * 8-bit BGRA. With `displayP3ToSrgb` the source's codes are Display P3's
+     * and the framebuffer takes them as sRGB codes by the gamut map
+     * (gamut_map.hpp), in the same critical section as the write. */
     [[nodiscard]] ScanoutRectangle update(
         std::span<const std::uint8_t> source,
         std::uint32_t sourceWidth,
@@ -75,7 +79,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t width,
-        std::uint32_t height);
+        std::uint32_t height,
+        bool displayP3ToSrgb = false);
     void fillSelfTestPattern();
     void fillSelfTestPatternLocked();
 

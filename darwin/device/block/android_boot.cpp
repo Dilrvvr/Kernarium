@@ -342,46 +342,6 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label)
 			" path is unusable as a UBD device");
 }
 
-std::string withoutQuotes(std::string_view text)
-{
-	std::string plain;
-	plain.reserve(text.size());
-	for (const char character : text)
-		if (character != '"' && character != '\'')
-			plain.push_back(character);
-	return plain;
-}
-
-/* Whether `word`, quotes removed, is one the launcher sets itself: it starts
- * with `prefix`, or `prefix` ends in `=` and the word is that key with no value.
- * Android's init reads a bare key as an empty property and keeps the first word
- * of a key, so a bare key ahead of the launcher's own word would shadow it. */
-static bool namesPrefix(std::string_view word, std::string_view prefix)
-{
-	if (word.starts_with(prefix))
-		return true;
-	return prefix.ends_with('=') &&
-	       word == prefix.substr(0, prefix.size() - 1);
-}
-
-bool carriesPrefix(std::string_view text, std::string_view prefix)
-{
-	constexpr std::string_view separators{" \n\t"};
-	std::size_t cursor = 0;
-	while (cursor < text.size()) {
-		const auto begin = text.find_first_not_of(separators, cursor);
-		if (begin == std::string_view::npos)
-			break;
-		const auto end = std::min(text.find_first_of(separators, begin),
-					  text.size());
-		if (namesPrefix(withoutQuotes(text.substr(begin, end - begin)),
-				prefix))
-			return true;
-		cursor = end;
-	}
-	return false;
-}
-
 /* Android's reader groups words that stand between two `"` and removes
  * the quotes, so a group that spans white space, or a quote that never
  * closes, is one argument there but several (or a different one) in the
@@ -393,8 +353,7 @@ static bool hasQuotedGroup(std::string_view text)
 	for (const char character : text) {
 		if (character == '"')
 			open = !open;
-		else if (open && (character == ' ' || character == '\n' ||
-				  character == '\t'))
+		else if (open && isCommandLineSeparator(character))
 			return true;
 	}
 	return open;
@@ -435,13 +394,13 @@ std::vector<std::string> readKernelCommandLine(
 
 	std::vector<std::string> arguments;
 	bool bootDevices = false;
-	constexpr std::string_view separators{" \n\t"};
 	std::size_t cursor = 0;
 	while (cursor < text.size()) {
-		const auto begin = text.find_first_not_of(separators, cursor);
+		const auto begin =
+			text.find_first_not_of(commandLineSeparators, cursor);
 		if (begin == std::string::npos)
 			break;
-		cursor = std::min(text.find_first_of(separators, begin),
+		cursor = std::min(text.find_first_of(commandLineSeparators, begin),
 			text.size());
 		const std::string_view written{text.data() + begin,
 			cursor - begin};
