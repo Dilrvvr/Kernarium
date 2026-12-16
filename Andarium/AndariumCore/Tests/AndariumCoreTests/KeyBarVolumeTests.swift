@@ -18,34 +18,44 @@ import Testing
 private struct Unreachable: Error {}
 
 /// Wakes a test that waits: the channel, the stand-in guest and the clock each ping it when they have done
-/// something, and the test looks again.
+/// something, and the test looks again. A test that is cancelled, as its time limit does, stops waiting.
 private final class Beat: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var issued = 0
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
 
     var version: Int { lock.withLock { count } }
 
     func ping() {
         let woken = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             count += 1
-            defer { waiters = [] }
-            return waiters
+            defer { waiters = [:] }
+            return Array(waiters.values)
         }
         for waiter in woken { waiter.resume() }
     }
 
-    /// Returns once there has been a ping since `seen`.
+    /// Returns once there has been a ping since `seen`, or the waiting task has been cancelled.
     func wait(since seen: Int) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            if count != seen {
-                lock.unlock()
-                continuation.resume()
-            } else {
-                waiters.append(continuation)
-                lock.unlock()
+        let id = lock.withLock { () -> Int in
+            issued += 1
+            return issued
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if count != seen || Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiters[id] = continuation
+                    lock.unlock()
+                }
             }
+        } onCancel: {
+            let waiter = lock.withLock { waiters.removeValue(forKey: id) }
+            waiter?.resume()
         }
     }
 }
@@ -307,7 +317,8 @@ private final class Rig {
 
     /// Waits until `condition` holds, looking again each time the channel, the guest or the clock has done
     /// something. It does not poll, and nothing in it is a time: a condition that never comes keeps the test
-    /// waiting. The wait gives up the main actor, so the channel's own turns run while the test waits.
+    /// waiting until its time limit cancels it. The wait gives up the main actor, so the channel's own turns
+    /// run while the test waits.
     func until(_ condition: @MainActor () async -> Bool) async {
         while true {
             let seen = beat.version
@@ -318,6 +329,10 @@ private final class Rig {
                 beat.ping()
             }
             if await condition() { return }
+            if Task.isCancelled {
+                Issue.record("the test was cancelled while it waited for what the channel did not do")
+                return
+            }
             await beat.wait(since: seen)
         }
     }
@@ -364,8 +379,9 @@ private final class Rig {
 }
 
 /// A test waits for what the channel or the stand-in guest signals, never for time, so a channel that
-/// stopped signalling would hold it for ever. The limit only ends such a hang as a failure: it is
-/// far past the longest a starved run has kept a test waiting, and no passing test comes near it.
+/// stopped signalling would hold it for ever. The limit only ends such a hang, as a failure: a wait gives way
+/// to the cancellation it brings. It is far past the longest a starved run has kept a test waiting, and no
+/// passing test comes near it.
 @MainActor
 @Suite(.timeLimit(.minutes(5)))
 struct KeyBarVolumeTests {
