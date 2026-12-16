@@ -106,10 +106,6 @@ struct AppEntry {
     /// absent, they are offered, and the screens of the Background section
     /// are drawn.
     var backgroundModes = BackgroundModeAvailability.on
-    /// Whether the run offers Bluetooth LE ("-bluetoothLE on"), as the
-    /// application's launch setting `ANDARIUM_BLUETOOTH_LE=on` does; absent, it
-    /// is not offered, as in every shipped build, and Home has no Bluetooth row.
-    var bluetoothLE = BluetoothLEAvailability.off
     /// What Create is refused over ("-setUpRefusal incompleteStorage",
     /// "unreadableFolder" or "firstReleaseDisk"), as a driver would report it
     /// for a folder with files in it; absent, Create sets the mock guest up.
@@ -168,7 +164,6 @@ struct AppEntry {
             displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
             screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
             backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes")),
-            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
             jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
@@ -210,10 +205,6 @@ struct AppEntry {
         "home-camera-restricted": "capabilities", "home-camera-unavailable": "capabilities",
         "home-camera-alert": "capabilities", "home-camera-restricted-alert": "capabilities",
         "home-camera-ask": "capabilities",
-        "home-bluetooth-on": "capabilities", "home-bluetooth-denied": "capabilities",
-        "home-bluetooth-restricted": "capabilities", "home-bluetooth-unavailable": "capabilities",
-        "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
-        "home-bluetooth-not-offered": "capabilities",
         "home-clipboard": "capabilities", "home-clipboard-on": "capabilities",
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
@@ -334,11 +325,6 @@ struct AppEntry {
         // screen states another access (and `-systemCamera` reads the
         // Simulator's own).
         model.cameraAccess = .notDetermined
-        // The mock release names Bluetooth, which iOS has not been asked about, in a build that has it; a screen
-        // states another access, or a release without it (`home-bluetooth-not-offered`).
-        model.bluetoothLE = bluetoothLE
-        model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
-        model.bluetoothAccess = .notDetermined
         // The mock release names the clipboard only on the screens of its row, which show it as a release that
         // offers sync would.
         model.clipboardOffered = ["home-clipboard", "home-clipboard-on"].contains(screen)
@@ -500,15 +486,6 @@ struct AppEntry {
             model.cameraAccess = .restricted
         case "home-camera-unavailable":
             model.cameraAccess = .unavailable
-        case "home-bluetooth-on":
-            model.guest?.bluetooth = true
-            model.bluetoothAccess = .allowed
-        case "home-bluetooth-denied", "home-bluetooth-alert":
-            model.bluetoothAccess = .denied
-        case "home-bluetooth-restricted", "home-bluetooth-restricted-alert":
-            model.bluetoothAccess = .restricted
-        case "home-bluetooth-unavailable":
-            model.bluetoothAccess = .unavailable
         case "home-clipboard-on":
             model.guest?.clipboard = true
         case "busy-create":
@@ -1098,8 +1075,6 @@ struct AppEntry {
             model.permissionPrompt = .location
         case "home-camera-alert", "home-camera-restricted-alert", "home-camera-ask":
             model.setCamera(true)
-        case "home-bluetooth-alert", "home-bluetooth-restricted-alert":
-            model.setBluetooth(true)
         case "erase":
             model.confirmingErase = true
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",

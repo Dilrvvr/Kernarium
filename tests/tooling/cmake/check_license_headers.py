@@ -96,7 +96,7 @@ LOCATIONS = (
     ),
     location(
         r"^tests/integration/android/"
-        r"(bluetooth|gamepad|getdents|locale_speech|location|microg|motion|oldapp|sms|speech|storage|webgl)/",
+        r"(gamepad|getdents|locale_speech|location|microg|motion|oldapp|sms|speech|storage|webgl)/",
         {"Apache-2.0"},
         "the Android test and probe apps are built in the Android tree and are Apache-2.0",
         every_file=True,

@@ -148,31 +148,6 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_compass/android.hardware.sensor.compass.xml
 
-# Bluetooth is offered only to a host that says so at boot
-# (androidboot.kernarium.bluetooth=1, ro.boot.kernarium.bluetooth in the guest):
-# then init starts the Bluetooth HAL (overlay/bluetooth), the platform rc
-# kernarium_bluetooth.rc sets the stack to Low Energy GATT alone, and
-# SystemConfig (route p0007) reads this directory, which nothing else reads and
-# which holds the two features that make system_server start the Bluetooth
-# service and the component overrides that enable the Settings pages that need
-# it (kernarium_bluetooth_settings.xml, applied to the packages as they are
-# scanned, so no state outlives a boot). Without the argument Android starts with
-# no Bluetooth at all, from the same image. The inherited product's
-# unavailable-feature file would cancel the declaration (SystemConfig applies it
-# after reading every directory), so it is left out; BOARD_HAVE_BLUETOOTH stays
-# false, which keeps the Cuttlefish HAL and its virtual controller out. The
-# HAL's fragment declares IBluetoothHci/default on every boot, and no process
-# serves it without the argument.
-PRODUCT_PACKAGES += \
-    android.hardware.bluetooth-service.andarium \
-    kernarium_bluetooth.rc \
-    kernarium_bluetooth_settings.xml
-PRODUCT_COPY_FILES += \
-    frameworks/native/data/etc/android.hardware.bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml \
-    frameworks/native/data/etc/android.hardware.bluetooth_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml
-PRODUCT_COPY_FILES_EXCLUDE += \
-    device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml
-
 PRODUCT_NAME := lineage_andarium
 PRODUCT_DEVICE := andarium
 PRODUCT_BRAND := Andarium

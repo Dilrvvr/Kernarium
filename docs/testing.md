@@ -280,14 +280,12 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
   Simulator guest and needs the packaged Simulator Android runtime and staged
   system image ([Build](../Andarium/README.md#build)).
 - Simulator limitations: no VoiceOver speech, no camera (`simctl privacy`
-  cannot grant/revoke), no Bluetooth manager, no magnetometer, no iPhone
-  `UIDevice` rotation under portrait-only UI, and no Escape/Delete/Caps
-  Lock/F13/lone Shift/Globe or raw pointer-lock mouse motion.
-- Feature-gated suites: `ANDARIUM_BLUETOOTH_LE=on` (off by default),
-  `ANDARIUM_BACKGROUND_MODES=off` (on by default), `ANDARIUM_EDGES_SEARCH=full`
-  (`swift test -c release -Xswiftc -enable-testing`). Exit tests in
-  `andarium-core` refuse environments setting prefixes of `SWT_EXIT_TEST_ID`
-  (`ExitTestGuardTests`).
+  cannot grant/revoke), no magnetometer, no iPhone `UIDevice` rotation under
+  portrait-only UI, and no Escape/Delete/Caps Lock/F13/lone Shift/Globe or raw
+  pointer-lock mouse motion.
+- Feature-gated suites: `ANDARIUM_BACKGROUND_MODES=off` (on by default),
+  `ANDARIUM_EDGES_SEARCH=full`
+  (`swift test -c release -Xswiftc -enable-testing`).
 - `AndariumCoreTestSupport` links only into test targets and probes, never the
   production app. Each Swift test file's header documents its coverage and any
   opt-in switch (`ANDARIUM_*`, passed through `xcodebuild test` as
@@ -299,10 +297,11 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 - Tooling CTests (`ctest -N -L tooling`) cover privacy manifests, touch
   feedback, acknowledgements, local xcconfig ignores, the shared `GuestHost/UI`
   folder's membership in each application and preview target, Send
-  feedback/Bluetooth settings, the AltStore configuration
-  (`andarium-altstore-configuration`), copy-mode document pickers, Release
-  archive checks (`andarium-release-archive`), and the iOS JIT debugger
-  (`run_ios_device_android.py --engine jit` is the device JIT lane).
+  feedback settings, the absence of any Bluetooth setting, the AltStore
+  configuration (`andarium-altstore-configuration`), copy-mode document
+  pickers, Release archive checks (`andarium-release-archive`), and the iOS
+  JIT debugger (`run_ios_device_android.py --engine jit` is the device JIT
+  lane).
 
 ### UI automation on a device
 

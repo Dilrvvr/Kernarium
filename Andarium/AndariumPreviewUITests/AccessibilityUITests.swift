@@ -134,9 +134,6 @@ final class AccessibilityUITests: XCTestCase {
         ("welcome", ""), ("welcome-entitlements", ""), ("home-entitlements", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
         ("home-blocked", ""), ("home-ended", ""), ("home-memory-warning", ""), ("home-mic-denied", ""),
         ("home-performance", ""), ("home-display-120-on", ""), ("home-jit-active", ""),
-        ("home-bluetooth-on", ""), ("home-bluetooth-denied", ""), ("home-bluetooth-restricted", ""),
-        ("home-bluetooth-unavailable", ""), ("home-bluetooth-alert", ""), ("home-bluetooth-restricted-alert", ""),
-        ("home-bluetooth-not-offered", ""),
         ("create", ""), ("resize", ""), ("system-edit", ""), ("display-sheet", ""), ("display-sheet-120", ""), ("info", ""),
         ("info-acknowledgements", ""), ("info-license", ""), ("boot", ""), ("boot-first", ""), ("boot-recovery", ""),
         ("session", "side-keys|side-keys-power"), ("session-open", "side-keys-power"), ("session-stats", ""),
@@ -235,9 +232,7 @@ final class AccessibilityUITests: XCTestCase {
             engineCases.append(("session-stats", "", ["-runEngine", engine]))
             engineCases.append(("settings-stats", "Settings", ["-runEngine", engine]))
         }
-        // The screens of the Bluetooth row run with Bluetooth LE available (`-bluetoothLE on`, as the application's
-        // `ANDARIUM_BLUETOOTH_LE=on`): without it Home has no row to audit.
-        let cases: [(String, String, [String])] = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
+        let cases: [(String, String, [String])] = Self.screens.map { ($0.name, $0.ready, [String]()) }
             + [("session", "screen-reader-card", ["-voiceOver", "YES"])]
             + engineCases
             // Port forwarding's other pages: a forward's, the add sheet and the empty page.
