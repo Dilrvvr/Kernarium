@@ -6,6 +6,7 @@
  * code, and the thunks every slab of the arena carries.
  */
 #include "jit_exclusive_run_support.hpp"
+#include "a64_register_operands.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
@@ -2615,8 +2616,8 @@ struct StraddleUnit final {
 /* Lowers the kind's words, installs them in `fixture`'s arena and records
  * their sites. */
 [[nodiscard]] StraddleUnit install_straddle_run(
-    Fixture& fixture, UnitBuilder& unit, const StraddleKind& kind) {
-    v2::lower_unit(unit, kind.words);
+    Fixture& fixture, UnitBuilder& unit, const StraddleKind& kind, std::uint8_t sme_mode = 0) {
+    v2::lower_unit(unit, kind.words, sme_mode);
     require(unit.ok());
     /* Each member calls the entry of its direction and size, once. */
     const auto entry = v2::thunk_straddle_offset(kind.write, kind.pair ? 16U : 8U);
@@ -2656,7 +2657,8 @@ struct StraddleUnit final {
 /* Runs the unit once as the scenario says, with the guest's x9 and x10 and the
  * flags set to values the shared probe must hand back. */
 [[nodiscard]] StraddleRunState run_straddle(Fixture& fixture, const StraddleUnit& unit,
-    const StraddleKind& kind, Straddle scenario, bool step = false) {
+    const StraddleKind& kind, Straddle scenario, bool step = false,
+    const arm64::SmeRegisterFile* streaming = nullptr) {
     straddle_reset_memory();
     straddle_high_refused = refuses_second(scenario);
     straddle_fill_tlb(*fixture.tlb,
@@ -2670,6 +2672,10 @@ struct StraddleUnit final {
     terminal_event = Event::memory_fault;
     terminal_retired = 0;
     CpuState cpu = straddle_cpu(kind);
+    if (streaming != nullptr) {
+        cpu.bind_sme_registers(*streaming);
+        cpu.svcr = arm64::svcr_sm;
+    }
     StraddleRunState state;
     state.outcome = step
         ? unpack(v2::enter(cpu, *fixture.tlb, fixture.context, unit.code, kind.words.size(), true))
@@ -3079,6 +3085,87 @@ void a_step_through_a_straddling_run_retires_what_it_runs() {
     }
 }
 
+/* A guest that is streaming runs the same straddle on the host in streaming
+ * mode, where the shared probe's integer words are as legal as the unit's, and
+ * the guest's Z registers stay as they were. */
+void a_straddle_in_streaming_mode_runs_as_outside_it() {
+    const auto& host = uml::cpu::host_capabilities();
+    if (!arm64::implements_sme(host)) {
+        std::puts("streaming straddle skipped: SME profile unavailable");
+        return;
+    }
+    for (const auto& kind : straddle_kinds) {
+        Fixture normal;
+        UnitBuilder normal_unit{unit_pc, kind.words.size()};
+        const auto normal_run = install_straddle_run(normal, normal_unit, kind);
+        Fixture fixture;
+        fixture.context.flags = v2::streaming_entry_flags(arm64::svcr_sm, false);
+        require(v2::unit_length(kind.words, false, arm64::svcr_sm) == kind.words.size());
+        UnitBuilder unit{unit_pc, kind.words.size()};
+        const auto run = install_straddle_run(fixture, unit, kind, arm64::svcr_sm);
+        for (const auto scenario : all_straddles) {
+            auto file = arm64::SmeRegisterFile::for_host(host);
+            const auto svl = file.svl();
+            std::memset(file.data(), 0, arm64::sme_storage_size(svl));
+            for (unsigned z = 0; z < 32; ++z)
+                std::memset(file.data() + arm64::sme_z_offset(svl, z), z + 1U, svl);
+            const auto expected = run_straddle(normal, normal_run, kind, scenario);
+            const auto state = run_straddle(fixture, run, kind, scenario, false, &file);
+            require_straddle_result(state, kind, scenario);
+            require(state == expected);
+            for (unsigned z = 0; z < 32; ++z) {
+                const auto* value = file.data() + arm64::sme_z_offset(svl, z);
+                for (unsigned offset = 0; offset < svl; ++offset)
+                    require(value[offset] == static_cast<std::byte>(z + 1U));
+            }
+            require(arm64::host_streaming_state_clear(host));
+        }
+    }
+}
+
+/* The shared probe runs in every unit, in whatever state the guest is in:
+ * the words of its thunk copy use no platform register (x18), no vector or
+ * floating-point register (a unit that holds none has not set them up, and a
+ * streaming one has no NEON), and set no flag (they are the guest's). The
+ * words are the straddle's own, from the first entry to the end of the thunk,
+ * and each must be one the scan classifies. */
+void the_shared_probe_touches_no_platform_register_vector_or_flag() {
+    const auto thunk = v2::thunk_words();
+    const auto first = v2::thunk_straddle_offset(false, 1) / 4U;
+    require(first != 0 && first < thunk.size());
+    for (std::size_t index = first; index < thunk.size(); ++index) {
+        const auto word = thunk[index];
+        const auto names = uml::testing::a64::names_platform_register(word);
+        require(names.has_value());
+        if (*names)
+            std::fprintf(stderr, "thunk word %zu names x18: %#x\n", index, word);
+        require(!*names);
+        /* The vector classes: data processing of the vector and FP file, and
+         * a load or store with the V bit. */
+        const bool vector_data = ((word >> 25U) & 7U) == 7U;
+        const bool load_store = (word & 0x0a00'0000U) == 0x0800'0000U;
+        const bool load_store_vector = load_store && (word & 0x0400'0000U) != 0U;
+        /* The words that set flags: add and subtract (immediate, shifted,
+         * extended register, with carry) and logical with S, conditional
+         * compare, and MSR or MRS of NZCV. */
+        const bool add_subtract =
+            ((word & 0x1f00'0000U) == 0x1100'0000U || (word & 0x1f20'0000U) == 0x0b00'0000U ||
+                (word & 0x1f20'0000U) == 0x0b20'0000U || (word & 0x1fe0'fc00U) == 0x1a00'0000U) &&
+            (word & 0x2000'0000U) != 0U;
+        const bool logical =
+            ((word & 0x1f80'0000U) == 0x1200'0000U || (word & 0x1f00'0000U) == 0x0a00'0000U) &&
+            ((word >> 29U) & 3U) == 3U;
+        const bool conditional_compare = (word & 0x1fe0'0800U) == 0x1a40'0000U;
+        const bool nzcv =
+            (word & 0xffff'ffe0U) == 0xd51b'4200U || (word & 0xffff'ffe0U) == 0xd53b'4200U;
+        if (vector_data || load_store_vector || add_subtract || logical || conditional_compare ||
+            nzcv)
+            std::fprintf(stderr, "thunk word %zu: %#x\n", index, word);
+        require(!vector_data && !load_store_vector);
+        require(!add_subtract && !logical && !conditional_compare && !nzcv);
+    }
+}
+
 /* A failed requirement aborts; this names the row that was running. */
 const char* current_row = "";
 
@@ -3153,6 +3240,8 @@ int main(int argc, char** argv) {
     ROW(a_member_the_site_table_cannot_resume_leaves_for_the_slow_path_with_the_guest_intact);
     ROW(a_straddle_in_a_later_slab_or_a_reused_one_calls_its_own_probe);
     ROW(a_step_through_a_straddling_run_retires_what_it_runs);
+    ROW(a_straddle_in_streaming_mode_runs_as_outside_it);
+    ROW(the_shared_probe_touches_no_platform_register_vector_or_flag);
     if (rows_run == 0) {
         std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
         return 1;
