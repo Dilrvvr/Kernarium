@@ -31,6 +31,10 @@ import kernarium_system  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
+# v4l-utils ships its infrared keymap programs as BPF objects. They run in the kernel's BPF machine and
+# are not code of any CPU, so they are no binary of the inventory; nowhere else is the machine accepted.
+ELF_BPF = 247
+BPF_OBJECT_DIRECTORY = "usr/lib/udev/rc_keymaps/"
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-gamepad",
     "usr/bin/blockdev",
@@ -135,6 +139,9 @@ def walk_elf(root: Path) -> dict[str, str]:
             if len(header) != 20:
                 raise RuntimeError(f"invalid ELF payload: {relative}")
             machine = int.from_bytes(header[18:20], "little")
+            if (machine == ELF_BPF and relative.startswith(BPF_OBJECT_DIRECTORY)
+                    and header[4] == ELF_CLASS64 and header[5] == ELF_LITTLE_ENDIAN):
+                continue
             if machine == 183:
                 raise RuntimeError(f"unexpected foreign ELF payload: {relative}")
             if machine == 3:

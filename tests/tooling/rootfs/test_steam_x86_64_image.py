@@ -74,7 +74,7 @@ session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/
 real_big_picture_visible = session_launcher.big_picture_visible
 real_popen = subprocess.Popen
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
-AMD64, I386, AARCH64 = 62, 3, 183
+AMD64, I386, AARCH64, BPF = 62, 3, 183, 247
 
 
 def write_elf(path: Path, machine: int) -> None:
@@ -453,6 +453,16 @@ class ImageAudit(unittest.TestCase):
     def test_foreign_architecture_is_rejected(self) -> None:
         write_elf(self.root / "usr/bin/foreign", AARCH64)
         with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
+            self.audit()
+
+    def test_a_bpf_object_is_accepted_only_among_the_infrared_keymaps(self) -> None:
+        keymap = self.root / "usr/lib/udev/rc_keymaps/protocols/imon_rsc.o"
+        write_elf(keymap, BPF)
+        write_package(self.root, "keymaps", "1-1", ["usr/lib/udev/rc_keymaps/protocols/imon_rsc.o"])
+        self.audit()
+        keymap.unlink()
+        write_elf(self.root / "usr/share/stray/program.o", BPF)
+        with self.assertRaisesRegex(RuntimeError, "invalid ELF payload"):
             self.audit()
 
     def test_bundled_compatibility_tool_is_rejected(self) -> None:
