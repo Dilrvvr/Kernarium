@@ -1101,7 +1101,7 @@ struct FakeBackend {
         cache.width = width;
         cache.height = height;
         cache.frameRate = rate;
-        if (stale && applied) apply(appliedExposure, true);
+        if (settingsWrittenAgain(applied, false, stale, plan.addInput)) apply(appliedExposure, true);
         return true;
     }
     bool start(std::uint32_t width, std::uint32_t height, std::uint32_t rate)
@@ -1163,6 +1163,39 @@ void aRestoreThatIsRefusedLeavesNothingInTheCacheTrue()
             "after it, the cache stands for what the device holds");
     backend.device.writes.clear();
     require(backend.start(640, 480, 15) && backend.device.writes.empty(), "and an identical request writes nothing");
+}
+
+// R4 (exposure round): stopVideo takes the camera's input out of the session, and the settings and the fact that they were
+// applied survive it, as does the device's own state. The stream started again at the same format is an admission that adds
+// the input, and writes the settings once more though they compare equal: what the backend held of the manual exposure for
+// the open went with it, and the device may hold another.
+void aStreamStartedAgainAfterItWasStoppedWritesTheExposureAgain()
+{
+    FakeBackend backend;
+    backend.cache.video = false;
+    backend.device.writes.clear();
+    require(backend.cache.pathFor(640, 480, 15) == StreamCache::Path::admit, "a stopped stream is admitted again");
+    require(backend.start(640, 480, 15), "it starts at the same format");
+    require(backend.written("exposure") == 1 && backend.device.timing.exposure == (ManualExposure {true, FakeDevice::fps(10), 100.0f}),
+            "the manual exposure is written again, though the settings are the ones applied");
+    backend.device.writes.clear();
+    require(backend.start(640, 480, 15) && backend.device.writes.empty(), "and the request that follows writes nothing");
+    // A camera nothing was applied to has nothing to write.
+    FakeBackend fresh;
+    fresh.applied = false;
+    fresh.cache.video = false;
+    fresh.device.writes.clear();
+    require(fresh.start(640, 480, 15) && fresh.written("exposure") == 0, "a camera never applied is not written");
+}
+
+void theSettingsAreWrittenAgainOnlyWhereTheDeviceMayHaveLostThem()
+{
+    for (const bool format : {false, true})
+        for (const bool timing : {false, true})
+            for (const bool input : {false, true}) {
+                require(!settingsWrittenAgain(false, format, timing, input), "nothing was applied: nothing to write");
+                require(settingsWrittenAgain(true, format, timing, input) == (format || timing || input), "applied: written where the device may have lost it");
+            }
 }
 
 // The guest's request for stabilization in video mode equals the settings a new connection's cache holds, so an apply
@@ -2888,6 +2921,8 @@ int main()
     aFormatThatSupportsNoModeLeavesTheConnectionAloneAndSaysSoOnce();
     aRefusedFirstJoinWithARefusedRestoreIsWrittenAgainByTheNextJoin();
     theStreamCacheSaysWhatIsKnown();
+    aStreamStartedAgainAfterItWasStoppedWritesTheExposureAgain();
+    theSettingsAreWrittenAgainOnlyWhereTheDeviceMayHaveLostThem();
     aSpansWholeRatesSnapToTheNearWholeNumber();
     aRateAHairOutsideASpanIsProgrammedFromTheSpansOwnDuration();
     theOfferedRatesAreWholeRatesUpToTheCap();

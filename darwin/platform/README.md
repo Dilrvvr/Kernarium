@@ -101,8 +101,10 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   the photos: frames before a changed exposure applies are searching, a manual
   exposure is the one asked from the frame it applies at, a lock holds the
   exposure it settled at until the next write, and a photo is read from the
-  write it was captured under. The torch is lit at the brightest level the system
-  allows and is reported fired while it is active.
+  write it was captured under; a frame duration that cuts a manual exposure
+  short releases the time asked, and an admission that adds the input writes
+  the applied settings again (`settingsWrittenAgain`). The torch is lit at the
+  brightest level the system allows and is reported fired while it is active.
 - **Interruptions and recovery.** System interruptions deliver events without
   stopping the session; system pressure caps frame rates (20 fps serious, 15 fps
   critical). A runtime error restarts once; both restart and interruption end

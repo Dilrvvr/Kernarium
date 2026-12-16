@@ -953,10 +953,12 @@ using RatioDone = std::function<void(const RatioCompletion&)>;
 // (setting it again would revert the device's focus and exposure points), the
 // dynamic aspect ratio the anchor pins when `pinRatio` (an admission or a repair,
 // never a stream that runs: its crop must not change under it) and the device's
-// ratio is another, and, for a stream, the frame durations the rate programs.
+// ratio is another, and, for a stream, the frame durations the rate programs; the
+// longest of them is told to `tracker`, which states a manual exposure longer than it
+// as the shorter the device holds (ExposureTracker::frameDurationCapped).
 // False when the device refuses.
 bool activate(AVCaptureDevice* device, const Anchor& anchor, const std::optional<ProgrammedRate>& rate, bool pinRatio = false,
-              const RatioDone& ratioDone = {})
+              const RatioDone& ratioDone = {}, const std::shared_ptr<ExposureTracker>& tracker = {})
 {
     NSError* error = nil;
     if (![device lockForConfiguration:&error]) return false;
@@ -1001,6 +1003,12 @@ bool activate(AVCaptureDevice* device, const Anchor& anchor, const std::optional
             } else {
                 device.activeVideoMinFrameDuration = duration;
                 device.activeVideoMaxFrameDuration = duration;
+            }
+            // A custom exposure longer than the longest frame duration is shortened to it, so the exposure the guest set
+            // is not the one the device holds from now.
+            if (tracker) {
+                const CMTime longest = device.activeVideoMaxFrameDuration;
+                tracker->frameDurationCapped(exposureNanosecondsFloor({longest.value, longest.timescale}));
             }
         }
     } @catch (NSException*) {
@@ -2571,7 +2579,7 @@ private:
         steps.restoreTiming = [&] { restoreTiming(camera, entry.device, held); };
         steps.activate = [&] {
             return guarded(camera, [&] {
-                const bool activated = activate(entry.device, *anchor, rate, true, ratioDone(camera));
+                const bool activated = activate(entry.device, *anchor, rate, true, ratioDone(camera), entry.exposureTracker);
 #if TARGET_OS_IOS
                 if (activated && entry.mounting.presentationTurn == 180) {
                     // The session's own choice ends here, before the selection: while it is on, a device reads back the wide
@@ -2791,7 +2799,8 @@ private:
         }
         refusals_.reset(camera);
         // A format change reverts some settings of the device: put them back.
-        if ((activeBefore != anchor->format || settingsStale) && running.applied) applyOnQueue(camera, running.settings, true);
+        if (settingsWrittenAgain(running.applied, activeBefore != anchor->format, settingsStale, plan.addInput))
+            applyOnQueue(camera, running.settings, true);
         logJoin(camera);
         startSession();
         armRatioWatch(camera);
@@ -2823,7 +2832,7 @@ private:
             steps.setDurations = [&] {
                 return guarded(camera, [&] {
                     const auto rate = programmedFor(*anchor, frameRate, pressureCapOf(running));
-                    return rate && activate(entry.device, *anchor, rate);
+                    return rate && activate(entry.device, *anchor, rate, false, {}, entry.exposureTracker);
                 });
             };
         if (sizeChanges)
@@ -2931,7 +2940,7 @@ private:
 #endif
         const bool ok = guarded(camera, [&] {
             if (!activate(entry.device, *anchor, running.video ? programmedFor(*anchor, running.frameRate, pressureCapOf(running)) : std::nullopt,
-                          true, ratioDone(camera)))
+                          true, ratioDone(camera), entry.exposureTracker))
                 return false;
 #if TARGET_OS_IOS
             if (anchor->facts.pinnedRatio != CameraAspectRatio::none) ratioFacts = ratioFactsOf(entry.device, anchor->facts.pinnedRatio);
@@ -3108,6 +3117,7 @@ private:
 #if TARGET_OS_IOS
         AVCaptureDevice* device = entry.device;
         dispatch_queue_t queue = queue_;
+        const std::shared_ptr<ExposureTracker> tracker = entry.exposureTracker;
         // The device's system pressure (heat, mostly) as it changes.
         running.pressure = [[UMLKeyPathObserver alloc] initWithObject:device
                                                               keyPath:@"systemPressureState"
@@ -3123,7 +3133,7 @@ private:
             if (!watch->pressure(cap)) return;
             // The frame durations alone: the device is in its anchor already.
             dispatch_async(queue, ^{
-                if (const auto rate = watch->programmed()) (void)activate(device, *anchor, rate);
+                if (const auto rate = watch->programmed()) (void)activate(device, *anchor, rate, false, {}, tracker);
             });
         }];
 #else
