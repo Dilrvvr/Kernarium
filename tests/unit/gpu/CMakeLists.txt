@@ -1009,6 +1009,17 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # A 3D resource in R10G10B10A2 reaches the display as a Metal texture of
+    # ten bits a channel that holds every code the guest stored.
+    uml_add_gpu_unit_test(
+        gpu-ten-bit-renderer-texture
+        uml_gpu_ten_bit_renderer_texture_tests
+        host_gl_ten_bit_texture_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+    )
+
     # One thread drives every host GL context, so a read in one context of a
     # texture another context left unsubmitted has to finish without a second
     # thread. Blocking there parks the GPU thread and wedges the whole guest.
@@ -1094,6 +1105,7 @@ if(TARGET uml_gpu_service)
         gpu-scanout-caps
         gpu-import-bounds
         gpu-resource-metal-texture
+        gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
         gpu-depth-format-advertisement
         gpu-stencil-only-target
