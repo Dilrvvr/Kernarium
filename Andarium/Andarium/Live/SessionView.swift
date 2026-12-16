@@ -59,10 +59,22 @@ struct SessionView: View {
                     SessionNoticesOverlay()
                 }
                 .overlay {
-                    SideKeysOverlay(
-                        mode: mode, lit: true, open: $model.session.sideKeysOpen,
-                        tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
-                    )
+                    if !model.keyBarShown {
+                        SideKeysOverlay(
+                            mode: mode, lit: true, open: $model.session.sideKeysOpen,
+                            tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
+                        )
+                    }
+                }
+                .overlay {
+                    // While VoiceOver runs, and for the rest of a run it has run in, the key bar
+                    // replaces the side keys. VoiceOver's order is Android's screen, then the bar.
+                    if model.keyBarShown {
+                        SideKeysBar(
+                            recovery: mode == .recovery, actions: actions,
+                            volume: mode == .recovery ? nil : model.keyBarVolumeChannel())
+                            .accessibilitySortPriority(0)
+                    }
                 }
         }
     }
@@ -77,7 +89,8 @@ struct SessionView: View {
             volumeDown: { runtime?.press(.volumeDown) },
             back: { runtime?.press(.back) },
             home: { runtime?.press(.home) },
-            settings: { model.sessionSettingsOpen = true }
+            settings: { model.sessionSettingsOpen = true },
+            overview: { if KeyBar.overviewByKey { runtime?.press(.overview) } else { model.pressOverview() } }
         )
     }
 }

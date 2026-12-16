@@ -16,6 +16,7 @@ void eventThreadStartCheckpoint(std::uint16_t port);
 void verifyPrivateMetalTextureReadback(VncDisplay& display);
 void verifyScaledReadbackIsDamageBounded(VncDisplay& display);
 void verifyClearDiscardsEarlierReadbacks(VncDisplay& display);
+void verifyDisplayP3IsConverted(VncDisplay& display);
 
 /* Holds every readback completion at its start, before it publishes, until
  * released, so a test can act while a readback is provably in flight. A held

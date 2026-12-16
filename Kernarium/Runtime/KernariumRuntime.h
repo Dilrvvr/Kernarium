@@ -689,7 +689,15 @@ typedef int (*kernarium_runtime_guest_display_active_function)(void);
  * IOSurface-backed 32BGRA buffer from a pool, turned the way the user turned
  * the display, no wider than the width asked for. The buffer is borrowed for
  * the call; a receiver that keeps it retains it. It runs on a runtime thread
- * and must return promptly. */
+ * and must return promptly.
+ *
+ * An sRGB frame carries no colour attachment. A frame the guest describes as
+ * Display P3 carries the colour space (kCVImageBufferCGColorSpaceKey), the
+ * primaries (kCVImageBufferColorPrimariesKey, P3 D65) and the transfer function
+ * (kCVImageBufferTransferFunctionKey, sRGB). A receiver that makes a format
+ * description of a buffer, as an AVSampleBufferDisplayLayer needs, makes it
+ * again when those values differ from the buffer the description was made from:
+ * CoreMedia refuses a sample whose buffer does not match its description. */
 typedef void (*kernarium_runtime_frame_sink)(void* context, void* pixel_buffer);
 /* Mirrors the guest's display to `sink`, for a view of it that the
  * application shows while its own window cannot, such as Picture in Picture.

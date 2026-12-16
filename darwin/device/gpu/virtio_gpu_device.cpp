@@ -764,7 +764,8 @@ protocol::GpuResponse VirtioGpuDevice::presentReadback(
 {
     UML_GPU_DISPLAY.recordCpuFallbackFrame();
     const auto fallbackDamage =
-        UML_GPU_DISPLAY.needsFullCpuFallback() ? scanoutRectangle_ : damage;
+        UML_GPU_DISPLAY.needsFullCpuFallbackFor(description_) ?
+        scanoutRectangle_ : damage;
     const auto stagingBytes = pixelBufferSize(
         scanoutRectangle_.width, scanoutRectangle_.height);
     const auto readbackBytes = pixelBufferSize(

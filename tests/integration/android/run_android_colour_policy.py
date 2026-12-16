@@ -23,8 +23,10 @@ sRGB red over the launcher's VNC display. The rows:
      to the client target as in the baseline;
 - C  on a Display P3 screen: DISPLAY_P3 is listed, a P3 layer moves
      SurfaceFlinger to DISPLAY_P3, no frame is described as anything but sRGB or
-     DCI-P3 SDR, and in every frame sampled the patch is the encoding its
-     description states;
+     DCI-P3 SDR, and in every frame sampled the patch is sRGB red: the
+     launcher's VNC display converts a Display P3 frame to sRGB, so the
+     composer's own encoding of the patch (234, 51, 35 in Display P3) is not
+     seen there, and a frame shown with those codes was not converted;
 - D  on HDR screens (PQ, HLG, both): the HDR types listed are the screen's, the
      SYSTEM output type appears with them, PQ and HLG frames carry metadata of
      their transfer, and the sRGB scene after them settles back: its last
@@ -41,8 +43,8 @@ The host's log is the only record of the descriptions, and after 32 changes it
 drops some without saying so, so a boot that logged that many fails. A frame is
 compared with the descriptions in force from one second before its capture to
 its end, since the host states a description before the frame that shows it. A
-frame that two encodings would pass shows nothing by itself, so each layer
-needs frames that only one of them was in force for.
+frame for which two descriptions were in force shows nothing by itself about
+either, so each layer needs frames that only one description was in force for.
 
 Nothing is changed in a guest before it has shown the serial number of the
 instance this boot made. An adb command that reads or changes the guest must
@@ -102,8 +104,10 @@ WIDE_PROPERTY = "ro.surface_flinger.has_wide_color_display"
 COLORIMETRY_DEFAULT = 0
 COLORIMETRY_BT2020_RGB = 9
 COLORIMETRY_DCI_P3_RGB_D65 = 11
-# sRGB red as each description's scanout shows it; BT.2020 frames are tone-mapped and not compared.
-SENTINEL = {COLORIMETRY_DEFAULT: (255, 0, 0), COLORIMETRY_DCI_P3_RGB_D65: (234, 51, 35)}
+# sRGB red as the VNC display shows it under each description. The display maps a Display P3 frame to
+# sRGB, so the patch of a Display P3 frame (whose codes are 234, 51, 35) is red here as well; BT.2020
+# frames are tone-mapped and not compared.
+SENTINEL = {COLORIMETRY_DEFAULT: (255, 0, 0), COLORIMETRY_DCI_P3_RGB_D65: (255, 0, 0)}
 TOLERANCE = 2
 EOTF_PQ = 2
 EOTF_HLG = 3
@@ -346,9 +350,9 @@ def in_force(
 def compare_patch(
     boot: Boot, scene: Scene, layer: int
 ) -> tuple[list[tuple[tuple[int, int, int], list[int]]], int, int]:
-    """The frames whose patch of one layer matches no encoding in force, and how many matched with one
-    encoding in force and with two (a change was near, and either passes). A frame under BT.2020 is not
-    compared and is counted in neither."""
+    """The frames whose patch of one layer is not the red its description shows over VNC (SENTINEL), and
+    how many matched with one description in force and with two (a change was near). A frame under BT.2020
+    is not compared and is counted in neither."""
     wrong, single, ambiguous = [], 0, 0
     for frame in scene.frames:
         allowed = in_force(boot.timeline, frame.start - DESCRIPTION_LEAD_SECONDS, frame.end)

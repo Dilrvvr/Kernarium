@@ -987,6 +987,45 @@ def sms_policy_fixture(
     vendor = camera_rule
     if variant == "clipboard-camera-repeated-outside-vendor":
         ext += camera_rule
+    # The fingerprint sensor's rules (overlay/sepolicy/vendor/hal_fingerprint_default.te) as the compiler writes
+    # them: the capability that port 706 needs, which the sensor and the platform's early-VM launchers alone hold
+    # among the types that may bind a vsock socket; the private token service of the KeyMint process, a service type
+    # that only that process may add and the sensor may find; and the sensor's binder call to that process.
+    plat += "(allow early_virtmgr_vendor self (capability (net_bind_service)))\n"
+    if variant != "fingerprint-no-capability":
+        vendor += "(allow hal_fingerprint_default self (capability (net_bind_service)))\n"
+        vendor += "(allow hal_fingerprint_default self (cap_userns (net_bind_service)))\n"
+    if variant == "fingerprint-capability-for-another-binder":
+        vendor += "(allow kernarium_gamepad self (capability (net_bind_service)))\n"
+    if variant != "fingerprint-token-service-not-a-service-type":
+        vendor += "(typeattributeset service_manager_type (kernarium_fingerprint_tokens_service))\n"
+    if variant != "fingerprint-token-service-not-found":
+        vendor += "(allow hal_fingerprint_default kernarium_fingerprint_tokens_service (service_manager (find)))\n"
+    if variant != "fingerprint-token-service-not-added":
+        vendor += "(allow hal_keymint_default kernarium_fingerprint_tokens_service (service_manager (add find)))\n"
+    if variant == "fingerprint-token-service-added-by-another":
+        vendor += (
+            "(allow system_server kernarium_fingerprint_tokens_service (service_manager (add)))\n"
+        )
+    if variant != "fingerprint-no-binder-call":
+        vendor += "(allow hal_fingerprint_default hal_keymint_default (binder (call transfer)))\n"
+    # An application domain beside the reviewed principals: it finds the token service, or calls either binder.
+    for app_variant, app_rule in (
+        (
+            "fingerprint-token-service-found-by-an-app",
+            "(allow untrusted_app kernarium_fingerprint_tokens_service (service_manager (find)))\n",
+        ),
+        (
+            "fingerprint-keymint-called-by-an-app",
+            "(allow untrusted_app hal_keymint_default (binder (call transfer)))\n",
+        ),
+        (
+            "fingerprint-sensor-called-by-an-app",
+            "(allow untrusted_app hal_fingerprint_default (binder (call transfer)))\n",
+        ),
+    ):
+        if variant == app_variant:
+            vendor += app_rule
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += (
         "\n".join(
@@ -2656,6 +2695,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.vibrator-service\\.andarium"
             "  u:object_r:hal_vibrator_default_exec:s0\n"
         )
+        good_fingerprint_label = (
+            "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.biometrics\\.fingerprint-service\\.andarium"
+            "  u:object_r:hal_fingerprint_default_exec:s0\n"
+        )
         good_gnss_label = (
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.gnss-service\\.andarium"
             "  u:object_r:hal_gnss_default_exec:s0\n"
@@ -2675,10 +2718,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             + "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.media\\.c2-service-v4l2"
             "  u:object_r:mediacodec_exec:s0\n"
             + good_vibrator_label
+            + good_fingerprint_label
             + good_gnss_label
             + good_thermal_label
             + good_camera_label
             + good_gamepad_label
+        )
+        # The vendor's service_contexts: an entry of a vendor HAL that the product keeps, and the fingerprint
+        # sensor's private service of KeyMint's process with the label that the policy rules name.
+        good_token_service = (
+            "kernarium.fingerprint.IFingerprintTokens/default"
+            " u:object_r:kernarium_fingerprint_tokens_service:s0\n"
+        )
+        good_service_contexts = (
+            "# The vendor's own services.\n"
+            "gce                                       u:object_r:gce_service:s0\n"
+            + good_token_service
         )
         # The GNSS HAL: declared on every device by one vendor fragment, and started at boot with its
         # class.
@@ -2755,6 +2810,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "    interface aidl android.hardware.thermal.IThermal/default\n"
             "    class hal\n    user nobody\n    group system\n"
         )
+        # A filesystem configuration as long as an image's (a short one says nothing of a file it lacks).
+        filesystem_filler_plain = "".join(f"vendor/filler{index} 0 0 644\n" for index in range(150))
+        # A listing this long has to hold the record of each HAL the verifier checks the mode of: the
+        # fingerprint HAL's.
+        filesystem_filler = (
+            filesystem_filler_plain
+            + "vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium 0 2000 755 "
+            "capabilities=0x0\n"
+        )
         # The gamepad relay: a daemon that init starts with its class, in a domain of its own.
         good_gamepad_rc = (
             "service kernarium_gamepad /vendor/bin/kernarium_gamepad\n"
@@ -2788,13 +2852,28 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "        </refreshRateRange>\n      </refreshRateThrottlingPoint>\n"
             "    </refreshRateThrottlingMap>\n  </thermalThrottling>\n</displayConfiguration>\n"
         )
-        # The vibrator HAL: declared by the ODM manifest of the haptics SKU alone, and started by init
-        # for that SKU alone.
-        good_vibrator_manifest = (
-            '<manifest version="1.0" type="device"><hal format="aidl">'
-            "<name>android.hardware.vibrator</name><version>4</version>"
-            "<fqname>IVibrator/default</fqname></hal></manifest>"
+        # The vibrator HAL: declared by the ODM manifests of the haptics SKUs alone, and started by init
+        # for those SKUs alone. The fingerprint HAL likewise for the biometric SKUs.
+        good_vibrator_hal = (
+            '<hal format="aidl"><name>android.hardware.vibrator</name><version>4</version>'
+            "<fqname>IVibrator/default</fqname></hal>"
         )
+        good_fingerprint_hal = (
+            '<hal format="aidl"><name>android.hardware.biometrics.fingerprint</name>'
+            "<version>5</version><fqname>IFingerprint/default</fqname></hal>"
+        )
+        good_vibrator_manifest = (
+            f'<manifest version="1.0" type="device">{good_vibrator_hal}</manifest>'
+        )
+        good_biometric_manifest = (
+            f'<manifest version="1.0" type="device">{good_fingerprint_hal}</manifest>'
+        )
+        good_haptics_biometric_manifest = (
+            f'<manifest version="1.0" type="device">{good_vibrator_hal}{good_fingerprint_hal}'
+            "</manifest>"
+        )
+        biometric_manifest_path = "ODM/etc/vintf/manifest_biometric.xml"
+        haptics_biometric_manifest_path = "ODM/etc/vintf/manifest_haptics_biometric.xml"
         # What the motion sub-HAL's bytes hold: the log line that names both properties (its prefix is the
         # one the older runner reads) and the magnetometer's name.
         good_motion_orientation_text = (
@@ -2808,9 +2887,55 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "    interface aidl android.hardware.vibrator.IVibrator/default\n"
             "    class hal\n    user nobody\n    group nobody\n    disabled\n\n"
             "on boot && property:ro.boot.product.hardware.sku=haptics\n"
+            "    enable vendor.vibrator-andarium\n    start vendor.vibrator-andarium\n\n"
+            "on boot && property:ro.boot.product.hardware.sku=haptics_biometric\n"
             "    enable vendor.vibrator-andarium\n    start vendor.vibrator-andarium\n"
         )
         vibrator_rc_path = "VENDOR/etc/init/android.hardware.vibrator-service.andarium.rc"
+        # The fingerprint sensor: a service that runs as system with the capability its port needs, started
+        # for the biometric SKUs alone; the feature and the Settings override are in a directory of their
+        # own that SystemConfig reads for those SKUs.
+        good_fingerprint_rc = (
+            "service vendor.fingerprint-andarium "
+            "/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium\n"
+            "    class hal\n    user system\n    group system\n"
+            "    capabilities NET_BIND_SERVICE\n    oneshot\n    disabled\n\n"
+            "on boot && property:ro.boot.product.hardware.sku=biometric\n"
+            "    enable vendor.fingerprint-andarium\n    start vendor.fingerprint-andarium\n\n"
+            "on boot && property:ro.boot.product.hardware.sku=haptics_biometric\n"
+            "    enable vendor.fingerprint-andarium\n    start vendor.fingerprint-andarium\n"
+        )
+        fingerprint_hal_name = "android.hardware.biometrics.fingerprint-service.andarium"
+        fingerprint_hal_path = f"VENDOR/bin/hw/{fingerprint_hal_name}"
+        fingerprint_rc_path = f"VENDOR/etc/init/{fingerprint_hal_name}.rc"
+        fingerprint_feature_path = (
+            "VENDOR/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml"
+        )
+        fingerprint_settings_path = (
+            "VENDOR/etc/permissions/kernarium_biometric/kernarium_biometric_settings.xml"
+        )
+        good_fingerprint_feature = (
+            '<permissions><feature name="android.hardware.fingerprint"/></permissions>'
+        )
+        fingerprint_settings_components = {
+            "com.android.settings.Settings$FingerprintSettingsActivity": "true",
+            "com.android.settings.safetycenter.IdentityCheckSafetySource": "false",
+            "com.android.settings.biometrics.IdentityCheckPromoCardActivity": "false",
+            "com.android.settings.biometrics.IdentityCheckNotificationPromoCardActivity": "false",
+        }
+
+        def fingerprint_settings_xml(components=None, package="com.android.settings"):
+            components = fingerprint_settings_components if components is None else components
+            listed = "".join(
+                f'<component class="{name}" enabled="{enabled}"/>'
+                for name, enabled in components.items()
+            )
+            return (
+                f'<permissions><component-override package="{package}">{listed}'
+                "</component-override></permissions>"
+            ).encode()
+
+        good_fingerprint_settings = fingerprint_settings_xml()
 
         def software_update(name: str, hevc_rate: str, vp9_size: str, vp9_blocks: str) -> str:
             # The software decoders' 3840x2160 update (config/media_codecs_c2.xml).
@@ -3043,6 +3168,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             wallpaper_variant: str | None = None,
             cas_hal_variant: str | None = None,
             adbd_variant: str | None = None,
+            keymint_variant: str | None = None,
             services_jar_variant: str | None = None,
             oldapp_variant: str | None = None,
             input_flinger_variant: str | None = None,
@@ -3117,7 +3243,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "erofs_default_compress_hints": "device/kernarium/andarium/config/erofs_compress_hints.txt",
                     "erofs_sparse_flag": "-s",
                     "userdata_extfs_inode_count": ("32768" if wrong_userdata_inodes else "8192"),
-                    "vintf_odm_manifest_skus": "haptics",
+                    "vintf_odm_manifest_skus": "haptics biometric haptics_biometric",
                 }
                 for key, value in (misc_info_edits or {}).items():
                     if value is None:
@@ -5044,6 +5170,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     else good_video_contexts,
                 )
                 archive.writestr(
+                    "VENDOR/etc/selinux/vendor_service_contexts", good_service_contexts
+                )
+                archive.writestr(
                     f"VENDOR/etc/vintf/manifest/{video_service}.xml",
                     '<manifest version="1.0" type="device"/>\n',
                 )
@@ -5547,6 +5676,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 archive.writestr(vibrator_rc_path, good_vibrator_rc)
                 archive.writestr("ODM/etc/vintf/manifest_haptics.xml", good_vibrator_manifest)
+                archive.writestr(biometric_manifest_path, good_biometric_manifest)
+                archive.writestr(haptics_biometric_manifest_path, good_haptics_biometric_manifest)
+                archive.writestr(fingerprint_hal_path, synthetic_aarch64_elf())
+                archive.writestr(fingerprint_rc_path, good_fingerprint_rc)
+                archive.writestr(fingerprint_feature_path, good_fingerprint_feature)
+                archive.writestr(fingerprint_settings_path, good_fingerprint_settings)
                 archive.writestr(
                     "VENDOR/bin/hw/android.hardware.gnss-service.andarium", synthetic_aarch64_elf()
                 )
@@ -5993,6 +6128,31 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             )
                             + (
                                 b""
+                                if services_jar_variant == "no-biometric-directory-marker"
+                                else b"kernarium_biometric\x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-registration-marker"
+                                else b"Fingerprint registration \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-reconcile-marker"
+                                else b"Not reconciling user \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-template-marker"
+                                else b"Rejecting the authentication: template \x00"
+                            )
+                            + (
+                                b""
+                                if services_jar_variant == "no-fingerprint-credential-marker"
+                                else b"KernariumSecureUserId\x00"
+                            )
+                            + (
+                                b""
                                 if services_jar_variant == "no-sensor-reminder-marker"
                                 else b"kernarium: no reminder for a camera that the hardware toggle blocks (\x00"
                             ),
@@ -6165,6 +6325,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "VENDOR/apex/com.android.hardware.cas.apex",
                         synthetic_apex("erofs", cas_content, files=cas_files),
                     )
+                # The software KeyMint, packaged the same way: its service registers the private token
+                # service of the fingerprint sensor, whose name is in the binary the payload hints store
+                # uncompressed.
+                keymint_binary = "bin/hw/android.hardware.security.keymint-service.nonsecure"
+                if keymint_variant != "missing-apex":
+                    archive.writestr(
+                        "VENDOR/apex/com.android.hardware.keymint.rust_nonsecure.apex",
+                        synthetic_apex(
+                            "erofs",
+                            b"\x00" * 8
+                            + (
+                                b""
+                                if keymint_variant == "no-token-service"
+                                else b"kernarium.fingerprint.IFingerprintTokens/default\x00"
+                            ),
+                            files=("etc/init.rc",)
+                            if keymint_variant == "no-binary"
+                            else (keymint_binary,),
+                        ),
+                    )
                 if cas_hal_variant != "no-plugin64":
                     archive.writestr(
                         "VENDOR/lib64/mediacas/libclearkeycasplugin.so",
@@ -6205,6 +6385,33 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         inherited = root / "speech-inherited-rules.zip"
         write_fixture(inherited, speech_policy_variant="inherited")
         run_tool(verifier, "--target-files", inherited, *kernel_options, check=True)
+        overlay_root = verifier.parents[1] / "overlay"
+        # The files that the vibrator and the fingerprint sensor install, with their comments and layout, are
+        # what the verifier accepts: the texts above are minimal, and the cases below change them.
+        real_fingerprint = root / "real-fingerprint.zip"
+        write_fixture(
+            real_fingerprint,
+            entries={
+                vibrator_rc_path: (
+                    overlay_root / "vibrator/android.hardware.vibrator-service.andarium.rc"
+                ).read_bytes(),
+                "ODM/etc/vintf/manifest_haptics.xml": (
+                    overlay_root / "vibrator/manifest_haptics.xml"
+                ).read_bytes(),
+                biometric_manifest_path: (
+                    overlay_root / "biometric/manifest_biometric.xml"
+                ).read_bytes(),
+                fingerprint_rc_path: (
+                    overlay_root
+                    / "biometric/android.hardware.biometrics.fingerprint-service.andarium.rc"
+                ).read_bytes(),
+                fingerprint_settings_path: (
+                    overlay_root / "biometric/kernarium_biometric_settings.xml"
+                ).read_bytes(),
+                "META/vendor_filesystem_config.txt": filesystem_filler.encode(),
+            },
+        )
+        run_tool(verifier, "--target-files", real_fingerprint, *kernel_options, check=True)
         # A recent aapt2 writes a resource that holds one value as a compact entry.
         compact_good = root / "compact-good.zip"
         write_fixture(
@@ -8934,6 +9141,21 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "VENDOR/build.prop sets ro.soc.manufacturer=Kernarium: the SoC identity is the ODM",
             ),
             (
+                "missing-keymint-apex-cause",
+                {"keymint_variant": "missing-apex"},
+                "com.android.hardware.keymint.rust_nonsecure.apex is missing: the product needs the software KeyMint",
+            ),
+            (
+                "keymint-apex-without-binary-cause",
+                {"keymint_variant": "no-binary"},
+                "does not hold the KeyMint service bin/hw/android.hardware.security.keymint-service.nonsecure",
+            ),
+            (
+                "keymint-without-the-token-service-cause",
+                {"keymint_variant": "no-token-service"},
+                "does not register kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
                 "missing-adbd-apex-cause",
                 {"adbd_variant": "missing-apex"},
                 "SYSTEM/apex/com.android.adbd.apex is missing: the product needs the adb daemon",
@@ -11118,17 +11340,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "ODM/etc/vintf/manifest_other.xml": b'<manifest version="1.0" type="device"/>'
                     }
                 },
-                "ODM SKU manifests must be exactly the haptics one",
+                "the ODM SKU manifests must be exactly the haptics, biometric, haptics_biometric ones",
             ),
             (
                 "odm-skus-in-the-build",
-                {"misc_info_edits": {"vintf_odm_manifest_skus": "haptics other"}},
-                "must name only the haptics ODM manifest SKU",
+                {
+                    "misc_info_edits": {
+                        "vintf_odm_manifest_skus": "haptics biometric haptics_biometric other"
+                    }
+                },
+                "must name exactly the ODM manifest SKUs",
             ),
             (
                 "no-odm-sku-in-the-build",
                 {"misc_info_edits": {"vintf_odm_manifest_skus": None}},
-                "must name only the haptics ODM manifest SKU",
+                "must name exactly the ODM manifest SKUs",
+            ),
+            (
+                "odm-sku-of-the-sensor-missing-from-the-build",
+                {"misc_info_edits": {"vintf_odm_manifest_skus": "haptics haptics_biometric"}},
+                "must name exactly the ODM manifest SKUs",
             ),
             (
                 "cuttlefish-vibrator-apex",
@@ -11160,7 +11391,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         vibrator_rc_path: good_vibrator_rc.replace(
-                            "on boot && property:ro.boot.product.hardware.sku=haptics", "on boot"
+                            "on boot && property:ro.boot.product.hardware.sku=haptics\n",
+                            "on boot\n",
                         ).encode()
                     }
                 },
@@ -11176,7 +11408,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "may have no trigger but the haptics SKU's boot trigger",
+                "may have no trigger but the boot triggers of the haptics SKUs",
             ),
             (
                 "vibrator-service-wrong-binary",
@@ -11200,6 +11432,563 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 "hal_vibrator_default_exec label",
+            ),
+            (
+                "vibrator-service-without-the-trigger-of-haptics-biometric",
+                {
+                    "entries": {
+                        vibrator_rc_path: good_vibrator_rc.split(
+                            "\non boot && property:ro.boot.product.hardware.sku=haptics_biometric"
+                        )[0].encode()
+                    }
+                },
+                "must start on 'on boot && property:ro.boot.product.hardware.sku=haptics_biometric'",
+            ),
+            (
+                "vibrator-in-the-biometric-manifest",
+                {"entries": {biometric_manifest_path: good_haptics_biometric_manifest.encode()}},
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "fingerprint-in-the-haptics-manifest",
+                {
+                    "entries": {
+                        "ODM/etc/vintf/manifest_haptics.xml": good_haptics_biometric_manifest.encode()
+                    }
+                },
+                "must declare exactly the AIDL IVibrator/default at version 4",
+            ),
+            (
+                "haptics-biometric-manifest-without-the-vibrator",
+                {"entries": {haptics_biometric_manifest_path: good_biometric_manifest.encode()}},
+                "must declare exactly the AIDL IVibrator/default at version 4 and the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "haptics-biometric-manifest-without-the-sensor",
+                {"entries": {haptics_biometric_manifest_path: good_vibrator_manifest.encode()}},
+                "must declare exactly the AIDL IVibrator/default at version 4 and the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "fingerprint-version-4-in-the-biometric-manifest",
+                {
+                    "entries": {
+                        biometric_manifest_path: good_biometric_manifest.replace(
+                            "<version>5", "<version>4"
+                        ).encode()
+                    }
+                },
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "fingerprint-instance-in-the-biometric-manifest",
+                {
+                    "entries": {
+                        biometric_manifest_path: good_biometric_manifest.replace(
+                            "IFingerprint/default", "IFingerprint/virtual"
+                        ).encode()
+                    }
+                },
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "hidl-fingerprint-in-the-biometric-manifest",
+                {
+                    "entries": {
+                        biometric_manifest_path: good_biometric_manifest.replace(
+                            'format="aidl"', 'format="hidl"'
+                        ).encode()
+                    }
+                },
+                "must declare exactly the AIDL IFingerprint/default at version 5",
+            ),
+            (
+                "missing-biometric-manifest",
+                {"entries": {biometric_manifest_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-haptics-biometric-manifest",
+                {"entries": {haptics_biometric_manifest_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "always-declared-fingerprint",
+                {"entries": {"VENDOR/etc/vintf/manifest.xml": good_biometric_manifest.encode()}},
+                "declares a fingerprint HAL",
+            ),
+            (
+                "fingerprint-in-a-vendor-fragment",
+                {
+                    "entries": {
+                        "VENDOR/etc/vintf/manifest/android.hardware.biometrics.fingerprint.xml": good_biometric_manifest.encode()
+                    }
+                },
+                "declares a fingerprint HAL",
+            ),
+            (
+                "fingerprint-in-the-plain-odm-manifest",
+                {"entries": {"ODM/etc/vintf/manifest.xml": good_biometric_manifest.encode()}},
+                "declares a fingerprint HAL",
+            ),
+            (
+                "cuttlefish-fingerprint-apex",
+                {
+                    "entries": {
+                        "VENDOR/apex/com.android.hardware.biometrics.fingerprint.virtual.apex": b"apex"
+                    }
+                },
+                "nonstatic image or metadata is forbidden",
+            ),
+            (
+                "missing-fingerprint-service",
+                {"entries": {fingerprint_hal_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-fingerprint-rc",
+                {"entries": {fingerprint_rc_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-fingerprint-feature",
+                {"entries": {fingerprint_feature_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "missing-fingerprint-settings",
+                {"entries": {fingerprint_settings_path: None}},
+                "required entries are missing",
+            ),
+            (
+                "fingerprint-service-not-disabled",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    disabled\n", ""
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-not-oneshot",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    oneshot\n", ""
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-without-the-capability",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    capabilities NET_BIND_SERVICE\n", ""
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-with-another-capability",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "capabilities NET_BIND_SERVICE",
+                            "capabilities NET_BIND_SERVICE NET_ADMIN",
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-with-an-interface",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    disabled\n",
+                            "    disabled\n    interface aidl android.hardware.biometrics.fingerprint.IFingerprint/default\n",
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-with-a-seclabel",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    disabled\n", "    disabled\n    seclabel u:r:su:s0\n"
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-as-root",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "user system", "user root"
+                        ).encode()
+                    }
+                },
+                "the fingerprint service must have exactly the options",
+            ),
+            (
+                "fingerprint-service-wrong-binary",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "fingerprint-service.andarium", "fingerprint-service.default"
+                        ).encode()
+                    }
+                },
+                "must define one service that runs the Andarium fingerprint HAL",
+            ),
+            (
+                "fingerprint-service-for-any-sku",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "on boot && property:ro.boot.product.hardware.sku=biometric\n",
+                            "on boot\n",
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-without-the-trigger-of-haptics-biometric",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.split(
+                            "\non boot && property:ro.boot.product.hardware.sku=haptics_biometric"
+                        )[0].encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-at-early-hal",
+                {
+                    "entries": {
+                        fingerprint_rc_path: (
+                            good_fingerprint_rc
+                            + "\non early-hal\n    start vendor.fingerprint-andarium\n"
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-triggered-without-enable",
+                {
+                    "entries": {
+                        fingerprint_rc_path: good_fingerprint_rc.replace(
+                            "    enable vendor.fingerprint-andarium\n", "", 1
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-with-another-command",
+                {
+                    "entries": {
+                        fingerprint_rc_path: (
+                            good_fingerprint_rc + "    setprop persist.example 1\n"
+                        ).encode()
+                    }
+                },
+                "must be the service and one action per biometric SKU",
+            ),
+            (
+                "fingerprint-service-defined-twice",
+                {
+                    "entries": {
+                        fingerprint_rc_path: (
+                            good_fingerprint_rc + "\nservice other /vendor/bin/sh\n    user root\n"
+                        ).encode()
+                    }
+                },
+                "the fingerprint init script must define one service",
+            ),
+            (
+                "fingerprint-label",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_file_contexts": good_video_contexts.replace(
+                            "hal_fingerprint_default_exec", "vendor_file"
+                        ).encode()
+                    }
+                },
+                "hal_fingerprint_default_exec label",
+            ),
+            (
+                "fingerprint-hal-empty",
+                {"entries": {fingerprint_hal_path: b""}},
+                "is empty or not an ELF file",
+            ),
+            (
+                "fingerprint-hal-not-an-elf",
+                {"entries": {fingerprint_hal_path: b"#!/bin/sh\n" + bytes(200)}},
+                "is empty or not an ELF file",
+            ),
+            (
+                "fingerprint-hal-mode-0644",
+                {
+                    "entries": {
+                        "META/vendor_filesystem_config.txt": (
+                            filesystem_filler_plain
+                            + f"vendor/bin/hw/{fingerprint_hal_name} 0 2000 644 capabilities=0x0\n"
+                        ).encode()
+                    }
+                },
+                "has mode 0644 in the filesystem configuration, not 0755",
+            ),
+            (
+                "fingerprint-hal-without-a-record",
+                {
+                    "entries": {
+                        "META/vendor_filesystem_config.txt": filesystem_filler_plain.encode()
+                    }
+                },
+                f"has no record of VENDOR/bin/hw/{fingerprint_hal_name}",
+            ),
+            (
+                "fingerprint-started-by-another-rc",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"on boot\n    start vendor.fingerprint-andarium\n"
+                    }
+                },
+                "only the fingerprint HAL's own boot actions start it",
+            ),
+            (
+                "fingerprint-enabled-by-another-rc",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"on property:sys.boot_completed=1\n    enable vendor.fingerprint-andarium\n"
+                    }
+                },
+                "only the fingerprint HAL's own boot actions start it",
+            ),
+            (
+                "fingerprint-started-by-a-ctl-property",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"on boot\n    setprop ctl.start vendor.fingerprint-andarium\n"
+                    }
+                },
+                "only the fingerprint HAL's own boot actions start it",
+            ),
+            (
+                "fingerprint-service-redefined-by-another-rc",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"service vendor.fingerprint-andarium /vendor/bin/sh\n    user root\n"
+                    }
+                },
+                "defines the fingerprint HAL's service again",
+            ),
+            (
+                "fingerprint-binary-run-by-a-second-service",
+                {
+                    "entries": {
+                        "VENDOR/etc/init/other.rc": b"service other_fingerprint /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.andarium\n    user root\n"
+                    }
+                },
+                "defines the fingerprint HAL's service again",
+            ),
+            (
+                "fingerprint-feature-declared-for-every-launch",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/android.hardware.fingerprint.xml": good_fingerprint_feature.encode()
+                    }
+                },
+                "absent hardware feature declaration is forbidden",
+            ),
+            (
+                "fingerprint-feature-in-another-permission-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/other.xml": good_fingerprint_feature.encode()
+                    }
+                },
+                "the fingerprint feature is declared outside VENDOR/etc/permissions/kernarium_biometric",
+            ),
+            (
+                "fingerprint-feature-in-a-sysconfig-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/fingerprint.xml": b'<config><feature name="android.hardware.fingerprint"/></config>'
+                    }
+                },
+                "the fingerprint feature is declared or taken away in",
+            ),
+            (
+                "fingerprint-feature-taken-away-in-a-sysconfig-file",
+                {
+                    "entries": {
+                        "SYSTEM/etc/sysconfig/fingerprint.xml": b'<config><unavailable-feature name="android.hardware.fingerprint"/></config>'
+                    }
+                },
+                "the fingerprint feature is declared or taken away in",
+            ),
+            (
+                "fingerprint-feature-in-a-truncated-sysconfig-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/fingerprint.xml": b'<config><feature name="android.hardware.fingerprint"/><feature name="'
+                    }
+                },
+                "declares the fingerprint feature",
+            ),
+            (
+                "fingerprint-feature-declared-twice",
+                {
+                    "entries": {
+                        fingerprint_feature_path: b'<permissions><feature name="android.hardware.fingerprint"/><feature name="android.hardware.fingerprint"/></permissions>'
+                    }
+                },
+                'is not one <feature name="android.hardware.fingerprint"/> in <permissions>',
+            ),
+            (
+                "fingerprint-feature-file-of-another-feature",
+                {
+                    "entries": {
+                        fingerprint_feature_path: b'<permissions><feature name="android.hardware.fingerprint.other"/></permissions>'
+                    }
+                },
+                'is not one <feature name="android.hardware.fingerprint"/> in <permissions>',
+            ),
+            (
+                "fingerprint-feature-withdrawn-in-its-own-file",
+                {
+                    "entries": {
+                        fingerprint_feature_path: b'<permissions><feature name="android.hardware.fingerprint"/><unavailable-feature name="android.hardware.fingerprint"/></permissions>'
+                    }
+                },
+                'is not one <feature name="android.hardware.fingerprint"/> in <permissions>',
+            ),
+            (
+                "fingerprint-feature-file-does-not-parse",
+                {"entries": {fingerprint_feature_path: good_fingerprint_feature.encode()[:-20]}},
+                "cannot parse hardware permission XML VENDOR/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml",
+            ),
+            (
+                "fingerprint-directory-with-another-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/kernarium_biometric/other.xml": b"<permissions/>"
+                    }
+                },
+                "which holds the fingerprint feature and the Settings component override alone",
+            ),
+            (
+                "fingerprint-settings-file-does-not-parse",
+                {"entries": {fingerprint_settings_path: good_fingerprint_settings[:-20]}},
+                "cannot parse hardware permission XML VENDOR/etc/permissions/kernarium_biometric/kernarium_biometric_settings.xml",
+            ),
+            (
+                "fingerprint-settings-of-another-package",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            package="com.android.other"
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-without-the-page",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            {
+                                name: enabled
+                                for name, enabled in fingerprint_settings_components.items()
+                                if "FingerprintSettingsActivity" not in name
+                            }
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-with-another-component",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            fingerprint_settings_components
+                            | {"com.android.settings.Settings$BluetoothSettingsActivity": "true"}
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-page-disabled",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            fingerprint_settings_components
+                            | {"com.android.settings.Settings$FingerprintSettingsActivity": "false"}
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-identity-check-enabled",
+                {
+                    "entries": {
+                        fingerprint_settings_path: fingerprint_settings_xml(
+                            fingerprint_settings_components
+                            | {
+                                "com.android.settings.safetycenter.IdentityCheckSafetySource": "true"
+                            }
+                        )
+                    }
+                },
+                'must be one <component-override package="com.android.settings">',
+            ),
+            (
+                "fingerprint-settings-overridden-by-another-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/other_settings.xml": fingerprint_settings_xml(
+                            {"com.android.settings.Settings$FingerprintSettingsActivity": "true"}
+                        )
+                    }
+                },
+                "overrides a Settings component that the fingerprint sensor decides",
+            ),
+            (
+                "fingerprint-settings-overridden-relative-to-the-package",
+                {
+                    "entries": {
+                        "SYSTEM/etc/sysconfig/other_settings.xml": fingerprint_settings_xml(
+                            {".biometrics.IdentityCheckPromoCardActivity": "true"}
+                        )
+                    }
+                },
+                "overrides a Settings component that the fingerprint sensor decides",
+            ),
+            (
+                "fingerprint-settings-overridden-by-a-truncated-file",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/other_settings.xml": b'<permissions><component-override package="com.android.settings"><component class="com.android.settings.Settings$FingerprintSettingsActivity" enabled="true"/><component class="'
+                    }
+                },
+                "overrides a Settings component that the fingerprint sensor decides",
             ),
             (
                 "missing-gnss-service",
@@ -11509,6 +12298,55 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 "hal_thermal_default_exec label",
+            ),
+            (
+                "fingerprint-feature-in-an-apex",
+                {
+                    "entries": {
+                        "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                            content=b'<permissions><feature name="android.hardware.fingerprint"/></permissions>'
+                        )
+                    }
+                },
+                "declares the fingerprint feature",
+            ),
+            (
+                "fingerprint-settings-override-in-an-apex",
+                {
+                    "entries": {
+                        "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                            content=b'<component-override package="com.android.settings">'
+                            b'<component class=".Settings$FingerprintSettingsActivity" enabled="true"/>'
+                            b"</component-override>"
+                        )
+                    }
+                },
+                "overrides a Settings page that the fingerprint sensor decides",
+            ),
+            (
+                "services-jar-without-the-biometric-directory",
+                {"services_jar_variant": "no-biometric-directory-marker"},
+                "lacks the directory that the SystemConfig fingerprint topic reads",
+            ),
+            (
+                "services-jar-without-the-fingerprint-registration",
+                {"services_jar_variant": "no-fingerprint-registration-marker"},
+                "lacks the fingerprint topic that bounds the HAL lookups and the registration",
+            ),
+            (
+                "services-jar-without-the-fingerprint-reconciliation",
+                {"services_jar_variant": "no-fingerprint-reconcile-marker"},
+                "lacks the fingerprint topic that reconciles a user's records before use",
+            ),
+            (
+                "services-jar-without-the-fingerprint-template-check",
+                {"services_jar_variant": "no-fingerprint-template-marker"},
+                "lacks the fingerprint topic that checks each template against the credential",
+            ),
+            (
+                "services-jar-without-the-fingerprint-credential-check",
+                {"services_jar_variant": "no-fingerprint-credential-marker"},
+                "lacks the fingerprint topic that checks the credential's secure user id",
             ),
             (
                 "display-config-in-the-product-partition",
@@ -11821,6 +12659,112 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "sms-listener-through-an-attribute",
                 {"sms_policy_variant": "listener-through-attribute"},
                 "vsock socket are not the reviewed ones \\(unreviewed: \\['untrusted_app",
+            ),
+            (
+                "fingerprint-sensor-without-net-bind-service",
+                {"sms_policy_variant": "fingerprint-no-capability"},
+                "hal_fingerprint_default lacks vsock bind or net_bind_service",
+            ),
+            (
+                "fingerprint-capability-held-by-another-vsock-binder",
+                {"sms_policy_variant": "fingerprint-capability-for-another-binder"},
+                "\\['kernarium_gamepad'\\] may bind a vsock socket and hold net_bind_service",
+            ),
+            (
+                "fingerprint-token-service-not-a-service-type",
+                {"sms_policy_variant": "fingerprint-token-service-not-a-service-type"},
+                "kernarium_fingerprint_tokens_service is not a service_manager_type",
+            ),
+            (
+                "fingerprint-token-service-not-added-by-keymint",
+                {"sms_policy_variant": "fingerprint-token-service-not-added"},
+                "\\[\\] may add kernarium_fingerprint_tokens_service: only \\['hal_keymint_default'\\] may",
+            ),
+            (
+                "fingerprint-token-service-added-by-another",
+                {"sms_policy_variant": "fingerprint-token-service-added-by-another"},
+                "\\['hal_keymint_default', 'system_server'\\] may add kernarium_fingerprint_tokens_service",
+            ),
+            (
+                "fingerprint-sensor-cannot-find-the-token-service",
+                {"sms_policy_variant": "fingerprint-token-service-not-found"},
+                "hal_fingerprint_default may not find kernarium_fingerprint_tokens_service",
+            ),
+            (
+                "fingerprint-sensor-cannot-call-keymint",
+                {"sms_policy_variant": "fingerprint-no-binder-call"},
+                "hal_fingerprint_default may not call hal_keymint_default's binder",
+            ),
+            (
+                "fingerprint-token-service-found-by-an-app",
+                {"sms_policy_variant": "fingerprint-token-service-found-by-an-app"},
+                "\\['untrusted_app'\\] may find kernarium_fingerprint_tokens_service: only",
+            ),
+            (
+                "fingerprint-keymint-called-by-an-app",
+                {"sms_policy_variant": "fingerprint-keymint-called-by-an-app"},
+                "\\['untrusted_app'\\] may call hal_keymint_default's binder: only",
+            ),
+            (
+                "fingerprint-sensor-called-by-an-app",
+                {"sms_policy_variant": "fingerprint-sensor-called-by-an-app"},
+                "\\['untrusted_app'\\] may call hal_fingerprint_default's binder: only",
+            ),
+            # The name of the private service and the label that the policy rules name.
+            (
+                "fingerprint-token-service-without-an-entry",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": good_service_contexts.replace(
+                            good_token_service, ""
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-with-another-label",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": good_service_contexts.replace(
+                            "kernarium_fingerprint_tokens_service", "default_android_service"
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-labelled-twice",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": (
+                            good_service_contexts
+                            + good_token_service.replace(
+                                "kernarium_fingerprint_tokens_service", "hal_keymint_service"
+                            )
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            (
+                "fingerprint-token-service-covered-by-a-wildcard",
+                {
+                    "entries": {
+                        "VENDOR/etc/selinux/vendor_service_contexts": (
+                            good_service_contexts
+                            + "kernarium.fingerprint.* u:object_r:default_android_service:s0\n"
+                        ).encode()
+                    }
+                },
+                "vendor_service_contexts must label kernarium.fingerprint.IFingerprintTokens/default",
+            ),
+            # The platform's launcher of the Trusty security VM, which the sensor's port rule exempts by name,
+            # is no part of the product.
+            (
+                "trusty-security-vm-launcher",
+                {"extra_entry": "SYSTEM_EXT/bin/trusty_security_vm_launcher"},
+                "unneeded static-layout executable is forbidden",
             ),
             (
                 "sms-vsock-creator-by-name",
@@ -12878,6 +13822,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     }
                 },
                 "unneeded built-in application payload is forbidden: SYSTEM/app/AndariumKeyMouseProbe",
+            ),
+            (
+                "biometric-probe-left-in-the-image",
+                {
+                    "entries": {
+                        "SYSTEM/app/AndariumBiometricProbe/AndariumBiometricProbe.apk": synthetic_apk(
+                            debuggable=False
+                        )
+                    }
+                },
+                "unneeded built-in application payload is forbidden: SYSTEM/app/AndariumBiometricProbe",
             ),
             (
                 "sms-probe-left-in-the-image",
@@ -13997,7 +14952,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-without-home",
@@ -14008,7 +14963,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
+            ),
+            (
+                "side-key-layout-without-overview",
+                {
+                    "entries": {
+                        input_device_files["Vendor_1af4_Product_0002.kl"]: side_key_layout.replace(
+                            "key 580   APP_SWITCH\n", ""
+                        ).encode()
+                    }
+                },
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-with-another-label",
@@ -14019,7 +14985,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         ).encode()
                     }
                 },
-                "must map the five side keys alone",
+                "must map the six side keys alone",
             ),
             (
                 "side-key-layout-with-a-flag",
@@ -15321,10 +16287,11 @@ def verify_erofs_board(android_root: Path) -> None:
         "0 .*\\.rc$",
         "0 .*\\.xml$",
         "0 .*bin/adbd$",
+        "0 .*bin/hw/android\\.hardware\\.security\\.keymint-service\\.nonsecure$",
     ]:
         fail(
             "erofs_apex_payload_hints.txt is not the rules that store init scripts, VINTF "
-            "fragments and the adb daemon uncompressed"
+            "fragments, the adb daemon and the non-secure KeyMint service uncompressed"
         )
 
 
@@ -17323,35 +18290,42 @@ def verify_reclaim_boot_apps(android_root: Path) -> None:
         text: str, listings: list[str]
     ) -> tuple[int, list[str], list[str], list[str], int]:
         """The script on stub tools. dumpsys answers each call with the next listing; cmd records the kill it is
-        asked for and log what the script says. A tool that ends a process and that the script has no business
-        with is a stub that records the call and fails, first in PATH, and the shell's own kill is a function: a
-        mutated script never runs the host's tools."""
+        asked for and log what the script says. The stubs are functions of the shell that sources the script, so
+        that a call costs no process. A tool that ends a process and that the script has no business with is a
+        stub that records the call and fails, first in PATH, and the shell's own kill is a function: a mutated
+        script never runs the host's tools."""
         with tempfile.TemporaryDirectory(prefix="reclaim-script-") as temporary:
             stubs = Path(temporary)
             calls = stubs / "calls"
             for number, answer in enumerate(listings, 1):
                 (stubs / f"lru.{number}").write_text(answer)
-            bodies = {
-                "dumpsys": (
-                    '[ "$*" = "activity lru" ] || exit 2\n'
-                    f'echo "dumpsys $*" >> {calls}\n'
-                    f"n=$(cat {stubs}/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {stubs}/count\n"
-                    f"last={len(listings)}; [ $n -le $last ] || n=$last\n"
-                    f"cat {stubs}/lru.$n\n"
-                ),
-                "cmd": f'echo "cmd $*" >> {calls}\necho Killed\n',
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }
             for name in ("kill", "pkill", "killall", "pidof", "ps", "am", "toybox", "toolbox"):
-                bodies[name] = f'echo "FORBIDDEN {name} $*" >> {calls}\nexit 99\n'
-            for name, body in bodies.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
+                (stubs / name).write_text(
+                    f'#!/bin/sh\necho "FORBIDDEN {name} $*" >> {calls}\nexit 99\n'
+                )
                 (stubs / name).chmod(0o755)
-            wrapper = f'kill() {{ echo "FORBIDDEN kill $*" >> {calls}; return 99; }}; . "$1"'
+            # The stubs are functions: a call costs no process. dumpsys prints the listing with the shell's own
+            # read and counts its calls in a file, because the script calls it in a command substitution.
+            functions = f"""
+dumpsys() {{
+    [ "$*" = "activity lru" ] || return 2
+    echo "dumpsys $*" >> {calls}
+    stub_n=0
+    if [ -f {stubs}/count ]; then read -r stub_n < {stubs}/count; fi
+    stub_n=$((stub_n + 1))
+    echo $stub_n > {stubs}/count
+    [ $stub_n -le {len(listings)} ] || stub_n={len(listings)}
+    while IFS= read -r stub_row || [ -n "$stub_row" ]; do printf '%s\\n' "$stub_row"; done < {stubs}/lru.$stub_n
+}}
+cmd() {{ echo "cmd $*" >> {calls}; echo Killed; }}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+kill() {{ echo "FORBIDDEN kill $*" >> {calls}; return 99; }}
+. "$1"
+"""
             (stubs / "script.sh").write_text(text)
             result = subprocess.run(
-                ["/bin/sh", "-c", wrapper, "sh", str(stubs / "script.sh")],
+                ["/bin/sh", "-c", functions, "sh", str(stubs / "script.sh")],
                 env={"PATH": f"{stubs}:/usr/bin:/bin"},
                 capture_output=True,
                 text=True,
@@ -17566,27 +18540,38 @@ def verify_time_zone(android_root: Path) -> None:
             (properties / "ro.boot.kernarium.timezone").write_text((zone or "") + "\n")
             (properties / "persist.sys.timezone").write_text(current + "\n")
             (properties / marker).write_text(applied + "\n")
-            for name, body in {
-                "getprop": f'cat {properties}/"$1" 2>/dev/null || echo\n',
-                "setprop": f'echo "setprop $*" >> {calls}\necho "$2" > {properties}/"$1"\n',
-                "cmd": (
-                    f'echo "cmd $*" >> {calls}\n'
-                    'if [ "$1 $2 $3 $4" = "settings get global auto_time_zone" ]; then\n'
-                    f'    [ -z "{auto}" ] || echo "{auto}"\n'
-                    'elif [ "$1 $2" = "alarm set-timezone" ]; then\n'
-                    f'    case " {" ".join(known)} " in\n'
-                    f'        *" $3 "*) echo "$3" > {properties}/persist.sys.timezone ;;\n'
-                    "    esac\n"
-                    "else\n    exit 2\nfi\n"
-                ),
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
-                (stubs / name).chmod(0o755)
-            env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+            # The stubs are functions of the shell that sources the script: a call costs no process.
+            functions = f"""
+getprop() {{
+    if [ -f {properties}/"$1" ]; then
+        IFS= read -r stub_value < {properties}/"$1"
+        printf '%s\\n' "$stub_value"
+    else
+        echo
+    fi
+}}
+setprop() {{ echo "setprop $*" >> {calls}; echo "$2" > {properties}/"$1"; }}
+cmd() {{
+    echo "cmd $*" >> {calls}
+    if [ "$1 $2 $3 $4" = "settings get global auto_time_zone" ]; then
+        [ -z "{auto}" ] || echo "{auto}"
+    elif [ "$1 $2" = "alarm set-timezone" ]; then
+        case " {" ".join(known)} " in
+            *" $3 "*) echo "$3" > {properties}/persist.sys.timezone ;;
+        esac
+    else
+        return 2
+    fi
+}}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+. "$1"
+"""
             result = subprocess.run(
-                ["/bin/sh", str(script)], env=env, capture_output=True, text=True
+                ["/bin/sh", "-c", functions, "sh", str(script)],
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
             )
             recorded = calls.read_text().splitlines() if calls.exists() else []
             return (
@@ -17603,12 +18588,14 @@ def verify_time_zone(android_root: Path) -> None:
         return [line for line in recorded if line.startswith("log ")]
 
     # A new guest (GMT, or no zone yet, and no marker) takes the host's zone once, with the setting
-    # on or unset, and records it; the script says so in one line.
+    # on or unset, and records it; the script says so in one line. A setting it can read ends its
+    # wait for the services at once.
     for current in ("GMT", ""):
         for auto in ("1", "null"):
             result, recorded, final, applied = run("Asia/Tokyo", auto, current)
             if (
                 result.returncode != 0
+                or any(line.startswith("sleep") for line in recorded)
                 or final != "Asia/Tokyo"
                 or applied != "Asia/Tokyo"
                 or sets(recorded) != ["cmd alarm set-timezone Asia/Tokyo"]
@@ -20205,32 +21192,50 @@ def verify_keyboard_default(android_root: Path) -> None:
             if stored is not None:
                 (state / "setting").write_text(stored + "\n")
             (state / "silent").write_text(f"{silent_reads}\n")
-            for name, body in {
-                "getprop": f'cat {properties}/"$1" 2>/dev/null || echo\n',
-                "setprop": f'echo "setprop $*" >> {calls}\necho "$2" > {properties}/"$1"\n',
-                "cmd": (
-                    f'echo "cmd $*" >> {calls}\n'
-                    'if [ "$1 $2 $3 $4" = "settings get secure show_ime_with_hard_keyboard" ]; then\n'
-                    f"    silent=$(cat {state}/silent)\n"
-                    '    if [ "$silent" -gt 0 ]; then\n'
-                    f"        echo $((silent - 1)) > {state}/silent\n"
-                    "        exit 1\n"
-                    "    fi\n"
-                    f"    if [ -f {state}/setting ]; then cat {state}/setting; else echo null; fi\n"
-                    'elif [ "$1 $2 $3 $4 $5" = "settings put secure show_ime_with_hard_keyboard $5" ]; then\n'
-                    + ("    :\n" if refuse else f'    echo "$5" > {state}/setting\n')
-                    + "else\n    exit 2\nfi\n"
-                ),
-                "log": f'echo "log $*" >> {calls}\n',
-                "sleep": f'echo "sleep $*" >> {calls}\n',
-            }.items():
-                (stubs / name).write_text("#!/bin/sh\n" + body)
-                (stubs / name).chmod(0o755)
-            env = {"PATH": f"{stubs}:/usr/bin:/bin"}
+            # The stubs are functions of the shell that sources the script: a call costs no process. The
+            # state is in files, because the script calls the stubs in command substitutions.
+            put = f'echo "$5" > {state}/setting'
+            functions = f"""
+getprop() {{
+    if [ -f {properties}/"$1" ]; then
+        IFS= read -r stub_value < {properties}/"$1"
+        printf '%s\\n' "$stub_value"
+    else
+        echo
+    fi
+}}
+setprop() {{ echo "setprop $*" >> {calls}; echo "$2" > {properties}/"$1"; }}
+cmd() {{
+    echo "cmd $*" >> {calls}
+    if [ "$1 $2 $3 $4" = "settings get secure show_ime_with_hard_keyboard" ]; then
+        read -r stub_silent < {state}/silent
+        if [ "$stub_silent" -gt 0 ]; then
+            echo $((stub_silent - 1)) > {state}/silent
+            return 1
+        fi
+        if [ -f {state}/setting ]; then
+            IFS= read -r stub_value < {state}/setting
+            printf '%s\\n' "$stub_value"
+        else
+            echo null
+        fi
+    elif [ "$1 $2 $3 $4 $5" = "settings put secure show_ime_with_hard_keyboard $5" ]; then
+        {":" if refuse else put}
+    else
+        return 2
+    fi
+}}
+log() {{ echo "log $*" >> {calls}; }}
+sleep() {{ echo "sleep $*" >> {calls}; }}
+. "$1"
+"""
             result = None
             for _ in range(runs):
                 result = subprocess.run(
-                    ["/bin/sh", str(script)], env=env, capture_output=True, text=True
+                    ["/bin/sh", "-c", functions, "sh", str(script)],
+                    env={"PATH": "/usr/bin:/bin"},
+                    capture_output=True,
+                    text=True,
                 )
             assert result is not None
             recorded = calls.read_text().splitlines() if calls.exists() else []
@@ -20251,6 +21256,7 @@ def verify_keyboard_default(android_root: Path) -> None:
     result, recorded, final, marked = run("1")
     if (
         result.returncode != 0
+        or any(line.startswith("sleep") for line in recorded)
         or final != "0"
         or marked != "1"
         or puts(recorded) != ["cmd settings put secure show_ime_with_hard_keyboard 0"]
@@ -20264,6 +21270,7 @@ def verify_keyboard_default(android_root: Path) -> None:
         result, recorded, final, marked = run(stored)
         if (
             result.returncode != 0
+            or any(line.startswith("sleep") for line in recorded)
             or puts(recorded)
             or final != stored
             or marked != "1"
