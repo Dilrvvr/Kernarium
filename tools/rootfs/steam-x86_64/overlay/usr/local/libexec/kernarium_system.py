@@ -286,12 +286,33 @@ def registry_language(registry: Path) -> str | None:
     return None
 
 
+def client_locale(registry: Path, state: Path = STATE) -> str | None:
+    """The locale of the language in the client's registry file, kept for the next boot.
+
+    None when the file says no language. A language that cannot be kept is still the locale of this start.
+    """
+    language = registry_language(registry)
+    if language is None:
+        return None
+    locale = locale_for(language)
+    try:
+        store_locale(locale, state)
+    except OSError as error:
+        print(f"Kernarium: the language was not kept for the next boot: {error}", file=sys.stderr, flush=True)
+    return locale
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--watch"]:
         watch()
         return 0
+    if len(argv) == 2 and argv[0] == "--client-locale":
+        locale = client_locale(Path(argv[1]))
+        if locale is not None:
+            print(f"LANG={locale}")
+        return 0
     if argv:
-        print("usage: kernarium_system.py [--watch]", file=sys.stderr)
+        print("usage: kernarium_system.py [--watch | --client-locale REGISTRY]", file=sys.stderr)
         return 2
     zone, locale = apply()
     print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)

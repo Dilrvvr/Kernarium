@@ -790,14 +790,9 @@ def session_environment(home: Path) -> dict[str, str]:
     zone = system.stored_zone(SYSTEM_STATE, ZONEINFO)
     if zone is not None:
         environment["TZ"] = zone
-    language = system.registry_language(home / CLIENT_REGISTRY)
-    if language is not None:
-        locale = system.locale_for(language)
+    locale = system.client_locale(home / CLIENT_REGISTRY, SYSTEM_STATE)
+    if locale is not None:
         environment["LANG"] = locale
-        try:
-            system.store_locale(locale, SYSTEM_STATE)
-        except OSError as error:
-            print(f"Kernarium: the language was not kept for the next boot: {error}", flush=True)
     return environment
 
 

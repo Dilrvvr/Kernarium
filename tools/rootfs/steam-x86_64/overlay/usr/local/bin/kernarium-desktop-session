@@ -7,13 +7,22 @@ if [ -f /usr/share/uml-vulkan/guest-runtime.json ]; then
     export MESA_LOADER_DRIVER_OVERRIDE=zink
     export GALLIUM_DRIVER=zink
 fi
-# The language the person chose in Steam: the image's locale file points at the choice.
+# The language the person chose in Steam: the client's registry file says it. The client's own start keeps
+# it for the system's locale file, and a person who switches to the desktop before that start has not
+# made it yet, so it is read here too. With no choice, the image's locale file stands.
 if [ -r /etc/locale.conf ]; then
     set -a
     # shellcheck disable=SC1091
     . /etc/locale.conf
     set +a
 fi
+chosen=$(python3 -B /usr/local/libexec/kernarium_system.py --client-locale "$HOME/.steam/registry.vdf") || chosen=
+case $chosen in
+LANG=?*)
+    LANG=${chosen#LANG=}
+    export LANG
+    ;;
+esac
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE

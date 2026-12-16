@@ -5,9 +5,11 @@ stand-ins for what it asks of a handheld, and the data disk's two-number layout 
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -434,6 +436,50 @@ class SystemSettings(unittest.TestCase):
                 registry.write_text(text)
                 self.assertIsNone(system.registry_language(registry))
         self.assertIsNone(system.registry_language(self.directory / "absent.vdf"))
+
+    REGISTRY = '"Registry" { "HKCU" { "Software" { "Valve" { "Steam" { "language" "%s" } } } } }'
+
+    def test_the_clients_language_is_kept_and_named_by_its_locale(self) -> None:
+        registry = self.directory / "registry.vdf"
+        self.assertIsNone(system.client_locale(self.directory / "absent.vdf", self.state))
+        self.assertEqual(list(self.state.iterdir()), [])
+        registry.write_text(self.REGISTRY % "japanese")
+        self.assertEqual(system.client_locale(registry, self.state), "ja_JP.UTF-8")
+        self.assertEqual((self.state / "locale.conf").read_text(), "LANG=ja_JP.UTF-8\n")
+        registry.write_text(self.REGISTRY % "klingon")
+        self.assertEqual(system.client_locale(registry, self.state), system.DEFAULT_LOCALE)
+        self.assertEqual(
+            (self.state / "locale.conf").read_text(), f"LANG={system.DEFAULT_LOCALE}\n"
+        )
+
+    def test_a_language_that_cannot_be_kept_is_still_named_and_said_on_stderr(self) -> None:
+        registry = self.directory / "registry.vdf"
+        registry.write_text(self.REGISTRY % "german")
+        error = io.StringIO()
+        with (
+            mock.patch.object(system, "store_locale", side_effect=OSError(28, "no space")),
+            contextlib.redirect_stderr(error),
+        ):
+            self.assertEqual(system.client_locale(registry, self.state), "de_DE.UTF-8")
+        self.assertIn("not kept", error.getvalue())
+
+    def test_the_command_line_prints_the_locale_line_alone(self) -> None:
+        registry = self.directory / "registry.vdf"
+        registry.write_text(self.REGISTRY % "french")
+        for argv, expected in (
+            (["--client-locale", str(registry)], "LANG=fr_FR.UTF-8\n"),
+            (["--client-locale", str(self.directory / "absent.vdf")], ""),
+        ):
+            with self.subTest(argv=argv):
+                output = io.StringIO()
+                with (
+                    mock.patch.object(system, "store_locale"),
+                    contextlib.redirect_stdout(output),
+                ):
+                    self.assertEqual(system.main(argv), 0)
+                self.assertEqual(output.getvalue(), expected)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(system.main(["--client-locale"]), 2)
 
 
 class StandIns(unittest.TestCase):

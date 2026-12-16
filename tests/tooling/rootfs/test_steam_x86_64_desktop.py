@@ -401,7 +401,7 @@ class DesktopSessionWatch(unittest.TestCase):
     """kernarium-desktop-session with the session and the process list replaced: it ends the desktop when the
     session manager is gone for good, and only then."""
 
-    def start(self, directory: Path, session: str) -> subprocess.Popen:
+    def start(self, directory: Path, session: str, locale: str | None = None) -> subprocess.Popen:
         bin_directory = directory / "bin"
         bin_directory.mkdir()
         (directory / ".config").mkdir()
@@ -410,6 +410,12 @@ class DesktopSessionWatch(unittest.TestCase):
             "dbus-run-session": f"#!/bin/sh\n{session}\n",
             "pgrep": '#!/bin/sh\n[ -e "$MANAGER" ]\n',
             "flatpak": '#!/bin/sh\necho "flatpak $*" >> "$FLATPAK_LOG"\n',
+            # The helper that reads the client's language: it answers `LOCALE`, or fails when that is "fail".
+            "python3": (
+                '#!/bin/sh\necho "python3 $*" >> "$PYTHON_LOG"\n'
+                '[ "${LOCALE:-}" != fail ] || exit 1\n'
+                '[ -z "${LOCALE:-}" ] || echo "$LOCALE"\n'
+            ),
         }
         for name, body in programs.items():
             (bin_directory / name).write_text(body)
@@ -425,6 +431,8 @@ class DesktopSessionWatch(unittest.TestCase):
                 "MANAGER": str(directory / "manager"),
                 "LOG": str(directory / "log"),
                 "FLATPAK_LOG": str(directory / "flatpak"),
+                "PYTHON_LOG": str(directory / "python"),
+                **({} if locale is None else {"LOCALE": locale}),
             },
         )
         self.addCleanup(process.stderr.close)
@@ -497,6 +505,32 @@ class DesktopSessionWatch(unittest.TestCase):
 
     def test_a_renderer_the_person_chose_for_flatpak_stays(self) -> None:
         self.assertEqual(self.flatpak_calls("[Environment]\nGSK_RENDERER=cairo\n"), [])
+
+    def language_of_session(self, locale: str | None) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "manager").write_text("")
+            process = self.start(path, 'echo "lang=${LANG:-none}" >> "$LOG"', locale)
+            try:
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+            return [
+                (path / "python").read_text().strip(),
+                *(path / "log").read_text().splitlines(),
+            ]
+
+    def test_the_language_the_person_chose_in_steam_is_the_desktops(self) -> None:
+        log = self.language_of_session("LANG=ja_JP.UTF-8")
+        command, registry = log[0].split(" -B ")[1].rsplit(" ", 1)
+        self.assertEqual(command, "/usr/local/libexec/kernarium_system.py --client-locale")
+        self.assertTrue(registry.endswith("/.steam/registry.vdf"))
+        self.assertEqual(log[1:], ["lang=ja_JP.UTF-8"])
+
+    def test_a_desktop_without_a_chosen_language_keeps_the_environments_own(self) -> None:
+        for answer in (None, "fail", "rm -rf /", "LANG="):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.language_of_session(answer)[1:], ["lang=none"])
 
     def test_a_stop_request_reaches_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

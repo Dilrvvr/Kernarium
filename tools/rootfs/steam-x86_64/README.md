@@ -288,7 +288,9 @@ languages is compiled.
   time zone page runs the image's `steamos-set-timezone`, which keeps a
   zone name that is a zone file of the image. The language comes from the
   client's registry file; the supervisor starts the client with the matching
-  `LANG` and keeps it, and with the chosen zone as `TZ`.
+  `LANG` and keeps it, and with the chosen zone as `TZ`. The desktop session
+  reads the registry file itself at its start, so a language chosen in the
+  first-start pages is the desktop's before the client has started again.
   `kernarium-system.service` polls the two files and switches the running
   system when either changes, and the storage stage does so on every boot,
   through `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which
