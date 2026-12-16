@@ -98,10 +98,7 @@ uml_add_unit_test(NAME camera-key-path-observer COMMAND uml_camera_key_path_obse
 # A completion handler the platform calls after the code that made it has returned, built inside lambdas that
 # capture by reference: it owns what it uses (no camera is opened).
 add_executable(uml_camera_owned_block_tests camera_owned_block_tests.mm)
-target_link_libraries(
-    uml_camera_owned_block_tests
-    PRIVATE UML::AppleCamera "-framework Foundation"
-)
+target_link_libraries(uml_camera_owned_block_tests PRIVATE UML::AppleCamera "-framework Foundation")
 target_include_directories(
     uml_camera_owned_block_tests
     PRIVATE ${PROJECT_SOURCE_DIR}/darwin/platform/apple
