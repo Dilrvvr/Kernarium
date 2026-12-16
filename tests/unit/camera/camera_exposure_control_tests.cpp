@@ -384,8 +384,9 @@ void aHandlerThatNeverComesIsNotWaitedForBeyondTheBound()
     ExposureTracker tracker;
     const ExposureReading reading {20'000'000, 100};
     (void)write(tracker, manual, start, reading);
-    require(tracker.resolveFrame(frame(start + ExposureTracker::boundNanoseconds, reading, manual)).ae == CameraControlState::searching, "within the bound");
-    require(tracker.resolveFrame(frame(start + ExposureTracker::boundNanoseconds + 1, reading, manual)).ae == CameraControlState::converged,
+    const std::uint64_t wait = ExposureTracker::waitBound(reading.nanoseconds, 33'333'333);
+    require(tracker.resolveFrame(frame(start + wait, reading, manual)).ae == CameraControlState::searching, "within the bound");
+    require(tracker.resolveFrame(frame(start + wait + 1, reading, manual)).ae == CameraControlState::converged,
             "past it the frames are reported as they are");
 }
 
@@ -505,7 +506,9 @@ void aWriteThatEndsTheBoundSettlesWhateverTheReadingsDo()
         require(tracker.resolveFrame(frame(start + 20 * millisecond + std::uint64_t(step) * 33 * millisecond, {20'000'000, step % 2 ? 100u : 200u}, automatic)).ae ==
                     CameraControlState::searching,
                 "a flickering scene is searching");
-    require(tracker.resolveFrame(frame(start + ExposureTracker::boundNanoseconds + 1, {20'000'000, 100}, automatic)).ae == CameraControlState::converged,
+    const std::uint64_t wait = ExposureTracker::waitBound(0, 33'333'333);
+    require(tracker.resolveFrame(frame(start + wait, {20'000'000, 100}, automatic)).ae == CameraControlState::searching, "it is waited for to the bound");
+    require(tracker.resolveFrame(frame(start + wait + 1, {20'000'000, 100}, automatic)).ae == CameraControlState::converged,
             "and does not hold the state back for ever");
 }
 
@@ -614,7 +617,9 @@ void aLockWhoseReadingNeverSettlesLatchesAtTheBound()
     for (int step = 0; step < 6; ++step)
         require(tracker.resolveFrame(frame(start + std::uint64_t(step) * 33 * millisecond, {8'333'333, step % 2 ? 100u : 300u}, locked)).ae == CameraControlState::searching,
                 "a reading that flickers is searching");
-    const auto held = tracker.resolveFrame(frame(start + ExposureTracker::boundNanoseconds + 1, {8'333'333, 123}, locked));
+    const std::uint64_t wait = ExposureTracker::waitBound(0, 33'333'333);
+    require(tracker.resolveFrame(frame(start + wait, {8'333'333, 123}, locked)).ae == CameraControlState::searching, "within the bound");
+    const auto held = tracker.resolveFrame(frame(start + wait + 1, {8'333'333, 123}, locked));
     require(held.ae == CameraControlState::locked && held.reading.iso == 123, "the bound ends the wait");
 }
 
@@ -656,7 +661,8 @@ void aPhotoIsReadFromTheTargetItWasCapturedUnder()
     in = frame(start + second + 500 * millisecond, {66'428'000, 56}, manual);
     in.attachment = {66'666'666, 50};
     shown = tracker.resolvePhoto(in);
-    require(shown.reading.nanoseconds == 65'000'000 && shown.reading.iso == 50, "a write answered in part is not the photo's: the one before it is");
+    require(shown.reading.nanoseconds == 66'666'666 && shown.reading.iso == 50 && shown.ae == CameraControlState::converged,
+            "a write answered in part is not the photo's, nor is the one before it: the photo states its own");
     tracker.reset();
     // The device has moved on to a later write: the photo keeps its own reading and snaps to what the target asked.
     ticket = write(tracker, manual, start + second, ExposureReading {65'000'000, 56});
@@ -779,6 +785,222 @@ void aTargetThatIsNotTheLatestIsForgottenAfterTheOnesKept()
     require(tracker.resolveFrame(frame(start + 100 * millisecond, reading, manual)).ae == CameraControlState::converged, "the latest target is answered whatever was forgotten");
 }
 
+// A frame taken at `capturedAt` and delivered at `deliveredAt`: the exposure's clock runs on while the frame is on its way.
+ExposureFrameInput delivered(std::uint64_t capturedAt, std::uint64_t deliveredAt, ExposureReading reading, CameraExposureMode mode,
+                             bool adjusting = false, std::uint64_t duration = 33'333'333)
+{
+    ExposureFrameInput in = frame(capturedAt, reading, mode, adjusting, duration);
+    in.nowNanoseconds = deliveredAt;
+    return in;
+}
+
+// M1 of the review of the exposure work: the wait for a write is one function of the exposure asked and the frame the device
+// runs at, the same budget as the hold of the request that waits for the exposure.
+void theWaitGrowsWithTheExposureAndTheFrameDuration()
+{
+    constexpr std::uint64_t bound = ExposureTracker::boundNanoseconds;
+    require(ExposureTracker::waitBound(0, 0) == bound, "nothing to wait on: the bound");
+    require(ExposureTracker::waitBound(second, 0) == bound + 2 * second, "a 1 s exposure: two more of its frames");
+    require(ExposureTracker::waitBound(0, second) == bound + 2 * second, "a frame of 1 s: the same");
+    require(ExposureTracker::waitBound(second, 500 * millisecond) == bound + 2 * second && ExposureTracker::waitBound(500 * millisecond, second) == bound + 2 * second,
+            "the longer of the two");
+    require(ExposureTracker::waitBound(0, 33'333'333) == bound + 66'666'666, "the frames of 30 fps");
+    require(ExposureTracker::waitBound(10 * second, 0) == bound + 4 * second && ExposureTracker::waitBound(0, ~0ull) == bound + 4 * second,
+            "no longer than two frames of two seconds, whatever is asked");
+}
+
+// The preview runs at 1 fps for a 1 s exposure, and the device applies the change two frames on, past the old bound of one
+// second: a frame from before that sync time is of the old setting at any age, and is never stated as the exposure asked.
+void aFrameFromBeforeTheSyncTimeIsNeverConvergedAtAnyAge()
+{
+    ExposureTracker tracker;
+    const auto ticket = write(tracker, manual, start, ExposureReading {second, 104});
+    tracker.reached(ticket, start + 2 * second);
+    const ExposureReading old {second, 100};
+    auto shown = tracker.resolveFrame(delivered(start + second, start + 1050 * millisecond, old, manual, false, second));
+    require(shown.ae == CameraControlState::searching && shown.reading.nanoseconds == second && shown.reading.iso == 100,
+            "a frame before the sync time, delivered after the old bound: still of the old setting, with its own reading");
+    // However late it is delivered: beyond the whole wait the frame is still before the time the change applied.
+    const std::uint64_t wait = ExposureTracker::waitBound(second, second);
+    shown = tracker.resolveFrame(delivered(start + 1500 * millisecond, start + wait + 5 * second, old, manual, false, second));
+    require(shown.ae == CameraControlState::searching && shown.reading.iso == 100, "and so is one that is delivered at any age");
+    shown = tracker.resolveFrame(delivered(start + 2 * second - 1, start + wait + 6 * second, old, manual, false, second));
+    require(shown.ae == CameraControlState::searching && shown.reading.iso == 100, "to the last nanosecond before it");
+    // The frame the change applies from states what the guest set.
+    shown = tracker.resolveFrame(delivered(start + 2 * second, start + 2050 * millisecond, old, manual, false, second));
+    require(shown.ae == CameraControlState::converged && shown.reading.nanoseconds == second && shown.reading.iso == 104,
+            "the frame at the sync time is converged and states the exposure asked");
+    // The device's change was not answered yet at the old bound: the long exposure's write is still waited for.
+    ExposureTracker pending;
+    (void)write(pending, manual, start, ExposureReading {second, 104});
+    shown = pending.resolveFrame(delivered(start + 50 * millisecond, start + 1060 * millisecond, {20'000'000, 500}, manual, false, second));
+    require(shown.ae == CameraControlState::searching && shown.reading.nanoseconds == 20'000'000 && shown.reading.iso == 500,
+            "a write not answered after a second is waited for while the exposure is a second long");
+    shown = pending.resolveFrame(delivered(start + wait, start + wait, {second, 100}, manual, false, second));
+    require(shown.ae == CameraControlState::searching, "to the end of its wait");
+    shown = pending.resolveFrame(delivered(start + wait + 1, start + wait + 1, {second, 100}, manual, false, second));
+    require(shown.ae == CameraControlState::converged && shown.reading.iso == 100, "and the device's reading after it: nothing was answered");
+    // The wait is of the exposure asked even where the frames come at the rate of 30 fps.
+    ExposureTracker brisk;
+    (void)write(brisk, manual, start, ExposureReading {second, 104});
+    require(brisk.resolveFrame(delivered(start + 2 * second, start + 2 * second, {20'000'000, 500}, manual)).ae == CameraControlState::searching,
+            "a 1 s exposure is waited for for two of its seconds, whatever the frames' duration");
+    require(brisk.resolveFrame(delivered(start + 3 * second + 1, start + 3 * second + 1, {20'000'000, 500}, manual)).ae == CameraControlState::converged,
+            "and no longer");
+}
+
+void aLockDoesNotLatchAFrameFromBeforeItsSyncTimeAtAnyAge()
+{
+    ExposureTracker tracker;
+    const auto ticket = write(tracker, locked, start);
+    tracker.reached(ticket, start + 1500 * millisecond);
+    // A frame taken at 0.5 s and delivered at 1.1 s, past the wait of 30 fps, is of the old setting: nothing is latched.
+    auto shown = tracker.resolveFrame(delivered(start + 500 * millisecond, start + 1100 * millisecond, {10'000'000, 100}, locked));
+    require(shown.ae == CameraControlState::searching && shown.reading.nanoseconds == 10'000'000 && shown.reading.iso == 100,
+            "a frame before the sync time is searching, with its own reading");
+    shown = tracker.resolveFrame(delivered(start + 1400 * millisecond, start + 6 * second, {10'000'000, 100}, locked));
+    require(shown.ae == CameraControlState::searching, "and so is one delivered much later");
+    // The first frame at the sync time on is the one the lock is latched from.
+    shown = tracker.resolveFrame(delivered(start + 2 * second, start + 2010 * millisecond, {10'400'000, 200}, locked));
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 10'400'000 && shown.reading.iso == 200,
+            "the lock holds what the first frame from the sync time on shows, not the old frame");
+    shown = tracker.resolveFrame(delivered(start + 2033 * millisecond, start + 2043 * millisecond, {12'000'000, 300}, locked));
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 10'400'000 && shown.reading.iso == 200, "and holds it");
+    // An automatic exposure is searching for a frame before its sync time at any age too.
+    ExposureTracker idle;
+    const auto next = write(idle, automatic, start);
+    idle.reached(next, start + 3 * second);
+    require(idle.resolveFrame(delivered(start + second, start + 9 * second, {20'000'000, 100}, automatic)).ae == CameraControlState::searching,
+            "an automatic exposure the same");
+}
+
+// A write that is not answered at the end of its wait states what the device holds, not the exposure asked: nothing is
+// known to have reached the device.
+void aWaitThatEndsWithoutAnAnswerStatesNothingAsAsked()
+{
+    ExposureTracker tracker;
+    (void)write(tracker, manual, start, ExposureReading {20'000'000, 104});
+    const ExposureReading measured {20'000'000, 100};
+    const std::uint64_t wait = ExposureTracker::waitBound(20'000'000, 33'333'333);
+    require(tracker.resolveFrame(frame(start + wait, measured, manual)).ae == CameraControlState::searching, "within the wait");
+    const auto shown = tracker.resolveFrame(frame(start + wait + 1, measured, manual));
+    require(shown.ae == CameraControlState::converged && shown.reading.nanoseconds == 20'000'000 && shown.reading.iso == 100,
+            "past it the frame is as the device holds it: the sensitivity asked was not written, as far as is known");
+    // A write that was answered is the guest's, as the device's steps allow.
+    ExposureTracker answered;
+    const auto ticket = write(answered, manual, start, ExposureReading {20'000'000, 104});
+    answered.reached(ticket, start + 10 * millisecond);
+    require(answered.resolveFrame(frame(start + wait + 1, measured, manual)).reading.iso == 104, "an answered write states the exposure asked");
+    // One of two calls that was answered and the other not is not answered in full.
+    ExposureTracker partial;
+    partial.begin(manual, start, ExposureReading {20'000'000, 104});
+    const auto first = partial.call();
+    (void)partial.call();
+    partial.reached(first, start + 10 * millisecond);
+    require(partial.resolveFrame(frame(start + wait + 1, measured, manual)).reading.iso == 100, "nor is a write answered in part");
+    // Nor is one no call was made for: the device was told nothing of it, in the wait or past it.
+    ExposureTracker untold;
+    untold.begin(manual, start, ExposureReading {20'000'000, 104});
+    require(untold.resolveFrame(frame(start + 10 * millisecond, measured, manual)).reading.iso == 100, "a write no call was made for states the device's");
+    require(untold.resolveFrame(frame(start + wait + 1, measured, manual)).reading.iso == 100, "and so past the wait");
+}
+
+// M5 of the review: the photo of an exposure written after an earlier one that was locked never states the lock's values.
+void aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt()
+{
+    ExposureTracker tracker;
+    const auto lock = write(tracker, locked, start);
+    tracker.reached(lock, start + 100 * millisecond);
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count)
+        (void)tracker.resolveFrame(frame(start + 100 * millisecond + count * 33 * millisecond, {20'000'000, 400}, locked));
+    const auto lockedPhoto = [&](std::uint64_t at, ExposureReading own, ExposureReading device, CameraExposureMode mode) {
+        ExposureFrameInput in = frame(at, device, mode);
+        in.attachment = own;
+        return tracker.resolvePhoto(in);
+    };
+    auto shown = lockedPhoto(start + 500 * millisecond, {20'416'666, 410}, {20'000'000, 400}, locked);
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 20'000'000 && shown.reading.iso == 400, "the lock's photo is the lock's");
+    // The lock is ended at 1 s, and the answer of the device never comes.
+    (void)write(tracker, automatic, start + second);
+    shown = lockedPhoto(start + 6 * second, {8'000'000, 100}, {8'000'000, 100}, automatic);
+    require(shown.ae == CameraControlState::converged && shown.reading.nanoseconds == 8'000'000 && shown.reading.iso == 100,
+            "five seconds after a write that was never answered the photo is the photo's own, not the old lock's");
+    shown = lockedPhoto(start + second + 10 * millisecond, {8'000'000, 100}, {8'000'000, 100}, automatic);
+    require(shown.ae == CameraControlState::converged && shown.reading.iso == 100, "and so is one just after the write");
+    // A manual exposure whose answer comes after the photo is delivered: the photo's own, not the lock's.
+    (void)write(tracker, manual, start + 7 * second, ExposureReading {65'000'000, 56});
+    shown = lockedPhoto(start + 7 * second + 200 * millisecond, {66'666'666, 50}, {66'428'000, 56}, manual);
+    require(shown.ae == CameraControlState::converged && shown.reading.nanoseconds == 66'666'666 && shown.reading.iso == 50,
+            "a photo taken after a manual write, before its answer, states its own exposure");
+    // The photo taken after the write but before it applied is of the target in force (the lock), when the answer says so.
+    ExposureTracker held;
+    const auto first = write(held, locked, start);
+    held.reached(first, start + 100 * millisecond);
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count)
+        (void)held.resolveFrame(frame(start + 100 * millisecond + count * 33 * millisecond, {20'000'000, 400}, locked));
+    const auto second_ = write(held, manual, start + second, ExposureReading {65'000'000, 56});
+    held.reached(second_, start + 1500 * millisecond);
+    ExposureFrameInput in = frame(start + 1200 * millisecond, {20'000'000, 400}, locked);
+    in.attachment = {20'416'666, 410};
+    shown = held.resolvePhoto(in);
+    require(shown.ae == CameraControlState::locked && shown.reading.nanoseconds == 20'000'000 && shown.reading.iso == 400,
+            "a write answered to apply after the photo was taken leaves the lock in force for it");
+    in.captureNanoseconds = start + 1500 * millisecond;
+    in.attachment = {66'666'666, 50};
+    in.device = {66'428'000, 56};
+    in.deviceMode = manual;
+    shown = held.resolvePhoto(in);
+    require(shown.reading.nanoseconds == 65'000'000 && shown.reading.iso == 56, "and the one taken at its sync time is the manual write's");
+    // A write made after the photo was taken is no part of it, answered or not.
+    const auto later = write(held, automatic, start + 3 * second);
+    held.reached(later, start + 3 * second + 10 * millisecond);
+    shown = held.resolvePhoto(in);
+    require(shown.reading.nanoseconds == 65'000'000 && shown.reading.iso == 50, "a later write is no part of an earlier photo: the device's reading now is not its");
+    (void)write(held, locked, start + 4 * second);
+    shown = held.resolvePhoto(in);
+    require(shown.reading.nanoseconds == 65'000'000 && shown.reading.iso == 50, "nor is one that was never answered");
+}
+
+// HM1 of the review: a time over a second agrees only within a percent, so that 2 s is not 1 s of a frame.
+void aTimeOverASecondAgreesWithAFrameOnlyWithinAPercent()
+{
+    require(!exposureTimeAgrees(2'000'000'000, second) && !exposureTimeAgrees(1'990'000'000, second) && !exposureTimeAgrees(1'500'000'000, second),
+            "no time over a second is the 1/1 s of a frame");
+    require(exposureTimeAgrees(1'005'000'000, second) && exposureTimeAgrees(second, second), "within a percent it is");
+    require(!exposureTimeAgrees(1'020'000'000, second), "two percent over is not");
+    require(!exposureTimeAgrees(1'500'000'000, 800'000'000) && !exposureTimeAgrees(2'000'000'000, 700'000'000), "nor is a time over a second a shorter step's");
+    require(exposureTimeAgrees(666'666'667, second) && exposureTimeAgrees(800'000'000, second) && exposureTimeAgrees(second, second),
+            "while a time of a second or less is the step the frame states");
+    require(exposureTimeAgrees(2'010'000'000, 2'000'000'000) && !exposureTimeAgrees(2'100'000'000, 2'000'000'000), "and a frame over a second is the percent as before");
+}
+
+// HM2 of the review: a duration no 64-bit nanosecond count holds is the largest count, not a wrapped one.
+void aDurationNoCountOfNanosecondsHoldsIsTheLargestCount()
+{
+    constexpr std::uint64_t most = ~0ull;
+    require(exposureNanosecondsCeiling({INT64_MAX, 1}) == most && exposureNanosecondsFloor({INT64_MAX, 1}) == most, "9.2e18 seconds");
+    require(exposureNanosecondsCeiling({INT64_MAX, 2}) == most && exposureNanosecondsFloor({INT64_MAX, 2}) == most, "and half of it");
+    require(exposureNanosecondsCeiling({18'446'744'073, 1}) == 18'446'744'073'000'000'000ull, "the largest whole second a count holds is itself");
+    require(exposureNanosecondsCeiling({18'446'744'074, 1}) == most && exposureNanosecondsFloor({18'446'744'074, 1}) == most, "and the next is the largest count");
+    require(exposureNanosecondsFloor({INT64_MAX, INT32_MAX}) == 4'294'967'298'000'000'000ull && exposureNanosecondsCeiling({INT64_MAX, INT32_MAX}) == 4'294'967'298'000'000'001ull,
+            "a scale that brings it back inside is exact");
+}
+
+// S2 of the review: a sensitivity the device states as a float is a whole number of the camera's, whatever the device says.
+void aSensitivityTheDeviceStatesBecomesAWholeNumberOfTheCamera()
+{
+    require(exposureIsoNearest(54.999996f) == 55 && exposureIsoNearest(55.4f) == 55 && exposureIsoNearest(55.5f) == 56, "the nearest, not the truncated");
+    require(exposureIsoNearest(0.4f) == 0 && exposureIsoNearest(0.5f) == 1 && exposureIsoNearest(1.0f) == 1, "none under one half");
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    for (const float bad : {inf, -inf, nan, -5.0f, -0.0f, 0.0f}) {
+        require(exposureIsoNearest(bad) == 0 && exposureIsoCeiling(bad) == 0 && exposureIsoFloor(bad) == 0, "a value that is no sensitivity is none");
+    }
+    require(exposureIsoNearest(1e20f) == UINT32_MAX && exposureIsoCeiling(1e20f) == UINT32_MAX && exposureIsoFloor(1e20f) == UINT32_MAX,
+            "a value past 32 bits is the largest number");
+    require(exposureIsoCeiling(33.1f) == 34 && exposureIsoCeiling(34.0f) == 34 && exposureIsoCeiling(0.2f) == 1, "the lowest a format takes is rounded up");
+    require(exposureIsoFloor(1600.9f) == 1600 && exposureIsoFloor(1600.0f) == 1600 && exposureIsoFloor(0.9f) == 0, "the highest rounded down");
+}
+
 }  // namespace
 
 int main()
@@ -822,5 +1044,13 @@ int main()
     aPhotoLeavesTheSettleOfTheFramesAlone();
     anExposureLongerThanTheFrameTheDeviceRunsIsNotStatedAsAsked();
     aTargetThatIsNotTheLatestIsForgottenAfterTheOnesKept();
+    theWaitGrowsWithTheExposureAndTheFrameDuration();
+    aFrameFromBeforeTheSyncTimeIsNeverConvergedAtAnyAge();
+    aLockDoesNotLatchAFrameFromBeforeItsSyncTimeAtAnyAge();
+    aWaitThatEndsWithoutAnAnswerStatesNothingAsAsked();
+    aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt();
+    aTimeOverASecondAgreesWithAFrameOnlyWithinAPercent();
+    aDurationNoCountOfNanosecondsHoldsIsTheLargestCount();
+    aSensitivityTheDeviceStatesBecomesAWholeNumberOfTheCamera();
     return 0;
 }

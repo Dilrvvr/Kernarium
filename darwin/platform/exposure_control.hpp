@@ -38,19 +38,50 @@ struct ExposureDuration {
     return left < right ? -1 : (left > right ? 1 : 0);
 }
 
+// A count of nanoseconds as 64 bits hold it: one that is more (a duration of centuries) is the largest count, not a wrapped one.
+[[nodiscard]] constexpr std::uint64_t nanosecondsHeld(__int128 nanoseconds) noexcept
+{
+    return nanoseconds > __int128(UINT64_MAX) ? UINT64_MAX : std::uint64_t(nanoseconds);
+}
+
 // The duration in whole nanoseconds that is never shorter than `duration` (its ceiling) and the one never longer (its
 // floor): the range a camera states to the guest is the one its device takes, not a nanosecond outside it.
 [[nodiscard]] inline std::uint64_t exposureNanosecondsCeiling(ExposureDuration duration) noexcept
 {
     if (!exposureDurationUsable(duration)) return 0;
     const __int128 scaled = __int128(duration.value) * 1'000'000'000 + duration.timescale - 1;
-    return std::uint64_t(scaled / duration.timescale);
+    return nanosecondsHeld(scaled / duration.timescale);
 }
 
 [[nodiscard]] inline std::uint64_t exposureNanosecondsFloor(ExposureDuration duration) noexcept
 {
     if (!exposureDurationUsable(duration)) return 0;
-    return std::uint64_t(__int128(duration.value) * 1'000'000'000 / duration.timescale);
+    return nanosecondsHeld(__int128(duration.value) * 1'000'000'000 / duration.timescale);
+}
+
+// A sensitivity a device states as a float, as the whole number the camera states: the nearest (a device's 54.999996 is
+// the 55 that was asked), the ceiling for the lowest a format takes and the floor for its highest, so that a range stays
+// inside the device's. Zero is no sensitivity: a value that is not finite or is not above zero (below one for the floor, and
+// below one half for the nearest). A value past what 32 bits hold is the largest number.
+[[nodiscard]] inline std::uint32_t exposureIsoNearest(float iso) noexcept
+{
+    if (!std::isfinite(iso) || iso < 0.5f) return 0;
+    const double rounded = std::round(double(iso));
+    return rounded >= double(UINT32_MAX) ? UINT32_MAX : std::uint32_t(rounded);
+}
+
+[[nodiscard]] inline std::uint32_t exposureIsoCeiling(float iso) noexcept
+{
+    if (!std::isfinite(iso) || iso <= 0.0f) return 0;
+    const double rounded = std::ceil(double(iso));
+    return rounded >= double(UINT32_MAX) ? UINT32_MAX : std::uint32_t(rounded);
+}
+
+[[nodiscard]] inline std::uint32_t exposureIsoFloor(float iso) noexcept
+{
+    if (!std::isfinite(iso) || iso < 1.0f) return 0;
+    const double rounded = std::floor(double(iso));
+    return rounded >= double(UINT32_MAX) ? UINT32_MAX : std::uint32_t(rounded);
 }
 
 struct ExposureWrite {
@@ -113,13 +144,14 @@ struct ExposureReading {
 // exact. They state the same exposure when the device's reading is the frame's own 1/N: the reciprocals round to the
 // same whole N (a time of 39.15 ms is a 1/26 s, not the 1/25 s that a 40 ms frame states). A time that is not a 1/N
 // (the frame's attachment in whole nanoseconds, as the device states it) agrees within a nanosecond, and a time of over a
-// second within one percent.
+// second, of the device or of the frame, within one percent: no 1/N is longer than a second, so a device of 2 s is not the
+// 1/1 s of a frame.
 [[nodiscard]] inline bool exposureTimeAgrees(std::uint64_t deviceNanoseconds, std::uint64_t frameNanoseconds) noexcept
 {
     if (deviceNanoseconds == 0 || frameNanoseconds == 0) return false;
     const double device = double(deviceNanoseconds), frame = double(frameNanoseconds);
     if (std::abs(device - frame) <= 1.0) return true;
-    if (frame > 1e9) return std::abs(device - frame) <= 0.01 * frame + 1.0;
+    if (frame > 1e9 || device > 1e9) return std::abs(device - frame) <= 0.01 * frame + 1.0;
     const double steps = std::round(1e9 / frame);
     if (steps < 1.0 || std::abs(frame - 1e9 / steps) > 2.0) return false;
     return std::round(1e9 / device) == steps;
@@ -211,6 +243,7 @@ struct ExposureDecision {
 class ExposureTracker {
 public:
     static constexpr std::uint64_t boundNanoseconds = 1'000'000'000;
+    static constexpr std::uint64_t slowestNanoseconds = 2'000'000'000;
     static constexpr unsigned stableFrames = 3;
     static constexpr std::size_t targetsKept = 8;
     using Ticket = std::uint64_t;
@@ -268,6 +301,15 @@ public:
             latest.asked->nanoseconds = 0;
     }
 
+    // How long a write of the exposure is waited for, from the time it was written: the bound, and two frames of the time a
+    // frame takes at the exposure asked and the rate the device runs at (the longer of the two, to two seconds): a device
+    // takes a change at a frame of its own choosing, and a long exposure or a slow rate puts its sync time that far on. The
+    // one function of the wait; the same budget as the hold of a request that waits for the exposure.
+    [[nodiscard]] static constexpr std::uint64_t waitBound(std::uint64_t exposureNanoseconds, std::uint64_t frameNanoseconds) noexcept
+    {
+        return boundNanoseconds + 2 * std::min(std::max(exposureNanoseconds, frameNanoseconds), slowestNanoseconds);
+    }
+
     // The open of the camera ends: nothing is waited for, and no answer of before counts afterwards. The tickets go on
     // counting, so that a handler of before cannot meet one of after.
     void reset()
@@ -285,14 +327,20 @@ public:
                                                           : (in.deviceMode == CameraExposureMode::locked ? CameraControlState::locked
                                                                                                          : CameraControlState::converged));
         Target& latest = targets_.back();
-        const bool given_up = in.nowNanoseconds > latest.writtenAt + boundNanoseconds;
         // Frames the target has not reached are of the old setting: nothing of the target is stated for them, and they
-        // settle nothing, whatever the device already says. A frame without a time cannot be placed.
-        if (!given_up &&
-            (!latest.pending.empty() || !in.captureNanoseconds || (latest.answered > 0 && *in.captureNanoseconds < latest.sync)))
+        // settle nothing, whatever the device already says. A frame before the sync time that the device gave is of the
+        // old setting at any age: the wait ends for a call that is not answered, never for a frame it is answered ahead of.
+        if (latest.answered > 0 && in.captureNanoseconds && *in.captureNanoseconds < latest.sync)
+            return decided(in, preserved(in), CameraControlState::searching);
+        const bool given_up = in.nowNanoseconds > latest.writtenAt + waitBound(latest.asked ? latest.asked->nanoseconds : 0, in.frameDurationNanoseconds);
+        // A frame without a time cannot be placed.
+        if (!given_up && (!latest.pending.empty() || !in.captureNanoseconds))
             return decided(in, preserved(in), CameraControlState::searching);
         if (latest.kind == CameraExposureMode::manual && in.deviceMode == CameraExposureMode::manual)
-            return decided(in, askedWithin(latest, current), CameraControlState::converged);
+            // What was asked is stated only where the device was told: a write answered in full. One the wait gave up on
+            // is the device's reading.
+            return decided(in, latest.pending.empty() && latest.answered > 0 ? askedWithin(latest, current) : current,
+                           CameraControlState::converged);
         if (latest.kind == CameraExposureMode::locked && in.deviceMode == CameraExposureMode::locked) {
             if (latest.held) return decided(in, *latest.held, CameraControlState::locked);
             if (in.deviceAdjusting) {
@@ -319,13 +367,18 @@ public:
         std::lock_guard lock(mutex_);
         const CameraControlState idle = in.deviceAdjusting ? CameraControlState::searching : CameraControlState::converged;
         if (!in.captureNanoseconds) return decided(in, in.attachment, idle);
-        // The latest target that was answered in full by the time of the capture.
+        // The target in force at the capture: the latest written by then whose change had applied, and no older one once a
+        // newer one was written before the photo and is not known to have applied after it (it is unanswered, or answered
+        // in part): then the photo states its own.
         const Target* target = nullptr;
-        for (auto found = targets_.rbegin(); found != targets_.rend(); ++found)
-            if (found->pending.empty() && found->answered > 0 && found->sync <= *in.captureNanoseconds) {
+        for (auto found = targets_.rbegin(); found != targets_.rend(); ++found) {
+            if (found->writtenAt > *in.captureNanoseconds) continue;
+            if (found->pending.empty() && found->answered > 0) {
+                if (found->sync > *in.captureNanoseconds) continue;
                 target = &*found;
-                break;
             }
+            break;
+        }
         if (target == nullptr || target->kind == CameraExposureMode::continuousAuto) return decided(in, in.attachment, idle);
         if (target->kind == CameraExposureMode::locked) {
             if (target->held) return decided(in, *target->held, CameraControlState::locked);
@@ -396,5 +449,29 @@ private:
     std::deque<Target> targets_;
     Ticket last_ {};
 };
+
+// A photo's exposure as the guest sees it: `exposure` holds what the photo's own metadata states (its time and sensitivity,
+// zero for one it did not give) and the device's state as read at delivery; the camera's tracker states the time and the
+// sensitivity, the frame duration and the state of the exposure, for the target in force when the photo was captured, and
+// changes nothing of it. `capturedAt` is the photo's own timestamp on the capture's clock.
+[[nodiscard]] inline CameraExposure stillStatedBy(const ExposureTracker& tracker, CameraExposure exposure,
+                                                  std::optional<std::int64_t> capturedAt, std::uint64_t nowNanoseconds,
+                                                  ExposureReading device, CameraExposureMode deviceMode, bool deviceAdjusting)
+{
+    ExposureFrameInput input;
+    if (capturedAt && *capturedAt >= 0) input.captureNanoseconds = std::uint64_t(*capturedAt);
+    input.nowNanoseconds = nowNanoseconds;
+    input.attachment = {exposure.exposureNanoseconds, exposure.iso};
+    input.device = device;
+    input.deviceMode = deviceMode;
+    input.deviceAdjusting = deviceAdjusting;
+    input.frameDurationNanoseconds = exposure.frameDurationNanoseconds;
+    const ExposureDecision decision = tracker.resolvePhoto(input);
+    exposure.exposureNanoseconds = decision.reading.nanoseconds;
+    exposure.iso = decision.reading.iso;
+    exposure.ae = decision.ae;
+    exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
+    return exposure;
+}
 
 }  // namespace uml::platform

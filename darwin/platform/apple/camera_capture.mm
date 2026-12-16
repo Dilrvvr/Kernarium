@@ -342,8 +342,8 @@ std::optional<VideoFormatFacts> factsOf(AVCaptureDeviceFormat* format, float zoo
     facts.aspectRatios = aspectRatiosOf(format);
     // The sensitivity and the time the format takes: the device takes the range of the format it runs in, and a camera
     // is stated with its anchor's.
-    facts.isoMinimum = std::uint32_t(std::ceil(format.minISO));
-    facts.isoMaximum = std::uint32_t(std::floor(format.maxISO));
+    facts.isoMinimum = exposureIsoCeiling(format.minISO);
+    facts.isoMaximum = exposureIsoFloor(format.maxISO);
     facts.exposureMinimumNanoseconds = exposureNanosecondsCeiling({format.minExposureDuration.value, format.minExposureDuration.timescale});
     facts.exposureMaximumNanoseconds = exposureNanosecondsFloor({format.maxExposureDuration.value, format.maxExposureDuration.timescale});
 #endif
@@ -591,8 +591,9 @@ std::vector<Entry> discover()
             fieldOfView = std::max(fieldOfView, pinned ? pinnedFieldOfView([format videoFieldOfViewForAspectRatio:AVCaptureAspectRatio3x4 geometricDistortionCorrected:NO],
                                                                          [format videoFieldOfViewForAspectRatio:AVCaptureAspectRatio4x3 geometricDistortionCorrected:NO])
                                                        : format.videoFieldOfView);
-            isoMinimum = std::min<std::uint32_t>(isoMinimum, std::uint32_t(std::ceil(format.minISO)));
-            isoMaximum = std::max<std::uint32_t>(isoMaximum, std::uint32_t(std::floor(format.maxISO)));
+            // A format that states no usable sensitivity (not finite, or not above zero) adds none to the range.
+            if (const std::uint32_t lowest = exposureIsoCeiling(format.minISO); lowest != 0) isoMinimum = std::min<std::uint32_t>(isoMinimum, lowest);
+            isoMaximum = std::max<std::uint32_t>(isoMaximum, exposureIsoFloor(format.maxISO));
             const ExposureDuration least {format.minExposureDuration.value, format.minExposureDuration.timescale};
             const ExposureDuration most {format.maxExposureDuration.value, format.maxExposureDuration.timescale};
             if (exposureDurationUsable(least) && (!exposureDurationUsable(shortestExposure) || compareExposureDurations(least, shortestExposure) < 0))
@@ -1234,8 +1235,6 @@ public:
             removeFromSession(camera, running, true, !stillsInFlight(camera));
             endPressureWatch(running);
             refusals_.reset(camera);
-            // The open of the camera is over: nothing of its exposure is waited for afterwards.
-            entries_[camera].exposureTracker->reset();
         });
     }
 
@@ -1914,7 +1913,7 @@ public:
         AVCaptureDevice* device = entry.device;
 #if TARGET_OS_IOS
         exposure.exposureNanoseconds = std::uint64_t(std::max(0.0, CMTimeGetSeconds(device.exposureDuration)) * 1e9);
-        exposure.iso = std::uint32_t(device.ISO);
+        exposure.iso = exposureIsoNearest(device.ISO);
         const AVCaptureExposureMode deviceMode = device.exposureMode;
         const bool adjusting = device.adjustingExposure;
         if (state != nullptr) {
@@ -1954,34 +1953,21 @@ public:
         return exposure;
     }
 
-    // The exposure of a photo as the guest sees it (ExposureTracker::resolvePhoto): the target in force when it was
-    // captured states it, and nothing of the target is changed. `photoAt` is the photo's own timestamp on the capture's
-    // clock; `state` the device's exposure state, read with the device's other readings (deviceExposureOf).
-    CameraExposure photoExposureOf(std::size_t camera, CameraExposure exposure, ExposureReading attachment,
-                                   std::optional<std::int64_t> photoAt, const DeviceExposureState& state) const
+    // The exposure of a photo as the guest sees it (stillStatedBy): the target in force when it was captured states it, and
+    // nothing of the target is changed. `exposure` is what the photo's own metadata states, with the device's state
+    // (deviceExposureOf); `photoAt` is the photo's own timestamp on the capture's clock; `state` the device's exposure state,
+    // read with the device's other readings.
+    CameraExposure photoExposureOf(std::size_t camera, CameraExposure exposure, std::optional<std::int64_t> photoAt,
+                                   const DeviceExposureState& state) const
     {
 #if TARGET_OS_IOS
-        ExposureFrameInput input;
-        if (photoAt && *photoAt >= 0) input.captureNanoseconds = std::uint64_t(*photoAt);
-        input.nowNanoseconds = settleNow();
-        input.attachment = attachment;
-        input.device = state.reading;
-        input.deviceMode = state.mode;
-        input.deviceAdjusting = state.adjusting;
-        input.frameDurationNanoseconds = exposure.frameDurationNanoseconds;
-        const ExposureDecision decision = entries_[camera].exposureTracker->resolvePhoto(input);
-        exposure.exposureNanoseconds = decision.reading.nanoseconds;
-        exposure.iso = decision.reading.iso;
-        exposure.ae = decision.ae;
-        exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
+        return stillStatedBy(*entries_[camera].exposureTracker, exposure, photoAt, settleNow(), state.reading, state.mode, state.adjusting);
 #else
         (void)camera;
         (void)photoAt;
         (void)state;
-        exposure.exposureNanoseconds = attachment.nanoseconds;
-        exposure.iso = attachment.iso;
-#endif
         return exposure;
+#endif
     }
 
     CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample) const
@@ -2428,6 +2414,16 @@ private:
     void forgetRatio(std::size_t) {}
 #endif
 
+    // A camera's input left the session, or the admission that added it was undone: the open of the camera is over. Nothing
+    // of its exposure is waited for afterwards, and the next admission adds its input and writes its settings again
+    // (settingsWrittenAgain). The one place, called exactly where the input goes: a video that stops while a still is on its
+    // way leaves the input, and what the still reports of its exposure, in place.
+    void cameraInputLeft(std::size_t camera)
+    {
+        forgetRatio(camera);
+        entries_[camera].exposureTracker->reset();
+    }
+
 #if TARGET_OS_IOS
     // The clock a camera's device states the times of its completions on: its video input port's, which the callback
     // keeps (the call is made on the session's queue, where the input is, and the completion arrives on the device's).
@@ -2761,7 +2757,7 @@ private:
         if (result != Admission::admitted) {
             // An admission that added the camera's input and was undone leaves no change under way; a camera that was in the
             // session before keeps the change its anchor's admission asked for.
-            if (running.input == nil) forgetRatio(camera);
+            if (running.input == nil) cameraInputLeft(camera);
             switch (result) {
             case Admission::inputRefused: refuse(camera, Refusal::inputRefused); break;
             case Admission::formatRefused: refuse(camera, Refusal::raised, "the device refused its anchor"); break;
@@ -3045,8 +3041,8 @@ private:
     }
 
     // Takes a camera's outputs, and its input once it has none left, out of
-    // the session. The camera's ratio change goes with its last input (forgetRatio): while an output or a still in flight
-    // needs the camera, its change stays.
+    // the session. The camera's ratio change and the exposure it tracks go with its last input (cameraInputLeft): while an
+    // output or a still in flight needs the camera, they stay.
     void removeFromSession(std::size_t camera, RunningCamera& running, bool video, bool photo)
     {
         [session_ beginConfiguration];
@@ -3070,7 +3066,7 @@ private:
             }
             running.input = nil;
             running.format = nil;
-            forgetRatio(camera);
+            cameraInputLeft(camera);
         }
         commitConfiguration();
         photoPipelinesSettle();
@@ -3616,8 +3612,7 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
         session->deviceExposureOf(_camera, &deviceState), haveJpegReadings ? _jpegReadings : _rawReadings, flashResolved, _dng);
     // The exposure of a photo the device took with an exposure it holds (set by hand or locked) is stated as the frames'
     // of that exposure are, from the target in force at its capture; a photo the device exposed for itself keeps its own.
-    _result.exposure = session->photoExposureOf(
-        _camera, _result.exposure, {_result.exposure.exposureNanoseconds, _result.exposure.iso}, _capturedAt, deviceState);
+    _result.exposure = session->photoExposureOf(_camera, _result.exposure, _capturedAt, deviceState);
     session->deliverStill(_camera, std::move(_result));
 }
 
