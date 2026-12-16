@@ -302,6 +302,32 @@ void colourChangeAsksForTheWholeFrame()
     require(!display.needsFullCpuFallback());
     require(!display.needsFullCpuFallbackFor(displayP3));
     require(display.needsFullCpuFallbackFor({}));
+
+    /* An update that writes nothing (its destination is off the image, or
+     * its rectangle is empty) leaves the image's class as it was, whatever
+     * colour it names: no pixel of the image changed colour. */
+    const auto writesNothing = [&](std::uint32_t x, std::uint32_t width) {
+        display.update(
+            frame,
+            extent,
+            extent,
+            rowBytes,
+            uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm,
+            0,
+            0,
+            x,
+            0,
+            width,
+            extent,
+            {});
+    };
+    writesNothing(extent, 1);
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    writesNothing(0, 0);
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    require(display.needsFullCpuFallbackFor({}));
     disconnectClient(client);
 }
 

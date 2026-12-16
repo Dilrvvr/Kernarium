@@ -394,7 +394,6 @@ void VncDisplay::update(
     const auto target = readbackTarget();
     const auto& placed = target.placement;
     const auto colour = frameColour(description);
-    noteImageColour(colour);
     /* The CPU path now owns the image, so a remembered native scanout would
      * only overwrite it with an older one. */
     metalReadback_->forget();
@@ -466,6 +465,13 @@ void VncDisplay::update(
             colour == FrameColour::displayP3);
         if (rectangle.width == 0 || rectangle.height == 0)
             return;
+        /* The image has this frame's class from here, and an update that
+         * wrote nothing (above) leaves the class as it was. A readback of
+         * the other class that was in flight is older than this copy and is
+         * dropped by the epoch, so it cannot write the class back. The
+         * scaled path above notes the class of its frame when the GPU
+         * publishes it (publishMetalFrame). */
+        noteImageColour(colour);
         if (colour == FrameColour::displayP3)
             convertedFrames_.fetch_add(1, std::memory_order_relaxed);
         complete = rectangle.x == placed.x && rectangle.y == placed.y &&
