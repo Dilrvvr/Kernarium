@@ -164,6 +164,17 @@ void aBlockThatDoesNotFitIsDroppedWholeAndCounted() {
     require(ring.push(block.pointers.data(), 16, 5));
 }
 
+/* The maximum is the ring's own limit, not a side effect of a full ring: a block over it is refused with room to
+ * spare, so that a pop with the least room can always take the oldest block. */
+void aBlockLargerThanTheMaximumIsRefusedEvenWithRoom() {
+    CaptureBlockRing ring(1, 64, 8, 16);
+    const Planes larger(1, 17, 0.0f);
+    require(!ring.push(larger.pointers.data(), 17, 1), "larger than the maximum");
+    require(ring.dropped() == 17 && ring.held() == 0, "it is counted and nothing is kept");
+    const Planes block(1, 16, 0.0f);
+    require(ring.push(block.pointers.data(), 16, 2), "a block of the maximum is taken");
+}
+
 void theBlockDescriptorsBoundTheRingToo() {
     CaptureBlockRing ring(1, 1024, 4, 16);
     const Planes block(1, 1, 0.0f);
@@ -323,6 +334,7 @@ int main() {
     aBlockLargerThanTheRoomComesOutAlone();
     theRingWrapsAroundItsEnd();
     aBlockThatDoesNotFitIsDroppedWholeAndCounted();
+    aBlockLargerThanTheMaximumIsRefusedEvenWithRoom();
     theBlockDescriptorsBoundTheRingToo();
     theProducerSideAllocatesNothing();
     blocksCrossBetweenThreadsInOrder();

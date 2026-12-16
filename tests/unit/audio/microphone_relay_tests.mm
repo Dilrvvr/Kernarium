@@ -263,6 +263,105 @@ void nothingReachesTheRingAfterTheGateClosed() {
     require(rig.ring.size() == 0, "and nothing after the relay is shut down");
 }
 
+/* Audio that arrives after a delivery is delivered too: the thread is woken again, whatever it did before. */
+void audioThatArrivesLaterIsDeliveredToo() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        for (int block = 0; block < 10; ++block)
+            rig.capture(
+                10, recordingLevel, now + static_cast<std::uint64_t>(block) * 10 * millisecond);
+        require(waitUntil([&] { return rig.ring.size() > 0; }, 10s),
+            rig.name("the first audio reaches the ring"));
+        std::this_thread::sleep_for(100ms);
+        require(!rig.drain().empty());
+        for (int block = 10; block < 20; ++block)
+            rig.capture(
+                10, recordingLevel, now + static_cast<std::uint64_t>(block) * 10 * millisecond);
+        require(waitUntil([&] { return rig.ring.size() > 0; }, 3s),
+            rig.name("the audio that came later reaches the ring"));
+    }
+}
+
+/* The thread is woken when 20 ms are held, not for every block: less audio than that waits for the next. */
+void aShortBlockWaitsForTheNext() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        rig.capture(10, recordingLevel, now);
+        std::this_thread::sleep_for(150ms);
+        require(rig.ring.size() == 0, rig.name("10 ms of audio does not wake the thread"));
+        rig.capture(10, recordingLevel, now + 10 * millisecond);
+        require(waitUntil([&] { return rig.ring.size() > 0; }, 10s),
+            rig.name("the next block brings the first into the ring"));
+    }
+}
+
+/* What is queued while the thread is busy is converted in runs of at most 40 ms, so that the converter, which keeps
+ * back part of a longer run until its next call, has given up all it was handed once the thread has caught up. */
+void aBacklogIsConvertedInSmallRuns() {
+    for (const Case& config : cases) {
+        // At 16 kHz the converter keeps back about 40 ms by itself, which would hide what this looks for.
+        if (config.inputRate < 20000)
+            continue;
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        // A long block keeps the thread converting while the rest of the stream is queued behind it.
+        rig.capture(150, recordingLevel, now);
+        for (int block = 0; block < 40; ++block)
+            rig.capture(10, recordingLevel,
+                now + (150 + static_cast<std::uint64_t>(block) * 10) * millisecond);
+        // 550 ms in. What the converter still holds back is under 10 ms of the output, which is its own delay.
+        const std::size_t expected = 26400U * config.channels * sizeof(std::int16_t);
+        const std::size_t tolerance = 480U * config.channels * sizeof(std::int16_t);
+        require(waitUntil([&] { return rig.ring.size() + tolerance >= expected; }, 10s),
+            rig.name("the backlog reaches the ring but for the converter's own delay"));
+    }
+}
+
+/* A block the relay cannot take is counted and never queued. */
+void aMalformedBlockIsCountedNotQueued() {
+    Rig rig({48000, 2});
+    const std::uint64_t now = uptime();
+    constexpr std::size_t frames = 480;
+    std::vector<std::vector<float>> planes(2, std::vector<float>(frames, recordingLevel));
+    std::vector<std::uint8_t> list(sizeof(AudioBufferList) + sizeof(AudioBuffer));
+    auto* buffers = reinterpret_cast<AudioBufferList*>(list.data());
+    AudioTimeStamp stamp{};
+    stamp.mFlags = kAudioTimeStampHostTimeValid;
+    stamp.mHostTime = hostTime(now);
+    const auto fill = [&] {
+        buffers->mNumberBuffers = 2;
+        for (int channel = 0; channel < 2; ++channel) {
+            buffers->mBuffers[channel].mNumberChannels = 1;
+            buffers->mBuffers[channel].mDataByteSize = frames * sizeof(float);
+            buffers->mBuffers[channel].mData = planes[static_cast<std::size_t>(channel)].data();
+        }
+    };
+    std::uint64_t counted = 0;
+    const auto refused = [&](const char* what) {
+        rig.relay->capture(&stamp, frames, buffers);
+        require(rig.relay->malformed() == ++counted, what);
+    };
+    fill();
+    buffers->mNumberBuffers = 1;
+    refused("a list with fewer buffers than channels is counted");
+    fill();
+    buffers->mBuffers[1].mNumberChannels = 2;
+    refused("an interleaved buffer is counted");
+    fill();
+    buffers->mBuffers[1].mDataByteSize = (frames - 1) * sizeof(float);
+    refused("a buffer too short for the frames is counted");
+    fill();
+    buffers->mBuffers[0].mData = nullptr;
+    refused("a buffer without data is counted");
+    fill();
+    rig.relay->capture(&stamp, 0, nullptr);
+    require(rig.relay->malformed() == ++counted, "no list at all is counted");
+    std::this_thread::sleep_for(150ms);
+    require(rig.ring.size() == 0, "none of them reached the ring");
+}
+
 /* A format the relay does not take is refused when it is made, and its block is counted, not queued. */
 void aFormatItDoesNotTakeIsRefused() {
     AVAudioFormat* const integer = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
@@ -294,6 +393,10 @@ int main() {
         whatWasCapturedBeforeTheBoundaryIsLeftOut();
         theRealTimeCallAllocatesNothing();
         nothingReachesTheRingAfterTheGateClosed();
+        audioThatArrivesLaterIsDeliveredToo();
+        aShortBlockWaitsForTheNext();
+        aBacklogIsConvertedInSmallRuns();
+        aMalformedBlockIsCountedNotQueued();
         aFormatItDoesNotTakeIsRefused();
     }
     return EXIT_SUCCESS;
