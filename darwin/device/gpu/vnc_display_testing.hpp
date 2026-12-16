@@ -18,6 +18,7 @@ void verifyScaledReadbackIsDamageBounded(VncDisplay& display);
 void verifyClearDiscardsEarlierReadbacks(VncDisplay& display);
 void verifyDisplayP3IsConverted(VncDisplay& display);
 void verifyTenBitFramesAreRounded(VncDisplay& display);
+void verifyTenBitCpuFramesAreRoundedOnceWhenScaled(VncDisplay& display);
 
 /* Holds every readback completion at its start, before it publishes, until
  * released, so a test can act while a readback is provably in flight. A held

@@ -700,7 +700,8 @@ struct MetalReadbackState final :
         std::span<const std::uint8_t> image,
         std::size_t rowBytes,
         DisplaySize mode,
-        DisplayRectangle damage) noexcept
+        DisplayRectangle damage,
+        bool tenBit) noexcept
     {
         @autoreleasepool {
             try {
@@ -720,13 +721,15 @@ struct MetalReadbackState final :
                     stagingDevice = device;
                 }
                 bool created = false;
+                const MTLPixelFormat wanted = tenBit ?
+                    MTLPixelFormatRGB10A2Unorm : MTLPixelFormatBGRA8Unorm;
                 if (stagingTexture == nil ||
                     stagingTexture.width != mode.width ||
-                    stagingTexture.height != mode.height) {
+                    stagingTexture.height != mode.height ||
+                    stagingTexture.pixelFormat != wanted) {
                     stagingTexture = nil;
                     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
-                        texture2DDescriptorWithPixelFormat:
-                            MTLPixelFormatBGRA8Unorm
+                        texture2DDescriptorWithPixelFormat:wanted
                         width:mode.width
                         height:mode.height
                         mipmapped:NO];
@@ -901,9 +904,10 @@ std::optional<MetalScanout> MetalReadback::stage(
     std::span<const std::uint8_t> image,
     std::size_t rowBytes,
     DisplaySize mode,
-    DisplayRectangle damage) noexcept
+    DisplayRectangle damage,
+    bool tenBit) noexcept
 {
-    return state_->stage(image, rowBytes, mode, damage);
+    return state_->stage(image, rowBytes, mode, damage, tenBit);
 }
 
 void MetalReadback::releaseStaging() noexcept

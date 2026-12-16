@@ -374,6 +374,116 @@ void verifyTenBitFramesAreRounded(VncDisplay& display)
     }
 }
 
+/* The frame of a guest's CPU framebuffer in ten bits is also read at another
+ * size than the guest's mode (the display minifies it on the GPU, as it does a
+ * native scanout), and it is rounded once there too: a solid frame is the
+ * rule's code whatever the scale, and a Display P3 colour is the code the
+ * exact arithmetic of generate_ten_bit.py gives for its 10-bit input, which
+ * is not the one of a frame reduced to 8 bits first (each of the six colours
+ * differs from that by 3 to 5 codes in a channel), through a change of depth
+ * and back.
+ * Mutant: the staged image reduces a ten-bit frame to 8 bits when it takes it. */
+void verifyTenBitCpuFramesAreRoundedOnceWhenScaled(VncDisplay& display)
+{
+    @autoreleasepool {
+        constexpr std::uint32_t side = 128;
+        require(display.width() == 64 && display.height() == 64,
+                "the scaled 10-bit test expects a 64x64 display");
+        require(display.guestScanoutChanged(side, side),
+                "the VNC display refused the larger mode");
+        const auto formatA2 = static_cast<protocol::GpuFormat>(
+            protocol::gpuFormatUmlR10G10B10A2);
+        const auto formatX2 = static_cast<protocol::GpuFormat>(
+            protocol::gpuFormatUmlR10G10B10X2);
+        const auto show = [&](protocol::GpuFormat format,
+                              const std::vector<std::uint32_t>& words,
+                              const FrameDescription& description) {
+            display.update(
+                {reinterpret_cast<const std::uint8_t*>(words.data()),
+                    words.size() * 4U},
+                side, side, side * 4U, format, 0, 0, 0, 0, side, side,
+                description);
+            require(uml::testing::waitUntil(
+                        [&] { return display.readbackIdleForTesting(); },
+                        std::chrono::seconds(5)),
+                    "a scaled CPU frame did not finish its readback");
+        };
+        const auto solid = [&](std::uint32_t red, std::uint32_t green,
+                               std::uint32_t blue, std::uint32_t alpha) {
+            return std::vector<std::uint32_t>(
+                side * side, tenbit::pack(red, green, blue, alpha));
+        };
+        const auto requireEverywhere = [&](std::array<std::uint8_t, 4> pixel,
+                                           const char* message) {
+            require(display.pixelForTesting(0, 0) == pixel &&
+                        display.pixelForTesting(31, 40) == pixel &&
+                        display.pixelForTesting(63, 63) == pixel,
+                    message);
+        };
+
+        /* sRGB: the rule's code, for both private formats. */
+        for (const std::uint32_t code : {0U, 1U, 2U, 513U, 700U, 1022U, 1023U}) {
+            const auto expected = tenbit::toEight(code);
+            show(formatA2, solid(code, code, code, tenbit::opaqueAlphaBits), {});
+            requireEverywhere({expected, expected, expected, 0xff},
+                    "a scaled 10-bit CPU frame was not rounded by the rule");
+            show(formatX2, solid(code, code, code, 0), {});
+            requireEverywhere({expected, expected, expected, 0xff},
+                    "a scaled 10-bit CPU frame with no alpha was not rounded "
+                    "by the rule");
+        }
+        /* A different code in each channel: each is its own. */
+        show(formatA2, solid(1000, 500, 3, tenbit::opaqueAlphaBits), {});
+        requireEverywhere({tenbit::toEight(3), tenbit::toEight(500),
+                              tenbit::toEight(1000), 0xff},
+                "the channels of a scaled 10-bit CPU frame were mixed");
+
+        /* An 8-bit frame in between shows as it always did, and the ten bits
+         * come back after it. */
+        {
+            const std::vector<std::uint32_t> eight(
+                side * side, 0xff0a1e32U);
+            show(protocol::GpuFormat::b8g8r8a8Unorm, eight, {});
+            requireEverywhere({0x32, 0x1e, 0x0a, 0xff},
+                    "an 8-bit CPU frame after a 10-bit one was changed");
+            const auto expected = tenbit::toEight(700);
+            show(formatA2, solid(700, 700, 700, tenbit::opaqueAlphaBits), {});
+            requireEverywhere({expected, expected, expected, 0xff},
+                    "a 10-bit CPU frame after an 8-bit one was not rounded "
+                    "by the rule");
+        }
+
+        /* Display P3: the code of the 10-bit input, mapped once. */
+        FrameDescription displayP3;
+        displayP3.colorimetry = 11;
+        struct Case {
+            std::array<std::uint32_t, 3> p3; /* R G B, 10 bits */
+            std::array<std::uint8_t, 4> srgb; /* B G R A */
+        };
+        const Case cases[] {
+            {{379, 801, 439}, {98, 203, 24, 0xff}},
+            {{234, 520, 809}, {208, 132, 8, 0xff}},
+            {{355, 770, 181}, {0, 195, 8, 0xff}},
+            {{424, 900, 47}, {0, 228, 20, 0xff}},
+            {{872, 956, 323}, {22, 239, 212, 0xff}},
+            {{395, 835, 40}, {0, 211, 24, 0xff}},
+        };
+        for (const auto& item : cases) {
+            show(formatA2,
+                solid(item.p3[0], item.p3[1], item.p3[2],
+                    tenbit::opaqueAlphaBits),
+                displayP3);
+            requireEverywhere(item.srgb,
+                    "a scaled Display P3 frame of ten bits was not mapped "
+                    "and rounded once");
+        }
+        require(display.statistics().convertedFrames >= 6,
+                "a converted scaled 10-bit frame was not counted");
+        require(display.guestScanoutChanged(64, 64),
+                "the display refused its own mode");
+    }
+}
+
 void verifyDisplayP3IsConverted(VncDisplay& display)
 {
     @autoreleasepool {

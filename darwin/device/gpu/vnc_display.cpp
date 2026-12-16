@@ -406,9 +406,13 @@ void VncDisplay::update(
          * scales a native scanout. */
         if (!stagingImage_ || stagingImage_->width() != mode.width ||
             stagingImage_->height() != mode.height) {
+            /* It keeps the ten bits of a frame that has them, as the glass's
+             * framebuffer does: the staged texture is then sampled and
+             * rounded once, the way a native texture is, and a Display P3
+             * frame is mapped from its 10-bit codes. */
             stagingImage_.reset();
-            stagingImage_ =
-                std::make_unique<ScanoutFramebuffer>(mode.width, mode.height);
+            stagingImage_ = std::make_unique<ScanoutFramebuffer>(
+                mode.width, mode.height, FramebufferStorage::lazy, true);
         }
         const auto staged = stagingImage_->update(
             source,
@@ -433,7 +437,8 @@ void VncDisplay::update(
                 .y = staged.y,
                 .width = staged.width,
                 .height = staged.height,
-            });
+            },
+            stagingImage_->depth() == FrameDepth::ten);
         if (!scanout) {
             reportStagingFailure();
             return;
