@@ -9,8 +9,6 @@ in every entry layout aapt2 writes: 32-bit, 16-bit and sparse offsets, and compa
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import io
 import struct
 import zipfile

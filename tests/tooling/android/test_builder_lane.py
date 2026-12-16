@@ -30,7 +30,6 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from arsc_fixture import Entry, apk as resource_apk, resource_table
 from erofs_fixture import synthetic_erofs_image
 
 
@@ -2695,7 +2694,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         # Setup Wizard make it: German, and English, which every table has.
         language_table = root / "kernel/GuestLanguageTable.swift"
         language_table.write_text(
-            tool.guest_language_table.swift_source([("de", ["DE"]), ("en", ["US"])])
+            tool.language_table_tool().swift_source([("de", ["DE"]), ("en", ["US"])])
         )
         kernel_options = [
             "--kernel-elf",
@@ -4073,6 +4072,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 # The framework and the Setup Wizard the table of languages is made from: both
                 # translate German, the wizard has other strings in French, and the framework's
                 # list holds English, German and French.
+                from arsc_fixture import Entry, resource_table
+                from arsc_fixture import apk as resource_apk
+
                 german, french, default = ("de", "", ""), ("fr", "", ""), ("", "", "")
                 language_framework = resource_apk(
                     members={"AndroidManifest.xml": release_manifest},

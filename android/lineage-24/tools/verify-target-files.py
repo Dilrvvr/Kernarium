@@ -28,7 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import android_image  # noqa: E402
 import camera_layouts  # noqa: E402
 import default_wallpaper  # noqa: E402
-import guest_language_table  # noqa: E402
 from release_common import (  # noqa: E402
     BUILD_VARIANTS,
     OTA_CERTIFICATE_ARCHIVES,
@@ -2266,28 +2265,34 @@ def check_accessibility(infos: dict[str, zipfile.ZipInfo]) -> None:
 
 
 FRAMEWORK_RES_APK = "SYSTEM/framework/framework-res.apk"
-GUEST_LANGUAGE_TABLE = guest_language_table.REPOSITORY / guest_language_table.TABLE_FILE
+
+
+def language_table_tool():
+    """The generator of the host's language table, which sits beside this script."""
+    import guest_language_table
+
+    return guest_language_table
 
 
 def check_guest_language_table(
-    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo], tracked: Path
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo], tracked: Path | None
 ) -> None:
     """The table of languages a new guest can start in (Andarium's GuestLanguageTable.swift) is
     this release's: the languages its framework and Setup Wizard are translated in."""
+    generator = language_table_tool()
+    tracked = tracked or generator.REPOSITORY / generator.TABLE_FILE
     tables = []
     for member in (FRAMEWORK_RES_APK, SETUP_WIZARD_APK):
         info = infos.get(member)
         if info is None:
             fail(f"{member} is missing")
         tables.append(
-            guest_language_table.resource_table(
-                io.BytesIO(read_small(archive, info, STATISTICS_APK_LIMIT))
-            )
+            generator.resource_table(io.BytesIO(read_small(archive, info, STATISTICS_APK_LIMIT)))
         )
     try:
-        text = guest_language_table.swift_source(guest_language_table.rows(*tables))
+        text = generator.swift_source(generator.rows(*tables))
         current = tracked.read_text(encoding="utf-8")
-    except (guest_language_table.TableError, OSError, UnicodeError) as error:
+    except (generator.TableError, OSError, UnicodeError) as error:
         fail(f"the table of languages cannot be checked against the release: {error}")
     if current != text:
         fail(
@@ -10615,8 +10620,7 @@ def main() -> None:
     parser.add_argument(
         "--guest-language-table",
         type=Path,
-        default=GUEST_LANGUAGE_TABLE,
-        help="the tracked table of the languages a new guest can start in",
+        help="the tracked table of the languages a new guest can start in (default: Andarium's)",
     )
     args = parser.parse_args()
     build_variant = args.build_variant or configured_build_variant(
