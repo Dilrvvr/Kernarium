@@ -82,6 +82,26 @@ final class FollowerSleepGate: Sendable {
     }
 }
 
+/// Sleeps on a clock the test moves: a sleep ends when the clock has moved by what it asked for.
+final class FollowerClock: Sendable {
+    private struct State {
+        var now = Duration.zero
+        var requested: [Duration] = []
+    }
+
+    private let state = Mutex(State())
+    var requested: [Duration] { state.withLock { $0.requested } }
+    func advance(_ duration: Duration) { state.withLock { $0.now += duration } }
+
+    func sleep(_ duration: Duration) async throws {
+        let end = state.withLock { state -> Duration in
+            state.requested.append(duration)
+            return state.now + duration
+        }
+        while state.withLock({ $0.now }) < end { try await Task.sleep(for: .milliseconds(2)) }
+    }
+}
+
 @MainActor
 final class FollowerRig {
     let synth: VoiceOverSynthesizer
@@ -93,7 +113,7 @@ final class FollowerRig {
 
     init(
         chosen: String, timeout: Duration = .seconds(3), gate: FollowerSleepGate? = nil,
-        retryDelay: Duration = .seconds(60),
+        clock: FollowerClock? = nil, retryDelay: Duration = .seconds(60), active: Bool = true,
         matches: (@Sendable ([Float], [Float]) -> Bool)? = nil
     ) {
         synth = VoiceOverSynthesizer(chosen: chosen)
@@ -103,7 +123,9 @@ final class FollowerRig {
                 return synth
             }, voiceOverRunning: { [weak self] in self?.running ?? false },
             phoneLanguage: { [weak self] in self?.phoneLanguage ?? "" },
-            sleep: { [gate] in try await gate?.sleep($0) }, renderTimeout: timeout, retryDelay: retryDelay,
+            sleep: { [gate, clock] in
+                if let clock { try await clock.sleep($0) } else { try await gate?.sleep($0) }
+            }, renderTimeout: timeout, retryDelay: retryDelay, appActive: { active },
             utterance: VoiceOverSynthesizer.utterance)
         if let matches { environment.matches = matches }
         follower = SpeechVoiceFollower(environment: environment)
@@ -393,6 +415,123 @@ struct SpeechVoiceFollowerTests {
         rig.follower.invalidate()
         try await until { rig.follower.found == "zed" }
         #expect(rig.made == SpeechVoiceFollower.attempts + 1)
+    }
+
+    /// The guest speaks for a moment and goes quiet again, and the quiet time of the idle bridge runs out.
+    private func shortSpeech(_ rig: FollowerRig, _ clock: FollowerClock) async throws {
+        let before = clock.requested.count
+        rig.follower.setIdle(false)
+        rig.follower.setIdle(true)
+        try await until { clock.requested.count == before + 1 }
+        #expect(clock.requested.last == .seconds(2))
+        clock.advance(.seconds(2))
+        try await Task.sleep(for: .milliseconds(20))
+    }
+
+    @Test func aFailedSearchWaitsItsFullRetryDelayWhateverSpeechComesBetweenAndOnlyRealTriesCount() async throws {
+        let clock = FollowerClock()
+        let rig = FollowerRig(chosen: "zed", timeout: .milliseconds(200), clock: clock)
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { clock.requested == [.seconds(2)] }
+        clock.advance(.seconds(2))
+        // The first try renders nothing and fails, at 2 s on the clock: the next may begin at 62 s.
+        try await until { clock.requested.contains(.seconds(60)) }
+        #expect(rig.synth.writes.count == 1 && rig.synth.stops == 1)
+        // Speech comes and goes every few seconds, and the quiet time runs out each time: no try begins.
+        for _ in 0..<5 { try await shortSpeech(rig, clock) }
+        clock.advance(.seconds(49))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(rig.synth.writes.count == 1 && !rig.follower.scanning)
+        // At 62 s the delay is over and the bridge has been idle, so the second try begins at once.
+        clock.advance(.seconds(1))
+        try await until { rig.synth.writes.count == 2 }
+        // Speech interrupts that try: it is not a failure. The retry delay of the first failure is over, so the
+        // quiet time alone decides when the next try begins.
+        rig.follower.setIdle(false)
+        #expect(!rig.follower.scanning && rig.synth.stops == 2)
+        rig.follower.setIdle(true)
+        try await until { clock.requested.filter { $0 == .seconds(2) }.count == 8 }
+        clock.advance(.seconds(2))
+        // That third write fails for real (the second failure), and the delay starts over.
+        try await until { rig.synth.writes.count == 3 && clock.requested.filter { $0 == .seconds(60) }.count == 2 }
+        for _ in 0..<5 { try await shortSpeech(rig, clock) }
+        #expect(rig.synth.writes.count == 3)
+        clock.advance(.seconds(60))
+        try await until { rig.follower.settled }
+        // The fourth write is the third real failure, and the system's voice stands from then on.
+        #expect(rig.synth.writes.count == 4 && rig.follower.found == nil && rig.changes.isEmpty)
+        clock.advance(.seconds(1000))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.synth.writes.count == 4)
+    }
+
+    @Test func aTryBeginsAtTheLaterOfTheRetryDelayAndTheQuietWhile() async throws {
+        let clock = FollowerClock()
+        let rig = FollowerRig(chosen: "zed", timeout: .milliseconds(200), clock: clock)
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { clock.requested == [.seconds(2)] }
+        clock.advance(.seconds(2))
+        try await until { clock.requested.contains(.seconds(60)) }
+        // Speech goes on until the retry delay is nearly over.
+        clock.advance(.seconds(59))
+        rig.follower.setIdle(false)
+        clock.advance(.seconds(1))
+        try await Task.sleep(for: .milliseconds(30))
+        // The delay is over (62 s) while the bridge is not idle: nothing begins, and the quiet time starts when
+        // the bridge is idle again, at 62 s.
+        #expect(rig.synth.writes.count == 1)
+        let quiet = clock.requested.filter { $0 == .seconds(2) }.count
+        rig.follower.setIdle(true)
+        try await until { clock.requested.filter { $0 == .seconds(2) }.count == quiet + 1 }
+        clock.advance(.seconds(1))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(rig.synth.writes.count == 1)
+        clock.advance(.seconds(1))
+        try await until { rig.synth.writes.count == 2 }
+    }
+
+    @Test func nothingIsSearchedForOrPublishedWhileTheAppIsNotActiveAndTheSearchBeginsAgainWhenItIs() async throws {
+        let rig = FollowerRig(chosen: "zed", active: false)
+        rig.start(inventory)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.synth.writes.isEmpty && !rig.follower.scanning && !rig.follower.settled && rig.changes.isEmpty)
+        rig.follower.setActive(true)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
+        // A choice that was found stays while the app is away, and a change that could affect it withdraws it
+        // without a search.
+        rig.follower.setActive(false)
+        #expect(rig.follower.found == "zed")
+        let renders = rig.synth.writes.count
+        rig.follower.invalidate()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.follower.found == nil && rig.synth.writes.count == renders && !rig.follower.scanning)
+        rig.follower.setActive(true)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.synth.writes.count == 2 * renders)
+    }
+
+    @Test func aSearchThatRunsWhenTheAppResignsEndsWithoutPublishingAndBeginsAgainOnActivation() async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { rig.synth.writes.count == 1 }
+        let stale = rig.synth.held[0]
+        rig.follower.setActive(false)
+        #expect(rig.synth.stops == 1 && !rig.follower.scanning && !rig.follower.settled)
+        // The render that was stopped delivers late, and the search that it belonged to is over.
+        stale(VoiceOverSynthesizer.buffer(frames: 1_500, seed: 5, scale: 0.7))
+        stale(VoiceOverSynthesizer.buffer(frames: 0, seed: 0))
+        rig.synth.hold = false
+        rig.follower.setIdle(false)
+        rig.follower.setIdle(true)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.synth.writes.count == 1 && rig.follower.found == nil && rig.changes.isEmpty)
+        rig.follower.setActive(true)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
     }
 
     @Test func withoutInstalledVoicesThereIsNothingToSearch() async throws {

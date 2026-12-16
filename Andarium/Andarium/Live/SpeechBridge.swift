@@ -131,7 +131,16 @@ final class SpeechBridge {
                     forName: UIApplication.didBecomeActiveNotification,
                     object: nil, queue: .main
                 ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.follower?.invalidate() }
+                    MainActor.assumeIsolated {
+                        self?.follower?.setActive(true)
+                        self?.follower?.invalidate()
+                    }
+                },
+                center.addObserver(
+                    forName: UIApplication.willResignActiveNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.follower?.setActive(false) }
                 },
             ]
         }

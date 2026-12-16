@@ -387,6 +387,36 @@ final class SpeechBridgeTests {
         #expect(run.made == 1 && !run.synth.writes.isEmpty)
     }
 
+    @Test func theSearchForTheVoiceWaitsWhileTheAppIsNotActiveAndEndsWhenItResigns() async throws {
+        let run = FollowRun()
+        run.bridge.setAskable(true)
+        run.bridge.guestWillStart()
+        defer { run.bridge.end() }
+        // The app resigns before the engine pairs: nothing is searched for, whatever else happens.
+        run.notifications.post(name: UIApplication.willResignActiveNotification, object: nil)
+        let peer = try await connect(run.guest)
+        _ = try await pair(peer)
+        run.notifications.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(run.synth.writes.isEmpty && run.work.voices.followed == nil)
+        // It begins when the app is active again, and a search that is running when the app resigns stops there.
+        run.synth.hold = true
+        run.notifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await until { run.synth.writes.count == 1 }
+        let stops = run.synth.stops
+        run.notifications.post(name: UIApplication.willResignActiveNotification, object: nil)
+        #expect(run.synth.stops > stops)
+        run.synth.hold = false
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(run.synth.writes.count == 1 && run.work.voices.followed == nil)
+        run.notifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await until { run.work.voices.followed == "limu" }
+        // A choice that was found stays while the app is away.
+        run.notifications.post(name: UIApplication.willResignActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(run.work.voices.followed == "limu")
+    }
+
     @Test func aNewBridgeOnTheSameResourcesStartsWithoutTheVoiceTheLastOneFound() async throws {
         let first = FollowRun()
         first.bridge.setAskable(true)

@@ -13,14 +13,17 @@ import UIKit
 /// voice of the phone's language whose plain render has the same waveform up to the level VoiceOver's volume sets.
 /// Detection renders into buffers on a synthesizer of its own and never plays.
 ///
-/// It runs only while the bridge is idle: Android's speech engine has paired and nothing is being rendered for it.
-/// Whatever starts speech stops it, and it starts again after a quiet while. The waveforms are compared off the
-/// main actor. A search that fails stops and forgets its synthesizer, tries again after a minute and gives up after
-/// three failures; a memory warning and a release of the renderer do the same to a search that is running.
+/// It runs only while the app is active and the bridge is idle: Android's speech engine has paired and nothing is
+/// being rendered for it. Whatever starts speech, or takes the app out of the foreground, stops it, and it starts
+/// again after a quiet while. The waveforms are compared off the main actor. A search that fails stops and forgets
+/// its synthesizer and may try again no sooner than a minute after the failure, whatever speech comes between, and
+/// it gives up after three failures; a memory warning and a release of the renderer stop and forget a search that is
+/// running.
 ///
 /// The result lives in memory only, and it stands only as long as nothing could have changed it: a change of
 /// VoiceOver, the app returning to the foreground, new voices or a closed connection withdraw it at once, and
-/// the next search finds it again. With VoiceOver off, no match, an ambiguous match or an error, nothing is followed.
+/// the next search finds it again. A choice already found stays while the app is away. With VoiceOver off, no
+/// match, an ambiguous match or an error, nothing is followed.
 @MainActor
 final class SpeechVoiceFollower {
     struct Environment {
@@ -31,8 +34,11 @@ final class SpeechVoiceFollower {
         var renderTimeout: Duration = .seconds(3)
         /// How long the bridge stays idle before a search begins.
         var quiet: Duration = .seconds(2)
-        /// How long a failed search waits before it tries again.
+        /// How long after a failed search the next try may begin. It runs beside the quiet time, and a try begins
+        /// when both have run out.
         var retryDelay: Duration = .seconds(60)
+        /// Whether the app is in front, as it is when the follower is made.
+        var appActive: @MainActor () -> Bool = { true }
         var utterance: @MainActor (_ identifier: String, _ assistive: Bool) -> AVSpeechUtterance? = {
             SpeechVoiceFollower.utterance(for: $0, assistive: $1)
         }
@@ -43,7 +49,8 @@ final class SpeechVoiceFollower {
             makeSynthesizer: { SpeechRenderer.makeDefaultSynthesizer() },
             voiceOverRunning: { UIAccessibility.isVoiceOverRunning },
             phoneLanguage: { AVSpeechSynthesisVoice.currentLanguageCode() },
-            sleep: { try await Task.sleep(for: $0) })
+            sleep: { try await Task.sleep(for: $0) },
+            appActive: { UIApplication.shared.applicationState == .active })
     }
 
     struct Plan: Equatable {
@@ -70,16 +77,26 @@ final class SpeechVoiceFollower {
     private var knownVoices: Set<String>?
     private var generation = 0
     private var capture: Capture?
+    /// The quiet time of an idle bridge, which a request for speech or the end of activity cancels.
     private var waiting: Task<Void, Never>?
+    private var quietPassed = false
+    /// The time after a failed search before the next try, which only a change of the choice's inputs or the end of
+    /// the follower cancels: speech between two tries does not.
+    private var holding: Task<Void, Never>?
+    private var holdingEpoch = 0
     private var failures = 0
     private var idle = false
+    private var active: Bool
     private(set) var found: String?
     private(set) var scanning = false
     /// The search for the current voices and VoiceOver state ran to its end, or gave up.
     private(set) var settled = false
     var onChange: (@MainActor (String?) -> Void)?
 
-    init(environment: Environment) { self.environment = environment }
+    init(environment: Environment) {
+        self.environment = environment
+        active = environment.appActive()
+    }
 
     /// The installed voices, which the search is over. A different set of them is a new search.
     func update(voices: [SpeechVoice]) {
@@ -94,6 +111,7 @@ final class SpeechVoiceFollower {
     /// search runs again as soon as the bridge is idle.
     func invalidate() {
         interrupt()
+        endHold()
         failures = 0
         settled = false
         publish(nil)
@@ -108,6 +126,13 @@ final class SpeechVoiceFollower {
         evaluate()
     }
 
+    /// Whether the app is in front. Nothing is searched for while it is not: a search that runs ends, and none
+    /// begins until the app is active again.
+    func setActive(_ active: Bool) {
+        self.active = active
+        evaluate()
+    }
+
     /// Stops a search and forgets its synthesizer, as a memory warning and the release of the renderer do. A
     /// search that was running starts again when the bridge has been idle for a while.
     func drop() {
@@ -117,6 +142,7 @@ final class SpeechVoiceFollower {
 
     func stop() {
         idle = false
+        endHold()
         drop()
     }
 
@@ -200,26 +226,46 @@ final class SpeechVoiceFollower {
     }
 
     private func evaluate() {
-        guard idle else {
+        guard idle, active else {
             interrupt()
             return
         }
-        guard !settled, !scanning, waiting == nil else { return }
-        wait(environment.quiet)
+        guard !settled, !scanning, waiting == nil, !quietPassed else { return }
+        wait()
     }
 
-    private func wait(_ delay: Duration) {
+    private func wait() {
         let mine = generation
-        waiting = Task { [weak self, sleep = environment.sleep] in
+        waiting = Task { [weak self, sleep = environment.sleep, delay = environment.quiet] in
             do { try await sleep(delay) } catch { return }
             guard let self, !Task.isCancelled, mine == self.generation else { return }
             waiting = nil
+            quietPassed = true
             begin()
         }
     }
 
+    /// A failed search holds the next try back for `retryDelay`, on a timer of its own.
+    private func hold() {
+        endHold()
+        let mine = holdingEpoch
+        holding = Task { [weak self, sleep = environment.sleep, delay = environment.retryDelay] in
+            do { try await sleep(delay) } catch { return }
+            guard let self, !Task.isCancelled, mine == self.holdingEpoch else { return }
+            holding = nil
+            begin()
+            evaluate()
+        }
+    }
+
+    private func endHold() {
+        holdingEpoch += 1
+        holding?.cancel()
+        holding = nil
+    }
+
     private func begin() {
-        guard idle, !settled, !scanning else { return }
+        guard idle, active, quietPassed, holding == nil, !settled, !scanning else { return }
         guard let plan = currentPlan() else {
             settled = true
             publish(nil)
@@ -234,6 +280,7 @@ final class SpeechVoiceFollower {
     private func interrupt() {
         generation += 1
         scanning = false
+        quietPassed = false
         waiting?.cancel()
         waiting = nil
         if let capture {
@@ -264,7 +311,8 @@ final class SpeechVoiceFollower {
     }
 
     /// A render that never ends, fails or names a voice that is gone leaves the system's choice, stops the
-    /// synthesizer and forgets it, and tries again later, up to `attempts` times.
+    /// synthesizer and forgets it, and tries again later, up to `attempts` times. Only a render that was not
+    /// interrupted counts as a try.
     private func failed(generation mine: Int) {
         guard mine == generation else { return }
         interrupt()
@@ -275,7 +323,8 @@ final class SpeechVoiceFollower {
             settled = true
             publish(nil)
         } else {
-            wait(environment.retryDelay)
+            hold()
+            evaluate()
         }
     }
 
