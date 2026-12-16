@@ -493,8 +493,10 @@ struct CameraState {
     std::uint32_t seenFocusSerial {};
     std::uint32_t seenDistanceSerial {};
     std::uint32_t seenStopSerial {};
-    // The frames made since the torch was asked for (zero while it is not).
+    // The frames made since the torch was asked for (zero while it is not), and the frames that still show it lit after
+    // it was asked out.
     std::uint32_t torchFrames {};
+    std::uint32_t torchOutLeft {};
     // Where the lens is, in dioptres; the chart is at 1.
     float lens {1.0f};
     std::map<std::pair<std::uint32_t, std::uint32_t>, Picture> bases;
@@ -994,11 +996,21 @@ private:
             start = state.video->startNanoseconds;
             auto outcome = this->outcome(camera, state.video->frameRate);
             outcome.scene.counter = ++state.video->counter;
-            // A torch that is asked for is lit once it has ramped up, and says so in the frames it lights.
-            if (state.settings.torch && core_.profile_.cameras[camera].torch)
+            // A torch that is asked for is lit once it has ramped up, and says so in the frames it lights; one that is
+            // asked out ramps down: its last frames still show it. A torch that cannot be lit stays out.
+            if (core_.profile_.cameras[camera].torch && core_.options_.torchUnavailable) {
+                outcome.exposure.torchUnavailable = true;
+                state.torchFrames = state.torchOutLeft = 0;
+            } else if (state.settings.torch && core_.profile_.cameras[camera].torch) {
                 outcome.exposure.flashFired = state.torchFrames++ >= core_.options_.torchRampFrames;
-            else
+                state.torchOutLeft = outcome.exposure.flashFired ? core_.options_.torchOutFrames : 0;
+            } else {
                 state.torchFrames = 0;
+                if (state.torchOutLeft > 0) {
+                    outcome.exposure.flashFired = true;
+                    --state.torchOutLeft;
+                }
+            }
             // A frame lasts as long as its exposure: a longer one delays the next (the timer has scheduled
             // the next one a period after this one).
             const auto period = 1'000'000'000ull / state.video->frameRate;
@@ -1049,7 +1061,9 @@ private:
             auto& state = cameras_[camera];
             auto outcome = this->outcome(camera, 0);
             outcome.scene.counter = ++state.stillCounter;
-            outcome.exposure.flashFired = request.flash == CameraFlashMode::on && info.flash;
+            // A torch that is lit lights the still as much as the flash does.
+            outcome.exposure.flashFired = (request.flash == CameraFlashMode::on && info.flash) ||
+                (state.settings.torch && info.torch && !core_.options_.torchUnavailable && state.torchFrames >= core_.options_.torchRampFrames);
             outcome.exposure.focalLengthMillimetres = core_.options_.stillFocalLengthMillimetres;
             result.exposure = outcome.exposure;
             if (request.jpegWidth != 0) {

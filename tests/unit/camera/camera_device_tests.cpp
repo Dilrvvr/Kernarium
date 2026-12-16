@@ -139,6 +139,9 @@ struct RigOptions {
     std::optional<uml::platform::CameraStillSize> rawStillSize;
     /* The frames a torch the guest asks for takes to be lit (`SyntheticCameraOptions`). */
     std::uint32_t torchRampFrames {};
+    /* The frames that still show the torch lit after it is asked out, and whether it cannot be lit at all (`SyntheticCameraOptions`). */
+    std::uint32_t torchOutFrames {};
+    bool torchUnavailable {};
     /* The focal length a still of the platform reports (`SyntheticCameraOptions`). */
     float stillFocalLengthMillimetres {};
     /* How much older than the time the synthetic camera hands a frame over its timestamp is (`SyntheticCameraOptions`). */
@@ -328,6 +331,8 @@ struct Rig final {
         synthetic.manualClock = true;
         synthetic.latencyMilliseconds = rigOptions.latencyMilliseconds;
         synthetic.torchRampFrames = rigOptions.torchRampFrames;
+        synthetic.torchOutFrames = rigOptions.torchOutFrames;
+        synthetic.torchUnavailable = rigOptions.torchUnavailable;
         synthetic.stillFocalLengthMillimetres = rigOptions.stillFocalLengthMillimetres;
         synthetic.authorized = rigOptions.authorized;
         synthetic.frontPresentedAt90 = rigOptions.frontPresentedAt90;
@@ -2202,17 +2207,18 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
 }
 
 /* Android's FLASH_STATE of a frame: ready while the torch is out, partial while the torch the guest asked for is not lit yet
- * (iOS lights it after the request, and ramps it), and fired once a frame shows it lit. A camera with no flash is
- * unavailable. */
+ * (iOS lights it after the request, and ramps it) and while the one it asked out is still going out (a flash that is turned
+ * off says ready or partial, never fired), and fired once a frame shows it lit. A camera with no flash is unavailable. */
 void testAFrameSaysWhetherTheTorchIsFired()
 {
     constexpr std::uint32_t ready = 2, fired = 3, partial = 4;
     RigOptions options;
     options.torchRampFrames = 2;
+    options.torchOutFrames = 2;
     Rig rig(options);
-    videoStream(rig, 1, 0, 640, 480, 8);
+    videoStream(rig, 1, 0, 640, 480, 12);
     rig.create(2, 0, metaKind);
-    for (std::uint32_t resource = 1; resource <= 8; ++resource) rig.attach(2, resource, metaSize);
+    for (std::uint32_t resource = 1; resource <= 12; ++resource) rig.attach(2, resource, metaSize);
     std::uint32_t next = 1;
     const auto state = [&] {
         rig.queue(1, next);
@@ -2226,7 +2232,8 @@ void testAFrameSaysWhetherTheTorchIsFired()
     require(state() == partial && state() == partial, "a torch that is asked for and not lit is partial");
     require(state() == fired && state() == fired, "and fired once the frames show it lit");
     rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_NONE, {}}});
-    require(state() == ready, "ready again when it goes out");
+    require(state() == partial && state() == partial, "a torch asked out whose frames still show it lit is partial, not fired");
+    require(state() == ready && state() == ready, "ready again once it is out");
 
     // The front camera has no flash.
     Rig front;
@@ -2238,6 +2245,63 @@ void testAFrameSaysWhetherTheTorchIsFired()
     front.camera->pump(1, 1);
     front.step();
     require(metaOf(front, 2, 1).flash_state == 0, "a camera with no flash has none");
+}
+
+/* A torch the system does not let be lit (a hot device) is not on its way when the guest asks for it: the frames say ready, not
+ * partial for good. */
+void testATorchTheSystemRefusesIsNotWaitedFor()
+{
+    constexpr std::uint32_t ready = 2;
+    RigOptions options;
+    options.torchUnavailable = true;
+    Rig rig(options);
+    videoStream(rig, 1, 0, 640, 480, 8);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 8; ++resource) rig.attach(2, resource, metaSize);
+    std::uint32_t next = 1;
+    const auto state = [&] {
+        rig.queue(1, next);
+        rig.queue(2, next);
+        rig.camera->pump(0, 1);
+        rig.step();
+        return metaOf(rig, 2, next++).flash_state;
+    };
+    require(state() == ready, "ready before the torch is asked for");
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_TORCH, {}}});
+    for (int frame = 0; frame < 4; ++frame) require(state() == ready, "a torch that cannot be lit is not waited for");
+}
+
+/* A photo taken with the torch lit is fired, as the video frames of that torch are: the photo's metadata says its flash did not
+ * fire, the torch lit it. */
+void testAStillTakenWithTheTorchLitIsFired()
+{
+    constexpr std::uint32_t fired = 3;
+    Rig rig;
+    rig.create(1, 0, stillKind);
+    require(Rig::type(rig.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 1008, 756)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    const auto bufferSize = rig.params(1).plane_formats[0].plane_size;
+    rig.create(2, 0, metaKind);
+    rig.attach(1, 1, bufferSize);
+    rig.attach(1, 2, bufferSize);
+    rig.attach(2, 1, metaSize);
+    rig.attach(2, 2, metaSize);
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_TORCH, {}}});
+    rig.queue(2, 1);
+    rig.queue(1, 1, 7);
+    rig.camera->pump(0, 0);
+    rig.step();
+    require(metaOf(rig, 2, 1).flags == VIRTIO_VIDEO_CAMERA_FRAME_F_STILL && metaOf(rig, 2, 1).flash_state == fired,
+            "a still with the torch lit is fired");
+
+    // The same for a still the flash lights, with the torch out.
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_NONE, {}}});
+    rig.setOk(1, {{VIRTIO_VIDEO_CAMERA_CID_STILL_FLASH, 2, {}}});
+    rig.queue(2, 2);
+    rig.queue(1, 2, 8);
+    rig.camera->pump(0, 0);
+    rig.step();
+    require(metaOf(rig, 2, 2).flags == VIRTIO_VIDEO_CAMERA_FRAME_F_STILL && metaOf(rig, 2, 2).flash_state == fired,
+            "and a still the flash lit is fired");
 }
 
 /* The guest takes its own time of the hand-over less a picture's age: a stand-in is taken as it is handed over, and a real
@@ -2255,6 +2319,8 @@ void testThePicturesOfACameraAreNeverStampedBackwards()
     require(rig.waitFor([&] { return rig.done(standIn); }) && rig.result(standIn).base.flags == (blackFlag | resumingFlag),
             "a stand-in after the bound");
     require(rig.result(standIn).base.timestamp == 0, "a stand-in is taken as it is handed over");
+    // The guest's stamp of a picture is the time it was handed over less the age the device states.
+    const auto standInStamp = rig.camera->now() - rig.result(standIn).base.timestamp;
     const auto real = rig.queue(1, 2);
     const auto record = rig.queue(2, 1);
     rig.camera->pump(0, 1);
@@ -2262,7 +2328,8 @@ void testThePicturesOfACameraAreNeverStampedBackwards()
     require(rig.done(real) && rig.result(real).base.flags == 0, "then a real frame");
     // The frame was taken 40 ms before it was handed over, which is before the stand-in was: it is stamped just after it.
     const auto age = rig.result(real).base.timestamp;
-    require(age < 40'000'000, "never earlier than the stand-in the guest has had");
+    const auto realStamp = rig.camera->now() - age;
+    require(realStamp > standInStamp, "never at or before the stand-in the guest has had");
     require(rig.done(record) && rig.result(record).base.timestamp <= age + 1, "and its record is stamped with it");
     // Later frames keep their own stamps.
     const auto next = rig.queue(1, 3);
@@ -4635,6 +4702,8 @@ int main()
     testLiveNeverReportsBlockedUse();
     testInterruption();
     testACaptureThatOnlyStartsGivesNoStandInPicture();
+    testATorchTheSystemRefusesIsNotWaitedFor();
+    testAStillTakenWithTheTorchLitIsFired();
     testThePicturesOfACameraAreNeverStampedBackwards();
     testTheApplicationLeavingTheForegroundEndsTheVideoOfACamera();
     testTheLossDoesNotDependOnTheStabilization();

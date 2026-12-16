@@ -118,16 +118,31 @@ std::vector<VideoMode> videoModes(const CameraInfo& info, const CameraTierLimits
 /* A camera's photos are limited (limitedStillFormats, the tier's cap) while its sensor lists its full-resolution pixel
  * array. The guest takes the pixel array for the array its field of view and its largest photo are stated in unless the
  * camera has a Bayer still, whose own size is that array, so the two must agree: the array is scaled, in its own shape,
- * to the area of the largest photo offered. The field of view is unchanged (the focal length follows the sensor's size). */
+ * to the area of the largest photo offered, and not below the width or the height of any photo (a 16:9 photo on a 4:3
+ * sensor is wider than the area alone leaves), in whole even numbers. The field of view is unchanged (the focal length
+ * follows the sensor's size). */
 void fitPixelArrayToPhotos(CameraInfo& info, const std::vector<uml::platform::CameraStillSize>& photos)
 {
     std::uint64_t largest = 0;
-    for (const auto& size : photos) largest = std::max(largest, std::uint64_t(size.width) * size.height);
+    std::uint32_t widest = 0, tallest = 0;
+    for (const auto& size : photos) {
+        largest = std::max(largest, std::uint64_t(size.width) * size.height);
+        widest = std::max(widest, size.width);
+        tallest = std::max(tallest, size.height);
+    }
     const std::uint64_t array = std::uint64_t(info.pixelArrayWidth) * info.pixelArrayHeight;
     if (largest == 0 || array <= largest) return;
-    const double scale = std::sqrt(double(largest) / double(array));
-    info.pixelArrayWidth = std::max<std::uint32_t>(1, std::uint32_t(std::lround(info.pixelArrayWidth * scale)));
-    info.pixelArrayHeight = std::max<std::uint32_t>(1, std::uint32_t(std::lround(info.pixelArrayHeight * scale)));
+    const double width = info.pixelArrayWidth, height = info.pixelArrayHeight;
+    const double scale = std::max({std::sqrt(double(largest) / double(array)), widest / width, tallest / height});
+    if (scale >= 1.0) return;
+    // Rounded up to an even number, a hair under the product so that a scale that is exact in theory is not taken up by the
+    // error of the division.
+    const auto evenCeiling = [&](double size) {
+        const auto whole = std::uint32_t(std::max(1.0, std::ceil(size * scale - 1e-6)));
+        return (whole + 1) & ~std::uint32_t(1);
+    };
+    info.pixelArrayWidth = std::min(info.pixelArrayWidth, evenCeiling(width));
+    info.pixelArrayHeight = std::min(info.pixelArrayHeight, evenCeiling(height));
 }
 
 void fillWire(CameraDescription& camera)

@@ -57,6 +57,10 @@ struct SyntheticCameraOptions {
     // The frames of a video that go by after the torch is asked for before it is lit (a real torch ramps up): they are
     // not reported fired.
     std::uint32_t torchRampFrames {};
+    // The frames that still show the torch lit after it is asked out (a real torch ramps down).
+    std::uint32_t torchOutFrames {};
+    // The torch cannot be lit (a hot device refuses it): asking for it leaves it out and the frames say so.
+    bool torchUnavailable {};
     // The focal length a still reports in its exposure, as a platform's own JPEG does (iOS says a front camera's
     // physical 3.0 mm). Zero: none.
     float stillFocalLengthMillimetres {};

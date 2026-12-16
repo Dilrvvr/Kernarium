@@ -1125,6 +1125,26 @@ void testThePixelArrayOfACameraWithoutABayerStillAgreesWithItsPhotos()
     require(calibrated.size() == 1 && calibrated[0].raw() && calibrated[0].wire.pixel_array_width == 8064 &&
                 calibrated[0].wire.pixel_array_height == 6048,
             "with RAW advertised, the sensor's array is left as it is (the still's own size states it)");
+
+    // The array covers every photo in both directions: a 16:9 photo on a 4:3 sensor is wider than the area alone leaves,
+    // and the array is a whole even number each way.
+    CameraInfo wide = tabletCamera();
+    wide.identifier = "plain-wide";
+    wide.position = CameraPosition::front;
+    wide.captureFormats.clear();
+    wide.stillSizes = {{4032, 3024}, {2304, 1296}};
+    wide.pixelArrayWidth = 4032;
+    wide.pixelArrayHeight = 3024;
+    const auto wideFront = arrangeCameras(std::vector<CameraInfo> {wide}, {}, "plain", CalibrationStore(), {});
+    require(wideFront.size() == 1 && wideFront[0].jpegSizes == std::vector<CameraStillSize>({{2304, 1296}}),
+            "a front camera whose largest photo is 16:9");
+    require(wideFront[0].wire.pixel_array_width == 2304 && wideFront[0].wire.pixel_array_height == 1728,
+            "is stated an array as wide as the photo, in the sensor's own shape");
+    for (const auto& camera : {wideFront[0], plainFront[0], uncalibrated[0]})
+        for (const auto& photo : camera.jpegSizes)
+            require(camera.wire.pixel_array_width >= photo.width && camera.wire.pixel_array_height >= photo.height &&
+                        camera.wire.pixel_array_width % 2 == 0 && camera.wire.pixel_array_height % 2 == 0,
+                    "no photo is larger than the array it is taken from, and the array is even");
 }
 
 // Decision 3, concurrency is unchanged from before the limit. Whether a camera keeps it is decided on the formats as

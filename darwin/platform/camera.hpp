@@ -214,7 +214,10 @@ struct CameraExposure {
     // What the platform measured, where it did (a still's Exif). The device states the camera's own figure, as
     // its characteristics do.
     float focalLengthMillimetres {};
+    // A video frame: the torch is lit in it. A still: the flash fired for it, or the torch was lit.
     bool flashFired {};
+    // The camera's torch cannot be lit now (a hot or low device refuses it): asking for it leaves it out.
+    bool torchUnavailable {};
     // Stills only.
     std::array<float, 3> neutralPoint {};
     std::array<float, 8> noiseProfile {};  // (S, O) per colour channel; zero when unknown

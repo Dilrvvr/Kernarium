@@ -118,6 +118,17 @@ std::uint32_t aeState(CameraControlState state) noexcept
 
 std::uint32_t awbState(CameraControlState state) noexcept { return aeState(state); }
 
+// Android's FLASH_STATE: unavailable (0), ready (2), fired (3), partial (4). A torch the guest has asked for that the frame
+// does not show lit is on its way (iOS lights it after the request, and ramps it): partial. So is a torch the frame shows
+// lit that the guest has asked off: it is on its way out (the states a flash that is turned off may report are ready and
+// partial, never fired). A still that was lit, by the flash or by the torch, is fired.
+std::uint32_t flashStateOf(bool still, bool lit, bool torchAsked, bool hasFlash) noexcept
+{
+    if (lit) return still || torchAsked ? 3 : 4;
+    if (torchAsked) return 4;
+    return hasFlash ? 2 : 0;
+}
+
 std::uint32_t afState(CameraControlState state, bool continuous) noexcept
 {
     switch (state) {
@@ -949,10 +960,10 @@ public:
         // The camera's own focal length, as its characteristics state it: a picture's Exif figure (iOS gives a front
         // camera's physical 3.0 mm where the description's nominal figure gives its field of view) would contradict them.
         meta.focal_length_um = runtime.description.wire.focal_length_um;
-        // Android's FLASH_STATE: unavailable (0), ready (2), fired (3), partial (4). A torch the guest has asked for that the
-        // frame does not show lit is on its way (iOS lights it after the request, and ramps it): partial.
-        const bool torchAsked = runtime.appliedValid && runtime.applied.torch && runtime.description.info.torch;
-        meta.flash_state = exposure.flashFired ? 3 : torchAsked ? 4 : runtime.description.info.flash ? 2 : 0;
+        // A torch the system does not let be lit is not on its way when the guest asks for it.
+        const bool torchAsked = runtime.appliedValid && runtime.applied.torch && runtime.description.info.torch && !exposure.torchUnavailable;
+        meta.flash_state = flashStateOf((flags & VIRTIO_VIDEO_CAMERA_FRAME_F_STILL) != 0, exposure.flashFired, torchAsked,
+                                         runtime.description.info.flash);
         for (std::size_t index = 0; index < 3; ++index) meta.neutral_point_q16[index] = q16(exposure.neutralPoint[index]);
         for (std::size_t index = 0; index < 8; ++index) meta.noise_profile_f32[index] = floatBits(exposure.noiseProfile[index]);
         return meta;
