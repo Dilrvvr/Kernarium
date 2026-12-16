@@ -194,6 +194,17 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
+- **Acceleration structures:** A structure lives in the guest's own buffer
+  memory at the buffer's address, so it costs nothing beyond that buffer; one
+  bound to host-visible memory gets storage of its own, which the pool counts
+  and the driver logs. A device that makes its first structure also holds,
+  counted by the pool, a 4 KiB control block, a 16 KiB address table that
+  doubles as structures are made (a replaced table is kept until the device
+  finishes) and an empty top-level structure, and its first top-level build
+  compiles three small Metal programs. A guest that makes no structure, and a
+  device with the gate closed, hold none of it. Build scratch is the guest's
+  memory, and a top-level structure's scratch also holds its converted
+  instances (72 bytes each).
 - **Idle release:** a Venus context quiet for two idle intervals has the host's
   Vulkan devices release the command storage they keep for reuse; critical
   memory pressure and a pool refusal release it too, beside the OpenGL
@@ -256,17 +267,8 @@ Run-time guarantees of the patched host KosmicKrisp driver
   the CPU never maps, so `vkMapMemory` and host image copies refuse it, and
   host-transfer and linear images use the unified type. Venus then shows the
   guest three types, the device-only one, a device-local one and the
-  host-visible one. An acceleration structure lives in the guest's own buffer
-  memory at the buffer's address, so it costs no memory beyond that buffer;
-  one bound to host-visible memory gets storage of its own, which the pool
-  counts and the driver logs. A device that makes its first structure also
-  holds, counted by the pool, a 4 KiB control block, an address table of
-  16 KiB that doubles as structures are made (a replaced table is kept until
-  the device finishes) and an empty top-level structure, and its first
-  top-level build compiles three small Metal programs; a guest that makes no
-  structure holds none of it. Build scratch is the guest's memory, and a
-  top-level structure's scratch also holds its converted instances (72 bytes
-  each).
+  host-visible one. What the pool counts for it is in the
+  [device memory budget](#device-memory-budget).
 
 ### Apple8 (A15) device behaviour
 
