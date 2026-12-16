@@ -1379,6 +1379,253 @@ void a_frame_on_a_page_end_is_crossed_without_the_helper() {
     }
 }
 
+/* The members of a straddle probe the half of the TLB entry their direction
+ * names. The second page is read-only and its read half is warm, so that a
+ * store that probed the read half would find the page and write it: a run of
+ * loads takes the page through the read half, with no further refill, and a
+ * run of stores faults at its second member, with the first stored. */
+void a_straddle_probes_the_half_of_the_tlb_entry_of_its_direction() {
+    constexpr std::uint64_t boundary = data_base + page;
+    std::vector<std::unique_ptr<JitBacking>> backings;
+    std::vector<std::unique_ptr<GenerationMapping>> mappings;
+    /* The page above the data page, mapped read-only in each machine. */
+    const auto read_only_page = [&](Machine& machine) {
+        auto& backing = backings.emplace_back(std::make_unique<JitBacking>(1));
+        std::vector<std::byte> pattern(page);
+        for (std::size_t index = 0; index < pattern.size(); ++index)
+            pattern[index] = static_cast<std::byte>(index * 5U + 9U);
+        backing->put(0, pattern);
+        mappings.push_back(std::make_unique<GenerationMapping>(
+            machine.generation(), boundary, *backing, 1, PROT_READ, 0, false));
+    };
+    const auto state = [&] {
+        auto cpu = initial_state();
+        cpu.registers[1] = data_base + 0x100;
+        cpu.registers[2] = boundary + 0x100;
+        cpu.registers[3] = boundary - 8;
+        cpu.registers[5] = 0x5555'5555'5555'5555ULL;
+        cpu.registers[7] = 0x7777'7777'7777'7777ULL;
+        return cpu;
+    };
+    /* The loads: both pages are cached for reading by the first two. */
+    {
+        const std::vector<std::uint32_t> words{
+            access_x(true, 5, 1, 0),   // ldr x5, [x1]
+            access_x(true, 6, 2, 0),   // ldr x6, [x2]
+            add_x0_one,
+            access_x(true, 7, 3, 0),   // ldr x7, [x3]
+            access_x(true, 8, 3, 32),  // ldr x8, [x3, #32]
+            svc,
+        };
+        const auto result = compare_case(words, state(), read_only_page, 1);
+        require(result.v2.event == Event::system_call && result.v2.executed == words.size());
+        require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.terminals == 0);
+        /* The two loads that cached the pages are the only refills. */
+        require(result.v2.v2_counts.refills == 2 && result.v2.v2_counts.run_refills == 0);
+        std::uint64_t first = 0;
+        std::memcpy(&first, result.v2.data.data() + page - 8, sizeof(first));
+        require(result.v2.cpu.registers[7] == first);
+        require(result.v2.cpu.registers[8] != 0 && result.v2.cpu.registers[8] != first);
+    }
+    /* The stores: the first page is cached for writing by the store, the
+     * second for reading by the load. */
+    {
+        backings.clear();
+        mappings.clear();
+        const std::vector<std::uint32_t> words{
+            access_x(true, 6, 2, 0),    // ldr x6, [x2]
+            access_x(false, 4, 1, 0),   // str x4, [x1]
+            add_x0_one,
+            access_x(false, 5, 3, 0),   // str x5, [x3]
+            access_x(false, 7, 3, 32),  // str x7, [x3, #32]
+            svc,
+        };
+        const auto result = compare_case(words, state(), read_only_page, 1);
+        require(result.v2.event == Event::memory_fault);
+        /* The load, the store, the add and the first of the run retired. */
+        require(result.v2.executed == 4 && result.v2.cpu.pc == code_base + 16);
+        require(result.v2.fault_access == Access::write);
+        require(result.v2.fault_address == boundary + 24);
+        std::uint64_t stored = 0;
+        std::memcpy(&stored, result.v2.data.data() + page - 8, sizeof(stored));
+        require(stored == 0x5555'5555'5555'5555ULL);
+        /* Neither machine's read-only page was written. */
+        require(backings.size() == 2);
+        for (const auto& backing : backings) {
+            std::vector<std::byte> bytes(page);
+            backing->get(0, bytes);
+            for (std::size_t index = 0; index < bytes.size(); ++index)
+                require(bytes[index] == static_cast<std::byte>(index * 5U + 9U));
+        }
+    }
+}
+
+/* An access of a pair that crosses a page end is the helper's whatever the
+ * entry of its page holds: a pair of a run whose first byte is in a page the
+ * TLB holds and whose second half is in a page it does not is stored whole or
+ * not at all, and the entry's key is that of the first byte while its index is
+ * that of the last. The page above is the unmapped one for the store, a page
+ * that nothing cached for the load, and the next mapped page for both. */
+void a_pair_that_crosses_a_page_end_is_stored_or_loaded_whole_or_not_at_all() {
+    for (const bool load : {false, true}) {
+        const std::vector<std::uint32_t> words{
+            access_x(true, 10, 1, 0),   // ldr x10, [x1]
+            access_x(false, 11, 1, 0),  // str x11, [x1]
+            add_x0_one,
+            access_x(load, 3, 2, 0),         // x3, [x2]
+            pair_x(load, 4, 5, 2, 24),       // x4, x5, [x2, #24]
+            svc,
+        };
+        /* The page the first member is in is cached by the first two words. */
+        for (const std::uint64_t end : {unmapped, data_base + page}) {
+            auto cpu = initial_state();
+            cpu.registers[1] = end - 0x100;
+            cpu.registers[2] = end - 32;
+            cpu.registers[4] = 0x4444'4444'4444'4444ULL;
+            cpu.registers[5] = 0x5555'5555'5555'5555ULL;
+            const auto result = compare_case(words, cpu);
+            Machine fresh{next_generation++, words};
+            const auto fresh_data = fresh.data();
+            if (end == unmapped) {
+                require(result.v2.event == Event::memory_fault);
+                require(result.v2.executed == 4 && result.v2.cpu.pc == code_base + 16);
+                require(result.v2.fault_address == unmapped);
+                require(result.v2.fault_access == (load ? Access::read : Access::write));
+                /* The pair wrote neither of its halves, or read neither. */
+                require(std::memcmp(result.v2.data.data() + data_pages * page - 8,
+                            fresh_data.data() + data_pages * page - 8, 8) == 0);
+                if (load)
+                    require(result.v2.cpu.registers[4] == cpu.registers[4] &&
+                        result.v2.cpu.registers[5] == cpu.registers[5]);
+            } else {
+                require(result.v2.event == Event::system_call);
+                require(result.v2.executed == words.size());
+                std::uint64_t first = 0;
+                std::uint64_t second = 0;
+                std::memcpy(&first, result.v2.data.data() + page - 8, 8);
+                std::memcpy(&second, result.v2.data.data() + page, 8);
+                if (load) {
+                    std::uint64_t first_before = 0;
+                    std::uint64_t second_before = 0;
+                    std::memcpy(&first_before, fresh_data.data() + page - 8, 8);
+                    std::memcpy(&second_before, fresh_data.data() + page, 8);
+                    require(result.v2.cpu.registers[4] == first_before &&
+                        result.v2.cpu.registers[5] == second_before);
+                } else {
+                    require(first == cpu.registers[4] && second == cpu.registers[5]);
+                }
+            }
+        }
+    }
+}
+
+/* The shared probe borrows x9, x10 and the third scratch register from the
+ * guest and sets no flag. Runs whose base is x9, whose data is x10, x28 (which
+ * lives in the frame) or x30, and whose pairs hold x9 itself, leave every
+ * register and every flag as the gadget reference does, whether both pages are
+ * cached, neither is, or the second member faults. */
+void a_straddle_returns_the_guests_x9_x10_and_flags() {
+    struct Program final {
+        const char* name;
+        std::array<std::uint32_t, 2> run;
+    };
+    const std::array programs{
+        Program{"stores", {access_x(false, 10, 9, 0), access_x(false, 28, 9, 32)}},
+        Program{"loads", {access_x(true, 10, 9, 0), access_x(true, 30, 9, 32)}},
+        Program{"store pairs", {pair_x(false, 30, 28, 9, 0), pair_x(false, 10, 9, 9, 32)}},
+        Program{"load pairs", {pair_x(true, 10, 28, 9, 0), pair_x(true, 30, 11, 9, 32)}},
+    };
+    enum class Meets { cached, refilled, faulted };
+    for (const auto& program : programs) {
+        for (const std::uint32_t flags : {0xf000'0000U, 0x5000'0000U}) {
+            for (const auto meets : {Meets::cached, Meets::refilled, Meets::faulted}) {
+                std::vector<std::uint32_t> words;
+                if (meets != Meets::refilled) {
+                    /* The two pages cached for reads and writes. */
+                    words.push_back(access_x(true, 20, 12, 0));
+                    words.push_back(access_x(false, 21, 12, 0));
+                    words.push_back(access_x(true, 22, 13, 0));
+                    words.push_back(access_x(false, 23, 13, 0));
+                }
+                const auto warm = words.size();
+                words.push_back(program.run[0]);
+                words.push_back(program.run[1]);
+                words.push_back(svc);
+                auto cpu = initial_state();
+                cpu.registers[9] = (meets == Meets::faulted ? unmapped : data_base + page) - 32;
+                cpu.registers[10] = 0x1010'1010'1010'1010ULL;
+                cpu.registers[28] = 0x2828'2828'2828'2828ULL;
+                cpu.registers[30] = 0x3030'3030'3030'3030ULL;
+                cpu.registers[12] = data_base + 0x100;
+                cpu.registers[13] = data_base + page + 0x100;
+                cpu.nzcv = flags;
+                const auto result = compare_case(words, cpu);
+                if (meets == Meets::faulted) {
+                    require(result.v2.event == Event::memory_fault);
+                    require(result.v2.executed == warm + 1);
+                    require(result.v2.fault_address == unmapped);
+                } else {
+                    require(result.v2.event == Event::system_call);
+                    require(result.v2.executed == words.size());
+                }
+                require(result.v2.cpu.nzcv == flags);
+                /* The warm accesses alone make as many refills as the run
+                 * that has them and the straddle. */
+                if (meets == Meets::cached) {
+                    std::vector<std::uint32_t> control{words.begin(), words.begin() + warm};
+                    control.push_back(svc);
+                    const auto warmed = compare_case(control, cpu);
+                    require(result.v2.v2_counts.terminals == 0 &&
+                        result.v2.v2_counts.refills == warmed.v2.v2_counts.refills);
+                }
+            }
+        }
+    }
+}
+
+/* A straddle address is the one of the unit's own mode: with the top byte
+ * ignored, a tagged base is the untagged address; without it, the tag is
+ * part of the address and the access has none to reach. A base at the top of
+ * the address space, whose second member wraps to the bottom, finds no page. */
+void a_straddle_takes_the_address_of_the_units_own_mode() {
+    constexpr std::uint64_t boundary = data_base + page;
+    for (const bool load : {false, true}) {
+        const std::vector<std::uint32_t> words{
+            access_x(true, 10, 12, 0),   // ldr x10, [x12]
+            access_x(false, 11, 12, 0),  // str x11, [x12]
+            access_x(true, 20, 13, 0),   // ldr x20, [x13]
+            access_x(false, 21, 13, 0),  // str x21, [x13]
+            access_x(load, 3, 1, 0),
+            access_x(load, 4, 1, 32),
+            svc,
+        };
+        for (const bool tbi : {true, false}) {
+            for (const std::uint64_t address : {boundary - 8, unmapped - 32, ~std::uint64_t{7}}) {
+                for (const bool tagged : {false, true}) {
+                    auto cpu = initial_state();
+                    cpu.tbi_enabled = tbi;
+                    cpu.registers[1] = (tagged ? tag : 0) | address;
+                    cpu.registers[12] = data_base + 0x100;
+                    cpu.registers[13] = boundary + 0x100;
+                    const auto result = compare_case(words, cpu);
+                    const bool reaches = address == boundary - 8 && (tbi || !tagged);
+                    if (reaches) {
+                        require(result.v2.event == Event::system_call);
+                        require(result.v2.executed == words.size());
+                        require(result.v2.v2_counts.terminals == 0);
+                        continue;
+                    }
+                    require(result.v2.event == Event::memory_fault);
+                    /* The warm accesses retired; so did the first member of
+                     * the run that reaches its page. */
+                    const bool first_reaches = address == unmapped - 32 && (tbi || !tagged);
+                    require(result.v2.executed == (first_reaches ? 5U : 4U));
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1425,6 +1672,10 @@ int main(int argc, char** argv) {
     ROW(units_that_want_more_sites_than_fit_are_placed_at_the_least_arena);
     ROW(a_full_site_table_recycles_between_small_units);
     ROW(a_frame_on_a_page_end_is_crossed_without_the_helper);
+    ROW(a_straddle_probes_the_half_of_the_tlb_entry_of_its_direction);
+    ROW(a_pair_that_crosses_a_page_end_is_stored_or_loaded_whole_or_not_at_all);
+    ROW(a_straddle_returns_the_guests_x9_x10_and_flags);
+    ROW(a_straddle_takes_the_address_of_the_units_own_mode);
     if (rows_run == 0) {
         std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
         return 1;
