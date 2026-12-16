@@ -95,6 +95,41 @@ struct FaceIDEraseTests {
         #expect(FileManager.default.fileExists(atPath: fixture.disk.path))
     }
 
+    @Test func theConsentStepRetiresTheGenerationAndTurnsTheSwitchOffButKeepsTheData() async throws {
+        let fixture = try await SnapshotTestGuest.make()
+        let root = folder()
+        defer {
+            fixture.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let (runtime, model) = try make(fixture)
+        defer { withExtendedLifetime(model) {} }
+        let generations = PairingGenerations(root: root)
+        runtime.faceIDGenerations = { generations }
+        _ = try #require(generations.ensure(runtime.faceIDMachine))
+        try await runtime.withdrawFaceIDConsent()
+        #expect(generations.read(runtime.faceIDMachine) == .absent)
+        #expect(try fixture.storage.load()?.faceID == false, "the file says Off")
+        #expect(FileManager.default.fileExists(atPath: fixture.disk.path), "no data went")
+        #expect(try runtime.readGuestBack()?.faceID == false)
+    }
+
+    @Test func aConsentStepThatCannotRetireTheGenerationLeavesTheSwitchOn() async throws {
+        let fixture = try await SnapshotTestGuest.make()
+        let root = folder()
+        defer {
+            fixture.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let (runtime, model) = try make(fixture)
+        defer { withExtendedLifetime(model) {} }
+        let stuck = PairingGenerations(root: root, disk: StuckDisk())
+        _ = try #require(stuck.ensure(runtime.faceIDMachine))
+        runtime.faceIDGenerations = { stuck }
+        await #expect(throws: (any Error).self) { try await runtime.withdrawFaceIDConsent() }
+        #expect(try fixture.storage.load()?.faceID == true, "the guest was not touched")
+    }
+
     @Test func aDeletedMachineStaysPendingWhileItsGenerationStoreCannotBeOpened() {
         let defaults = UserDefaults(suiteName: "faceid-forget-\(UUID().uuidString)")!
         #expect(!AppEntry.forgetMachine(VirtualMachineID(), defaults: defaults, generations: { nil }))
@@ -113,6 +148,115 @@ struct FaceIDEraseTests {
         let stuck = PairingGenerations(root: root, disk: StuckDisk())
         _ = try #require(stuck.ensure(PairingMachine.key(id)))
         #expect(!AppEntry.forgetMachine(id, defaults: defaults, generations: { stuck }))
+    }
+}
+
+// MARK: The erase's consent step
+
+/// The Face ID consent of an erase: turned off on disk first, published in memory before any data goes, and the
+/// machine does not start from an erase that did not finish until the settings are read back.
+@MainActor
+struct FaceIDEraseConsentTests {
+    private func model() -> (AppModel, StubDriver) {
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 40_000_000_000)
+        var guest = Guest.fresh(on: host)
+        guest.faceID = true
+        let model = AppModel(
+            guest: guest, host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        let driver = StubDriver(plan: .normal)
+        model.driver = driver
+        model.refreshPlan()
+        return (model, driver)
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<400 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    @Test func theConsentIsOffInMemoryBeforeAnyDataGoes() async {
+        let (model, driver) = model()
+        #expect(model.guest?.faceID == true && model.faceID.on)
+        driver.eraseHeld = true
+        model.erase()
+        // The data's removal is under way (held), and the switch already says Off.
+        #expect(await eventually { driver.erased == 1 })
+        #expect(driver.consentWithdrawals == 1)
+        #expect(model.guest?.faceID == false && !model.faceID.on)
+        driver.eraseHeld = false
+        #expect(await eventually { model.busy == nil })
+        #expect(model.guest == nil)
+    }
+
+    @Test func aWithdrawalThatCannotBeDoneErasesNothingAndLeavesTheSwitchAsItWas() async {
+        let (model, driver) = model()
+        driver.withdrawalFails = true
+        model.erase()
+        #expect(await eventually { model.alert != nil })
+        #expect(model.alert?.title == "The virtual machine could not be erased")
+        #expect(await eventually { model.busy == nil })
+        #expect(driver.erased == 0, "no data went")
+        #expect(model.guest?.faceID == true && model.faceID.on, "the file still says On")
+        // Nothing of the guest changed: it starts as it was.
+        model.alert = nil
+        model.start(.normal)
+        #expect(driver.begun.count == 1)
+        #expect(driver.readBacks == 0)
+    }
+
+    @Test func anEraseThatFailsAfterTheWithdrawalLeavesTheSwitchOff() async {
+        let (model, driver) = model()
+        driver.eraseFails = true
+        model.erase()
+        #expect(await eventually { model.alert != nil })
+        #expect(model.alert?.title == "The virtual machine could not be erased")
+        #expect(await eventually { model.busy == nil })
+        #expect(driver.consentWithdrawals == 1)
+        #expect(model.guest?.faceID == false && !model.faceID.on, "the withdrawal is not undone by the failure")
+    }
+
+    @Test func theMachineDoesNotStartFromAnEraseThatDidNotFinishUntilTheSettingsAreReadBack() async {
+        let (model, driver) = model()
+        driver.eraseFails = true
+        model.erase()
+        #expect(await eventually { model.alert != nil && model.busy == nil })
+        model.alert = nil
+        // The settings cannot be read: no start, and the person is told.
+        driver.readBackFails = true
+        model.start(.normal)
+        #expect(driver.begun.isEmpty)
+        #expect(model.phase == .home)
+        #expect(model.alert?.title == "The virtual machine could not be erased")
+        // Read back, the guest is what the disk says, and the start goes on with the consent Off.
+        model.alert = nil
+        driver.readBackFails = false
+        var onDisk = model.guest ?? Guest.fresh(on: model.host)
+        onDisk.faceID = false
+        driver.settingsOnDisk = onDisk
+        model.start(.normal)
+        #expect(driver.begun.count == 1)
+        #expect(driver.begunGuests.last?.faceID == false)
+        #expect(!model.faceID.on)
+    }
+
+    @Test func aFinishedEraseNeedsNoReadBackFromTheGuestThatIsNextSetUp() async {
+        let (model, driver) = model()
+        model.erase()
+        #expect(await eventually { model.busy == nil })
+        #expect(driver.erased == 1 && model.guest == nil)
+        model.create(Guest.fresh(on: model.host))
+        #expect(await eventually { model.guest != nil })
+        model.start(.normal)
+        #expect(driver.readBacks == 0, "nothing was left unfinished")
+        #expect(driver.begun.count == 1)
     }
 }
 

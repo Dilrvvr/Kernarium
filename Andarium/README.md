@@ -490,7 +490,9 @@ show the end screen and require reopening the app.
   or reader card) in the key window of an active scene. The pairing secret is an item of this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
-  that Erase and deleting the machine retire; a tag is made from both and
+  that Erase and deleting the machine retire (an Erase turns the switch off,
+  in memory and on disk, before any data goes, and the machine starts again
+  only once the Erase finished or its settings are read back); a tag is made from both and
   from the device's face-set state, so a machine copied or imported to another
   device, one erased since the tag was made, and a changed set of faces
   answer nothing the guest accepts (`faceIDFacesChanged`). A snapshot

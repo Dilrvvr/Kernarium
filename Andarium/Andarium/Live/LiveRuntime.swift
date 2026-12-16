@@ -568,6 +568,18 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    func withdrawFaceIDConsent() async throws {
+        try await withGuestFiles {
+            storageBusy = true
+            defer { storageBusy = false }
+            // The generation first, as `erase` does: one that cannot be retired leaves the guest as it was.
+            try retireFaceIDGeneration()
+            try storage.withdrawFaceID()
+        }
+    }
+
+    func readGuestBack() throws -> Guest? { try storage.load() }
+
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws {
         defer { model?.host.freeStorageBytes = AppEntry.freeStorageBytes() }
         // The snapshots go with the guest: an operation on them finishes first,

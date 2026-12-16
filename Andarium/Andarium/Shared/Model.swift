@@ -2041,7 +2041,15 @@ final class AppModel {
             // A choice saved a moment after the last change must not come
             // back after the files are gone.
             self.persistTask?.cancel()
+            // The consent goes first, on disk and then in memory, before any data does: an erase that fails
+            // after its data went leaves a guest whose switch is Off, which nothing can write back On.
+            try await driver.withdrawFaceIDConsent()
+            // Not through `guest`, which would schedule a save of it after the files are gone.
+            self.lifecycle.guest?.faceID = false
+            self.faceID.on = false
+            self.eraseUnfinished = true
             try await driver.erase(progress: progress)
+            self.eraseUnfinished = false
             self.lifecycle.erase()
             self.edgesGuestErased()
             self.smsSender.forget()
@@ -2052,6 +2060,30 @@ final class AppModel {
             self.sheet = nil
             self.refreshPlan()
             self.refreshExistingStorage()
+        }
+    }
+
+    /// An erase turned the consent off and did not finish: the guest's files are not what the model holds. Nothing
+    /// starts from it until the erase is finished or the settings are read back.
+    private(set) var eraseUnfinished = false
+
+    /// Whether a start may go on: it does where no erase is unfinished, or where the guest the disk says now is
+    /// read back (and the person is told where it cannot be).
+    private func settleUnfinishedErase() -> Bool {
+        guard eraseUnfinished else { return true }
+        guard let driver else {
+            eraseUnfinished = false
+            return true
+        }
+        do {
+            if let onDisk = try driver.readGuestBack() { lifecycle.guest = onDisk }
+            eraseUnfinished = false
+            return true
+        } catch {
+            alert = AppAlert(
+                title: String(localized: "The virtual machine could not be erased"),
+                message: error.localizedDescription)
+            return false
         }
     }
 
@@ -3042,6 +3074,7 @@ final class AppModel {
         // while it does, and nothing is written for one (`startWaitsForStikDebug`).
         guard !jitCoordinator.startWaitsForStikDebug else { return }
         guard !snapshotActivity.holdsGuestFiles else { return }
+        guard settleUnfinishedErase() else { return }
         // A pause of root decided from the previous session's record and not
         // saved yet is settled first: the run's own record replaces that one.
         // Without it saved, no run begins (the alert says why).
