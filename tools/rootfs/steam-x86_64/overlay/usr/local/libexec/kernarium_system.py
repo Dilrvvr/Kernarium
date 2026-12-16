@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The system settings Steam's first-start pages choose: the time zone and the language.
+
+The image's root is read-only, so a choice lives on the data disk, in `/userdata/system`, and the system
+reads it through two entries of `/run/kernarium`: `localtime`, a link to the zone's file, and `locale.conf`.
+`/etc/localtime` and `/etc/locale.conf` are links to those. The storage stage makes both entries before
+systemd starts, and `kernarium-system.service` makes them again when a choice changes. The session user
+writes the two files, so everything read back is checked before it is believed.
+"""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+from contextlib import suppress
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+STATE = Path("/userdata/system")
+RUN = Path("/run/kernarium")
+ZONEINFO = Path("/usr/share/zoneinfo")
+ZONE_FILE = "timezone"
+LOCALE_FILE = "locale.conf"
+LOCALTIME = "localtime"
+DEFAULT_ZONE = "UTC"
+DEFAULT_LOCALE = "en_US.UTF-8"
+# A choice is a short line; more than this is not one.
+STATE_LIMIT = 4096
+# A zone is a name of one to three parts: `UTC`, `Europe/Berlin`, `America/Argentina/Buenos_Aires`.
+ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}")
+LANG_LINE = re.compile(r"LANG=([A-Za-z_]+\.UTF-8)")
+# Steam's name of each language it offers, and the locale of this system for it. The image generates
+# exactly these (build.sh reads the values from here), so a language a person picks always has its locale.
+LANGUAGES = {
+    "schinese": "zh_CN.UTF-8", "tchinese": "zh_TW.UTF-8", "japanese": "ja_JP.UTF-8",
+    "koreana": "ko_KR.UTF-8", "thai": "th_TH.UTF-8", "indonesian": "id_ID.UTF-8",
+    "malay": "ms_MY.UTF-8", "bulgarian": "bg_BG.UTF-8", "czech": "cs_CZ.UTF-8",
+    "danish": "da_DK.UTF-8", "german": "de_DE.UTF-8", "english": "en_US.UTF-8",
+    "spanish": "es_ES.UTF-8", "latam": "es_MX.UTF-8", "greek": "el_GR.UTF-8",
+    "french": "fr_FR.UTF-8", "italian": "it_IT.UTF-8", "hungarian": "hu_HU.UTF-8",
+    "dutch": "nl_NL.UTF-8", "norwegian": "nb_NO.UTF-8", "polish": "pl_PL.UTF-8",
+    "portuguese": "pt_PT.UTF-8", "brazilian": "pt_BR.UTF-8", "romanian": "ro_RO.UTF-8",
+    "russian": "ru_RU.UTF-8", "finnish": "fi_FI.UTF-8", "swedish": "sv_SE.UTF-8",
+    "turkish": "tr_TR.UTF-8", "vietnamese": "vi_VN.UTF-8", "ukrainian": "uk_UA.UTF-8",
+}
+LOCALES = frozenset(LANGUAGES.values())
+REGISTRY_LIMIT = 1 << 20
+
+
+def zone_file(zone: str, zoneinfo: Path = ZONEINFO) -> Path | None:
+    """The time zone data file of `zone`, or None when `zone` is not a zone this system has.
+
+    A zone is a plain name whose file, with every link followed, lies inside `zoneinfo` and is time zone data.
+    """
+    if not ZONE_NAME.fullmatch(zone):
+        return None
+    path = zoneinfo / zone
+    try:
+        real = path.resolve(strict=True)
+        real.relative_to(zoneinfo.resolve())
+        with real.open("rb") as stream:
+            return path if real.is_file() and stream.read(4) == b"TZif" else None
+    except (OSError, ValueError):
+        return None
+
+
+def read_state(directory: Path, name: str) -> str | None:
+    """The text of the small regular file `name` of `directory`, or None. No link is followed."""
+    try:
+        descriptor = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATE_LIMIT:
+            return None
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            return stream.read(STATE_LIMIT + 1).decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def write_state(directory: Path, name: str, text: str) -> bool:
+    """Replace the file `name` of `directory` with `text` whole, and say whether it was not that already."""
+    if read_state(directory, name) == text:
+        return False
+    staged = directory / ("." + name + ".new")
+    with suppress(FileNotFoundError):
+        staged.unlink()
+    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, directory / name)
+    except BaseException:
+        with suppress(OSError):
+            staged.unlink()
+        raise
+    return True
+
+
+def stored_zone(state: Path = STATE, zoneinfo: Path = ZONEINFO) -> str | None:
+    text = read_state(state, ZONE_FILE)
+    zone = text.strip() if text is not None else ""
+    return zone if zone_file(zone, zoneinfo) is not None else None
+
+
+def stored_locale(state: Path = STATE) -> str | None:
+    text = read_state(state, LOCALE_FILE)
+    match = LANG_LINE.fullmatch(text.strip()) if text is not None else None
+    return match[1] if match and match[1] in LOCALES else None
+
+
+def locale_for(language: str | None) -> str:
+    """The locale of a language by Steam's name; a language this system does not know gets the default."""
+    return LANGUAGES.get(language or "", DEFAULT_LOCALE)
+
+
+def store_zone(zone: str, state: Path = STATE, zoneinfo: Path = ZONEINFO) -> bool:
+    """Keep `zone` for the next start; False, and nothing written, when it is not a zone."""
+    if zone_file(zone, zoneinfo) is None:
+        return False
+    write_state(state, ZONE_FILE, zone + "\n")
+    return True
+
+
+def store_locale(locale: str, state: Path = STATE) -> bool:
+    """Keep `locale` for the next start; False when this system has no such locale."""
+    if locale not in LOCALES:
+        return False
+    write_state(state, LOCALE_FILE, f"LANG={locale}\n")
+    return True
+
+
+def point_link(path: Path, target: str) -> None:
+    staged = path.with_name("." + path.name + ".new")
+    with suppress(FileNotFoundError):
+        staged.unlink()
+    os.symlink(target, staged)
+    os.replace(staged, path)
+
+
+def apply(state: Path = STATE, run: Path = RUN, zoneinfo: Path = ZONEINFO) -> tuple[str, str]:
+    """Point the system at the stored choices (the defaults when there are none), and say which: (zone, locale)."""
+    zone = stored_zone(state, zoneinfo) or DEFAULT_ZONE
+    locale = stored_locale(state) or DEFAULT_LOCALE
+    run.mkdir(parents=True, exist_ok=True)
+    point_link(run / LOCALTIME, str(zoneinfo / zone))
+    write_state(run, LOCALE_FILE, f"LANG={locale}\n")
+    return zone, locale
+
+
+def registry_language(registry: Path) -> str | None:
+    """The language the client keeps in its registry file (`Registry/HKCU/Software/Valve/Steam/language`).
+
+    The file is the client's own text format of quoted words and braces, whose names are not case
+    sensitive. Only that one path is read; a file that is missing, large or malformed says nothing.
+    """
+    try:
+        with registry.open("rb") as stream:
+            text = stream.read(REGISTRY_LIMIT).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    path: list[str] = []
+    pending: str | None = None
+    wanted = ["registry", "hkcu", "software", "valve", "steam"]
+    for token in re.finditer(r'"((?:[^"\\]|\\.)*)"|([{}])', text):
+        word, brace = token.groups()
+        if brace == "{":
+            if pending is None:
+                return None
+            path.append(pending.lower())
+            pending = None
+        elif brace == "}":
+            if not path:
+                return None
+            path.pop()
+        elif pending is None:
+            pending = word
+        else:
+            if path == wanted and pending.lower() == "language":
+                return word
+            pending = None
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        print("usage: kernarium_system.py", file=sys.stderr)
+        return 2
+    zone, locale = apply()
+    print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

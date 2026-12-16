@@ -4,8 +4,11 @@
 
 The image is two block devices: the system image (read-only root) and the data
 disk (one ext4 partition). The data disk holds the home, so Valve's client
-lives there. The data disk's layout is versioned (DATA_LAYOUT); only this
-script changes it, and only by raising the version.
+lives there. The data disk's content is versioned by two numbers (see LAYOUT_RECORD); only this
+script changes them.
+
+Names the disk reserves for what an image adds later, which no image uses for anything else:
+`nix`, `linuxbrew`, `containers` and `var/lib/flatpak`. A path an image does not know is left alone.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
+import json
 import os
 from pathlib import Path
 import re
@@ -21,8 +25,10 @@ import stat
 import subprocess
 import tempfile
 import time
+from typing import Callable, NamedTuple
 import uuid
 
+import kernarium_system as system
 from kernarium_markers import DISK_ERRORS, emit
 
 IMAGE = Path("/usr/share/uml-steam")
@@ -34,13 +40,31 @@ DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
 OLD_DISK_MESSAGE = "Game disk is from an earlier system image. Use Erase Game Disk on Home."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
-# Keep in sync with metadata/disk-policy.json. Layout 3 uses the deck home and
-# refuses earlier layouts before any write to the data disk.
+# Keep in sync with metadata/disk-policy.json. DATA_LAYOUT is the layout of the partition, which the app
+# passes to the runtime and the runtime checks before the guest starts; what the filesystem holds is
+# versioned by the numbers below. Layout 3, which used the deck home and was a bare number in LAYOUT_FILE,
+# is read as an earlier disk of this scheme and rewritten on its first start.
 DATA_LAYOUT = 3
 LAYOUT_FILE = ".layout"
+# What an image of this scheme needs of the disk: `min_reader_layout` rises only when an image
+# changes the disk in a way an older image cannot read, `schema_revision` rises with every addition an
+# older image can ignore. An image refuses a disk whose min_reader_layout is above CURRENT_BREAKING_LAYOUT or
+# below SUPPORTED_MIN_LAYOUT; it opens any other, does the steps up to CURRENT_REVISION on a disk below it
+# and leaves a disk above it as it is. LAYOUT_FILE keeps the bare LEGACY_LAYOUT so that an image of the
+# earlier scheme, which reads bare numbers, refuses the disk as newer.
+LAYOUT_RECORD = ".layout.json"
+LEGACY_LAYOUT = 4
+SUPPORTED_MIN_LAYOUT = 1
+CURRENT_BREAKING_LAYOUT = 1
+CURRENT_REVISION = 0
+# Step `n` takes a disk of revision n-1 to revision n. Each is repeatable: a start that ends in
+# the middle of one does it again.
+REVISION_STEPS: dict[int, Callable[[Path], None]] = {}
+SYSTEM_DIRECTORY = "system"
 REFUSAL_TARGET = "kernarium-storage-refused.target"
 SYSTEMD = "/usr/lib/systemd/systemd"
-USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
+            "lib/NetworkManager")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
 VAR_TMPFS_SIZE = "32m"
@@ -195,7 +219,8 @@ def check_filesystem(device: Path) -> bool:
     if new:
         # Write the layout during mkfs so even the first mount knows the layout.
         with tempfile.TemporaryDirectory(dir=RUNTIME) as template:
-            (Path(template) / LAYOUT_FILE).write_text(f"{DATA_LAYOUT}\n")
+            (Path(template) / LAYOUT_RECORD).write_text(layout_text(CURRENT_BREAKING_LAYOUT, CURRENT_REVISION))
+            (Path(template) / LAYOUT_FILE).write_text(f"{LEGACY_LAYOUT}\n")
             run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", DISK_LABEL, "-d", template,
                 "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
@@ -314,24 +339,71 @@ def write_record(directory: Path, name: str, text: str) -> None:
         os.close(descriptor)
 
 
-def disk_layout(data: Path) -> int:
-    marker = data / LAYOUT_FILE
+class Layout(NamedTuple):
+    """What the disk says about itself: the bare number of LAYOUT_FILE (0 when absent), and the two numbers
+    of LAYOUT_RECORD (None when absent)."""
+
+    bare: int
+    needs: int | None
+    revision: int | None
+
+    @property
+    def complete(self) -> bool:
+        return self.bare == LEGACY_LAYOUT and self.needs is not None
+
+
+def layout_text(needs: int, revision: int) -> str:
+    return json.dumps({"min_reader_layout": needs, "schema_revision": revision}) + "\n"
+
+
+def read_layout_record(data: Path) -> tuple[int, int] | None:
+    marker = data / LAYOUT_RECORD
     info = lookup(marker)
     if info is None:
-        return 0
+        return None
+    unreadable = RuntimeError("The data layout record is unreadable. The disk has been preserved.")
     if not stat.S_ISREG(info.st_mode):
-        raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
+        raise unreadable
     try:
-        return int(read_record(marker).strip())
+        document = json.loads(read_record(marker))
     except ValueError:
-        raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+        raise unreadable from None
+    if not isinstance(document, dict):
+        raise unreadable
+    needs, revision = document.get("min_reader_layout"), document.get("schema_revision")
+    # A number, not a flag; a newer image may add more keys, which this one ignores.
+    if type(needs) is not int or needs < 1 or type(revision) is not int or revision < 0:
+        raise unreadable
+    return needs, revision
 
 
-def require_layout(data: Path, found: int) -> None:
-    if found > DATA_LAYOUT:
+def disk_layout(data: Path) -> Layout:
+    marker = data / LAYOUT_FILE
+    info = lookup(marker)
+    bare = 0
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
+        try:
+            bare = int(read_record(marker).strip())
+        except ValueError:
+            raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+    numbers = read_layout_record(data)
+    return Layout(bare, *(numbers if numbers is not None else (None, None)))
+
+
+def require_layout(data: Path, found: Layout) -> None:
+    if found.bare > LEGACY_LAYOUT:
         raise NewerDisk("This data disk is from a newer version. Update the app to use it.")
-    if found in (1, 2):
+    if found.bare in (1, 2):
         raise OldDisk(OLD_DISK_MESSAGE)
+    if found.complete:
+        assert found.needs is not None
+        if found.needs > CURRENT_BREAKING_LAYOUT:
+            raise NewerDisk("This data disk is from a newer version. Update the app to use it.")
+        if found.needs < SUPPORTED_MIN_LAYOUT:
+            raise OldDisk(OLD_DISK_MESSAGE)
+        return
     home = data / "home"
     if present(home):
         real_directory(home)
@@ -340,12 +412,13 @@ def require_layout(data: Path, found: int) -> None:
             raise OldDisk(OLD_DISK_MESSAGE)
         if old_home is not None:
             raise RuntimeError(REPAIR_MESSAGE)
-    if found != DATA_LAYOUT:
+    if found.bare != DATA_LAYOUT:
         raise RuntimeError(REPAIR_MESSAGE)
 
 
 def empty_filesystem(data: Path) -> bool:
-    if {entry.name for entry in data.iterdir()} != {"lost+found"}:
+    """Nothing on the disk but its layout records, whichever of the two it has, and the lost+found."""
+    if {entry.name for entry in data.iterdir()} - {LAYOUT_FILE, LAYOUT_RECORD} != {"lost+found"}:
         return False
     directory = data / "lost+found"
     return stat.S_ISDIR(directory.lstat().st_mode) and next(directory.iterdir(), None) is None
@@ -367,7 +440,7 @@ def probe_layout(device: Path) -> bool:
     run("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(device), str(DATA))
     try:
         found = disk_layout(DATA)
-        if found == 0 and unfinished_filesystem(device, DATA):
+        if started_by_us(found) and unfinished_filesystem(device, DATA):
             return True
         require_layout(DATA, found)
         return False
@@ -375,13 +448,32 @@ def probe_layout(device: Path) -> bool:
         run("umount", str(DATA))
 
 
-def settle_layout(data: Path, *, unfinished: bool = False) -> int:
+def started_by_us(found: Layout) -> bool:
+    """A disk that may be one this image formatted whose records were not both written."""
+    return not found.complete and found.bare in (0, LEGACY_LAYOUT)
+
+
+def publish_layout(data: Path, needs: int, revision: int) -> None:
+    """Write both records, the one the image reads first, so an older image never meets a half."""
+    write_record(data, LAYOUT_RECORD, layout_text(needs, revision))
+    write_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
+
+
+def settle_layout(data: Path, *, unfinished: bool = False) -> Layout:
     found = disk_layout(data)
-    if unfinished and found == 0 and empty_filesystem(data):
+    if unfinished and started_by_us(found) and empty_filesystem(data):
         # Publish before seeding a home so an older image refuses this disk.
-        write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
-    else:
-        require_layout(data, found)
+        publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
+        return disk_layout(data)
+    require_layout(data, found)
+    if not found.complete:
+        # A disk of layout 3: now of this scheme, so that an image that reads bare numbers refuses it.
+        publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
+    elif found.revision is not None and found.revision < CURRENT_REVISION:
+        assert found.needs is not None
+        for step in range(found.revision + 1, CURRENT_REVISION + 1):
+            REVISION_STEPS[step](data)
+            publish_layout(data, found.needs, step)
     return found
 
 
@@ -624,6 +716,26 @@ def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/
         print(f"Kernarium: the machine id was not written: {error}", flush=True)
 
 
+def prepare_system(data: Path, run: Path = system.RUN) -> None:
+    """The settings area of the session user, and the system pointed at the choices kept in it.
+
+    The directory is the user's, because Steam's own time zone and language pages write there through
+    helpers of the session. What they wrote is checked by the module that reads it, and a full disk only
+    leaves the defaults: the boot goes on.
+    """
+    directory = data / SYSTEM_DIRECTORY
+    try:
+        persistent_directory(directory)
+        os.chown(directory, *USER)
+    except OSError as error:
+        print(f"Kernarium: the settings directory was not made on the data disk: {error}", flush=True)
+    try:
+        zone, locale = system.apply(directory, run)
+        print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
+    except OSError as error:
+        print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
+
+
 def prepare() -> None:
     device = Path("/dev/ubdb1")
     deadline = time.monotonic() + 30
@@ -648,6 +760,7 @@ def prepare() -> None:
         print(f"Kernarium: data disk growth refused: {error}", flush=True)
         growth = "refused"
     emit(f"disk-growth {growth}")
+    prepare_system(DATA)
     bind_user_var(DATA)
     bind_persistent(DATA)
     emit("stage game-disk-ready")

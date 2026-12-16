@@ -23,8 +23,10 @@ import sys
 HERE = Path(__file__).resolve().parent
 OVERLAY = HERE / "overlay"
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 import steam_inputs as lockfile  # noqa: E402
 import licences  # noqa: E402
+import kernarium_system  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
@@ -36,6 +38,7 @@ REQUIRED_ELF = (
     "usr/bin/lsof",
     "usr/bin/gamescope",
     "usr/bin/gamescopereaper",
+    "usr/bin/NetworkManager",
 )
 # Also catch the old image's installer if it was copied to an unrecognizable path.
 FORMER_INSTALLER_SIZE = 11917320
@@ -55,7 +58,8 @@ VALVE_NAMES = frozenset({
     "chromehtml.so", "steamerrorreporter", "steam.sh", "steam_msg.sh", "steamrt64", "steamrt32",
     "ubuntu12_32", "ubuntu12_64", "steam-runtime-steamrt-amd64",
 })
-USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
+            "lib/NetworkManager")
 
 # The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
@@ -173,9 +177,34 @@ def check_overlay(root: Path) -> None:
             raise RuntimeError(f"the image's {relative} does not have the overlay's mode and owner")
 
 
+def check_system_settings(root: Path) -> None:
+    """What Steam's first-start pages and the system settings under them rely on is there."""
+    for name, target in (("etc/localtime", "/run/kernarium/localtime"), ("etc/locale.conf", "/run/kernarium/locale.conf")):
+        link = root / name
+        if not link.is_symlink() or os.readlink(link) != target:
+            raise RuntimeError(f"the image's /{name} must be the link to {target}")
+    # The client takes an image with this file for a factory image and never counts its first-start pages done.
+    if os.path.lexists(root / "etc/steamos-oobe-image"):
+        raise RuntimeError("the image must not carry /etc/steamos-oobe-image")
+    wanted = sorted(f"{locale} UTF-8" for locale in kernarium_system.LOCALES)
+    generated = sorted((root / "etc/locale.gen").read_text().split("\n")[:-1])
+    if generated != wanted:
+        raise RuntimeError("the image does not generate exactly the locales of the languages Steam offers")
+    # One network service: the client's Network page reads NetworkManager.
+    if list((root / "etc/systemd/system").glob("*.wants/systemd-networkd.service")):
+        raise RuntimeError("the image must run NetworkManager, not systemd-networkd")
+    connection = root / "etc/NetworkManager/system-connections/wired.nmconnection"
+    if not connection.is_file() or connection.is_symlink() or stat.S_IMODE(connection.lstat().st_mode) != 0o600:
+        raise RuntimeError("the image lacks its wired connection profile, a regular file of mode 0600")
+    sleeping = root / "etc/systemd/sleep.conf.d/10-deckarium.conf"
+    if not sleeping.is_file() or "AllowSuspend=no\n" not in sleeping.read_text():
+        raise RuntimeError("the image must not suspend")
+
+
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
+    check_system_settings(root)
     repository = HERE.parents[2]
     for relative, label in ((licences.RELAY_NOTICE, "controller relay's Apache-2.0"),
                             (licences.IMAGE_NOTICE, "producer's GPL")):
@@ -203,6 +232,11 @@ def check_contract(root: Path) -> None:
     storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
     if f"DATA_LAYOUT = {layout}\n" not in storage:
         raise RuntimeError("the storage stage does not manage the image's data layout")
+    for constant, key in (("SUPPORTED_MIN_LAYOUT", "supported_min_layout"),
+                          ("CURRENT_BREAKING_LAYOUT", "current_breaking_layout"),
+                          ("CURRENT_REVISION", "current_revision")):
+        if f"\n{constant} = {policy[key]}\n" not in storage:
+            raise RuntimeError(f"the storage stage's {constant} is not the disk policy's {key}")
     if policy.get("grows_filesystem") is not True:
         raise RuntimeError("the disk policy does not advertise ext4 growth")
     if os.path.lexists(root / "usr/share/uml-steam/seed") or os.path.lexists(root / "usr/share/uml-steam/home-mode"):

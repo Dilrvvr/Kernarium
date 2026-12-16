@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Units build.sh enables in the image, one per line.
-systemd-networkd.service
+NetworkManager.service
 systemd-resolved.service
 steam-gaming.service
 kernarium-steam-progress.path
+kernarium-system.path
 steam-shutdown.service

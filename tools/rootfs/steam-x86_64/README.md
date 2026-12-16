@@ -2,7 +2,7 @@
 
 This producer builds the Deckarium image: an Arch Linux x86-64 Steam appliance
 with Gamescope, Xwayland and Valve's own native x86-64 Linux Steam client
-started with `-gamepadui`, as one read-only EROFS image and the release that
+started in its Deck mode, as one read-only EROFS image and the release that
 accepts it. It installs no desktop environment and no compatibility tool: the
 guest runs the client Valve ships for this architecture, and Steam manages
 Proton itself. The image has no 32-bit libraries and no 32-bit system loader;
@@ -251,14 +251,66 @@ package contents are trusted as the pinned day's packages installed them.
   records below). It retries unavailable network connections and bounds starts
   that stall after reaching the server. SIGTERM and SIGHUP stop the active
   subprocess group.
-- **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3.
-  The image carries it as the integer text in `/usr/share/uml-steam/data-layout`.
+- **Deck mode.** The client starts with its Deck options (`-steamos3
+  -steamdeck -gamepadui`), so it shows its Deck interface and power menu.
+  Until the person has been through the client's first-start pages (welcome,
+  language, time zone, network and update), the supervisor adds the client's
+  test mode, the only way the client shows them on this platform, and records
+  the end of the pages on the data disk (`~/.local/state/kernarium/first-start`)
+  when the client's web helper log says they are complete; a disk that holds
+  a signed-in client skips the pages. The image is no factory image
+  (`/etc/steamos-oobe-image` stays absent). Where the client calls a handheld's
+  tool it finds an answer: `steamos-update` reports that no update exists
+  (system updates come with the app) and `steamos-select-branch` the one
+  branch, `stable`. The Network page reads NetworkManager, which brings up the
+  guest's one wired link, ready when the app starts the guest; without a link
+  the page stays and says so. The system never suspends (logind ignores the
+  suspend and hibernate keys and `AllowSuspend=no`), and the power key keeps
+  logind's clean power-off. The client's "Switch to Desktop" has no desktop to
+  switch to in this image.
+- **Language and time zone.** The root is read-only, so the choices of the
+  first-start pages live on the data disk in `/userdata/system`
+  (`timezone`, `locale.conf`), a directory of the session user. The client's
+  time zone page runs the image's `steamos-set-timezone`, which keeps a
+  zone name that is a zone file of the image. The language comes from the
+  client's registry file; the supervisor starts the client with the matching
+  `LANG` and keeps it. `kernarium-system.path` switches the running system when
+  either file changes, and the storage stage does so on every boot, through
+  `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which
+  `/etc/localtime` and `/etc/locale.conf` link. `kernarium_system.py` reads
+  both files back as untrusted: a zone must be a plain zone name inside the
+  zoneinfo directory and a locale must be one the image generates. The image
+  generates exactly the locales of Steam's 30 languages. Its fonts (DejaVu and
+  Adwaita) have no Chinese, Japanese, Korean or Thai glyphs, so those
+  interfaces draw empty boxes. `timedatectl` does not show or set the zone.
+- **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3: the
+  layout of the partition, which the app passes to the runtime and the host
+  checks before growth. What the filesystem holds is versioned by two numbers
+  in `/userdata/.layout.json`: `min_reader_layout` rises only when an image
+  changes the disk in a way an older image cannot read, `schema_revision` rises
+  with every addition an older image can ignore. The policy's
+  `supported_min_layout`, `current_breaking_layout` and `current_revision` are
+  the numbers the storage stage carries. The storage stage refuses a disk
+  whose `min_reader_layout` is above its own (`newer-disk`) or below the
+  supported minimum (`old-disk`) and opens any other. A disk of a lower
+  `schema_revision` gets the steps up to the current one and is recorded after each; a disk of
+  a higher one is opened and left as it is, and the keys of the record it does not know are
+  ignored. `/userdata/.layout` keeps the bare number 4, so that an image that
+  reads bare numbers (this image's predecessor, layout 3) refuses the disk as
+  newer. A disk of that earlier scheme, bare number 3 with the deck home, is
+  opened and rewritten to this one on its first start, after which the earlier
+  image no longer opens it; layouts 1 and 2 and the `uml` home are refused as
+  old disks. The names `nix`, `linuxbrew`, `containers` and `var/lib/flatpak`
+  on the disk are reserved for what an image adds later.
+  The image carries the partition layout as the integer text in
+  `/usr/share/uml-steam/data-layout`.
   The release and the bundled `deckarium-system` carry `guest/disk-policy.json`
   and `release-manifest.json`, where `image.data_layout` repeats the value.
   The acceptance descriptor records `DECKARIUM_IMAGE_ACCEPTED_DATA_LAYOUT`.
   The host reads the bundled policy and refuses an older disk before growth.
-  Formatting includes the layout record in `/userdata/.layout`. A clean disk
-  with only the formatter's initial contents can finish initialization.
+  Formatting writes both records. A clean disk
+  with only the formatter's initial contents, whichever of the two records
+  it has, can finish initialization.
   The guest checks existing disks with the block device set read-only and
   journal replay disabled. On refusal, the guest logs the reason on the
   console, tells the app with a `boot-error` record and runs the services

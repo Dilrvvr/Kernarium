@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 
+import kernarium_system as system
 from kernarium_markers import (
     CLIENT_SHOWN, COUNTING_PHASES, MAX_COUNT_DIGITS, STEAM_ERRORS, STEAM_PHASES, STEAM_PROGRESS, STEAM_STATUS,
 )
@@ -35,6 +36,21 @@ FETCH_REASONS = {
     FETCH_OFFER_CHANGED: "update-needed",
     FETCH_DISK: "disk-full",
 }
+# The client as Steam's own handheld runs it: its Deck interface, power menu and first-start pages.
+DECK_OPTIONS = ("-steamos3", "-steamdeck", "-gamepadui")
+# The client shows its first-start pages only in its test mode, and in that mode it does not remember
+# having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
+# the record when the client says in its web helper log that the pages are complete.
+TEST_OOBE = "-testoobe"
+OOBE_COMPLETE = "SetOOBEComplete"
+OOBE_LOG = "logs/webhelper_js.txt"
+# Relative to the session user's home, which is on the data disk.
+FIRST_START_RECORD = ".local/state/kernarium/first-start"
+# The client writes this when somebody signs in: a disk that has it is past the first start.
+LOGIN_USERS = ".local/share/Steam/config/loginusers.vdf"
+CLIENT_REGISTRY = ".steam/registry.vdf"
+# Where the language the person chose is kept for the next boot.
+SYSTEM_STATE = system.STATE
 SUPERVISOR_PID = "supervisor.pid"
 SUPERVISOR_LOCK = "supervisor.lock"
 UPDATE_PHASES = {"download", "extract", "install"}
@@ -385,9 +401,9 @@ def installed(binary: Path) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(binary, os.X_OK)
 
 
-def start(argv: list[str], *, stdout=2) -> subprocess.Popen:
+def start(argv: list[str], *, stdout=2, env: dict[str, str] | None = None) -> subprocess.Popen:
     """Start a child in its own session and process group, so the whole group can be stopped."""
-    return subprocess.Popen(argv, start_new_session=True, stdout=stdout)
+    return subprocess.Popen(argv, start_new_session=True, stdout=stdout, env=env)
 
 
 def signal_group(process: subprocess.Popen, number: int) -> bool | None:
@@ -617,16 +633,58 @@ def marker_absent(marker: Path) -> bool:
     return False
 
 
+def first_start_done(home: Path) -> bool:
+    """Whether the person is past the client's first-start pages.
+
+    The record says so, or the client has been signed in: a disk of an earlier image never showed the
+    pages, and its owner is not asked for a language and a time zone on the next start. A path that cannot
+    be looked up counts as present: pages shown again are worse than pages not shown.
+    """
+    return not marker_absent(home / FIRST_START_RECORD) or not marker_absent(home / LOGIN_USERS)
+
+
+def record_first_start(home: Path) -> None:
+    record = home / FIRST_START_RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    system.write_state(record.parent, record.name, "done\n")
+
+
+def launch_options(home: Path, vaapi: bool) -> list[str]:
+    options = [*DECK_OPTIONS]
+    if not first_start_done(home):
+        options.append(TEST_OOBE)
+    if vaapi:
+        # Valve's own client option is what turns on the Chromium features that
+        # let its web helper decode video through VA-API in an OpenGL session.
+        options.append("-cef-enable-vaapi")
+    return options
+
+
+def session_environment(home: Path) -> dict[str, str]:
+    """The environment of the client: this one, with the locale of the language the person chose.
+
+    The choice is the client's own, kept in its registry file. The language page changes the interface at
+    once; the system's locale follows at the client's next start, and, kept on the data disk, at the next boot.
+    """
+    environment = dict(os.environ)
+    language = system.registry_language(home / CLIENT_REGISTRY)
+    if language is not None:
+        locale = system.locale_for(language)
+        environment["LANG"] = locale
+        try:
+            system.store_locale(locale, SYSTEM_STATE)
+        except OSError as error:
+            print(f"Kernarium: the language was not kept for the next boot: {error}", flush=True)
+    return environment
+
+
 def run_session() -> int:
     steam = Path.home() / ".local/share/Steam"
     marker = steam / ".crash"
     reporter = Reporter(STEAM_PROGRESS)
 
-    options = ["-gamepadui"]
-    if os.environ.get("KERNARIUM_CEF_VAAPI") == "1":
-        # Valve's own client option is what turns on the Chromium features that
-        # let its web helper decode video through VA-API in an OpenGL session.
-        options.append("-cef-enable-vaapi")
+    home = Path.home()
+    vaapi = os.environ.get("KERNARIUM_CEF_VAAPI") == "1"
 
     stopping = False
 
@@ -668,8 +726,11 @@ def run_session() -> int:
             unread = reader.offset
             # Preserve unresolved repair from before launch, even across retries.
             keep_marker |= not marker_absent(marker)
+            options = launch_options(home, vaapi)
+            first_start = TEST_OOBE in options
+            pages = LogReader(steam / OOBE_LOG) if first_start else None
             try:
-                client = start([STEAM_COMMAND, *options])
+                client = start([STEAM_COMMAND, *options], env=session_environment(home))
             except OSError:
                 reporter.error("failed")
                 raise
@@ -687,6 +748,13 @@ def run_session() -> int:
             while True:
                 stages.flush()
                 take()
+                if pages is not None and any(OOBE_COMPLETE in line for line in pages.lines()):
+                    # Written before the client restarts itself, so the pages are not shown again.
+                    try:
+                        record_first_start(home)
+                        pages = None
+                    except OSError as error:
+                        print(f"Kernarium: the first start was not recorded: {error}", flush=True)
                 if client.poll() is not None:
                     take(final=True)
                     break

@@ -48,6 +48,7 @@ sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arch_repo  # noqa: E402
 import kernarium_markers  # noqa: E402
+import kernarium_system  # noqa: E402
 import patch_series  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 from arch_archive_fixture import FakeArchive, sha  # noqa: E402
@@ -253,6 +254,15 @@ def build_image(root: Path) -> None:
             write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
+    (root / "etc/localtime").symlink_to("/run/kernarium/localtime")
+    (root / "etc/locale.conf").symlink_to("/run/kernarium/locale.conf")
+    write(
+        root / "etc/locale.gen",
+        "".join(f"{locale} UTF-8\n" for locale in sorted(kernarium_system.LOCALES)),
+    )
+    write(root / "etc/NetworkManager/system-connections/wired.nmconnection", "[connection]\n")
+    (root / "etc/NetworkManager/system-connections/wired.nmconnection").chmod(0o600)
+    write(root / "etc/systemd/sleep.conf.d/10-deckarium.conf", "[Sleep]\nAllowSuspend=no\n")
     for name in image.USER_VAR:
         (root / "var" / name).mkdir(parents=True, exist_ok=True)
     skeleton = root / image.HOME_PATHS[1] / ".steam"
@@ -596,6 +606,7 @@ class ImageAudit(unittest.TestCase):
                 "usr/bin/lsof",
                 "usr/bin/gamescope",
                 "usr/bin/gamescopereaper",
+                "usr/bin/NetworkManager",
             ),
         )
         self.assertEqual(
@@ -1391,6 +1402,89 @@ class ImageContract(unittest.TestCase):
         release.write_text("NAME=Arch\nID=arch\nBUILD_ID=rolling")
         image.check_contract(self.root)
 
+    def test_the_system_settings_the_first_start_pages_choose_are_where_the_system_reads_them(
+        self,
+    ) -> None:
+        for name in ("etc/localtime", "etc/locale.conf"):
+            with self.subTest(name=name):
+                link = self.root / name
+                target = os.readlink(link)
+                link.unlink()
+                link.symlink_to("/usr/share/zoneinfo/UTC")
+                self.refused(f"the image's /{name} must be the link to")
+                link.unlink()
+                write(link, "plain file")
+                self.refused(f"the image's /{name} must be the link to")
+                link.unlink()
+                link.symlink_to(target)
+        image.check_contract(self.root)
+
+    def test_the_image_is_no_factory_image_and_generates_the_locales_of_steams_languages(
+        self,
+    ) -> None:
+        factory = self.root / "etc/steamos-oobe-image"
+        write(factory, "")
+        self.refused("must not carry /etc/steamos-oobe-image")
+        factory.unlink()
+        factory.symlink_to("/nowhere")
+        self.refused("must not carry /etc/steamos-oobe-image")
+        factory.unlink()
+        locales = self.root / "etc/locale.gen"
+        original = locales.read_text()
+        for text in (
+            original + "xx_XX.UTF-8 UTF-8\n",
+            original.replace("de_DE.UTF-8 UTF-8\n", ""),
+            "",
+        ):
+            with self.subTest(text=text[-30:]):
+                locales.write_text(text)
+                self.refused("generate exactly the locales")
+        locales.write_text(original)
+        image.check_contract(self.root)
+
+    def test_the_network_is_networkmanagers_with_its_wired_profile_and_the_system_does_not_suspend(
+        self,
+    ) -> None:
+        wants = self.root / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        (wants / "systemd-networkd.service").symlink_to(
+            "/usr/lib/systemd/system/systemd-networkd.service"
+        )
+        self.refused("must run NetworkManager")
+        (wants / "systemd-networkd.service").unlink()
+        profile = self.root / "etc/NetworkManager/system-connections/wired.nmconnection"
+        profile.chmod(0o644)
+        self.refused("wired connection profile")
+        profile.chmod(0o600)
+        profile.unlink()
+        self.refused("wired connection profile")
+        write(profile, "[connection]\n")
+        profile.chmod(0o600)
+        sleeping = self.root / "etc/systemd/sleep.conf.d/10-deckarium.conf"
+        sleeping.write_text("[Sleep]\nAllowSuspend=yes\n")
+        self.refused("must not suspend")
+        sleeping.write_text("[Sleep]\nAllowSuspend=no\n")
+        image.check_contract(self.root)
+
+    def test_the_storage_stage_carries_the_policys_layout_numbers(self) -> None:
+        loads = json.loads
+        for constant, key in (
+            ("SUPPORTED_MIN_LAYOUT", "supported_min_layout"),
+            ("CURRENT_BREAKING_LAYOUT", "current_breaking_layout"),
+            ("CURRENT_REVISION", "current_revision"),
+        ):
+            with self.subTest(constant=constant):
+
+                def changed(text, *args, key=key, **options):
+                    document = loads(text, *args, **options)
+                    if isinstance(document, dict) and key in document:
+                        document[key] += 1
+                    return document
+
+                with mock.patch.object(image.json, "loads", changed):
+                    self.refused(f"{constant} is not the disk policy's")
+        image.check_contract(self.root)
+
     def test_the_os_release_may_be_a_link_inside_the_image(self) -> None:
         release = self.root / "etc/os-release"
         target = self.root / "usr/lib/os-release"
@@ -1704,7 +1798,7 @@ class Overlay(unittest.TestCase):
         ]
         self.assertEqual(len(units), len(set(units)))
         for unit in units:
-            if not unit.startswith("systemd-"):
+            if not unit.startswith("systemd-") and unit != "NetworkManager.service":
                 self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
 
     def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
@@ -1897,6 +1991,8 @@ class SessionLauncher(unittest.TestCase):
         self.clock = 0.0
         self.sleeps: list[tuple[float, str]] = []
         self.started: list[str] = []
+        self.environments: list[dict[str, str]] = []
+        self.commands: list[list[str]] = []
         self.runs: list[dict] = []
         self.visible_after: int | None = None
         # What the launcher told the app, with the time it was told.
@@ -1915,6 +2011,9 @@ class SessionLauncher(unittest.TestCase):
 
         self.enterContext(mock.patch.object(session_launcher.Reporter, "send", tell))
 
+        self.system_state = self.directory / "system"
+        self.system_state.mkdir()
+        self.enterContext(mock.patch.object(session_launcher, "SYSTEM_STATE", self.system_state))
         self.enterContext(mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}))
         self.enterContext(mock.patch.object(Path, "home", return_value=self.directory))
         self.enterContext(mock.patch.object(session_launcher.subprocess, "Popen", self.popen))
@@ -2144,7 +2243,11 @@ class SessionLauncher(unittest.TestCase):
         return False
 
     def popen(self, argv, **options):
+        environment = options.pop("env", None)
         self.assertEqual(options, {"start_new_session": True, "stdout": 2})
+        self.assertIsInstance(environment, dict)
+        self.environments.append(environment)
+        self.commands.append(list(argv))
         self.started.append("steam")
         run = self.runs.pop(0)
         self.visible_after = run.get("visible_after")
@@ -2196,6 +2299,175 @@ class SessionLauncher(unittest.TestCase):
     OFFLINE = (
         "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
     )
+
+    DECK = list(session_launcher.DECK_OPTIONS)
+
+    @property
+    def pages_log(self) -> Path:
+        return self.log.parent / "webhelper_js.txt"
+
+    @property
+    def first_start_record(self) -> Path:
+        return self.directory / session_launcher.FIRST_START_RECORD
+
+    def complete_pages(self) -> None:
+        with self.pages_log.open("a") as stream:
+            stream.write("[2026-12-16 10:00:00] BuildPageMenu\nSetOOBEComplete\n")
+
+    def test_a_first_start_runs_the_deck_interface_with_its_first_start_pages(self) -> None:
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"]])
+        self.assertFalse(self.first_start_record.exists(), "nothing was completed")
+
+    def test_the_pages_are_remembered_when_the_client_says_they_are_complete_and_not_shown_again(
+        self,
+    ) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 6, "code": 42, "on_poll": {2: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.commands,
+            [
+                [session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"],
+                [session_launcher.STEAM_COMMAND, *self.DECK],
+            ],
+        )
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+
+    def test_the_pages_are_remembered_even_if_the_client_then_ends_without_a_restart(self) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 4, "code": 0, "on_poll": {1: self.complete_pages}}
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+        self.assertEqual(len(self.commands), 1)
+
+    def test_a_client_that_ended_before_the_pages_were_complete_shows_them_again(self) -> None:
+        self.runs = [{"code": 42, "polls": 2}, {"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 1])
+        self.assertFalse(self.first_start_record.exists())
+
+    def test_a_completion_of_an_earlier_run_is_not_this_runs(self) -> None:
+        self.pages_log.write_text("SetOOBEComplete\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertFalse(
+            self.first_start_record.exists(), "a line that was there before the client started"
+        )
+
+    def test_a_disk_that_was_signed_in_or_that_recorded_the_pages_never_shows_them(self) -> None:
+        for name, make in (
+            ("signed in", lambda: self.signed_in()),
+            ("recorded", lambda: session_launcher.record_first_start(self.directory)),
+        ):
+            with self.subTest(name):
+                self.commands.clear()
+                self.runs = [{"visible_after": 1}]
+                make()
+                self.assertEqual(session_launcher.main(), 0)
+                self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK]])
+                (self.directory / session_launcher.LOGIN_USERS).unlink(missing_ok=True)
+                self.first_start_record.unlink(missing_ok=True)
+
+    def signed_in(self) -> None:
+        write(self.directory / session_launcher.LOGIN_USERS, '"users"\n{\n}\n')
+
+    def test_a_record_that_cannot_be_looked_up_counts_as_done(self) -> None:
+        with mock.patch.object(
+            session_launcher.Path, "lstat", side_effect=PermissionError(13, "denied")
+        ):
+            self.assertTrue(session_launcher.first_start_done(self.directory))
+        self.assertFalse(session_launcher.first_start_done(self.directory))
+
+    def test_a_record_that_cannot_be_written_keeps_the_pages_and_the_session(self) -> None:
+        self.runs = [
+            {"polls": 3, "code": 42, "on_poll": {1: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        with (
+            mock.patch.object(
+                session_launcher, "record_first_start", side_effect=OSError(28, "no space")
+            ) as record,
+            mock.patch("builtins.print") as printed,
+        ):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertGreaterEqual(record.call_count, 1)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 1])
+        self.assertTrue(any("not recorded" in str(call.args[0]) for call in printed.call_args_list))
+
+    def test_the_vaapi_option_follows_the_deck_options(self) -> None:
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        with mock.patch.dict(os.environ, {"KERNARIUM_CEF_VAAPI": "1"}):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-cef-enable-vaapi"]]
+        )
+
+    REGISTRY = (
+        '"Registry"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n\t\t\t\t"Steam"\n'
+        '\t\t\t\t{\n\t\t\t\t\t"language"\t\t"%s"\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n'
+    )
+
+    def choose(self, language: str) -> None:
+        write(self.directory / session_launcher.CLIENT_REGISTRY, self.REGISTRY % language)
+
+    def test_the_language_a_person_chose_is_the_clients_locale_from_its_next_start_and_is_kept(
+        self,
+    ) -> None:
+        self.signed_in()
+        with mock.patch.dict(os.environ, {"LANG": "C"}):
+            self.runs = [
+                {
+                    "visible_after": 1,
+                    "code": 42,
+                    "polls": 3,
+                    "on_poll": {1: lambda: self.choose("german")},
+                },
+                {"visible_after": 1},
+            ]
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [environment["LANG"] for environment in self.environments], ["C", "de_DE.UTF-8"]
+        )
+        self.assertEqual((self.system_state / "locale.conf").read_text(), "LANG=de_DE.UTF-8\n")
+
+    def test_a_language_the_system_has_no_locale_for_gets_the_default_locale(self) -> None:
+        self.signed_in()
+        self.choose("klingon")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.environments[0]["LANG"], kernarium_system.DEFAULT_LOCALE)
+        self.assertEqual(
+            (self.system_state / "locale.conf").read_text(),
+            f"LANG={kernarium_system.DEFAULT_LOCALE}\n",
+        )
+
+    def test_without_a_chosen_language_the_environment_is_the_sessions_own(self) -> None:
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        with mock.patch.dict(os.environ, {"LANG": "C", "KERNARIUM_MARK": "x"}):
+            self.assertEqual(session_launcher.main(), 0)
+            self.assertEqual(self.environments[0], dict(os.environ))
+        self.assertEqual(list(self.system_state.iterdir()), [])
+
+    def test_a_language_that_cannot_be_kept_does_not_stop_the_client(self) -> None:
+        self.signed_in()
+        self.choose("french")
+        self.runs = [{"visible_after": 1}]
+        with (
+            mock.patch.object(
+                session_launcher.system, "store_locale", side_effect=OSError(28, "no space")
+            ),
+            mock.patch("builtins.print") as printed,
+        ):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.environments[0]["LANG"], "fr_FR.UTF-8")
+        self.assertTrue(any("not kept" in str(call.args[0]) for call in printed.call_args_list))
 
     def test_without_a_network_the_message_stays_up_and_steam_is_asked_again(self) -> None:
         self.runs = [{"log": [self.OFFLINE], "polls": 1, "code": 1}] * 2 + [
@@ -6438,7 +6710,11 @@ class DiskGrowth(unittest.TestCase):
         self.data = directory / "userdata"
         self.data.mkdir()
         self.layout = self.data / storage.LAYOUT_FILE
-        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+        self.layout.write_text(f"{storage.LEGACY_LAYOUT}\n")
+        self.record = self.data / storage.LAYOUT_RECORD
+        self.record.write_text(
+            storage.layout_text(storage.CURRENT_BREAKING_LAYOUT, storage.CURRENT_REVISION)
+        )
         self.mountinfo = directory / "mountinfo"
         self.mountinfo.touch()
         self.console = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -6463,6 +6739,7 @@ class DiskGrowth(unittest.TestCase):
         self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
         self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
         self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
+        self.enterContext(mock.patch.object(storage, "prepare_system"))
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
 
         original = Path.stat
@@ -6503,7 +6780,8 @@ class DiskGrowth(unittest.TestCase):
         elif name == "mkfs.ext4":
             self.assertFalse(self.device_readonly)
             initial_root = Path(args[args.index("-d") + 1])
-            self.layout.write_bytes((initial_root / storage.LAYOUT_FILE).read_bytes())
+            for name in (storage.LAYOUT_FILE, storage.LAYOUT_RECORD):
+                (self.data / name).write_bytes((initial_root / name).read_bytes())
         elif name == "mount":
             mode = "ro" if "ro" in args[4].split(",") else "rw"
             if mode == "ro" and self.fail_readonly_mount:
@@ -6593,6 +6871,7 @@ class DiskGrowth(unittest.TestCase):
         self.probe_type = ""
         self.probe_result = 2
         self.layout.unlink()
+        self.record.unlink()
         original = Path.open
 
         def open_device(path, *args, **kwargs):
@@ -6612,18 +6891,28 @@ class DiskGrowth(unittest.TestCase):
             [command[0] for command in self.commands[:6]],
             ["blockdev", "blkid", "blockdev", "mkfs.ext4", "e2fsck", "mount"],
         )
-        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertEqual(
+            json.loads(self.record.read_text()),
+            {
+                "min_reader_layout": storage.CURRENT_BREAKING_LAYOUT,
+                "schema_revision": storage.CURRENT_REVISION,
+            },
+        )
 
     def test_interrupted_format_with_a_clean_empty_filesystem_finishes(self) -> None:
         self.layout.unlink()
+        self.record.unlink()
         (self.data / "lost+found").mkdir()
         storage.prepare()
-        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertTrue(self.record.is_file())
         self.assertNotIn("mkfs.ext4", [command[0] for command in self.commands])
         self.bind_homes.assert_called_once()
 
     def test_empty_filesystem_without_formatter_evidence_is_refused(self) -> None:
         self.layout.unlink()
+        self.record.unlink()
         (self.data / "lost+found").mkdir()
         for label, features in (
             ("other", "has_journal"),
@@ -6676,7 +6965,7 @@ class DiskGrowth(unittest.TestCase):
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_earlier_unrecognised_or_newer_layout_never_reaches_a_writable_stage(self) -> None:
-        for marker in (None, "1\n", "2\n", "4\n"):
+        for marker in (None, "1\n", "2\n", f"{storage.LEGACY_LAYOUT + 1}\n"):
             with self.subTest(marker=marker):
                 if marker is None:
                     self.layout.unlink()
@@ -6730,7 +7019,7 @@ class DiskGrowth(unittest.TestCase):
         for name, layout, reason in (
             ("layout 1", "1\n", "old-disk"),
             ("layout 2", "2\n", "old-disk"),
-            ("a newer layout", f"{storage.DATA_LAYOUT + 1}\n", "newer-disk"),
+            ("a newer layout", f"{storage.LEGACY_LAYOUT + 1}\n", "newer-disk"),
             ("another layout", "3x\n", "disk-repair"),
             ("malformed text", "bad\n", "disk-repair"),
             ("an empty record", "", "disk-repair"),
@@ -6750,14 +7039,14 @@ class DiskGrowth(unittest.TestCase):
             ),
         ):
             with self.subTest(name), patched:
-                self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+                self.layout.write_text(f"{storage.LEGACY_LAYOUT}\n")
                 self.mountinfo.write_text("")
                 self.assertEqual(
                     self.refused_through_main(),
                     ["DECKARIUM disk-growth refused", "DECKARIUM boot-error disk-unreadable"],
                     "a disk that cannot be read is not one that needs repair",
                 )
-                self.assertEqual(self.layout.read_bytes(), f"{storage.DATA_LAYOUT}\n".encode())
+                self.assertEqual(self.layout.read_bytes(), f"{storage.LEGACY_LAYOUT}\n".encode())
 
     def test_a_filesystem_the_partition_cannot_hold_still_needs_repair(self) -> None:
         self.capacity -= self.block_size
@@ -6964,15 +7253,24 @@ class StorageStage(unittest.TestCase):
 
     def test_a_new_disk_records_the_layout(self) -> None:
         (self.data / "lost+found").mkdir()
-        self.assertEqual(storage.settle_layout(self.data, unfinished=True), 0)
-        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
-        self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
+        self.assertEqual(
+            storage.settle_layout(self.data, unfinished=True).bare, storage.LEGACY_LAYOUT
+        )
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertEqual(
+            json.loads((self.data / ".layout.json").read_text()),
+            {
+                "min_reader_layout": storage.CURRENT_BREAKING_LAYOUT,
+                "schema_revision": storage.CURRENT_REVISION,
+            },
+        )
+        self.assertTrue(storage.settle_layout(self.data).complete)
 
     def test_a_disk_of_a_newer_layout_is_refused_untouched(self) -> None:
-        (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
+        (self.data / ".layout").write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
         with self.assertRaisesRegex(RuntimeError, "newer version"):
             storage.settle_layout(self.data)
-        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.LEGACY_LAYOUT + 1}\n")
 
     def test_every_reported_refusal_tells_the_app_and_boots_the_power_key_target(self) -> None:
         dbus_state = self.directory / "volatile-dbus"
@@ -7573,9 +7871,10 @@ class StorageStage(unittest.TestCase):
     ) -> None:
         self.stage()
         marker = self.data / ".layout"
+        (self.data / ".layout.json").write_text(storage.layout_text(1, 0))
         for text, expected in (
-            (f"{storage.DATA_LAYOUT + 1}\n", "newer version"),
-            (f"{storage.DATA_LAYOUT}\n", None),
+            (f"{storage.LEGACY_LAYOUT + 1}\n", "newer version"),
+            (f"{storage.LEGACY_LAYOUT}\n", None),
         ):
             with self.subTest(text=text.strip()):
                 marker.write_text(text)
@@ -7595,7 +7894,7 @@ class StorageStage(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, expected):
                             storage.settle_layout(self.data)
                     else:
-                        self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
+                        self.assertTrue(storage.settle_layout(self.data).complete)
                 self.assertEqual(marker.read_text(), text)
 
     def test_a_layout_record_that_cannot_be_read_and_a_home_that_cannot_be_found_stop_the_boot(
@@ -7603,14 +7902,14 @@ class StorageStage(unittest.TestCase):
     ) -> None:
         self.stage()
         marker = self.data / ".layout"
-        marker.write_text(f"{storage.DATA_LAYOUT + 1}\n")
+        marker.write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
         denied = OSError(errno.EIO, "Input/output error")
         with (
             mock.patch.object(Path, "read_text", side_effect=denied),
             self.assertRaises(storage.DiskUnreadable),
         ):
             storage.settle_layout(self.data)
-        self.assertEqual(marker.read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+        self.assertEqual(marker.read_text(), f"{storage.LEGACY_LAYOUT + 1}\n")
         marker.unlink()
         with self.unreadable(self.data / "home"), self.assertRaises(storage.DiskUnreadable):
             storage.settle_layout(self.data)
@@ -7949,7 +8248,7 @@ class StorageStage(unittest.TestCase):
     def test_the_layout_refusals_still_stop_the_boot_on_a_full_disk(self) -> None:
         self.stage()
         with self.layout_record_full():
-            (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
+            (self.data / ".layout").write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
             with self.assertRaisesRegex(RuntimeError, "newer version"):
                 storage.settle_layout(self.data)
             (self.data / ".layout").write_text("two\n")

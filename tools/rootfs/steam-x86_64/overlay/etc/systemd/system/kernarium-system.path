@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Watch for a new time zone or language choice
+
+[Path]
+PathChanged=/userdata/system/timezone
+PathChanged=/userdata/system/locale.conf
+# The time zone page names a zone at every move of its list: bursts of changes must never rate limit
+# the last one away.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=paths.target
