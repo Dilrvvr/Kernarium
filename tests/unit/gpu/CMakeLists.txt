@@ -1461,6 +1461,19 @@ if(TARGET uml_gpu_display)
         WORKING_DIRECTORY "${_uml_unit_binary_directory}"
     )
 
+    # The 10-bit scanout's rule, words and framebuffer, against a table that
+    # its generator derives in exact arithmetic. No Metal device.
+    add_executable(uml_gpu_ten_bit_tests ten_bit_tests.cpp)
+    target_link_libraries(
+        uml_gpu_ten_bit_tests
+        PRIVATE uml_gpu_display uml_gpu_test_metal_shader_cache
+    )
+    uml_add_unit_test(NAME gpu-ten-bit
+        COMMAND uml_gpu_ten_bit_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ten-bit.txt
+        LABELS gpu
+        WORKING_DIRECTORY "${_uml_unit_binary_directory}"
+    )
     # The capture writer's PNG files decode in ImageIO with the frame's own
     # profile and exactly its codes. It needs no Metal device.
     uml_add_gpu_unit_test(
@@ -1521,6 +1534,30 @@ if(TARGET uml_gpu_display)
             TIMEOUT 90
         )
         set_tests_properties(gpu-native-metal-presentation PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A frame of ten bits a channel reaches the glass with its ten bits
+        # on every path, an 8-bit frame is unchanged, and what stays at 8
+        # bits is rounded once. Draws into a view and a layer; skips on a
+        # host with no Metal device or no drawables.
+        uml_add_gpu_unit_test(
+            gpu-native-ten-bit-presentation
+            uml_gpu_ten_bit_presentation_tests
+            ten_bit_presentation_tests.mm
+            LIBRARIES
+                uml_gpu_display
+                "-framework AppKit"
+                "-framework CoreGraphics"
+                "-framework CoreVideo"
+                "-framework ImageIO"
+                "-framework IOSurface"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 120
+        )
+        set_tests_properties(gpu-native-ten-bit-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
         # The one-shot capture of the presentation's newest frame, as the
         # guest's own pixels and as the view's, which must be the very bytes a

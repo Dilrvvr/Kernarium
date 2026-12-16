@@ -110,6 +110,18 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The 10-bit scanout's table (the rounding rule, the words and the 10-bit
+# Display P3 map of ten_bit_tests.cpp) is what its generator writes, derived
+# there in exact arithmetic.
+uml_add_tooling_test(
+    NAME gpu-ten-bit-fixture-current
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/generate_ten_bit.py
+        --check ${PROJECT_SOURCE_DIR}/tests/unit/gpu/fixtures/ten-bit.txt
+    LABELS gpu
+    TIMEOUT 60
+)
+
 # The Display P3 to sRGB fixture of the gamut map's unit test is what its
 # generator writes: the expected codes are derived there, in exact arithmetic.
 uml_add_tooling_test(

@@ -1122,6 +1122,140 @@ void theProductOffersNo10BitUnlessATestSaysSo()
         "the test launcher's offer was not honoured");
 }
 
+/* A 3D resource in R10G10B10A2 (the renderer's name for the private A2
+ * layout) is a scanout only when the driver negotiated the 10-bit feature,
+ * and a renderer's texture of it or a readback of it reaches the display in
+ * that layout. An 8-bit resource is presented as it always was.
+ * Mutant: a 3D scanout format is not mapped to the private A2 code. */
+void aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated()
+{
+    constexpr auto tenBitFormat = protocol::virglFormatR10G10B10A2;
+    for (const bool negotiated : {false, true}) {
+        Guest guest {protocol::virtioGpuFeatureUmlColor |
+            (negotiated ? protocol::virtioGpuFeatureUmlScanout10Bit : 0U)};
+        guest.renderer.directPresentation = true;
+        guest.renderer.nativeFormat = tenBitFormat;
+        protocol::GpuResourceCreate3d create {};
+        create.resourceId = scanoutResourceId;
+        create.target = 2;
+        create.format = tenBitFormat;
+        create.bind = 0x2 | 0x4000;
+        create.width = frameSize;
+        create.height = frameSize;
+        create.depth = 1;
+        create.arraySize = 1;
+        require(guest.send(command(
+                    protocol::GpuCommand::resourceCreate3d, create)) ==
+                GpuResponse::okNoData,
+            "the 10-bit 3D resource was not created");
+        protocol::GpuSetScanout set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        const auto setResponse =
+            guest.send(command(protocol::GpuCommand::setScanout, set));
+        if (!negotiated) {
+            /* Today's answer: the resource is no scanout. */
+            require(setResponse == GpuResponse::errorInvalidParameter,
+                "a 10-bit 3D resource was a scanout without the feature");
+            continue;
+        }
+        require(setResponse == GpuResponse::okNoData,
+            "a 10-bit 3D resource was no scanout with the feature");
+        guest.flush();
+        require(guest.renderer.frames.size() == 1 &&
+                guest.renderer.frames[0].direct,
+            "the texture of a 10-bit resource was not presented");
+        /* Without a texture, the readback is handed over as the private A2
+         * layout, which the display takes as ten bits. */
+        guest.renderer.directPresentation = false;
+        guest.renderer.readbackResult = 0;
+        guest.flush();
+        require(guest.renderer.frames.size() == 2 &&
+                !guest.renderer.frames[1].direct &&
+                guest.renderer.frames[1].format ==
+                    protocol::gpuFormatUmlR10G10B10A2,
+            "the readback of a 10-bit resource was not named as such");
+    }
+    /* An 8-bit resource is read back and named as it was. */
+    Guest eight;
+    eight.showVirglResource();
+    eight.renderer.readbackResult = 0;
+    eight.flush();
+    require(eight.renderer.frames.size() == 1 &&
+            eight.renderer.frames[0].format ==
+                static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm),
+        "an 8-bit readback was named differently");
+}
+
+/* A Virgl context's blob shown as a 10-bit scanout is presented from the
+ * renderer's texture when the texture is R10G10B10A2 whichever private code
+ * the guest named, and read back otherwise; an 8-bit blob never takes a
+ * texture of ten bits.
+ * Mutant: the layout of a texture is compared without the 10-bit mapping. */
+void aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits()
+{
+    struct Case {
+        std::uint32_t scanoutFormat;
+        std::uint32_t textureFormat;
+        bool presentedDirectly;
+    };
+    constexpr auto eightBit =
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+    const Case cases[] {
+        {protocol::gpuFormatUmlR10G10B10A2, protocol::virglFormatR10G10B10A2,
+            true},
+        {protocol::gpuFormatUmlR10G10B10X2, protocol::virglFormatR10G10B10A2,
+            true},
+        {protocol::gpuFormatUmlR10G10B10A2, eightBit, false},
+        {eightBit, protocol::virglFormatR10G10B10A2, false},
+        {eightBit, eightBit, true},
+    };
+    for (const auto& item : cases) {
+        Guest guest {protocol::virtioGpuFeatureUmlColor |
+            protocol::virtioGpuFeatureUmlScanout10Bit};
+        guest.renderer.directPresentation = true;
+        guest.renderer.nativeFormat = item.textureFormat;
+        guest.renderer.blobTextureSize = {frameSize, frameSize};
+        guest.renderer.readbackResult = 0;
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(guest.send(command(
+                    protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        protocol::GpuResourceCreateBlob create {};
+        create.header.contextId = 1;
+        create.resourceId = scanoutResourceId;
+        create.memory = protocol::blobMemoryHost3d;
+        create.size = std::uint64_t {frameSize} * frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::resourceCreateBlob, create)) ==
+                GpuResponse::okNoData,
+            "the blob was not created");
+        protocol::GpuSetScanoutBlob set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        set.width = frameSize;
+        set.height = frameSize;
+        set.format = item.scanoutFormat;
+        set.strides[0] = frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::setScanoutBlob, set)) ==
+                GpuResponse::okNoData,
+            "the blob was not made the scanout");
+        guest.flush();
+        require(guest.renderer.frames.size() == 1 &&
+                guest.renderer.frames[0].direct == item.presentedDirectly,
+            "a blob's texture was matched against the wrong layout");
+        if (!item.presentedDirectly) {
+            require(guest.renderer.frames[0].format == item.scanoutFormat,
+                "a blob readback was named differently from its scanout");
+        }
+    }
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -1149,6 +1283,8 @@ int main()
         uml::gpu::testing::theColourEdidGoesToANegotiatingDriverOnly();
         uml::gpu::testing::tenBitFormatsAreRefusedUnlessNegotiated();
         uml::gpu::testing::theProductOffersNo10BitUnlessATestSaysSo();
+        uml::gpu::testing::aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated();
+        uml::gpu::testing::aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

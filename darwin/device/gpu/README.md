@@ -83,8 +83,11 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   driver that negotiated the feature and is otherwise the sRGB EDID, byte for
   byte. The headroom code is `floor(32 * log2(H * 203 / 50))` and HDR is
   offered only from code 84.
-- **10-bit formats:** refused in resource creation and scanout setup unless
-  negotiated.
+- **10-bit formats:** `ABGR2101010` and `XBGR2101010` (the private format
+  codes of `protocol.hpp`) and a 3D resource in virgl's `R10G10B10A2_UNORM`
+  are refused in resource creation and scanout setup unless negotiated. Their
+  words are the DRM layout, which is Metal's `RGB10A2Unorm`; an `X2` frame's
+  alpha is opaque. Each is 4 bytes per pixel, as the 8-bit formats are.
 
 Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
 capability or offers the 10-bit feature (`colour_test_options.hpp`). The
@@ -114,6 +117,28 @@ colour attachments of the mirror's buffer.
 | VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`), so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
 | Capture | A P3 PNG with the Display P3 profile and the frame's own codes, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
 | Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. A mirrored CPU frame is uploaded to a private texture of the mirror, so the glass's draw and the mirror never share one; the mirror gives those textures back when a native frame replaces the CPU image, when the mode changes and when it stops. The application remakes its sample format description when the attachment values change ([`KernariumRuntime.h`](../../../Kernarium/Runtime/KernariumRuntime.h)). |
+
+## Ten-bit frames
+
+A frame's depth is its source's: the pixel format of a native texture, the
+format code of a CPU frame. `ten_bit.hpp` holds the one rule that reduces a
+10-bit code to 8 bits (`(255 * c + 511) / 1023`, which has no ties) and the
+widening that is its inverse, and `gamut_map.hpp` maps a 10-bit Display P3
+code to sRGB with one rounding. Only the glass keeps ten bits; every other path
+rounds once, by that rule, where it reads the frame.
+
+| Path | A ten-bit frame |
+| --- | --- |
+| Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable's pixel format changes only when a frame's depth differs from the last drawn frame's, before the drawable is acquired, and is restored to `BGRA8Unorm` when the presentation stops, so an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A layer that refuses the format stays at 8 bits, which rounds on the store. |
+| VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). |
+| Capture | The `scanout` source reads the 10-bit words and rounds once; a `presented` capture is rendered into an 8-bit target, whose store equals the rule. The PNG is 8 bits. |
+| Picture in Picture | The mirror's buffers stay `BGRA8Unorm`; a 10-bit texture or CPU frame is drawn into them at ten bits and rounded by the store. |
+
+`DisplayStatistics::tenBitFrames`, `drawableFormatWrites` and `scanoutPasses`
+count the glass's frames at ten bits, the changes of the drawable's format and
+the glass's passes (one per frame at either depth); a presentation prints them
+as `Native display depth:` under `UML_GPU_FRAME_STATS`, and an 8-bit-only run
+reports zero ten-bit frames and zero format writes.
 
 `gamut_map.hpp` is the one conversion of a P3 code to sRGB: sRGB decode, the
 P3-to-sRGB matrix, clamp to the sRGB gamut, nearest-code encode. Its

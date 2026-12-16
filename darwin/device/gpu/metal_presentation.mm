@@ -97,7 +97,7 @@ constexpr std::int64_t captureDeadlineSeconds = 10;
 struct MetalPresentationState final :
     public std::enable_shared_from_this<MetalPresentationState> {
     MetalPresentationState(std::uint32_t width, std::uint32_t height)
-        : framebuffer(width, height)
+        : framebuffer(width, height, FramebufferStorage::lazy, true)
         , contentWidth(width)
         , contentHeight(height)
     {
@@ -128,13 +128,19 @@ struct MetalPresentationState final :
     MetalPresentationState(const MetalPresentationState&) = delete;
     MetalPresentationState& operator=(const MetalPresentationState&) = delete;
 
+    /* The texture of the framebuffer's pixels in the depth they have: the
+     * words of a 10-bit frame (the private A2 layout) are RGB10A2Unorm, a
+     * texture the pass samples as it does the 8-bit one. */
     [[nodiscard]] id<MTLTexture> makeFallbackTexture(
         std::uint32_t width,
-        std::uint32_t height) const noexcept
+        std::uint32_t height,
+        FrameDepth depth = FrameDepth::eight) const noexcept
     {
         MTLTextureDescriptor* descriptor =
             [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                texture2DDescriptorWithPixelFormat:
+                    depth == FrameDepth::ten ? MTLPixelFormatRGB10A2Unorm :
+                                               MTLPixelFormatBGRA8Unorm
                 width:width
                 height:height
                 mipmapped:NO];
@@ -763,7 +769,11 @@ struct MetalPresentationState final :
                         cpuFrame.rowBytes = framebuffer.rowBytes();
                         cpuFrame.width = framebuffer.width();
                         cpuFrame.height = framebuffer.height();
-                        cpuFrame.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                        cpuFrame.format =
+                            framebuffer.depth() == FrameDepth::ten ?
+                            static_cast<protocol::GpuFormat>(
+                                protocol::gpuFormatUmlR10G10B10A2) :
+                            protocol::GpuFormat::b8g8r8a8Unorm;
                     }
                 } else {
                     texture = latestTexture;
@@ -929,7 +939,9 @@ struct MetalPresentationState final :
         const bool blank = cpu && cpuFrame.pixels.empty();
         id<MTLTexture> source = texture;
         if (cpu && !blank) {
-            source = makeFallbackTexture(cpuFrame.width, cpuFrame.height);
+            source = makeFallbackTexture(
+                cpuFrame.width, cpuFrame.height,
+                frameDepthOf(cpuFrame.format));
             if (source != nil) {
                 [source
                     replaceRegion:MTLRegionMake2D(
@@ -1162,6 +1174,12 @@ struct MetalPresentationState final :
             if (!sampling) {
                 return PresentOutcome::unsupported;
             }
+            /* The first frame of ten bits builds the pass that draws into
+             * its drawable here, on the guest's thread, and not in the draw
+             * that has the user interface's. A run of 8-bit frames never
+             * builds it. */
+            if (isTenBitPixelFormat(texture.pixelFormat))
+                (void)tenBitPipelines();
             bool superseded = false;
             {
                 std::lock_guard lock(presentationMutex);
@@ -1242,14 +1260,18 @@ struct MetalPresentationState final :
             texture = nil;
             return nil;
         }
+        const auto depth = framebuffer.depth();
         if (texture == nil ||
             texture.width != framebuffer.width() ||
-            texture.height != framebuffer.height()) {
+            texture.height != framebuffer.height() ||
+            isTenBitPixelFormat(texture.pixelFormat) !=
+                (depth == FrameDepth::ten)) {
             /* Made here, under the same locks as the upload, so that the
              * framebuffer and its texture stay one snapshot. Creating it
-             * costs far less than the upload this thread makes anyway. */
+             * costs far less than the upload this thread makes anyway. A
+             * frame that changes depth makes another, as a size does. */
             texture = makeFallbackTexture(
-                framebuffer.width(), framebuffer.height());
+                framebuffer.width(), framebuffer.height(), depth);
             if (texture == nil) {
                 if (!fallbackFailureReported.exchange(
                         true, std::memory_order_relaxed)) {
@@ -1277,6 +1299,93 @@ struct MetalPresentationState final :
         static CGColorSpaceRef space =
             CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
         return space;
+    }
+
+    /* The pass that draws into a drawable of ten bits (BGR10A2Unorm), made
+     * once on demand: its library and pipelines are the memory and time an
+     * 8-bit run never spends. Nothing when Metal cannot build it, which
+     * leaves the glass at 8 bits. */
+    [[nodiscard]] std::optional<ScanoutPipelines> tenBitPipelines() noexcept
+    {
+        std::lock_guard lock(tenPipelineMutex);
+        if (!tenPipelinesFailed && !tenPipelines) {
+            try {
+                tenPipelines = makeScanoutPipelines(
+                    device, MTLPixelFormatBGR10A2Unorm);
+            } catch (...) {
+                tenPipelinesFailed = true;
+                std::fputs(
+                    "Native display: no 10-bit pass, frames stay 8-bit\n",
+                    stderr);
+            }
+        }
+        return tenPipelines;
+    }
+
+    /* The drawable's pixel format follows the depth of the frame it is
+     * asked for: BGR10A2Unorm for a frame of ten bits, BGRA8Unorm for any
+     * other, and for a blank frame (no pixels, no depth) what it is. It
+     * is written only when the depth changes, before the drawable is
+     * acquired (a drawable keeps the format the layer had at that moment),
+     * so a run of 8-bit frames never writes it and a run of 10-bit frames
+     * writes it once. A layer that does not take the format keeps its own:
+     * the pass is chosen by the attachment's format (pipelineFor), so the
+     * frame is shown, at 8 bits. Called by the one draw that holds the
+     * presentation. */
+    void chooseDrawableFormat(
+        MTKView* view, CAMetalLayer* layer, bool ten) noexcept
+    {
+        if (ten == drawableTen.load(std::memory_order_acquire) ||
+            (ten && tenDrawableRefused))
+            return;
+        CAMetalLayer* target = layer;
+        if (target == nil && view != nil &&
+            [view.layer isKindOfClass:[CAMetalLayer class]]) {
+            target = (CAMetalLayer*)view.layer;
+        }
+        if (target == nil)
+            return;
+        const MTLPixelFormat wanted =
+            ten ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+        std::lock_guard lock(layerMutex);
+        /* As the colour tag: a presentation that has stopped no longer owns
+         * the layer, and the stop reads what was written under this lock. */
+        if (ten && !running.load(std::memory_order_acquire))
+            return;
+        if (ten && !tenBitPipelines())
+            return;
+        @try {
+            if (view != nil)
+                view.colorPixelFormat = wanted;
+            else
+                layer.pixelFormat = wanted;
+        } @catch (NSException*) {
+            tenDrawableRefused = true;
+            return;
+        }
+        if (target.pixelFormat != wanted) {
+            /* The view or layer did not take it. */
+            if (ten)
+                tenDrawableRefused = true;
+            return;
+        }
+        drawableFormatWrites.fetch_add(1, std::memory_order_relaxed);
+        drawableTen.store(ten, std::memory_order_release);
+        formatLayer = target;
+        formatView = view;
+    }
+
+    /* The pass for a drawable of the format the render pass really has,
+     * which may differ from the one just asked for (a drawable held from
+     * before the format was written). */
+    [[nodiscard]] ScanoutPipelines pipelineSetFor(
+        MTLPixelFormat attachment) noexcept
+    {
+        if (attachment == MTLPixelFormatBGR10A2Unorm) {
+            if (const auto ten = tenBitPipelines())
+                return *ten;
+        }
+        return pipelines;
     }
 
     /* The glass shows a frame in the colour space it was drawn in. A sRGB
@@ -1369,29 +1478,48 @@ struct MetalPresentationState final :
     }
 
     /* The presentation stops: a layer it turned Display P3 goes back to what
-     * it was, for whoever shows the next run in the same view. Runs where the
-     * layer belongs (the main thread for a view), so a caller of another
-     * thread books it there; the layer is a weak reference, and one that is
-     * gone needs nothing. Nothing is written for a run that never tagged. */
+     * it was, and one it turned to a drawable of ten bits goes back to
+     * BGRA8Unorm, for whoever shows the next run in the same view. Runs
+     * where the layer belongs (the main thread for a view), so a caller of
+     * another thread books it there; the layer is a weak reference, and one
+     * that is gone needs nothing. Nothing is written for a run that never
+     * tagged or changed the format. */
     void restoreLayerColour() noexcept
     {
         {
             /* Under the lock of the draw that tags: one in progress finishes
              * first, so that its tag is seen here. */
             std::lock_guard lock(layerMutex);
-            if (!layerTaggedWide.load(std::memory_order_relaxed))
+            if (!layerTaggedWide.load(std::memory_order_relaxed) &&
+                !drawableTen.load(std::memory_order_relaxed)) {
                 return;
+            }
         }
         auto state = shared_from_this();
         auto restore = ^{
             std::lock_guard lock(state->layerMutex);
-            if (!state->layerTaggedWide.exchange(
+            if (state->layerTaggedWide.exchange(
                     false, std::memory_order_acq_rel)) {
-                return;
+                CAMetalLayer* target = state->taggedLayer;
+                if (target != nil) {
+                    state->giveBackLayerColourLocked(
+                        target, target.colorspace);
+                }
             }
-            CAMetalLayer* target = state->taggedLayer;
-            if (target != nil)
-                state->giveBackLayerColourLocked(target, target.colorspace);
+            if (state->drawableTen.exchange(
+                    false, std::memory_order_acq_rel)) {
+                MTKView* view = state->formatView;
+                CAMetalLayer* target = state->formatLayer;
+                @try {
+                    if (view != nil)
+                        view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+                    else if (target != nil)
+                        target.pixelFormat = MTLPixelFormatBGRA8Unorm;
+                } @catch (NSException*) {
+                }
+                state->drawableFormatWrites.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
         };
         if ([NSThread isMainThread])
             restore();
@@ -1471,8 +1599,15 @@ struct MetalPresentationState final :
                     }
                     presentationInFlight = true;
                 }
-                /* The drawable takes the layer's colour space as it asks
-                 * for it (tagLayerColour). */
+                /* The drawable takes the layer's colour space and pixel
+                 * format as it asks for them (tagLayerColour,
+                 * chooseDrawableFormat). A blank frame has no depth, and the
+                 * drawable stays as it is. */
+                if (sourceTexture != nil) {
+                    chooseDrawableFormat(
+                        view, layer,
+                        isTenBitPixelFormat(sourceTexture.pixelFormat));
+                }
                 tagLayerColour(view, layer, activeColour);
                 /* One request, which is the only thing timed. The view's
                  * render pass is made from the drawable it holds, so it asks
@@ -1561,13 +1696,22 @@ struct MetalPresentationState final :
                     return DrawResult::done;
                 }
                 if (drawSource) {
+                    /* One pass, whatever the depth of the frame or of the
+                     * drawable: the pass of the drawable's own format. */
                     encodeScanoutPass(
                         encoder,
-                        pipelines.forTexture(sourceTexture),
+                        pipelineSetFor(
+                            pass.colorAttachments[0].texture.pixelFormat)
+                            .forTexture(sourceTexture),
                         sourceTexture,
                         *activeSampling,
                         activeRotation,
                         viewport);
+                    scanoutPasses.fetch_add(1, std::memory_order_relaxed);
+                    if (isTenBitPixelFormat(sourceTexture.pixelFormat)) {
+                        tenBitFrames.fetch_add(
+                            1, std::memory_order_relaxed);
+                    }
                 }
                 [encoder endEncoding];
                 [buffer presentDrawable:drawable];
@@ -1669,6 +1813,10 @@ struct MetalPresentationState final :
             .colourLayerWrites =
                 colourLayerWrites.load(std::memory_order_relaxed),
             .colourTapWrites = colourTapWrites.load(std::memory_order_relaxed),
+            .tenBitFrames = tenBitFrames.load(std::memory_order_relaxed),
+            .drawableFormatWrites =
+                drawableFormatWrites.load(std::memory_order_relaxed),
+            .scanoutPasses = scanoutPasses.load(std::memory_order_relaxed),
         };
     }
 
@@ -1691,6 +1839,15 @@ struct MetalPresentationState final :
             "Native display colour: layer-tags %llu tap-tags %llu\n",
             static_cast<unsigned long long>(total.colourLayerWrites),
             static_cast<unsigned long long>(total.colourTapWrites));
+        /* What showing ten bits cost: nothing, for a run of 8-bit frames,
+         * whose every frame is one pass. */
+        std::fprintf(
+            stderr,
+            "Native display depth: ten-bit-frames %llu drawable-format-writes "
+            "%llu scanout-passes %llu\n",
+            static_cast<unsigned long long>(total.tenBitFrames),
+            static_cast<unsigned long long>(total.drawableFormatWrites),
+            static_cast<unsigned long long>(total.scanoutPasses));
     }
 
     void maybeReport() noexcept
@@ -1748,6 +1905,11 @@ struct MetalPresentationState final :
     id<MTLDevice> device;
     id<MTLCommandQueue> commandQueue;
     ScanoutPipelines pipelines;
+    /* The pass of a drawable of ten bits, built by the first frame of ten
+     * bits (tenBitPipelines). */
+    std::mutex tenPipelineMutex;
+    std::optional<ScanoutPipelines> tenPipelines;
+    bool tenPipelinesFailed {};
     std::thread tapThread;
     std::atomic_bool tapDirty {};
     std::atomic_int tapInFlight {};
@@ -1802,6 +1964,14 @@ struct MetalPresentationState final :
     std::mutex layerMutex;
     __weak CAMetalLayer* taggedLayer;
     CGColorSpaceRef layerBaseSpace {};
+    /* Whether the drawable's pixel format was last written BGR10A2Unorm
+     * (chooseDrawableFormat), the layer or view it was written to, and
+     * whether the layer refused it. Under layerMutex, but for the flag's own
+     * reads. */
+    std::atomic_bool drawableTen {};
+    bool tenDrawableRefused {};
+    __weak CAMetalLayer* formatLayer;
+    __weak MTKView* formatView;
     bool presentationInFlight {};
     std::atomic_bool running {true};
     std::atomic_bool directPathReported {};
@@ -1815,6 +1985,9 @@ struct MetalPresentationState final :
     std::atomic_uint64_t offeredFrames {};
     std::atomic_uint64_t colourLayerWrites {};
     std::atomic_uint64_t colourTapWrites {};
+    std::atomic_uint64_t tenBitFrames {};
+    std::atomic_uint64_t drawableFormatWrites {};
+    std::atomic_uint64_t scanoutPasses {};
     std::atomic_uint64_t reportedAt {};
     std::uint64_t reportedGuestFrames {};
     std::uint64_t reportedPresentedFrames {};

@@ -40,6 +40,9 @@ public:
     DisplayColourOptions options;
     /* The renderer hands a Metal texture to a Virgl resource's flush. */
     bool directPresentation {};
+    /* The format (the renderer's numbering) of the texture it hands over. */
+    std::uint32_t nativeFormat {
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm)};
     /* What a readback of a Virgl resource answers (0 is success; the default,
      * failure, is what a renderer with nothing to read answers), and what
      * runs while it is in flight: the display holds then what it held before
@@ -52,6 +55,9 @@ public:
     bool blobScanoutTexture {};
     PresentOutcome presentOutcome {PresentOutcome::presented};
     std::vector<std::uint8_t> blobMemory;
+    /* The size of the texture the renderer has for a Virgl context's blob
+     * (none: zero). */
+    std::pair<std::uint32_t, std::uint32_t> blobTextureSize {};
 
     /* What the device did. */
     struct Frame {
@@ -63,6 +69,9 @@ public:
         /* The description the device asked the display about (whether it
          * needs the frame whole) right before it read this frame. */
         FrameDescription asked;
+        /* The format the device named for the pixels it handed the display;
+         * a direct frame names none. */
+        std::uint32_t format {};
     };
     std::vector<Frame> frames;
     std::vector<std::string> lines;
@@ -104,13 +113,16 @@ public:
     void clear() noexcept override {}
     /* A display that holds the description with the pixels it publishes. */
     void update(std::span<const std::uint8_t>, std::uint32_t, std::uint32_t,
-        std::size_t, protocol::GpuFormat, std::uint32_t, std::uint32_t,
+        std::size_t, protocol::GpuFormat format, std::uint32_t, std::uint32_t,
         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
         const FrameDescription& description) override
     {
         held_ = description;
-        frames.push_back(
-            {.direct = false, .held = held_, .carried = {}, .asked = asked_});
+        frames.push_back({.direct = false,
+            .held = held_,
+            .carried = {},
+            .asked = asked_,
+            .format = static_cast<std::uint32_t>(format)});
     }
     [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t) const override
     {
@@ -193,12 +205,14 @@ public:
         VirglRenderer::NativeTexture& texture) noexcept override
     {
         const auto size = textureSizes_.find(resourceId);
-        if (!directPresentation || size == textureSizes_.end())
+        const auto found = size != textureSizes_.end() ? size->second :
+                                                         blobTextureSize;
+        if (!directPresentation || found.first == 0)
             return -1;
         texture = {.texture = &textureStorage_,
-            .format = static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm),
-            .width = size->second.first,
-            .height = size->second.second,
+            .format = nativeFormat,
+            .width = found.first,
+            .height = found.second,
             .bottomUp = false};
         return 0;
     }

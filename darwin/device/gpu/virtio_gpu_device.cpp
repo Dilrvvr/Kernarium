@@ -315,9 +315,15 @@ const Structure* readStructure(std::span<const std::uint8_t> bytes)
 #if !UML_GPU_SOFTWARE_RENDERER
 /* Two formats that differ only in whether the fourth byte is alpha or
  * padding store their colour channels identically. The native texture lookup
- * that compares them has no software-renderer counterpart. */
+ * that compares them has no software-renderer counterpart. A 10-bit scanout
+ * is named by the private A2 code, by the private X2 code, and, for a texture
+ * of the renderer, by VIRGL_FORMAT_R10G10B10A2_UNORM: one layout. */
 [[nodiscard]] std::uint32_t formatLayout(std::uint32_t format) noexcept
 {
+    if (format == protocol::virglFormatR10G10B10A2 ||
+        protocol::isScanout10BitFormat(format)) {
+        return protocol::gpuFormatUmlR10G10B10A2;
+    }
     switch (static_cast<protocol::GpuFormat>(format)) {
     case protocol::GpuFormat::b8g8r8x8Unorm:
         return static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
@@ -332,6 +338,19 @@ const Structure* readStructure(std::span<const std::uint8_t> bytes)
     }
 }
 #endif
+
+/* The format a Virgl 3D resource is scanned out in. The kernel sends no
+ * format with a 3D SET_SCANOUT, so the resource's own names it, in the
+ * renderer's numbering: the 8-bit layouts share the wire's numbers, and
+ * R10G10B10A2 is the private A2 layout under the renderer's name. */
+[[nodiscard]] protocol::GpuFormat scanoutFormatOfVirglResource(
+    protocol::GpuFormat format) noexcept
+{
+    return static_cast<std::uint32_t>(format) ==
+            protocol::virglFormatR10G10B10A2 ?
+        static_cast<protocol::GpuFormat>(protocol::gpuFormatUmlR10G10B10A2) :
+        format;
+}
 
 bool supportedFormat(std::uint32_t format)
 {
@@ -354,8 +373,7 @@ bool supportedFormat(std::uint32_t format)
  * negotiated the 10-bit feature. */
 bool scanout10BitFormat(std::uint32_t format) noexcept
 {
-    return format == protocol::gpuFormatUmlR10G10B10X2 ||
-        format == protocol::gpuFormatUmlR10G10B10A2;
+    return protocol::isScanout10BitFormat(format);
 }
 
 bool backingRangeFits(std::uint64_t address, std::uint32_t length)
@@ -929,7 +947,8 @@ bool VirtioGpuDevice::scanoutFormatAccepted() const noexcept
     }
     if (const auto virgl = virglResources_.find(scanoutResource_);
         virgl != virglResources_.end()) {
-        return acceptsFormat(static_cast<std::uint32_t>(virgl->second.format));
+        return acceptsFormat(static_cast<std::uint32_t>(
+            scanoutFormatOfVirglResource(virgl->second.format)));
     }
     if (blobResources_.contains(scanoutResource_))
         return acceptsFormat(static_cast<std::uint32_t>(scanoutFormat_));
@@ -3217,8 +3236,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         } else if (const auto virgl =
                        virglResources_.find(scanout->resourceId);
                    virgl != virglResources_.end()) {
-            if (!acceptsFormat(
-                    static_cast<std::uint32_t>(virgl->second.format))) {
+            if (!acceptsFormat(static_cast<std::uint32_t>(
+                    scanoutFormatOfVirglResource(virgl->second.format)))) {
                 return response(
                     *header, protocol::GpuResponse::errorInvalidParameter);
             }
@@ -3485,7 +3504,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             }
 #endif
             const auto result = presentReadback(
-                flush->resourceId, resource.format, *damage);
+                flush->resourceId,
+                scanoutFormatOfVirglResource(resource.format), *damage);
             if (result != protocol::GpuResponse::okNoData)
                 return response(*header, result);
             return success;

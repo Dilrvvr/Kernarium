@@ -158,6 +158,14 @@ struct DisplayStatistics {
     std::uint64_t colourLayerWrites {};
     std::uint64_t colourTapWrites {};
     std::uint64_t convertedFrames {};
+    /* What showing ten bits cost, which a display that has shown only 8-bit
+     * frames reports as zero: the frames drawn from a 10-bit source, the
+     * writes of the glass layer's pixel format (one when the frames turn to
+     * ten bits and one when they turn back, never one a frame), and the
+     * scanout passes of the glass (one a drawn frame, whichever depth). */
+    std::uint64_t tenBitFrames {};
+    std::uint64_t drawableFormatWrites {};
+    std::uint64_t scanoutPasses {};
 };
 
 class Display {

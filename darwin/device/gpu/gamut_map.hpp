@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "ten_bit.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,6 +20,10 @@ namespace uml::gpu::gamut {
  *   out    = displayP3ToSrgb * linear
  *   out    = out clamped to [0, 1] per channel
  *   code   = the sRGB OETF of out, times 255, rounded half up
+ *
+ * A 10-bit frame (ten_bit.hpp) takes the same steps from its codes / 1023 and
+ * gives 8-bit codes, rounded once, at the end: it is not first reduced to 8
+ * bits, which would round twice.
  *
  * Display P3 and sRGB both have a D65 white, so no adaptation is involved.
  * The glass and the frame mirror do not use this: they tag a P3 frame and the
@@ -46,6 +52,10 @@ public:
     {
         for (std::size_t code = 0; code < decoded_.size(); ++code)
             decoded_[code] = srgbDecode(static_cast<double>(code) / 255.0);
+        for (std::size_t code = 0; code < decodedTen_.size(); ++code) {
+            decodedTen_[code] = srgbDecode(
+                static_cast<double>(code) / tenbit::maximumCode);
+        }
         /* Code k is the nearest code to every linear value from the sRGB
          * decode of k - 1/2 up to that of k + 1/2, so the code of a value is
          * the number of boundaries at or below it. */
@@ -57,16 +67,15 @@ public:
     [[nodiscard]] std::array<std::uint8_t, 3> map(
         std::uint8_t red, std::uint8_t green, std::uint8_t blue) const noexcept
     {
-        const std::array<double, 3> linear {
-            decoded_[red], decoded_[green], decoded_[blue]};
-        std::array<std::uint8_t, 3> result {};
-        for (std::size_t row = 0; row < 3; ++row) {
-            const auto& m = displayP3ToSrgb[row];
-            const double value =
-                m[0] * linear[0] + m[1] * linear[1] + m[2] * linear[2];
-            result[row] = encode(std::clamp(value, 0.0, 1.0));
-        }
-        return result;
+        return encodeLinear({decoded_[red], decoded_[green], decoded_[blue]});
+    }
+
+    /* The same for a colour of 10-bit codes (0 to 1023 each). */
+    [[nodiscard]] std::array<std::uint8_t, 3> mapTen(
+        std::uint32_t red, std::uint32_t green, std::uint32_t blue) const noexcept
+    {
+        return encodeLinear(
+            {decodedTen_[red], decodedTen_[green], decodedTen_[blue]});
     }
 
     /* `count` four-byte pixels in place: red, green, blue with `redFirst`,
@@ -94,6 +103,32 @@ public:
         }
     }
 
+    /* `count` 10-bit words (red in the low bits, ten_bit.hpp) to four-byte
+     * pixels, blue, green, red and an opaque fourth byte. */
+    void mapTenBitPixels(
+        const std::uint32_t* words,
+        std::uint8_t* pixels,
+        std::size_t count) const noexcept
+    {
+        std::uint32_t previousIn = 0;
+        std::array<std::uint8_t, 3> previousOut {};
+        bool have = false;
+        for (std::size_t index = 0; index < count; ++index, pixels += 4) {
+            const std::uint32_t colour = words[index] & 0x3fffffffU;
+            if (!have || colour != previousIn) {
+                previousOut = mapTen(
+                    tenbit::red(colour), tenbit::green(colour),
+                    tenbit::blue(colour));
+                previousIn = colour;
+                have = true;
+            }
+            pixels[0] = previousOut[2];
+            pixels[1] = previousOut[1];
+            pixels[2] = previousOut[0];
+            pixels[3] = 0xffU;
+        }
+    }
+
     /* The map every caller shares. */
     [[nodiscard]] static const DisplayP3ToSrgb8& shared() noexcept
     {
@@ -102,6 +137,19 @@ public:
     }
 
 private:
+    [[nodiscard]] std::array<std::uint8_t, 3> encodeLinear(
+        const std::array<double, 3>& linear) const noexcept
+    {
+        std::array<std::uint8_t, 3> result {};
+        for (std::size_t row = 0; row < 3; ++row) {
+            const auto& m = displayP3ToSrgb[row];
+            const double value =
+                m[0] * linear[0] + m[1] * linear[1] + m[2] * linear[2];
+            result[row] = encode(std::clamp(value, 0.0, 1.0));
+        }
+        return result;
+    }
+
     [[nodiscard]] std::uint8_t encode(double linear) const noexcept
     {
         return static_cast<std::uint8_t>(
@@ -110,6 +158,7 @@ private:
     }
 
     std::array<double, 256> decoded_ {};
+    std::array<double, tenbit::maximumCode + 1U> decodedTen_ {};
     std::array<double, 255> boundaries_ {};
 };
 

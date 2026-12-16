@@ -2,6 +2,7 @@
 
 #include "gpu_metal_test_support.hpp"
 #include "require.hpp"
+#include "ten_bit.hpp"
 #include "vnc_display.hpp"
 #include "vnc_display_testing.hpp"
 #include "wait_until.hpp"
@@ -10,6 +11,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
@@ -19,6 +21,7 @@ namespace uml::gpu::testing {
 namespace {
 
 using uml::testing::require;
+namespace tenbit = uml::gpu::tenbit;
 
 constexpr std::array<std::uint8_t, 4> expectedPixel {
     0x19U, 0x38U, 0x57U, 0xffU};
@@ -237,6 +240,140 @@ void verifyClearDiscardsEarlierReadbacks(VncDisplay& display)
  * whole view, though its damage is smaller, because the rest of the
  * framebuffer is in the other colour; the CPU path asks for a whole frame
  * next instead. */
+/* A frame of ten bits a channel is read back as its words and rounded to the
+ * display's 8 bits once, by the framebuffer, whichever way it is read (a
+ * copy; a draw into a target of ten bits for a bottom-up or a scaled
+ * texture), and a Display P3 frame is rounded once by the gamut map. */
+void verifyTenBitFramesAreRounded(VncDisplay& display)
+{
+    @autoreleasepool {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        require(device != nil, "Metal device unavailable");
+        const auto width = display.width();
+        const auto height = display.height();
+        constexpr std::uint32_t sourceSide = 128;
+        const auto makeTexture = [&](std::uint32_t side) {
+            MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:MTLPixelFormatRGB10A2Unorm
+                width:side
+                height:side
+                mipmapped:NO];
+            descriptor.storageMode = MTLStorageModeShared;
+            descriptor.usage = MTLTextureUsageShaderRead;
+            id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+            require(texture != nil, "a 10-bit texture could not be made");
+            return texture;
+        };
+        const auto write = [](id<MTLTexture> texture,
+                              const std::vector<std::uint32_t>& words) {
+            [texture replaceRegion:MTLRegionMake2D(0, 0, texture.width, texture.height)
+                       mipmapLevel:0
+                         withBytes:words.data()
+                       bytesPerRow:texture.width * 4U];
+        };
+        const auto present = [&](id<MTLTexture> texture,
+                                 std::uint32_t side,
+                                 bool flipped,
+                                 const FrameDescription& description) {
+            auto scanout = wholeScanout(texture, side, side, flipped);
+            scanout.description = description;
+            require(presentAccepted(display.presentMetal(scanout)),
+                    "a 10-bit scanout was rejected");
+            require(uml::testing::waitUntil(
+                        [&] { return display.readbackIdleForTesting(); },
+                        std::chrono::seconds(5)),
+                    "a 10-bit scanout did not finish its readback");
+        };
+        const auto expectedOf = [](std::uint32_t word) {
+            return std::array<std::uint8_t, 4> {
+                tenbit::toEight(tenbit::blue(word)),
+                tenbit::toEight(tenbit::green(word)),
+                tenbit::toEight(tenbit::red(word)), 0xffU};
+        };
+
+        /* Every code of the three channels appears: the copy. */
+        require(width == 64 && height == 64,
+                "the 10-bit readback test expects a 64x64 display");
+        auto texture = makeTexture(width);
+        std::vector<std::uint32_t> words(width * height);
+        for (std::uint32_t index = 0; index < words.size(); ++index) {
+            words[index] = tenbit::pack(index % 1024U, (index * 7U) % 1024U,
+                (index * 13U + 5U) % 1024U);
+        }
+        write(texture, words);
+        present(texture, width, false, {});
+        std::uint32_t different = 0;
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                if (display.pixelForTesting(x, y) !=
+                    expectedOf(words[y * width + x])) {
+                    ++different;
+                }
+            }
+        }
+        require(different == 0, "a 10-bit copy was not rounded by the rule");
+
+        /* A bottom-up texture is drawn into RGB10A2Unorm and read from it,
+         * and arrives as the same codes turned. */
+        present(texture, width, true, {});
+        different = 0;
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                if (display.pixelForTesting(x, y) !=
+                    expectedOf(words[(height - 1U - y) * width + x])) {
+                    ++different;
+                }
+            }
+        }
+        require(different == 0, "a bottom-up 10-bit frame was not rounded by the rule");
+
+        /* A texture larger than the display is minified in ten bits: a solid
+         * frame is the rule's code whatever the scale. */
+        auto large = makeTexture(sourceSide);
+        for (const std::uint32_t code : {0U, 1U, 2U, 513U, 700U, 1022U, 1023U}) {
+            write(large, std::vector<std::uint32_t>(
+                      sourceSide * sourceSide, tenbit::pack(code, code, code)));
+            require(display.guestScanoutChanged(sourceSide, sourceSide),
+                    "the display refused a larger mode");
+            present(large, sourceSide, false, {});
+            const auto expected = tenbit::toEight(code);
+            require(display.pixelForTesting(0, 0) ==
+                        std::array<std::uint8_t, 4> {expected, expected, expected, 0xff} &&
+                    display.pixelForTesting(width - 1U, height - 1U) ==
+                        std::array<std::uint8_t, 4> {expected, expected, expected, 0xff},
+                    "a scaled 10-bit frame was not rounded by the rule");
+        }
+        require(display.guestScanoutChanged(width, height),
+                "the display refused its own mode");
+
+        /* Display P3 in ten bits is mapped and rounded once: the codes an
+         * 8-bit frame of the same colours reaches. */
+        FrameDescription displayP3;
+        displayP3.colorimetry = 11;
+        struct Case {
+            std::array<std::uint8_t, 3> p3; /* R G B */
+            std::array<std::uint8_t, 4> srgb; /* B G R A */
+        };
+        const Case cases[] {
+            {{200, 100, 50}, {31, 93, 215, 0xff}},
+            {{10, 200, 40}, {0, 204, 0, 0xff}},
+            {{30, 60, 90}, {93, 61, 17, 0xff}},
+            {{128, 128, 128}, {128, 128, 128, 0xff}},
+        };
+        for (const auto& item : cases) {
+            const auto word = tenbit::pack(tenbit::fromEight(item.p3[0]),
+                tenbit::fromEight(item.p3[1]), tenbit::fromEight(item.p3[2]));
+            write(texture, std::vector<std::uint32_t>(width * height, word));
+            present(texture, width, false, displayP3);
+            require(display.pixelForTesting(0, 0) == item.srgb &&
+                    display.pixelForTesting(width - 1U, height - 1U) == item.srgb,
+                    "a Display P3 frame of ten bits was not mapped and rounded once");
+        }
+        require(display.statistics().convertedFrames >= 4,
+                "a converted 10-bit frame was not counted");
+    }
+}
+
 void verifyDisplayP3IsConverted(VncDisplay& display)
 {
     @autoreleasepool {

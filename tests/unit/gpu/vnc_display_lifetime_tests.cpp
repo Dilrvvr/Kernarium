@@ -361,6 +361,16 @@ void displayP3IsConvertedForRfb()
     disconnectClient(client);
 }
 
+void tenBitFramesAreRoundedOnceForRfb()
+{
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    require(display.needsFullCpuFallback());
+    uml::gpu::testing::verifyTenBitFramesAreRounded(display);
+    disconnectClient(client);
+}
+
 void privateMetalTextureReadbackIsDamageBounded()
 {
     /* A Venus scanout has no guest-visible Virgl resource, so the display
@@ -461,6 +471,7 @@ int main()
     scaledReadbackIsDamageBounded();
     clearDiscardsEarlierReadbacks();
     displayP3IsConvertedForRfb();
+    tenBitFramesAreRoundedOnceForRfb();
     std::puts("VNC display lifetime tests passed");
     return 0;
 }
