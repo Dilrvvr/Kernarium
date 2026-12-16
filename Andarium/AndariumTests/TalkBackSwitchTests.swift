@@ -927,7 +927,9 @@ struct TalkBackSwitchTests {
         #expect(model.session.keyBarSettingsFocusRequests == 2)
         // Where the focus is on the key, it is not asked for again.
         let key = UIView()
-        key.accessibilityIdentifier = KeyBar.Key.settings.identifier
+        key.accessibilityLabel = KeyBar.Key.settings.label
+        #expect(KeyBarFocus.isSettingsKey(key))
+        #expect(!KeyBarFocus.isSettingsKey(stray))
         let (kept, _) = try await withTheBar(talkBackOn: false, focused: { key })
         kept.settingsFocusCheck = .milliseconds(30)
         await openAndCloseSettings(kept)
