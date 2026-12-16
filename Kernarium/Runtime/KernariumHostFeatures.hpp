@@ -167,6 +167,45 @@ static_assert(distinctRows(features),
                     : requested;
 }
 
+/* The command line of a boot, for a launcher that forwards the SKU argument as
+ * its run was given it (the macOS launcher): the SKU carries only the features
+ * `forBoot` leaves the boot, so a recovery boot is never told the sensor
+ * whatever the run's argument says. A SKU left with no value is no argument,
+ * and a value that no row names stays. */
+[[nodiscard]] inline std::vector<std::string> argumentsForBoot(
+    std::vector<std::string> arguments, bool recovery, std::span<const Feature> table = features) {
+    const std::uint32_t carried = forBoot(knownBits(table), recovery);
+    std::vector<std::string> command;
+    for (std::string& argument : arguments) {
+        if (!argument.starts_with(skuPrefix)) {
+            command.push_back(std::move(argument));
+            continue;
+        }
+        std::string kept;
+        std::string_view values = std::string_view{argument}.substr(skuPrefix.size());
+        for (bool more = true; more;) {
+            const std::size_t end = values.find('_');
+            more = end != std::string_view::npos;
+            const std::string_view value = values.substr(0, end);
+            bool left = false;
+            for (const Feature& feature : table)
+                left = left ||
+                    (feature.argumentPrefix == skuPrefix && feature.argumentValue == value &&
+                        (carried & feature.bit) == 0);
+            if (!left) {
+                if (!kept.empty())
+                    kept += '_';
+                kept += value;
+            }
+            if (more)
+                values.remove_prefix(end + 1);
+        }
+        if (!kept.empty())
+            command.push_back(std::string{skuPrefix} + kept);
+    }
+    return command;
+}
+
 /* Every prefix the table's arguments start with, each once: the launcher
  * prefixes a release's command-line file may not carry. */
 [[nodiscard]] inline std::vector<std::string_view> launcherPrefixes(

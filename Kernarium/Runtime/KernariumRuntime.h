@@ -117,8 +117,9 @@ enum {
      * guest then runs the sensor, which waits for the application on a vsock
      * port, and offers fingerprint settings; without the bit it has no sensor,
      * as an image that has none. The bit goes with the SKU of the haptics
-     * feature as one argument, and is the run's: every boot of a run states it
-     * alike. */
+     * feature as one argument, and is the run's: every boot but a recovery one
+     * states it (Android's recovery has no fingerprint sensor), and the normal
+     * boot after it states it again. */
     KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC = 1u << 6,
 };
 

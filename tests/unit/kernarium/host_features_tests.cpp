@@ -288,6 +288,35 @@ void aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked()
     require(recovery.empty());
 }
 
+void aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses()
+{
+    /* A launcher forwards the run's SKU argument to every boot: the macOS
+     * launcher's recovery boot is told what the iOS runtime's is. */
+    const std::vector<std::string> run{"quiet",
+        "androidboot.product.hardware.sku=haptics_biometric", "androidboot.kernarium.compass=1"};
+    require(argumentsForBoot(run, false) == run);
+    require(argumentsForBoot(run, true) ==
+        std::vector<std::string>{"quiet", "androidboot.product.hardware.sku=haptics",
+            "androidboot.kernarium.compass=1"});
+    /* The order of the values is the run's own. */
+    require(argumentsForBoot({"androidboot.product.hardware.sku=biometric_haptics"}, true) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=haptics"});
+    /* A SKU left with nothing is no argument at all, and recovery does not
+     * end up on the sensor's SKU. */
+    require(argumentsForBoot({"androidboot.product.hardware.sku=biometric"}, true).empty());
+    require(argumentsForBoot({"androidboot.product.hardware.sku=biometric"}, false) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=biometric"});
+    /* A value no row names is the run's, and stays. */
+    require(argumentsForBoot({"androidboot.product.hardware.sku=vendor_biometric"}, true) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=vendor"});
+    require(argumentsForBoot({"androidboot.product.hardware.sku=vendor"}, true) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=vendor"});
+    /* What the runtime composes from the bits is the same line. */
+    require(argumentsForBoot(kernelArguments(knownBits()), true) ==
+        kernelArguments(forBoot(knownBits(), true)));
+    require(argumentsForBoot({}, true).empty());
+}
+
 void rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly()
 {
     const Feature first {"first", 1U << 0, skuPrefix, "one"};
@@ -412,6 +441,8 @@ int main()
          theBiometricBitBecomesTheSkuTheImageHasASensorFor},
         {"a-recovery-boot-carries-no-sensor-and-every-other-boot-carries-what-the-run-asked",
          aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked},
+        {"a-recovery-boots-command-line-carries-no-sensor-whatever-the-run-passes",
+         aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses},
         {"rows-share-only-the-sku-argument-and-its-values-join-cleanly",
          rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly},
         {"every-known-bit-makes-one-argument-in-table-order",
