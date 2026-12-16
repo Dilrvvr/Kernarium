@@ -47,9 +47,10 @@ whose Gamescope is outside the 3.16 series: the 3.17 series asks the guest
 Vulkan driver to export a timeline semaphore as a file descriptor, which it
 cannot do, and the compositor crashes in every session. `prepare-base.sh` makes
 the roots with pacman from the pinned Debian packages, unpacked privately and
-installed nowhere: `prepare-inputs.py` names exactly the lock's four, drops any
-other file from the cache's `host/` directory, and the script unpacks only
-those, after rechecking them against the lock's digests. It trusts only the
+installed nowhere: `prepare-inputs.py` names exactly the lock's four and the
+script unpacks only those, after rechecking them against the lock's digests;
+a Debian package of another pin stays in the cache's `host/` directory, so
+that returning to the earlier pin needs no download. It trusts only the
 lock's master keys, verifies the `archlinux-keyring` package's own signature
 with the keys they trust, as of the end of the pinned day and before any
 transaction, verifies every package signature as of the same moment, and

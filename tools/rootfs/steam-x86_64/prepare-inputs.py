@@ -460,35 +460,10 @@ def verify_inputs(root: Path, lock: dict, policy: str) -> None:
 def host_arguments(lock: dict) -> list[str]:
     """What the root builder is told of the Debian packages: `SHA256:NAME` of each package the lock pins.
 
-    The builder unpacks exactly these files, never what else `host/` holds.
+    The builder unpacks exactly these files, never what else `host/` holds: a package of another pin stays
+    in the cache, so that returning to the pin it was prepared for needs no download.
     """
     return [f"{entry['sha256']}:{Path(entry['filename']).name}" for entry in lock["host_packages"]]
-
-
-def prune_host(root: Path, lock: dict) -> list[str]:
-    """Remove from `host/` what the lock does not name: another version of a package, or a leftover.
-
-    A cache outlives the Debian pin it was filled for. A directory that is no download's scratch is not
-    removed: it is not something an earlier preparation left.
-    """
-    directory = root / "host"
-    if directory.is_symlink():
-        raise RuntimeError(f"refusing symlink input: {directory}")
-    if not directory.is_dir():
-        return []
-    named = {Path(entry["filename"]).name for entry in lock["host_packages"]}
-    removed = []
-    for path in sorted(directory.iterdir()):
-        if path.name in named:
-            continue
-        if path.is_dir() and not path.is_symlink():
-            if not path.name.startswith(".download-"):
-                raise RuntimeError(f"host/ holds a directory the lock does not name: {path.name}; remove it")
-            shutil.rmtree(path)
-        else:
-            path.unlink()
-        removed.append(f"host/{path.name}")
-    return removed
 
 
 def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetch: bool = True) -> None:
@@ -504,8 +479,6 @@ def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetc
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
                               fetch=fetch)
         for row in graphics_rows()]
-    for name in prune_host(root, lock):
-        print(f"Removed Debian package the lock does not pin: {name}", flush=True)
     recorded["payloads"].extend(fetch_arch(root, lock, repository, selection, fetch=fetch))
     # The package files each root installs, as the pinned lists resolve them.
     _, base = resolve_closures(repository)

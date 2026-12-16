@@ -4732,13 +4732,34 @@ class PrepareFlow(ArchiveCase):
         self.assertEqual(build["host"], self.pinned_host_arguments())
         self.assertEqual(len(build["host"]), 4)
 
-    def test_a_host_file_the_lock_does_not_name_is_removed_before_the_root_builder_runs(
+    def host_files(self) -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in (self.root / "host").iterdir()}
+
+    def advance_the_debian_pin(self, content: bytes, *, serve: bool) -> dict:
+        """Move only the Debian pin of makepkg (the Arch day and the graphics sources stay); the entry it had."""
+        entry = self.lock["host_packages"][3]
+        earlier = dict(entry)
+        entry.update(
+            version="7.0.1-1",
+            filename="pool/main/p/pacman-package-manager/makepkg_7.0.1-1_amd64.deb",
+            sha256=sha(content),
+            size=len(content),
+        )
+        if serve:
+            self.archive.contents[lockfile.host_package_url(self.lock, entry)] = content
+        return earlier
+
+    def return_to_the_debian_pin(self, earlier: dict) -> None:
+        self.lock["host_packages"][3].clear()
+        self.lock["host_packages"][3].update(earlier)
+
+    def test_a_host_file_the_lock_does_not_name_stays_and_never_reaches_the_root_builder(
         self,
     ) -> None:
         self.prepare()
-        host = self.root / "host"
-        pinned = sorted(path.name for path in host.iterdir())
+        pinned = self.host_files()
         self.assertEqual(len(pinned), 4)
+        host = self.root / "host"
         stale = {
             "pacman-package-manager_9.9.9-1_amd64.deb": b"a later version",
             "zzz_1_amd64.deb": b"a name that sorts last",
@@ -4746,61 +4767,55 @@ class PrepareFlow(ArchiveCase):
         }
         for name, content in stale.items():
             (host / name).write_bytes(content)
-        (host / "linked.deb").symlink_to(host / pinned[0])
+        (host / "linked.deb").symlink_to(host / next(iter(pinned)))
         (host / ".download-crash").mkdir()
-        (host / ".download-crash/part").write_bytes(b"a download that was killed")
         self.builds.clear()
-        self.printed.reset_mock()
         self.prepare()
-        self.assertEqual(sorted(path.name for path in host.iterdir()), pinned)
+        self.assertEqual(
+            sorted(path.name for path in host.iterdir()),
+            sorted([*pinned, *stale, "linked.deb", ".download-crash"]),
+        )
         (build,) = self.builds
         self.assertEqual(build["host"], self.pinned_host_arguments())
-        removed = [
-            call.args[0]
-            for call in self.printed.call_args_list
-            if call.args[0].startswith("Removed Debian package")
-        ]
-        self.assertEqual(
-            sorted(removed),
-            sorted(
-                f"Removed Debian package the lock does not pin: host/{name}"
-                for name in (*stale, "linked.deb", ".download-crash")
-            ),
-        )
 
-    def test_a_directory_in_host_that_a_download_did_not_leave_is_refused(self) -> None:
+    def test_an_offline_run_for_a_debian_pin_the_cache_lacks_fails_and_deletes_nothing(
+        self,
+    ) -> None:
         self.prepare()
-        (self.root / "host/old").mkdir()
+        cache = self.host_files()
+        requests = list(self.requested())
+        earlier = self.advance_the_debian_pin(b"a newer makepkg", serve=False)
         self.builds.clear()
-        with self.assertRaisesRegex(
-            RuntimeError, "host/ holds a directory the lock does not name: old"
-        ):
-            self.prepare()
+        with self.assertRaisesRegex(RuntimeError, "prepared payload is missing: .*makepkg_7.0.1-1"):
+            self.prepare("--offline")
+        self.assertEqual(self.host_files(), cache)
         self.assertEqual(self.builds, [])
-        self.assertTrue((self.root / "host/old").is_dir())
-
-    def test_a_rollback_to_an_older_debian_package_drops_the_newer_one_from_the_cache(self) -> None:
-        self.prepare()
-        entry = self.lock["host_packages"][3]
-        newer = Path(entry["filename"]).name
-        content = b"an older makepkg"
-        entry.update(
-            version="6.1.0-1",
-            filename="pool/main/p/pacman-package-manager/makepkg_6.1.0-1_amd64.deb",
-            sha256=sha(content),
-            size=len(content),
-        )
-        self.archive.contents[lockfile.host_package_url(self.lock, entry)] = content
-        self.builds.clear()
-        self.prepare()
+        self.assertEqual(self.requested(), requests)
+        # The pin the cache was prepared for still prepares offline, with every file it needs.
+        self.return_to_the_debian_pin(earlier)
+        self.prepare("--offline")
         (build,) = self.builds
         self.assertEqual(build["host"], self.pinned_host_arguments())
-        self.assertEqual(build["host"][3], f"{sha(content)}:makepkg_6.1.0-1_amd64.deb")
-        self.assertEqual(
-            sorted(path.name for path in (self.root / "host").iterdir()),
-            sorted(Path(entry["filename"]).name for entry in self.lock["host_packages"]),
-        )
-        self.assertFalse((self.root / "host" / newer).exists())
+        self.assertEqual(self.host_files(), cache)
+        self.assertEqual(self.requested(), requests)
+
+    def test_a_cache_with_two_debian_pins_rebuilds_the_roots_from_the_pin_it_is_asked_for(
+        self,
+    ) -> None:
+        self.prepare()
+        earlier = self.advance_the_debian_pin(b"a newer makepkg", serve=True)
+        self.prepare()
+        (first, second) = self.builds
+        self.assertNotEqual(first["host"], second["host"])
+        both = self.host_files()
+        self.assertEqual(len(both), 5)
+        self.return_to_the_debian_pin(earlier)
+        self.builds.clear()
+        self.prepare("--offline")
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        self.assertEqual(len(build["host"]), 4)
+        self.assertEqual(self.host_files(), both)
 
     def test_the_first_transaction_must_be_part_of_the_base_root(self) -> None:
         (self.archive.package_lists / "first.txt").write_text("cmake\n")
