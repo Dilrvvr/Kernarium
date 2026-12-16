@@ -2,17 +2,16 @@
 
 /// Where VoiceOver's focus goes as Settings closes over the key bar: back to the bar's Settings key, which
 /// the person pressed to open it. The system hands a sheet's presenter its own focus as the sheet goes, which
-/// lands on Android's screen, so the bar is asked for the key once the sheet is gone, and asked again each
-/// time VoiceOver's own notice of a landing says the display. Every step follows a landing or the sheet:
-/// nothing here waits for a time.
+/// lands on Android's screen, so the bar is asked for the key once the sheet is gone, and asked once. The
+/// request follows the sheet and VoiceOver's own notices of landings, and has an end in time: VoiceOver can
+/// be slow to carry it out, but a request nobody answered does not stay open to act at a later change.
 ///
 /// - `closing`: Settings' sheet starts to go. The display does not take VoiceOver's focus meanwhile
 ///   (`keeps`), and the landing the system makes as the sheet goes is waited out.
-/// - `closed`: the sheet is gone; the bar is asked for the key.
-/// - A landing on the display means the system's focus came after the request: the bar is asked again, up to
-///   `asks` times in all.
-/// - A landing anywhere else, the key itself or where the person went, ends the request and the hold on the
-///   display, and nothing is asked again. The person's own move is never answered.
+/// - `asking`: the sheet is gone; the bar is asked for the key. Any landing ends it: the key itself, or where
+///   the person went, the display's included (the system's own landing came before, while the sheet went).
+///   Nothing is asked again, and `bound` is its end if no landing answers it.
+/// - Ending clears the hold on the display: the person's own move is never answered, however late.
 public struct KeyBarFocusReturn: Equatable, Sendable {
     /// What VoiceOver's notice of a landing says it landed on.
     public enum Landing: Equatable, Sendable {
@@ -30,12 +29,13 @@ public struct KeyBarFocusReturn: Equatable, Sendable {
         case idle
         /// The sheet is going; nothing has been asked.
         case closing
-        /// Asked this many times, and no landing has ended it.
-        case asking(Int)
+        /// The bar was asked once, and no landing has answered it.
+        case asking
     }
 
-    /// How many times the bar is asked for one close, the first included.
-    public static let asks = 3
+    /// How long a request may stay open from its ask. VoiceOver reaches the key within a second of it; the
+    /// rest leaves room for a slow device.
+    public static let bound = Duration.seconds(2)
 
     public private(set) var state = State.idle
 
@@ -43,6 +43,9 @@ public struct KeyBarFocusReturn: Equatable, Sendable {
 
     /// The display stays out of VoiceOver's focus: a request is under way.
     public var keeps: Bool { state != .idle }
+
+    /// The bar's focus state is to name the Settings key: the request is asked and unanswered.
+    public var asking: Bool { state == .asking }
 
     /// The sheet starts to go. `canAsk` is false where something else has the focus to give (a card, an
     /// alert, a busy screen, another sheet, a pause for space, the run's sentence still being spoken), or the
@@ -58,26 +61,23 @@ public struct KeyBarFocusReturn: Equatable, Sendable {
             state = .idle
             return nil
         }
-        state = .asking(1)
+        state = .asking
         return .ask
     }
 
     /// VoiceOver reports where its focus landed.
-    public mutating func landed(_ landing: Landing) -> Step? {
+    public mutating func landed(_ landing: Landing) {
         switch (state, landing) {
         case (.idle, _), (.closing, .display):
-            return nil
-        case (.closing, .elsewhere), (.asking, .elsewhere):
+            break
+        case (.closing, .elsewhere), (.asking, _):
             state = .idle
-            return nil
-        case (.asking(let asked), .display):
-            guard asked < Self.asks else {
-                state = .idle
-                return nil
-            }
-            state = .asking(asked + 1)
-            return .ask
         }
+    }
+
+    /// `bound` passed since the ask and no landing answered it: the request ends, as a landing would end it.
+    public mutating func expired() {
+        if state == .asking { state = .idle }
     }
 
     /// Something covers the display, VoiceOver went off, or the run ended: nothing is asked or held.
