@@ -146,22 +146,30 @@ using Words = std::vector<std::uint32_t>;
     return pixels;
 }
 
-[[nodiscard]] id<MTLTexture> tenBitTexture(
-    id<MTLDevice> device, const Words& words, MTLPixelFormat format)
+/* The texture a renderer gives: 2D, or a 2D array of one layer, which is what
+ * Zink asks KosmicKrisp for when a GL texture might gain layers. */
+[[nodiscard]] id<MTLTexture> tenBitTexture(id<MTLDevice> device,
+    const Words& words, MTLPixelFormat format, bool oneLayerArray = false)
 {
     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:format
         width:levels
         height:ramps
         mipmapped:NO];
+    if (oneLayerArray) {
+        descriptor.textureType = MTLTextureType2DArray;
+        descriptor.arrayLength = 1;
+    }
     descriptor.storageMode = MTLStorageModeShared;
     descriptor.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
     require(texture != nil, "a 10-bit texture could not be made");
     [texture replaceRegion:MTLRegionMake2D(0, 0, levels, ramps)
                mipmapLevel:0
+                     slice:0
                  withBytes:words.data()
-               bytesPerRow:levels * 4U];
+               bytesPerRow:levels * 4U
+             bytesPerImage:0];
     return texture;
 }
 
@@ -462,8 +470,8 @@ void glassPaths(id<MTLDevice> device, bool& hostGaveDrawables)
                 (wide ? "view, Display P3" : "view, sRGB");
             const auto description = wide ? displayP3() : FrameDescription {};
 
-            /* A renderer's texture. */
-            {
+            /* A renderer's texture, 2D or a one-layer array. */
+            for (const bool array : {false, true}) {
                 MetalPresentation presentation(levels, ramps);
                 Glass glass(presentation, layerOnly);
                 std::vector<std::uint8_t> drawn;
@@ -478,7 +486,8 @@ void glassPaths(id<MTLDevice> device, bool& hostGaveDrawables)
                                 tenbit::green(word), tenbit::red(word));
                         }
                     }
-                    require(glass.present(tenBitTexture(device, words, format),
+                    require(glass.present(
+                                tenBitTexture(device, words, format, array),
                                 description) != PresentOutcome::unsupported,
                         "a 10-bit texture was refused");
                     if (!glass.draw(drawn)) {
@@ -494,7 +503,8 @@ void glassPaths(id<MTLDevice> device, bool& hostGaveDrawables)
                     require(drawableFormat == MTLPixelFormatBGR10A2Unorm,
                         "the drawable is not BGR10A2Unorm");
                     char path[96];
-                    std::snprintf(path, sizeof(path), "%s, texture %s", where,
+                    std::snprintf(path, sizeof(path), "%s, %s %s", where,
+                        array ? "one-layer array" : "texture",
                         format == MTLPixelFormatRGB10A2Unorm ? "RGB10A2" :
                                                                "BGR10A2");
                     requireTenBitRamps(drawn, drawableFormat, path);
