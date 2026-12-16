@@ -571,8 +571,8 @@ English and the rest of Android the language. A row without a script serves the
 language's usual script only, so a tag whose region implies another (Kazakh in
 China is Arabic) is skipped too, and the generator takes a region's resources
 for such a row only where the list gives that region for it.
-`tools/guest_language_table.py`
-generates the table from a release's `framework-res.apk`, and
+`tools/guest_language_table.py` generates the table from a release's
+`framework-res.apk`, and
 `verify-target-files.py` fails a release whose table differs. The hint has a
 property type of its own, `kernarium_language_boot_prop`, that only the script
 reads. The script logs what came of the tag and never the tag, and the verifier
