@@ -6,6 +6,7 @@
 #include "android_identity.hpp"
 #include "android_layout.hpp"
 #include "android_release_identity.hpp"
+#include "kernel_command_line.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -180,21 +181,8 @@ inline constexpr std::string_view bootDevicesArgument{
  * argument cannot carry as itself (see uml::block::usable_ubd_path). */
 void validateUbdPath(const std::filesystem::path &path, std::string_view label);
 
-/* `text` without its quote characters (`"` and `'`), which Android's
- * command-line reader removes before it looks at an argument: a word written
- * `"androidboot.serialno=x"` sets a serial number like the plain one. */
-[[nodiscard]] std::string withoutQuotes(std::string_view text);
-
-/* Whether a whitespace-separated word of `text`, quotes removed, starts with
- * `prefix`, or is that key with no value when `prefix` ends in `=` (Android's
- * init reads a bare key as an empty property, and the first word of a key
- * wins). A launcher argument that carries a word of the arguments it sets
- * itself must be refused whole, the compound `quiet androidboot.serialno=x`
- * included, because UML joins its arguments with spaces. */
-[[nodiscard]] bool carriesPrefix(std::string_view text,
-				 std::string_view prefix);
-
-/* The whitespace-separated arguments of a release's kernel command-line file.
+/* The arguments of a release's kernel command-line file, its words as
+ * kernel_command_line.hpp reads them (any ASCII white space ends one).
  * Throws when the file is not a readable regular file, when it holds no
  * argument, when a `"` group spans white space or a `"` never closes (the
  * words would no longer be the arguments Android reads, and the launcher's own
@@ -209,6 +197,15 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label);
 std::vector<std::string> readKernelCommandLine(
 	const std::filesystem::path &path,
 	std::span<const std::string_view> launcherPrefixes);
+
+/* The guest property the Android colour test launcher sets (its
+ * `--wide-colour-boot-arg`) to turn the guest's wide-colour configuration on
+ * for a boot. It is for the lab and the tests alone: no product launcher, no
+ * application and no release's command line sets it, so every product
+ * launcher and the application runtime list it among the prefixes a release
+ * may not carry. */
+inline constexpr std::string_view wideColourPrefix{
+	"androidboot.kernarium.wide_colour="};
 
 /* The kernel argument that gives the guest its display density. Android init
  * imports it as ro.boot.lcd_density and the product's vendor init copies it to

@@ -30,7 +30,7 @@ using protocol::GpuResponse;
 
 constexpr std::uint32_t scanoutResourceId = 7;
 constexpr std::uint32_t frameSize = 64;
-constexpr std::uint32_t colorimetryDisplayP3 = 12;
+constexpr std::uint32_t colorimetryDisplayP3 = 11;
 constexpr std::uint32_t colorimetryBt2020Rgb = 9;
 constexpr std::uint32_t colorimetryBt2020Ycc = 10;
 constexpr std::uint8_t eotfPq = 2;
@@ -354,7 +354,7 @@ void everyChangeIsLoggedOnceWithItsFlush()
     require(lines.size() == 2, "each change is logged once");
     /* Two flushes have come: the description applies from the third. */
     require(contains(lines[0], "from flush 3") &&
-            contains(lines[0], "colorimetry=12") &&
+            contains(lines[0], "colorimetry=11") &&
             contains(lines[0], "metadata=none"),
         "the first line does not say what changed and from which flush");
     require(contains(lines[1], "from flush 4") &&
@@ -602,6 +602,14 @@ void aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether()
     guest.flush();
     require(guest.renderer.frames.size() == 3 && guest.renderer.held().hdr(),
         "the frame after the failure did not arrive with its description");
+    /* Before it reads a frame the device asks the display whether it wants
+     * the frame whole, with that frame's own description, so that a change
+     * of colour is read whole at once and not on the frame after. */
+    require(guest.renderer.frames[0].asked.colorimetry == colorimetryDisplayP3 &&
+            guest.renderer.frames[1].asked == srgb() &&
+            guest.renderer.frames[2].asked.hdr(),
+        "a readback asked the display about another frame's description "
+        "than its own");
 }
 
 /* A blob scanout is published under its frame's description by whichever of

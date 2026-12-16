@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace uml::gpu::testing {
@@ -225,6 +226,202 @@ void verifyClearDiscardsEarlierReadbacks(VncDisplay& display)
                     display.pixelForTesting(width - 1U, height - 1U) ==
                         copied,
                 "a readback from before a CPU copy painted over it");
+    }
+}
+
+/* RFB carries 24-bit sRGB and no colour tag, so a Display P3 frame is
+ * converted by the gamut map, and every other frame is read back as it
+ * always was. The expected codes are derived from the published primaries
+ * (tests/tooling/gpu/generate_p3_to_srgb.py), not from the display's
+ * code. A frame whose colour differs from the previous frame's reads its
+ * whole view, though its damage is smaller, because the rest of the
+ * framebuffer is in the other colour; the CPU path asks for a whole frame
+ * next instead. */
+void verifyDisplayP3IsConverted(VncDisplay& display)
+{
+    @autoreleasepool {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        require(device != nil, "Metal device unavailable");
+        const auto width = display.width();
+        const auto height = display.height();
+        /* BGRA, fourth byte opaque. */
+        constexpr std::array<std::uint8_t, 4> p3Orange {50, 100, 200, 0xff};
+        constexpr std::array<std::uint8_t, 4> srgbOrange {31, 93, 215, 0xff};
+        constexpr std::array<std::uint8_t, 4> p3Green {40, 200, 10, 0xff};
+        constexpr std::array<std::uint8_t, 4> srgbGreen {0, 204, 0, 0xff};
+        constexpr std::array<std::uint8_t, 4> p3Blue {90, 60, 30, 0xff};
+        constexpr std::array<std::uint8_t, 4> srgbBlue {93, 61, 17, 0xff};
+        constexpr std::array<std::uint8_t, 4> grey {128, 128, 128, 0xff};
+        constexpr std::array<std::uint8_t, 4> white {255, 255, 255, 0xff};
+        constexpr std::array<std::uint8_t, 4> black {0, 0, 0, 0xff};
+        FrameDescription displayP3;
+        displayP3.colorimetry = 11;
+        FrameDescription bt2020;
+        bt2020.colorimetry = 9;
+        const auto waitUntil = [](auto predicate, const char* message) {
+            require(uml::testing::waitUntil(predicate, std::chrono::seconds(5)),
+                    message);
+        };
+        id<MTLTexture> texture = sharedTexture(device, width, height);
+        const auto present = [&](const FrameDescription& description,
+                                 std::uint32_t damageWidth,
+                                 std::uint32_t damageHeight) {
+            auto scanout = damagedScanout(
+                texture, width, height, Damage {0, 0, damageWidth, damageHeight});
+            scanout.description = description;
+            require(presentAccepted(display.presentMetal(scanout)),
+                    "a described scanout was rejected");
+            waitUntil([&] { return display.readbackIdleForTesting(); },
+                      "a described scanout did not finish its readback");
+        };
+        const auto x = width - 1U;
+        const auto y = height - 1U;
+
+        /* A Display P3 frame is converted, whole. */
+        fillTexture(texture, p3Orange);
+        present(displayP3, width, height);
+        require(display.pixelForTesting(0, 0) == srgbOrange &&
+                    display.pixelForTesting(x, y) == srgbOrange,
+                "a Display P3 frame was not converted to sRGB");
+        require(display.statistics().convertedFrames == 1,
+                "a converted frame was not counted");
+
+        /* Grey, SDR white and black keep their codes; a frame with no
+         * description is not converted, and nor is one that is not Display
+         * P3, whatever its codes. */
+        fillTexture(texture, grey);
+        present(displayP3, width, height);
+        require(display.pixelForTesting(0, 0) == grey,
+                "mid grey changed in the conversion");
+        fillTexture(texture, white);
+        present(displayP3, width, height);
+        require(display.pixelForTesting(x, y) == white,
+                "SDR white changed in the conversion");
+        fillTexture(texture, black);
+        present(displayP3, width, height);
+        require(display.pixelForTesting(x, y) == black,
+                "black changed in the conversion");
+        fillTexture(texture, p3Blue);
+        present(displayP3, width, height);
+        require(display.pixelForTesting(0, 0) == srgbBlue &&
+                    display.pixelForTesting(x, y) == srgbBlue,
+                "a dark Display P3 blue was not converted");
+        const auto converted = display.statistics().convertedFrames;
+        fillTexture(texture, p3Green);
+        present({}, width, height);
+        require(display.pixelForTesting(0, 0) == p3Green &&
+                    display.pixelForTesting(x, y) == p3Green,
+                "a frame with no description was changed");
+        fillTexture(texture, p3Blue);
+        present(bt2020, width, height);
+        require(display.pixelForTesting(0, 0) == p3Blue,
+                "a BT.2020 frame was changed");
+        require(display.statistics().convertedFrames == converted,
+                "an sRGB or other frame was counted as converted");
+
+        /* A change of colour reads the whole view, a frame of the same colour
+         * only its damage. */
+        fillTexture(texture, p3Green);
+        present({}, width, height);
+        fillTexture(texture, p3Orange);
+        present(displayP3, 4, 4);
+        require(display.pixelForTesting(0, 0) == srgbOrange &&
+                    display.pixelForTesting(x, y) == srgbOrange,
+                "a change to Display P3 did not read the whole view");
+        fillTexture(texture, p3Green);
+        present(displayP3, 2, 2);
+        require(display.pixelForTesting(0, 0) == srgbGreen &&
+                    display.pixelForTesting(x, y) == srgbOrange,
+                "a Display P3 frame after one read more than its damage");
+        fillTexture(texture, p3Blue);
+        present({}, 1, 1);
+        require(display.pixelForTesting(0, 0) == p3Blue &&
+                    display.pixelForTesting(x, y) == p3Blue,
+                "a change back to sRGB did not read the whole view");
+
+        /* A request waiting behind a readback in flight is replaced by a
+         * newer one, which reads the union of both damages; of another colour
+         * it has no common damage with it, and reads its whole view. The
+         * readback in flight leaves converted Display P3 codes behind it. */
+        fillTexture(texture, p3Orange);
+        holdReadbackCompletions();
+        auto inFlight = damagedScanout(
+            texture, width, height, Damage {0, 0, width, height});
+        inFlight.description = displayP3;
+        require(presentAccepted(display.presentMetal(inFlight)),
+                "the readback in flight was rejected");
+        waitUntil([] { return heldReadbackCompletions() == 1; },
+                  "the readback in flight did not complete on the GPU");
+        fillTexture(texture, p3Green);
+        auto waiting = damagedScanout(texture, width, height, Damage {0, 0, 2, 2});
+        waiting.description = displayP3;
+        require(presentAccepted(display.presentMetal(waiting)),
+                "the waiting readback was rejected");
+        fillTexture(texture, p3Blue);
+        require(presentAccepted(display.presentMetal(
+                    damagedScanout(texture, width, height, Damage {0, 0, 1, 1}))),
+                "the replacing readback was rejected");
+        releaseReadbackCompletions();
+        waitUntil([&] { return display.readbackIdleForTesting(); },
+                  "the replaced readbacks did not finish");
+        require(display.pixelForTesting(0, 0) == p3Blue &&
+                    display.pixelForTesting(x, y) == p3Blue,
+                "a request of another colour read less than its whole view");
+
+        /* The CPU path converts the rectangle it writes, in the framebuffer's
+         * critical section, and asks for the next frame whole when the colour
+         * changes under a partial update. */
+        const std::size_t rowBytes =
+            static_cast<std::size_t>(width) * protocol::gpuBytesPerPixel;
+        const auto update = [&](const std::array<std::uint8_t, 4>& pixel,
+                                const FrameDescription& description,
+                                std::uint32_t updateWidth,
+                                std::uint32_t updateHeight) {
+            display.update(
+                solidImage(pixel, width, height), width, height, rowBytes,
+                protocol::GpuFormat::b8g8r8a8Unorm, 0, 0, 0, 0, updateWidth,
+                updateHeight, description);
+        };
+        update(grey, {}, width, height);
+        require(!display.needsFullCpuFallback() &&
+                    display.pixelForTesting(x, y) == grey,
+                "a full sRGB update was not a complete frame");
+        /* The device asks before it reads, with the description of the
+         * frame it is about to read: one of another colour is read whole
+         * at once, not on the frame after. */
+        require(!display.needsFullCpuFallbackFor({}) &&
+                    display.needsFullCpuFallbackFor(displayP3) &&
+                    display.needsFullCpuFallbackFor(bt2020),
+                "a frame of another colour than the image was not asked for "
+                "whole");
+        update(p3Orange, displayP3, width, height);
+        require(display.pixelForTesting(0, 0) == srgbOrange &&
+                    display.pixelForTesting(x, y) == srgbOrange,
+                "a Display P3 update was not converted");
+        require(!display.needsFullCpuFallbackFor(displayP3) &&
+                    display.needsFullCpuFallbackFor({}),
+                "the image did not take the colour of a complete update");
+        /* A readback leaves the image in its own colour, which the CPU
+         * path's next update is compared with. */
+        fillTexture(texture, grey);
+        present({}, width, height);
+        require(display.needsFullCpuFallbackFor(displayP3) &&
+                    !display.needsFullCpuFallbackFor({}),
+                "a complete readback did not give the image its colour");
+        update(p3Orange, displayP3, width, height);
+        require(display.pixelForTesting(0, 0)[3] == 0xff,
+                "the conversion changed the fourth byte");
+        update(p3Green, displayP3, 3, 3);
+        require(display.pixelForTesting(0, 0) == srgbGreen &&
+                    display.pixelForTesting(3, 3) == srgbOrange &&
+                    display.pixelForTesting(x, y) == srgbOrange &&
+                    !display.needsFullCpuFallback(),
+                "a partial Display P3 update was not converted alone");
+        update(p3Blue, {}, 3, 3);
+        require(display.pixelForTesting(0, 0) == p3Blue &&
+                    display.needsFullCpuFallback(),
+                "a partial update that changed the colour asked for no whole "
+                "frame");
     }
 }
 

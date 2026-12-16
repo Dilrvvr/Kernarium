@@ -87,7 +87,27 @@ public:
      * This is independent of the guest frame timeline and therefore must not
      * make a later guest frame look superseded. */
     void drawableSizeChanged() noexcept;
+    /* The framebuffer's image shown again, as it is: a clear or a new guest
+     * mode. It keeps the colour the last frame described. A frame with no
+     * pixels (a new mode's first) has no colour: the window's layer keeps the
+     * tag it has, so that a blank frame does not turn a wide display twice,
+     * and the mirror and a capture read it as sRGB (a resize sets that). */
     void publishCpuFrame() noexcept;
+    /* A new CPU frame whose description is `description`: the colour of the
+     * whole framebuffer from now on (see frame_colour.hpp). A default
+     * description is the sRGB frame every display always showed. */
+    void publishCpuFrame(const FrameDescription& description) noexcept;
+    /* A new CPU frame as one step: `write` changes the framebuffer and
+     * answers whether it did (nothing is published when it did not), and the
+     * frame's description is published with it. No draw, mirror frame or
+     * capture sees the new pixels under the old description, or the old
+     * pixels under the new one. `write` runs on the caller's thread with
+     * the presentation's lock held: it must not call the presentation. An
+     * exception of `write` leaves the frame as it was and reaches the
+     * caller. */
+    [[nodiscard]] bool updateCpuFrame(
+        const FrameDescription& description,
+        const std::function<bool(ScanoutFramebuffer&)>& write);
     [[nodiscard]] PresentOutcome present(
         const MetalScanout& scanout) noexcept;
     /* `budget` is what the draw may still wait for a drawable: it asks the

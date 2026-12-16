@@ -68,6 +68,9 @@ class LauncherArgumentTests(unittest.TestCase):
             "androidboot.serialno=TESTONLY123",
             "quiet androidboot.serialno=TESTONLY123",
             "quiet\tandroidboot.serialno=TESTONLY123",
+            "quiet\randroidboot.serialno=TESTONLY123",
+            "quiet\vandroidboot.serialno=TESTONLY123",
+            "quiet\fandroidboot.serialno=TESTONLY123",
             '"androidboot.serialno=TESTONLY123"',
             "'androidboot.serialno=TESTONLY123'",
             'androidboot.serialno="TESTONLY123"',
@@ -111,6 +114,19 @@ class LauncherArgumentTests(unittest.TestCase):
             ('"androidboot.kernarium.wide_colour=1"', "wide-colour mode"),
             ("androidboot.kernarium.wide_colour", "wide-colour mode"),
             ("quiet androidboot.kernarium.wide_colour", "wide-colour mode"),
+            # Quotes inside the key and every ASCII white space between words, at the start
+            # of a word and not.
+            ('androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            ("x=androidboot.kernarium.'wide_colour'=1", "wide-colour mode"),
+            ('x=androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            *(
+                (f"quiet{separator}androidboot.kernarium.wide_colour=1", "wide-colour mode")
+                for separator in "\t\n\r\v\f"
+            ),
+            *(
+                (f'quiet{separator}androidboot."kernarium".wide_colour', "wide-colour mode")
+                for separator in "\t\n\r\v\f"
+            ),
         ):
             with self.subTest(argument):
                 self.refused(argument, reason)
@@ -138,6 +154,9 @@ class LauncherArgumentTests(unittest.TestCase):
             ("androidboot.kernarium.wide_colour=1", "wide-colour mode"),
             ("quiet androidboot.kernarium.wide_colour=1", "wide-colour mode"),
             ("androidboot.kernarium.wide_colour", "wide-colour mode"),
+            ('androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            ('x=androidboot."kernarium".wide_colour=1', "wide-colour mode"),
+            ("quiet\randroidboot.kernarium.wide_colour=1", "wide-colour mode"),
         ):
             with self.subTest(argument):
                 result = launcher(argument, executable=COLOUR_TEST_EMULATOR)
