@@ -313,6 +313,9 @@ class Parsers(unittest.TestCase):
         text = "  mCurrentFocus=Window{1a2b u0 a.b/a.b.Activity}\n  mFocusedApp=x"
         self.assertEqual(parsers.parse_focus(text), "a.b/a.b.Activity")
         self.assertIsNone(parsers.parse_focus("mCurrentFocus=null"))
+        self.assertEqual(parsers.parse_focus_user(text), 0)
+        self.assertEqual(parsers.parse_focus_user("  mCurrentFocus=Window{1a2b u11 a.b/c}"), 11)
+        self.assertIsNone(parsers.parse_focus_user("mCurrentFocus=null"))
 
     def test_a_start_that_did_not_start_is_told_from_one_that_did(self) -> None:
         self.assertIsNone(parsers.start_refusal("Starting: Intent { cmp=a/.B }\n"))

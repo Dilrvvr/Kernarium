@@ -522,6 +522,13 @@ class Guest:
     def focus(self) -> str | None:
         return parsers.parse_focus(self.try_shell("dumpsys window", timeout=60))
 
+    def probe_in_front(self) -> bool:
+        """The probe's activity of the user the commands are for has the focus (that of another user does not: a work
+        profile's activity starts behind the owner's, whose receiver would take the command)."""
+        text = self.try_shell("dumpsys window", timeout=60)
+        user = parsers.parse_focus_user(text)
+        return parsers.parse_focus(text) == PROBE_FOCUS and (user is None or user == self.user)
+
     def foreground_probe(self) -> None:
         if self.focus() == "BiometricPrompt":
             # A sheet that a failed step left open covers the probe: the probe cancels it.
@@ -531,10 +538,12 @@ class Guest:
         deadline = time.monotonic() + PROBE_SECONDS
         while time.monotonic() < deadline:
             self.alive()
-            if self.focus() == PROBE_FOCUS:
+            if self.probe_in_front():
                 return
             time.sleep(1)
-        raise parsers.Failure(f"the probe did not take the focus (it is {self.focus()})")
+        raise parsers.Failure(
+            f"the probe did not take the focus of user {self.user} (it is {self.focus()})"
+        )
 
     # -- logs and the caller probes
     def logcat(self) -> str:

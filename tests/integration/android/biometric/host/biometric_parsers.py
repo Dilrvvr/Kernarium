@@ -248,6 +248,12 @@ def parse_focus(text: str) -> str | None:
     return found[1] if found else None
 
 
+def parse_focus_user(text: str) -> int | None:
+    """The Android user of the window that has the focus (`u11` in the dump), or None."""
+    found = re.search(r"mCurrentFocus=Window\{\S+ u(\d+) [^\s}]+\}", text)
+    return int(found[1]) if found else None
+
+
 def start_refusal(output: str) -> str | None:
     """What `am start` said when it did not start the activity (an intent nothing resolves, a class that does not
     exist, a refused permission), or None."""
