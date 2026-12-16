@@ -224,7 +224,18 @@ class LauncherArgumentTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only once", result.stdout)
         # Not a tag of the form, or too long: a launch that states it wants it, so it is refused.
-        for bad in ("", "EN-US", "en_US", "en-us", "english", "e", "en-US,ja-JP", "en-US x", "$(id)", "a" * 13):
+        for bad in (
+            "",
+            "EN-US",
+            "en_US",
+            "en-us",
+            "english",
+            "e",
+            "en-US,ja-JP",
+            "en-US x",
+            "$(id)",
+            "a" * 13,
+        ):
             with self.subTest(bad):
                 result = launcher(f"--android-language={bad}")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
