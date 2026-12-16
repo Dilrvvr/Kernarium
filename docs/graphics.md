@@ -28,9 +28,10 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   one client's first-use shader compile does not hold up another's frames. A
   context's fence and release do not wait for its queued work. What another
   context reads of its output is ordered on the reader's own driver thread
-  (`u_threaded_context` epochs), and a map or upload the calling thread runs
-  itself waits for the writer's work to reach the GPU first; an explicit flush
-  of a mapped range and an unsynchronized unmap are that work too. A
+  (`u_threaded_context` epochs), and a map or upload of an idle texture that
+  the calling thread runs itself waits for the writer's work to reach the GPU
+  first; an explicit flush of a mapped range and an unsynchronized unmap are
+  that work too. A
   texture's copy to its shared-memory segment rides the fence of the context
   that wrote it, so one client's export never waits behind another's draw.
   Host pages a driver reads in place (a coherent buffer, an image over an
@@ -40,9 +41,11 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   polls is answered "not yet" without waiting for the driver thread, and a
   context queues up to 24 batches, so one that fences and flushes while it
   compiles keeps going. An
-  image uploaded to a busy texture goes through a staging buffer, and naming a
-  texture for display answers "busy" while the work that writes it has not
-  reached the GPU. A query result or readback the caller waits for, and a
+  image uploaded to a busy texture, in a render pass or not, goes through a
+  staging buffer and is ordered on the driver thread, so no upload waits for
+  another context's compile, and naming a texture for display answers "busy"
+  while the work that writes it has not reached the GPU. A query result or
+  readback the caller waits for, and a
   bindless residency change, still order only through the context's whole
   queue. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
   run a context's work as it is submitted.

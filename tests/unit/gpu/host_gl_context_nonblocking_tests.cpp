@@ -16,7 +16,10 @@
 //    compiles, however many of them come while it does; and
 //  - an image uploaded into a texture that a draw behind the compile renders
 //    to does not wait for the compile either, and is in the texture, after
-//    that draw, when the compile is over.
+//    that draw, when the compile is over; and
+//  - the same holds when the upload comes from the other context: a host that
+//    serves every context from one thread would otherwise stand still for the
+//    first context's compile.
 //
 // The contract under test is observed as time, as the epoch waits' is: a fresh
 // fragment shader holds the driver thread for a hundred milliseconds or more.
@@ -374,6 +377,69 @@ void aBusyTextureUploadIsNotWaitedFor(Rig& rig)
     }
 }
 
+/* The first context's draw is queued behind a compile, and the second
+ * context, which the thread then drives, uploads an image into the texture
+ * that draw renders to: an image small enough to be queued with the call, and
+ * one that is not. The upload must not wait for the compile, which only the
+ * first context's driver thread is held by, and the image must be in the
+ * texture, after that draw, once the compile is over. */
+void anUploadFromAnotherContextIsNotWaitedFor(Rig& rig)
+{
+    rig.useFirst();
+    SlowDraw draw;
+    const auto compile = warmedCompile(draw);
+    glFinish();
+
+    // 8 x 8 texels of four bytes are 256 bytes, which fit in a queued call.
+    constexpr GLsizei shapes[] = {8, side};
+    unsigned seed = 2;
+    for (const GLsizei width : shapes) {
+        std::vector<std::uint8_t> image(static_cast<std::size_t>(width) * width * 4);
+        constexpr unsigned rounds = 3;
+        for (unsigned round = 0; round < rounds; ++round, seed += 3) {
+            for (std::size_t index = 0; index < image.size(); ++index)
+                image[index] = static_cast<std::uint8_t>((index * 5 + index / 7 + seed) & 0xff);
+
+            rig.useFirst();
+            draw.queue();
+            glFlush();
+
+            rig.useSecond();
+            glBindTexture(GL_TEXTURE_2D, draw.texture());
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            const auto begin = Clock::now();
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE,
+                image.data());
+            const auto took = Clock::now() - begin;
+            require(glGetError() == GL_NO_ERROR, "the upload from the second context failed");
+            std::fprintf(stderr,
+                "%d x %d, round %u of %u: an upload from another context took %.0f ms of a "
+                "compile of %.0f ms\n",
+                width, width, round, rounds, milliseconds(took), milliseconds(compile));
+            require(took < compile / 3,
+                "an upload from another context into a texture behind a compile waited for the "
+                "compile");
+
+            std::vector<std::uint8_t> texture(static_cast<std::size_t>(side) * side * 4);
+            glFinish();
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, texture.data());
+            require(glGetError() == GL_NO_ERROR, "reading the texture back failed");
+            bool same = true;
+            for (GLsizei row = 0; row < width; ++row) {
+                same = same &&
+                    std::equal(image.begin() + static_cast<std::ptrdiff_t>(row) * width * 4,
+                        image.begin() + static_cast<std::ptrdiff_t>(row + 1) * width * 4,
+                        texture.begin() + static_cast<std::ptrdiff_t>(row) * side * 4);
+            }
+            require(same,
+                "the texture does not hold the image that the other context uploaded after the "
+                "draw");
+        }
+    }
+    rig.useFirst();
+    glFinish();
+}
+
 struct Case {
     const char* name;
     void (*run)(Rig&);
@@ -396,6 +462,8 @@ int main(int argc, char** argv)
             aQueryUsedAgainBehindACompileIsNotStale},
         {"switches do not wait for the compile", switchesDoNotWaitForTheCompile},
         {"a busy texture takes an upload without waiting", aBusyTextureUploadIsNotWaitedFor},
+        {"an upload from another context does not wait",
+            anUploadFromAnotherContextIsNotWaitedFor},
     };
     for (const auto& test : cases) {
         if (only != nullptr && std::strstr(test.name, only) == nullptr)

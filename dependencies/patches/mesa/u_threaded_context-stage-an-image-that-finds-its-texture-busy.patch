@@ -15,15 +15,105 @@ thread that wait is every guest's.
 Stage the image whenever the texture is busy and the driver takes the
 copy, in a render pass or not. A texture that is idle is uploaded
 directly, as before.
+
+A texture that another context has work on that has not reached the GPU
+is busy too. The upload waited for that work on the calling thread
+before it chose a path, and that work can be behind a compile of any
+length on the other context's driver thread. An image that is queued or
+staged now waits for it on the driver thread, as a draw does, and only
+an upload that the calling thread runs itself waits for it there.
 ---
- src/gallium/auxiliary/util/u_threaded_context.c | 7 +++++--
- 1 file changed, 5 insertions(+), 2 deletions(-)
+ .../auxiliary/util/u_threaded_context.c       | 65 +++++++++++++++----
+ 1 file changed, 54 insertions(+), 11 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..626b40b4819819c10e98b9baeb2959040bd3ec49 100644
+index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e253585c034d90 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -4315,10 +4315,13 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -1429,6 +1429,32 @@ tc_touch_sync(struct threaded_context *tc, struct pipe_resource *res)
+       tc_touch_slow(tc, threaded_resource(res), NULL, true);
+ }
+ 
++/* Whether tc_touch_sync() would wait for another context's work on the
++ * resource: an epoch that has ended and has not been submitted, or one this
++ * context's driver thread is itself waiting for.
++ */
++static bool
++tc_touch_would_wait(struct threaded_context *tc, struct pipe_resource *res)
++{
++   struct threaded_resource *tres = threaded_resource(res);
++   bool wait = false;
++
++   if (!tc->epoch)
++      return false;
++
++   simple_mtx_lock(&tc_epoch_lock);
++   struct tc_epoch *old = tres->last_epoch;
++   struct tc_epoch *pending = tres->wait_epoch;
++   if (pending && !util_queue_fence_is_signalled(&pending->submitted))
++      wait = true;
++   else if (old && old != tc->epoch && old->owner != tc->epoch->owner &&
++            p_atomic_read(&old->closed) &&
++            !util_queue_fence_is_signalled(&old->submitted))
++      wait = true;
++   simple_mtx_unlock(&tc_epoch_lock);
++   return wait;
++}
++
+ static inline void
+ tc_touch_scan(struct threaded_context *tc, struct pipe_resource *res,
+               struct tc_epoch_waits *waits)
+@@ -4271,11 +4297,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
+    uint64_t size;
+    uint32_t last_row_stride;
+ 
+-   /* A large upload that finds the texture idle runs on this thread, and the
+-    * queued wait of tc_touch would come after it.
+-    */
+-   tc_touch_sync(tc, resource);
+-
+    assert(box->height >= 1);
+    assert(box->depth >= 1);
+ 
+@@ -4284,6 +4305,22 @@ tc_texture_subdata(struct pipe_context *_pipe,
+    size = (box->depth - 1) * layer_stride +
+           (box->height - 1) * (uint64_t)stride +
+           last_row_stride;
++
++   /* An image that is queued, or staged for a copy, waits for another
++    * context's work on the texture on the driver thread. Only an upload that
++    * this thread runs itself waits here, and with a host that serves every
++    * guest context from one thread that wait is every guest's: the work it
++    * waits for can be behind a shader compile of any length.
++    */
++   const bool queued = size <= TC_MAX_SUBDATA_BYTES;
++   const bool stageable = !queued && resource->usage != PIPE_USAGE_STAGING &&
++                          tc->options.parse_renderpass_info;
++   const bool stage_busy = stageable && tc_touch_would_wait(tc, resource);
++   if (queued)
++      tc_touch(tc, resource);
++   else if (!stage_busy)
++      tc_touch_sync(tc, resource);
++
+    if (!size)
+       return;
+ 
+@@ -4292,7 +4329,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
+       ended = tc_check_fb_access(tc, NULL, resource);
+ 
+    /* Small uploads can be enqueued, big uploads must sync. */
+-   if (size <= TC_MAX_SUBDATA_BYTES) {
++   if (queued) {
+       struct tc_texture_subdata *p =
+          tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
+ 
+@@ -4311,14 +4348,17 @@ tc_texture_subdata(struct pipe_context *_pipe,
+       struct threaded_resource *tres = threaded_resource(resource);
+       unsigned unsync_usage = TC_TRANSFER_MAP_THREADED_UNSYNC | PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_WRITE;
+       /* if the info ended here, sync so that tc_sync resets it */
+-      bool can_unsync = !ended && !tc_resource_batch_usage_test_busy(tc, resource) &&
++      bool can_unsync = !stage_busy && !ended &&
++                        !tc_resource_batch_usage_test_busy(tc, resource) &&
                          tc->options.is_resource_busy &&
                          !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
  
@@ -33,9 +123,22 @@ index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..626b40b4819819c10e98b9baeb295904
 +       * would wait for everything queued, a compile of any length included.
 +       */
        struct pipe_resource *pres = NULL;
-       if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
+-      if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
 -          tc->options.parse_renderpass_info && tc->in_renderpass)
-+          tc->options.parse_renderpass_info)
++      if (!can_unsync && stageable)
           pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, layer_stride * box->depth);
  
        if (pres) {
+@@ -4327,8 +4367,11 @@ tc_texture_subdata(struct pipe_context *_pipe,
+          pipe_resource_reference(&pres, NULL);
+       } else {
+          /* Either the upload is not staged, or the driver had no memory for
+-          * the staging buffer: the driver uploads it directly.
++          * the staging buffer: the driver uploads it directly, after the work
++          * that is still to reach it.
+           */
++         if (stage_busy)
++            tc_touch_sync(tc, resource);
+          if (can_unsync) {
+             usage |= unsync_usage;
+          } else {
