@@ -137,6 +137,8 @@ struct RigOptions {
     std::optional<std::uint32_t> turnedWorkingBytes;
     /* The RAW size the host declares for its first camera, where a test is to state it. */
     std::optional<uml::platform::CameraStillSize> rawStillSize;
+    /* The frames a torch the guest asks for takes to be lit (`SyntheticCameraOptions`). */
+    std::uint32_t torchRampFrames {};
     /* How much older than the time the synthetic camera hands a frame over its timestamp is (`SyntheticCameraOptions`). */
     std::uint32_t latencyMilliseconds {};
     /* The application's statement of each camera's SENSOR_ORIENTATION, where a test is to state it. */
@@ -323,6 +325,7 @@ struct Rig final {
         synthetic.profile = rigOptions.profile;
         synthetic.manualClock = true;
         synthetic.latencyMilliseconds = rigOptions.latencyMilliseconds;
+        synthetic.torchRampFrames = rigOptions.torchRampFrames;
         synthetic.authorized = rigOptions.authorized;
         synthetic.frontPresentedAt90 = rigOptions.frontPresentedAt90;
         camera = makeSyntheticCamera(synthetic);
@@ -1582,6 +1585,11 @@ void testControlsOnStreams()
     rig.setOk(1, {{UML_V4L2_CID_FOCUS_AUTO, 0, {}}});
     for (int press = 0; press < 3; ++press) rig.setOk(1, {{UML_V4L2_CID_AUTO_FOCUS_START, 1, {}}});
     require(rig.camera->appliedSettings(0).focusTriggerSerial == 3, "three presses of the focus button");
+    // The stop button reaches the platform as a count of its own: the scan ends with the lens where it is.
+    require(rig.camera->appliedSettings(0).focusStopSerial == 0, "no stop yet");
+    rig.setOk(1, {{UML_V4L2_CID_AUTO_FOCUS_STOP, 1, {}}});
+    require(rig.camera->appliedSettings(0).focusStopSerial == 1 && rig.camera->appliedSettings(0).focusTriggerSerial == 3,
+            "a press of the stop button");
     rig.setOk(1, {{UML_V4L2_CID_FOCUS_AUTO, 1, {}}});
     rig.camera->pump(0, 1);
     rig.step();
@@ -2134,6 +2142,45 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
     const auto back = down.queue(1, 3);
     require(down.waitFor([&] { return down.done(back); }) && down.result(back).base.flags == (blackFlag | resumingFlag),
             "and so are a recovering camera's");
+}
+
+/* Android's FLASH_STATE of a frame: ready while the torch is out, partial while the torch the guest asked for is not lit yet
+ * (iOS lights it after the request, and ramps it), and fired once a frame shows it lit. A camera with no flash is
+ * unavailable. */
+void testAFrameSaysWhetherTheTorchIsFired()
+{
+    constexpr std::uint32_t ready = 2, fired = 3, partial = 4;
+    RigOptions options;
+    options.torchRampFrames = 2;
+    Rig rig(options);
+    videoStream(rig, 1, 0, 640, 480, 8);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 8; ++resource) rig.attach(2, resource, metaSize);
+    std::uint32_t next = 1;
+    const auto state = [&] {
+        rig.queue(1, next);
+        rig.queue(2, next);
+        rig.camera->pump(0, 1);
+        rig.step();
+        return metaOf(rig, 2, next++).flash_state;
+    };
+    require(state() == ready, "a camera with a flash is ready while the torch is out");
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_TORCH, {}}});
+    require(state() == partial && state() == partial, "a torch that is asked for and not lit is partial");
+    require(state() == fired && state() == fired, "and fired once the frames show it lit");
+    rig.setOk(1, {{UML_V4L2_CID_FLASH_LED_MODE, UML_V4L2_FLASH_LED_MODE_NONE, {}}});
+    require(state() == ready, "ready again when it goes out");
+
+    // The front camera has no flash.
+    Rig front;
+    videoStream(front, 1, 1, 640, 480, 2);
+    front.create(2, 1, metaKind);
+    front.attach(2, 1, metaSize);
+    front.queue(1, 1);
+    front.queue(2, 1);
+    front.camera->pump(1, 1);
+    front.step();
+    require(metaOf(front, 2, 1).flash_state == 0, "a camera with no flash has none");
 }
 
 /* The guest takes its own time of the hand-over less a picture's age: a stand-in is taken as it is handed over, and a real
@@ -4549,6 +4596,7 @@ int main()
     testControlsOnStreams();
     testTorchHoldsTheSession();
     testTheLightTheGuestAsksForIsTold();
+    testAFrameSaysWhetherTheTorchIsFired();
     testResetAndDestroy();
     testFrontCameraChoice();
     testCamerasJoin();

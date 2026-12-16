@@ -79,7 +79,10 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   colour data (`CalibrationStore`, per host model and lens). A lens's first
   unit-zoom still takes a courtesy Bayer still to populate the store for
   subsequent boots; Bayer failure does not fail the JPEG. Controls are
-  camera-scoped and applied atomically (`camera_controls.cpp`).
+  camera-scoped and applied atomically (`camera_controls.cpp`). A frame's flash
+  state is ready with a flash, partial while a torch the guest asked for is not
+  yet lit in the frame, and fired once the frame shows it lit. An autofocus stop
+  (`AUTO_FOCUS_STOP`) holds the lens where it is.
 
 ## Launcher
 

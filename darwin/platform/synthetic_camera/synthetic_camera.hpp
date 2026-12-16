@@ -54,6 +54,9 @@ struct SyntheticCameraOptions {
     bool manualClock {};
     // Added between the start of an exposure and its delivery.
     std::uint32_t latencyMilliseconds {};
+    // The frames of a video that go by after the torch is asked for before it is lit (a real torch ramps up): they are
+    // not reported fired.
+    std::uint32_t torchRampFrames {};
     // The system has granted access. A session of a host that has not is null.
     bool authorized {true};
     // Every front camera that states 270 is a platform camera mounted at 90 that the host turns half around, as an

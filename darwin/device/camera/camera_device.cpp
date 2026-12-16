@@ -948,8 +948,10 @@ public:
         meta.aperture_x100 = std::uint32_t(std::lround(exposure.aperture * 100.0f));
         meta.focal_length_um = exposure.focalLengthMillimetres > 0
             ? std::uint32_t(std::lround(exposure.focalLengthMillimetres * 1000.0f)) : runtime.description.wire.focal_length_um;
-        // Android's FLASH_STATE: unavailable, ready, fired.
-        meta.flash_state = exposure.flashFired ? 3 : runtime.description.info.flash ? 2 : 0;
+        // Android's FLASH_STATE: unavailable (0), ready (2), fired (3), partial (4). A torch the guest has asked for that the
+        // frame does not show lit is on its way (iOS lights it after the request, and ramps it): partial.
+        const bool torchAsked = runtime.appliedValid && runtime.applied.torch && runtime.description.info.torch;
+        meta.flash_state = exposure.flashFired ? 3 : torchAsked ? 4 : runtime.description.info.flash ? 2 : 0;
         for (std::size_t index = 0; index < 3; ++index) meta.neutral_point_q16[index] = q16(exposure.neutralPoint[index]);
         for (std::size_t index = 0; index < 8; ++index) meta.noise_profile_f32[index] = floatBits(exposure.noiseProfile[index]);
         return meta;

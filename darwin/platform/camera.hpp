@@ -288,6 +288,9 @@ struct CameraSettings {
     // holds where the scan ends, or goes back to continuous focus in
     // continuousAuto.
     std::uint32_t focusTriggerSerial {};
+    // A change ends a scan that is under way: the lens holds where it is (the scan's result is what the lens had when
+    // it ended), and only then does the focus mode apply again.
+    std::uint32_t focusStopSerial {};
     // A change moves the lens in manual mode; an unchanged value leaves the lens alone.
     std::uint32_t focusDistanceSerial {};
     CameraWhiteBalanceMode whiteBalanceMode {CameraWhiteBalanceMode::continuousAuto};

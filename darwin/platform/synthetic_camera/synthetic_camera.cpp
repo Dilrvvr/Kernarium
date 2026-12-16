@@ -492,6 +492,9 @@ struct CameraState {
     std::uint32_t stillCounter {};
     std::uint32_t seenFocusSerial {};
     std::uint32_t seenDistanceSerial {};
+    std::uint32_t seenStopSerial {};
+    // The frames made since the torch was asked for (zero while it is not).
+    std::uint32_t torchFrames {};
     // Where the lens is, in dioptres; the chart is at 1.
     float lens {1.0f};
     std::map<std::pair<std::uint32_t, std::uint32_t>, Picture> bases;
@@ -923,10 +926,15 @@ private:
         if (info.autofocus) {
             const bool moved = settings.focusDistanceSerial != state.seenDistanceSerial;
             state.seenDistanceSerial = settings.focusDistanceSerial;
+            const bool stopped = settings.focusStopSerial != state.seenStopSerial;
+            state.seenStopSerial = settings.focusStopSerial;
             if (settings.focusTriggerSerial != state.seenFocusSerial) {
                 state.seenFocusSerial = settings.focusTriggerSerial;
                 state.lens = 1.0f;
                 exposure.af = CameraControlState::searching;
+            } else if (stopped) {
+                // A scan that is ended holds the lens where it is.
+                exposure.af = CameraControlState::locked;
             } else if (settings.focusMode == CameraFocusMode::manual && info.manualFocus) {
                 if (moved) state.lens = settings.focusDistanceDioptres;
                 exposure.af = CameraControlState::locked;
@@ -980,6 +988,11 @@ private:
             start = state.video->startNanoseconds;
             auto outcome = this->outcome(camera, state.video->frameRate);
             outcome.scene.counter = ++state.video->counter;
+            // A torch that is asked for is lit once it has ramped up, and says so in the frames it lights.
+            if (state.settings.torch && core_.profile_.cameras[camera].torch)
+                outcome.exposure.flashFired = state.torchFrames++ >= core_.options_.torchRampFrames;
+            else
+                state.torchFrames = 0;
             // A frame lasts as long as its exposure: a longer one delays the next (the timer has scheduled
             // the next one a period after this one).
             const auto period = 1'000'000'000ull / state.video->frameRate;
