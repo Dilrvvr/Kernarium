@@ -698,22 +698,24 @@ Lv2_mops_link:
 /*
  * The shared probe of a run's straddle (lower_straddle in v2_memory.cpp). A
  * run whose span may cross a page end is followed, after its unit's last
- * word, by each of its accesses again, and each of those enters here by its
- * own `movz x28; movk x28; b` with x26 = its address (untagged) and
- * x28 = the number of its site. The entry names the access's direction and
- * its size in bytes, so that neither is read from the record: it probes the
- * TLB slot of the last byte for the page of the first (a crossing access
- * misses), then looks the site up, and a hit goes on at the site's resume
- * label with the delta in x28, as a refill resumes it. A page the TLB does
- * not hold, a number that no record has and a record with no label are
- * misses: Lv2_mem_slow gets them with x28 as it came in, and finds the
- * fault, the refill or the access that itself crosses.
+ * word, by each of its accesses again, and each of those calls the entry of
+ * its direction and size (str x30 to the frame, bl, and ldr x30 back, which
+ * is the label the access's site resumes at) with x26 = its address
+ * (untagged). The entry names the direction and the size in bytes, so that
+ * neither is read from a record: it probes the TLB slot of the last byte for
+ * the page of the first (a crossing access misses), and a hit returns with
+ * the delta in x28, which is what a refill leaves for the access to use. No
+ * other register, no flag and no stack is touched: x9 and x10 stay the
+ * guest's, SP stays where the frame is, and the frame record in x29 is never
+ * written. Call and return are a pair of the host's, so the core predicts the
+ * return.
  *
- * x9 and x10 are the guest's. They wait on the stack, which a pre-indexed
- * store moves in the same instruction, so that no signal, and no unwinder,
- * ever finds them below it; the frame record in x29 is never touched, and
- * no instruction here sets the flags. The entries are laid out in the order
- * of the layout table: reads, then writes, for sizes 1 to 32.
+ * A page the TLB does not hold, an access that itself crosses and a fault are
+ * misses. The guest's x30 comes back from the frame, and Lv2_mem_slow gets
+ * the site as the offset of the word the call returned to (bit
+ * UML_V2_CALL_SITE_BIT set), from which SiteTable::find_return finds the
+ * record. The entries are laid out in the order of the layout table: reads,
+ * then writes, for sizes 1 to 32.
  */
 	.macro V2_STRADDLE_ENTRY label, half, span
 \label:
@@ -724,9 +726,10 @@ Lv2_mops_link:
 	ubfx	x27, x27, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_TLB_INDEX_BITS
 	.endif
 	add	x27, x25, x27, lsl #5
-	stp	x9, x10, [sp, #-16]!
-	ldp	x27, x9, [x27, #\half]
-	b	Lv2_straddle_check
+	ldp	x27, x28, [x27, #\half]
+	eor	x27, x27, x26, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
+	cbnz	x27, Lv2_straddle_miss
+	ret
 	.endm
 
 	.p2align	2
@@ -742,25 +745,12 @@ Lv2_mops_link:
 	V2_STRADDLE_ENTRY Lv2_straddle_write_8, 16, 8
 	V2_STRADDLE_ENTRY Lv2_straddle_write_16, 16, 16
 	V2_STRADDLE_ENTRY Lv2_straddle_write_32, 16, 32
-Lv2_straddle_check:
-	eor	x27, x27, x26, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
-	cbnz	x27, Lv2_straddle_miss
-	ldr	x10, [x29, #UML_V2_SLOT_CTX]
-	ldp	x10, x27, [x10, #UML_V2_CTX_SITE_BEGIN]
-	add	x10, x10, x28, lsl #3	/* 24 bytes a record */
-	add	x10, x10, x28, lsl #4
-	sub	x27, x10, x27
-	tbz	x27, #63, Lv2_straddle_miss	/* no record has the number */
-	ldr	w27, [x10, #UML_V2_SITE_RESUME]
-	cbz	w27, Lv2_straddle_miss
-	ldr	x10, [x29, #UML_V2_SLOT_CTX]
-	mov	x28, x9
-	ldr	x10, [x10, #UML_V2_CTX_SITE_BASE]
-	add	x27, x10, x27
-	ldp	x9, x10, [sp], #16
-	br	x27
 Lv2_straddle_miss:
-	ldp	x9, x10, [sp], #16
+	ldr	x28, [x29, #UML_V2_SLOT_CTX]
+	ldr	x28, [x28, #UML_V2_CTX_SITE_BASE]
+	sub	x28, x30, x28
+	orr	x28, x28, #(1 << UML_V2_CALL_SITE_BIT)
+	ldr	x30, [x29, #UML_V2_SLOT_SPILL]
 	b	Lv2_mem_slow
 Lv2_thunk_end:
 

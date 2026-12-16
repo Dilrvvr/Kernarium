@@ -144,6 +144,30 @@ const MemSite* SiteTable::find(std::uint64_t number) const noexcept {
     return number < size() ? begin_ + number : nullptr;
 }
 
+const MemSite* SiteTable::find_return(std::uint64_t offset) const noexcept {
+    /* The label of the member is the word the call returns to, and the
+     * word after it. */
+    const auto label = offset + sizeof(std::uint32_t);
+    std::size_t low = 0;
+    std::size_t high = size();
+    while (low < high) {
+        const auto middle = low + (high - low) / 2;
+        auto probe = middle;
+        while (probe < high && begin_[probe].resume == 0)
+            ++probe;
+        if (probe == high) {
+            high = middle;
+        } else if (begin_[probe].resume < label) {
+            low = probe + 1;
+        } else if (begin_[probe].resume > label) {
+            high = middle;
+        } else {
+            return begin_ + probe;
+        }
+    }
+    return nullptr;
+}
+
 namespace {
 
 /* The site a stub that no record numbers takes the terminal exit of. */

@@ -671,9 +671,30 @@ void a_straddle_member_is_no_stub_for_the_room_finish_needs() {
     require(unit.ok() && unit.here() == before + control_exit);
     require(unit.sites().size() == 1 && unit.sites()[0].stub_word == at &&
         unit.sites()[0].resume_word == at + 3);
+    /* The member is the save of the guest's link register, the call and the
+	 * restore, and no number is written into them. */
+    require(unit.sites()[0].call);
     require(unit.number_sites(7));
-    require(unit.words()[at] == v2::encode::movz(v2::scratch2, 7, 0) &&
-        unit.words()[at + 1] == v2::encode::movk(v2::scratch2, 0, 1));
+    require(unit.words()[at] == v2::encode::store_x(v2::host_link, 31, UML_V2_SLOT_SPILL) &&
+        unit.words()[at + 1] == v2::encode::branch_link &&
+        unit.words()[at + 2] == v2::encode::load_x(v2::host_link, 31, UML_V2_SLOT_SPILL));
+    /* The site after a member still has the number its index in the table
+	 * gives it: the member's index is not skipped. */
+    v2::UnitBuilder numbered{unit_pc, 1};
+    const auto first = numbered.here();
+    member(numbered);
+    const auto stub_branch =
+        numbered.emit_forward(v2::encode::compare_nonzero(0), v2::FixupKind::condition19);
+    v2::SiteRecord plain;
+    numbered.add_site(static_cast<std::uint16_t>(stub_branch), v2::no_word, plain);
+    numbered.finish();
+    require(numbered.ok() && numbered.sites().size() == 2 && numbered.sites()[0].call &&
+        !numbered.sites()[1].call);
+    require(numbered.number_sites(7));
+    const auto stub = numbered.sites()[1].stub_word;
+    require(numbered.words()[first] == unit.words()[at] &&
+        numbered.words()[stub] == v2::encode::movz(v2::scratch2, 8, 0) &&
+        numbered.words()[stub + 1] == v2::encode::movk(v2::scratch2, 0, 1));
     /* A site that has its stub in the unit has no branch for one to take. */
     v2::UnitBuilder branched{unit_pc, 1};
     const auto branch =

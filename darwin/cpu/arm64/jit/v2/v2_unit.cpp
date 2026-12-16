@@ -321,13 +321,16 @@ void UnitBuilder::straddle_probe(SiteRecord site) noexcept {
         return;
     }
     site.stub_word = static_cast<std::uint16_t>(here());
-    emit(encode::movz(scratch2, unnumbered_site & 0xffffU, 0));
-    emit(encode::movk(scratch2, unnumbered_site >> 16U, 1));
+    site.call = true;
+    /* The call takes the host's link register, which is the guest's x30 and
+     * waits in the frame until the probe has returned. */
+    emit(encode::store_x(host_link, 31, UML_V2_SLOT_SPILL));
     const auto branch = static_cast<std::uint16_t>(here());
-    emit(encode::branch);
+    emit(encode::branch_link);
     if (!fixups_.add(
             {.word = branch, .kind = FixupKind::branch26, .external = true, .target = target}))
         exhaust();
+    emit(encode::load_x(host_link, 31, UML_V2_SLOT_SPILL));
     site.resume_word = static_cast<std::uint16_t>(here());
     add_site(no_word, no_word, site);
 }
@@ -357,6 +360,8 @@ bool UnitBuilder::number_sites(std::uint32_t base) noexcept {
     if (failed_ || site_count_ > unnumbered_site - base)
         return false;
     for (std::size_t index = 0; index < site_count_; ++index) {
+        if (sites_[index].call)
+            continue;
         const auto number = base + static_cast<std::uint32_t>(index);
         const auto word = sites_[index].stub_word;
         words_[word] = encode::movz(scratch2, number & 0xffffU, 0);

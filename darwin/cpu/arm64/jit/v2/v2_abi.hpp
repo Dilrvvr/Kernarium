@@ -63,6 +63,9 @@ enum class Helper : std::uint8_t {
 
 /* Host registers a unit uses besides the ones that hold the guest's. */
 inline constexpr unsigned host_zero = 31;
+/* The guest's x30 lives in the host's link register (guest_in_host), so a call
+ * a unit makes (the straddle's probe) moves it aside first. */
+inline constexpr unsigned host_link = 30;
 inline constexpr unsigned host_guest_sp = 23;
 inline constexpr unsigned host_budget = 24;
 inline constexpr unsigned host_tlb = 25;

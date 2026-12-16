@@ -89,6 +89,10 @@
 #define UML_V2_MOPS_WRITE_MISS 5
 #define UML_V2_MOPS_OVERSIZE 6
 #define UML_V2_MOPS_SITE_BIT 63
+/* The bit of the number that a straddle member's probe passes to the slow path
+ * (v2_trampolines.S: Lv2_straddle_miss) in place of one: the rest is the offset
+ * of the word its call returns to, from the arena's base. */
+#define UML_V2_CALL_SITE_BIT 62
 /* The bits of a TLB slot's index in a page number (memory::tlb_index_bits),
  * which the thunk's probes take with one `ubfx`. */
 #define UML_V2_TLB_INDEX_BITS 14

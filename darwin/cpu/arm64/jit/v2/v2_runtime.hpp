@@ -124,6 +124,14 @@ public:
     /* The site numbered `number`, or none for a number that no record has
 	 * (a stub that was never numbered carries unnumbered_site). */
     [[nodiscard]] const MemSite* find(std::uint64_t number) const noexcept;
+    /* The record of a straddle member's call, which returned to the word
+	 * `offset` bytes from the arena's base: the one whose label is the word
+	 * after it. Records are added in the order their code was placed, and
+	 * the labels of a unit's sites ascend in the order they were added, so
+	 * the nonzero labels ascend over the table and a binary search finds
+	 * it, stepping over the records that have none. None for a word that
+	 * is no member's return. */
+    [[nodiscard]] const MemSite* find_return(std::uint64_t offset) const noexcept;
     /* Drops every site and retains the reserved table. */
     void clear() noexcept;
     [[nodiscard]] std::size_t size() const noexcept {
@@ -260,12 +268,16 @@ struct RuntimeContext final {
 };
 
 /* The guard has already resolved MOPS' site. The ordinary stubs pass a
- * 32-bit number, including the single-instruction form. */
+ * 32-bit number, including the single-instruction form, and a straddle
+ * member's call passes the offset of its return with a bit set. */
 [[nodiscard]] inline const MemSite* refill_site(
     const RuntimeContext& context, std::uint64_t stub) noexcept {
     constexpr auto marker = std::uint64_t{1} << UML_V2_MOPS_SITE_BIT;
+    constexpr auto call = std::uint64_t{1} << UML_V2_CALL_SITE_BIT;
     if ((stub & marker) != 0)
         return reinterpret_cast<const MemSite*>(stub & ~marker);
+    if ((stub & call) != 0)
+        return context.sites.find_return(stub & ~call);
     return stub == single_site_number ? &context.single_site : context.sites.find(stub);
 }
 

@@ -880,8 +880,10 @@ void a_unit_that_does_not_reach_is_refused_and_stores_nothing() {
 void record_sites(v2::RuntimeContext& context, UnitBuilder& unit, const void* code) {
     require(context.sites.reserve_more(unit.sites().size()));
     const auto base = static_cast<std::uint32_t>(context.sites.size());
+    /* A member's call (straddle_probe) carries no number: the slow path finds
+     * its record by the word the call returns to. */
     for (std::size_t site = 0; site < unit.sites().size(); ++site)
-        require(stub_number(unit, site) == base + site);
+        require(unit.sites()[site].call || stub_number(unit, site) == base + site);
     require(v2::register_sites(context.sites, unit, code, base));
 }
 
@@ -2516,7 +2518,7 @@ v2::RefillResult straddle_refill(v2::RuntimeContext* context, uml::memory::Tlb*,
     refill_seen.stub = stub;
     refill_seen.address = address;
     refill_seen.guest_sp = guest_sp;
-    const auto* site = context->sites.find(stub);
+    const auto* site = v2::refill_site(*context, stub);
     if (site == nullptr || (straddle_high_refused && (address >> 12U) != (straddle_page >> 12U)))
         return {0, reinterpret_cast<std::uint64_t>(site)};
     return {reinterpret_cast<std::uint64_t>(context->sites.base()) + site->resume,
@@ -2631,13 +2633,15 @@ struct StraddleUnit final {
     for (const auto& site : unit.sites()) {
         if (site.run)
             continue;
-        /* The call sequence: movz x28, the number's low half; movk x28, its
-         * high half; b the entry; and the access, which the entry resumes. */
-        require(site.stub_word != 0 && site.resume_word == site.stub_word + 3U);
-        require((unit.words()[site.stub_word] & 0xffe0'001fU) == (0xd280'0000U | v2::scratch2));
-        require(
-            (unit.words()[site.stub_word + 1U] & 0xffe0'001fU) == (0xf2a0'0000U | v2::scratch2));
-        require((unit.words()[site.stub_word + 2U] & 0xfc00'0000U) == 0x1400'0000U);
+        /* The call sequence: the guest's x30 to the frame, bl the entry, and
+         * x30 back from the frame; then the access, which the call's site
+         * resumes. */
+        require(site.call && site.stub_word != 0 && site.resume_word == site.stub_word + 3U);
+        require(unit.words()[site.stub_word] ==
+            v2::encode::store_x(v2::host_link, 31, UML_V2_SLOT_SPILL));
+        require(unit.words()[site.stub_word + 1U] == v2::encode::branch_link);
+        require(unit.words()[site.stub_word + 2U] ==
+            v2::encode::load_x(v2::host_link, 31, UML_V2_SLOT_SPILL));
         if (inline_members++ == 0)
             result.first_member = site.stub_word;
         result.last_resume = site.resume_word;
@@ -2764,6 +2768,7 @@ struct TrapProbe final {
     std::uint32_t original{};
     std::uint64_t guest_x9{};
     std::uint64_t guest_x10{};
+    std::uint64_t guest_x30{};
     unsigned traps{};
     unsigned nested{};
     unsigned unaligned_sp{};
@@ -2785,17 +2790,18 @@ void on_unit_trap(int, siginfo_t*, void* context) {
     const std::uintptr_t sp = __darwin_arm_thread_state64_get_sp(state);
     const std::uintptr_t fp = __darwin_arm_thread_state64_get_fp(state);
     trap_probe.unaligned_sp += (sp & 15U) != 0;
-    /* The frame is the unit's own (sp == x29), or holds the pair that the
-     * probe spilled just below it: the guest's x9 and x10 are in their
-     * registers or on the stack, never below it. */
-    trap_probe.bad_frame += fp != sp && fp != sp + 16U;
-    if (fp == sp) {
-        trap_probe.lost_guest +=
-            state.__x[9] != trap_probe.guest_x9 || state.__x[10] != trap_probe.guest_x10;
-    } else {
-        const auto* spilled = reinterpret_cast<const std::uint64_t*>(sp);
-        trap_probe.lost_guest +=
-            spilled[0] != trap_probe.guest_x9 || spilled[1] != trap_probe.guest_x10;
+    /* The frame is the unit's own (sp == x29) all the way: the probe pushes
+     * nothing. The guest's x9 and x10 are in their registers, and the guest's
+     * x30 is there too, or, while a call of the probe has the link register,
+     * in the frame's slot for it, which is above sp. */
+    trap_probe.bad_frame += fp != sp;
+    trap_probe.lost_guest +=
+        state.__x[9] != trap_probe.guest_x9 || state.__x[10] != trap_probe.guest_x10;
+    std::uint64_t link = __darwin_arm_thread_state64_get_lr(state);
+    if (link != trap_probe.guest_x30) {
+        std::memcpy(
+            &link, reinterpret_cast<const std::byte*>(fp) + UML_V2_SLOT_SPILL, sizeof(link));
+        trap_probe.lost_guest += link != trap_probe.guest_x30;
     }
     /* A handler that ignores the red zone below the interrupted sp. */
     std::memset(reinterpret_cast<void*>(sp - 128U), 0xa5, 128);
@@ -2849,9 +2855,10 @@ void a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alo
         for (auto word = run.first_member; word <= run.last_resume; ++word)
             required.insert(run.code + word);
         const auto entry = v2::thunk_straddle_offset(kind.write, kind.pair ? 16U : 8U);
-        for (auto offset = entry; offset < entry + 6 * 4; offset += 4)
+        constexpr std::uint32_t entry_bytes = 7 * 4;
+        for (auto offset = entry; offset < entry + entry_bytes; offset += 4)
             required.insert(reinterpret_cast<const std::uint32_t*>(run.thunk + offset));
-        for (auto offset = v2::thunk_straddle_offset(true, 32) + 6 * 4; offset < thunk_end;
+        for (auto offset = v2::thunk_straddle_offset(true, 32) + entry_bytes; offset < thunk_end;
             offset += 4)
             required.insert(reinterpret_cast<const std::uint32_t*>(run.thunk + offset));
         std::set<const std::uint32_t*> trapped;
@@ -2868,6 +2875,7 @@ void a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alo
                     trap_probe.original = *target;
                     trap_probe.guest_x9 = 0x9999'0000'9999'0009ULL;
                     trap_probe.guest_x10 = 0xaaaa'0000'aaaa'000aULL;
+                    trap_probe.guest_x30 = straddle_cpu(kind).registers[30];
                     write_code_word(target, brk_zero);
                     const auto state = run_straddle(fixture, run, kind, scenario);
                     if (trap_probe.traps == 0)
@@ -2901,19 +2909,19 @@ void a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alo
 }
 
 /* A member whose site the table cannot give is a miss of the shared probe
- * like any other: a number past the table's end (its record is stale in
- * memory), the number of a stub no install numbered, a table with no records,
- * and a record with no label to resume at. The member leaves by the slow path
- * with the guest's x9, x10, SP and flags where they were: for no record, by the
- * fatal exit, and for a record that does not resume, by the terminal exit,
- * which runs the member's own instruction. */
+ * like any other. The slow path names the member by the word its call returned
+ * to, so the table cannot give it when the unit's records were never added, when
+ * they were cleared with the arena and another unit's added, when the table is
+ * empty, or when the record's label is not the word after the return. The
+ * member leaves by the fatal exit, as an unnumbered stub does, with the guest's
+ * x9, x10, x30, SP and flags where they were and nothing read or written. */
 void a_member_the_site_table_cannot_resume_leaves_for_the_slow_path_with_the_guest_intact() {
-    enum class Missing { past_the_end, unnumbered, empty_table, no_resume };
+    enum class Missing { past_the_end, unregistered, empty_table, shifted_label };
     for (const auto& kind : straddle_kinds) {
-        for (const auto missing : {Missing::past_the_end, Missing::unnumbered, Missing::empty_table,
-                 Missing::no_resume}) {
+        for (const auto missing : {Missing::past_the_end, Missing::unregistered,
+                 Missing::empty_table, Missing::shifted_label}) {
             Fixture fixture;
-            /* One record of another unit, below the numbers of the unit's. */
+            /* One record of another unit, below the unit's. */
             UnitBuilder other{unit_pc + 0x100, 1};
             lower_access(other, 0xf940'0020U, 0);  // ldr x0, [x1]
             other.exit(ExitKind::end, 0, unit_pc + 0x104);
@@ -2921,56 +2929,47 @@ void a_member_the_site_table_cannot_resume_leaves_for_the_slow_path_with_the_gue
             record_sites(fixture.context, other, other_code);
             UnitBuilder unit{unit_pc, kind.words.size()};
             StraddleUnit run;
-            std::uint64_t first_member = 0;
-            if (missing == Missing::unnumbered) {
+            std::size_t first_member = 0;
+            if (missing == Missing::unregistered) {
                 v2::lower_unit(unit, kind.words);
                 require(unit.ok());
                 const auto raw = v2::install(fixture.arena, unit.words(), unit.fixups());
                 require(raw.status == v2::InstallStatus::installed);
                 run.code = static_cast<const std::uint32_t*>(raw.code);
-                for (const auto& site : unit.sites())
-                    if (!site.run)
-                        require(
-                            stub_number(unit, &site - unit.sites().data()) == v2::unnumbered_site);
             } else {
                 run = install_straddle_run(fixture, unit, kind);
                 while (unit.sites()[first_member].run)
                     ++first_member;
-                first_member += 1;  /* the number of the table's first record of the unit */
+                /* The table's first record is the other unit's. */
+                first_member += 1;
             }
             if (missing == Missing::past_the_end || missing == Missing::empty_table)
                 fixture.context.sites.clear();
             if (missing == Missing::past_the_end)
                 record_sites(fixture.context, other, other_code);
             const std::size_t records = missing == Missing::empty_table ? 0U
-                : missing == Missing::no_resume                         ? 1U + unit.sites().size()
+                : missing == Missing::shifted_label                     ? 1U + unit.sites().size()
                                                                         : 1U;
             require(fixture.context.sites.size() == records);
-            if (missing == Missing::no_resume) {
+            if (missing == Missing::shifted_label) {
                 const auto* record = fixture.context.sites.find(first_member);
                 require(record != nullptr && record->resume != 0 && !record->run);
-                const_cast<v2::MemSite*>(record)->resume = 0;
-                fixture.context.entries.refill = &refusing_refill;
-                fixture.context.entries.terminal = &recording_terminal;
+                const_cast<v2::MemSite*>(record)->resume += 4;
             }
             straddle_reset_memory();
             const auto pristine = straddle_memory();
-            straddle_fill_tlb(*fixture.tlb, 2);
+            /* A page the TLB holds is a hit, which the table is not read for. */
+            straddle_fill_tlb(*fixture.tlb, 0);
             terminal_seen = {};
             terminal_event = Event::memory_fault;
             terminal_retired = 0;
             CpuState cpu = straddle_cpu(kind);
             const auto outcome = fixture.run(run.code, cpu);
-            if (missing == Missing::no_resume) {
-                require(outcome.event == Event::memory_fault && outcome.retired == 0);
-                require(terminal_seen.calls == 1 && terminal_seen.instruction == kind.words[0]);
-                require(terminal_seen.pc == unit_pc);
-            } else {
-                require(outcome.event == Event::fatal);
-            }
+            require(outcome.event == Event::fatal);
             const auto guest = straddle_cpu(kind);
             require(
                 cpu.registers[9] == guest.registers[9] && cpu.registers[10] == guest.registers[10]);
+            require(cpu.registers[30] == guest.registers[30]);
             require(cpu.sp == guest.sp && cpu.nzcv == guest.nzcv);
             require(
                 cpu.registers[1] == guest.registers[1] && cpu.registers[3] == guest.registers[3]);

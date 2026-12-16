@@ -182,6 +182,8 @@ namespace encode {
 }
 
 inline constexpr std::uint32_t branch = 0x1400'0000U;
+/* BL with its offset to be fixed up. */
+inline constexpr std::uint32_t branch_link = 0x9400'0000U;
 inline constexpr std::uint32_t nop = 0xd503'201fU;
 
 } // namespace encode
@@ -210,6 +212,10 @@ struct SiteRecord final {
     /* The stub is a run's (lower_run): its helper runs the run's first access
 	 * alone and the unit leaves after it. */
     bool run : 1 {};
+    /* The stub names no number: it is a call of the slab's shared probe
+	 * (straddle_probe), which the slow path finds the record of by the
+	 * label the call returns to. number_sites() writes nothing for it. */
+    bool call : 1 {};
 };
 
 /* The unit builder holds two arrays of them, and the executor's context holds
@@ -438,13 +444,16 @@ public:
     /* The inline numbered entry and patchable exit of a linked triple. */
     void mops_exit(std::uint32_t instruction, std::uint32_t index) noexcept;
 
-    /* A member of a straddling run enters the thunk's shared probe of its
-	 * slab (thunk_straddle_offset) by its site's number, which number_sites()
-	 * writes: `site.write` and `site.span` choose the entry, so that the
-	 * probe reads neither from the record. The three words of the entry and
-	 * the site's resume label, which follows them, are emitted here, where
-	 * the stub of any other site is emitted by finish(); the site has no
-	 * branch that leaves for a stub. A span with no entry fails the unit. */
+    /* A member of a straddling run calls the thunk's shared probe of its
+	 * slab (thunk_straddle_offset): `site.write` and `site.span` choose the
+	 * entry, so that the probe reads neither from the record. The guest's
+	 * link register waits in the frame (UML_V2_SLOT_SPILL) while the call
+	 * has it, and the call returns with the access's translation in
+	 * scratch2. The three words of the call and the site's resume label,
+	 * which follows them, are emitted here, where the stub of any other site
+	 * is emitted by finish(); the site has no branch that leaves for a stub
+	 * and carries no number: the probe's slow path names it by the label the
+	 * call returns to. A span with no entry fails the unit. */
     void straddle_probe(SiteRecord site) noexcept;
 
     /* Records the cold stub of a memory access: the conditional branches at
