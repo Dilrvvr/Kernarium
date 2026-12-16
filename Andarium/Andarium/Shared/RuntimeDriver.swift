@@ -121,6 +121,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest
     /// Deletes the guest and everything it stored, its choices included.
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Erase's first step: the guest's Face ID consent is turned off in its settings on disk, and the generation
+    /// its tags were made under is retired, before anything is deleted. Throws, with nothing deleted, where that
+    /// cannot be done; the model publishes the switch off once it returns, before `erase`.
+    func withdrawFaceIDConsent() async throws
+    /// The guest's choices as the disk says them now; nil where there are none. Throws where they cannot be read.
+    func readGuestBack() throws -> Guest?
     /// Incomplete storage's Repair: writes the settings file and nothing else.
     func repairSettings(_ guest: Guest) async throws -> Guest
     /// What Set Up would be refused over, without changing anything; nil when
@@ -348,6 +354,9 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
 }
 
 extension RuntimeDriver {
+    /// A driver with no files has no consent to withdraw and nothing to read back.
+    func withdrawFaceIDConsent() async throws {}
+    func readGuestBack() throws -> Guest? { nil }
     func smsSenderRules() async -> GuestSms.SenderRules? { .legacy }
     /// A driver with no image to ask lists no old app: the feature is not offered.
     func listOldApps(limit: Duration?) async -> OldAppListing { .unavailable }

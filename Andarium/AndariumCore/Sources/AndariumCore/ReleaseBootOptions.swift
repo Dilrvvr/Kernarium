@@ -23,20 +23,27 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// The release can start clipboard sync with androidboot.kernarium.clipboard=1.
     public var clipboard: Bool
 
+    /// The release carries the fingerprint sensor, which runs only for the biometric SKU
+    /// (`KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC`): the application offers Face ID in Android only then, and
+    /// an image made before the sensor does not name it.
+    public var biometric: Bool
+
     /// The names in android.boot_options.
     public static let safeModeName = "safe_mode"
     public static let edgesName = "edges"
     public static let clipboardName = "clipboard"
+    public static let biometricName = "biometric"
 
     /// The most names a list holds.
     static let limit = 8
 
     public init(
-        safeMode: Bool = false, edges: Bool = false, clipboard: Bool = false
+        safeMode: Bool = false, edges: Bool = false, clipboard: Bool = false, biometric: Bool = false
     ) {
         self.safeMode = safeMode
         self.edges = edges
         self.clipboard = clipboard
+        self.biometric = biometric
     }
 
     /// The options the manifest's `android.boot_options` names. A name this
@@ -61,6 +68,7 @@ public struct ReleaseBootOptions: Equatable, Sendable {
         }
         self.init(
             safeMode: seen.contains(Self.safeModeName),
-            edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName))
+            edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName),
+            biometric: seen.contains(Self.biometricName))
     }
 }

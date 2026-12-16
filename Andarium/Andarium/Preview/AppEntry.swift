@@ -246,7 +246,7 @@ struct AppEntry {
     var hints: ScreenHints {
         ScreenHints(
             scrollTarget: Self.scrollTargets[screen] ?? SnapshotPreview.scrollTargets[screen]
-                ?? RootPreview.scrollTargets[screen],
+                ?? RootPreview.scrollTargets[screen] ?? FaceIDPreview.scrollTargets[screen],
             infoPage: Self.infoPages[screen]
         )
     }
@@ -751,6 +751,7 @@ struct AppEntry {
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
+        FaceIDPreview.apply(screen: screen, to: model)
         #if FEEDBACK_MAIL
         FeedbackPreview.configure(screen: screen, model: model)
         #endif
