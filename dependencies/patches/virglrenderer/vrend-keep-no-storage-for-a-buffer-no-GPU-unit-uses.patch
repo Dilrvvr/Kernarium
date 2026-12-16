@@ -126,7 +126,7 @@ index 4e612c56f7b4bad89c13a43a1dc54fbc91f6beb5..c5446b243f11394b2827ad4dcb1b9912
                                      (struct vrend_renderer_resource_info *)info);
  
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index ef9378ffaf488ae655e4c12711b0daefb2f5a6cb..5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6 100644
+index a55178a59f58b8d0f73fa9fa061f8099df0da48c..4d5af37fa976b38a84873307a501bb388d9fd82a 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -367,6 +367,8 @@ struct global_renderer_state {
@@ -270,7 +270,7 @@ index ef9378ffaf488ae655e4c12711b0daefb2f5a6cb..5ae2bcff52f73c645f6a6509c422c4d4
     if (!res) {
        vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_RESOURCE, dst_handle);
        return EINVAL;
-@@ -15064,6 +15136,9 @@ void *vrend_renderer_get_cursor_contents(struct pipe_resource *pres,
+@@ -15067,6 +15139,9 @@ void *vrend_renderer_get_cursor_contents(struct pipe_resource *pres,
     int size;
     unsigned h;
  
@@ -280,7 +280,7 @@ index ef9378ffaf488ae655e4c12711b0daefb2f5a6cb..5ae2bcff52f73c645f6a6509c422c4d4
     if (res->base.width0 > 128 || res->base.height0 > 128)
        return NULL;
  
-@@ -15216,7 +15291,18 @@ void vrend_renderer_detach_res_ctx(struct vrend_context *ctx,
+@@ -15219,7 +15294,18 @@ void vrend_renderer_detach_res_ctx(struct vrend_context *ctx,
     vrend_ctx_resource_remove(ctx->res_hash, res->res_id);
  }
  
@@ -299,7 +299,7 @@ index ef9378ffaf488ae655e4c12711b0daefb2f5a6cb..5ae2bcff52f73c645f6a6509c422c4d4
  {
     return vrend_ctx_resource_lookup(ctx->res_hash, res_handle);
  }
-@@ -15230,6 +15316,11 @@ void vrend_context_set_debug_flags(struct vrend_context *ctx, const char *flagst
+@@ -15233,6 +15319,11 @@ void vrend_context_set_debug_flags(struct vrend_context *ctx, const char *flagst
     }
  }
  
@@ -311,7 +311,7 @@ index ef9378ffaf488ae655e4c12711b0daefb2f5a6cb..5ae2bcff52f73c645f6a6509c422c4d4
  void vrend_renderer_resource_get_info(struct pipe_resource *pres,
                                        struct vrend_renderer_resource_info *info)
  {
-@@ -15250,6 +15341,9 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
+@@ -15253,6 +15344,9 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
  uint64_t
  vrend_renderer_resource_storage_size(struct pipe_resource *pres)
  {

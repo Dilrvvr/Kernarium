@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 23 insertions(+), 2 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 2e8c58af51910649415132fc0c3fa8543e21f01b..7082895e6244be6797995266c881db3e66d483f9 100644
+index d50b3142f0731ec1e8c9bc3d3c677a6f46859783..51dedb7b374ed308418aa16cb0d911748055650d 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -5561,8 +5561,7 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int

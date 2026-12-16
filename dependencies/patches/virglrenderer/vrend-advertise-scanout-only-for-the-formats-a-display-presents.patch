@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 22 insertions(+), 2 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index b4cf683885a8f90d4747e89b51714e0d69efe6cb..ac70ef80e92ab3bf3ea2e50d08b4044e9ef73af1 100644
+index ef192f1e7e3dc1343523a8ebb34e756ff4467d4e..7619191a5781adf8fe8c2cfecd9e401a7a9fe40b 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -976,6 +976,27 @@ static inline bool vrend_format_is_ds(enum virgl_formats format)

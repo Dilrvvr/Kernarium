@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 62 insertions(+), 2 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 7082895e6244be6797995266c881db3e66d483f9..244d9459f7762a0b9a4dc3419dad6a8d3cddaa0b 100644
+index 51dedb7b374ed308418aa16cb0d911748055650d..64ca7fdd5cc030155f3d22ae8849fb54858803c0 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -9915,6 +9915,33 @@ static inline bool resource_contains_box(struct vrend_resource *res,

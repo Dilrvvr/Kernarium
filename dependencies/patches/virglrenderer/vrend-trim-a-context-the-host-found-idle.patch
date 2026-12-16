@@ -125,10 +125,10 @@ index 68ffdc6cbf51ba88da4a9c7410a5c8a85624ec54..4a45f64140cb16c3c1f14a71b98ef56c
 +   ctx->trim = vrend_decode_ctx_trim;
  }
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 5707a301803907eba4e83d0a07c97de1f82aaa21..899949e5d94204235e96b5c215df35e86e0f47d2 100644
+index 5b22f281251f80063fe8fc205b7beff53dfbee11..88e2faa6e751e0c4270c61b764da71312dea3a62 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -13452,6 +13452,38 @@ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
+@@ -13455,6 +13455,38 @@ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
     return true;
  }
  

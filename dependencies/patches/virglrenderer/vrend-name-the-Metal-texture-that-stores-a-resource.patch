@@ -66,10 +66,10 @@ index f6b570dbcccfaba5bc963e4b43c94aeaedae6e43..4a4b28791803a38f358d88f499f6caba
        return vrend_winsys_get_attrs_for_texture(info_ext->base.tex_id,
                                                  info_ext->base.virgl_format,
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 355702b3ec1ac48d4559c0d71ec22e2b60f7cb8b..776b377157975d66d3d279fbdb1a86d169200315 100644
+index 9f60714495f7f976abcf46c7e3e96b98d9f6932d..93d797048c2cc5213094307743c3a5958c26243c 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -14085,6 +14085,47 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
+@@ -14088,6 +14088,47 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
  #endif
  }
  

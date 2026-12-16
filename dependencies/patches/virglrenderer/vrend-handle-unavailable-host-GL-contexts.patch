@@ -89,7 +89,7 @@ index 00b79bf515b228a33c0fa93b5af3b9dc4315a730..ad71e76d25a49af8237514ca728324f1
  }
  
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 776b377157975d66d3d279fbdb1a86d169200315..ee86eb0ba15485a0ceb51f91cea0801d8e6810b8 100644
+index 93d797048c2cc5213094307743c3a5958c26243c..142cd14d1a59d8034fd1a057dde3dd7b7128904a 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -8598,7 +8598,17 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
@@ -111,7 +111,7 @@ index 776b377157975d66d3d279fbdb1a86d169200315..ee86eb0ba15485a0ceb51f91cea0801d
     vrend_renderer_set_sub_ctx(grctx, 0);
  
     int glver = get_glsl_version();
-@@ -14145,26 +14155,37 @@ void vrend_renderer_get_cap_set(uint32_t cap_set, uint32_t *max_ver,
+@@ -14148,26 +14158,37 @@ void vrend_renderer_get_cap_set(uint32_t cap_set, uint32_t *max_ver,
     }
  }
  
@@ -152,7 +152,7 @@ index 776b377157975d66d3d279fbdb1a86d169200315..ee86eb0ba15485a0ceb51f91cea0801d
     sub->parent = ctx;
     vrend_clicbs->make_current(sub->gl_context);
  
-@@ -14211,6 +14232,7 @@ void vrend_renderer_create_sub_ctx(struct vrend_context *ctx, int sub_ctx_id)
+@@ -14214,6 +14235,7 @@ void vrend_renderer_create_sub_ctx(struct vrend_context *ctx, int sub_ctx_id)
        ctx->sub0 = sub;
  
     vrend_set_tweak_from_env(&ctx->sub->tweaks);

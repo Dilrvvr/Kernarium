@@ -16,7 +16,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 49 insertions(+), 14 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116565c1aa7 100644
+index 4d5af37fa976b38a84873307a501bb388d9fd82a..7a423277862d6e87ef997681b116f596bdeee71f 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -376,6 +376,9 @@ struct global_renderer_state {
@@ -49,7 +49,7 @@ index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116
  static void vrend_renderer_check_queries(void);
  
  void vrend_renderer_poll(void) {
-@@ -13485,13 +13494,22 @@ void vrend_renderer_check_fences(void)
+@@ -13488,13 +13497,22 @@ void vrend_renderer_check_fences(void)
     } else {
        vrend_renderer_force_ctx_0();
  
@@ -74,7 +74,7 @@ index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116
           }
        }
  
-@@ -13501,18 +13519,23 @@ void vrend_renderer_check_fences(void)
+@@ -13504,18 +13522,23 @@ void vrend_renderer_check_fences(void)
        }
     }
  
@@ -109,7 +109,7 @@ index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116
  
     list_for_each_entry_safe(struct vrend_fence, fence, &retired_fences, fences) {
        struct vrend_context *ctx = fence->ctx;
-@@ -13520,6 +13543,9 @@ void vrend_renderer_check_fences(void)
+@@ -13523,6 +13546,9 @@ void vrend_renderer_check_fences(void)
  
        free_fence_locked(fence);
     }
@@ -119,7 +119,7 @@ index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116
  }
  
  static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
-@@ -13635,9 +13661,13 @@ static bool vrend_hw_switch_context_with_sub(struct vrend_context *ctx, int sub_
+@@ -13638,9 +13664,13 @@ static bool vrend_hw_switch_context_with_sub(struct vrend_context *ctx, int sub_
     return true;
  }
  
@@ -134,7 +134,7 @@ index 5ae2bcff52f73c645f6a6509c422c4d45aa2e4a6..21a45db74cccfdb83866aeebae250116
        if (!vrend_hw_switch_context_with_sub(query->ctx, query->sub_ctx_id)) {
           virgl_warn("Failed to switch to context (%d) with sub (%d) for query %u\n",
                        query->ctx->ctx_id, query->sub_ctx_id, query->id);
-@@ -13653,6 +13683,11 @@ static void vrend_renderer_check_queries(void)
+@@ -13656,6 +13686,11 @@ static void vrend_renderer_check_queries(void)
                  !list_is_empty(&vrend_state.waiting_query_list));
  }
  

@@ -40,7 +40,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 9 insertions(+)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 244d9459f7762a0b9a4dc3419dad6a8d3cddaa0b..355702b3ec1ac48d4559c0d71ec22e2b60f7cb8b 100644
+index 64ca7fdd5cc030155f3d22ae8849fb54858803c0..9f60714495f7f976abcf46c7e3e96b98d9f6932d 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -2418,6 +2418,15 @@ int vrend_create_surface(struct vrend_context *ctx,

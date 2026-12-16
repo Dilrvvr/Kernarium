@@ -109,7 +109,7 @@ index 4a45f64140cb16c3c1f14a71b98ef56c3a2f5464..85c3b8c2d898c085c8093acafb5cfe5b
     blob->map_info = vrend_renderer_resource_get_map_info(blob->u.pipe_resource);
     return 0;
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 4aed73b9b01d6422122a20a1b402f1b094b7605c..8cd1ce997ca1befd1b0264e9945f126e922d522c 100644
+index 9166c5195c2d71699e4088a3b32ef92d9420d3fb..8f92b7ec94116972a4e4b3b3f824b7a64e56905a 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -31,6 +31,7 @@
@@ -493,7 +493,7 @@ index 4aed73b9b01d6422122a20a1b402f1b094b7605c..8cd1ce997ca1befd1b0264e9945f126e
     if (res->packed_yuv) {
        for (unsigned i = 0; i < ARRAY_SIZE(res->packed_yuv->plane); i++)
           vrend_resource_reference(&res->packed_yuv->plane[i], NULL);
-@@ -13491,6 +13633,109 @@ void vrend_renderer_host_context_trim(void)
+@@ -13494,6 +13636,109 @@ void vrend_renderer_host_context_trim(void)
     vrend_renderer_context_trim(vrend_state.ctx0);
  }
  
@@ -603,7 +603,7 @@ index 4aed73b9b01d6422122a20a1b402f1b094b7605c..8cd1ce997ca1befd1b0264e9945f126e
  static void vrend_finish_context_switch(struct vrend_context *ctx)
  {
     if (ctx->ctx_switch_pending == false)
-@@ -15261,9 +15506,19 @@ int vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob
+@@ -15264,9 +15509,19 @@ int vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob
                                          const struct vrend_renderer_resource_create_args *args)
  {
     struct vrend_resource *res;
@@ -626,7 +626,7 @@ index 4aed73b9b01d6422122a20a1b402f1b094b7605c..8cd1ce997ca1befd1b0264e9945f126e
  
     res->blob_id = blob_id;
     list_addtail(&res->head, &ctx->vrend_resources);
-@@ -15294,7 +15549,8 @@ bool vrend_blob_pipe_covers(struct vrend_context *ctx, uint64_t blob_id,
+@@ -15297,7 +15552,8 @@ bool vrend_blob_pipe_covers(struct vrend_context *ctx, uint64_t blob_id,
     return true;
  }
  
@@ -636,7 +636,7 @@ index 4aed73b9b01d6422122a20a1b402f1b094b7605c..8cd1ce997ca1befd1b0264e9945f126e
  {
     uint32_t id = (uint32_t)blob_id;
  
-@@ -15308,6 +15564,22 @@ struct pipe_resource *vrend_get_blob_pipe(struct vrend_context *ctx, uint64_t bl
+@@ -15311,6 +15567,22 @@ struct pipe_resource *vrend_get_blob_pipe(struct vrend_context *ctx, uint64_t bl
        return &res->base;
     }
  

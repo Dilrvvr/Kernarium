@@ -232,7 +232,7 @@ index 214cc92fad41187f41186f01d6ae7c5d606a433e..0c2d1d5646b25388b74bfeecea4cacfe
 +   return true;
 +}
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index ee86eb0ba15485a0ceb51f91cea0801d8e6810b8..a2dd81e6b70cfccecf20e65428095b13d6294c73 100644
+index 142cd14d1a59d8034fd1a057dde3dd7b7128904a..7ccaafb649542ddecb4481f9dccaec2976429bfd 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -64,6 +64,9 @@
@@ -501,7 +501,7 @@ index ee86eb0ba15485a0ceb51f91cea0801d8e6810b8..a2dd81e6b70cfccecf20e65428095b13
  
     if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
        glDeleteTextures(1, &res->gl_id);
-@@ -14500,9 +14636,15 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+@@ -14503,9 +14639,15 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
              virgl_warn("%s: ignoring plane_count = %d and using the first one\n",
                         __func__, args->plane_count);
           }
