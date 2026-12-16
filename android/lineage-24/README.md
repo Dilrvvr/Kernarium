@@ -200,7 +200,10 @@ Android renders at the mode rate and steps down per content or thermal cap.
 `ro.surface_flinger.has_wide_color_display`. The composer then lists only the
 colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
-space and HDR metadata to the host. Without the argument, colour handling is
+space and HDR metadata to the host. On a display whose primary plane lists
+`ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
+test launcher), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+in the active mode's dataspace. Without the argument, colour handling is
 stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
 (`tests/integration/android/run_android_colour_policy.py`), the application
@@ -247,7 +250,13 @@ users and profiles use eSpeak NG locally. The image advertises the
 protocol major through `ro.kernarium.speech` and the release manifest's
 `android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
 pins the protocol. The engine's settings button in Android opens a read-only
-page that describes it.
+page that describes it. Android's Text-to-speech settings page also asks the
+engine for its voice data and for a sample text: the engine lists every
+language eSpeak NG serves, those the host has offered, and the language the
+page will ask about (the person's choice for the engine, else the system's)
+where the engine serves it at all, so that the page enables Play before the host
+has answered. It sends no sample of its own, so that the page plays Android's
+sample for the language.
 
 The engine falls back to eSpeak NG for unsupported languages, an unavailable
 host, and unfinished speech. It sends eSpeak markup whole to the inner engine.

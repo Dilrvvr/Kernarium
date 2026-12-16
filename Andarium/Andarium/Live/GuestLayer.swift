@@ -106,7 +106,7 @@ struct GuestLayer: View {
             value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
             hint: model.offersScreenReader ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) : nil,
             directTouch: reader.isOn,
-            takesFocus: reader.isOn && model.displayMayTakeFocus)
+            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }
