@@ -233,6 +233,8 @@ def build_image(root: Path) -> None:
     for relative in image.DESKTOP_REQUIRED:
         write_elf(root / relative, AMD64)
         (root / relative).chmod(0o755)
+    for _, relative in image.FONTS_REQUIRED:
+        write(root / relative, "font\n")
     relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
     relay_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
@@ -250,7 +252,12 @@ def build_image(root: Path) -> None:
     # The packages' own files, as pacman's database lists them: the real paths of the merged /usr.
     packaged = [
         relative
-        for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES, *image.DESKTOP_REQUIRED)
+        for relative in (
+            *image.REQUIRED_ELF,
+            *image.REQUIRED_LIBRARIES,
+            *image.DESKTOP_REQUIRED,
+            *(font for _, font in image.FONTS_REQUIRED),
+        )
         if relative not in image.BUILD_OUTPUTS
     ]
     write_package(root, "fixture", "1-1", [*packaged, "usr/bin/pkexec", "usr/bin/sh"])
@@ -491,6 +498,20 @@ class ImageAudit(unittest.TestCase):
                     self.audit()
                 path.write_bytes(original)
                 path.chmod(0o755)
+        self.audit()
+
+    def test_every_script_of_the_languages_needs_its_font(self) -> None:
+        for script, relative in image.FONTS_REQUIRED:
+            with self.subTest(script=script):
+                path = self.root / relative
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, f"no font for {script}: /{relative}"):
+                    self.audit()
+                path.write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, f"no font for {script}: /{relative}"):
+                    self.audit()
+                path.write_bytes(original)
         self.audit()
 
     def test_a_required_library_may_be_a_link_to_its_versioned_file(self) -> None:

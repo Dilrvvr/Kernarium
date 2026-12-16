@@ -62,6 +62,18 @@ DESKTOP_REJECTED = (
 # A unit of these names enabled anywhere starts a desktop, a display manager or an updater with the system.
 DESKTOP_NEVER_ENABLED = re.compile(r"^(kernarium-desktop|kernarium-session-switch|sddm|gdm|lightdm|plasma-|kde|"
                                    r"packagekit|flatpak-|pcscd|bluetooth|upower|udisks|accounts-daemon)")
+# A font for each script of the languages Steam offers, for the other scripts Noto covers and for emoji;
+# the Chinese, Japanese and Korean one is a single family with the four regional forms of the same glyphs.
+FONTS_REQUIRED = (
+    ("Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Regular.ttf"),
+    ("bold Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Bold.ttf"),
+    ("Thai", "usr/share/fonts/noto/NotoSansThai-Regular.ttf"),
+    ("Arabic", "usr/share/fonts/noto/NotoSansArabic-Regular.ttf"),
+    ("Hebrew", "usr/share/fonts/noto/NotoSansHebrew-Regular.ttf"),
+    ("Devanagari", "usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf"),
+    ("emoji", "usr/share/fonts/noto/NotoColorEmoji.ttf"),
+    ("Chinese, Japanese and Korean", "usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc"),
+)
 REQUIRED_LIBRARIES = (
     "usr/lib/libX11.so.6",
     "usr/lib/libdrm.so.2",
@@ -347,6 +359,15 @@ def check_desktop(root: Path) -> None:
                 raise RuntimeError(f"the image enables a unit that starts the desktop or its services: {link.relative_to(root)}")
 
 
+def check_fonts(root: Path) -> None:
+    """Every script of the languages Steam offers, and emoji, has its font file in the image."""
+    resolved_root = root.resolve()
+    for script, relative in FONTS_REQUIRED:
+        resolved = (root / relative).resolve()
+        if not resolved.is_relative_to(resolved_root) or not resolved.is_file() or resolved.stat().st_size == 0:
+            raise RuntimeError(f"the image has no font for {script}: /{relative}")
+
+
 def check_locales(root: Path) -> None:
     """Every locale of the languages Steam offers is compiled in the image, not only named in locale.gen."""
     archive = root / "usr/lib/locale/locale-archive"
@@ -612,6 +633,7 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
     if (root / "opt").exists() and any((root / "opt").iterdir()):
         raise RuntimeError("the image bundles no compatibility tool")
     check_desktop(root)
+    check_fonts(root)
     if not list((root / "usr/share/vulkan/icd.d").glob("*.json")):
         raise RuntimeError("Mesa Vulkan ICDs are absent")
     graphics = root / "usr/share/uml-vulkan/guest-runtime.json"

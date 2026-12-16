@@ -297,9 +297,10 @@ languages is compiled.
   `/etc/localtime` and `/etc/locale.conf` link. `kernarium_system.py` reads
   both files back as untrusted: a zone must be a plain zone name inside the
   zoneinfo directory and a locale must be one the image generates. The image
-  generates exactly the locales of Steam's 30 languages. Its fonts (DejaVu and
-  Adwaita) have no Chinese, Japanese, Korean or Thai glyphs, so those
-  interfaces draw empty boxes. `timedatectl` does not show or set the zone.
+  generates exactly the locales of Steam's 30 languages. Its fonts are Noto
+  (every script but Chinese, Japanese and Korean, and emoji), Adobe's Source Han
+  Sans for those three, and DejaVu and Adwaita; `verify-image.py` requires one
+  for each script. `timedatectl` does not show or set the zone.
 - **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3: the
   layout of the partition, which the app passes to the runtime and the host
   checks before growth. What the filesystem holds is versioned by two numbers
