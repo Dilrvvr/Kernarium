@@ -19,27 +19,25 @@ went the video encoder, video decoder and camera uses that entry carried.
 
 Without GBM allocation a format can now be scanned out only when it is
 one of the eight B8G8R8A8, B8G8R8X8, A8R8G8B8, X8R8G8B8, R8G8B8A8,
-X8B8G8R8, A8B8G8R8 and R8G8B8X8 layouts, or R10G10B10A2, which the
-display shows at ten bits to a guest that negotiated the 10-bit
-scanout. A build with GBM allocation still asks the allocator.
+X8B8G8R8, A8B8G8R8 and R8G8B8X8 layouts. A build with GBM allocation
+still asks the allocator.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/vrend/vrend_renderer.c | 26 ++++++++++++++++++++++++--
- 1 file changed, 24 insertions(+), 2 deletions(-)
+ src/vrend/vrend_renderer.c | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 4362b457638ec5b7d8744a65e69828fe7d89a4bf..5b324ff6dcb722ee8de08231563b2673b110c9fc 100644
+index 4362b457638ec5b7d8744a65e69828fe7d89a4bf..6a396bbf19391e34c6e015ab8a021eef7d22852e 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -971,6 +971,29 @@ static inline bool vrend_format_is_ds(enum virgl_formats format)
+@@ -971,6 +971,27 @@ static inline bool vrend_format_is_ds(enum virgl_formats format)
     return tex_conv_table[format].bindings & VIRGL_BIND_DEPTH_STENCIL;
  }
  
-+/* The RGB layouts the embedder's display presents: eight 8-bit ones and the
-+ * 10-bit R10G10B10A2, which it shows at ten bits when it offers them. A build
-+ * without GBM allocation has no allocator to ask, so this is the whole set a
-+ * scanout can be, and everything else, YUV above all, is not.
++/* The 8-bit RGB layouts the embedder's display presents. A build without GBM
++ * allocation has no allocator to ask, so this is the whole set a scanout can
++ * be, and everything else, YUV above all, is not.
 + */
 +static inline bool vrend_format_is_presented_rgb(enum virgl_formats format)
 +{
@@ -52,7 +50,6 @@ index 4362b457638ec5b7d8744a65e69828fe7d89a4bf..5b324ff6dcb722ee8de08231563b2673
 +   case VIRGL_FORMAT_X8B8G8R8_UNORM:
 +   case VIRGL_FORMAT_A8B8G8R8_UNORM:
 +   case VIRGL_FORMAT_R8G8B8X8_UNORM:
-+   case VIRGL_FORMAT_R10G10B10A2_UNORM:
 +      return true;
 +   default:
 +      return false;
@@ -62,7 +59,7 @@ index 4362b457638ec5b7d8744a65e69828fe7d89a4bf..5b324ff6dcb722ee8de08231563b2673
  static inline bool vrend_format_can_scanout(enum virgl_formats format)
  {
  #if defined(HAVE_EPOXY_EGL_H) && defined(ENABLE_GBM_ALLOCATION)
-@@ -983,8 +1006,7 @@ static inline bool vrend_format_can_scanout(enum virgl_formats format)
+@@ -983,8 +1004,7 @@ static inline bool vrend_format_can_scanout(enum virgl_formats format)
  
     return gbm_device_is_format_supported(gbm->device, gbm_format, GBM_BO_USE_SCANOUT);
  #else

@@ -10,8 +10,8 @@
 // SCANOUT disappeared, and with it the video encoder, video decoder and
 // camera uses that entry carried.
 //
-// The contract under test: the scanout mask names the 8-bit RGB layouts and
-// the 10-bit R10G10B10A2 layout the display presents, and no YUV format.
+// The contract under test: the scanout mask names the 8-bit RGB layouts the
+// display presents, and no YUV format.
 
 #include "host_gl_test_support.hpp"
 #include "protocol.hpp"
@@ -45,8 +45,7 @@ void check(bool condition, const char* description)
 
 // The formats Virtio-GPU's display presents; see supportedFormat() in the
 // device. The set is the contract, so it is spelled out here and not derived
-// from the code under test. R10G10B10A2 is presented at ten bits to a guest
-// that negotiated the 10-bit scanout.
+// from the code under test.
 constexpr std::array presentedFormats {
     VIRGL_FORMAT_B8G8R8A8_UNORM,
     VIRGL_FORMAT_B8G8R8X8_UNORM,
@@ -56,7 +55,6 @@ constexpr std::array presentedFormats {
     VIRGL_FORMAT_X8B8G8R8_UNORM,
     VIRGL_FORMAT_A8B8G8R8_UNORM,
     VIRGL_FORMAT_R8G8B8X8_UNORM,
-    VIRGL_FORMAT_R10G10B10A2_UNORM,
 };
 
 // The YUV formats a Linux or Android guest allocates video and camera
