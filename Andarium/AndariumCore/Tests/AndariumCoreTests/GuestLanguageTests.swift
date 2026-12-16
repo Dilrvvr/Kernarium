@@ -50,6 +50,7 @@ struct GuestLanguageTests {
             ("en_US", "en-US"), ("EN-us", "en-US"), ("ja-JP@calendar=japanese", "ja"),
             ("en-US-u-nu-latn", "en-US"), ("ar-EG-u-nu-arab", "ar-EG"), ("de-DE-x-private", "de-DE"),
             ("zh-Hant-TW@collation=stroke", "zh-Hant-TW"), ("de-AT-u-ca-gregory", "de-AT"),
+            ("de-at", "de-AT"), ("fr_ca", "fr-CA"), ("zh-hant-hk", "zh-Hant-HK"), ("ZH_HANS_sg", "zh-Hans-SG"),
         ] as [(String, String)]).map { Mapping(ios: $0.0, android: $0.1) }
 
     @Test(arguments: mappings)
@@ -81,6 +82,8 @@ struct GuestLanguageTests {
         "bs", "uz", "pa", "pa-Guru", "pa-Guru-IN",
         // The script is the one the wizard lacks, whatever it has for the language.
         "pa-Arab", "pa-Arab-PK", "uz-Arab", "uz-Cyrl", "az-Cyrl", "bs-Cyrl", "hi-Latn",
+        // A language the table holds without a script, written in another script.
+        "ja-Latn", "de-Cyrl", "ar-Latn", "ko-Arab",
     ]
 
     @Test(arguments: untranslated)
