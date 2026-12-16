@@ -21,16 +21,17 @@
 // before with error results, and a close succeeds. The tests hold these rules where
 // no Android library is needed.
 //
-// The session also keeps what its camera has taught it, so that a reconfiguration
-// (which makes a new frame source) does not teach it again: the offset of the
-// camera's frame stamps to boot time, which is read once for the opened camera.
+// The session also keeps the stamps of its camera's frames (SensorClock), so that a reconfiguration
+// (which makes a new frame source) does not start them again: the offset to boot time is read once
+// for the opened camera and follows the guest's sleep, and no stamp goes back.
 #pragma once
+
+#include "camera_clock.hpp"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
-#include <optional>
+#include <memory>
 
 namespace andarium::camera {
 
@@ -129,23 +130,16 @@ public:
         return lost() && !told_.exchange(true, std::memory_order_acq_rel);
     }
 
-    // The offset of the camera's frame stamps to boot time (camera_clock.hpp). The first
-    // source of the session states what it measured and keeps it; every source after it,
-    // whatever a reconfiguration made of the first, gets that one back. So the stamps of
-    // one opened camera never step between configurations.
-    [[nodiscard]] std::int64_t keep_boottime_offset(std::int64_t measured)
-    {
-        std::lock_guard<std::mutex> lock(offset_mutex_);
-        if (!offset_) offset_ = measured;
-        return *offset_;
-    }
+    // The stamps of the camera's frames (camera_clock.hpp). One for the camera's open, whatever
+    // configurations it goes through: every source of the session stamps with it, so the stamps of
+    // one opened camera never step or go back between configurations.
+    [[nodiscard]] const std::shared_ptr<SensorClock>& clock() const noexcept { return clock_; }
 
 private:
     std::atomic<bool> encoder_{false};
     std::atomic<bool> lost_{false};
     std::atomic<bool> told_{false};
-    std::mutex offset_mutex_;
-    std::optional<std::int64_t> offset_;
+    std::shared_ptr<SensorClock> clock_ = std::make_shared<SensorClock>();
 };
 
 } // namespace andarium::camera

@@ -414,15 +414,40 @@ struct ResultValues {
     std::uint32_t flash_state = 0;
 };
 
+// The state a continuous focus mode (video or picture) reports for the host's, which says ACTIVE_SCAN for a scan and a lock
+// for the lens the host locked: Android's state table for the continuous modes has no ACTIVE_SCAN (a scan is a PASSIVE_SCAN
+// whether or not a trigger is waiting for it), and a lock only while the HAL's trigger holds one (`locked`): the host's lens
+// stays locked for some frames after a cancel, and the modes then say passive focus. While the trigger holds a lock the
+// state is a locked one: CONTINUOUS_VIDEO locks at once (the lens, scanning or not, is locked where it is, and a scan that
+// had not found focus is NOT_FOCUSED_LOCKED); CONTINUOUS_PICTURE locks at once for a focus found or lost, and a scan under
+// way says PASSIVE_SCAN until it ends. A mode that had no state yet (INACTIVE) locks as unfocused.
+[[nodiscard]] constexpr std::uint32_t continuous_af_state(std::uint32_t host, bool locked, bool video) noexcept
+{
+    using namespace android_value;
+    if (!locked) {
+        switch (host) {
+        case af_state_focused_locked: return af_state_passive_focused;
+        case af_state_not_focused_locked: return af_state_passive_unfocused;
+        case af_state_active_scan: return af_state_passive_scan;
+        default: return host;
+        }
+    }
+    switch (host) {
+    case af_state_passive_focused:
+    case af_state_focused_locked: return af_state_focused_locked;
+    case af_state_passive_scan:
+    case af_state_active_scan: return video ? af_state_not_focused_locked : af_state_passive_scan;
+    default: return af_state_not_focused_locked;
+    }
+}
+
 // The request's AE precapture trigger reports PRECAPTURE for the exposure it
 // arrives with, and the host's own state after it (iOS meters while it takes a
 // photo, so there is no separate precapture sequence to wait for). AF reports
 // inactive when focus is off; in the scanning modes (auto, macro) it is inactive
 // until a trigger and after a cancel or a change of mode (`af_engaged`), ACTIVE_SCAN
 // for the request that triggers, and the host's state after that; in the continuous
-// modes it is the host's state, except that a lock is reported only while the HAL's
-// trigger holds one (`focus_locked`): the host's lens stays locked for some frames
-// after a cancel, and the continuous modes then say passive focus, as Android requires.
+// modes it is the host's state as continuous_af_state() puts it.
 inline ResultValues result_of(const abi::Meta& meta, const Request& request, bool flash_available,
                               bool af_engaged, bool focus_locked) noexcept
 {
@@ -439,12 +464,9 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
             result.af_state = android_value::af_state_active_scan;
         else if (!af_engaged)
             result.af_state = android_value::af_state_inactive;
-    } else if (!focus_locked) {
-        // A continuous mode (video or picture).
-        if (result.af_state == android_value::af_state_focused_locked)
-            result.af_state = android_value::af_state_passive_focused;
-        else if (result.af_state == android_value::af_state_not_focused_locked)
-            result.af_state = android_value::af_state_passive_unfocused;
+    } else {
+        // A continuous mode (video or picture): no scan of it is an ACTIVE_SCAN, and a lock is the HAL's.
+        result.af_state = continuous_af_state(meta.af_state, focus_locked, request.af_mode == android_value::af_continuous_video);
     }
     result.awb_state = request.awb_mode == android_value::awb_off ? android_value::awb_state_inactive : meta.awb_state;
     result.exposure_ns = std::int64_t(meta.exposure_ns);

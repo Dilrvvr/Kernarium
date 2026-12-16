@@ -286,11 +286,17 @@ so Android holds the hardware privacy toggle without showing an unblock prompt
 sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata.
 `camera_controls.hpp` lights a torch or fires a single flash only under AE mode
 OFF or ON (an auto-flash or always-flash mode decides the flash itself) and
-reports a continuous focus mode's lock only while its trigger holds one;
-`camera_plan.hpp` lists no colour correction mode, transform or gains, since the
-host has no colour matrix. An opened camera keeps one boot-time offset for its
-frame stamps across reconfigurations (`camera_clock.hpp`,
-`camera_session.hpp`); a stream whose buffers the node cannot take as dma-bufs
+reports a continuous focus mode as passive scanning or focused, never as an
+active scan, and as locked (at once in video mode) only while its trigger holds
+one; the torch an open's requests lit goes out when the open ends, one the quick
+setting lit stays on. `camera_plan.hpp` lists no colour correction mode,
+transform or gains, since the host has no colour matrix (AWB mode OFF stays
+offered, so an application that looks for the gains key does not find manual
+white balance although the mode is there). An
+opened camera stamps all its frames on one boot-time sequence across
+reconfigurations (`camera_clock.hpp`, `camera_session.hpp`): one offset that
+follows a guest's sleep forward, and no stamp at or before the one before it; a
+stream whose buffers the node cannot take as dma-bufs
 copies its frames while the camera's other streams keep sharing theirs, and the
 next configuration tries again. Smoke test:
 `tests/integration/android/run_android_camera.py` (`android-camera`,

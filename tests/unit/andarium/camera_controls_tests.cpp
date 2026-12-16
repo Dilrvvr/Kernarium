@@ -448,8 +448,50 @@ void check_results()
             "a failed lock the HAL does not hold is passive unfocus");
     request.af_mode = av::af_continuous_video;
     require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_unfocused, "continuous video masks too");
+
+    // No scan of a continuous mode is an ACTIVE_SCAN (Android's state table has none): the host's lens, held by a trigger
+    // and scanning, or released by a cancel and scanning again, says PASSIVE_SCAN whatever it holds.
     meta.af_state = av::af_state_active_scan;
-    require(result_of(meta, request, true, false, false).af_state == av::af_state_active_scan, "a scan is not a lock");
+    for (const auto mode : {av::af_continuous_picture, av::af_continuous_video}) {
+        request.af_mode = mode;
+        require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_scan, "a scan with no lock is passive");
+        const auto locked = result_of(meta, request, true, false, true).af_state;
+        require(locked != av::af_state_active_scan, "a scan under a trigger is never an active scan in a continuous mode");
+    }
+    meta.af_state = av::af_state_passive_scan;
+    require(result_of(meta, request, true, false, false).af_state == av::af_state_passive_scan, "a passive scan stays one");
+}
+
+void check_a_trigger_of_a_continuous_mode_locks_as_android_says()
+{
+    const auto state_of = [](std::uint32_t mode, std::uint32_t host, bool locked) {
+        abi::Meta meta{};
+        meta.af_state = host;
+        Request request;
+        request.af_mode = mode;
+        return result_of(meta, request, true, false, locked).af_state;
+    };
+    // CONTINUOUS_VIDEO locks at once: the very result of the trigger is a locked state, whatever the host's lens was doing.
+    for (const auto host : {av::af_state_inactive, av::af_state_passive_scan, av::af_state_active_scan, av::af_state_passive_unfocused,
+                            av::af_state_not_focused_locked})
+        require(state_of(av::af_continuous_video, host, true) == av::af_state_not_focused_locked,
+                "video: focus not found at the trigger is NOT_FOCUSED_LOCKED at once");
+    for (const auto host : {av::af_state_passive_focused, av::af_state_focused_locked})
+        require(state_of(av::af_continuous_video, host, true) == av::af_state_focused_locked, "video: focus found is FOCUSED_LOCKED at once");
+    // CONTINUOUS_PICTURE locks at once for a focus found or lost; a scan under way is passive until it ends.
+    require(state_of(av::af_continuous_picture, av::af_state_passive_focused, true) == av::af_state_focused_locked, "picture: found, locked");
+    require(state_of(av::af_continuous_picture, av::af_state_passive_unfocused, true) == av::af_state_not_focused_locked, "picture: lost, locked");
+    require(state_of(av::af_continuous_picture, av::af_state_active_scan, true) == av::af_state_passive_scan, "picture: a scan says passive scan");
+    require(state_of(av::af_continuous_picture, av::af_state_passive_scan, true) == av::af_state_passive_scan, "until the host's lens ends it");
+    require(state_of(av::af_continuous_picture, av::af_state_focused_locked, true) == av::af_state_focused_locked, "and then it is locked");
+    require(state_of(av::af_continuous_picture, av::af_state_not_focused_locked, true) == av::af_state_not_focused_locked, "either way");
+    // Without a lock the states are the passive ones.
+    for (const auto mode : {av::af_continuous_picture, av::af_continuous_video}) {
+        require(state_of(mode, av::af_state_focused_locked, false) == av::af_state_passive_focused, "no lock held: found is passive focus");
+        require(state_of(mode, av::af_state_not_focused_locked, false) == av::af_state_passive_unfocused, "and lost passive unfocus");
+        require(state_of(mode, av::af_state_active_scan, false) == av::af_state_passive_scan, "a scan is passive");
+        require(state_of(mode, av::af_state_inactive, false) == av::af_state_inactive, "inactive stays inactive");
+    }
 }
 
 void check_focus_lock_follows_the_trigger()
@@ -622,6 +664,7 @@ int main()
     check_focus_and_locks();
     check_other_controls();
     check_the_ae_mode_decides_the_flash();
+    check_a_trigger_of_a_continuous_mode_locks_as_android_says();
     check_focus_lock_follows_the_trigger();
     check_regions();
     check_results();

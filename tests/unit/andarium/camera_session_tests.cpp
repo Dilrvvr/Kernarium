@@ -149,24 +149,26 @@ void check_the_reopening_of_a_cameras_streams()
 
 } // namespace
 
-// What a reconfiguration must not unlearn: the offset of the frame stamps belongs to the opened session, so the
-// sources a reconfiguration makes meet it and a session opened afterwards does not.
+// What a reconfiguration must not unlearn: the stamps of the camera's frames belong to the opened session, so the
+// sources a reconfiguration makes meet its one clock and a session opened afterwards does not.
 void check_what_the_camera_taught_the_session_is_kept()
 {
     SessionHealth health;
-    require(health.keep_boottime_offset(5'000'000) == 5'000'000, "the first source's offset is kept");
-    // The sources a reconfiguration makes measure the clocks again, a little differently; the session's stays.
-    require(health.keep_boottime_offset(5'000'400) == 5'000'000, "a later source gets the kept offset back");
-    require(health.keep_boottime_offset(4'999'900) == 5'000'000, "and again");
-    // The offset of 0 is an offset as much as any: it is kept as well.
-    SessionHealth zero;
-    require(zero.keep_boottime_offset(0) == 0 && zero.keep_boottime_offset(7) == 0, "an offset of zero is kept");
+    const auto clock = health.clock();
+    require(clock && !clock->offset(), "no frame was stamped yet");
+    const auto first = clock->stamp(1'000, 5'000'000, [] { return std::int64_t{5'000'000}; });
+    require(first == 5'001'000 && clock->offset() == 5'000'000, "the first frame's offset is kept");
+    // The sources a reconfiguration makes measure the clocks again, a little differently; the session's stays, and so does
+    // the order of its stamps.
+    require(health.clock() == clock, "every source of the session meets the same clock");
+    const auto second = health.clock()->stamp(2'000, 5'000'400, [] { return std::int64_t{5'000'400}; });
+    require(second == 5'002'000, "a later source stamps with the kept offset");
     // A camera opened again is a new session with its own.
     SessionHealth reopened;
-    require(reopened.keep_boottime_offset(6'000'000) == 6'000'000, "a session opened afterwards reads its own offset");
+    require(reopened.clock() != clock && !reopened.clock()->offset(), "a session opened afterwards has its own clock");
     // The loss of a session and what it keeps do not touch each other.
     health.latch_lost();
-    require(health.keep_boottime_offset(1) == 5'000'000, "a session that is over keeps its offset");
+    require(health.clock()->offset() == 5'000'000, "a session that is over keeps its offset");
 }
 
 int main()

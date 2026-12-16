@@ -11,15 +11,19 @@ its conflicting devices.
 
 The torch is the camera device's flash control and needs no stream: turning it on writes
 FLASH_LED_MODE on the camera's capture node, and a camera whose session is blocked (privacy control
-set) has no torch: its torch status is not available from the start.
+set) has no torch: its torch status is not available from the start. The camera
+device keeps that control when the node is closed, so the end of a session
+(closed by the application or after its death) puts out the torch the
+session's requests lit; a torch that setTorchMode lit before the camera opened
+stays on.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
  .../hwl/EmulatedCameraDeviceHWLImpl.cpp       |  3 ++
- .../hwl/EmulatedCameraProviderHWLImpl.cpp     | 28 ++++++++++++++++
- .../EmulatedCamera/hwl/EmulatedTorchState.cpp | 33 ++++++++++++++++---
- .../EmulatedCamera/hwl/EmulatedTorchState.h   |  4 ++-
- 4 files changed, 62 insertions(+), 6 deletions(-)
+ .../hwl/EmulatedCameraProviderHWLImpl.cpp     | 28 +++++++++++
+ .../EmulatedCamera/hwl/EmulatedTorchState.cpp | 50 +++++++++++++++++--
+ .../EmulatedCamera/hwl/EmulatedTorchState.h   |  6 ++-
+ 4 files changed, 81 insertions(+), 6 deletions(-)
 
 diff --git a/devices/EmulatedCamera/hwl/EmulatedCameraDeviceHWLImpl.cpp b/devices/EmulatedCamera/hwl/EmulatedCameraDeviceHWLImpl.cpp
 index b17bdf7f59b300820e05833da01b41149c0a339e..3ec0243e17e50766cde2a2698d661f86909fcbf4 100644
@@ -96,7 +100,7 @@ index 1ebc544d23251d8140d6c8575315c7a08e47b444..d01a33a0f0bb6a5a36c1aee8aff69194
      for (const auto& physical_device : one_map.second) {
        if (physical_device.first != CameraDeviceStatus::kNotPresent) {
 diff --git a/devices/EmulatedCamera/hwl/EmulatedTorchState.cpp b/devices/EmulatedCamera/hwl/EmulatedTorchState.cpp
-index edb6311bfc62f7efa7391908f246bba9f16ca418..a98116fbed46eff39eb8eb8786948108dc6be4f3 100644
+index edb6311bfc62f7efa7391908f246bba9f16ca418..777c8759f905101eed5d8f704f810faf26da7d84 100644
 --- a/devices/EmulatedCamera/hwl/EmulatedTorchState.cpp
 +++ b/devices/EmulatedCamera/hwl/EmulatedTorchState.cpp
 @@ -20,10 +20,22 @@
@@ -153,21 +157,44 @@ index edb6311bfc62f7efa7391908f246bba9f16ca418..a98116fbed46eff39eb8eb8786948108
    return OK;
  }
  
-@@ -75,7 +97,8 @@ void EmulatedTorchState::AcquireFlashHw() {
+@@ -69,13 +91,31 @@ status_t EmulatedTorchState::TurnOnTorchWithStrengthLevel(int32_t torch_strength
+ void EmulatedTorchState::AcquireFlashHw() {
+   std::lock_guard<std::mutex> lock(mutex_);
+   camera_open_ = true;
++  // A torch that is on as the camera opens was turned on through setTorchMode (the quick setting), not by a
++  // request of the session: it stays on when the session ends.
++  torch_kept_ = torch_status_ == TorchModeStatus::kAvailableOn;
+   torch_cb_(camera_id_, TorchModeStatus::kNotAvailable);
+ }
+ 
  void EmulatedTorchState::ReleaseFlashHw() {
    std::lock_guard<std::mutex> lock(mutex_);
    camera_open_ = false;
 -  torch_cb_(camera_id_, TorchModeStatus::kAvailableOff);
-+  torch_status_ = IdleStatus();
++  if (!torch_kept_) {
++    // The torch a request of the session lit is the session's: the camera device keeps the control past the close of the
++    // node (and past the death of the application whose session this is), so it is put out here, or the light stays on
++    // with nothing using it. The session ends through here whether the application closed the camera or was killed.
++    v4l2cam::CameraNodes nodes;
++    if (v4l2cam::CameraRegistry::Get().Find(camera_id_, &nodes) && !nodes.blocked &&
++        (nodes.desc.flags & andarium::camera::abi::feature::torch) != 0) {
++      const status_t res = v4l2cam::SetTorch(nodes, false);
++      if (res != OK) {
++        ALOGW("%s: the camera device did not put the torch out: %d", __FUNCTION__, res);
++      }
++    }
++    torch_status_ = IdleStatus();
++  }
++  torch_kept_ = false;
 +  torch_cb_(camera_id_, torch_status_);
  }
  
  int32_t EmulatedTorchState::GetTorchStrengthLevel() {
 diff --git a/devices/EmulatedCamera/hwl/EmulatedTorchState.h b/devices/EmulatedCamera/hwl/EmulatedTorchState.h
-index 126e16b1ce6c5e5f6167fa95bff9c4d285710539..4bf502a1411c7059bac0b7f45c10217e3272003e 100644
+index 126e16b1ce6c5e5f6167fa95bff9c4d285710539..932c5b455b811ea59ee2873d02b2c723a894e425 100644
 --- a/devices/EmulatedCamera/hwl/EmulatedTorchState.h
 +++ b/devices/EmulatedCamera/hwl/EmulatedTorchState.h
-@@ -48,8 +48,10 @@ class EmulatedTorchState {
+@@ -48,8 +48,12 @@ class EmulatedTorchState {
  
    uint32_t camera_id_;
    HwlTorchModeStatusChangeFunc torch_cb_;
@@ -175,6 +202,8 @@ index 126e16b1ce6c5e5f6167fa95bff9c4d285710539..4bf502a1411c7059bac0b7f45c10217e
 +
    bool camera_open_ = false;
 -  TorchModeStatus torch_status_;
++  // The torch was on when the camera opened (setTorchMode's), so the session's end leaves it on.
++  bool torch_kept_ = false;
 +  TorchModeStatus torch_status_ = TorchModeStatus::kAvailableOff;
    int32_t new_torch_strength_level_ = 0;
    bool support_torch_strength_control_ = false;
