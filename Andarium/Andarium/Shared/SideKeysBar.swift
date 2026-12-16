@@ -131,6 +131,9 @@ private struct KeyBarLayout: Layout {
 /// each stands in a frame of one height and the names share a baseline.
 struct BarFace: View {
     let key: KeyBar.Key
+    /// The face turns with Android in its key. Sideways the name does not fit the key's width, so only the symbol
+    /// shows, and the name stays the key's accessibility label (`BarKey`).
+    @Environment(\.androidTurn) private var turn
 
     /// The most the name grows with the text size, and the least it shrinks to, so that the
     /// longest name (Spanish "Configuración") fits the narrowest key (`KeyBarWordsTests`).
@@ -142,12 +145,15 @@ struct BarFace: View {
             Image(systemName: key.symbol)
                 .font(.system(size: 20, weight: .semibold))
                 .frame(height: 24)
-            Text(key.label)
-                .font(.caption2.weight(.semibold))
-                .dynamicTypeSize(...Self.nameSizeLimit)
-                .lineLimit(1)
-                .minimumScaleFactor(Self.nameMinimumScale)
+            if !turn.sideways {
+                Text(key.label)
+                    .font(.caption2.weight(.semibold))
+                    .dynamicTypeSize(...Self.nameSizeLimit)
+                    .lineLimit(1)
+                    .minimumScaleFactor(Self.nameMinimumScale)
+            }
         }
+        .turnedGlyph()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(white: 0.26), in: RoundedRectangle(cornerRadius: 12))
         .foregroundStyle(Color.white)
@@ -204,6 +210,8 @@ private struct BarVolumeKey: View {
     let adjust: (_ up: Bool) -> Void
     let slide: (_ up: Bool) -> Void
     @State private var touch = KeyBarSlide()
+    /// A slide toward the person's top is louder, whichever glass edge that is.
+    @Environment(\.androidTurn) private var turn
 
     var body: some View {
         face
@@ -228,7 +236,8 @@ private struct BarVolumeKey: View {
     private var slideGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                let steps = touch.steps(for: -value.translation.height, from: value.startLocation)
+                let up = turn.towardPersonTop(dx: value.translation.width, dy: value.translation.height)
+                let steps = touch.steps(for: up, from: value.startLocation)
                 for _ in 0..<abs(steps) { slide(steps > 0) }
             }
             .onEnded { _ in touch = KeyBarSlide() }

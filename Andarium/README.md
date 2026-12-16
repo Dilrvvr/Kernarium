@@ -63,7 +63,8 @@ is `NO` in `Config/Info.plist`.
 - **iPhone:** portrait-only UI where Android owns display rotation (fed via
   `DeviceOrientationObserver` when the release carries the `orientation` host
   feature, [Kernarium](../Kernarium/README.md#automation-runs)) and sensor axes
-  stay fixed.
+  stay fixed. The views over Android's picture turn with it
+  ([Views over a turned Android](#views-over-a-turned-android)).
 - **iPad:** full-screen or windowed, host drives rotation (Android stays at
   rotation 0, display follows the scene, sensor axes follow interface
   orientation via `MotionMount` / `SessionOrientationPolicy`). Home draws one
@@ -73,6 +74,56 @@ is `NO` in `Config/Info.plist`.
   side-key column unless Whole screen is active); inner display behaves as an
   iPad, splitting Home/sheets around the hinge when bent and using a laptop
   deck pose when bent sideways (`FoldLayout.swift`, `FoldSceneReader`).
+
+### Views over a turned Android
+
+An iPhone's interface stays portrait while Android turns its display (a game
+that holds landscape, a turn of the phone that Android follows, a half turn).
+The views Andarium draws over Android's picture follow the display, in all four
+turns (`AndroidTurn`): the status capsule and the notice cards (the Paste card
+and the Face ID control among them), and the busy, low-space and screen reader
+covers, which keep their dimming on the whole glass. They are laid out for the
+person and turned onto the glass inside the glass's safe area (`TurnedLayer`),
+so a card hangs from the person's top whichever edge that is, clears the closed
+side keys where those lie along it, and keeps its place in a right-to-left
+layout, where physical sides stay physical. A turn is a 0.3 s cross-fade and
+waits while a finger is down on one of these views (`AndroidTurnPresenter`);
+a finger on Android's picture holds nothing. VoiceOver reads a turned card's
+title, its line, then its buttons.
+
+The side keys keep their place, their order and their hit areas; open keys turn
+their symbols, a turn brings faded closed keys back, and the key bar's faces
+show their symbol alone while Android is sideways (the names stay as
+accessibility labels) and its volume slide goes toward the person's top.
+Settings, alerts, the share and file windows and the iOS keyboard follow the
+interface and stay upright, and the keys' tip waits for an upright moment. An
+iPad, a folding iPhone's inner display and the Mac, where the host turns the
+interface, are unchanged (`AppModel.androidTurn`).
+
+The turn is the display's own rotation, learned over the app's adb link, which
+accepts the host's key with USB debugging off
+([Android README](../android/lineage-24/README.md#debugging-and-adb)). One
+events stream per run (`AndroidTurnEvents.command`) and one
+`AndroidDisplayRotation` read at its start and for each line that carries the
+window-configuration bit do all of it; nothing polls, and nothing flows while
+the display holds still. The rules are `AndroidTurnWatch` (no clock, no
+connection) and `AndroidTurnRunner` carries them out. The stream runs from
+Android's boot to the run's end in a normal run whose guest owns rotation. It is
+closed while the guest is held or asleep and while the app is in the
+background, and the views keep their turn meanwhile. While Android is starting,
+going down or restarting, and in Recovery, the views are upright. A lost stream
+is reopened after 1, 2, 4 and 8 seconds, then at the next lifecycle event; the
+views keep the turn last read, and a run whose adb link never works stays
+upright.
+
+Tests: `AndroidTurnTests`, `AndroidTurnEventsTests` and `AndroidTurnWatchTests`
+in `AndariumCore`; `AndroidTurnRuntimeTests`, `TurnedLayerTests`,
+`TurnedViewsTests` and `TurnedCoversTests` in `AndariumTests`;
+`AndroidTurnUITests` in `AndariumPreviewUITests`, whose preview arguments
+`-androidTurn left|right|down` and `-androidTurnAfter <ms>` belong to the
+preview target alone. Whether iOS pastes from a turned Paste control on a real
+iPhone, VoiceOver's voice in a turned card, and the system Face ID sheet beside
+a turned control are checked on a device.
 
 ### The screen area
 
@@ -418,7 +469,10 @@ show the end screen and require reopening the app.
   or scales it, and an offer closes open side keys. A card for whose control
   iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
   through each show a short notice. Command-V is not claimed: keys go to
-  Android as typed.
+  Android as typed. While Android is turned the card turns with the others and
+  takes its new place at once, with no fade; `TurnedViews.pasteCardTurns` is
+  the one switch that leaves this card upright, for an iPhone that refuses a
+  turned control.
   The link's deadlines and its retry run only while the guest can be asked, in
   front or kept running behind the screen for media
   (`PauseController.guestCanBeAsked`, followed by `ClipboardSync`). Each
@@ -500,8 +554,8 @@ show the end screen and require reopening the app.
   generation, the secret and the faces are the ones it was made with.
   Neither secret nor tag reaches a log, a session record or a bug report. Command-Return reaches the control through the
   display's key gate (`FaceIDKeyGate`), a game controller's Home button takes
-  the control while a request shows (`GamepadHomeClaim`), and Android's own
-  display rotation turns the control (`AndroidDisplayRotation`). Opt-in
+  the control while a request shows (`GamepadHomeClaim`), and the control turns
+  with Android's display like the other views over it. Opt-in
   guest coverage: `tests/integration/android/biometric` with `--host-probe`.
 - **Location.** Per-guest switch (off by default, when-in-use permission only,
   never background/Always) feeds the

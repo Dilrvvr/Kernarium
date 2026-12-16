@@ -77,6 +77,7 @@ struct AppOpenWaitingCard: View {
             .padding(-8)
             .accessibilityLabel(AndroidAppsWords.dontOpen)
             .accessibilityIdentifier("app-open-dont-open")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
@@ -175,6 +176,7 @@ struct AppOpenFailureBanner: View {
             .padding(-8)
             .accessibilityLabel(AndroidAppsWords.dismiss)
             .accessibilityIdentifier("app-open-banner-dismiss")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(14)
         .noticeBacking()

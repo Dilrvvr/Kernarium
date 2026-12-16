@@ -69,6 +69,8 @@ struct SideKeysOverlay: View {
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    /// How Android has turned: the keys stay where they are and their symbols turn (`TurnedGlyph`).
+    @Environment(\.androidTurn) private var turn
     @AccessibilityFocusState private var focus: SideKeyFocus?
     /// The closed keys have been left alone long enough to fade to Settings'
     /// "Side keys opacity when idle".
@@ -149,6 +151,8 @@ struct SideKeysOverlay: View {
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
         .onAppear { publishEdge() }
         .onChange(of: leading) { publishEdge() }
+        // A turn of Android brings the faded keys back, so that the person sees where they are.
+        .onChange(of: turn) { wake += 1 }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
             // The closed keys come back whole whenever they were faded: closing
@@ -229,7 +233,9 @@ struct SideKeysOverlay: View {
                     // keys or Home, where its card takes their touches.
                     // SwiftUI dismisses its popover with the closed keys.
                     .popover(
-                        isPresented: Binding(get: { tipShown && !sheetOverScreens }, set: { tipShown = $0 }),
+                        // A popover cannot turn: the tip waits while Android is turned.
+                        isPresented: Binding(
+                            get: { tipShown && !sheetOverScreens && turn == .upright }, set: { tipShown = $0 }),
                         arrowEdge: leading ? .leading : .trailing
                     ) {
                         SideKeysTipCard(
@@ -463,6 +469,7 @@ struct PowerKey: View {
                     .frame(width: 5, height: 5)
                     .shadow(color: lit ? Color.accentColor : .clear, radius: 3)
             }
+            .turnedGlyph()
         }
         .frame(width: size.width, height: size.height)
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -510,6 +517,7 @@ struct SettingsKey: View {
         Button(action: action) {
             Image(systemName: "gearshape")
                 .font(.system(size: 20, weight: .semibold))
+                .turnedGlyph()
                 .frame(width: size.width, height: size.height)
                 .contentShape(.capsule)
         }
@@ -559,6 +567,7 @@ struct KeyPair: View {
         Button(action: key.action) {
             Image(systemName: key.symbol)
                 .font(.system(size: glyphSize, weight: .semibold))
+                .turnedGlyph()
                 .frame(
                     width: axis == .vertical ? KeyMetrics.width : KeyMetrics.deckKey.width - 0.75,
                     height: axis == .vertical ? keyHeight - 0.75 : KeyMetrics.deckKey.height)

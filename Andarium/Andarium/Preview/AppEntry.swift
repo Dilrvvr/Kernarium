@@ -752,6 +752,7 @@ struct AppEntry {
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
         FaceIDPreview.apply(screen: screen, to: model)
+        AndroidTurnPreview.apply(to: model)
         #if FEEDBACK_MAIL
         FeedbackPreview.configure(screen: screen, model: model)
         #endif

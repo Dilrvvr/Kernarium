@@ -119,12 +119,12 @@ extension View {
 
     /// A notice's title: the text colour.
     func noticeTitleText() -> some View {
-        font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+        font(.subheadline.weight(.semibold)).foregroundStyle(.primary).turnedReadingOrder(TurnedReadingRank.title)
     }
 
     /// The line under a notice's title.
     func noticeBodyText() -> some View {
-        font(.footnote).noticeLineColor()
+        font(.footnote).noticeLineColor().turnedReadingOrder(TurnedReadingRank.line)
     }
 
     /// The colour of the line under a title, for a card whose line has a size
@@ -136,7 +136,7 @@ extension View {
     /// The words of a bordered button on a notice, on the label's text:
     /// `Button(action:) { Text(...).noticeButtonWords() }.buttonStyle(.bordered)`.
     func noticeButtonWords() -> some View {
-        foregroundStyle(Color(NoticeBacking.buttonWords))
+        foregroundStyle(Color(NoticeBacking.buttonWords)).turnedReadingOrder(TurnedReadingRank.button)
     }
 
     /// A prominent button on a notice: the system's, with the notice's fill in

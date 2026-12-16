@@ -226,8 +226,15 @@ final class LiveRuntime: RuntimeDriver {
     /// The run's half of the sensor, when the run asked for it: made at the run's start and ended with the run.
     private(set) var faceIDLink: FaceIDLinkSync?
     private var faceIDKeyGate: FaceIDKeyGate?
-    private var faceIDTurnTask: Task<Void, Never>?
-    private var faceIDTurnRequest: Int?
+    /// The run's watch on how Android has turned its screen (`AndroidTurnWatch`): made at the run's start, ended with
+    /// it.
+    private(set) var androidTurnRunner: AndroidTurnRunner?
+    /// The application is in the background, where nothing of Andarium's is on screen to turn.
+    private var inBackground = UIApplication.shared.applicationState == .background
+    #if DEBUG
+    /// A test's stand-in for the stream and the reads of the watch.
+    var androidTurnSurroundings: AndroidTurnRunner.Surroundings?
+    #endif
     /// Where the machines' generations are kept; a test supplies its own.
     var faceIDGenerations: () -> PairingGenerations? = { PairingGenerations.standard() }
     /// Where a person sees the guest: the window, the scene and the view as one value while they are the same.
@@ -502,6 +509,7 @@ final class LiveRuntime: RuntimeDriver {
             self?.clipboard?.setGuestPaused(!canBeAsked)
             self?.faceIDLink?.setGuestPaused(!canBeAsked)
             self?.speech?.setAskable(canBeAsked)
+            self?.updateAndroidTurnWatch()
             if canBeAsked { self?.writeSpeechDefaultIfEligible() }
         }
         media.effects = mediaEffects
@@ -1108,6 +1116,7 @@ final class LiveRuntime: RuntimeDriver {
         beginSpeech()
         // The sensor exists for this run only when the release has it and the person turned Face ID on for this guest.
         let biometricRequested = beginFaceID(for: run.guest)
+        beginAndroidTurn()
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested,
@@ -1715,6 +1724,7 @@ final class LiveRuntime: RuntimeDriver {
     func androidGoingDown() {
         guard runActive, !androidIsGoingDown else { return }
         androidIsGoingDown = true
+        updateAndroidTurnWatch()
         edges.androidGoingDown()
         updateGuestRotation()
     }
@@ -1788,6 +1798,7 @@ final class LiveRuntime: RuntimeDriver {
             if !reachedBootCompleted { bootCompletedAt = clock.now }
             reachedBootCompleted = true
             androidIsGoingDown = false
+            updateAndroidTurnWatch()
             clipboard?.guestDidBoot()
             writeSpeechDefaultIfEligible()
             // First, so that the command is on its way before a player makes a track.
@@ -1850,6 +1861,7 @@ final class LiveRuntime: RuntimeDriver {
         // The ramdisk of the boot that follows is picked again, so it is Recovery only if its console says so.
         bootIsRecovery = false
         androidIsGoingDown = false
+        updateAndroidTurnWatch()
         // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
         edges.begin(told: toldToNextBoot)
         model.edgesBootToldAtStart = edges.link.outcome == .boot
@@ -1905,6 +1917,7 @@ final class LiveRuntime: RuntimeDriver {
         inputRunReady = false
         endClipboard()
         endFaceID()
+        endAndroidTurn()
         speech?.end()
         speech = nil
         cancelSpeechDefaultWrite()
@@ -2091,8 +2104,6 @@ final class LiveRuntime: RuntimeDriver {
     /// The guest is given it if its image takes orientations.
     func deviceOrientationChanged(_ orientation: GuestOrientation?) {
         motion.setOrientation(orientation)
-        // Android turns its screen a moment after it is told.
-        if model?.faceID.request != nil { refreshFaceIDTurn(after: [.milliseconds(800), .milliseconds(1500)]) }
     }
 
     // MARK: Keyboard and mouse
@@ -2381,9 +2392,6 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func detachFaceIDInputs() {
-        faceIDTurnTask?.cancel()
-        faceIDTurnTask = nil
-        faceIDTurnRequest = nil
         model?.faceIDRequestDidChange = nil
         keyboardMouse.keyboardPresenceChanged = nil
         gameControllers.onControllersChanged(nil)
@@ -2397,14 +2405,12 @@ final class LiveRuntime: RuntimeDriver {
         guard let model else { return }
         model.faceID.keyboard = false
         model.faceID.controller = false
-        model.faceID.turn = .upright
     }
 
     /// A request appeared, changed its stage or went: the Home button of a controller is the control's while it can
-    /// take a tap, and the control turns with Android's screen for as long as one shows.
+    /// take a tap.
     private func faceIDRequestChanged() {
         guard let model, faceIDLink != nil else { return }
-        let request = model.faceID.request
         // The press names the showing that was up when the claim was made, which is the one a person saw when
         // they pressed: the press runs later on the main queue, after whatever Android sent in between.
         let shown = model.faceIDTapShown
@@ -2412,34 +2418,6 @@ final class LiveRuntime: RuntimeDriver {
             MainActor.assumeIsolated {
                 guard let shown else { return }
                 model?.useFaceID(expected: shown)
-            }
-        }
-        if request?.id != faceIDTurnRequest {
-            faceIDTurnRequest = request?.id
-            refreshFaceIDTurn(after: [.zero])
-        }
-    }
-
-    /// Reads how Android has turned its display, at each delay in turn, while a request shows: the display's own
-    /// rotation, because an application may hold one the device's orientation did not ask for. A read that fails
-    /// leaves the turn as it was.
-    private func refreshFaceIDTurn(after delays: [Duration]) {
-        faceIDTurnTask?.cancel()
-        faceIDTurnTask = nil
-        guard let model, faceIDLink != nil else { return }
-        guard model.faceID.request != nil, rotationPolicy == .guest, reachedBootCompleted else {
-            model.faceID.turn = .upright
-            return
-        }
-        faceIDTurnTask = Task { [weak self] in
-            for delay in delays {
-                if delay > .zero { try? await Task.sleep(for: delay) }
-                guard !Task.isCancelled, let self, let model = self.model, model.faceID.request != nil else { return }
-                let result = try? await self.runtimeShell(AndroidDisplayRotation.command, limit: .seconds(3))
-                guard !Task.isCancelled, let result, result.exitCode == 0,
-                    let turns = AndroidDisplayRotation.quarterTurns(in: result.text)
-                else { continue }
-                model.faceID.turn = FaceIDTurn(androidQuarterTurns: turns)
             }
         }
     }
@@ -2450,6 +2428,59 @@ final class LiveRuntime: RuntimeDriver {
         guard let generations = faceIDGenerations(), generations.retire(faceIDMachine) else {
             throw POSIXError(.EIO)
         }
+    }
+
+    // MARK: Android's turn
+
+    /// The run begins: its watch on how Android has turned its screen exists, and asks for nothing until Android is
+    /// up (`updateAndroidTurnWatch`).
+    private func beginAndroidTurn() {
+        endAndroidTurn()
+        guard let model else { return }
+        var surroundings = AndroidTurnRunner.Surroundings(
+            stream: { [identity = adbIdentity, clock] opened, line in
+                // A short wait to connect: a guest that cannot be reached is tried again after a pause of the watch's
+                // own, and nothing waits on it.
+                let limit = Duration.seconds(4)
+                try await AdbOperationRunner.run(identity: identity, clock: clock, connectLimit: limit) { session in
+                    try session.run { connection in
+                        try AndroidTurnStream.run(on: connection, opened: opened, line: line)
+                    }
+                }
+            },
+            read: { [weak self] in
+                guard let self,
+                    let result = try? await self.runtimeShell(AndroidDisplayRotation.command, limit: .seconds(3)),
+                    result.exitCode == 0
+                else { return nil }
+                return AndroidDisplayRotation.quarterTurns(in: result.text)
+            })
+        #if DEBUG
+        if let androidTurnSurroundings { surroundings = androidTurnSurroundings }
+        #endif
+        androidTurnRunner = AndroidTurnRunner(surroundings: surroundings) { [weak model] turn in
+            model?.androidTurned(to: turn)
+        }
+        model.androidTurnEnded()
+        updateAndroidTurnWatch()
+    }
+
+    /// The run is over: the stream is closed and the views are upright.
+    private func endAndroidTurn() {
+        guard let runner = androidTurnRunner else { return }
+        runner.end()
+        androidTurnRunner = nil
+        model?.androidTurnEnded()
+    }
+
+    /// What the run wants of the watch (`AndroidTurnWatch.wanted`), asked at every change of what it reads.
+    func updateAndroidTurnWatch() {
+        guard let runner = androidTurnRunner else { return }
+        runner.wish(
+            AndroidTurnWatch.wanted(
+                normalRun: normalRun, androidIsUp: reachedBootCompleted, androidIsGoingDown: androidIsGoingDown,
+                hostTurnsGuest: rotationPolicy != .guest, inBackground: inBackground,
+                guestCanBeAsked: pause.guestCanBeAsked))
     }
 
     // MARK: Microphone
@@ -2794,6 +2825,8 @@ final class LiveRuntime: RuntimeDriver {
                 $0.motion.stop()
                 $0.updateGuestRotation()
                 $0.pause.willResignActive()
+                // A finger on one of Andarium's views does not end with a touch event now.
+                $0.model?.ownTouchesLost()
             }),
             (UIApplication.didEnterBackgroundNotification, {
                 // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
@@ -2803,11 +2836,15 @@ final class LiveRuntime: RuntimeDriver {
                 $0.media.audio?.sync()
                 $0.stylus?.release()
                 $0.pause.didEnterBackground()
+                $0.inBackground = true
+                $0.updateAndroidTurnWatch()
                 $0.holdStartClock()
                 $0.updateSpaceWatch()
             }),
             (UIApplication.willEnterForegroundNotification, {
                 $0.pause.willEnterForeground()
+                $0.inBackground = false
+                $0.updateAndroidTurnWatch()
                 $0.releaseStartClock()
                 $0.updateSpaceWatch()
             }),
@@ -2892,6 +2929,7 @@ final class LiveRuntime: RuntimeDriver {
             Task { @MainActor in
                 guard self.model != nil else { return }
                 self.updateGuestRotation()
+                self.updateAndroidTurnWatch()
                 self.observeRotationPolicy()
             }
         }

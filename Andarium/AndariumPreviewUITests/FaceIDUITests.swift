@@ -145,14 +145,17 @@ final class FaceIDUITests: XCTestCase {
     /// it keeps clear of the keys' touch frame, and both take their own taps.
     @MainActor
     func testSidewaysTheControlKeepsClearOfTheSideKeys() {
-        let app = launch("session-faceid-app", ["-faceIDTurn", "left"])
+        let app = launch("session-faceid-app", ["-androidTurn", "left"])
         let banner = element(app, "faceid-banner")
         XCTAssertTrue(banner.waitForExistence(timeout: 20), "no control when Android asks")
         let keys = element(app, "side-keys")
         XCTAssertTrue(keys.exists, "no side keys")
         XCTAssertFalse(banner.frame.intersects(keys.frame), "the control lies under the side keys")
-        XCTAssertTrue(element(app, "faceid-use").isHittable, "the control's button cannot be tapped")
         XCTAssertTrue(keys.isHittable, "the side keys cannot be tapped")
+        // A turned button reports no hit point to the test, so a tap says it takes one: the answer takes the
+        // control away.
+        element(app, "faceid-use").tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "the control's button took no tap")
     }
 
     @MainActor
