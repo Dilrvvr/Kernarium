@@ -1723,9 +1723,15 @@ def credential_round(session: guests.Session, checks: Checks, name: str, run_pin
         if said:
             checks.block(f"{name} credential-change", f"locksettings said: {said.strip()[-160:]}")
             return
-        session.boot(options.sku, connect=True, name=f"credential-{name}-on")
+        # The boot's own set-up unlocks with the credential the guest has now.
+        with pin_is(session, current or run_pin):
+            session.boot(options.sku, connect=True, name=f"credential-{name}-on")
         guest, responder = session.g, session.r
+        # The boot's set-up has opened the keyguard; the screen goes off and on with scans held, and the PIN opens it.
+        responder.scenario(default="hold")
+        guest.lock()
         seconds = unlock(session, current)
+        responder.scenario(default="match")
         checks.timing(f"{name} pin unlock", seconds)
         state = guest.keyguard()
         checks.expect(
@@ -2039,6 +2045,8 @@ def add_user(guest: guests.Guest, created: list[int], flags: str, name: str) -> 
 
 
 def second_user(session: guests.Session, checks: Checks, created: list[int]) -> None:
+    """A second user enrols a fingerprint of its own. The owner's scan, whose token Keystore holds, opens none of the
+    second user's keys; the second user's own scan opens them; the owner's key still opens afterwards."""
     options = session.options
     guest, responder = session.g, session.r
     user = add_user(guest, created, "", "usertwo")
@@ -2052,16 +2060,6 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
         counts.get(user) == 0 and counts.get(0) == 1,
         f"user {user} has no template and user 0 keeps its own",
         f"templates per user {counts}",
-    )
-    # The owner's scan, and the token of it in Keystore for the next 10 minutes, while the second user uses its key.
-    responder.scenario(default="match")
-    scanned = scan_prompt(session, "us-owner-bio", "decrypt")
-    checks.expect(
-        "owner-scan-before-switch",
-        succeeded(scanned),
-        "the owner's scan opens the owner's key just before the second user's turn",
-        prompt_line(scanned),
-        control=True,
     )
     switch_user(session, user, pin)
     try:
@@ -2077,16 +2075,74 @@ def second_user(session: guests.Session, checks: Checks, created: list[int]) -> 
                 "the second user has no fingerprint enrolled (canAuthenticate 11)",
                 f"the second user's availability: {seen}",
             )
-            # Keystore will not make a key for every use before a fingerprint is enrolled; a timed one it will.
-            make_keys(guest, checks, [("us-second-timed", "aes", "biometric", 600)], "second user ")
+            # Keystore makes no key that needs a fingerprint before one is enrolled: the second user enrols its own.
+            with pin_is(session, pin):
+                enrol_once(session, checks)
+            counts = guest.fingerprint_counts()
+            checks.expect(
+                "second-user-own-template",
+                counts.get(user) == 1 and counts.get(0) == 1,
+                f"user {user} enrolled a template of its own and user 0 keeps its own",
+                f"templates per user {counts}",
+            )
+            make_keys(
+                guest,
+                checks,
+                [
+                    ("us-second-timed", "aes", "biometric", 600),
+                    ("us-second-bio", "aes", "biometric", 0),
+                ],
+                "second user ",
+            )
+            before = guest.use_key("us-second-timed", "encrypt")
+            checks.expect(
+                "second-user-key-needs-a-scan",
+                parsers.key_refused(before),
+                "the second user's timed key is refused before any scan",
+                f"the second user's key gave {key_line(before)}",
+                control=True,
+            )
+    finally:
+        switch_user(session, 0, options.pin)
+    guest.foreground_probe()
+    # The owner's scan and its token (valid for 10 minutes) come first; the second user's turn follows.
+    responder.scenario(default="match")
+    scanned = scan_prompt(session, "us-owner-bio", "decrypt")
+    checks.expect(
+        "owner-scan-before-switch",
+        succeeded(scanned),
+        "the owner's scan opens the owner's key just before the second user's turn",
+        prompt_line(scanned),
+        control=True,
+    )
+    switch_user(session, user, pin)
+    try:
+        with guest.as_user(user):
+            guest.foreground_probe()
             mark = responder.mark()
             used = guest.use_key("us-second-timed", "encrypt")
             checks.expect(
-                "second-user-key-refused",
+                "owner-scan-opens-nothing-of-the-second-user",
                 parsers.key_refused(used) and not responder.events(mark, "request", kind="auth"),
                 "the owner's scan of a moment ago does not open the second user's timed key "
                 "and the host is not asked",
                 f"the second user's key gave {key_line(used)}",
+            )
+            own = scan_prompt(session, "us-second-bio", "encrypt")
+            checks.expect(
+                "second-user-own-scan-opens",
+                succeeded(own),
+                "the second user's own scan opens its per-use key",
+                prompt_line(own),
+                control=True,
+            )
+            after = guest.use_key("us-second-timed", "encrypt")
+            checks.expect(
+                "second-user-timed-key-after-own-scan",
+                parsers.key_worked(after),
+                "and then its timed key",
+                f"the second user's timed key gave {key_line(after)}",
+                control=True,
             )
     finally:
         switch_user(session, 0, options.pin)
@@ -2125,21 +2181,36 @@ def work_profile(session: guests.Session, checks: Checks, created: list[int]) ->
         if seen.get("user") != profile:
             raise parsers.Failure(f"the probe answered as user {seen.get('user')}, not {profile}")
         checks.facts["work_profile_availability"] = seen
+        code = seen.get("canStrong")
         checks.expect(
-            "profile-reads-parents-scan",
-            seen.get("canStrong") == BIOMETRIC_SUCCESS,
-            "with the unified lock the profile reads its parent's enrolment (canAuthenticate 0)",
+            "profile-availability",
+            code in (BIOMETRIC_SUCCESS, BIOMETRIC_ERROR_NONE_ENROLLED),
+            f"with the unified lock the framework answers canAuthenticate {code} for the profile",
             f"the profile's availability: {seen}",
         )
-        make_keys(guest, checks, [("us-profile-bio", "aes", "biometric", 0)], "profile ")
-        responder.scenario(default="match")
-        used = scan_prompt(session, "us-profile-bio", "encrypt", store=True)
-        checks.expect(
-            "profile-key-opens-with-parents-scan",
-            succeeded(used),
-            "the parent's scan opens the profile's scan-bound key",
-            prompt_line(used),
-        )
+        if code == BIOMETRIC_SUCCESS:
+            make_keys(guest, checks, [("us-profile-bio", "aes", "biometric", 0)], "profile ")
+            responder.scenario(default="match")
+            used = scan_prompt(session, "us-profile-bio", "encrypt", store=True)
+            checks.expect(
+                "profile-key-opens-with-parents-scan",
+                succeeded(used),
+                "the parent's scan opens the profile's scan-bound key",
+                prompt_line(used),
+            )
+        else:
+            # Enrolment is per user: the profile has none of its own and Keystore makes it no key that needs one.
+            responder.scenario(default="match")
+            mark = responder.mark()
+            outcome, how = scan_ended(session, None, nocrypto=True)
+            checks.expect(
+                "profile-prompt-refused-at-once",
+                outcome.outcome != "succeeded"
+                and not responder.events(mark, "request", kind="auth"),
+                f"a prompt of the profile ends {how} ({outcome.outcome}, error {outcome.error_code}) "
+                "and the host is not asked",
+                f"the profile's prompt gave {prompt_line(outcome)}",
+            )
     said = locksettings(guest, "set-pin", user=profile, new=other_pin(session.options.pin))
     if parsers.unified_challenge(said) or not parsers.parse_set_pin(said):
         checks.block(
