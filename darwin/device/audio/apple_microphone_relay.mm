@@ -127,11 +127,12 @@ void MicrophoneRelay::deliver() noexcept {
         for (std::uint32_t channel = 0; channel < channels_; ++channel)
             planes[channel] = scratch_.floatChannelData[channel];
         std::uint64_t time = 0;
-        while (const std::size_t frames = raw_.pop(planes, convertedRun_, time)) {
+        bool afterDrop = false;
+        while (const std::size_t frames = raw_.pop(planes, convertedRun_, time, &afterDrop)) {
             scratch_.frameLength = static_cast<AVAudioFrameCount>(frames);
             (void)gate_->deliver([&] {
                 AVAudioTime* const when = time != 0 ? [AVAudioTime timeWithHostTime:time] : nil;
-                tap_.receive(scratch_, when);
+                tap_.receive(scratch_, when, afterDrop);
             });
         }
     }

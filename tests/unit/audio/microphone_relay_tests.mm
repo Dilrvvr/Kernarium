@@ -74,6 +74,8 @@ namespace {
 struct Case {
     double inputRate;
     std::uint8_t channels;
+    // The guest's channel count, when it is not the microphone's (zero: the same).
+    std::uint8_t guestChannels = 0;
 };
 
 constexpr Case cases[] = {
@@ -96,12 +98,13 @@ constexpr Case cases[] = {
 struct Rig {
     explicit Rig(const Case& config, std::shared_ptr<CaptureDeliveryGate> shared = nullptr)
         : channels(config.channels),
+          guestChannels(config.guestChannels != 0 ? config.guestChannels : config.channels),
           gate(shared ? std::move(shared) : std::make_shared<CaptureDeliveryGate>()),
           input([[AVAudioFormat alloc] initStandardFormatWithSampleRate:config.inputRate
                                                                channels:config.channels]),
           output([[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
                                                   sampleRate:protocol::sampleRate
-                                                    channels:config.channels
+                                                    channels:guestChannels
                                                  interleaved:YES]),
           converter([[AVAudioConverter alloc] initFromFormat:input toFormat:output]),
           converted([[AVAudioPCMBuffer alloc] initWithPCMFormat:output frameCapacity:24000]),
@@ -109,8 +112,19 @@ struct Rig {
           list(sizeof(AudioBufferList) + (config.channels - 1U) * sizeof(AudioBuffer)) {
         require(gate->open(gate->next()), "the gate opens");
         relay = std::make_unique<MicrophoneRelay>(
-            input, converter, converted, ring, config.channels, protocol::sampleRate, gate);
+            input, converter, converted, ring, guestChannels, protocol::sampleRate, gate);
         require(relay->valid(), "the relay takes the format");
+    }
+
+    /* What the engine does when the microphone is opened again: the relay that was stopped goes, and a new one,
+     * with its own converter and its own raw ring, takes its place on the same ring and gate. */
+    void reopen() {
+        relay->shutdown();
+        relay.reset();
+        converter = [[AVAudioConverter alloc] initFromFormat:input toFormat:output];
+        relay = std::make_unique<MicrophoneRelay>(
+            input, converter, converted, ring, guestChannels, protocol::sampleRate, gate);
+        require(relay->valid(), "the reopened relay takes the format");
     }
 
     /* A block of `milliseconds` of input at `level`, captured from `capturedNanoseconds`. */
@@ -144,6 +158,7 @@ struct Rig {
     }
 
     std::uint8_t channels;
+    std::uint8_t guestChannels;
     std::shared_ptr<CaptureDeliveryGate> gate;
     AVAudioFormat* input;
     AVAudioFormat* output;
@@ -319,6 +334,99 @@ void aBacklogIsConvertedInSmallRuns() {
     }
 }
 
+/* A mono microphone for a stereo guest, and the other way about: the converter changes the channel count, and each
+ * guest channel carries the level (a mono input is the same in both; a stereo input of one level downmixes to it). */
+void theGuestsChannelCountIsNotTheMicrophones() {
+    constexpr Case mixed[] = {
+        {48000, 1, 2}, {44100, 1, 2}, {16000, 1, 2}, {48000, 2, 1}, {44100, 2, 1}};
+    for (const Case& config : mixed) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        for (int block = 0; block < 50; ++block)
+            rig.capture(
+                10, recordingLevel, now + static_cast<std::uint64_t>(block) * 10 * millisecond);
+        const std::size_t expected = 24000U * rig.guestChannels * sizeof(std::int16_t);
+        const std::size_t held = 4096U * rig.guestChannels * sizeof(std::int16_t);
+        require(waitUntil([&] { return rig.ring.size() + held >= expected; }, 10s),
+            rig.name("the audio reaches the ring"));
+        std::this_thread::sleep_for(50ms);
+        const auto kept = rig.drain();
+        require(
+            kept.size() % rig.guestChannels == 0, rig.name("whole frames of the guest's channels"));
+        require(kept.size() * sizeof(std::int16_t) <= expected + 16,
+            rig.name("no more than was delivered"));
+        require(recordingSamples(kept) >= kept.size() * 9 / 10,
+            rig.name("every channel of the guest carries the input's level"));
+        // The channels of a frame are the same level: no channel is silent.
+        std::size_t silent = 0;
+        for (std::size_t sample = rig.guestChannels - 1; sample < kept.size();
+            sample += rig.guestChannels)
+            silent += std::abs(static_cast<int>(kept[sample])) < 100 ? 1 : 0;
+        require(silent < kept.size() / rig.guestChannels / 10,
+            rig.name("the last channel is not silent"));
+    }
+}
+
+/* What comes out is the input stream, once and in order, whatever the thread's runs: each 10 ms of the input has
+ * its own level, and the levels in the output never go back. A run delivered twice, or after the one that followed
+ * it, shows as a step down. */
+void theStreamComesOutOnceAndInOrder() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        // 400 ms: the raw ring holds half a second.
+        constexpr int blocks = 40;
+        for (int block = 0; block < blocks; ++block)
+            rig.capture(10, 0.02f + 0.01f * static_cast<float>(block),
+                now + static_cast<std::uint64_t>(block) * 10 * millisecond);
+        // The converter keeps back some of the end of what it was given; most of it comes out.
+        const std::size_t expected = 19200U * config.channels * sizeof(std::int16_t);
+        require(waitUntil([&] { return rig.ring.size() >= expected * 7 / 10; }, 10s),
+            rig.name("the audio reaches the ring"));
+        std::this_thread::sleep_for(50ms);
+        const auto kept = rig.drain();
+        // The mean of each 10 ms of the output; the levels rise by 328 of the 16-bit sample a block.
+        const std::size_t window = 480U * config.channels;
+        double previous = -1.0;
+        std::size_t windows = 0;
+        for (std::size_t first = 0; first + window <= kept.size(); first += window) {
+            double sum = 0.0;
+            for (std::size_t sample = first; sample < first + window; ++sample)
+                sum += kept[sample];
+            const double mean = sum / static_cast<double>(window);
+            require(mean >= previous - 60.0, rig.name("the levels never go back"));
+            previous = mean;
+            ++windows;
+        }
+        require(windows >= 14, rig.name("a good part of the stream came out"));
+        require(previous > 0.02 * 32768.0 + 10 * 328, rig.name("and it came out far enough"));
+    }
+}
+
+/* Opening the microphone again makes a relay of its own: what the stopped one held, below the wake threshold, goes
+ * with it and is not delivered by the next. */
+void whatAStoppedRelayHeldIsNotDeliveredByTheNext() {
+    for (const Case& config : cases) {
+        Rig rig(config);
+        const std::uint64_t now = uptime();
+        // 10 ms of the earlier sound: under the 20 ms the thread waits for, so it stays in the relay.
+        rig.capture(10, earlierLevel, now);
+        std::this_thread::sleep_for(100ms);
+        require(rig.ring.size() == 0, rig.name("the relay holds what is under its threshold"));
+        rig.reopen();
+        for (int block = 0; block < 10; ++block)
+            rig.capture(10, recordingLevel,
+                now + 20 * millisecond + static_cast<std::uint64_t>(block) * 10 * millisecond);
+        require(waitUntil([&] { return rig.ring.size() > 1000; }, 10s),
+            rig.name("the reopened relay delivers"));
+        std::this_thread::sleep_for(50ms);
+        const auto kept = rig.drain();
+        require(
+            loudSamples(kept) == 0, rig.name("none of what the stopped relay held is delivered"));
+        require(recordingSamples(kept) > 100, rig.name("the new relay's own audio is"));
+    }
+}
+
 /* A block the relay cannot take is counted and never queued. */
 void aMalformedBlockIsCountedNotQueued() {
     Rig rig({48000, 2});
@@ -396,6 +504,9 @@ int main() {
         audioThatArrivesLaterIsDeliveredToo();
         aShortBlockWaitsForTheNext();
         aBacklogIsConvertedInSmallRuns();
+        theGuestsChannelCountIsNotTheMicrophones();
+        theStreamComesOutOnceAndInOrder();
+        whatAStoppedRelayHeldIsNotDeliveredByTheNext();
         aMalformedBlockIsCountedNotQueued();
         aFormatItDoesNotTakeIsRefused();
     }

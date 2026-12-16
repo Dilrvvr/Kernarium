@@ -29,15 +29,22 @@ namespace uml::audio {
  * takes the framework lock a conversion takes, and the constructor runs one
  * reset so that the first one finds the call already made once. A buffer whose time is not
  * known (no host time) has nothing left out: the boundary cannot be placed
- * in it. */
+ * in it.
+ *
+ * A buffer that follows audio the relay had to drop is a discontinuity, not a
+ * continuation: the tap treats it as the first of a new epoch of its own (a
+ * converter reset, and the frames to leave out counted again from its own
+ * time), so that the count of what it expected before the gap does not eat
+ * audio that came after it. */
 class MicrophoneTap final {
 public:
     /* `converted` is the converter's output buffer, in the ring's sample format and channel count. */
     MicrophoneTap(AVAudioConverter* converter, AVAudioPCMBuffer* converted, CaptureRing& ring,
         std::uint8_t channels, std::uint32_t outputRate);
 
-    /* `when` is the time of the buffer's first sample; the clock is the ring's boundary's. */
-    void receive(AVAudioPCMBuffer* buffer, AVAudioTime* when);
+    /* `when` is the time of the buffer's first sample; the clock is the ring's boundary's. `afterDrop` says
+     * that audio is missing between this buffer and the one before it. */
+    void receive(AVAudioPCMBuffer* buffer, AVAudioTime* when, bool afterDrop = false);
 
 private:
     AVAudioConverter* __strong converter_;

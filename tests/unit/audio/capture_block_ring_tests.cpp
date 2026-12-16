@@ -164,6 +164,50 @@ void aBlockThatDoesNotFitIsDroppedWholeAndCounted() {
     require(ring.push(block.pointers.data(), 16, 5));
 }
 
+/* The first block pushed after a drop is marked, and a run never spans the mark: audio is missing before that block,
+ * so its time and its count are not the continuation of the blocks before it. */
+void theFirstBlockAfterADropIsMarkedAndStartsItsOwnRun() {
+    CaptureBlockRing ring(1, 32, 8, 16);
+    const Planes block(1, 16, 0.0f);
+    Room room(1, 64);
+    std::uint64_t time = 0;
+    bool after = true;
+    require(ring.push(block.pointers.data(), 16, 1));
+    require(ring.push(block.pointers.data(), 16, 2));
+    require(!ring.push(block.pointers.data(), 16, 3), "dropped: no room");
+    require(ring.pop(room.pointers.data(), 16, time, &after) == 16 && time == 1 && !after,
+        "what came before the drop is not marked");
+    require(ring.push(block.pointers.data(), 16, 4), "the room is back");
+    require(!ring.push(block.pointers.data(), 16, 5), "full again: this one is dropped too");
+    require(ring.pop(room.pointers.data(), 64, time, &after) == 16 && time == 2 && !after,
+        "the run before the mark ends at it");
+    require(ring.pop(room.pointers.data(), 64, time, &after) == 16 && time == 4 && after,
+        "the block after the drop begins a run of its own, marked");
+    require(ring.push(block.pointers.data(), 16, 6));
+    require(ring.pop(room.pointers.data(), 64, time, &after) == 16 && time == 6 && after,
+        "the block after the second drop is marked too");
+    require(ring.push(block.pointers.data(), 16, 7));
+    require(ring.pop(room.pointers.data(), 64, time, &after) == 16 && time == 7 && !after,
+        "and the mark is reported once");
+}
+
+/* A block that follows the drop joins the run of the blocks after it, not the blocks before the drop. */
+void theBlocksAfterADropAreOneRun() {
+    CaptureBlockRing ring(1, 64, 8, 16);
+    const Planes block(1, 8, 0.0f);
+    Room room(1, 64);
+    std::uint64_t time = 0;
+    bool after = false;
+    require(ring.push(block.pointers.data(), 8, 1));
+    const Planes larger(1, 17, 0.0f);
+    require(!ring.push(larger.pointers.data(), 17, 2), "larger than the maximum: dropped");
+    require(ring.push(block.pointers.data(), 8, 3));
+    require(ring.push(block.pointers.data(), 8, 4));
+    require(ring.pop(room.pointers.data(), 64, time, &after) == 8 && time == 1 && !after);
+    require(ring.pop(room.pointers.data(), 64, time, &after) == 16 && time == 3 && after,
+        "the two blocks after the drop come out together");
+}
+
 /* The maximum is the ring's own limit, not a side effect of a full ring: a block over it is refused with room to
  * spare, so that a pop with the least room can always take the oldest block. */
 void aBlockLargerThanTheMaximumIsRefusedEvenWithRoom() {
@@ -334,6 +378,8 @@ int main() {
     aBlockLargerThanTheRoomComesOutAlone();
     theRingWrapsAroundItsEnd();
     aBlockThatDoesNotFitIsDroppedWholeAndCounted();
+    theFirstBlockAfterADropIsMarkedAndStartsItsOwnRun();
+    theBlocksAfterADropAreOneRun();
     aBlockLargerThanTheMaximumIsRefusedEvenWithRoom();
     theBlockDescriptorsBoundTheRingToo();
     theProducerSideAllocatesNothing();

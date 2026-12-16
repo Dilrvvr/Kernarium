@@ -25,7 +25,10 @@ namespace uml::audio {
  * A block carries the time the system stamped it with. pop() hands over the
  * oldest whole blocks that fit the room it is given, as one run of frames
  * stamped with the first block's time: blocks that follow each other are
- * contiguous audio. */
+ * contiguous audio. The first block pushed after one was dropped is marked,
+ * because audio is missing before it: a run never spans the mark, and pop()
+ * reports a run that begins at one, so that the consumer does not take its
+ * stamp and count for the continuation of what it had. */
 class CaptureBlockRing final {
 public:
     /* `maximumBlockFrames` is the largest block push() takes and the least
@@ -50,6 +53,7 @@ public:
         if (frames > maximumBlockFrames_ || frameCapacity_ - (writeFrames_ - tailFrames) < frames ||
             writeBlocks_ - tailBlocks == blockCapacity_) {
             dropped_.fetch_add(frames, std::memory_order_relaxed);
+            afterDrop_ = true;
             return false;
         }
         const auto start = writeFrames_ & (frameCapacity_ - 1U);
@@ -59,7 +63,8 @@ public:
             std::memcpy(plane + start, planes[channel], first * sizeof(float));
             std::memcpy(plane, planes[channel] + first, (frames - first) * sizeof(float));
         }
-        blocks_[writeBlocks_ & (blockCapacity_ - 1U)] = {frames, time};
+        blocks_[writeBlocks_ & (blockCapacity_ - 1U)] = {frames, time, afterDrop_};
+        afterDrop_ = false;
         writeFrames_ += frames;
         headBlocks_.store(++writeBlocks_, std::memory_order_release);
         return true;
@@ -74,16 +79,22 @@ public:
     /* Consumer. Moves the oldest whole blocks into `planes`, one array per
      * channel, and returns how many frames: the first block whatever its size
      * (up to the maximum), then the next ones while the run fits `room`.
-     * `time` is the first block's. Zero when nothing is held. */
-    std::size_t pop(float* const* planes, std::size_t room, std::uint64_t& time) noexcept {
+     * `time` is the first block's. A run stops before a block that follows a
+     * drop; `afterDrop`, if given, says whether the run's first block is one.
+     * Zero when nothing is held. */
+    std::size_t pop(float* const* planes, std::size_t room, std::uint64_t& time,
+        bool* afterDrop = nullptr) noexcept {
         const auto head = headBlocks_.load(std::memory_order_acquire);
         std::size_t frames = 0;
         while (readBlocks_ != head) {
             const Block block = blocks_[readBlocks_ & (blockCapacity_ - 1U)];
-            if (frames != 0 && frames + block.frames > room)
+            if (frames != 0 && (block.afterDrop || frames + block.frames > room))
                 break;
-            if (frames == 0)
+            if (frames == 0) {
                 time = block.time;
+                if (afterDrop != nullptr)
+                    *afterDrop = block.afterDrop;
+            }
             const auto start = readFrames_ & (frameCapacity_ - 1U);
             const auto first = std::min(block.frames, frameCapacity_ - start);
             for (std::uint32_t channel = 0; channel < channels_; ++channel) {
@@ -112,6 +123,7 @@ private:
     struct Block {
         std::size_t frames{};
         std::uint64_t time{};
+        bool afterDrop{};
     };
 
     const std::uint32_t channels_;
@@ -123,6 +135,7 @@ private:
     // The producer's own positions, free-running; the consumer's are published through the tails.
     std::size_t writeFrames_{};
     std::size_t writeBlocks_{};
+    bool afterDrop_{};
     std::atomic<std::size_t> headBlocks_{};
     // The consumer's own positions.
     std::size_t readFrames_{};
