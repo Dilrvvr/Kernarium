@@ -4,5 +4,9 @@ Description=Switch the system to the time zone and language chosen on the data d
 StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --watch
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

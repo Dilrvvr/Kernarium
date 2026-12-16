@@ -7,6 +7,10 @@ reads it through two entries of `/run/kernarium`: `localtime`, a link to the zon
 `/etc/localtime` and `/etc/locale.conf` are links to those. The storage stage makes both entries before
 systemd starts, and `kernarium-system.service` makes them again when a choice changes. The session user
 writes the two files, so everything read back is checked before it is believed.
+
+The service polls the two files instead of waiting for a path unit: a path unit watches one inode and
+loses a choice that is written again (the page names a zone at every move of its list), and a poll
+that compares what it read before it applied cannot miss the last one.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 
 STATE = Path("/userdata/system")
 RUN = Path("/run/kernarium")
@@ -30,6 +35,8 @@ DEFAULT_ZONE = "UTC"
 DEFAULT_LOCALE = "en_US.UTF-8"
 # A choice is a short line; more than this is not one.
 STATE_LIMIT = 4096
+# How long a new choice waits to take effect.
+POLL_SECONDS = 1.0
 # A zone is a name of one to three parts: `UTC`, `Europe/Berlin`, `America/Argentina/Buenos_Aires`.
 ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}")
 LANG_LINE = re.compile(r"LANG=([A-Za-z_]+\.UTF-8)")
@@ -158,6 +165,45 @@ def apply(state: Path = STATE, run: Path = RUN, zoneinfo: Path = ZONEINFO) -> tu
     return zone, locale
 
 
+def choices(state: Path = STATE) -> tuple[str | None, ...]:
+    """What the two choice files say now (None for one that is absent or unusable)."""
+    return tuple(read_state(state, name) for name in (ZONE_FILE, LOCALE_FILE))
+
+
+def watch(
+    state: Path = STATE,
+    run: Path = RUN,
+    zoneinfo: Path = ZONEINFO,
+    interval: float = POLL_SECONDS,
+    sleep=time.sleep,
+    rounds: int | None = None,
+) -> None:
+    """Apply the choices at the start and whenever either file changes; `rounds` polls, forever when None.
+
+    What the files said is taken before the choices are applied, so a choice written while they are
+    applied differs from it at the next poll. A failed apply is tried again at the next poll, and
+    said once for as long as it fails the same way.
+    """
+    seen = None
+    failure = None
+    polled = 0
+    while rounds is None or polled < rounds:
+        current = choices(state)
+        if current != seen:
+            seen = current
+            try:
+                zone, locale = apply(state, run, zoneinfo)
+                failure = None
+                print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
+            except OSError as error:
+                seen = None
+                if str(error) != failure:
+                    print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
+                failure = str(error)
+        polled += 1
+        sleep(interval)
+
+
 def registry_language(registry: Path) -> str | None:
     """The language the client keeps in its registry file (`Registry/HKCU/Software/Valve/Steam/language`).
 
@@ -193,8 +239,11 @@ def registry_language(registry: Path) -> str | None:
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["--watch"]:
+        watch()
+        return 0
     if argv:
-        print("usage: kernarium_system.py", file=sys.stderr)
+        print("usage: kernarium_system.py [--watch]", file=sys.stderr)
         return 2
     zone, locale = apply()
     print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)

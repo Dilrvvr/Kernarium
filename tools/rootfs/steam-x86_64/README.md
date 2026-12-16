@@ -274,8 +274,8 @@ package contents are trusted as the pinned day's packages installed them.
   time zone page runs the image's `steamos-set-timezone`, which keeps a
   zone name that is a zone file of the image. The language comes from the
   client's registry file; the supervisor starts the client with the matching
-  `LANG` and keeps it. `kernarium-system.path` switches the running system when
-  either file changes, and the storage stage does so on every boot, through
+  `LANG` and keeps it. `kernarium-system.service` polls the two files and switches
+  the running system when either changes, and the storage stage does so on every boot, through
   `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which
   `/etc/localtime` and `/etc/locale.conf` link. `kernarium_system.py` reads
   both files back as untrusted: a zone must be a plain zone name inside the

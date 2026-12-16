@@ -184,6 +184,126 @@ class SystemSettings(unittest.TestCase):
                 (self.state / "timezone").write_text("../../etc/hosts\n")
                 self.assertEqual(self.apply(), (system.DEFAULT_ZONE, system.DEFAULT_LOCALE))
 
+    def watch(self, rounds: int, between=None) -> list[tuple[str, str]]:
+        """Poll `rounds` times with no real waiting; `between(n)` runs after the n-th poll. The applies made."""
+        made: list[tuple[str, str]] = []
+        real = system.apply
+
+        def apply(*arguments):
+            made.append(real(*arguments))
+            return made[-1]
+
+        count = iter(range(rounds))
+        with (
+            mock.patch.object(system, "apply", apply),
+            mock.patch("builtins.print"),
+        ):
+            system.watch(
+                self.state,
+                self.run_directory,
+                self.zones,
+                interval=0,
+                sleep=lambda _: between(next(count)) if between else next(count),
+                rounds=rounds,
+            )
+        return made
+
+    def test_the_watcher_applies_at_its_start_and_only_when_a_choice_changes(self) -> None:
+        def choose(poll: int) -> None:
+            if poll == 2:
+                system.store_zone("Europe/Berlin", self.state, self.zones)
+            if poll == 5:
+                system.store_locale("de_DE.UTF-8", self.state)
+
+        made = self.watch(8, choose)
+        self.assertEqual(
+            made,
+            [
+                ("UTC", "en_US.UTF-8"),
+                ("Europe/Berlin", "en_US.UTF-8"),
+                ("Europe/Berlin", "de_DE.UTF-8"),
+            ],
+            "one apply per change, none for the polls that saw nothing new",
+        )
+        self.assertEqual(
+            os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
+        )
+
+    def test_a_burst_of_choices_ends_at_the_last_one_however_fast_they_come(self) -> None:
+        zones = [
+            "Europe/Berlin",
+            "America/New_York",
+            "Etc/GMT+5",
+            "UTC",
+            "Europe/Berlin",
+            "US/Eastern",
+        ]
+
+        def choose(poll: int) -> None:
+            # Several names are written between two polls: the poll sees only the last.
+            for zone in zones[poll * 2 : poll * 2 + 2]:
+                system.store_zone(zone, self.state, self.zones)
+
+        self.watch(4, choose)
+        self.assertEqual(
+            os.readlink(self.run_directory / "localtime"), str(self.zones / "US/Eastern")
+        )
+
+    def test_a_choice_written_while_the_previous_one_is_applied_is_not_lost(self) -> None:
+        real = system.apply
+        calls = []
+
+        def apply(*arguments):
+            calls.append(1)
+            result = real(*arguments)
+            if len(calls) == 1:
+                system.store_zone("America/New_York", self.state, self.zones)
+            return result
+
+        with mock.patch.object(system, "apply", apply), mock.patch("builtins.print"):
+            system.store_zone("Europe/Berlin", self.state, self.zones)
+            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 3)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            os.readlink(self.run_directory / "localtime"), str(self.zones / "America/New_York")
+        )
+
+    def test_a_choice_that_could_not_be_applied_is_tried_again_and_said_once(self) -> None:
+        real = system.apply
+        calls = []
+
+        def apply(*arguments):
+            calls.append(1)
+            if len(calls) < 4:
+                raise OSError("no space left on device")
+            return real(*arguments)
+
+        with (
+            mock.patch.object(system, "apply", apply),
+            mock.patch("builtins.print") as printed,
+        ):
+            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 6)
+        self.assertEqual(len(calls), 4, "tried at every poll until it worked, then left alone")
+        said = [call.args[0] for call in printed.call_args_list]
+        self.assertEqual(sum("were not set" in text for text in said), 1)
+        self.assertEqual(said[-1], "Kernarium: time zone UTC, locale en_US.UTF-8")
+
+    def test_a_zone_file_that_is_removed_takes_the_system_back_to_the_defaults(self) -> None:
+        def choose(poll: int) -> None:
+            if poll == 0:
+                system.store_zone("Europe/Berlin", self.state, self.zones)
+            if poll == 2:
+                (self.state / "timezone").unlink()
+
+        made = self.watch(5, choose)
+        self.assertEqual([zone for zone, _ in made], ["UTC", "Europe/Berlin", "UTC"])
+
+    def test_the_watcher_is_the_program_the_service_runs(self) -> None:
+        with mock.patch.object(system, "watch") as watching, mock.patch("builtins.print"):
+            self.assertEqual(system.main(["--watch"]), 0)
+            watching.assert_called_once_with()
+            self.assertEqual(system.main(["--other"]), 2)
+
     def test_the_languages_steam_offers_have_one_utf8_locale_each(self) -> None:
         self.assertEqual(len(system.LANGUAGES), 30)
         self.assertEqual(len(system.LOCALES), 30, "no two languages share a locale")
@@ -612,7 +732,7 @@ class ProducerFiles(unittest.TestCase):
         units = self.lines("enabled-units.txt")
         self.assertIn("NetworkManager.service", units)
         self.assertNotIn("systemd-networkd.service", units)
-        self.assertIn("kernarium-system.path", units)
+        self.assertIn("kernarium-system.service", units)
         self.assertIn("networkmanager", self.lines("packages/base.txt"))
         build = (PRODUCER / "build.sh").read_text()
         self.assertNotIn("20-wired.network", build)
@@ -632,25 +752,24 @@ class ProducerFiles(unittest.TestCase):
         self.assertNotIn("steamos-oobe-image", build)
         self.assertFalse(list(OVERLAY.rglob("steamos-oobe-image")), "the image is no factory image")
 
-    def test_a_choice_on_the_data_disk_is_switched_by_the_unit_that_watches_it(self) -> None:
-        path = (OVERLAY / "etc/systemd/system/kernarium-system.path").read_text()
+    def test_a_choice_on_the_data_disk_is_switched_by_a_service_that_polls_it(self) -> None:
         service = (OVERLAY / "etc/systemd/system/kernarium-system.service").read_text()
-        self.assertIn(f"PathChanged={system.STATE}/{system.ZONE_FILE}\n", path)
-        self.assertIn(f"PathChanged={system.STATE}/{system.LOCALE_FILE}\n", path)
-        self.assertIn(
-            "TriggerLimitIntervalSec=0\n",
-            path,
-            "a burst of choices never rate limits the last one away",
-        )
         self.assertIn("StartLimitIntervalSec=0\n", service)
-        self.assertIn("Type=oneshot\n", service)
-        self.assertIn("/usr/local/libexec/kernarium_system.py\n", service)
-        self.assertIn("WantedBy=paths.target\n", path)
+        self.assertIn(
+            "ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --watch\n",
+            service,
+        )
+        self.assertIn("Restart=always\n", service, "the system never stays at an old choice")
+        self.assertIn("WantedBy=multi-user.target\n", service)
+        self.assertNotIn("Type=oneshot", service)
+        self.assertFalse(
+            (OVERLAY / "etc/systemd/system/kernarium-system.path").exists(),
+            "a path unit loses a choice written again; the service polls instead",
+        )
 
     def test_the_overlay_modules_are_published_under_the_licence_of_the_project(self) -> None:
         for path in (
             LIBEXEC / "kernarium_system.py",
-            OVERLAY / "etc/systemd/system/kernarium-system.path",
             OVERLAY / "etc/systemd/system/kernarium-system.service",
         ):
             self.assertIn(
