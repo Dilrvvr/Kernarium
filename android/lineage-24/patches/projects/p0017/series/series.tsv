@@ -3,3 +3,4 @@
 # export again; never edit this directory by hand.
 patch	drm_hwcomposer-rebind-a-connected-display-whose-modes-changed.patch
 patch	drm_hwcomposer-show-each-frame-s-colour-truthfully-on-a-Darwin-host.patch
+patch	drm_hwcomposer-ask-for-a-10-bit-client-target-on-a-plane-that-takes-.patch
