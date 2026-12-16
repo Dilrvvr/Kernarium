@@ -65,7 +65,7 @@ place_launchers() {
             return 1
         fi
     done
-    : > "$marker"
+    touch "$marker" || return 1
 }
 if [ ! -e "$marker" ] && ! place_launchers; then
     echo "kernarium-desktop-session: the launchers were not placed on the desktop folder; the next start tries again" >&2
@@ -91,7 +91,7 @@ own_session_locked() {
 poll=${KERNARIUM_DESKTOP_POLL:-3}
 # The runtime directory outlives a desktop session; what an earlier one's "Return to Gaming Mode" left there
 # (kernarium-desktop-return) is not this one's.
-rm -f "${XDG_RUNTIME_DIR:-/tmp}/kernarium-logout-asked"
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/kernarium-return-pending"
 dbus-run-session -- startplasma-wayland &
 session=$!
 terminate() { kill "$session" 2>/dev/null || true; }

@@ -5,10 +5,13 @@
 The seat has one display server at a time: the session of `steam-gaming.service` (Gamescope) or the one
 of `kernarium-desktop.service` (KWin), never both. `switch` is one bounded transaction under one lock: it
 ends the session that has the seat, waits until none of its processes is left, and starts the other. Whatever
-ends it in the middle (a failed start, a timeout, the worker itself killed), `restore` is the one failure
-handler: it runs under the same lock, and when neither session runs or is starting it starts one, so the
-screen is not left black. `clear-seat` is the wait for the seat alone, run before either session starts, so a
-session another one left behind never holds the display.
+ends it in the middle (a failed start, a timeout, the worker itself killed), `recover` is the one failure
+handler: it runs under the same lock. A switch records which session it is for before Steam is asked to
+exit, so a worker that dies in the middle leaves that record, and the handler finishes the switch whatever
+state the sessions are in (Steam may still be saving, with its unit active, and would then exit on its own
+into a black screen). With no record it starts a session when neither runs or is starting, so the screen is
+not left black. `clear-seat` is the wait for the seat alone, run before either session starts, so a session
+another one left behind never holds the display.
 """
 
 from __future__ import annotations
@@ -27,6 +30,11 @@ DESKTOP = "kernarium-desktop.service"
 USER_ID = 1000
 SEAT = "seat0"
 LOCK = "/run/kernarium-session.lock"
+# The session a switch in progress is for, written before Steam is asked to exit and removed when the switch
+# ends. /run is per boot, so a record is never an earlier boot's; an older one than a switch and its recovery
+# can last is nobody's.
+PHASE = "/run/kernarium-session.phase"
+PHASE_SECONDS = 600
 CONSOLE = "/dev/tty1"
 LEAVE_SECONDS = 45
 KILLED_SECONDS = 5
@@ -205,14 +213,59 @@ def restore(runner=run, budget: Budget | None = None) -> bool:
     return False
 
 
-def switch(target: str, runner=run, clock=time.monotonic) -> int:
-    """Stop the session that has the seat and start the other, within TRANSACTION_SECONDS.
+def write_phase(target: str, clock=time.monotonic, path: str | None = None) -> None:
+    """Record that a switch to `target` is in progress; a record that cannot be written does not stop the switch."""
+    path = path or PHASE
+    try:
+        temporary = f"{path}.{os.getpid()}"
+        with open(temporary, "w") as record:
+            record.write(f"{target} {clock():.3f}\n")
+        os.replace(temporary, path)
+    except OSError as error:
+        say(f"the switch to {target} is not recorded: {error}")
+
+
+def clear_phase(path: str | None = None) -> None:
+    try:
+        os.unlink(path or PHASE)
+    except OSError:
+        pass
+
+
+def read_phase(clock=time.monotonic, path: str | None = None) -> str | None:
+    """The session an interrupted switch was for, or None when there is no (current) record."""
+    path = path or PHASE
+    try:
+        with open(path) as record:
+            fields = record.read().split()
+    except OSError:
+        return None
+    try:
+        target, written = fields[0], float(fields[1])
+        current = target in SESSIONS and 0 <= clock() - written <= PHASE_SECONDS
+    except (IndexError, ValueError):
+        current = False
+    if not current:
+        clear_phase(path)
+        return None
+    return target
+
+
+def switch(target: str, runner=run, clock=time.monotonic, seconds: float = TRANSACTION_SECONDS) -> int:
+    """Stop the session that has the seat and start the other, within `seconds`.
 
     A start that fails, and anything else that goes wrong in the middle, ends in `restore`. 0 when the
     session asked for runs or is starting at the end (or the system shuts down), 1 otherwise, however
-    `restore` ended; so a session is never left to the failed unit alone.
+    `restore` ended; so a session is never left to the failed unit alone. The record of the switch is
+    removed when it ends here; a worker that is killed leaves it for `recover`.
     """
-    budget = Budget(TRANSACTION_SECONDS, clock)
+    result = _switch(target, runner, clock, seconds)
+    clear_phase()
+    return result
+
+
+def _switch(target: str, runner, clock, seconds: float) -> int:
+    budget = Budget(seconds, clock)
     if target == "desktop":
         leaving, arriving = GAMING, DESKTOP
     else:
@@ -221,6 +274,7 @@ def switch(target: str, runner=run, clock=time.monotonic) -> int:
         if shutting_down(runner):
             say(f"the system is shutting down; not switching to {target}")
             return 0
+        write_phase(target, clock)
         if target == "desktop":
             ask_steam_to_exit(runner, budget)
         say(f"stopping {leaving}")
@@ -241,6 +295,21 @@ def switch(target: str, runner=run, clock=time.monotonic) -> int:
         say(f"the switch to {target} failed: {error}")
     restore(runner, Budget(RECOVERY_SECONDS, clock))
     return 1
+
+
+def recover(runner=run, clock=time.monotonic) -> bool:
+    """The failure handler, under the lock: finish the switch a worker left, else make sure a session runs.
+
+    A worker that died after Steam was asked to exit leaves the record of its switch, and Steam may still be
+    saving: its unit is active now and ends cleanly a little later, which nothing restarts. So the switch is
+    finished as the worker would have, whatever the units say. True when a session runs or is starting.
+    """
+    target = read_phase(clock)
+    if target is None:
+        return restore(runner, Budget(RECOVERY_SECONDS, clock))
+    say(f"a switch to {target} was interrupted; finishing it")
+    switch(target, runner, clock, RECOVERY_SECONDS)
+    return session_up(runner) is not None
 
 
 def take_lock(seconds: float, clock=time.monotonic, sleep=time.sleep, path: str | None = None) -> int | None:
@@ -275,7 +344,7 @@ def main(argv: list[str]) -> int:
         if descriptor is None:
             say("another switch has held the seat too long")
             return 1
-        return switch(argv[1]) if argv[0] == "switch" else (0 if restore() else 1)
+        return switch(argv[1]) if argv[0] == "switch" else (0 if recover() else 1)
     print("usage: kernarium-session clear-seat | switch desktop|gaming | recover", file=sys.stderr)
     return 2
 

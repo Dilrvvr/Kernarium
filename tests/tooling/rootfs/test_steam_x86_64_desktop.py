@@ -6,6 +6,7 @@ the two apart, and the launchers of the desktop folder."""
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -232,12 +233,23 @@ class Systemd:
         self.limit = limit
         self.starts = {unit: 0 for unit in self.UNITS}
         self.step = 0.1
+        # Steam saves and then exits with status 0 at this time; `Restart=on-failure` does not restart that.
+        self.exits_at: float | None = None
 
     @staticmethod
     def done(command, code=0, out="", err=""):
         return subprocess.CompletedProcess(command, code, out, err)
 
+    def settle(self) -> None:
+        if (
+            self.exits_at is not None
+            and self.clock.now >= self.exits_at
+            and self.state[session.GAMING] == "active"
+        ):
+            self.state[session.GAMING] = "inactive"
+
     def __call__(self, command: list[str], seconds: float) -> subprocess.CompletedProcess:
+        self.settle()
         self.calls.append(command)
         key = tuple(command)
         if key in self.dies:
@@ -301,6 +313,10 @@ def start_command(unit: str) -> tuple[str, ...]:
     return ("systemctl", "start", unit)
 
 
+class Killed(BaseException):
+    """The worker is killed (a signal that nothing in it answers): it does not return, and no cleanup runs."""
+
+
 class Switch(Quiet):
     def setUp(self) -> None:
         super().setUp()
@@ -308,6 +324,10 @@ class Switch(Quiet):
         original = session.CONSOLE
         session.CONSOLE = str(self.console)
         self.addCleanup(setattr, session, "CONSOLE", original)
+        self.phase = Path(self.console.parent) / "phase"
+        original = session.PHASE
+        session.PHASE = str(self.phase)
+        self.addCleanup(setattr, session, "PHASE", original)
 
     def test_to_the_desktop_steam_is_asked_to_exit_then_stopped_and_the_desktop_started(
         self,
@@ -469,6 +489,160 @@ class Switch(Quiet):
             mutant("systemctl start steam-gaming.service".split(), 1)
         self.assertEqual(mutant.state[session.GAMING], "failed", "the stand-in does count crashes")
 
+    ASK = ("/usr/local/libexec/steam-shutdown",)
+
+    def worker_killed(self, target: str, *, saving: float | None = 40.0) -> Systemd:
+        """A switch whose worker is killed while Steam is asked to exit (to the desktop) or while the desktop
+        is stopped (to Steam); Steam saves and exits `saving` seconds later, on its own."""
+        active = session.GAMING if target == "desktop" else session.DESKTOP
+        systemd = Systemd(active=active)
+        if saving is not None:
+            systemd.exits_at = systemd.clock.now + saving
+        systemd.dies[
+            self.ASK if target == "desktop" else ("systemctl", "stop", session.DESKTOP)
+        ] = Killed()
+        with self.assertRaises(Killed):
+            session.switch(target, systemd, systemd.clock)
+        return systemd
+
+    def test_a_switch_records_where_it_goes_before_steam_is_asked_to_exit(self) -> None:
+        systemd = Systemd()
+        seen: list[str | None] = []
+        original = systemd.__call__
+
+        def call(command, seconds):
+            if tuple(command) == self.ASK:
+                seen.append(self.phase.read_text().split()[0] if self.phase.exists() else None)
+            return original(command, seconds)
+
+        session.switch("desktop", call, systemd.clock)
+        self.assertEqual(seen, ["desktop"])
+
+    def test_the_record_is_gone_when_a_switch_ends(self) -> None:
+        for kwargs, expected in (
+            ({}, 0),
+            ({"failing": start_command(session.DESKTOP)}, 1),
+            ({"failing": start_command(session.DESKTOP), "also": start_command(session.GAMING)}, 1),
+        ):
+            with self.subTest(kwargs=kwargs):
+                systemd = Systemd()
+                systemd.failing.update(kwargs.values())
+                self.assertEqual(session.switch("desktop", systemd, systemd.clock), expected)
+                self.assertFalse(self.phase.exists())
+        systemd = Systemd()
+        systemd.running = "stopping"
+        session.switch("desktop", systemd, systemd.clock)
+        self.assertFalse(self.phase.exists())
+
+    def test_a_worker_that_is_killed_leaves_its_record(self) -> None:
+        self.worker_killed("desktop")
+        self.assertEqual(self.phase.read_text().split()[0], "desktop")
+
+    def test_a_record_that_cannot_be_written_does_not_stop_the_switch(self) -> None:
+        session.PHASE = str(self.phase / "no" / "folder")
+        systemd = Systemd()
+        self.assertEqual(session.switch("desktop", systemd, systemd.clock), 0)
+        self.assertEqual(systemd.running_session(), [session.DESKTOP])
+
+    def test_a_worker_killed_while_steam_saves_is_finished_by_the_recovery(self) -> None:
+        # The client still saves and its unit is active; it exits cleanly a little later (before the recovery
+        # starts, during it, or after it) and nothing restarts it. The recovery does not take the active unit
+        # for a session: it finishes the switch, to the session the record names.
+        for target, saving in [("desktop", seconds) for seconds in (0.0, 0.25, 0.45, 40.0)] + [
+            ("gaming", None)
+        ]:
+            with self.subTest(target=target, saving=saving):
+                systemd = self.worker_killed(target, saving=saving)
+                arriving = session.DESKTOP if target == "desktop" else session.GAMING
+                self.assertTrue(session.recover(systemd, systemd.clock))
+                self.assertEqual(systemd.running_session(), [arriving])
+                self.assertEqual(systemd.started(), [arriving])
+                systemd.clock.now += 120
+                systemd.settle()
+                self.assertEqual(
+                    systemd.running_session(), [arriving], "still, when Steam has exited"
+                )
+                self.assertFalse(self.phase.exists())
+
+    def test_a_recovery_that_only_looked_at_the_units_would_leave_the_screen_black(self) -> None:
+        # The stand-in of the failure the record answers: restore alone finds Steam active and does nothing.
+        systemd = self.worker_killed("desktop")
+        self.assertTrue(session.restore(systemd, session.Budget(10, systemd.clock)))
+        self.assertEqual(systemd.started(), [])
+        systemd.clock.now += 120
+        systemd.settle()
+        self.assertEqual(systemd.running_session(), [], "nothing runs: a black screen")
+
+    def test_a_record_of_an_earlier_switch_than_the_bound_is_not_finished(self) -> None:
+        systemd = self.worker_killed("desktop", saving=None)
+        systemd.clock.now += session.PHASE_SECONDS + 1
+        self.assertTrue(session.recover(systemd, systemd.clock))
+        self.assertEqual(systemd.started(), [], "a session runs, and nobody's record moves it")
+        self.assertEqual(systemd.running_session(), [session.GAMING])
+        self.assertFalse(self.phase.exists(), "an old record is removed")
+
+    def test_a_record_that_is_not_one_is_not_finished(self) -> None:
+        for text in ("", "elsewhere 1.0\n", "desktop\n", "desktop soon\n", "\x00\x01"):
+            with self.subTest(text=text):
+                self.phase.write_text(text)
+                systemd = Systemd(active=session.GAMING)
+                self.assertTrue(session.recover(systemd, systemd.clock))
+                self.assertEqual(systemd.started(), [])
+                self.assertEqual(systemd.running_session(), [session.GAMING])
+                self.assertFalse(self.phase.exists())
+
+    def test_a_recovery_without_a_record_only_makes_sure_a_session_runs(self) -> None:
+        systemd = Systemd(active=None)
+        self.assertTrue(session.recover(systemd, systemd.clock))
+        self.assertEqual(systemd.started(), [session.GAMING])
+        systemd = Systemd(active=session.DESKTOP)
+        self.assertTrue(session.recover(systemd, systemd.clock))
+        self.assertEqual(systemd.started(), [])
+
+    def test_a_recovery_that_cannot_finish_the_switch_still_leaves_a_session(self) -> None:
+        systemd = self.worker_killed("desktop")
+        systemd.failing.add(start_command(session.DESKTOP))
+        self.assertTrue(session.recover(systemd, systemd.clock))
+        self.assertEqual(systemd.running_session(), [session.GAMING], "Steam comes back")
+        self.assertFalse(self.phase.exists())
+        systemd = self.worker_killed("desktop")
+        systemd.failing.update({start_command(session.DESKTOP), start_command(session.GAMING)})
+        self.assertFalse(session.recover(systemd, systemd.clock))
+        self.assertIn(session.NOTHING_STARTS, self.console.read_text())
+
+    def test_a_recovery_that_is_asked_while_the_system_shuts_down_starts_nothing(self) -> None:
+        systemd = self.worker_killed("desktop")
+        systemd.running = "stopping"
+        session.recover(systemd, systemd.clock)
+        self.assertEqual(systemd.started(), [])
+        self.assertFalse(self.phase.exists())
+
+    def test_the_command_line_recovers_under_the_lock(self) -> None:
+        # `recover` finishes the record under the same lock a switch holds.
+        lock = self.phase.parent / "lock"
+        original = session.LOCK
+        session.LOCK = str(lock)
+        self.addCleanup(setattr, session, "LOCK", original)
+        systemd = self.worker_killed("desktop")
+        original_recover = session.recover
+        seen: list[bool] = []
+
+        def recover(runner=systemd, clock=systemd.clock):
+            handle = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append(False)
+            except OSError:
+                seen.append(True)
+            finally:
+                os.close(handle)
+            return original_recover(runner, clock)
+
+        session.recover = recover
+        self.addCleanup(setattr, session, "recover", original_recover)
+        self.assertEqual(session.main(["recover"]), 0)
+        self.assertEqual(seen, [True], "the lock was held while it ran")
+
     def test_the_whole_switch_and_its_recovery_are_bounded(self) -> None:
         # The worst case: every step that can wait waits its whole bound and ends without result.
         clock = Clock()
@@ -491,10 +665,26 @@ class Switch(Quiet):
             session.LOCK_SECONDS + session.TRANSACTION_SECONDS + session.RECOVERY_SECONDS + queries,
             "the unit's own timeout never cuts the recovery short",
         )
+
+    def test_the_recovery_of_an_interrupted_switch_is_bounded_and_the_unit_waits_for_all_of_it(
+        self,
+    ) -> None:
+        # The worst case: the record is there, and every step of the finished switch and of the restore after
+        # it waits its whole bound and ends without result.
+        clock = Clock()
+        session.write_phase("desktop", clock)
+
+        def hung(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+            clock.now += seconds
+            return subprocess.CompletedProcess(command, 124, "", "timed out")
+
+        self.assertFalse(session.recover(hung, clock))
+        self.assertLessEqual(clock.now, 2 * session.RECOVERY_SECONDS + 12 * session.QUERY_SECONDS)
         recover = unit_settings(UNITS / "kernarium-session-recover.service")
         self.assertGreater(
             int(recover["TimeoutStartSec"][0]),
-            session.LOCK_SECONDS + session.RECOVERY_SECONDS + queries,
+            session.LOCK_SECONDS + clock.now + session.QUERY_SECONDS,
+            "the failure handler's own timeout never cuts the finished switch and the restore short",
         )
 
     def test_the_command_line_names_one_of_two_sessions(self) -> None:
@@ -611,10 +801,12 @@ class SelectStandIn(unittest.TestCase):
 
 
 class DesktopReturn(unittest.TestCase):
-    """kernarium-desktop-return, run with its commands replaced: the desktop's own logout, and only a desktop
-    that never answers is ended through the switch unit."""
+    """kernarium-desktop-return, run with its commands replaced: the desktop's own logout, and a desktop that
+    never answers ended only on the person's word (or a second request when the question cannot be shown)."""
 
     COMMAND = OVERLAY / "usr/local/bin/kernarium-desktop-return"
+    QUESTION = "The desktop does not answer."
+    INSTALL_QUESTION = "An app is still being installed."
 
     def run_return(
         self,
@@ -622,32 +814,59 @@ class DesktopReturn(unittest.TestCase):
         logout: str = "ok",
         installing: str = "no",
         dialog: str = "continue",
-        asked_before: bool = False,
+        pending_before: bool = False,
         lock_held: bool = False,
+        store_open: bool = False,
+        pull_after_look: bool = False,
+        runtime: Path | None = None,
     ) -> tuple[int, list[str], bool]:
-        """`logout`: ok, unknown (no Plasma on the bus) or timeout (no reply); `installing`: no, lock or helper;
-        `dialog`: continue or cancel."""
+        """`logout`: ok, unknown (no Plasma on the bus) or timeout (no reply); `installing`: no, lock, helper or
+        pull (a lock on a child repository of Flatpak's); `dialog`: continue, cancel or none (it cannot be
+        shown); `store_open`: a store or a flatpak command runs; `pull_after_look`: the lock files are free at
+        the first look and held at the second."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_directory = root / "bin"
-            runtime = root / "run"
+            runtime = runtime or root / "run"
             bin_directory.mkdir()
-            runtime.mkdir()
+            if not runtime.is_file():
+                runtime.mkdir(exist_ok=True)
             log = root / "log"
             answers = {
                 "ok": "exit 0",
                 "unknown": 'echo "Error org.freedesktop.DBus.Error.ServiceUnknown: no owner" >&2; exit 1',
                 "timeout": 'echo "Error org.freedesktop.DBus.Error.NoReply: did not receive a reply" >&2; exit 1',
             }
+            dialogs = {"continue": "exit 0", "cancel": "exit 1", "none": "exit 127"}
+            held = "/var/tmp/flatpak-cache-X1/repo-A-lock"
             stubs = {
                 "dbus-send": f'echo "dbus-send $*" >> "{log}"\n{answers[logout]}',
-                "kdialog": f'echo "kdialog $*" >> "{log}"\n'
-                + ("exit 0" if dialog == "continue" else "exit 1"),
+                "kdialog": f'echo "kdialog $*" >> "{log}"\n{dialogs[dialog]}',
                 "logger": f'echo "logger $*" >> "{log}"',
                 "systemctl": f'echo "systemctl $*" >> "{log}"',
-                "pgrep": "exit 0" if installing == "helper" else "exit 1",
+                # revokefs-fuse for a helper, a store or a flatpak command for the second look.
+                "pgrep": (
+                    'case "$*" in *revokefs-fuse*) '
+                    + ("exit 0" if installing == "helper" else "exit 1")
+                    + " ;; *bazaar*) "
+                    + ("exit 0" if (store_open or pull_after_look) else "exit 1")
+                    + " ;; esac\nexit 1"
+                ),
                 "flock": "exit 1" if (installing == "lock" or lock_held) else "exit 0",
                 "sleep": f'echo "sleep $*" >> "{log}"',
+                # The first look finds the lock files free when the pull passes from one ref to the next.
+                "lslocks": (
+                    f'echo "lslocks $*" >> "{log}"\n'
+                    + (
+                        f'echo "{held}"'
+                        if installing == "pull"
+                        else (
+                            f'if grep -q "^sleep" "{log}"; then echo "{held}"; fi'
+                            if pull_after_look
+                            else "echo /home/deck/.local/share/some.lock"
+                        )
+                    )
+                ),
             }
             for name, body in stubs.items():
                 program = bin_directory / name
@@ -655,8 +874,8 @@ class DesktopReturn(unittest.TestCase):
                 program.chmod(0o755)
             if installing == "lock" or lock_held:
                 (runtime / "kernarium-bazaar.lock").touch()
-            if asked_before:
-                (runtime / "kernarium-logout-asked").touch()
+            if pending_before:
+                (runtime / "kernarium-return-pending").touch()
             result = subprocess.run(
                 ["/bin/sh", str(self.COMMAND)],
                 capture_output=True,
@@ -670,67 +889,163 @@ class DesktopReturn(unittest.TestCase):
                 },
             )
             lines = log.read_text().splitlines() if log.exists() else []
-            return result.returncode, lines, (runtime / "kernarium-logout-asked").exists()
+            return result.returncode, lines, (runtime / "kernarium-return-pending").exists()
+
+    @staticmethod
+    def commands(lines: list[str], name: str) -> list[str]:
+        return [line for line in lines if line.startswith(name + " ")]
+
+    END = "systemctl start --no-block kernarium-session-switch@gaming.service"
 
     def test_the_logout_is_asked_of_plasma_and_nothing_stops_the_desktop(self) -> None:
-        code, lines, asked = self.run_return()
+        code, lines, pending = self.run_return()
         self.assertEqual(code, 0)
-        self.assertEqual(len(lines), 1)
-        self.assertIn("--dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout", lines[0])
-        self.assertTrue(asked)
+        asked = self.commands(lines, "dbus-send")
+        self.assertEqual(len(asked), 1)
+        self.assertIn("--dest=org.kde.Shutdown /Shutdown org.kde.Shutdown.logout", asked[0])
+        self.assertFalse(self.commands(lines, "systemctl") + self.commands(lines, "kdialog"))
+        self.assertFalse(pending)
 
-    def test_a_logout_that_is_answered_never_reaches_the_hard_path(self) -> None:
+    def test_a_logout_that_is_answered_never_reaches_the_switch_unit(self) -> None:
         for kwargs in ({}, {"installing": "lock", "dialog": "continue"}):
             with self.subTest(kwargs=kwargs):
                 _, lines, _ = self.run_return(**kwargs)
-                self.assertFalse([line for line in lines if line.startswith("systemctl")])
+                self.assertFalse(self.commands(lines, "systemctl"))
+
+    def test_an_answered_logout_forgets_what_an_earlier_request_could_not_ask(self) -> None:
+        code, _, pending = self.run_return(pending_before=True)
+        self.assertEqual(code, 0)
+        self.assertFalse(pending)
 
     def test_an_install_in_progress_is_told_and_the_person_chooses(self) -> None:
-        for installing in ("lock", "helper"):
+        for installing in ("lock", "helper", "pull"):
             with self.subTest(installing=installing, choice="stay"):
-                code, lines, asked = self.run_return(installing=installing, dialog="cancel")
+                code, lines, pending = self.run_return(installing=installing, dialog="cancel")
                 self.assertEqual(code, 0)
-                self.assertEqual(len(lines), 1, "the dialog and nothing else")
-                self.assertTrue(lines[0].startswith("kdialog "))
-                self.assertIn("Return anyway", lines[0])
-                self.assertIn("Stay on the desktop", lines[0])
-                self.assertFalse(asked)
+                self.assertEqual(len(self.commands(lines, "kdialog")), 1)
+                self.assertFalse(self.commands(lines, "dbus-send"), "nothing else is asked")
+                self.assertFalse(self.commands(lines, "systemctl"))
+                self.assertIn(self.INSTALL_QUESTION, lines[-1])
+                self.assertIn("Return anyway", lines[-1])
+                self.assertIn("Stay on the desktop", lines[-1])
+                self.assertFalse(pending)
             with self.subTest(installing=installing, choice="return"):
-                code, lines, asked = self.run_return(installing=installing, dialog="continue")
+                code, lines, _ = self.run_return(installing=installing, dialog="continue")
                 self.assertEqual(code, 0)
-                self.assertTrue(lines[0].startswith("kdialog "))
-                self.assertIn("org.kde.Shutdown.logout", lines[1])
-                self.assertTrue(asked)
+                kdialog = [i for i, line in enumerate(lines) if line.startswith("kdialog ")]
+                self.assertEqual(len(kdialog), 1)
+                self.assertIn("org.kde.Shutdown.logout", lines[kdialog[0] + 1])
 
     def test_no_install_means_no_question(self) -> None:
-        _, lines, _ = self.run_return(installing="no")
-        self.assertFalse([line for line in lines if line.startswith("kdialog")])
+        for kwargs in ({}, {"store_open": True}):
+            with self.subTest(kwargs=kwargs):
+                _, lines, _ = self.run_return(installing="no", **kwargs)
+                self.assertFalse(self.commands(lines, "kdialog"))
 
-    def test_a_desktop_that_does_not_answer_is_asked_a_bounded_number_of_times_and_then_ended(
+    def test_a_store_that_is_only_open_does_not_hold_the_return_back(self) -> None:
+        # An open store (or a flatpak command) is looked at twice, and neither look finds a pull.
+        _, lines, _ = self.run_return(store_open=True)
+        self.assertEqual(len(self.commands(lines, "lslocks")), 2)
+        self.assertEqual(self.commands(lines, "sleep"), ["sleep 0.3"])
+        self.assertFalse(self.commands(lines, "kdialog"))
+
+    def test_without_a_store_or_a_flatpak_command_the_pull_is_looked_for_once_and_without_a_pause(
         self,
     ) -> None:
-        code, lines, asked = self.run_return(logout="timeout")
-        self.assertEqual(code, 0)
-        self.assertEqual(len([line for line in lines if line.startswith("dbus-send")]), 3)
-        self.assertEqual(len([line for line in lines if line.startswith("sleep")]), 2)
-        self.assertEqual(
-            lines[-1], "systemctl start --no-block kernarium-session-switch@gaming.service"
-        )
-        self.assertFalse(asked)
+        _, lines, _ = self.run_return()
+        self.assertEqual(len(self.commands(lines, "lslocks")), 1)
+        self.assertFalse(self.commands(lines, "sleep"))
 
-    def test_a_bus_without_plasma_is_ended_at_once(self) -> None:
-        _, lines, _ = self.run_return(logout="unknown")
-        self.assertEqual(len([line for line in lines if line.startswith("dbus-send")]), 1)
-        self.assertEqual(
-            lines[-1], "systemctl start --no-block kernarium-session-switch@gaming.service"
-        )
-
-    def test_a_question_to_save_that_may_be_open_is_never_answered_by_a_hard_stop(self) -> None:
-        # Plasma answered the first click and then a click that follows does not get a reply (a save dialog holds
-        # it): the person is still deciding, and nothing ends the desktop.
-        code, lines, _ = self.run_return(logout="timeout", asked_before=True)
+    def test_a_pull_between_two_refs_is_found_by_the_second_look(self) -> None:
+        code, lines, _ = self.run_return(pull_after_look=True, dialog="cancel")
         self.assertEqual(code, 0)
-        self.assertFalse([line for line in lines if line.startswith("systemctl")])
+        self.assertEqual(len(self.commands(lines, "lslocks")), 2)
+        self.assertTrue(any(self.INSTALL_QUESTION in line for line in lines))
+        self.assertFalse(self.commands(lines, "dbus-send"))
+
+    def test_a_lock_that_is_not_a_pull_of_flatpak_is_not_an_install(self) -> None:
+        _, lines, _ = self.run_return(installing="no", store_open=True)
+        self.assertFalse([line for line in lines if self.INSTALL_QUESTION in line])
+
+    def test_an_install_question_that_cannot_be_shown_leaves_the_logout_to_plasma(self) -> None:
+        code, lines, _ = self.run_return(installing="pull", dialog="none")
+        self.assertEqual(code, 0)
+        self.assertTrue(self.commands(lines, "dbus-send"))
+        self.assertFalse(self.commands(lines, "systemctl"))
+
+    def test_a_desktop_that_does_not_answer_is_asked_a_bounded_number_of_times_and_then_the_person_is_asked(
+        self,
+    ) -> None:
+        code, lines, pending = self.run_return(logout="timeout", dialog="cancel")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.commands(lines, "dbus-send")), 3)
+        self.assertEqual(len(self.commands(lines, "sleep")), 2)
+        self.assertEqual(len(self.commands(lines, "kdialog")), 1)
+        self.assertIn(self.QUESTION, lines[-1])
+        self.assertIn("Return anyway", lines[-1])
+        self.assertIn("Stay on the desktop", lines[-1])
+        self.assertFalse(self.commands(lines, "systemctl"), "nothing ends the desktop unasked")
+        self.assertFalse(pending)
+
+    def test_a_desktop_that_does_not_answer_is_ended_when_the_person_says_so(self) -> None:
+        for logout in ("timeout", "unknown"):
+            with self.subTest(logout=logout):
+                code, lines, pending = self.run_return(logout=logout, dialog="continue")
+                self.assertEqual(code, 0)
+                self.assertEqual(lines[-1], self.END)
+                self.assertTrue(
+                    any(self.QUESTION in line for line in lines[:-1]), "asked before it ended"
+                )
+                self.assertFalse(pending)
+
+    def test_a_bus_without_plasma_is_asked_about_at_once_and_not_ended(self) -> None:
+        _, lines, _ = self.run_return(logout="unknown", dialog="cancel")
+        self.assertEqual(len(self.commands(lines, "dbus-send")), 1)
+        self.assertFalse(self.commands(lines, "systemctl"))
+        self.assertFalse(self.commands(lines, "sleep"))
+
+    def test_a_question_that_cannot_be_shown_waits_once_and_the_second_request_ends_the_desktop(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            code, lines, pending = self.run_return(logout="timeout", dialog="none", runtime=runtime)
+            self.assertEqual(code, 0)
+            self.assertFalse(self.commands(lines, "systemctl"), "the first request ends nothing")
+            self.assertTrue(pending, "it is remembered")
+            code, lines, pending = self.run_return(
+                logout="timeout", dialog="none", pending_before=True, runtime=runtime
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(lines[-1], self.END)
+            self.assertFalse(pending)
+
+    def test_a_pending_request_is_not_a_choice_of_the_person(self) -> None:
+        # The person answered this time: that answer decides, whatever an earlier request left.
+        code, lines, pending = self.run_return(
+            logout="timeout", dialog="cancel", pending_before=True
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(self.commands(lines, "systemctl"))
+        self.assertFalse(pending)
+
+    def test_a_request_that_cannot_be_remembered_ends_the_desktop_rather_than_wait_for_ever(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / "not-a-folder"
+            runtime.write_text("")
+            code, lines, _ = self.run_return(logout="timeout", dialog="none", runtime=runtime)
+            self.assertEqual(code, 0)
+            self.assertEqual(lines[-1], self.END)
+
+    def test_a_logout_that_is_answered_after_a_request_that_could_not_ask_is_not_ended(
+        self,
+    ) -> None:
+        code, lines, pending = self.run_return(logout="ok", dialog="none", pending_before=True)
+        self.assertEqual(code, 0)
+        self.assertFalse(self.commands(lines, "systemctl"))
+        self.assertFalse(pending)
 
 
 class PolkitRule(unittest.TestCase):
@@ -812,6 +1127,9 @@ class PolkitRule(unittest.TestCase):
         }
 
     def test_the_active_local_session_of_a_wheel_user_is_granted_everything(self) -> None:
+        # Intended: one user, no password, the person's own system. Nothing narrower is wanted, so a rule that
+        # lists the actions it grants fails here, and the rule says why beside it.
+        self.assertIn("That is intended", self.RULE.read_text())
         actions = [
             "org.freedesktop.NetworkManager.settings.modify.system",
             "org.freedesktop.udisks2.filesystem-mount",
@@ -1105,13 +1423,13 @@ class DesktopSessionWatch(unittest.TestCase):
             path = Path(directory)
             runtime = path / "run"
             runtime.mkdir()
-            (runtime / "kernarium-logout-asked").write_text("")
+            (runtime / "kernarium-return-pending").write_text("")
             (runtime / "kernarium-bazaar.lock").write_text("")
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING, env={"XDG_RUNTIME_DIR": str(runtime)})
             try:
                 time.sleep(0.5)
-                self.assertFalse((runtime / "kernarium-logout-asked").exists())
+                self.assertFalse((runtime / "kernarium-return-pending").exists())
                 self.assertTrue(
                     (runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own"
                 )
@@ -1285,6 +1603,25 @@ class DesktopSessionWatch(unittest.TestCase):
                 ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
                 "the missing one is placed at the next start",
             )
+            self.assertTrue((path / ".config/kernarium-desktop-launchers").exists())
+
+    def test_a_marker_that_cannot_be_written_is_tried_again_at_the_next_start(self) -> None:
+        # Both icons are there; only the last step fails. The marker is what says they were placed.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            failing = {"touch": '#!/bin/sh\necho touch >> "$LOG"\nexit 1\n'}
+            process = self.run_to_the_end(path, marker=False, programs=failing)
+            self.assertEqual(process.returncode, 3, "the session started and ran")
+            self.assertEqual(
+                self.launchers(path),
+                ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
+            )
+            self.assertFalse((path / ".config/kernarium-desktop-launchers").exists())
+            self.assertIn("touch", (path / "log").read_text().split())
+            self.assertIn("launchers were not placed", process.stderr.read())
+            (path / "bin/touch").unlink()
+            second = self.run_to_the_end(path, marker=False)
+            self.assertEqual(second.returncode, 3)
             self.assertTrue((path / ".config/kernarium-desktop-launchers").exists())
 
     def test_a_desktop_folder_that_cannot_be_made_does_not_stop_the_session(self) -> None:
