@@ -19,6 +19,8 @@ final class VoiceOverSynthesizer: SpeechSynthesizing {
     var hold = false
     /// Voices that render as another one, as a compact voice does where a better version of it is installed.
     var rendersAs: [String: String] = [:]
+    /// How many frames the assistive render starts ahead of the plain render of the same voice.
+    var assistiveLead = 0
     /// Runs as each render begins, before it produces anything.
     var onWrite: (() -> Void)?
     private(set) var writes: [(voice: String, assistive: Bool)] = []
@@ -32,13 +34,13 @@ final class VoiceOverSynthesizer: SpeechSynthesizing {
         AVSpeechUtterance(string: "\(identifier)|\(assistive)")
     }
 
-    static func buffer(frames: AVAudioFrameCount, seed: Int, scale: Float = 1) -> AVAudioPCMBuffer {
+    static func buffer(frames: AVAudioFrameCount, seed: Int, scale: Float = 1, offset: Int = 0) -> AVAudioPCMBuffer {
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 22_050, channels: 1, interleaved: false)!
         let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(frames, 1))!
         pcm.frameLength = frames
         let samples = pcm.int16ChannelData![0]
         for index in 0..<Int(frames) {
-            let phase = Double(index) * Double(100 + seed % 400) / 22_050 * 2 * .pi
+            let phase = Double(index + offset) * Double(100 + seed % 400) / 22_050 * 2 * .pi
             samples[index] = Int16(8_000 * Double(scale) * (sin(phase) + 0.5 * sin(phase * Double(2 + seed % 5))))
         }
         return pcm
@@ -58,7 +60,9 @@ final class VoiceOverSynthesizer: SpeechSynthesizing {
         }
         let voice = assistive ? chosen : (rendersAs[parts[0]] ?? parts[0])
         let seed = voice.unicodeScalars.reduce(7) { ($0 * 31 + Int($1.value)) % 9973 }
-        buffer(Self.buffer(frames: 2_000, seed: seed, scale: assistive ? level : 1))
+        // The assistive render may start ahead of the plain one by a few frames, as the volume stage's does.
+        let lead = assistive ? assistiveLead : 0
+        buffer(Self.buffer(frames: AVAudioFrameCount(2_000 - lead), seed: seed, scale: assistive ? level : 1, offset: lead))
         buffer(Self.buffer(frames: 0, seed: 0))
     }
 
@@ -210,26 +214,18 @@ struct SpeechVoiceFollowerTests {
         }
     }
 
-    @Test func matchingIgnoresLevelAndNothingElse() {
+    // What makes two renders one voice is `WaveformMatch`'s (AndariumCore's tests); the follower asks it.
+    @Test func matchingIgnoresLevelAndFollowsTheShiftOfAVolumeStageRender() {
         let wave = Self.noise(1)
         #expect(SpeechVoiceFollower.matches(wave, wave))
         #expect(SpeechVoiceFollower.matches(wave, wave.map { $0 * 0.05 }))
         #expect(!SpeechVoiceFollower.matches(wave, Self.noise(2)))
-        #expect(!SpeechVoiceFollower.matches([Float](repeating: 0, count: 3000), wave))
         #expect(!SpeechVoiceFollower.matches([], []))
-    }
-
-    @Test func aRenderCutShortOrOutOfStepByTheVolumeStageStillMatches() {
-        let wave = Self.noise(1)
+        // Whole blocks of 1024 frames at a low volume: cut short, and 91 frames ahead of the plain render.
         let quiet = wave.map { $0 * 0.07 }
-        // Whole blocks of 1024 frames: the end is cut off, and the render may lead or trail by a frame or two.
-        #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(91))))
-        #expect(SpeechVoiceFollower.matches(Array(quiet.dropLast(1000)), wave))
-        #expect(SpeechVoiceFollower.matches(Array(quiet.dropFirst(1)), wave))
-        #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropFirst(2).dropLast(300))))
-        // A different length, or a different place in the voice, is another render.
+        #expect(SpeechVoiceFollower.matches(Array(quiet.dropFirst(91).dropLast(700)), wave))
+        #expect(SpeechVoiceFollower.matches(quiet, Array(wave.dropFirst(WaveformMatch.maxLag))))
         #expect(!SpeechVoiceFollower.matches(quiet, Array(wave.dropLast(1200))))
-        #expect(!SpeechVoiceFollower.matches(Array(quiet.dropFirst(40)), wave))
     }
 
     @Test func theRenderThatDetectsNamesAnyVoiceWithTheAssistiveSettingsOnAndAnUnusualRate() throws {
@@ -253,6 +249,16 @@ struct SpeechVoiceFollowerTests {
         let writes = rig.synth.writes.map { "\($0.voice):\($0.assistive)" }
         // One assistive render naming another language's voice, then plain renders in order, none of Eloquence.
         #expect(writes == ["tingting:true", "samantha:false", "alex:false", "zed:false"])
+    }
+
+    @Test(arguments: [91, 1024])
+    func findsTheVoiceWhoseAssistiveRenderStartsAheadOfItsPlainRender(lead: Int) async throws {
+        let rig = FollowerRig(chosen: "zed")
+        rig.synth.level = 0.05
+        rig.synth.assistiveLead = lead
+        rig.start(inventory)
+        try await settled(rig)
+        #expect(rig.follower.found == "zed" && rig.changes == ["zed"])
     }
 
     @Test func aMatchThatIsNotTheLastCandidateStillRendersTheRest() async throws {
