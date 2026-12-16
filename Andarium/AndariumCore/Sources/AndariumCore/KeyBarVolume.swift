@@ -103,11 +103,11 @@ public struct KeyBarSlide: Equatable, Sendable {
 /// late): the level it finds is shown and reported (`Event.changed`) if it is not the one
 /// shown, so a step that came to pass after the sentence that said it did not is said as the
 /// level it made. A guest that is still not answering is asked again after a pause (`readPause`),
-/// up to `readRetries` times, about half a minute in all; a read that is understood, a swipe, a
-/// read that VoiceOver's landing asks for, and the end of the run stop the pauses, and after the
-/// last nothing asks again until the next swipe or read. While the level is not known a swipe is
-/// not added to the last level confirmed, which may be stale: it is sent, and the level it comes
-/// to is reported when known.
+/// up to `readRetries` times, about a minute in all with the reads' own limits; a read that is
+/// understood, a swipe, a read that VoiceOver's landing asks for, and the end of the run stop the
+/// pauses, and after the last nothing asks again until the next swipe or read. While the level is
+/// not known a swipe is not added to the last level confirmed, which may be stale: it is sent, and
+/// the level it comes to is reported when known.
 /// Swipes made after the deadline are kept: they wait in a fresh queue for the command that
 /// expired to be over, so that two commands are never out at once, and what the expired one
 /// brings is not taken for the level, the read after it is.

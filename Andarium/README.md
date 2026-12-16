@@ -517,7 +517,7 @@ show the end screen and require reopening the app.
   after each step; a level that a landing's read corrects is said only while the
   focus is still on Volume. Swipes that Android does not carry out in time are
   reported once, however many there were, and the level is read again every few
-  seconds for about half a minute, or until Android answers, a swipe or the end
+  seconds for about a minute, or until Android answers, a swipe or the end
   of the run, so the key does not keep a level Android does not have beyond that
   (`KeyBarVolume`). When Settings closes over the bar, VoiceOver's focus is taken
   to the Settings key once the sheet is gone, and again each time it lands on
