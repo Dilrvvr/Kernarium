@@ -626,6 +626,174 @@ void a_unit_reports_the_room_that_finish_needs() {
     require(unit.ok() && unit.sites().empty());
 }
 
+/* A member of a straddling run holds its call of the slab's shared probe in
+ * the unit, where the stub of any other site is three words and a fixup that
+ * finish() adds: the room that finish needs does not count a member as a stub,
+ * to the word and to the fixup. */
+void a_straddle_member_is_no_stub_for_the_room_finish_needs() {
+    constexpr std::size_t exit_words = 6;
+    const auto member = [](v2::UnitBuilder& unit) {
+        v2::SiteRecord site;
+        site.span = 8;
+        unit.straddle_probe(site);
+        require(unit.ok());
+    };
+    {
+        v2::UnitBuilder unit{unit_pc, 1};
+        member(unit);
+        while (unit.here() + exit_words < v2::UnitBuilder::capacity_words)
+            unit.emit(v2::encode::nop);
+        require(unit.ok() && unit.room_for_finish());
+        unit.emit(v2::encode::nop);
+        require(unit.ok() && !unit.room_for_finish());
+    }
+    {
+        v2::UnitBuilder unit{unit_pc, 1};
+        member(unit);
+        while (unit.fixups().size() + 3 < v2::fixup_capacity)
+            (void)unit.emit_forward(v2::encode::compare_nonzero(0), v2::FixupKind::condition19);
+        require(unit.ok() && unit.room_for_finish());
+        (void)unit.emit_forward(v2::encode::compare_nonzero(0), v2::FixupKind::condition19);
+        require(unit.ok() && !unit.room_for_finish());
+    }
+    /* A unit that finishes holds the member where it was emitted, with the
+	 * exit's words after it and no stub of its own. */
+    v2::UnitBuilder control{unit_pc, 1};
+    const auto control_start = control.here();
+    control.finish();
+    require(control.ok());
+    const auto control_exit = control.here() - control_start;
+    v2::UnitBuilder unit{unit_pc, 1};
+    const auto at = unit.here();
+    member(unit);
+    const auto before = unit.here();
+    unit.finish();
+    require(unit.ok() && unit.here() == before + control_exit);
+    require(unit.sites().size() == 1 && unit.sites()[0].stub_word == at &&
+        unit.sites()[0].resume_word == at + 3);
+    require(unit.number_sites(7));
+    require(unit.words()[at] == v2::encode::movz(v2::scratch2, 7, 0) &&
+        unit.words()[at + 1] == v2::encode::movk(v2::scratch2, 0, 1));
+    /* A site that has its stub in the unit has no branch for one to take. */
+    v2::UnitBuilder branched{unit_pc, 1};
+    const auto branch =
+        branched.emit_forward(v2::encode::compare_nonzero(0), v2::FixupKind::condition19);
+    v2::SiteRecord site;
+    site.stub_word = 1;
+    branched.add_site(static_cast<std::uint16_t>(branch), v2::no_word, site);
+    branched.finish();
+    require(!branched.ok());
+}
+
+/* Every access a run holds has an entry of the thunk by its direction and
+ * size, and the call of a member goes to the one of its own: the thunk's
+ * shared probe reads neither from the site's record. A size that is no
+ * entry's is a unit that fails, with nothing emitted. */
+void each_straddle_span_has_an_entry_of_the_thunk_of_its_own() {
+    const auto thunk_bytes = 4U * v2::thunk_words().size();
+    std::vector<std::uint32_t> offsets;
+    for (const bool write : {false, true})
+        for (const unsigned span : {1U, 2U, 4U, 8U, 16U, 32U}) {
+            require(v2::straddle_span_supported(span));
+            const auto offset = v2::thunk_straddle_offset(write, span);
+            require(offset != 0 && offset % 4U == 0 && offset < thunk_bytes);
+            offsets.push_back(offset);
+            v2::UnitBuilder unit{unit_pc, 1};
+            v2::SiteRecord site;
+            site.write = write;
+            site.span = static_cast<std::uint16_t>(span);
+            unit.straddle_probe(site);
+            const auto fixups = unit.fixups().fixups();
+            require(unit.ok() && fixups.size() == 1 && fixups[0].target == offset &&
+                fixups[0].external);
+        }
+    std::ranges::sort(offsets);
+    require(std::ranges::adjacent_find(offsets) == offsets.end());
+    for (const bool write : {false, true})
+        for (const unsigned span : {0U, 3U, 5U, 12U, 24U, 33U, 48U, 64U, 4096U}) {
+            require(!v2::straddle_span_supported(span));
+            require(v2::thunk_straddle_offset(write, span) == 0);
+            v2::UnitBuilder unit{unit_pc, 1};
+            const auto words = unit.here();
+            v2::SiteRecord site;
+            site.write = write;
+            site.span = static_cast<std::uint16_t>(span);
+            unit.straddle_probe(site);
+            require(!unit.ok() && unit.here() == words);
+        }
+}
+
+/* A straddle is lowered for the plan of the unit's own words, in its mode, and
+ * for a run of accesses the plan decoded as plain ones of the run's base: a
+ * caller that passes another plan, another unit's words, another count or
+ * base, or a store of a tracked unit leaves the unit as it was, with the miss
+ * of the run's probe for its stub. */
+void a_straddle_is_lowered_only_for_the_plan_of_its_own_unit() {
+    constexpr std::uint32_t load_a = 0xf940'0025U;         // ldr x5, [x1]
+    constexpr std::uint32_t load_b = 0xf940'1026U;         // ldr x6, [x1, #32]
+    constexpr std::uint32_t store_a = 0xf900'0025U;        // str x5, [x1]
+    constexpr std::uint32_t store_b = 0xf900'1026U;        // str x6, [x1, #32]
+    constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
+    enum class Fault {
+        none,
+        plan_of_more_words,
+        words_of_another_length,
+        exclusive_plan,
+        plan_of_another_mode,
+        unit_of_another_mode,
+        stores_of_a_tracked_unit,
+        the_base_of_another_run,
+        more_members_than_words,
+    };
+    struct Outcome final {
+        bool ok;
+        std::size_t grown;
+        std::size_t sites;
+    };
+    const auto attempt = [&](Fault fault) {
+        const bool store = fault == Fault::stores_of_a_tracked_unit;
+        const bool tracked_plan = store || fault == Fault::plan_of_another_mode;
+        const bool tracked_unit = store || fault == Fault::unit_of_another_mode;
+        std::vector<std::uint32_t> words{store ? store_a : load_a, store ? store_b : load_b};
+        const auto length = words.size();
+        if (fault == Fault::plan_of_more_words || fault == Fault::words_of_another_length)
+            words.push_back(add);
+        v2::UnitPlan plan;
+        (void)v2::scan_unit(words, tracked_plan, 0, plan);
+        if (fault == Fault::exclusive_plan)
+            plan.set_exclusive(v2::ExclusiveRun{.length = length});
+        v2::UnitBuilder unit{
+            unit_pc, length, false, tracked_unit ? v2::UnitMode::tracked : v2::UnitMode::linked};
+        std::array<v2::RunMember, 2> members;
+        for (std::uint32_t index = 0; index < 2; ++index)
+            members[index] = {words[index], *v2::decode_memory(words[index]), index};
+        require(v2::run_length(members) == 2);
+        auto straddle = v2::lower_run(unit, members);
+        require(unit.ok() && straddle);
+        if (fault == Fault::the_base_of_another_run)
+            straddle->sp_base = true;
+        if (fault == Fault::more_members_than_words)
+            straddle->count = 3;
+        const auto before = unit.here();
+        std::span<const std::uint32_t> passed{words};
+        if (fault == Fault::plan_of_more_words)
+            passed = passed.first(length);
+        v2::lower_straddle(unit, *straddle, passed, plan);
+        const auto grown = unit.here() - before;
+        unit.finish();
+        return Outcome{unit.ok(), grown, unit.sites().size()};
+    };
+    const auto lowered = attempt(Fault::none);
+    require(lowered.ok && lowered.grown > 0 && lowered.sites == 3);
+    for (const auto fault : {Fault::plan_of_more_words, Fault::words_of_another_length,
+             Fault::exclusive_plan, Fault::plan_of_another_mode, Fault::unit_of_another_mode,
+             Fault::stores_of_a_tracked_unit, Fault::the_base_of_another_run,
+             Fault::more_members_than_words}) {
+        const auto left = attempt(fault);
+        require(left.ok && left.grown == 0 && left.sites == 1);
+    }
+}
+
 /* The units that ask the straddle for the most: runs of a few accesses on two
  * alternating bases, each run wanting a record for itself and one for each of
  * its members. Runs of two accesses (a gap puts their span past the minimum)
@@ -662,6 +830,9 @@ void the_densest_units_fit_every_bound_the_straddle_stores_them_in() {
             v2::UnitBuilder unit{unit_pc, words.size()};
             v2::lower_unit(unit, words);
             require(unit.ok() && unit.sites().size() > bound && unit.sites().size() <= wanted);
+            /* Runs of two accesses, whose records the builder has room for. */
+            if (shape.members == 2U)
+                require(unit.sites().size() == wanted);
         }
         /* A builder cut to a record for each instruction, as the first
 		 * builder was, holds the straddles that fit. */
@@ -1681,6 +1852,9 @@ int main() {
     a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
     a_unit_pays_for_one_alignment_test_through_sp();
     the_densest_units_fit_every_bound_the_straddle_stores_them_in();
+    a_straddle_is_lowered_only_for_the_plan_of_its_own_unit();
+    each_straddle_span_has_an_entry_of_the_thunk_of_its_own();
+    a_straddle_member_is_no_stub_for_the_room_finish_needs();
     adjacent_accesses_through_one_base_share_a_probe();
     a_unit_reports_the_room_that_finish_needs();
     a_builder_out_of_room_is_exhausted_and_a_refusal_is_not();
