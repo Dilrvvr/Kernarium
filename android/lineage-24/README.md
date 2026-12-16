@@ -86,10 +86,10 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   and carrying Google's certificate metadata present that certificate; no
   setting or API is exposed.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
-  Connected devices, Bluetooth (page, developer option, pairing, hearing, media
-  output), telephony, biometric, USB, hotspot, wireless display, and System
-  update; the fingerprint page appears only with the host's sensor
-  ([Fingerprint](#fingerprint)).
+  Connected devices, Bluetooth (pages and their search entries, developer
+  option, pairing, hearing devices, media output), telephony, biometric, USB,
+  hotspot, wireless display, and System update; the fingerprint page appears
+  only with the host's sensor ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
   Thread, face and iris biometrics, secure element, USB, Bluetooth, and Trusty;
   haptics, the fingerprint sensor, and cameras appear only when the host enables

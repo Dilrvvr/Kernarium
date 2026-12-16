@@ -39,3 +39,4 @@ patch	fingerprint-check-the-credential-s-secure-user-id-for-enrollment.patch
 patch	fingerprint-check-each-user-s-templates-against-the-credential.patch
 patch	BiometricService-no-Identity-Check-for-the-guest-s-own-fingerprint-s.patch
 patch	BiometricService-authenticator-ids-of-the-credential-owner.patch
+patch	SystemUI-no-Connect-Device-button-without-Bluetooth.patch
