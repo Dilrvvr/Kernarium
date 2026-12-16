@@ -38,7 +38,7 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   destroys what it made over them (`EGL_MESA_host_memory_release`), so
   releasing a resource waits for no context. A query result the caller only
   polls is answered "not yet" without waiting for the driver thread, and a
-  context queues up to 32 batches, so one that fences and flushes while it
+  context queues up to 24 batches, so one that fences and flushes while it
   compiles keeps going. An
   image uploaded to a busy texture goes through a staging buffer, and naming a
   texture for display answers "busy" while the work that writes it has not
