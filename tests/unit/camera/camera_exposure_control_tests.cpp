@@ -984,6 +984,10 @@ void aDurationNoCountOfNanosecondsHoldsIsTheLargestCount()
     require(exposureNanosecondsCeiling({18'446'744'074, 1}) == most && exposureNanosecondsFloor({18'446'744'074, 1}) == most, "and the next is the largest count");
     require(exposureNanosecondsFloor({INT64_MAX, INT32_MAX}) == 4'294'967'298'000'000'000ull && exposureNanosecondsCeiling({INT64_MAX, INT32_MAX}) == 4'294'967'298'000'000'001ull,
             "a scale that brings it back inside is exact");
+    // NH1 of the second review: a count below nothing is none, not the largest count a wrap would make of it.
+    require(nanosecondsHeld(-1) == 0 && nanosecondsHeld(0) == 0 && nanosecondsHeld(1) == 1, "minus one is none");
+    require(nanosecondsHeld(-(__int128(1) << 100)) == 0 && nanosecondsHeld(-__int128(UINT64_MAX)) == 0, "and so is any count below it");
+    require(nanosecondsHeld(__int128(UINT64_MAX)) == UINT64_MAX && nanosecondsHeld(__int128(UINT64_MAX) + 1) == UINT64_MAX, "while the largest stays");
 }
 
 // S2 of the review: a sensitivity the device states as a float is a whole number of the camera's, whatever the device says.

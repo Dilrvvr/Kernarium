@@ -38,9 +38,11 @@ struct ExposureDuration {
     return left < right ? -1 : (left > right ? 1 : 0);
 }
 
-// A count of nanoseconds as 64 bits hold it: one that is more (a duration of centuries) is the largest count, not a wrapped one.
+// A count of nanoseconds as 64 bits hold it: one that is more (a duration of centuries) is the largest count, not a wrapped one,
+// and one below nothing is none.
 [[nodiscard]] constexpr std::uint64_t nanosecondsHeld(__int128 nanoseconds) noexcept
 {
+    if (nanoseconds <= 0) return 0;
     return nanoseconds > __int128(UINT64_MAX) ? UINT64_MAX : std::uint64_t(nanoseconds);
 }
 
