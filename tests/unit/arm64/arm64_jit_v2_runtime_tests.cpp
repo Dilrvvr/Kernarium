@@ -2947,6 +2947,34 @@ void a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alo
     require(trapped_total > 0 && patched_total > trapped_total);
 }
 
+/* A member's offset is no site number. While the TLB's displaced read
+ * translation holds the member's page, the slow path serves a plain read
+ * site by its number alone, and the offset of a member that sits in the
+ * arena as far as a record in the table, with the bits that tag it, would
+ * name that record. The member leaves for the refill as any miss does. */
+void a_straddle_miss_is_never_served_from_the_victim_entry_by_another_sites_record() {
+    const auto& kind = straddle_kinds[0];
+    Fixture fixture;
+    UnitBuilder unit{unit_pc, kind.words.size()};
+    const auto run = install_straddle_run(fixture, unit, kind);
+    const auto base = reinterpret_cast<std::uintptr_t>(fixture.context.sites.base());
+    const auto last = reinterpret_cast<std::uintptr_t>(run.code + run.last_resume) - base;
+    require(last + 8 < fixture.context.sites.capacity());
+    const auto fillers = last + 8 - fixture.context.sites.size();
+    require(fixture.context.sites.reserve_more(fillers));
+    for (std::size_t filler = 0; filler < fillers; ++filler) {
+        v2::MemSite site;
+        site.span = 8;
+        site.resume = 0x7fff'0000U;
+        fixture.context.sites.add(site);
+    }
+    const auto expected = run_straddle(fixture, run, kind, Straddle::refilled);
+    require_straddle_result(expected, kind, Straddle::refilled);
+    fixture.tlb->victim_page = straddle_page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+    fixture.tlb->victim_delta = straddle_host_page(straddle_page) - straddle_page;
+    require(run_straddle(fixture, run, kind, Straddle::refilled) == expected);
+}
+
 /* A member whose site the table cannot give is a miss of the shared probe
  * like any other. The slow path names the member by the word its call returned
  * to, so the table cannot give it when the unit's records were never added, when
@@ -3276,6 +3304,7 @@ int main(int argc, char** argv) {
     ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
     ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);
     ROW(a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alone);
+    ROW(a_straddle_miss_is_never_served_from_the_victim_entry_by_another_sites_record);
     ROW(a_member_the_site_table_cannot_resume_leaves_for_the_slow_path_with_the_guest_intact);
     ROW(a_straddle_in_a_later_slab_or_a_reused_one_calls_its_own_probe);
     ROW(a_step_through_a_straddling_run_retires_what_it_runs);
