@@ -821,6 +821,121 @@ struct TalkBackSwitchTests {
         #expect(!model.displayMayTakeFocus)
     }
 
+    // MARK: The key bar's sentence
+
+    /// VoiceOver comes on in a run that has been going: the sentence that says what the keys are now goes
+    /// through the run start's announcer and its hold, as the run's own start sentence does.
+    @Test func theCardWaitsForTheKeyBarSentenceWhereVoiceOverComesOnInARunAndRisesAtItsEnd() async throws {
+        let (model, _) = started(voiceOver: true, guestState: reading([]), interval: .milliseconds(20))
+        let said = listen(to: model)
+        let spoken = RunStartSpeech()
+        model.runStartAnnouncer = { text, finished in
+            spoken.lines.append(text)
+            spoken.finish = finished
+        }
+        model.followVoiceOver()
+        #expect(model.keyBarShown)
+        // The sentence is said by the announcer that reports its end, and as nothing else.
+        #expect(spoken.lines == [try #require(RootView.spoken(.running(.normal), keyBar: true))])
+        #expect(said.lines.isEmpty)
+        #expect(model.session.reader.runStartAnnouncing)
+        #expect(!model.displayMayTakeFocus)
+        // Android is read, and the card that asks about its screen reader would rise now, over the sentence.
+        try await settle { model.session.reader.state != nil }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.session.reader.card == nil, "the card's focus would cut the sentence off")
+        spoken.finish?(true)
+        #expect(!model.session.reader.runStartAnnouncing)
+        #expect(model.session.reader.card == .ask, "the card's title is heard after the sentence")
+        #expect(said.lines.isEmpty)
+    }
+
+    @Test func theNewsThatTheScreenReaderIsOnWaitsForTheKeyBarSentenceToo() async throws {
+        let (model, _) = started(voiceOver: true, guestState: reading([talkBack]), interval: .milliseconds(20))
+        let said = listen(to: model)
+        let spoken = RunStartSpeech()
+        model.runStartAnnouncer = { text, finished in
+            spoken.lines.append(text)
+            spoken.finish = finished
+        }
+        // Something covers the display, so that the display's own words do not carry the news.
+        model.sheet = .info
+        model.followVoiceOver()
+        try await settle { model.session.reader.state != nil }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(said.lines.isEmpty, "the news would talk over the sentence")
+        #expect(!model.session.reader.toldOn)
+        spoken.finish?(true)
+        #expect(said.lines == [ScreenReaderWords.announcement(on: true, edge: model.session.keysEdge)])
+        #expect(said.high == [true])
+    }
+
+    @Test func anAlertIsNotOfferedWhileAnySentenceOfTheRunIsSpokenAndIsAfterIt() throws {
+        let (model, _) = started(voiceOver: true, guestState: reading([]), interval: .milliseconds(20))
+        model.announcer = { _, _, _ in }
+        let spoken = RunStartSpeech()
+        model.runStartAnnouncer = { text, finished in
+            spoken.lines.append(text)
+            spoken.finish = finished
+        }
+        #expect(!model.alertOfferWaits)
+        model.followVoiceOver()
+        model.alert = AppAlert(title: "Title", message: "Message")
+        #expect(model.alertOfferWaits)
+        spoken.finish?(true)
+        #expect(!model.alertOfferWaits)
+        // The same where the run's own start sentence is the one spoken.
+        model.alert = nil
+        model.announceRunStart(.running(.normal))
+        model.alert = AppAlert(title: "Another", message: "Message")
+        #expect(model.alertOfferWaits)
+        spoken.finish?(true)
+        #expect(!model.alertOfferWaits)
+    }
+
+    @Test func theSentenceFollowsTheAnswerOfAnAlertThatIsUpWhereVoiceOverComesOn() throws {
+        let (model, _) = started(voiceOver: true, guestState: reading([]), interval: .milliseconds(20))
+        model.announcer = { _, _, _ in }
+        let spoken = RunStartSpeech()
+        model.runStartAnnouncer = { text, finished in
+            spoken.lines.append(text)
+            spoken.finish = finished
+        }
+        model.alert = AppAlert(title: "Title", message: "Message")
+        let alertID = try #require(model.alert?.id)
+        model.followVoiceOver()
+        #expect(model.keyBarShown)
+        #expect(spoken.lines.isEmpty, "the alert has VoiceOver's focus and is being read")
+        #expect(!model.session.reader.runStartAnnouncing)
+        model.answerAlert(alertID)
+        #expect(spoken.lines == [try #require(RootView.spoken(.running(.normal), keyBar: true))])
+        #expect(model.session.reader.runStartAnnouncing)
+        // Told once, and not again by a later alert's answer.
+        model.alert = AppAlert(title: "Next", message: "Message")
+        model.alert = nil
+        #expect(spoken.lines.count == 1)
+    }
+
+    @Test func theHoldEndsWhereVoiceOverGoesOffWhileTheSentenceIsSpoken() throws {
+        let (model, _) = started(voiceOver: true, guestState: reading([]), interval: .milliseconds(20))
+        model.announcer = { _, _, _ in }
+        let spoken = RunStartSpeech()
+        model.runStartAnnouncer = { text, finished in
+            spoken.lines.append(text)
+            spoken.finish = finished
+        }
+        model.followVoiceOver()
+        model.alert = AppAlert(title: "Title", message: "Message")
+        #expect(model.alertOfferWaits)
+        model.voiceOverRunning = { false }
+        model.followVoiceOver()
+        #expect(!model.session.reader.runStartAnnouncing)
+        #expect(!model.alertOfferWaits)
+        // An end that comes late changes nothing.
+        spoken.finish?(true)
+        #expect(!model.alertOfferWaits)
+    }
+
     // MARK: Settings closes over the key bar
 
     /// A run with VoiceOver on, so that the key bar shows, and Android's screen reader as given.
@@ -830,6 +945,8 @@ struct TalkBackSwitchTests {
         let (model, driver) = started(
             voiceOver: true, guestState: reading(talkBackOn ? [talkBack] : []), interval: .milliseconds(20))
         model.announcer = { _, _, _ in }
+        // The sentence of the bar's coming up is spoken at once: its hold is not what these tests are about.
+        model.runStartAnnouncer = { _, finished in finished(true) }
         if let focused { model.voiceOverFocusedElement = focused }
         model.followVoiceOver()
         try await settle { model.session.reader.state != nil }

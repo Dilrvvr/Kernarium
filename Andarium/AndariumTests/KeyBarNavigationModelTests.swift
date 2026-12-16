@@ -247,7 +247,7 @@ struct KeyBarNavigationModelTests {
         var high: [Bool] = []
     }
 
-    @Test func theBarAppearingInARunningSessionIsToldOnceAtHighPriority() {
+    @Test func theBarAppearingInARunningSessionIsToldOnceAsTheRunsStartSentenceIs() {
         let (model, _, voiceOver) = model(android: Android(), voiceOver: false)
         begin(model)
         let said = Said()
@@ -256,20 +256,22 @@ struct KeyBarNavigationModelTests {
             said.queued.append(queued)
             said.high.append(high)
         }
-        #expect(said.lines.isEmpty)
+        let spoken = Said()
+        model.runStartAnnouncer = { text, _ in spoken.lines.append(text) }
+        #expect(said.lines.isEmpty && spoken.lines.isEmpty)
         voiceOver.on = true
         model.followVoiceOver()
-        #expect(said.lines == [RootView.spoken(.running(.normal), keyBar: true) ?? ""])
-        // At high priority and not queued: VoiceOver's own speech as its focus lands cuts anything less.
-        #expect(said.high == [true])
-        #expect(said.queued == [false])
+        // By the announcer of the run's start sentence (high priority, held against what would cut it), once.
+        #expect(spoken.lines == [RootView.spoken(.running(.normal), keyBar: true) ?? ""])
+        #expect(said.lines.isEmpty)
         // The bar stays: VoiceOver off and on again, and the phase's own turns, say nothing more.
         for on in [false, true, false, true] {
             voiceOver.on = on
             model.followVoiceOver()
         }
         model.followRunForKeyBar()
-        #expect(said.lines.count == 1)
+        #expect(spoken.lines.count == 1)
+        #expect(said.lines.isEmpty)
     }
 
     @Test func aRunThatBeginsWithTheBarSaysNothingOfAppearing() {

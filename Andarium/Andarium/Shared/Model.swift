@@ -140,6 +140,9 @@ final class SessionState {
     /// How many times the bar was asked to take VoiceOver's focus to its Settings key, as Settings
     /// closed over it (`AppModel.returnFocusToSettingsKey`).
     var keyBarSettingsFocusRequests = 0
+    /// The sentence that says what the keys are now, which the bar's coming up in this run owes the person,
+    /// held while an alert is up (`AppModel.followVoiceOver`).
+    @ObservationIgnored var keyBarSentenceWaiting: String?
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -1064,7 +1067,10 @@ final class AppModel {
     var alert: AppAlert? {
         get { alerts.first }
         set {
-            guard let newValue else { return alerts = [] }
+            guard let newValue else {
+                alerts = []
+                return alertsAnswered()
+            }
             guard !alerts.contains(where: { $0.title == newValue.title && $0.message == newValue.message }) else { return }
             alerts.append(newValue)
             displayCovered()
@@ -1074,8 +1080,13 @@ final class AppModel {
     private var alerts: [AppAlert] = []
     /// The answer to `alert`: only the one that was on screen goes.
     func answerAlert(_ id: AppAlert.ID) {
-        if alerts.first?.id == id { alerts.removeFirst() }
+        guard alerts.first?.id == id else { return }
+        alerts.removeFirst()
+        if alerts.isEmpty { alertsAnswered() }
     }
+    /// The root does not offer the alert yet: it waits behind what `alertWaits` names, and behind a sentence of the run
+    /// that VoiceOver is still speaking, whose end its own title would cut.
+    var alertOfferWaits: Bool { alertWaits || session.reader.runStartAnnouncing }
     /// The alert is not offered yet, and closes nothing: a Send feedback sheet
     /// is open, with a draft and perhaps something of its own over it, or the
     /// share sheet of a bug report, whose closing deletes the report.

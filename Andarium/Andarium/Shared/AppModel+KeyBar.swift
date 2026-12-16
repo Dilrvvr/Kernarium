@@ -17,13 +17,27 @@ extension AppModel {
         session.keyBarRun.note(phase: phase, voiceOver: was || now)
         syncKeyBarShowing()
         settleKeyBarNavigation()
+        if was, !now { endRunSentenceHold() }
         // The bar appears in a run that is under way: Android shrinks and the side keys go, so
-        // the person is told once what the run's keys are now. At high priority, as a run's own start
-        // sentence is: VoiceOver's speech of the element its focus lands on as the screen changes
-        // cuts a queued or default announcement off, and the sentence is then never heard in full.
+        // the person is told once what the run's keys are now, as a run's own start sentence is told:
+        // at high priority, so that VoiceOver's speech of the element its focus lands on as the screen
+        // changes does not cut it off, and with the same hold on what would cut it itself. An alert
+        // that is up has VoiceOver's focus and is being read, so the sentence follows its answer.
         if keyBarShown, !wasShown, let words = RootView.spoken(phase, keyBar: true) {
-            announce(words, highPriority: true)
+            if alert != nil {
+                session.keyBarSentenceWaiting = words
+            } else {
+                holdForRunSentence(words)
+            }
         }
+    }
+
+    /// The alerts are answered: the sentence that waited for them is told, if the bar is still up.
+    func alertsAnswered() {
+        guard let words = session.keyBarSentenceWaiting else { return }
+        session.keyBarSentenceWaiting = nil
+        guard keyBarShown, voiceOverRunning() else { return }
+        holdForRunSentence(words)
     }
 
     /// The way back's words follow the bar (`SessionState.keyBarShowing`).

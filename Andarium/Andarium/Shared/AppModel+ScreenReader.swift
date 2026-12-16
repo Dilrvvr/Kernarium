@@ -432,6 +432,15 @@ extension AppModel {
     func announceRunStart(_ phase: Phase) {
         VoiceOver.screenChanged()
         guard let words = RootView.spoken(phase, keyBar: keyBarApplies), voiceOverRunning() else { return }
+        holdForRunSentence(words)
+    }
+
+    /// Says one of the run's two sentences (the run's start, and the key bar's coming up in a run under
+    /// way) at high priority and holds back what would cut it: the card that asks about Android's screen
+    /// reader, the news that it is on, Android's alert, and the display's focus, until the sentence's
+    /// end is reported or `runStartBound` passes. Each sentence has its own hold; a later one replaces
+    /// an earlier one's.
+    func holdForRunSentence(_ words: String) {
         let current = session
         let reader = current.reader
         reader.runStartGeneration += 1
@@ -461,6 +470,16 @@ extension AppModel {
         let reader = session.reader
         return !reader.runStartAnnouncing && reader.card == nil && reader.settingsOpen == 0
             && !reader.focusKeptOnKeyBar && busy == nil && sheet == nil && spacePause == nil && alert == nil
+    }
+
+    /// VoiceOver turned off: nothing is being spoken, so nothing waits for it.
+    func endRunSentenceHold() {
+        let reader = session.reader
+        reader.runStartGeneration += 1
+        if reader.runStartAnnouncing {
+            reader.runStartAnnouncing = false
+            evaluateScreenReaderCard()
+        }
     }
 
     /// What VoiceOver is told of its own accord (`announcer` is a test's). At
