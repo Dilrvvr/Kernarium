@@ -104,6 +104,8 @@ public final class KeyBarVolume {
     /// Runs one command in the guest's shell and returns its output. It returns or throws by
     /// its own limit; a run that outlasts `deadline` is given up on.
     public typealias Shell = @Sendable (_ command: String, _ limit: Duration) async throws -> String
+    /// Waits for a span of time: the channel's deadline is one. The continuous clock's, or a test's own.
+    public typealias Sleep = @Sendable (_ span: Duration) async throws -> Void
 
     public enum Event: Equatable, Sendable {
         /// A read found Android's level other than the one shown, or confirmed the level of a
@@ -128,6 +130,7 @@ public final class KeyBarVolume {
     @ObservationIgnored public var report: @MainActor (Event) -> Void = { _ in }
     @ObservationIgnored private let shell: Shell
     @ObservationIgnored private let deadline: Duration
+    @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private var confirmed: VolumeLevel?
     /// A swipe was made while no level was confirmed, and its level is not yet.
     @ObservationIgnored private var swipedBlind = false
@@ -140,8 +143,13 @@ public final class KeyBarVolume {
     @ObservationIgnored private var race: Race<Answer>?
     @ObservationIgnored private var expired: Task<String?, Never>?
 
-    public init(deadline: Duration = KeyBarVolume.deadline, shell: @escaping Shell) {
+    public init(
+        deadline: Duration = KeyBarVolume.deadline,
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+        shell: @escaping Shell
+    ) {
         self.deadline = deadline
+        self.sleep = sleep
         self.shell = shell
     }
 
@@ -240,12 +248,13 @@ public final class KeyBarVolume {
     private func send(_ command: String) async -> (Answer, Task<String?, Never>) {
         let shell = shell
         let deadline = deadline
+        let sleep = sleep
         let call = Task.detached { try? await shell(command, Self.limit) }
         let answer = await withCheckedContinuation { (continuation: CheckedContinuation<Answer, Never>) in
             let race = Race(continuation)
             self.race = race
             let watcher = Task.detached {
-                do { try await Task.sleep(for: deadline) } catch { return }
+                do { try await sleep(deadline) } catch { return }
                 race.resume(.expired)
             }
             Task.detached {
