@@ -65,6 +65,12 @@ archive, and no other build is checked. The application must:
     weak) in any slice of the application's executable, of a dylib beside it
     (where a debug build keeps the code) or of an embedded framework. The
     application's executable must exist and be a Mach-O.
+  - carry what Face ID in Android needs, and nothing else of it: the usage text
+    (NSFaceIDUsageDescription) in Info.plist is the one the application
+    states, and the application's code (its executable, or the dylib beside it
+    where a debug build keeps the code) loads the system's LocalAuthentication
+    in every slice. Without the text iOS refuses the first check; without
+    the framework the text promises a feature the code does not have.
 
 Every slice of a universal binary (either layout) is read with its own guest
 sections. A binary this check does not read is refused by name: a static
@@ -107,6 +113,20 @@ CORE_BLUETOOTH = "CoreBluetooth.framework"
 CORE_BLUETOOTH_INSTALL_NAMES = (
     "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth",
     "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth",
+)
+
+# Face ID in Android: the usage text Info.plist carries (the app target's
+# INFOPLIST_KEY_NSFaceIDUsageDescription, which a test holds equal to this one) and
+# the install names of the system's framework that asks iOS.
+FACE_ID_USAGE_KEY = "NSFaceIDUsageDescription"
+FACE_ID_USAGE_TEXT = (
+    "Andarium uses Face ID only when you turn on Face ID in Android, "
+    "so that apps in the virtual machine can check it's you."
+)
+LOCAL_AUTHENTICATION = "LocalAuthentication.framework"
+LOCAL_AUTHENTICATION_INSTALL_NAMES = (
+    "/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication",
+    "/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication",
 )
 
 # The Info.plist key the build writes the handle to
@@ -398,6 +418,16 @@ def update_problems(info: dict) -> list[str]:
             "or the notice never learns which sideloading app is installed"
         )
     return problems
+
+
+def face_id_problems(info: dict) -> list[str]:
+    """The Face ID usage text an Info.plist must carry, and carry as the application states it."""
+    text = info.get(FACE_ID_USAGE_KEY)
+    if text is None:
+        return [f"has no {FACE_ID_USAGE_KEY}, so iOS refuses the first Face ID check"]
+    if text != FACE_ID_USAGE_TEXT:
+        return [f"{FACE_ID_USAGE_KEY} is not the text the application states for Face ID"]
+    return []
 
 
 class UnsupportedContainer(Exception):
@@ -754,6 +784,36 @@ def core_bluetooth_links(path: Path) -> list[str]:
     ]
 
 
+def loads_local_authentication(path: Path) -> bool:
+    """Whether every slice of a Mach-O file loads the system's LocalAuthentication, strong or weak, by its install
+    name. A file that is no Mach-O is no answer: UnsupportedContainer."""
+    data = path.read_bytes()
+    found = mach_o_slices(data)
+    if found is None or not found[1]:
+        raise UnsupportedContainer("a file that is no Mach-O")
+    return all(
+        any(name in LOCAL_AUTHENTICATION_INSTALL_NAMES for name in loaded_libraries(data, base))
+        for base, _end in found[1]
+    )
+
+
+def local_authentication_problems(app: Path, info: dict) -> list[str]:
+    """The application's code (the executable its Info.plist names, and a dylib beside it where a debug build keeps
+    the code) must load LocalAuthentication. A file this check cannot read is reported by the other checks."""
+    name = info.get("CFBundleExecutable")
+    if not isinstance(name, str) or not name or "/" in name or not (app / name).is_file():
+        return []
+    for binary in [app / name, *sorted(app.glob("*.dylib"))]:
+        try:
+            if loads_local_authentication(binary):
+                return []
+        except (OSError, struct.error, UnsupportedContainer):
+            return []
+    return [
+        f"the application's code does not load {LOCAL_AUTHENTICATION}, but the application carries Face ID"
+    ]
+
+
 def application_problems(app: Path, info: dict) -> list[str]:
     """What keeps the application's own code from being read: the executable its Info.plist names must exist and be
     a Mach-O. A container this check cannot read is reported by the other checks."""
@@ -862,6 +922,7 @@ def main() -> int:
         + feedback_problems(info)
         + update_problems(info)
         + bluetooth_problems(info)
+        + face_id_problems(info)
     ]
     for binary in executables(app):
         name = binary.relative_to(app)
@@ -881,6 +942,9 @@ def main() -> int:
         except (OSError, struct.error) as error:
             problems.append(f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})")
     problems.extend(application_problems(app, info))
+    problems.extend(
+        f"{app.name}: {problem}" for problem in local_authentication_problems(app, info)
+    )
     # A debug build keeps the application's code in a dylib beside the executable, which loads what the code uses.
     for binary in sorted(app.glob("*.dylib")):
         try:

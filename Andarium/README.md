@@ -185,7 +185,10 @@ On Release and AltStore install/archive actions, two gates run:
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and forbids anything of Bluetooth:
   usage texts, background modes, required-device capabilities, and a
   `CoreBluetooth` load command in the application's executable, the
-  executables of its embedded frameworks and the dylibs beside it.
+  executables of its embedded frameworks and the dylibs beside it. It
+  requires what Face ID in Android needs: `NSFaceIDUsageDescription` with the
+  project's text, and a `LocalAuthentication` load command in the
+  application's code.
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
@@ -469,6 +472,37 @@ show the end screen and require reopening the app.
   and the Weaver record in `KeyStoreWeaverRecord`, at most 4096 bytes). The
   golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
   contract; the Swift tests and `keystore_protocol_tests.cpp` both read it.
+- **Face ID in Android.** The host's half of the guest's
+  [fingerprint sensor](../android/lineage-24/README.md#fingerprint) on vsock
+  706 (`BiometricWire`, `BiometricHost`, `BiometricStream` and the
+  application's run, `BiometricLinkRun`, in AndariumCore; `FaceIDLinkSync` and
+  `Live/BiometricConnector.swift` join it to the model). The per-Android
+  switch (`Guest.faceID`, off by default) adds the `biometric` product SKU
+  (`haptics_biometric` with haptics) at the next start, for a release whose
+  manifest names the `biometric` boot option (`ReleaseBootOptions.biometric`)
+  and nowhere else. A match is answered only for a request that a person has
+  tapped and that iOS (`LAContext`) has accepted for that request, within the
+  sensor's 60 seconds; a request nobody acts on is cancelled or left
+  unanswered. A tap, a key or a button acts on the control the person saw (the
+  showing it was drawn for), never on the request the model holds when it
+  runs, and a request is shown, acted on and answered only where Android's
+  picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
+  or reader card) in the key window of an active scene. The pairing secret is an item of this device's Keychain
+  (`KeychainPairingSecrets`, not synchronised, never replaced while
+  unreadable) with a per-machine generation file (`PairingGenerations`)
+  that Erase and deleting the machine retire (an Erase turns the switch off,
+  in memory and on disk, before any data goes, and the machine starts again
+  only once the Erase finished or its settings are read back); a tag is made from both and
+  from the device's face-set state, so a machine copied or imported to another
+  device, one erased since the tag was made, and a changed set of faces
+  answer nothing the guest accepts (`faceIDFacesChanged`). A snapshot
+  restored on the same device keeps its tag and stays usable while the
+  generation, the secret and the faces are the ones it was made with.
+  Neither secret nor tag reaches a log, a session record or a bug report. Command-Return reaches the control through the
+  display's key gate (`FaceIDKeyGate`), a game controller's Home button takes
+  the control while a request shows (`GamepadHomeClaim`), and Android's own
+  display rotation turns the control (`AndroidDisplayRotation`). Opt-in
+  guest coverage: `tests/integration/android/biometric` with `--host-probe`.
 - **Location.** Per-guest switch (off by default, when-in-use permission only,
   never background/Always) feeds the
   [GNSS device](../darwin/device/gnss/README.md) only while foregrounded and

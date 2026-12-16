@@ -190,4 +190,26 @@ struct BugReportArchiveTests {
         ])
     }
 
+    /// The report names the files it takes. A virtual machine's pairing generation, which the
+    /// Face ID link's secret is made from, is not among them even where it lies beside the
+    /// records, and no copy carries its bytes.
+    @Test func thePairingGenerationIsNotInTheBugReport() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker: [UInt8] = (0..<BiometricProtocol.secretSize).map { UInt8(0xA0 + $0 % 0x40) }
+        // Beside the records and in the folder the application keeps the generations in.
+        for root in [directory, directory.appendingPathComponent("FaceID", isDirectory: true)] {
+            let generations = PairingGenerations(root: root, random: { marker })
+            #expect(generations.ensure("machine-1") == marker)
+        }
+        try "state running\nend running\n".write(
+            to: directory.appendingPathComponent(BugReportAttachments.sessionRecord), atomically: true, encoding: .utf8)
+        let entries = BugReportAttachments.entries(
+            from: directory, containers: [directory.path], includingEarlierRun: true, metricKit: directory)
+        #expect(entries.map(\.name) == ["andarium/session-current.txt"])
+        for entry in entries {
+            #expect(entry.data.range(of: Data(marker)) == nil)
+            #expect(entry.data.range(of: Data(PairingGenerations.magic)) == nil)
+        }
+    }
 }

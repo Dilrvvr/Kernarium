@@ -55,6 +55,31 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions().clipboard == false)
     }
 
+    @Test func aReleaseThatNamesTheSensorOffersFaceIDAndTheNamesAreIndependent() {
+        #expect(ReleaseBootOptions.biometricName == "biometric")
+        #expect(ReleaseBootOptions(manifest: manifest(["biometric"])) == ReleaseBootOptions(biometric: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "biometric", "edges"]))
+                == ReleaseBootOptions(safeMode: true, edges: true, clipboard: true, biometric: true))
+        for other in ["safe_mode", "bluetooth", "edges", "clipboard"] {
+            #expect(!ReleaseBootOptions(manifest: manifest([other])).biometric, "option \(other)")
+        }
+        #expect(!ReleaseBootOptions(manifest: manifest(["biometric"])).clipboard)
+        for options in [["Biometric"], ["biometric "], ["fingerprint"], ["face_id"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).biometric, "options \(options)")
+        }
+        // An image made before the sensor, no list, no android section, no JSON, repeated names or another
+        // kind of list: no sensor, which is what a release that is accepted today carries.
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "edges"])).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).biometric)
+        #expect(!ReleaseBootOptions(manifest: Data("not json".utf8)).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(["biometric", "biometric"])).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(["biometric", 7])).biometric)
+        #expect(ReleaseBootOptions(manifest: manifest(["something_new", "biometric"])).biometric)
+        #expect(ReleaseBootOptions().biometric == false)
+    }
+
     @Test func aReleaseThatNamesEdgesTakesTheScreensShapeAtBootAndTheNamesAreIndependent() {
         #expect(ReleaseBootOptions.edgesName == "edges")
         #expect(ReleaseBootOptions(manifest: manifest(["edges"])) == ReleaseBootOptions(edges: true))

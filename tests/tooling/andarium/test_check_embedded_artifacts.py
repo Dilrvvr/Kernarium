@@ -472,14 +472,15 @@ class Fixture:
 
     @staticmethod
     def write_info(app: Path, **info: object) -> None:
-        """The application's Info.plist, as the build writes it: no profile link and no Bluetooth usage text, and
-        an executable that loads nothing of Bluetooth. A test that names its own executable writes it, and the
-        Info.plist then names it."""
+        """The application's Info.plist, as the build writes it: no profile link and no Bluetooth usage text, the
+        Face ID usage text, and an executable that loads LocalAuthentication and nothing of Bluetooth. A test that
+        names its own executable writes it, and the Info.plist then names it."""
         with (app / "Info.plist").open("wb") as handle:
             plistlib.dump(
                 {
                     "CFBundleName": "Andarium",
                     "CFBundleExecutable": "Andarium",
+                    application_executable.FACE_ID_KEY: application_executable.FACE_ID_TEXT,
                     **info,
                 },
                 handle,
