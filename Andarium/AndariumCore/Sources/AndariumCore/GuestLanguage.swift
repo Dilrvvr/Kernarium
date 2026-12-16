@@ -73,7 +73,9 @@ public enum GuestLanguage {
         let key: String
         if let scripted, keys.contains(scripted) {
             key = scripted
-        } else if keys.contains(parts.language), parts.script == nil || parts.script == likelySubtags(of: parts.language).script {
+        } else if keys.contains(parts.language),
+            parts.script == nil || parts.script == likelySubtags(of: parts.language).script
+        {
             key = parts.language
         } else {
             return nil
