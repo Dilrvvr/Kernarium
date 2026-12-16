@@ -70,6 +70,35 @@ place_launchers() {
 if [ ! -e "$marker" ] && ! place_launchers; then
     echo "kernarium-desktop-session: the launchers were not placed on the desktop folder; the next start tries again" >&2
 fi
+# A copy that an earlier image put there, and that is still byte for byte what that image shipped, is the image's
+# to refresh (the launchers learn a language, a name or an icon); one the person changed, or replaced by a link,
+# is not touched, and one the person deleted is not put back. The digests are of the earlier launchers.
+earlier_launcher() {
+    case "$1 $2" in
+    "kernarium-bazaar e642b0374f13983513e52db369d80c64724637816c6d687084f27f2190a75114" | \
+        "kernarium-return-to-gaming 0fb01955c8a4e8801c8a05d2b5c0752e1504ec1df5d2c8f702353478b6692f62") return 0 ;;
+    esac
+    return 1
+}
+refresh_launchers() {
+    for launcher in kernarium-bazaar kernarium-return-to-gaming; do
+        target="$HOME/Desktop/$launcher.desktop"
+        if [ -L "$target" ] || [ ! -f "$target" ]; then
+            continue
+        fi
+        sum=$(sha256sum "$target" 2>/dev/null) || continue
+        earlier_launcher "$launcher" "${sum%% *}" || continue
+        staged="$HOME/Desktop/.$launcher.desktop.new"
+        rm -f "$staged"
+        if ! install -m 0755 "$applications/$launcher.desktop" "$staged" || ! mv -f "$staged" "$target"; then
+            rm -f "$staged"
+            return 1
+        fi
+    done
+}
+if ! refresh_launchers; then
+    echo "kernarium-desktop-session: an earlier launcher on the desktop folder was not refreshed; the next start tries again" >&2
+fi
 
 # An application can lock the screen (`loginctl lock-session` reaches the locker through logind), and the lock
 # screen of an account without a password stays up after its Unlock button. The locker sets the session's

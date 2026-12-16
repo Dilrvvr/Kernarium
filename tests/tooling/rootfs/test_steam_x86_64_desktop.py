@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -806,7 +807,7 @@ class DesktopReturn(unittest.TestCase):
 
     COMMAND = OVERLAY / "usr/local/bin/kernarium-desktop-return"
     QUESTION = "The desktop does not answer."
-    INSTALL_QUESTION = "An app is still being installed."
+    INSTALL_QUESTION = "An app is still installing."
 
     def run_return(
         self,
@@ -819,6 +820,7 @@ class DesktopReturn(unittest.TestCase):
         store_open: bool = False,
         pull_after_look: bool = False,
         runtime: Path | None = None,
+        lang: str | None = None,
     ) -> tuple[int, list[str], bool]:
         """`logout`: ok, unknown (no Plasma on the bus) or timeout (no reply); `installing`: no, lock, helper or
         pull (a lock on a child repository of Flatpak's); `dialog`: continue, cancel or none (it cannot be
@@ -886,9 +888,10 @@ class DesktopReturn(unittest.TestCase):
                     "XDG_RUNTIME_DIR": str(runtime),
                     "KERNARIUM_RETURN_TRIES": "3",
                     "KERNARIUM_RETURN_PAUSE": "5",
+                    **({} if lang is None else {"LANG": lang}),
                 },
             )
-            lines = log.read_text().splitlines() if log.exists() else []
+            lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
             return result.returncode, lines, (runtime / "kernarium-return-pending").exists()
 
     @staticmethod
@@ -1267,15 +1270,21 @@ class Units(unittest.TestCase):
 
 class Launchers(unittest.TestCase):
     def test_every_script_is_valid_shell_and_executable(self) -> None:
-        for path in (SELECT, BAZAAR, SESSION):
+        for path in (SELECT, BAZAAR, SESSION, OVERLAY / "usr/local/bin/kernarium-desktop-return"):
             with self.subTest(path=path.name):
                 self.assertTrue(path.stat().st_mode & stat.S_IXUSR)
                 subprocess.run(["/bin/sh", "-n", str(path)], check=True)
 
+    def test_the_messages_are_a_file_the_scripts_source_and_not_a_program(self) -> None:
+        path = LIBEXEC / "kernarium-messages.sh"
+        self.assertFalse(path.stat().st_mode & 0o111)
+        subprocess.run(["/bin/sh", "-n", str(path)], check=True)
+        self.assertFalse(path.read_text(encoding="utf-8").startswith("#!"))
+
     def test_the_desktop_entries_name_the_commands_the_image_has(self) -> None:
         entries = {}
         for name in ("kernarium-bazaar", "kernarium-return-to-gaming"):
-            text = (OVERLAY / f"usr/share/applications/{name}.desktop").read_text()
+            text = (OVERLAY / f"usr/share/applications/{name}.desktop").read_text(encoding="utf-8")
             entries[name] = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
             self.assertEqual(entries[name]["Type"], "Application")
         self.assertEqual(entries["kernarium-bazaar"]["Exec"], "kernarium-bazaar")
@@ -1286,6 +1295,41 @@ class Launchers(unittest.TestCase):
         self.assertEqual(entries["kernarium-return-to-gaming"]["Name"], "Return to Gaming Mode")
         # The session script copies exactly these two to the desktop folder.
         self.assertIn("kernarium-bazaar kernarium-return-to-gaming", SESSION.read_text())
+
+    def test_the_desktop_entries_speak_the_languages_of_the_messages(self) -> None:
+        expected = {
+            "kernarium-bazaar": {
+                "Comment": "Get apps from Flathub",
+                "Comment[ja]": "Flathubからアプリを入手",
+                "Comment[zh_CN]": "从Flathub获取应用",
+                "Comment[zh_TW]": "從Flathub取得應用程式",
+            },
+            "kernarium-return-to-gaming": {
+                "Name": "Return to Gaming Mode",
+                "Name[ja]": "ゲーミングモードに戻る",
+                "Name[zh_CN]": "返回游戏模式",
+                "Name[zh_TW]": "返回遊戲模式",
+                "Comment": "Go back to Steam",
+                "Comment[ja]": "Steamに戻る",
+                "Comment[zh_CN]": "回到Steam",
+                "Comment[zh_TW]": "回到Steam",
+            },
+        }
+        for name, keys in expected.items():
+            text = (OVERLAY / f"usr/share/applications/{name}.desktop").read_text(encoding="utf-8")
+            entry = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+            with self.subTest(name=name):
+                for key, value in keys.items():
+                    self.assertEqual(entry.get(key), value, key)
+                # Only these languages, and the name of the store is the store's own.
+                localised = {k for k in entry if "[" in k}
+                self.assertLessEqual(
+                    {k.split("[")[1].rstrip("]") for k in localised}, {"ja", "zh_CN", "zh_TW"}
+                )
+        bazaar = (OVERLAY / "usr/share/applications/kernarium-bazaar.desktop").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("Name[", bazaar)
 
     def test_both_sessions_list_the_apps_flatpak_exports(self) -> None:
         for path in (SESSION, OVERLAY / "usr/local/bin/steam-gaming-session"):
@@ -1354,6 +1398,12 @@ class DesktopSessionWatch(unittest.TestCase):
                 '#!/bin/sh\necho "python3 $*" >> "$PYTHON_LOG"\n'
                 '[ "${LOCALE:-}" != fail ] || exit 1\n'
                 '[ -z "${LOCALE:-}" ] || echo "$LOCALE"\n'
+            ),
+            # coreutils' digest tool, which the test's PATH may not reach.
+            "sha256sum": (
+                f"#!{sys.executable}\nimport hashlib, sys\n"
+                "for name in sys.argv[1:]:\n"
+                "    print(hashlib.sha256(open(name, 'rb').read()).hexdigest() + '  ' + name)\n"
             ),
             # Plasma's own settings tool.
             "kwriteconfig6": '#!/bin/sh\necho "kwriteconfig6 $*" >> "$PYTHON_LOG"\n',
@@ -1661,6 +1711,162 @@ class DesktopSessionWatch(unittest.TestCase):
             self.run_to_the_end(path, marker=False, programs=late)
             self.assertEqual((path / "Desktop/kernarium-bazaar.desktop").read_text(), "mine\n")
 
+    # The launchers that earlier images placed, byte for byte.
+    EARLIER = {
+        "kernarium-bazaar": "\n".join(
+            [
+                "# SPDX-License-Identifier: GPL-2.0-or-later",
+                "[Desktop Entry]",
+                "Type=Application",
+                "Name=Bazaar",
+                "Comment=Get apps from Flathub",
+                "Exec=kernarium-bazaar",
+                "Icon=system-software-install",
+                "Terminal=false",
+                "Categories=System;",
+            ]
+        )
+        + "\n",
+        "kernarium-return-to-gaming": "\n".join(
+            [
+                "# SPDX-License-Identifier: GPL-2.0-or-later",
+                "[Desktop Entry]",
+                "Type=Application",
+                "Name=Return to Gaming Mode",
+                "Comment=Leave the desktop and go back to Steam",
+                "Exec=steamos-session-select gamescope",
+                "Icon=input-gaming",
+                "Terminal=false",
+                "Categories=System;",
+            ]
+        )
+        + "\n",
+    }
+
+    def desktop_with(self, path: Path, copies: dict[str, str]) -> None:
+        (path / "Desktop").mkdir(exist_ok=True)
+        for launcher, text in copies.items():
+            (path / f"Desktop/{launcher}.desktop").write_text(text)
+
+    def image_launcher(self, path: Path, launcher: str) -> str:
+        return (path / f"applications/{launcher}.desktop").read_text()
+
+    def test_the_digests_are_those_of_the_launchers_earlier_images_placed(self) -> None:
+        text = SESSION.read_text()
+        for launcher, earlier in self.EARLIER.items():
+            digest = hashlib.sha256(earlier.encode()).hexdigest()
+            self.assertIn(f'"{launcher} {digest}"', text)
+        # The launchers this tree ships are not among them: a current copy is nobody's to refresh.
+        for launcher in self.EARLIER:
+            shipped = (OVERLAY / f"usr/share/applications/{launcher}.desktop").read_bytes()
+            self.assertNotIn(hashlib.sha256(shipped).hexdigest(), text)
+
+    def test_a_copy_that_is_still_an_earlier_launcher_is_refreshed(self) -> None:
+        for marker in (True, False):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                self.desktop_with(path, self.EARLIER)
+                process = self.run_to_the_end(path, marker=marker)
+                self.assertEqual(process.returncode, 3, "the session started and ran")
+                for launcher in self.EARLIER:
+                    target = path / f"Desktop/{launcher}.desktop"
+                    self.assertEqual(target.read_text(), self.image_launcher(path, launcher))
+                    self.assertTrue(os.access(target, os.X_OK))
+                self.assertEqual(
+                    self.launchers(path),
+                    ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
+                    "no staged copy is left",
+                )
+
+    def test_a_copy_the_person_changed_or_replaced_is_not_refreshed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            mine = self.EARLIER["kernarium-bazaar"] + "# mine\n"
+            self.desktop_with(
+                path,
+                {
+                    "kernarium-bazaar": mine,
+                    "kernarium-return-to-gaming": self.EARLIER["kernarium-return-to-gaming"],
+                },
+            )
+            self.run_to_the_end(path, marker=True)
+            self.assertEqual((path / "Desktop/kernarium-bazaar.desktop").read_text(), mine)
+            self.assertEqual(
+                (path / "Desktop/kernarium-return-to-gaming.desktop").read_text(),
+                self.image_launcher(path, "kernarium-return-to-gaming"),
+                "the other launcher is refreshed",
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Desktop").mkdir()
+            elsewhere = path / "elsewhere.desktop"
+            elsewhere.write_text(self.EARLIER["kernarium-bazaar"])
+            (path / "Desktop/kernarium-bazaar.desktop").symlink_to(elsewhere)
+            self.run_to_the_end(path, marker=True)
+            self.assertTrue((path / "Desktop/kernarium-bazaar.desktop").is_symlink())
+            self.assertEqual(elsewhere.read_text(), self.EARLIER["kernarium-bazaar"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            # An earlier launcher's text under the other launcher's name is nobody's own copy.
+            self.desktop_with(
+                path,
+                {"kernarium-bazaar": self.EARLIER["kernarium-return-to-gaming"]},
+            )
+            self.run_to_the_end(path, marker=True)
+            self.assertEqual(
+                (path / "Desktop/kernarium-bazaar.desktop").read_text(),
+                self.EARLIER["kernarium-return-to-gaming"],
+            )
+
+    def test_a_launcher_that_is_current_is_left_alone_and_a_deleted_one_stays_deleted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "applications").mkdir()
+            self.desktop_with(
+                path, {"kernarium-return-to-gaming": self.EARLIER["kernarium-return-to-gaming"]}
+            )
+            (path / "Desktop/kernarium-bazaar.desktop").write_text(
+                "[Desktop Entry]\nName=kernarium-bazaar\n"
+            )
+            before = (path / "Desktop/kernarium-bazaar.desktop").stat().st_ino
+            self.run_to_the_end(path, marker=True)
+            self.assertEqual((path / "Desktop/kernarium-bazaar.desktop").stat().st_ino, before)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            self.desktop_with(
+                path, {"kernarium-return-to-gaming": self.EARLIER["kernarium-return-to-gaming"]}
+            )
+            self.run_to_the_end(path, marker=True)
+            self.assertEqual(
+                self.launchers(path),
+                ["kernarium-return-to-gaming.desktop"],
+                "the deleted Bazaar icon is not put back by a refresh",
+            )
+
+    def test_a_refresh_that_fails_leaves_the_copy_and_the_session_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            self.desktop_with(path, self.EARLIER)
+            failing = {"install": '#!/bin/sh\necho install >> "$LOG"\nexit 1\n'}
+            process = self.run_to_the_end(path, marker=True, programs=failing)
+            self.assertEqual(process.returncode, 3, "the session started and ran")
+            for launcher, earlier in self.EARLIER.items():
+                self.assertEqual((path / f"Desktop/{launcher}.desktop").read_text(), earlier)
+            self.assertEqual(
+                self.launchers(path),
+                ["kernarium-bazaar.desktop", "kernarium-return-to-gaming.desktop"],
+                "no half copy",
+            )
+            self.assertIn("was not refreshed", process.stderr.read())
+            (path / "bin/install").unlink()
+            second = self.run_to_the_end(path, marker=True)
+            self.assertEqual(second.returncode, 3)
+            self.assertEqual(
+                (path / "Desktop/kernarium-bazaar.desktop").read_text(),
+                self.image_launcher(path, "kernarium-bazaar"),
+                "the next start refreshes it",
+            )
+
     def locked_session(self, directory: Path, *, stuck: bool = False, env=None) -> subprocess.Popen:
         (directory / "manager").write_text("")
         (directory / "locked").write_text("")
@@ -1813,6 +2019,7 @@ class BazaarIcon(unittest.TestCase):
         run_status: int = 0,
         run_seconds: int = 0,
         stale_lock: bool = False,
+        lang: str | None = None,
     ) -> tuple[int, list[str]]:
         """`holder`: another click holds the install's lock; `finished_by_holder`: it has installed Bazaar by the
         time the lock is free; `run_status` and `run_seconds`: how Bazaar itself ends and after how long."""
@@ -1878,12 +2085,15 @@ class BazaarIcon(unittest.TestCase):
                         "XDG_RUNTIME_DIR": str(home),
                         "LOG": str(log),
                         "FREE_KB": str(free_kb),
+                        **({} if lang is None else {"LANG": lang}),
                     },
                 )
             finally:
                 if held is not None:
                     os.close(held)
-            return result.returncode, log.read_text().splitlines() if log.exists() else []
+            return result.returncode, log.read_text(
+                encoding="utf-8"
+            ).splitlines() if log.exists() else []
 
     def test_an_installed_bazaar_just_starts(self) -> None:
         code, lines = self.run_bazaar(installed=True, network=False, install_ok=False)
@@ -1972,7 +2182,7 @@ class BazaarIcon(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertTrue(
-            any("--error" in line and "could not be started" in line for line in lines), lines
+            any("--error" in line and "Bazaar couldn't start" in line for line in lines), lines
         )
 
     def test_a_store_that_ran_and_ended_badly_later_is_not_reported(self) -> None:
@@ -2005,7 +2215,9 @@ class BazaarIcon(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(
             any(
-                "--error" in line and "the disk is full" in line and "Free some space" in line
+                "--error" in line
+                and "Not enough space to install Bazaar" in line
+                and "Free up some space" in line
                 for line in lines
             ),
             lines,
@@ -2019,9 +2231,7 @@ class BazaarIcon(unittest.TestCase):
     def test_without_a_network_it_says_so_and_installs_nothing(self) -> None:
         code, lines = self.run_bazaar(installed=False, network=False, install_ok=True)
         self.assertEqual(code, 1)
-        self.assertTrue(
-            any("--sorry" in line and "no connection to Flathub" in line for line in lines)
-        )
+        self.assertTrue(any("--sorry" in line and "Can't reach Flathub" in line for line in lines))
         self.assertFalse([line for line in lines if line.startswith("flatpak install")])
 
     def test_a_failed_install_closes_the_window_and_reports_the_last_message(self) -> None:
@@ -2039,7 +2249,9 @@ class BazaarIcon(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertTrue(
-            any("--error" in line and "the disk is full" in line for line in lines),
+            any(
+                "--error" in line and "Not enough space to install Bazaar" in line for line in lines
+            ),
             lines,
         )
         self.assertTrue(
@@ -2051,6 +2263,240 @@ class BazaarIcon(unittest.TestCase):
         text = BAZAAR.read_text()
         self.assertIn('log="${XDG_RUNTIME_DIR:-/tmp}/kernarium-bazaar.log"', text)
         self.assertNotIn(".cache", text)
+
+
+class DesktopWords(unittest.TestCase):
+    """What the two desktop scripts say, in the language of Steam's choice: the sourced messages file, and
+    the scripts that use it. The text console stays English."""
+
+    MESSAGES = LIBEXEC / "kernarium-messages.sh"
+    ENGLISH = {
+        "MSG_RETURN_TITLE": "Return to Gaming Mode",
+        "MSG_RETURN_INSTALLING": "An app is still installing. Returning now will stop it, and you'll need to "
+        "start the install again later.",
+        "MSG_RETURN_NO_ANSWER": "The desktop does not answer. Go back to Gaming Mode anyway? Anything not "
+        "saved is lost.",
+        "MSG_RETURN_ANYWAY": "Return anyway",
+        "MSG_RETURN_STAY": "Stay on the desktop",
+        "MSG_BAZAAR_START_FAIL": "Bazaar couldn't start. Click the icon to try again.",
+        "MSG_BAZAAR_ALREADY": "Bazaar is already being installed.",
+        "MSG_BAZAAR_NO_SPACE": "Not enough space to install Bazaar. Free up some space and click the icon "
+        "again.",
+        "MSG_BAZAAR_OFFLINE": "Can't reach Flathub right now. Connect to the internet and click the icon "
+        "again.",
+        "MSG_BAZAAR_INSTALLING": "Installing Bazaar from Flathub. This might take a few minutes.",
+        "MSG_BAZAAR_FAILED": "Couldn't install Bazaar. ",
+        "MSG_BAZAAR_TRY_LATER": "Try again later.",
+    }
+    # The three languages of Steam's choice that have words, by the locale the desktop session exports.
+    LANGUAGES = {"ja_JP.UTF-8": "ja", "zh_CN.UTF-8": "zh_CN", "zh_TW.UTF-8": "zh_TW"}
+    CJK = re.compile("[぀-ヿ㐀-鿿]")
+
+    def words(self, lang: str | None) -> dict[str, str]:
+        """The variables the file sets under `lang` (unset when None), read by a shell that treats an unset
+        variable as an error."""
+        names = " ".join(self.ENGLISH)
+        script = (
+            '. "$0"; for name in '
+            + names
+            + '; do eval "value=\\${$name}"; printf "%s\\000" "$value"; done'
+        )
+        result = subprocess.run(
+            ["/bin/sh", "-u", "-c", script, str(self.MESSAGES)],
+            capture_output=True,
+            timeout=30,
+            env={"PATH": "/usr/bin:/bin", **({} if lang is None else {"LANG": lang})},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = result.stdout.decode("utf-8").split("\0")[:-1]
+        return dict(zip(self.ENGLISH, values, strict=True))
+
+    def test_any_language_without_words_is_english(self) -> None:
+        for lang in (
+            None,
+            "",
+            "C",
+            "C.UTF-8",
+            "en_US.UTF-8",
+            "fr_FR.UTF-8",
+            "de_DE.UTF-8",
+            "ko_KR.UTF-8",
+        ):
+            with self.subTest(lang=lang):
+                self.assertEqual(self.words(lang), self.ENGLISH)
+
+    def test_the_languages_of_steams_choice_have_all_their_words(self) -> None:
+        english = self.words("en_US.UTF-8")
+        for lang in self.LANGUAGES:
+            with self.subTest(lang=lang):
+                words = self.words(lang)
+                self.assertEqual(set(words), set(english))
+                for name, value in words.items():
+                    self.assertTrue(value, name)
+                    self.assertNotEqual(value, english[name], name)
+                    self.assertRegex(value, self.CJK, name)
+                    self.assertNotIn("\n", value, name)
+                # A sentence in these languages is not joined to the next by a space.
+                self.assertFalse(words["MSG_BAZAAR_FAILED"].endswith(" "))
+        self.assertTrue(english["MSG_BAZAAR_FAILED"].endswith(" "))
+
+    def test_regional_forms_of_the_same_languages_speak_them(self) -> None:
+        for lang, same in (
+            ("ja", "ja_JP.UTF-8"),
+            ("ja_JP", "ja_JP.UTF-8"),
+            ("zh_CN", "zh_CN.UTF-8"),
+            ("zh_SG.UTF-8", "zh_CN.UTF-8"),
+            ("zh_TW", "zh_TW.UTF-8"),
+            ("zh_HK.UTF-8", "zh_TW.UTF-8"),
+        ):
+            with self.subTest(lang=lang):
+                self.assertEqual(self.words(lang), self.words(same))
+
+    def test_the_spellings_are_those_of_the_review(self) -> None:
+        ja, cn, tw = (self.words(lang) for lang in self.LANGUAGES)
+        self.assertEqual(ja["MSG_RETURN_TITLE"], "ゲーミングモードに戻る")
+        self.assertEqual(cn["MSG_RETURN_TITLE"], "返回游戏模式")
+        self.assertEqual(tw["MSG_RETURN_TITLE"], "返回遊戲模式")
+        self.assertEqual(ja["MSG_RETURN_ANYWAY"], "このまま戻る")
+        self.assertEqual(cn["MSG_RETURN_STAY"], "留在桌面")
+        self.assertEqual(tw["MSG_RETURN_ANYWAY"], "仍要返回")
+        # The sentence of a second click stays the one it was in every language.
+        self.assertEqual(ja["MSG_BAZAAR_ALREADY"], "Bazaarはすでにインストール中です。")
+        self.assertEqual(cn["MSG_BAZAAR_ALREADY"], "Bazaar已在安装中。")
+        self.assertEqual(tw["MSG_BAZAAR_ALREADY"], "Bazaar已在安裝中。")
+        for words in (ja, cn, tw):
+            self.assertIn("Flathub", words["MSG_BAZAAR_OFFLINE"])
+            self.assertIn("Bazaar", words["MSG_BAZAAR_INSTALLING"])
+
+    def test_the_text_console_stays_english(self) -> None:
+        self.assertEqual(
+            session.NOTHING_STARTS,
+            "Couldn't start Steam or the desktop. Restart to try again.",
+        )
+        self.assertTrue(session.NOTHING_STARTS.isascii())
+        # The two scripts source the words; the session that writes to the console does not.
+        self.assertNotIn("kernarium-messages", (LIBEXEC / "kernarium-session").read_text())
+        for path in (BAZAAR, OVERLAY / "usr/local/bin/kernarium-desktop-return"):
+            with self.subTest(path=path.name):
+                self.assertIn('. "${0%/*}/../libexec/kernarium-messages.sh"', path.read_text())
+
+    def test_no_dialog_of_either_script_carries_a_sentence_of_its_own(self) -> None:
+        for path in (BAZAAR, OVERLAY / "usr/local/bin/kernarium-desktop-return"):
+            text = path.read_text()
+            with self.subTest(path=path.name):
+                for kind in (
+                    "--error",
+                    "--sorry",
+                    "--msgbox",
+                    "--progressbar",
+                    "--warningcontinuecancel",
+                ):
+                    for line in text.splitlines():
+                        if kind in line and not line.lstrip().startswith("#"):
+                            self.assertNotRegex(line, rf'{kind} "[A-Z]', line)
+                self.assertNotRegex(text, r'--(?:continue|cancel)-label "[A-Za-z]')
+
+    def test_the_return_dialog_speaks_the_language(self) -> None:
+        for lang, key in (
+            ("ja_JP.UTF-8", "ja"),
+            ("zh_CN.UTF-8", "zh_CN"),
+            ("zh_TW.UTF-8", "zh_TW"),
+        ):
+            words = self.words(lang)
+            with self.subTest(lang=key, question="install"):
+                _, lines, _ = DesktopReturn().run_return(
+                    installing="lock", dialog="cancel", lang=lang
+                )
+                (dialog,) = [line for line in lines if line.startswith("kdialog ")]
+                self.assertEqual(
+                    dialog,
+                    f"kdialog --title {words['MSG_RETURN_TITLE']} --warningcontinuecancel "
+                    f"{words['MSG_RETURN_INSTALLING']} --continue-label {words['MSG_RETURN_ANYWAY']} "
+                    f"--cancel-label {words['MSG_RETURN_STAY']}",
+                )
+            with self.subTest(lang=key, question="no answer"):
+                _, lines, _ = DesktopReturn().run_return(
+                    logout="timeout", dialog="cancel", lang=lang
+                )
+                (dialog,) = [line for line in lines if line.startswith("kdialog ")]
+                self.assertIn(words["MSG_RETURN_NO_ANSWER"], dialog)
+                self.assertIn(words["MSG_RETURN_STAY"], dialog)
+        for lang in (None, "fr_FR.UTF-8"):
+            with self.subTest(lang=lang):
+                _, lines, _ = DesktopReturn().run_return(
+                    installing="lock", dialog="cancel", lang=lang
+                )
+                (dialog,) = [line for line in lines if line.startswith("kdialog ")]
+                self.assertIn(self.ENGLISH["MSG_RETURN_INSTALLING"], dialog)
+                self.assertIn("--title Return to Gaming Mode", dialog)
+
+    def dialogs(self, lines: list[str]) -> list[str]:
+        return [line for line in lines if line.startswith("kdialog ")]
+
+    def test_every_bazaar_dialog_speaks_the_language(self) -> None:
+        icon = BazaarIcon()
+        for lang in ("ja_JP.UTF-8", "zh_CN.UTF-8", "zh_TW.UTF-8", "fr_FR.UTF-8", None):
+            words = self.words(lang)
+            with self.subTest(lang=lang):
+                _, lines = icon.run_bazaar(
+                    installed=True,
+                    network=True,
+                    install_ok=True,
+                    run_status=1,
+                    run_seconds=2,
+                    lang=lang,
+                )
+                self.assertEqual(
+                    self.dialogs(lines),
+                    [f"kdialog --title Bazaar --error {words['MSG_BAZAAR_START_FAIL']}"],
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False, network=True, install_ok=True, holder=True, lang=lang
+                )
+                self.assertEqual(
+                    self.dialogs(lines),
+                    [f"kdialog --title Bazaar --msgbox {words['MSG_BAZAAR_ALREADY']}"],
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False,
+                    network=True,
+                    install_ok=True,
+                    mounted=False,
+                    bind_ok=False,
+                    lang=lang,
+                )
+                self.assertEqual(
+                    self.dialogs(lines),
+                    [f"kdialog --title Bazaar --error {words['MSG_BAZAAR_NO_SPACE']}"],
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False, network=False, install_ok=True, lang=lang
+                )
+                self.assertEqual(
+                    self.dialogs(lines),
+                    [f"kdialog --title Bazaar --sorry {words['MSG_BAZAAR_OFFLINE']}"],
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False, network=True, install_ok=True, lang=lang
+                )
+                self.assertEqual(
+                    self.dialogs(lines),
+                    [f"kdialog --title Bazaar --progressbar {words['MSG_BAZAAR_INSTALLING']} 0"],
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False, network=True, install_ok=False, lang=lang
+                )
+                self.assertIn(
+                    f"kdialog --title Bazaar --error {words['MSG_BAZAAR_FAILED']}error: Failed to install: no space",
+                    self.dialogs(lines),
+                )
+                _, lines = icon.run_bazaar(
+                    installed=False, network=True, install_ok=False, free_kb=300_000, lang=lang
+                )
+                self.assertIn(
+                    f"kdialog --title Bazaar --error {words['MSG_BAZAAR_NO_SPACE']}",
+                    self.dialogs(lines),
+                )
 
 
 class StoragePlace(unittest.TestCase):

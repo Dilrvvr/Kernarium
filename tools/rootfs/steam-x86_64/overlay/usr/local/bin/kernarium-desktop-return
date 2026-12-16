@@ -6,6 +6,9 @@
 # switch unit only when the person says so in a question of ours, or, when that question cannot be shown, when
 # Return is asked a second time.
 set -u
+# The words, in the language of the person's Steam.
+# shellcheck disable=SC1091
+. "${0%/*}/../libexec/kernarium-messages.sh"
 runtime=${XDG_RUNTIME_DIR:-/tmp}
 # Set when a question of ours could not be shown; the next request, if the logout is still not answered, ends
 # the desktop. Removed by whatever answers: the logout, a choice, and the start of a desktop session.
@@ -40,8 +43,8 @@ installing() {
 }
 # 0: Return anyway, 1: Stay on the desktop, 2: the question could not be shown.
 ask() {
-    kdialog --title "Return to Gaming Mode" --warningcontinuecancel "$1" \
-        --continue-label "Return anyway" --cancel-label "Stay on the desktop"
+    kdialog --title "$MSG_RETURN_TITLE" --warningcontinuecancel "$1" \
+        --continue-label "$MSG_RETURN_ANYWAY" --cancel-label "$MSG_RETURN_STAY"
     choice=$?
     case $choice in
     0 | 1) return "$choice" ;;
@@ -54,7 +57,7 @@ end_the_desktop() {
 }
 
 if installing; then
-    ask "An app is still being installed. Returning now stops the installation; click the app's icon again later to finish it."
+    ask "$MSG_RETURN_INSTALLING"
     [ $? -eq 1 ] && exit 0
 fi
 
@@ -75,7 +78,7 @@ done
 
 # The desktop does not answer a logout. Whether to end it is the person's to say.
 logger -t kernarium-desktop-return -- "the desktop does not answer a logout; asking whether to end it"
-ask "The desktop does not answer. Go back to Gaming Mode anyway? Anything not saved is lost."
+ask "$MSG_RETURN_NO_ANSWER"
 case $? in
 0) end_the_desktop ;;
 1)

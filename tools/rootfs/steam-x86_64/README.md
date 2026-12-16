@@ -462,7 +462,13 @@ suspend are off (`/etc/xdg`), and neither a menu nor a shortcut offers the lock
 screen, which an account without a password cannot leave again. There is no
 software centre or system updater: updates come with the app. The Bazaar icon
 on the desktop installs Bazaar from Flathub on its first click
-(`kernarium-bazaar`). Flatpak apps use the GTK 4
+(`kernarium-bazaar`). The launchers and the dialogs of both scripts speak the
+language chosen in Steam (English, Japanese, Simplified and Traditional
+Chinese; any other is English): the launchers by the locale keys of their
+`.desktop` files, the dialogs by `kernarium-messages.sh`, which the scripts
+source. A launcher copy on the desktop folder that is still byte for byte one
+an earlier image placed there is refreshed at the desktop's start; one the
+person changed or deleted is left as it is. Flatpak apps use the GTK 4
 Vulkan renderer (a user override the desktop session sets unless the person
 chose one): through the default renderer their window is transparent. The
 panel is the image's own layout, pinning only programs the image has.

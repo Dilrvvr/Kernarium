@@ -55,7 +55,7 @@ SHUTDOWN_TARGETS = frozenset(
     {"shutdown.target", "poweroff.target", "reboot.target", "halt.target", "kexec.target", "soft-reboot.target"}
 )
 RUNNING_STATES = frozenset({"active", "activating", "reloading"})
-NOTHING_STARTS = "Neither Steam nor the desktop could be started. Restart the system to try again."
+NOTHING_STARTS = "Couldn't start Steam or the desktop. Restart to try again."
 
 
 def say(message: str) -> None:
