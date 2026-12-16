@@ -531,6 +531,20 @@ class Acknowledgements(ReleaseCase):
         self.assertFalse(self.tool.named_licence("custom", names, exceptions))
         self.assertFalse(self.tool.named_licence("GPL3", names, exceptions))
 
+    def test_the_catalogue_names_every_term_of_a_reviewed_row(self) -> None:
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        reviewed = image_release.licences.reviewed_licences()
+        self.assertTrue(reviewed)
+        for (package, _), terms in sorted(reviewed.items()):
+            for term in terms.split("; "):
+                with self.subTest(package=package, term=term):
+                    self.assertTrue(self.tool.named_licence(term, names, exceptions))
+        # An accepted Debian release reads the catalogue without the schema 4 rows.
+        legacy, _ = self.tool.licence_names(ROOT)
+        for name in ("LicenseRef-tz", "WTFPL", "NCSA", "OFL-1.1-no-RFN"):
+            self.assertIn(name.lower(), names)
+            self.assertNotIn(name.lower(), legacy)
+
 
 class Publish(ReleaseCase):
     def test_a_release_is_published_and_verifies(self) -> None:

@@ -6512,14 +6512,14 @@ class Licences(unittest.TestCase):
             ("GPL-3.0-or-later", self.UNSIGNED + spdx("GPL-3.0-or-later"), "GPL-3.0-or-later"),
             ("MIT", holder, "MIT"),
             ("MIT", holder + spdx("MIT"), "MIT"),
-            ("MIT; ISC", holder, "ISC; MIT"),
-            ("ISC; ISC; MIT", holder, "ISC; MIT"),
+            ("MIT; ISC", holder + holder, "ISC; MIT"),
+            ("ISC; ISC; MIT", holder + holder, "ISC; MIT"),
             (
                 "GPL-2.0-or-later or MIT",
                 holder + spdx("GPL-2.0-or-later"),
                 "GPL-2.0-or-later OR MIT",
             ),
-            ("(MIT OR ISC) and Zlib", holder, "(MIT OR ISC) AND Zlib"),
+            ("(MIT OR ISC) and Zlib", holder + holder, "(MIT OR ISC) AND Zlib"),
             (
                 "GPL-2.0-only WITH GCC-exception-3.1",
                 spdx("GPL-2.0-only") + exceptions("GCC-exception-3.1"),
@@ -6542,8 +6542,10 @@ class Licences(unittest.TestCase):
             # Any other licence stands on its own SPDX text, never on a package file.
             ("GPL-3.0-or-later", holder, ""),
             ("GPL-3.0-or-later", spdx("GPL-2.0-or-later"), ""),
-            ("GPL-2.0-or-later OR MIT", holder, ""),
-            ("GPL-2.0-or-later OR MIT", spdx("GPL-2.0-or-later"), ""),
+            ("GPL-2.0-or-later AND MIT", holder, ""),
+            ("GPL-2.0-or-later AND MIT", spdx("GPL-2.0-or-later"), ""),
+            ("GPL-2.0-or-later OR MIT", "", ""),
+            ("GPL-2.0-or-later OR MIT", spdx("ISC"), ""),
             # An exception stands on its own SPDX exception text.
             ("GPL-2.0-only WITH GCC-exception-3.1", spdx("GPL-2.0-only"), ""),
             ("GPL-2.0-only WITH GCC-exception-3.1", exceptions("GCC-exception-3.1"), ""),
@@ -6583,21 +6585,204 @@ class Licences(unittest.TestCase):
             licences.licence_names(b"Declared licence: MIT\xff\n== package file x ==\n"), ""
         )
 
-    def test_a_copyright_statement_is_a_notice_with_the_word_a_symbol_or_the_sign(self) -> None:
+    def test_a_copyright_statement_names_a_holder_by_the_word_a_symbol_or_the_sign(self) -> None:
         for statement in (
             "Copyright 2024 A",
-            "COPYRIGHT A",
+            "Copyright (c) The Holder",
+            "Copyright by The Holder",
+            "COPYRIGHT 1999-2004 A",
             "(C) 2024 A",
-            "(c) A",
             "\u00a9 2024 A",
+            "\u00a9 The Holder",
         ):
             with self.subTest(statement=statement):
                 notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
                 self.assertEqual(licences.licence_names(notice.encode()), "ISC")
-        for statement in ("The terms follow.", "Permission is granted", "c) is not a symbol"):
+        for statement in (
+            "The terms follow.",
+            "Permission is granted",
+            "c) is not a symbol",
+            # The wording of a template names no holder.
+            "The above copyright notice and this permission notice shall be included",
+            "IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE",
+            "Copyright Notice",
+            "Copyright [yyyy] [name of copyright owner]",
+            "Copyright (c) <year> <owner>",
+            "(c) Neither the name of the organisation",
+            "(c) A",
+            "COPYRIGHT A",
+        ):
             with self.subTest(statement=statement):
                 notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
                 self.assertEqual(licences.licence_names(notice.encode()), "")
+
+    TEMPLATE = (
+        "== package file usr/share/licenses/x/LICENSE ==\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy\n"
+        "The above copyright notice and this permission notice shall be included\n"
+        "IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE\n"
+    )
+    PLACEHOLDER = (
+        "== package file usr/share/licenses/x/LICENSE ==\n"
+        "Licensed under the Apache License, Version 2.0\n"
+        "Copyright [yyyy] [name of copyright owner]\n"
+    )
+
+    def test_the_wording_of_a_licence_template_is_no_copyright_statement(self) -> None:
+        # The first fault: a template that names no holder counted as one, so a bare MIT file and an
+        # Apache notice with its placeholder settled a package (and, once OFL-1.1-no-RFN is reviewed, noto-fonts).
+        spdx = self.spdx
+        for declared, rest in (
+            ("MIT", self.TEMPLATE),
+            ("BSD-3-Clause", self.TEMPLATE),
+            ("OFL-1.1-no-RFN", self.PLACEHOLDER + spdx("OFL-1.1-no-RFN")),
+        ):
+            with self.subTest(declared=declared):
+                names, missing = licences.declared_evidence(
+                    f"Declared licence: {declared}\n{rest}".encode()
+                )
+                self.assertEqual(names, declared)
+                self.assertEqual([m.split(":")[0] for m in missing], [declared])
+        self.assertEqual(
+            licences.licence_names(f"Declared licence: OFL-1.1-no-RFN\n{self.HOLDER}".encode()),
+            "OFL-1.1-no-RFN",
+        )
+        self.assertEqual(
+            licences.licence_names(
+                f"Declared licence: MIT\n{self.TEMPLATE}Copyright (c) 2024 The Holder\n".encode()
+            ),
+            "MIT",
+        )
+
+    def test_each_licence_that_needs_a_holder_has_a_licence_file_of_its_own(self) -> None:
+        # The second fault: one file with a copyright statement settled every such licence of a package, so
+        # libtirpc's SISSL and poppler's MIT stood on a BSD file and the GNU texts.
+        holder = self.HOLDER
+        second = holder.replace(
+            "usr/share/licenses/x/COPYING", "usr/share/licenses/x/LICENSE.second"
+        )
+        gnu = (
+            "== package file usr/share/licenses/x/COPYING3 ==\n"
+            "                    GNU GENERAL PUBLIC LICENSE\n"
+            "                       Version 3, 29 June 2007\n"
+            "Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n"
+        )
+        for declared, rest, expected in (
+            ("BSD-3-Clause; SISSL", holder, ""),
+            ("BSD-3-Clause; SISSL", holder + second, "BSD-3-Clause; SISSL"),
+            ("MIT; MIT-open-group; X11", holder + second, ""),
+            ("MIT AND ISC", holder, ""),
+            ("MIT OR ISC", holder, "MIT OR ISC"),
+            (
+                "MIT; GPL-3.0-or-later",
+                holder + self.spdx("GPL-3.0-or-later"),
+                "GPL-3.0-or-later; MIT",
+            ),
+            ("MIT; GPL-3.0-or-later", gnu + self.spdx("GPL-3.0-or-later"), ""),
+            ("MIT", gnu, ""),
+            ("MIT", gnu + holder, "MIT"),
+        ):
+            with self.subTest(declared=declared, files=rest.count("== package file")):
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: {declared}\n{rest}".encode()),
+                    expected,
+                )
+        names, missing = licences.declared_evidence(
+            f"Declared licence: MIT AND ISC\n{holder}".encode()
+        )
+        self.assertEqual(
+            missing,
+            [
+                "ISC, MIT: 2 licences need a licence file of their own with a copyright statement,"
+                " the package has 1"
+            ],
+        )
+
+    def test_the_exception_of_a_parenthesised_term_is_read_by_name(self) -> None:
+        # The third fault: the closing parenthesis was taken for part of the exception's name, so the
+        # exception text was never fetched and the package never settled.
+        self.assertEqual(
+            licences.exception_names("(GPL-2.0-only WITH GCC-exception-3.1)"), ["GCC-exception-3.1"]
+        )
+        self.assertEqual(
+            licences.exception_names("(A WITH X-1.0) AND (B WITH Y+)) OR C WITH Z"),
+            ["X-1.0", "Y+", "Z"],
+        )
+        self.assertEqual(licences.exception_names("MIT"), [])
+        write(self.root / "usr/share/licenses/spdx/GPL-2.0-only.txt", "GPL-2.0 text\n")
+        write(
+            self.root / "usr/share/licenses/spdx/exceptions/GCC-exception-3.1.txt",
+            "exception text\n",
+        )
+        write_package(
+            self.root, "wrapped", "1-1", [], licences=("(GPL-2.0-only WITH GCC-exception-3.1)",)
+        )
+        notice = licences.package_notice(self.root, self.package("wrapped"))
+        self.assertIn(b"== SPDX exception text GCC-exception-3.1 ==\nexception text\n", notice)
+        self.assertEqual(licences.licence_names(notice), "(GPL-2.0-only WITH GCC-exception-3.1)")
+
+    def test_an_exception_may_be_the_text_of_a_licence_file_of_the_package(self) -> None:
+        # The fourth fault, in two parts. The runtime exception of the GCC libraries, the LLVM exceptions, PCRE2's
+        # and Qt's travel as licence files of the package and not as SPDX exception texts.
+        spdx = self.spdx
+        gcc = (
+            "== package file usr/share/licenses/libgcc/RUNTIME.LIBRARY.EXCEPTION ==\n"
+            "GCC RUNTIME LIBRARY EXCEPTION\n\nVersion 3.1, 31 March 2009\n"
+        )
+        llvm = (
+            "== package file usr/share/licenses/llvm/LICENSE ==\n"
+            "---- LLVM Exceptions to the Apache 2.0 License ----\n"
+        )
+        for declared, rest, expected in (
+            (
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+                gcc + spdx("GPL-3.0-or-later"),
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+            ),
+            (
+                "Apache-2.0 WITH LLVM-exception",
+                llvm + spdx("Apache-2.0"),
+                "Apache-2.0 WITH LLVM-exception",
+            ),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", spdx("GPL-3.0-or-later"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", llvm + spdx("GPL-3.0-or-later"), ""),
+            ("Apache-2.0 WITH LLVM-exception", gcc + spdx("Apache-2.0"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", gcc, ""),
+            ("GPL-2.0-only WITH Libtool-exception", spdx("GPL-2.0-only"), ""),
+        ):
+            with self.subTest(declared=declared, rest=rest[:40]):
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: {declared}\n{rest}".encode()),
+                    expected,
+                )
+
+    def test_one_operand_of_an_or_is_enough_and_every_operand_of_an_and_is_needed(self) -> None:
+        # The other part of the fourth fault: the evidence of every operand was wanted under an OR, so a
+        # package that offers a licence it carries the text of waited for the text of the other.
+        spdx, holder = self.spdx, self.HOLDER
+        for declared, rest, expected in (
+            (
+                "CC-BY-SA-3.0 OR LGPL-3.0-only",
+                spdx("LGPL-3.0-only"),
+                "CC-BY-SA-3.0 OR LGPL-3.0-only",
+            ),
+            (
+                "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception",
+                spdx("CC0-1.0"),
+                "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception",
+            ),
+            ("MIT OR ISC AND Zlib", holder, "MIT OR ISC AND Zlib"),
+            ("(MIT OR ISC) AND Zlib", holder, ""),
+            ("MIT AND (ISC OR Zlib)", holder + holder, "MIT AND (ISC OR Zlib)"),
+            ("CC-BY-SA-3.0 AND LGPL-3.0-only", spdx("LGPL-3.0-only"), ""),
+            ("CC-BY-SA-3.0 OR LGPL-3.0-only", "", ""),
+            ("LGPL-3.0-only; CC-BY-SA-3.0 OR LGPL-2.1-only", spdx("LGPL-3.0-only"), ""),
+        ):
+            with self.subTest(declared=declared):
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: {declared}\n{rest}".encode()),
+                    expected,
+                )
 
     def test_a_package_that_lacks_evidence_says_what_is_missing(self) -> None:
         holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions
@@ -7307,10 +7492,16 @@ class Licences(unittest.TestCase):
                 rows, _ = licences.inventory(self.root, self.packages, reviewed)
                 self.assertEqual(licences.pending_names(rows), ["gap", "licenses"])
 
-    def test_the_declared_terms_win_over_a_review_of_the_same_package(self) -> None:
+    def test_a_review_outranks_the_declared_terms_of_the_same_notice(self) -> None:
+        # A person who read the notice knows what the declaration omits or states wrongly; the row is bound
+        # to the notice that was read.
         licences.add_graphics_notices(self.receipt, self.sources)
         bash = hashlib.sha256(licences.package_notice(self.root, self.package("bash"))).hexdigest()
-        rows, _ = licences.inventory(self.root, self.packages, {("bash", bash): "MIT"})
+        rows, _ = licences.inventory(
+            self.root, self.packages, {("bash", bash): "GPL-3.0-or-later; MIT"}
+        )
+        self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "GPL-3.0-or-later; MIT")
+        rows, _ = licences.inventory(self.root, self.packages, {("bash", "0" * 64): "MIT"})
         self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "GPL-3.0-or-later")
 
     def test_the_package_inventory_is_written_sorted_from_the_database(self) -> None:

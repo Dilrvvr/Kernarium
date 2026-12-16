@@ -71,11 +71,27 @@ HPND-sell-variant ICU IJG ISC LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL
 LGPL-3.0-or-later libpng-2.0 libtiff MIT MIT-0 MIT-CMU MIT-open-group MPL-1.1 MPL-2.0 NAIST-2003 NTP OFL-1.1
 OLDAP-2.8 OpenSSL PSF-2.0 SGI-B-2.0 SISSL Sleepycat SMLNJ TCL Unicode-DFS-2016 Unicode-3.0 Unlicense X11
 X11-distribute-modifications-variant Zlib ZPL-2.1
+Adobe-Display-PostScript BSD-2-Clause-first-lines BSD-2-Clause-Views Beerware Bitstream-Vera
+Brian-Gladman-2-Clause CC-PDDC CFITSIO DEC-3-Clause HPND-DEC HPND-UC HPND-export-US
+HPND-export-US-acknowledgement HPND-export-US-modify HPND-sell-MIT-disclaimer-xserver NCSA OFL-1.1-RFN
+OFL-1.1-no-RFN OpenVision RSA-MD Spencer-86 TU-Berlin-2.0 bzip2-1.0.6 lsof
 """.split())
+# Reviewed identifiers that a package's declaration does not settle by itself, so that an unreviewed package
+# that declares one stays pending: only a row of the reviewed table may name them.
+REVIEWED_ONLY_NAMES = frozenset({"WTFPL"})
 CANONICAL_EXCEPTIONS = frozenset("""
 Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
-GCC-exception-3.1 LLVM-exception Linux-syscall-note PCRE2-exception
+GCC-exception-3.1 LLVM-exception Libtool-exception Linux-syscall-note PCRE2-exception Qt-GPL-exception-1.0
 """.split())
+# The text of an exception that a package installs among its own licence files, by a line that only that text
+# carries; the other exceptions are read from the SPDX exception text of the notice.
+EXCEPTION_TEXTS = {
+    "GCC-exception-3.1": re.compile(r"GCC RUNTIME LIBRARY EXCEPTION\s+Version 3\.1", re.IGNORECASE),
+    "LLVM-exception": re.compile(r"LLVM Exceptions to the Apache 2\.0 License", re.IGNORECASE),
+    "PCRE2-exception": re.compile(r"The second condition in the BSD licen[cs]e \(covering binary redistributions\)"
+                                  r"\s+does not apply all the way down a chain of software", re.IGNORECASE),
+    "Qt-GPL-exception-1.0": re.compile(r"The Qt Company GPL Exception 1\.0", re.IGNORECASE),
+}
 # The vocabulary of the earlier Debian images' notices. A machine-readable Debian copyright is read with it,
 # so a row of an accepted release keeps the terms it was accepted with when the Arch vocabulary grows.
 DEBIAN_NAMES = frozenset("""
@@ -103,11 +119,22 @@ CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0 CC-BY-SA-4.0 curl FSFAP FSFULLR FTL HPND HPND-d
 HPND-sell-variant ICU IJG ISC libpng-2.0 libtiff MIT MIT-0 MIT-CMU MIT-open-group NAIST-2003 NTP OFL-1.1
 OLDAP-2.8 OpenSSL PSF-2.0 SGI-B-2.0 SISSL Sleepycat SMLNJ TCL Unicode-3.0 Unicode-DFS-2016 X11
 X11-distribute-modifications-variant Zlib ZPL-2.1
+Adobe-Display-PostScript BSD-2-Clause-first-lines BSD-2-Clause-Views Beerware Bitstream-Vera
+Brian-Gladman-2-Clause CFITSIO DEC-3-Clause HPND-DEC HPND-UC HPND-export-US
+HPND-export-US-acknowledgement HPND-export-US-modify HPND-sell-MIT-disclaimer-xserver NCSA OFL-1.1-RFN
+OFL-1.1-no-RFN OpenVision RSA-MD Spencer-86 TU-Berlin-2.0 bzip2-1.0.6 lsof
 """.split())
-COPYRIGHT_STATEMENT = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
-# The licence of a package whose declaration is not made of reviewed identifiers, read by a person from the
-# notice itself: each row names the package, the digest of the notice that was read and the terms it states.
-# A package whose notice changes has another digest and is pending again until it is read again.
+COPYRIGHT_MARK = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
+COPYRIGHT_YEAR = re.compile(r"(?:19|20)\d\d\b")
+# What follows the word in a licence template: "the above copyright notice", "COPYRIGHT HOLDERS".
+COPYRIGHT_TEMPLATE = re.compile(r"(?:notice|holders?|owners?|statement|laws?|licen[cs]es?|act)\b", re.IGNORECASE)
+# The text of a GNU licence names the Free Software Foundation, the holder of the text and not of the package.
+GNU_LICENCE_TEXT = re.compile(r"GNU\s+(?:(?:LESSER|LIBRARY|AFFERO)\s+)?GENERAL\s+PUBLIC\s+LICENSE|"
+                              r"GNU\s+FREE\s+DOCUMENTATION\s+LICENSE", re.IGNORECASE)
+# The licence of a package as a person read it from the notice itself: each row names the package, the digest
+# of the notice that was read and the terms it states, and outranks the declaration (a package whose
+# declaration is no reviewed identifier, or states less than its notice does). A package whose notice changes
+# has another digest and is pending again until it is read again.
 REVIEWED = Path(__file__).resolve().parent / "metadata/reviewed-licences.tsv"
 REVIEWED_HEADER = "package\tnotice_sha256\tlicences"
 
@@ -299,14 +326,96 @@ def notice_pieces(text: str) -> list[tuple[str, str, str]]:
     return [(kind, label, "\n".join(body)) for kind, label, body in pieces]
 
 
+def has_copyright_statement(text: str) -> bool:
+    """Whether the text states a holder's copyright: the word, the symbol or the sign, then a year or a name.
+
+    The wording of a licence template names no holder ("the above copyright notice", "COPYRIGHT HOLDERS",
+    "Copyright [yyyy] [name of copyright owner]", "(c) Neither the name of"), and `(c)` alone needs a year.
+    """
+    for line in text.splitlines():
+        for mark in COPYRIGHT_MARK.finditer(line):
+            rest = re.sub(r"^[\s,:]*(?:\(c\)|\u00a9)?[\s,:]*(?:by\b[\s,:]*)?", "", line[mark.end():],
+                          flags=re.IGNORECASE)
+            if COPYRIGHT_YEAR.match(rest):
+                return True
+            if (mark.group() != "(c)" and re.match(r"[A-Z][a-z]", rest)
+                    and not COPYRIGHT_TEMPLATE.match(rest)):
+                return True
+    return False
+
+
+def expression_tree(expression: str) -> tuple:
+    """A canonical SPDX expression as a tree of ("and" | "or", operands) and ("name", licence, exception)."""
+    tokens = re.findall(r"[()]|[^\s()]+", expression)
+    position = 0
+
+    def peek() -> str:
+        return tokens[position].upper() if position < len(tokens) else ""
+
+    def take() -> str:
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def operands(operator: str, parse) -> tuple:
+        found = [parse()]
+        while peek() == operator.upper():
+            take()
+            found.append(parse())
+        return found[0] if len(found) == 1 else (operator, found)
+
+    def atom() -> tuple:
+        if peek() == "(":
+            take()
+            inner = operands("or", conjunction)
+            take()
+            return inner
+        name = take()
+        if peek() == "WITH":
+            take()
+            return ("name", name, take())
+        return ("name", name, "")
+
+    def conjunction() -> tuple:
+        return operands("and", atom)
+
+    return operands("or", conjunction)
+
+
+MAX_ALTERNATIVES = 64
+
+
+def alternatives(tree: tuple) -> list[list[tuple[str, str]]]:
+    """The ways to satisfy an expression, each as the licences (with their exception) that all hold at once:
+    every operand of an AND, one operand of an OR."""
+    if tree[0] == "name":
+        return [[(tree[1], tree[2])]]
+    parts = [alternatives(operand) for operand in tree[1]]
+    if tree[0] == "or":
+        return [way for part in parts for way in part]
+    ways: list[list[tuple[str, str]]] = [[]]
+    for part in parts:
+        ways = [way + other for way in ways for other in part]
+        if len(ways) > MAX_ALTERNATIVES:
+            raise ValueError("too many alternatives")
+    return ways
+
+
+def exception_names(expression: str) -> list[str]:
+    """The exceptions of the WITH clauses of an expression, by name and not by what follows them."""
+    return re.findall(r"\bWITH\s+([A-Za-z0-9][A-Za-z0-9.+-]*)", expression)
+
+
 def declared_evidence(data: bytes) -> tuple[str, list[str]]:
     """The canonical terms an Arch notice declares and what it lacks of the evidence they stand on.
 
     A package's terms are recorded as reviewed SPDX terms only when nothing is missing: every term is a
     reviewed identifier; an identifier whose text is a template without a holder (ATTRIBUTION_NAMES) has a
-    licence file of the package that carries a copyright statement; any other identifier has its SPDX text in
-    the notice; and every exception of a WITH clause has its SPDX exception text. Otherwise the package is
-    pending, and the list says what to supply.
+    licence file of its own that carries a copyright statement, and the text of a GNU licence is no such file;
+    any other identifier has its SPDX text in the notice; and every exception of a WITH clause has its text,
+    as an SPDX exception text or as a licence file of the package (EXCEPTION_TEXTS). The declarations all
+    hold, and of the operands of an OR one has to be backed. Otherwise the package is pending, and the list
+    says what to supply.
     """
     try:
         text = data.decode("utf-8")
@@ -320,22 +429,39 @@ def declared_evidence(data: bytes) -> tuple[str, list[str]]:
         return "", [f"declared term is not a reviewed SPDX expression: {bad}"]
     pieces = notice_pieces(text)
     texts = {label for kind, label, _ in pieces if kind == "spdx"}
-    exceptions = {label for kind, label, _ in pieces if kind == "exception"}
     files = [body for kind, _, body in pieces if kind == "file"]
-    attributed = any(COPYRIGHT_STATEMENT.search(body) for body in files)
-    missing = set()
-    for element in elements:
-        for name in sorted(identifiers(element)):
-            if name in ATTRIBUTION_NAMES:
-                if not attributed:
-                    missing.add(f"{name}: no licence file of the package with a copyright statement"
-                                + ("" if files else " (the package installs no licence file)"))
-            elif name not in texts:
+    exceptions = {label for kind, label, _ in pieces if kind == "exception"}
+    exceptions |= {name for name, marker in EXCEPTION_TEXTS.items() if any(marker.search(body) for body in files)}
+    attributing = sum(1 for body in files
+                      if has_copyright_statement(body) and not GNU_LICENCE_TEXT.search(body[:400]))
+    try:
+        ways = [[]]
+        for name in names:
+            ways = [way + other for way in ways for other in alternatives(expression_tree(name))]
+            if len(ways) > MAX_ALTERNATIVES:
+                raise ValueError("too many alternatives")
+    except ValueError:
+        return "; ".join(sorted(set(names))), ["the declared terms have too many alternatives to check"]
+    best: list[str] | None = None
+    for way in ways:
+        missing = set()
+        attributed = sorted({name for name, _ in way if name in ATTRIBUTION_NAMES})
+        if len(attributed) > attributing:
+            suffix = "" if files else " (the package installs no licence file)"
+            if attributing:
+                missing.add(f"{', '.join(attributed)}: {len(attributed)} licences need a licence file "
+                            f"of their own with a copyright statement, the package has {attributing}")
+            else:
+                missing.update(f"{name}: no licence file of the package with a copyright statement{suffix}"
+                               for name in attributed)
+        for name, exception in way:
+            if name not in ATTRIBUTION_NAMES and name not in texts:
                 missing.add(f"{name}: no SPDX text in the image")
-        for exception in re.findall(r"\bWITH\s+(\S+)", element):
-            if exception not in exceptions:
+            if exception and exception not in exceptions:
                 missing.add(f"exception {exception}: no SPDX exception text in the image")
-    return "; ".join(sorted(set(names))), sorted(missing)
+        if best is None or (len(missing), sorted(missing)) < (len(best), best):
+            best = sorted(missing)
+    return "; ".join(sorted(set(names))), best or []
 
 
 def declared_names(data: bytes) -> str:
@@ -442,9 +568,8 @@ def package_notice(root: Path, package: Installed) -> bytes:
         for name in sorted(names):
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", name):
                 wanted[name] = f"{SPDX_DIRECTORY}/{name}.txt"
-        for exception in re.findall(r"\bWITH\s+(\S+)", element):
-            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", exception):
-                wanted[f"exception:{exception}"] = f"{SPDX_DIRECTORY}/exceptions/{exception}.txt"
+        for exception in exception_names(element):
+            wanted[f"exception:{exception}"] = f"{SPDX_DIRECTORY}/exceptions/{exception}.txt"
     for name, relative in sorted(wanted.items()):
         path = confined(root, relative, package.name)
         if path.is_file() and not path.is_symlink():
@@ -497,7 +622,8 @@ def reviewed_licences(path: Path | None = None) -> dict[tuple[str, str], str]:
         if steam_inputs.PACKAGE_NAME.fullmatch(package) is None or not re.fullmatch(r"[0-9a-f]{64}", checksum):
             raise ValueError(f"{where}: invalid package or notice digest")
         elements = terms.split("; ")
-        if (not all(element and canonical_expression(element, references=True) == element
+        if (not all(element and canonical_expression(element, CANONICAL_NAMES | REVIEWED_ONLY_NAMES,
+                                                     references=True) == element
                     for element in elements) or elements != sorted(set(elements))):
             raise ValueError(f"{where}: the terms are not sorted reviewed expressions")
         if (package, checksum) in rows:
@@ -525,7 +651,7 @@ def inventory(root: Path, packages_path: Path,
 
     for package in sorted(database, key=lambda item: (item.name, item.version, item.architecture)):
         data = package_notice(root, package)
-        terms = licence_names(data) or reviewed.get((package.name, digest(data)), "")
+        terms = reviewed.get((package.name, digest(data))) or licence_names(data)
         append(package.name, package.version, package.architecture, terms, data)
     for row in direct_rows(root):
         append(*row)

@@ -6,3 +6,77 @@
 # whose digest it names, so a package whose notice changes is pending again.
 # licences.py describes the rules for the terms.
 package	notice_sha256	licences
+alsa-topology-conf	5faf035f41f66f4932304ac63aa3b321b547a0f3ce464814ab7493d7560b123b	BSD-3-Clause
+bzip2	c5bfa31e50f2b3d96a6ef377b9c7487a107fff3e55a0a27427933182962a4041	bzip2-1.0.6
+cfitsio	4969de751e9fad6e5a8e9f3c2383a35c5e7fd283b0616e199250221ca0e3af90	CFITSIO
+gamescope	76cbc6995e714d94b2398f938f49564a3c1f1c5d50b04010b37fef51414fce23	BSD-2-Clause; BSD-3-Clause
+gcc-libs	7fdc369c22b70bfeafe5f8d047af334dc96d6690bb405f482d5afc5978a7da8d	GFDL-1.3-or-later; GPL-3.0-or-later WITH GCC-exception-3.1
+gnupg	e7dcd4f6d25f2b36f98c93aff55663c46abd9962da0c3c3672a38c18a71f2710	BSD-2-Clause-Views; BSD-3-Clause; CC0-1.0; GPL-2.0-or-later; GPL-3.0-or-later; LGPL-2.1-or-later; LGPL-3.0-or-later OR GPL-2.0-or-later; MIT; Spencer-86; Unicode-DFS-2016
+gsm	43dd671934dcb463542ec998847759f390ca29bea775012e040d6eb4e6ab3408	TU-Berlin-2.0
+hidapi	33da9577a375738a28d66f837ed8de4946831418decb22a39d835cbf64afe1c7	GPL-3.0-only OR BSD-3-Clause OR LicenseRef-hidapi-orig
+iana-etc	a931fbe9f948aa67542048e5035b36085794a45676112f3caf5da69c65650d83	LicenseRef-iana-etc-no-copyright
+icu	12b227525cb9601ed3fd71ef150b5f1765c27cbade9e3bb41b389f973bc0b50e	BSD-2-Clause; BSD-3-Clause; GPL-2.0-or-later WITH Autoconf-exception-2.0; GPL-3.0-or-later WITH Autoconf-exception-3.0; HPND; ICU; LicenseRef-PublicDomain; MIT; NAIST-2003; Unicode-3.0
+krb5	1dbe6ae138d8a6daba909f729408f328442d9d06e6bc3d51a36178c8797e529a	BSD-2-Clause; BSD-2-Clause OR GPL-2.0-or-later; BSD-2-Clause-first-lines; BSD-3-Clause; BSD-4-Clause; BSD-4-Clause-UC; Brian-Gladman-2-Clause; CC-BY-SA-3.0; FSFAP; HPND; HPND-export-US; HPND-export-US-acknowledgement; HPND-export-US-modify; ISC; LicenseRef-krb5-NRL-CCS; LicenseRef-krb5-UMich-CITI; MIT; MIT-CMU; OLDAP-2.8; OpenVision; RSA-MD
+l-smash	2bfae9fc226b8faf9d75595cf045537ef7c8e58e0783ed8d1386844a78fc93a7	ISC
+leancrypto	c97cf987e47185ffdd1f1d19c5a73aad603d80822e1f65a437c13c581e0b92ff	Apache-2.0; BSD-3-Clause OR GPL-2.0-only; CC0-1.0; GPL-2.0-only WITH Linux-syscall-note; GPL-2.0-or-later OR BSD-3-Clause; ISC; LicenseRef-PublicDomain; LicenseRef-leancrypto-gpl3-unspecified; LicenseRef-leancrypto-nordic-bsd2; MIT; Unlicense
+libass	56e9c81fdba9369b8c76aebc3cf1edb120b65269d61923affeffa88b4e8c5d19	ISC
+libassuan	bd117dce10f59cfb3363209537412c8d01760a6be4d739990476e2077065a2a0	FSFULLR; GPL-2.0-or-later; LGPL-2.1-or-later
+libavif	05e48e2c7aeed495327f8ced4c13e864183ee246fa11258bbe7cc23c214c801f	Apache-2.0; BSD-2-Clause; BSD-3-Clause; IJG
+libbsd	4e412d2efaa9f792d96b4eda8876b3a63f8b6e30925bb85e002739a592c7d53d	BSD-2-Clause; BSD-3-Clause; Beerware; ISC; LicenseRef-BSD-5-clause-Peter-Wemm; LicenseRef-PublicDomain; MIT
+libcups	3f1a407d6f9f74e536daac361977e88e38beb66bfefb84656da384dc2339fb61	Apache-2.0 WITH LLVM-exception; BSD-2-Clause; BSD-3-Clause; Zlib
+libdmtx	421dbf93672cdba78621d1c8d69d8b0cf5d88412ad39e85d94858d12c6577224	BSD-2-Clause-Views OR LicenseRef-libdmtx-alternate
+libglvnd	96899ec6cb48a59c69dc3fc31b1e96913761fe8086afbec41a494b555b6fa5e9	LicenseRef-libglvnd
+libldap	5e25828444ea93de5878b5a4e9be342abbe9d6803fedd48c93a770ebb58966f2	OLDAP-2.8
+libmd	dd6cfde765e3df73a7c614446f076d63d0073ffb6bd690fc33a894536a55fa19	BSD-2-Clause; BSD-3-Clause; Beerware; ISC; LicenseRef-PublicDomain
+libmodplug	fd456b99087449c3c2dca993eace8af7b577e03d07f41968c8f63f7114899821	LicenseRef-PublicDomain
+libogg	186af227a6c4cefc18e01ee9223eef50fe38fc82f2f677ce1cc07c62615832ca	BSD-3-Clause
+libpciaccess	3112712e619f7faf32b244065d83327881cb8b7754c1eda629a06b0714240a41	ISC; MIT; X11
+libsamplerate	2647736c18b7be07fa222f7ce0f775635d5b1b29fd69ae27a073aaa84a64842f	BSD-2-Clause
+libsodium	638d08d334ac26fbb99f5ff0e31f94ff4cb580719fdcaebe911b400e19fe1bb2	ISC
+libsoxr	ff0f18e268087bfadc1e54406ad9b03b95c2ba47a8cab745ecff0b7c04f5646e	LGPL-2.1-or-later; LicenseRef-soxr-examples-exception
+libtool	564fd6fdfc98cd0ee527a1801d21df793dace64b8506e4fa4ad27b5208a94604	LGPL-2.0-or-later WITH Libtool-exception
+libunibreak	9031f5a112217a82038f4de5d060e17d1aed19204aeee4c26f17f6a8f68037a3	Zlib
+libvpx	41f8c3945e5de09ab58313763b1f930f2d7b40b243896f5fd806e4dfa7dbc332	BSD-3-Clause
+libxext	ce4647a94d811c5739bd30196a6f1cc8481727948ca08a9731543f027d8f05f0	HPND; HPND-doc; HPND-doc-sell; HPND-sell-variant; ISC; MIT; MIT-open-group; SMLNJ; X11
+libxkbfile	d5903a1ff3840e3347f87416cb3b09facd823a9da2a8706ace9a6ddd1e2faa9d	HPND; MIT-open-group; SMLNJ
+libyuv	5ab1230cee538f0be2c1c18e123aebeee408d3c43c1254494c576ece86911e93	BSD-3-Clause
+libzip	00e44069bf5b1ecb4442105c8f4b29e68b3301da5bd8dea7d7a610ab30a30f0e	BSD-3-Clause
+licenses	b1ca0ce2c6ea17bf8b42409fd7039de1a3df0bdb4724bd0c1102d268da8cb375	LicenseRef-Arch-licenses-collection
+llvm-libs	3d2e06320074ff6f83172688a2f71182d9f15e814a2d944ecc61662939c1ec9c	Apache-2.0 WITH LLVM-exception; NCSA
+lmdb	7bc8dd7c49daf95944484859022c53159c94659b12361fbb1e9866ab412754ba	OLDAP-2.8
+lsof	18ddff82fcb7e807179ee9b2f3a8056dc1cf20aa9184b0b441fa6f403711c850	lsof
+pcre	146c8f3295c2e5767bc95fde4c85f2d0c07af03a2ee27cf94b0fbb2d90b096b7	BSD-3-Clause
+pcre2	841d542d23a02a942c68948ab959095210e76346da9cb58d52525005fd0cb33d	BSD-2-Clause; BSD-3-Clause WITH PCRE2-exception
+popt	88f9e339fee4e02ac91eb99c9f41315d795e01aef26145bfe25568e713cac3bb	MIT
+python	dd2e546244e6673e3d9876cdda591512455992e61c4e34092115e911a943a354	PSF-2.0
+qt6-5compat	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-base	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-declarative	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-location	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-multimedia	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-multimedia-ffmpeg	59c32e9eb5fee10cb64f859b1ffbce0e5cda6ff4be988a6b8ae28def88dcecdb	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-positioning	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-shadertools	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-speech	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-svg	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-tools	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-translations	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-virtualkeyboard	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-wayland	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+qt6-websockets	4d31902ea3312f9a0d5ea61de6d259bc2d4eb13268b2f324ea7682b4eb701359	(GPL-3.0-only WITH Qt-GPL-exception-1.0) OR LGPL-3.0-only OR LicenseRef-Qt-Commercial
+speex	9a38b9998aebf54f575349d630d1be18e304fe5d20d60902b6bd4cbcbf0a7690	BSD-3-Clause
+speexdsp	3955c8d016fbb0ce07ac21d4b15a41c7069d3c648d9b8237311ac5ce78565211	BSD-3-Clause
+sqlite	63e50412f8a3b21e54e53a4b47ea907ece946773fd0ccafe9f4802e1e7b076eb	LicenseRef-Sqlite
+sudo	efc207f227a7b6743c3b7ebac80f5edd6045252b0e35843b61715adcd06c535d	BSD-2-Clause; BSD-3-Clause; ISC; LicenseRef-sudo-redblack; Zlib
+ttf-dejavu	ef2ed90a3e1912fca2ac40bd2bac7ac020d32b92f73869f91757387f619b57f9	Bitstream-Vera; LicenseRef-AMSFonts-2.2; LicenseRef-Arev-Fonts; LicenseRef-PublicDomain
+ttf-hack	849634f7560640de9490feb5990f80f8358d2a44e6643d86ae90f7b0b65066ef	Bitstream-Vera; LicenseRef-PublicDomain; MIT
+tzdata	fa5fd45ae64398b564062f89105b36eb574d552ca3cfd44b8e82525615c3e8ff	LicenseRef-tz
+util-linux	665ddd3e7d6f5b5ae54f5ea7e6e31bf2532c715773c8a4fc341003042f559e88	BSD-2-Clause; BSD-3-Clause; BSD-4-Clause-UC; GPL-2.0-only; GPL-2.0-or-later; GPL-3.0-or-later; ISC; LGPL-2.1-or-later; LicenseRef-PublicDomain
+util-linux-libs	14e9cd1d23106f4ced326c07793ca1aa36421a577d2863ff45920ebd623bfca2	BSD-2-Clause; BSD-3-Clause; BSD-4-Clause-UC; GPL-2.0-only; GPL-2.0-or-later; GPL-3.0-or-later; ISC; LGPL-2.1-or-later; LicenseRef-PublicDomain
+xkeyboard-config	e955ef9df4fb44d59477db2327140981542f54e4b16d1ef589dbe19d080c2305	HPND; HPND-sell-variant; LicenseRef-xkeyboard-config-Soos; LicenseRef-xkeyboard-config-Zinoviev-variant; MIT; MIT-open-group; X11
+xorg-fonts-encodings	c38739b3102863fb787da1eb2d5364ef32cc37364b06fcc039aa306d8c9d132f	LicenseRef-PublicDomain
+xorg-server-common	0403ca4614b276d397c386eb1ffbbb1949634919f0460783f55c9e94c62ddb22	Adobe-Display-PostScript; BSD-3-Clause; DEC-3-Clause; HPND; HPND-UC; HPND-sell-MIT-disclaimer-xserver; HPND-sell-variant; ICU; ISC; MIT; MIT-open-group; NTP; SGI-B-2.0; SMLNJ; X11; X11-distribute-modifications-variant
+xorg-xkbcomp	73a50cd63a0c1cba088d7c2382861310c2fe34ea02d9b92aee48d1bb276f735f	HPND; HPND-DEC; MIT-open-group; SMLNJ
+xorg-xwayland	c5220daa727d0ff46c27e4f598832b520fdb0c89ed5f647b1fb6e71f0dedfa3e	Adobe-Display-PostScript; BSD-3-Clause; DEC-3-Clause; HPND; HPND-UC; HPND-sell-MIT-disclaimer-xserver; HPND-sell-variant; ICU; ISC; MIT; MIT-open-group; NTP; SGI-B-2.0; SMLNJ; X11; X11-distribute-modifications-variant
+xz	e6ad7cbb3a6af93ada99b53217b069faf8ba13ec7f85d5be74aaa1a1dde98158	0BSD; GPL-2.0-or-later; LGPL-2.1-or-later; LicenseRef-PublicDomain
+zimg	ed58ace6e12fa20f712e051c8c209bb536506a39f797a5930c6e68d57c4941a4	WTFPL
