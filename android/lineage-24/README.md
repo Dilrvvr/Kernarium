@@ -200,7 +200,10 @@ Android renders at the mode rate and steps down per content or thermal cap.
 `ro.surface_flinger.has_wide_color_display`. The composer then lists only the
 colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
-space and HDR metadata to the host. Without the argument, colour handling is
+space and HDR metadata to the host. On a display whose primary plane lists
+`ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
+test launcher), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+in the active mode's dataspace. Without the argument, colour handling is
 stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
 (`tests/integration/android/run_android_colour_policy.py`), the application
