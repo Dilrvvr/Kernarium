@@ -2044,9 +2044,9 @@ final class AppModel {
             // The consent goes first, on disk and then in memory, before any data does: an erase that fails
             // after its data went leaves a guest whose switch is Off, which nothing can write back On.
             try await driver.withdrawFaceIDConsent()
-            // Not through `guest`, which would schedule a save of it after the files are gone.
+            // Not through `guest`, which would schedule a save of it after the files are gone; the lifecycle's
+            // observer publishes the switch from the guest's choice.
             self.lifecycle.guest?.faceID = false
-            self.faceID.on = false
             self.eraseUnfinished = true
             try await driver.erase(progress: progress)
             self.eraseUnfinished = false

@@ -590,6 +590,18 @@ struct FaceIDLinkSyncTests {
         #expect(rig.asker.asked == 0)
     }
 
+    @Test func theLowSpaceScreenIsACoverToo() async throws {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.bringUp()
+        rig.model.spacePause = SpacePause(freeBytes: 0, stage: .pausing)
+        #expect(rig.model.guestHasKeys && !rig.model.guestPictureUncovered)
+        rig.enrol()
+        #expect(rig.model.faceID.request == nil)
+        #expect(rig.link.lastOutcome == .unavailable)
+        #expect(rig.asker.asked == 0)
+    }
+
     @Test func aWindowThatIsNotKeyOrASceneThatIsNotActiveIsNoPlaceToAct() async throws {
         let rig = Rig()
         defer { rig.finish() }
