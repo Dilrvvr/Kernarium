@@ -381,7 +381,8 @@ show the end screen and require reopening the app.
 - **Recovery and time zone.** Seeing `init: starting service 'recovery'` on the
   console switches the session into recovery mode (`ConsoleScanner`). In
   Recovery the open side keys are one column of Power, Up, Down and Settings
-  (the closed keys' width, no Back or Home), and Settings offers a Recovery
+  (the closed keys' width, no Back or Home; the key bar holds the same four),
+  and Settings offers a Recovery
   section (Reboot to Android and Reboot to Recovery, then Power off and Force
   stop), each confirmed in an alert and run one at a time, statistics without
   the frame rate, ADB over network and Save recovery log. Save recovery log
@@ -501,6 +502,27 @@ show the end screen and require reopening the app.
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
   steps, and Native (`ResolutionChoices`, `DisplayOptions`); native host
   allocations share the iOS process memory limit.
+- **Key bar.** While VoiceOver runs, a row of keys under Android's screen
+  replaces the side keys: Back, Home, Overview, Volume, Settings and Power
+  (Recovery: Power, Up, Down and Settings), 56 pt tall, 68 pt on iPad. A
+  folding display keeps its side keys. Android's screen gives way by the bar's
+  room (`KeyBar`, `SideKeysBar`); a run that began without VoiceOver gives up
+  the room when VoiceOver first runs in it, and keeps it, through Android's own
+  restart too, until the run ends (`KeyBarRun`). The screen shrinks once; under
+  Extend to bottom and Whole screen the shape with the bar is one more exchange
+  with the helper, and when that fails the fallback above applies and the screen
+  takes a second size. Volume is one adjustable key that steps Android's media volume through
+  the guest's shell one command at a time and says the level Android reports;
+  a swipe that Android does not carry out is reported once, never lost in
+  silence (`KeyBarVolume`). Without VoiceOver a slide up or down on it presses the key
+  device's volume key, a step for each stretch of the slide, and Android shows
+  its own volume panel (`KeyBarSlide`). Overview reaches Android through the
+  shell until the system image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`).
+  When the bar first shows after a boot, one shell exchange records the attempt
+  in a setting of Android's own and then switches Android to gesture navigation.
+  It switches once: it acts only on answers it understood, only a refusal is
+  tried again, and whatever a person picks in Android's settings afterwards
+  stays. The host stores and restores nothing (`KeyBarNavigation`).
 - **JIT and AOT.** On iPhone/iPad (never Simulator, Mac, or Vision Pro), Home's
   JIT status (absent from the AltStore configuration) prepares executable memory
   when StikDebug attaches (or via

@@ -110,18 +110,21 @@ inline constexpr std::uint16_t keyPower = 116;
  * to BACK and HOME, and a host forwards as a phone's Back and Home keys. */
 inline constexpr std::uint16_t keyBack = 158;
 inline constexpr std::uint16_t keyHomepage = 172;
+/* Linux's KEY_APPSELECT, which a host forwards as Overview. Android takes it
+ * as APP_SWITCH where the key layout of this device maps it. */
+inline constexpr std::uint16_t keyAppSelect = 580;
 /* The keyboard advertises the contiguous codes 1..keyboardKeyMaximum, then
- * Back and Homepage. A guest's input core delivers only advertised keys, so
- * the codes in between and above stay unadvertised, and a Linux guest sees two
- * more keys than before and nothing else. */
+ * Back, Homepage and AppSelect. A guest's input core delivers only advertised
+ * keys, so the codes in between and above stay unadvertised, and a Linux guest
+ * sees three more keys than before and nothing else. */
 inline constexpr std::uint16_t keyboardKeyMaximum = 0x7f;
-inline constexpr std::uint16_t keyboardKeyLast = keyHomepage;
+inline constexpr std::uint16_t keyboardKeyLast = keyAppSelect;
 
 [[nodiscard]] constexpr bool keyboardAdvertisesKey(
     std::uint16_t code) noexcept
 {
     return (code >= 1U && code <= keyboardKeyMaximum) ||
-        code == keyBack || code == keyHomepage;
+        code == keyBack || code == keyHomepage || code == keyAppSelect;
 }
 
 inline constexpr std::uint8_t propertyDirect = 0x01;
