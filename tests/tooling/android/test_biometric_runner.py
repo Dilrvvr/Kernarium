@@ -1135,7 +1135,9 @@ class ProbeHandleTests(unittest.TestCase):
         self.assertEqual(len(handle.events(0, "boot")), 2)
         self.assertTrue(handle.status()["ready"])
 
-    def test_an_outcome_nobody_can_play_is_refused_and_the_log_is_kept_in_the_run_directory(self) -> None:
+    def test_an_outcome_nobody_can_play_is_refused_and_the_log_is_kept_in_the_run_directory(
+        self,
+    ) -> None:
         handle = self.handle()
         for outcome in ("timeout", "bogus"):
             with self.subTest(outcome), self.assertRaises(parsers.Failure):

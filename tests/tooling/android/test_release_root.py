@@ -1106,7 +1106,9 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(
             release_common.BOOT_OPTION_PROPERTIES, {"edges": "ro.kernarium.display_edges_boot"}
         )
-        self.assertEqual(release_common.BOOT_OPTIONS, ("safe_mode", "clipboard", "biometric", "edges"))
+        self.assertEqual(
+            release_common.BOOT_OPTIONS, ("safe_mode", "clipboard", "biometric", "edges")
+        )
         # A release that names the retired option still verifies, and nothing derives the name.
         self.assertEqual(release_common.RETIRED_BOOT_OPTIONS, ("bluetooth",))
         self.assertNotIn("bluetooth", release_common.BOOT_OPTIONS)

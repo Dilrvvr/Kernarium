@@ -41,7 +41,9 @@ RECONNECT_SECONDS = 1.0
 class ProbeHandle:
     """The probe on a process of its own, with its log kept in the run's directory."""
 
-    def __init__(self, private: pathlib.Path, executable: pathlib.Path, machine: str = "probe-machine") -> None:
+    def __init__(
+        self, private: pathlib.Path, executable: pathlib.Path, machine: str = "probe-machine"
+    ) -> None:
         self.log_path = private / "probe-log.jsonl"
         self.log_file = self.log_path.open("a", buffering=1)
         self.stderr_path = private / "probe-stderr.txt"
@@ -80,7 +82,11 @@ class ProbeHandle:
                 self.log_file.write(json.dumps(entry) + "\n")
                 self.changed.notify_all()
         with self.changed:
-            entry = {"seq": len(self.log), "t": round(time.monotonic() - self.started, 3), "ev": "probe-exited"}
+            entry = {
+                "seq": len(self.log),
+                "t": round(time.monotonic() - self.started, 3),
+                "ev": "probe-exited",
+            }
             self.log.append(entry)
             self.changed.notify_all()
 
@@ -107,7 +113,9 @@ class ProbeHandle:
         with self.changed:
             while True:
                 for entry in self.log[since:]:
-                    if entry.get("ev") == event and all(entry.get(k) == v for k, v in match.items()):
+                    if entry.get("ev") == event and all(
+                        entry.get(k) == v for k, v in match.items()
+                    ):
                         return entry
                 if any(entry.get("ev") == "probe-exited" for entry in self.log[since:]):
                     raise parsers.Failure("the host probe exited")
@@ -130,7 +138,9 @@ class ProbeHandle:
         names = [default, *(queue or [])]
         bad = [name for name in names if name not in OUTCOMES]
         if bad:
-            raise parsers.Failure(f"the host probe does not play {', '.join(bad)} (it plays {', '.join(OUTCOMES)})")
+            raise parsers.Failure(
+                f"the host probe does not play {', '.join(bad)} (it plays {', '.join(OUTCOMES)})"
+            )
         self.current = (default, list(queue or []))
         mark = self.mark()
         self.command(f"scenario {default} {','.join(queue)}" if queue else f"scenario {default}")
@@ -146,13 +156,17 @@ class ProbeHandle:
         self.command(f"boot {port}")
         while time.monotonic() < deadline:
             try:
-                self.wait_event(mark, "ready", min(RECONNECT_SECONDS * 5, max(0.1, deadline - time.monotonic())))
+                self.wait_event(
+                    mark, "ready", min(RECONNECT_SECONDS * 5, max(0.1, deadline - time.monotonic()))
+                )
             except parsers.Failure as problem:
                 if "exited" in str(problem):
                     raise
                 ended = self.events(mark, "closed")
                 if ended and ended[-1].get("reason") not in ("closed-before-hello", "no-hello"):
-                    raise parsers.Failure(f"the link to the sensor ended: {ended[-1].get('reason')}") from problem
+                    raise parsers.Failure(
+                        f"the link to the sensor ended: {ended[-1].get('reason')}"
+                    ) from problem
                 if ended:
                     mark = self.mark()
                     self.command(f"boot {port}")
@@ -161,7 +175,9 @@ class ProbeHandle:
         raise parsers.Failure(f"the sensor did not answer the host probe in {seconds:.0f} s")
 
     def attempt(self, port: int) -> dict:
-        raise parsers.Failure("the off stage counts the guest's refusals of a bare connection: it needs the responder")
+        raise parsers.Failure(
+            "the off stage counts the guest's refusals of a bare connection: it needs the responder"
+        )
 
     def drop(self) -> None:
         self.command("drop")
@@ -229,12 +245,15 @@ class ProbeHandle:
             index = next(i for i, entry in enumerate(log) if entry is requests[-1])
             later = log[index + 1 :]
             settled = any(
-                entry["ev"] in ("answer", "cancel") and entry.get("n") == number or entry["ev"] == "closed"
+                entry["ev"] in ("answer", "cancel")
+                and entry.get("n") == number
+                or entry["ev"] == "closed"
                 for entry in later
             )
             held = None if settled else number
         queued = next(
-            (entry["queued"] for entry in reversed(log) if entry["ev"] in ("scenario", "request")), 0
+            (entry["queued"] for entry in reversed(log) if entry["ev"] in ("scenario", "request")),
+            0,
         )
         return {
             "links": links,

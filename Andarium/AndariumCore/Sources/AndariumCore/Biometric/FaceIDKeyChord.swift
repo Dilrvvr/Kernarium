@@ -42,9 +42,9 @@ public final class FaceIDKeyChord {
     /// One key, in the order the keyboard reports them.
     public func key(usage: UInt32, pressed: Bool) {
         if Self.commands.contains(usage) {
-            pressed ? commandDown(usage) : commandUp(usage)
+            if pressed { commandDown(usage) } else { commandUp(usage) }
         } else {
-            pressed ? keyDown(usage) : keyUp(usage)
+            if pressed { keyDown(usage) } else { keyUp(usage) }
         }
     }
 

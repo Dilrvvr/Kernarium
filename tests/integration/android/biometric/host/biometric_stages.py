@@ -1338,7 +1338,9 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     results = [answer.get("result") for answer in host.events(mark, "answer")]
     checks.expect(
         "miss-then-match",
-        retried.outcome == "succeeded" and retried.failed_scans >= 1 and results[:2] == ["miss", "match"],
+        retried.outcome == "succeeded"
+        and retried.failed_scans >= 1
+        and results[:2] == ["miss", "match"],
         f"the first scan was rejected and the next opened the key (answers {results})",
         f"prompt {retried.outcome}, rejected {retried.failed_scans}, answers {results}",
     )
@@ -1394,7 +1396,11 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     host.machine("copied-machine", own=True)
     restarted()
     refused_scan(
-        session, host, checks, "another-machine-set-up", "the tag is another machine's, which has a generation of its own"
+        session,
+        host,
+        checks,
+        "another-machine-set-up",
+        "the tag is another machine's, which has a generation of its own",
     )
 
     # The machine is its own again, and a restart of Android: the machine connects again and the same tag still opens
@@ -1405,7 +1411,8 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     rebooted = scan_prompt(session, "bio-peruse-aes", "encrypt")
     checks.expect(
         "after-reboot",
-        rebooted.outcome == "succeeded" and bool(host.events(mark, "answer", result="match", tag_ok=True)),
+        rebooted.outcome == "succeeded"
+        and bool(host.events(mark, "answer", result="match", tag_ok=True)),
         "with the machine's own pairing after a restart the link is made again and the same tag works",
         f"prompt {rebooted.outcome}, answers {host.events(mark, 'answer')}",
     )
@@ -1415,7 +1422,13 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     refused_scan(session, host, checks, "retired", "the machine's generation is retired")
     # Erased and set up again, with the data the guest holds from before: the new generation is not the tag's.
     host.regenerate()
-    refused_scan(session, host, checks, "regenerated", "the machine's generation is not the one the tag was made with")
+    refused_scan(
+        session,
+        host,
+        checks,
+        "regenerated",
+        "the machine's generation is not the one the tag was made with",
+    )
 
 
 # ---- refusals

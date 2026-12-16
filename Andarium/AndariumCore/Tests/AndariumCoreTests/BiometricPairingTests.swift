@@ -5,9 +5,9 @@ import Testing
 
 @testable import AndariumCore
 
-/// Counts the draws of a generation's randomness.
+/// Tells whether a generation's randomness was drawn.
 private final class Draws: @unchecked Sendable {
-    var count = 0
+    var drawn = false
 }
 
 /// What a tag of a setup is made of, and the lives of the files that tag depends on.
@@ -168,12 +168,12 @@ struct BiometricPairingTests {
             let generations = PairingGenerations(
                 root: root,
                 random: {
-                    draws.count += 1; return [UInt8](repeating: 9, count: 32)
+                    draws.drawn = true; return [UInt8](repeating: 9, count: 32)
                 })
             #expect(generations.read("ordinary") == .unreadable)
             #expect(generations.ensure("ordinary") == nil)
             #expect(try Data(contentsOf: url) == content)
-            #expect(draws.count == 0, "a file that is there is never answered by making another")
+            #expect(!draws.drawn, "a file that is there is never answered by making another")
         }
         // A folder in its place is no generation either.
         try FileManager.default.removeItem(at: url)

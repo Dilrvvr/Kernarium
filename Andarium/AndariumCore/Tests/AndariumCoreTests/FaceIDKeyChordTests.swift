@@ -22,9 +22,9 @@ struct FaceIDKeyChordTests {
         var android: [Seen] = []
         var uses = 0
         lazy var chord = FaceIDKeyChord(
-            deliver: { [unowned self] in android.append(Seen(usage: $0, pressed: $1)) },
-            claims: { [unowned self] in claimed },
-            use: { [unowned self] in uses += 1 })
+            deliver: { [weak self] in self?.android.append(Seen(usage: $0, pressed: $1)) },
+            claims: { [weak self] in self?.claimed ?? false },
+            use: { [weak self] in self?.uses += 1 })
 
         func press(_ usages: UInt32...) { for usage in usages { chord.key(usage: usage, pressed: true) } }
         func release(_ usages: UInt32...) { for usage in usages { chord.key(usage: usage, pressed: false) } }

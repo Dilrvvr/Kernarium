@@ -101,12 +101,12 @@ private final class Rig {
         let screen = screen
         run = BiometricLinkRun(
             machine: "test", screen: screen, generations: PairingGenerations(root: folder), secrets: secrets,
-            domain: domain, asker: asker, clock: clock, trace: { [unowned self] in traces.append($0) },
+            domain: domain, asker: asker, clock: clock, trace: { [weak self] in self?.traces.append($0) },
             makeLink: { handler in
                 link.handler = handler
                 return link
             })
-        link.onSend = { [unowned self] in sensor.take($0) }
+        link.onSend = { [weak self] in self?.sensor.take($0) }
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }

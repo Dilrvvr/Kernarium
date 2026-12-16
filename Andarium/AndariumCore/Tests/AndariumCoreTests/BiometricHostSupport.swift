@@ -205,7 +205,7 @@ final class BiometricHarness {
         generations = PairingGenerations(root: folder)
         sensor = ScriptedSensor()
         host = BiometricHost(machine: machine, secrets: secrets, generations: generations, environment: environment)
-        environment.onSend = { [unowned self] in sensor.take($0) }
+        environment.onSend = { [weak self] in self?.sensor.take($0) }
     }
 
     deinit { if ownsFolder { try? FileManager.default.removeItem(at: folder) } }
