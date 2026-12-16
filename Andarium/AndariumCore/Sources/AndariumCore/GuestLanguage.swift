@@ -104,16 +104,18 @@ public enum GuestLanguage {
     }
 
     /// The tag to put in the boot request of a start, or nil when the start
-    /// carries none. Only the first normal start of a guest does, and only
-    /// while its first Android boot has not been seen to complete: a start
-    /// after it, an update, a recovery start and a safe start leave the
-    /// guest's language to the guest. The system's languages are read only
-    /// then.
+    /// carries none. Only a normal start of a guest whose first Android boot
+    /// has not been seen to complete does: its first start, or the retry of
+    /// one that ended before Android was up (`InstanceFiles.firstBootPending`,
+    /// the start's kind then being `.normal`). An update, a restart, a
+    /// recovery start and a safe start leave the guest's language to the
+    /// guest, and so does every start after the first boot completed. The
+    /// system's languages are read only for a start that carries one.
     public static func forStart(
         kind: BootKind, mode: StartMode, firstBootPending: Bool, safeBoot: Bool,
         systemLanguages: @autoclosure () -> [String] = GuestLanguage.systemLanguages()
     ) -> String? {
-        guard kind == .firstStart, mode == .normal, firstBootPending, !safeBoot else { return nil }
+        guard firstBootPending, mode == .normal, !safeBoot, kind == .firstStart || kind == .normal else { return nil }
         return firstAndroidTag(in: systemLanguages()).flatMap(bootTag)
     }
 

@@ -151,16 +151,21 @@ struct GuestLanguageTests {
         #expect(tag(kind: .firstStart, firstBootPending: true) == "ja")
     }
 
+    @Test func theRetryOfAFirstStartThatEndedBeforeAndroidWasUpIsGivenTheLanguageToo() {
+        // The data disk exists then, so the start's kind is `.normal`; the marker says the first boot is unfinished.
+        #expect(tag(kind: .normal, firstBootPending: true) == "ja")
+    }
+
     @Test func aGuestPastItsFirstStartIsNeverGivenOne() {
-        // Every other kind of start, with and without the marker: an app or Android update, a restored snapshot, a
-        // normal start and a restart of a set-up Android.
-        for kind in [BootKind.normal, .upgrade, .restart, .recovery] {
-            for pending in [true, false] {
-                #expect(tag(kind: kind, firstBootPending: pending) == nil, "\(kind) \(pending)")
-            }
+        // The marker is gone once the first boot completed: a normal start, an app or Android update, a restart and
+        // a start from a restored snapshot all find none.
+        for kind in [BootKind.normal, .firstStart, .upgrade, .restart, .recovery] {
+            #expect(tag(kind: kind, firstBootPending: false) == nil, "\(kind)")
         }
-        // A first start with no marker: a guest an earlier version made, or one whose first start was seen to end.
-        #expect(tag(kind: .firstStart, firstBootPending: false) == nil)
+        // An update or a restart is not a first start even where a marker is left.
+        for kind in [BootKind.upgrade, .restart, .recovery] {
+            #expect(tag(kind: kind, firstBootPending: true) == nil, "\(kind)")
+        }
     }
 
     @Test func recoveryAndSafeModeAreNeverGivenOne() {
