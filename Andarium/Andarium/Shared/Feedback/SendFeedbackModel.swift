@@ -253,33 +253,37 @@ final class SendFeedbackModel {
 
     // MARK: Screenshot
 
-    /// The screenshot being written, until it ends: the picture is encoded and saved off the main thread.
+    /// The screenshot being taken and written, until it ends: the runtime makes the picture, and it is saved,
+    /// off the main thread.
     @ObservationIgnored private(set) var screenshotWriting: Task<Void, Never>?
 
     /// Takes the virtual machine's picture as it is now and attaches it.
     func takeScreenshot() {
         guard state.canTakeScreenshot else { return }
-        guard let image = app.feedbackServices.captureScreen(app) else {
-            fail(
-                String(localized: "Screenshot not taken", table: "Feedback"),
-                String(
-                    localized: "The virtual machine\u{2019}s display isn\u{2019}t available right now.",
-                    table: "Feedback"))
-            return
-        }
         form.takingScreenshot = true
         let folder = folder
-        let encode = app.feedbackServices.encodeScreenshot
+        let app = app
+        let capture = app.feedbackServices.captureScreen
         screenshotWriting = Task { [weak self] in
-            let box = ImageBox(image: image)
-            let written = await Task.detached { try Self.writePNG(box.image, into: folder, encode: encode) }.result
-            let thumbnail = await image.byPreparingThumbnail(
-                ofSize: Self.thumbnailSize(for: image.size, longSide: CGFloat(SendFeedbackMedia.thumbnailPixels)))
-            guard let self else {
-                // The model was let go while the picture was written: nothing else will remove the file.
-                if case .success(let url) = written { folder.remove(url) }
+            let png = await capture(app)
+            guard let self else { return }
+            // A sheet closed while the picture was made takes none: its folder is gone, and nothing is written.
+            guard !closed else {
+                form.takingScreenshot = false
                 return
             }
+            guard let png, let image = UIImage(data: png) else {
+                form.takingScreenshot = false
+                fail(
+                    String(localized: "Screenshot not taken", table: "Feedback"),
+                    String(
+                        localized: "The virtual machine\u{2019}s display isn\u{2019}t available right now.",
+                        table: "Feedback"))
+                return
+            }
+            let written = await Task.detached { try Self.write(png, into: folder) }.result
+            let thumbnail = await image.byPreparingThumbnail(
+                ofSize: Self.thumbnailSize(for: image.size, longSide: CGFloat(SendFeedbackMedia.thumbnailPixels)))
             form.takingScreenshot = false
             switch written {
             case .success(let url):
@@ -299,14 +303,7 @@ final class SendFeedbackModel {
         }
     }
 
-    private nonisolated struct ImageBox: @unchecked Sendable {
-        let image: UIImage
-    }
-
-    private nonisolated static func writePNG(
-        _ image: UIImage, into folder: SendFeedbackFolder, encode: @Sendable (UIImage) -> Data?
-    ) throws -> URL {
-        guard let data = encode(image) else { throw CocoaError(.fileWriteUnknown) }
+    private nonisolated static func write(_ data: Data, into folder: SendFeedbackFolder) throws -> URL {
         let url = try folder.reserve("screenshot.png")
         try data.write(to: url)
         return url

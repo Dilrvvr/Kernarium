@@ -7,6 +7,7 @@
 #include "KernariumAotRelease.hpp"
 #include "KernariumCamera.hpp"
 #endif
+#include "KernariumCapture.hpp"
 #include "KernariumConsoleInput.hpp"
 #include "KernariumConsoleOutput.hpp"
 #include "KernariumDisplayEdges.hpp"
@@ -3463,6 +3464,33 @@ int runtimeCheckPortForwards()
     return network.context == nullptr ? 0 : uml_slirp_net_check_port_forwards(network.context);
 }
 
+int runtimeCaptureGuestFrame(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback callback,
+    void* context)
+{
+    return kernarium::capture::begin(
+        geometry,
+        callback,
+        context,
+        std::chrono::seconds(15),
+        [](uml::gpu::CaptureGeometry kind,
+            uml::gpu::CaptureCompletion completion) {
+            {
+                std::lock_guard lock(activeGpuMutex);
+                if (activeGpu != nullptr) {
+                    activeGpu->captureFrame(kind, std::move(completion));
+                    return;
+                }
+            }
+            uml::gpu::completeCaptureLater(
+                uml::gpu::CaptureStatus::noGuest,
+                {},
+                kind,
+                std::move(completion));
+        });
+}
+
 int runtimeSetMicrophone(int enabled)
 {
     namespace audio = uml::audio;
@@ -4341,6 +4369,7 @@ const kernarium_runtime_api runtimeApi {
     .enable_port_forwarding = runtimeEnablePortForwarding,
     .port_forward_states = runtimePortForwardStates,
     .check_port_forwards = runtimeCheckPortForwards,
+    .capture_guest_frame = runtimeCaptureGuestFrame,
 };
 
 } // namespace

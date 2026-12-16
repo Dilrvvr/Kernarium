@@ -149,7 +149,8 @@ struct SendFeedbackFilesScreenTests {
             composer.open(request, finish)
             return true
         }
-        services.captureScreen = { _ in Self.picture() }
+        let png = Self.picture().pngData()
+        services.captureScreen = { _ in png }
         services.runningSeconds = { _ in 125 }
         services.files = SendFeedbackFileSystem(
             start: { url in

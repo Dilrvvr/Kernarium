@@ -296,10 +296,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     #if FEEDBACK_MAIL
     /// The running boot's bounded console tail, from this driver's own callback.
     func startConsoleOutput() -> String?
-    /// The guest's display as the host presents it now, at the guest's own
-    /// pixels and nothing of the application's screens over it; nil when no
-    /// guest runs or the display is not there.
-    func captureGuestDisplay() -> UIImage?
+    /// The guest's display as the host presents it now, as a PNG file at the
+    /// pixels of the display view and nothing of the application's screens
+    /// over it; nil when no guest runs, the display is not there or the
+    /// picture could not be made.
+    func captureGuestDisplay() async -> Data?
     /// Seconds the guest has run in this session; nil while none runs.
     func runningSeconds() -> Int?
     #endif
@@ -387,7 +388,7 @@ extension RuntimeDriver {
     #if FEEDBACK_MAIL
     func startConsoleOutput() -> String? { nil }
     /// A driver with no display has no picture, and no run to time.
-    func captureGuestDisplay() -> UIImage? { nil }
+    func captureGuestDisplay() async -> Data? { nil }
     func runningSeconds() -> Int? { nil }
     #endif
 }
