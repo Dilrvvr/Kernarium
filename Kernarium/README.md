@@ -185,10 +185,13 @@ per-installation identity
 ([`darwin/device/block/README.md#installation-identity`](../darwin/device/block/README.md#installation-identity)),
 AOT disable (`android_aot_disabled`), root/safe-mode boot selection
 ([`darwin/device/block/README.md#boot-selection`](../darwin/device/block/README.md#boot-selection),
-[Android](../android/lineage-24/README.md#root-files)), and display edges
+[Android](../android/lineage-24/README.md#root-files)), display edges
 (`android_display_edges` / `set_android_display_edges`, validated via
-`uml::android::checkDisplayEdges`, invalid values dropped with a log line). The
-colour test launcher's `androidboot.kernarium.wide_colour=` is reserved too, so
+`uml::android::checkDisplayEdges`, invalid values dropped with a log line), and
+the language a new Android's Setup Wizard starts in (`android_language`, API 68,
+validated via `uml::android::validLanguageTag`, an invalid tag dropped with a
+log line; [Android](../android/lineage-24/README.md#language) owns what the
+guest does with it). The colour test launcher's `androidboot.kernarium.wide_colour=` is reserved too, so
 no command-line file turns wide colour on.
 See `Kernarium/Runtime/KernariumRuntime.h` for request fields and defaults;
 Kernarium sends none of the Andarium-only options.

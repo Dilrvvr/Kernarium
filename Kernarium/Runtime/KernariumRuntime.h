@@ -19,8 +19,9 @@
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
  * to the boot request; 65 adds the image data layout mismatch result;
- * 66 adds capture_guest_frame at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 66U
+ * 66 adds capture_guest_frame at the end of the table; 68 adds
+ * android_language at the end of the boot request. */
+#define KERNARIUM_RUNTIME_API_VERSION 68U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -306,6 +307,21 @@ enum {
  * value; set_android_display_edges gives the boots of a restart theirs. A
  * recovery boot carries none, and a Linux guest ignores the field.
  *
+ * android_language (runtime API 68) is the language a new Android guest's Setup
+ * Wizard starts in: the tag Android itself stores when a person chooses the
+ * language in the wizard (for example en-US, zh-Hans-CN, ja), or null for none.
+ * It is a language of two or three lowercase letters, optionally followed by a
+ * script of four letters, the first a capital, and a region of two capital
+ * letters or three digits, each after a hyphen, in at most 12 characters
+ * (android_language.hpp states the form). The runtime reads it only from a
+ * request whose struct_size covers it, passes a valid tag as
+ * androidboot.kernarium.language to every boot of the run but a recovery boot,
+ * and drops anything else with a line on stderr: a language never fails a boot.
+ * The caller gives it only for a guest that has not finished its first start,
+ * and the guest takes it only while it has never run Android and holds no
+ * language of its own (android/lineage-24/README.md, "Language"); an Android
+ * that has been set up is never changed by it. A Linux guest ignores it.
+ *
  * stylus (runtime API 58) asks for the guest's stylus, a direct tablet device
  * that send_stylus feeds (darwin/device/input/README.md): a nonzero value adds
  * the device after every other device of every boot of the run, in either guest
@@ -349,6 +365,7 @@ typedef struct kernarium_runtime_boot {
     uint32_t data_gib;
     const char* seed_path;
     uint32_t data_layout;
+    const char* android_language;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */

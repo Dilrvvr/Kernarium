@@ -92,6 +92,7 @@ add_library(
     KernariumConsoleInput.hpp
     KernariumConsoleOutput.hpp
     KernariumGpuHold.hpp
+    KernariumGuestLanguage.hpp
     KernariumGuestTimeZone.hpp
     KernariumHostFeatures.hpp
     KernariumIdentity.hpp
