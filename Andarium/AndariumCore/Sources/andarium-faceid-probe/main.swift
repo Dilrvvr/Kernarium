@@ -14,8 +14,12 @@
 //   drop                                    the link is cut
 //   guest-stop                              the guest the link belongs to is gone
 //   domain-change | domain-restore          the device's faces change, or are the setup's again
-//   machine NAME                            the run is that of another virtual machine, over the same store
+//   machine NAME [own]                      the run is that of another virtual machine, over the same store;
+//                                           `own` gives it a generation of its own first, as a machine already
+//                                           set up on this device has
 //   retire                                  the machine's generation is retired, as an erase or a delete does
+//   regenerate                              the machine's generation is retired and made again, as an erase
+//                                           followed by a new setup does, while the guest keeps its old tag
 //   background | foreground                 the application leaves the front, or returns
 //   pause | resume                          the guest is suspended, or runs again
 //   quit
@@ -417,11 +421,16 @@ private final class Probe {
             guard words.count > 1 else { return true }
             run.stop()
             machine = words[1]
+            if words.count > 2, words[2] == "own" { _ = generations.ensure(machine) }
             makeRun()
             journal.emit("machine")
         case "retire":
             _ = generations.retire(machine)
             journal.emit("retired")
+        case "regenerate":
+            _ = generations.retire(machine)
+            _ = generations.ensure(machine)
+            journal.emit("regenerated")
         case "background", "foreground":
             inFront = name == "foreground"
             screen.presentationHolds = inFront
