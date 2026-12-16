@@ -107,7 +107,8 @@ public final class BiometricLinkRun {
         stopped = true
         timer?.cancel()
         timer = nil
-        bridge.link?.close()
+        // The machine has ended its request, closed the link and resolved its checks; what follows is the
+        // backstop for a control or a wait it lost track of: nothing is left to wait for.
         if let screen = bridge.screen, screen.hasRequest { screen.requestEnded() }
         for (_, continuation) in waiting { continuation.resume(returning: .withdrawn) }
         waiting = [:]

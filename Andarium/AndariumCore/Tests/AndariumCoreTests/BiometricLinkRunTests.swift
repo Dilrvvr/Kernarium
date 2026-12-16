@@ -391,12 +391,23 @@ struct BiometricLinkRunTests {
         #expect(await check.value == .withdrawn)
         #expect(rig.link.closes >= 1)
         #expect(rig.screen.request == nil)
-        // Nothing a stopped run hears reaches the screen, and iOS's late yes is no match.
+        // Nothing a stopped run hears reaches the screen or the connection, and iOS's late yes is no match.
+        let closes = rig.link.closes
+        rig.run.linkEvent(.opened)
+        #expect(rig.link.closes == closes)
         rig.run.linkEvent(.frame(rig.sensor.enrol()))
         #expect(rig.screen.request == nil)
         rig.asker.answer(.matched)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(rig.sensor.answers.allSatisfy { $0.outcome != .match })
+    }
+
+    @Test func theEndOfTheRunTakesDownAControlTheMachineHasNoRecordOf() {
+        let rig = Rig()
+        rig.bringUp()
+        rig.screen.requestArrived(.auth)
+        rig.run.stop()
+        #expect(rig.screen.request == nil)
     }
 
     @Test func aGuestThatRestartsHasItsLinkOpenedAgainAndOldRequestsGone() async throws {
@@ -434,7 +445,12 @@ struct BiometricLinkRunTests {
     @Test func pausingTheGuestPausesTheConnectionAndTheMachine() {
         let rig = Rig()
         rig.bringUp()
+        rig.enrol()
+        #expect(rig.screen.request == .enrol)
         rig.run.setGuestPaused(true)
+        // What a person was looking at is gone with the pause, and Android is told so.
+        #expect(rig.screen.request == nil)
+        #expect(rig.sensor.answers.map(\.outcome) == [.cancel])
         rig.run.setGuestPaused(false)
         #expect(rig.link.pauses == [true, false])
     }
