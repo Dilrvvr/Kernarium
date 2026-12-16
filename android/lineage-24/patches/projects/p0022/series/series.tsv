@@ -5,3 +5,4 @@ patch	input-keep-virtual-keyboards-orientation-unaware.patch
 patch	input-light-LED_MISC-while-pointer-capture-is-on.patch
 patch	vulkan-do-not-call-a-missing-query-while-listing-surface-formats.patch
 patch	vulkan-give-out-no-1.1-query-that-the-instance-has-no-entry-for.patch
+patch	egl-pass-EGL_EXT_config_select_group-through-the-allowlist.patch
