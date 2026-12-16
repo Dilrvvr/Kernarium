@@ -18,9 +18,8 @@
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
- * to the boot request; 65 adds the image data layout mismatch result;
- * 66 takes the Bluetooth host option and the Bluetooth identity file away. */
-#define KERNARIUM_RUNTIME_API_VERSION 66U
+ * to the boot request; 65 adds the image data layout mismatch result. */
+#define KERNARIUM_RUNTIME_API_VERSION 65U
 
 #if defined(__OBJC__)
 @class MTKView;

@@ -295,6 +295,10 @@ SPEECH_SOCKET_TYPE = "kernarium_speech_socket"
 SPEECH_PACKAGE = "android.kernarium.speech"
 # The engine's one activity: the page Android's speech settings open from the engine's metadata.
 SPEECH_PAGE = f"{SPEECH_PACKAGE}.SpeechAboutActivity"
+# The image has no Bluetooth: neither feature is declared, and the inherited product's exclusion file says so by
+# naming both as unavailable, which SystemConfig reads from etc/permissions.
+BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
+BLUETOOTH_EXCLUSION_FILE = "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml"
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
     "VENDOR/etc/sensors/hals.conf",
@@ -393,7 +397,7 @@ REQUIRED_ENTRIES = {
     f"VENDOR/etc/seccomp_policy/{VIDEO_ENCODER_SECCOMP_EXTENDED}",
     f"VENDOR/etc/vintf/manifest/{VIDEO_ENCODER_SERVICE}.xml",
     "VENDOR/lib64/libc2plugin_store.so",
-    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
+    BLUETOOTH_EXCLUSION_FILE,
     "VENDOR/etc/permissions/handheld_core_hardware.xml",
     "VENDOR/etc/primary_audio_policy_configuration.xml",
     "VENDOR/etc/r_submix_audio_policy_configuration.xml",
@@ -703,8 +707,7 @@ def camera_layout_files() -> frozenset[str]:
 
 
 FORBIDDEN_FEATURE_NAMES = {
-    "android.hardware.bluetooth",
-    "android.hardware.bluetooth_le",
+    *BLUETOOTH_FEATURES,
     "android.hardware.context_hub",
     "android.hardware.ethernet",
     "android.hardware.fingerprint",
@@ -1261,7 +1264,9 @@ def reject_nonstatic_payload(path: PurePosixPath) -> None:
         fail(f"Cuttlefish fstab is forbidden: {path}")
     if any(part in FORBIDDEN_APP_DIRECTORIES for part in path.parts):
         fail(f"unneeded built-in application payload is forbidden: {path}")
-    if path.name in FORBIDDEN_FEATURE_DECLARATIONS and "permissions" in path.parts:
+    if path.name in FORBIDDEN_FEATURE_DECLARATIONS and (
+        "permissions" in path.parts or "sysconfig" in path.parts
+    ):
         fail(f"absent hardware feature declaration is forbidden: {path}")
 
 
@@ -4642,11 +4647,55 @@ def check_default_display_config(
         )
 
 
+def check_bluetooth_exclusion(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The inherited exclusion file is there and names both Bluetooth features as unavailable: a file that
+    names one alone, or neither, leaves the other for any file that declares it."""
+    info = infos.get(BLUETOOTH_EXCLUSION_FILE)
+    if info is None or info.is_dir():
+        fail(
+            f"{BLUETOOTH_EXCLUSION_FILE} is missing: the image would not say that it has no Bluetooth"
+        )
+    try:
+        root = ET.fromstring(read_small(archive, info))
+    except ET.ParseError as error:
+        fail(f"cannot parse {BLUETOOTH_EXCLUSION_FILE}: {error}")
+    unavailable = {
+        element.attrib.get("name")
+        for element in root.iter()
+        if element.tag.rsplit("}", 1)[-1] == "unavailable-feature"
+    }
+    for feature in BLUETOOTH_FEATURES:
+        if feature not in unavailable:
+            fail(
+                f"{BLUETOOTH_EXCLUSION_FILE} does not name {feature} as unavailable: {sorted(unavailable)}"
+            )
+
+
+def check_sysconfig_has_no_bluetooth(
+    archive: zipfile.ZipFile, name: str, info: zipfile.ZipInfo
+) -> None:
+    """SystemConfig reads etc/sysconfig of every partition with the flags that allow features, as it reads
+    etc/permissions: a Bluetooth feature declared there would be read for every launch."""
+    try:
+        root = ET.fromstring(read_small(archive, info))
+    except ET.ParseError:
+        return
+    for element in root.iter():
+        if (
+            element.tag.rsplit("}", 1)[-1] == "feature"
+            and element.attrib.get("name") in BLUETOOTH_FEATURES
+        ):
+            fail(f"absent hardware feature is advertised in {name}: {element.attrib.get('name')}")
+
+
 def check_hardware_features(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     declared: set[str] = set()
     deqp_levels: list[str | None] = []
+    check_bluetooth_exclusion(archive, infos)
     for name, info in infos.items():
         path = PurePosixPath(name)
+        if not info.is_dir() and path.suffix == ".xml" and "sysconfig" in path.parts:
+            check_sysconfig_has_no_bluetooth(archive, name, info)
         if info.is_dir() or path.suffix != ".xml" or "permissions" not in path.parts:
             continue
         try:

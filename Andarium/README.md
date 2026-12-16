@@ -184,7 +184,8 @@ On Release and AltStore install/archive actions, two gates run:
   (`AndariumCoreTestSupport`, `GuestHostCoreTestSupport`);
   Simulator-only `KERNARIUM_AUDIO_OUTPUT`; and forbids anything of Bluetooth:
   usage texts, background modes, required-device capabilities, and a
-  `CoreBluetooth` load command in any binary.
+  `CoreBluetooth` load command in the application's executable, the
+  executables of its embedded frameworks and the dylibs beside it.
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.

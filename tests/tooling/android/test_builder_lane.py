@@ -5727,7 +5727,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 )
                 archive.writestr(
                     "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
-                    '<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>',
+                    "<permissions>"
+                    '<unavailable-feature name="android.hardware.bluetooth"/>'
+                    '<unavailable-feature name="android.hardware.bluetooth_le"/>'
+                    "</permissions>",
                 )
                 archive.writestr("RECOVERY/RAMDISK/system/bin/recovery", b"recovery")
                 archive.writestr(
@@ -14166,6 +14169,70 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 {
                     "entries": {
                         "VENDOR/etc/permissions/android.hardware.camera.front.xml": b"<permissions/>"
+                    }
+                },
+                "absent hardware feature declaration is forbidden",
+            ),
+            # The image has no Bluetooth: the inherited exclusion file names both features as unavailable, and no
+            # file of etc/permissions or etc/sysconfig declares either.
+            (
+                "missing-bluetooth-exclusion-file",
+                {"entries": {"VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": None}},
+                "required entries are missing: VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
+            ),
+            (
+                "bluetooth-exclusion-file-without-le",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'
+                    }
+                },
+                "does not name android.hardware.bluetooth_le as unavailable",
+            ),
+            (
+                "bluetooth-exclusion-file-without-classic",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth_le"/></permissions>'
+                    }
+                },
+                "does not name android.hardware.bluetooth as unavailable",
+            ),
+            (
+                "bluetooth-feature-in-the-vendor-permissions",
+                {
+                    "entries": {
+                        "VENDOR/etc/permissions/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/permissions/extra-bluetooth.xml: "
+                "android.hardware.bluetooth_le",
+            ),
+            (
+                "bluetooth-feature-in-the-vendor-sysconfig",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/extra-bluetooth.xml": b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'
+                    }
+                },
+                "absent hardware feature is advertised in VENDOR/etc/sysconfig/extra-bluetooth.xml: "
+                "android.hardware.bluetooth_le",
+            ),
+            (
+                "bluetooth-feature-in-the-system-ext-sysconfig",
+                {
+                    "entries": {
+                        "SYSTEM_EXT/etc/sysconfig/extra-bluetooth.xml": b'<config><feature name="android.hardware.bluetooth"/></config>'
+                    }
+                },
+                "absent hardware feature is advertised in SYSTEM_EXT/etc/sysconfig/extra-bluetooth.xml: "
+                "android.hardware.bluetooth",
+            ),
+            (
+                "stock-bluetooth-feature-file-in-the-vendor-sysconfig",
+                {
+                    "entries": {
+                        "VENDOR/etc/sysconfig/android.hardware.bluetooth_le.xml": b"<permissions/>"
                     }
                 },
                 "absent hardware feature declaration is forbidden",

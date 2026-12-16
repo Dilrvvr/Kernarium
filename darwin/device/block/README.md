@@ -71,8 +71,7 @@ factory resets and is removed with the instance.
 
 `prepareInstallation` serializes disk preparation and identity resolution under
 `identity.lock` (`flock`, never removed) and refuses starts whose identity path
-clashes with any disk, boot image or lock file (`android_identity.hpp`).
-Non-regular, oversized, or foreign identity files are never overwritten; a
+clashes with any disk, boot image or lock file (`android_identity.hpp`). A
 start that cannot persist values uses ephemeral values for that run only.
 Explicitly stated launcher values bypass identity files. Host messages and
 session records mask serial numbers, MAC addresses, ADB keys and echoed time

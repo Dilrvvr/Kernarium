@@ -611,10 +611,9 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func guestIdentifiers() -> GuestIdentifiers {
-        var identifiers = GuestIdentifiers.reading(
+        GuestIdentifiers.reading(
             identityFile: InstanceFiles(directory: storage.locations.directory).identity,
             adbKey: adbIdentity?.publicKeyLine, timeZones: [bootTimeZone, GuestTimeZone.current()].compactMap { $0 })
-        return identifiers
     }
 
     /// The update's Restore: after the snapshot operation under way, as a

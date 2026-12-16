@@ -96,7 +96,7 @@ struct SectionNote: View {
 struct OptionRow<Control: View>: View {
     let title: String
     /// The tile's glyph: an SF Symbol.
-    var symbol: String?
+    let symbol: String
     var detail: String?
     /// What the line under the title does when it is touched; the line then
     /// reads as a button. None leaves it plain text.
@@ -106,7 +106,7 @@ struct OptionRow<Control: View>: View {
     @ViewBuilder var control: Control
 
     private var tile: IconTile {
-        IconTile(symbol: symbol ?? "", color: dimmed ? .gray : .accentColor)
+        IconTile(symbol: symbol, color: dimmed ? .gray : .accentColor)
     }
 
     var body: some View {
