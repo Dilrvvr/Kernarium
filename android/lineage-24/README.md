@@ -95,9 +95,6 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   haptics, the fingerprint sensor, and cameras appear only when the host enables
   them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
-  Routes `p0007` and `p0009` still hold the topics that read an optional
-  Bluetooth permission directory and reset the Settings overrides it would
-  carry; the image ships no such directory.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
 
