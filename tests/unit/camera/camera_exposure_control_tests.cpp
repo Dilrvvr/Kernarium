@@ -269,6 +269,107 @@ void theThreadsOfTheFramesAndTheHandlerAgree()
     require(!settle.searching(11 * second, 10 * second), "the state is consistent after the threads end");
 }
 
+void theRangeStatedIsWhatEveryFormatTakes()
+{
+    ExposureLimits limits;
+    require(!limits.usable(), "a camera with no format states no range");
+    limits.take({23, 1'000'000}, {1, 1}, 55.0f, 5280.0f);
+    limits.take({41, 1'000'000}, {1, 2}, 20.0f, 1920.4f);
+    require(limits.usable(), "formats that overlap leave a range");
+    require(same(limits.shortest, {41, 1'000'000}), "the shortest is the longest of the formats' shortest");
+    require(same(limits.longest, {1, 2}), "the longest is the shortest of the formats' longest");
+    require(limits.lowestIso == 55 && limits.highestIso == 1920, "the sensitivities are what every format takes, whole");
+}
+
+void aFormatThatStatesNoUsableRangeChangesNothing()
+{
+    ExposureLimits limits;
+    limits.take({23, 1'000'000}, {1, 1}, 55.0f, 5280.0f);
+    limits.take({0, 1}, {1, 1}, 55.0f, 5280.0f);
+    limits.take({1, 1000}, {1, 8000}, 55.0f, 5280.0f);
+    limits.take({1, 1000}, {1, 1}, 0.0f, 5280.0f);
+    limits.take({1, 1000}, {1, 1}, 900.0f, 100.0f);
+    limits.take({1, 1000}, {1, 1}, std::numeric_limits<float>::quiet_NaN(), 5280.0f);
+    require(same(limits.shortest, {23, 1'000'000}) && same(limits.longest, {1, 1}) && limits.lowestIso == 55 && limits.highestIso == 5280,
+            "a format with an unusable range is not counted");
+}
+
+void formatsThatShareNothingLeaveNoRange()
+{
+    ExposureLimits limits;
+    limits.take({1, 8000}, {1, 100}, 50.0f, 400.0f);
+    limits.take({1, 50}, {1, 1}, 800.0f, 1600.0f);
+    require(!limits.usable(), "two formats that share no exposure leave none");
+}
+
+void aFrameStatesTheDevicesExactReadingWhereItAgreesWithItsOwnAttachment()
+{
+    // The attachment says 1/51 s at 500 (standard steps); the device is at 19.747 ms and 537.
+    const auto shown = frameExposureOf({19'607'843, 500}, {19'747'000, 537}, std::nullopt);
+    require(shown.nanoseconds == 19'747'000 && shown.iso == 537, "the exact reading replaces the standard step it rounds to");
+    // A sensitivity of 56 is not stated as 50 and 4654 not as 5000.
+    require(frameExposureOf({1'000'000, 50}, {1'000'000, 56}, std::nullopt).iso == 56, "56 is stated as 56");
+    require(frameExposureOf({1'000'000, 5000}, {1'000'000, 4654}, std::nullopt).iso == 4654, "4654 is stated as 4654");
+}
+
+void aFrameThatTheDeviceHasLeftKeepsItsOwnAttachment()
+{
+    // The device has moved on to 66 ms and 100 since the frame (19.6 ms, 500) was taken.
+    const auto shown = frameExposureOf({19'607'843, 500}, {66'428'000, 100}, std::nullopt);
+    require(shown.nanoseconds == 19'607'843 && shown.iso == 500, "a reading that is not the frame's is not stated for it");
+}
+
+void aFrameWithNoAttachmentStatesTheDevicesReading()
+{
+    const auto shown = frameExposureOf({}, {20'000'000, 640}, std::nullopt);
+    require(shown.nanoseconds == 20'000'000 && shown.iso == 640, "the device's reading is all there is");
+}
+
+void aManualExposureIsStatedAsAskedWithinTheDevicesStep()
+{
+    // 65 ms asked, the device's line times give 66.428 ms and its attachment 1/15 s; 56 asked, 56.2 held.
+    const std::optional<ExposureReading> asked = ExposureReading {65'000'000, 56};
+    const auto shown = frameExposureOf({66'666'666, 50}, {66'428'000, 56}, asked);
+    require(shown.nanoseconds == 65'000'000 && shown.iso == 56, "what the guest set is what it sees once the device holds it");
+    // A frame still on its way (the device ramps through 39.5 ms) is stated as it was taken.
+    const auto ramp = frameExposureOf({40'000'000, 250}, {39'492'000, 278}, asked);
+    require(ramp.nanoseconds == 39'492'000 && ramp.iso == 278, "a frame that has not reached the exposure is not stated as if it had");
+    // Each part by itself: the time is there and the sensitivity is not yet.
+    const auto half = frameExposureOf({66'666'666, 500}, {66'428'000, 537}, asked);
+    require(half.nanoseconds == 65'000'000 && half.iso == 537, "a part is stated as asked only when it is the one asked");
+}
+
+void theAskedExposureBelongsToOneOpenOfTheCamera()
+{
+    ExposureSettle settle;
+    require(!settle.asked(), "a camera starts with none");
+    settle.asked(ExposureReading {8'333'333, 100});
+    require(settle.asked() && settle.asked()->nanoseconds == 8'333'333 && settle.asked()->iso == 100, "the manual exposure is held");
+    settle.asked(std::nullopt);
+    require(!settle.asked(), "an exposure that is the device's own again holds none");
+    settle.asked(ExposureReading {8'333'333, 100});
+    settle.reset();
+    require(!settle.asked(), "the end of an open lets go of it");
+}
+
+void aLockedExposureIsStatedAsItWasLockedAt()
+{
+    ExposureSettle settle;
+    const auto first = settle.held({19'718'000, 553});
+    require(first.nanoseconds == 19'718'000 && first.iso == 553, "the first reading from the lock on is the exposure");
+    // The device's reading wanders a few percent while locked: the guest sees one exposure.
+    const auto drifted = settle.held({19'747'000, 576});
+    require(drifted.nanoseconds == 19'718'000 && drifted.iso == 553, "a reading within the device's step is the held exposure");
+    // A reading beyond it is a new exposure.
+    const auto moved = settle.held({19'747'000, 300});
+    require(moved.iso == 300, "an exposure that moved is held anew");
+    // A write of the exposure lets go.
+    settle.asked(std::nullopt);
+    require(settle.held({19'747'000, 576}).iso == 576, "a new write starts the hold afresh");
+    settle.reset();
+    require(settle.held({1'000'000, 100}).iso == 100, "the end of an open lets go of it");
+}
+
 }  // namespace
 
 int main()
@@ -290,5 +391,14 @@ int main()
     aChangeAfterAnUnansweredOneStartsAfresh();
     whenAnOpenEndsNothingOfItIsWaitedForAndNoLateAnswerCounts();
     theThreadsOfTheFramesAndTheHandlerAgree();
+    theRangeStatedIsWhatEveryFormatTakes();
+    aFormatThatStatesNoUsableRangeChangesNothing();
+    formatsThatShareNothingLeaveNoRange();
+    aFrameStatesTheDevicesExactReadingWhereItAgreesWithItsOwnAttachment();
+    aFrameThatTheDeviceHasLeftKeepsItsOwnAttachment();
+    aFrameWithNoAttachmentStatesTheDevicesReading();
+    aManualExposureIsStatedAsAskedWithinTheDevicesStep();
+    theAskedExposureBelongsToOneOpenOfTheCamera();
+    aLockedExposureIsStatedAsItWasLockedAt();
     return 0;
 }

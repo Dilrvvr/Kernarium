@@ -554,9 +554,9 @@ std::vector<Entry> discover()
         std::uint32_t pixelWidth = 0, pixelHeight = 0;
         float fieldOfView = 0;
 #if TARGET_OS_IOS
-        std::uint32_t isoMinimum = 0xffffffffu, isoMaximum = 0;
-        // The shortest and the longest duration any format takes, as the device states them (exposure_control.hpp).
-        ExposureDuration shortestExposure, longestExposure;
+        // The exposure range every format takes, as the device states each (exposure_control.hpp): the capture runs in one
+        // of them, and a guest's exposure at the edge of the range must be one the format takes.
+        ExposureLimits exposureLimits;
 #endif
         CameraStillSize largestPhoto;
         for (AVCaptureDeviceFormat* format in device.formats) {
@@ -585,14 +585,8 @@ std::vector<Entry> discover()
             fieldOfView = std::max(fieldOfView, pinned ? pinnedFieldOfView([format videoFieldOfViewForAspectRatio:AVCaptureAspectRatio3x4 geometricDistortionCorrected:NO],
                                                                          [format videoFieldOfViewForAspectRatio:AVCaptureAspectRatio4x3 geometricDistortionCorrected:NO])
                                                        : format.videoFieldOfView);
-            isoMinimum = std::min<std::uint32_t>(isoMinimum, std::uint32_t(std::ceil(format.minISO)));
-            isoMaximum = std::max<std::uint32_t>(isoMaximum, std::uint32_t(std::floor(format.maxISO)));
-            const ExposureDuration least {format.minExposureDuration.value, format.minExposureDuration.timescale};
-            const ExposureDuration most {format.maxExposureDuration.value, format.maxExposureDuration.timescale};
-            if (exposureDurationUsable(least) && (!exposureDurationUsable(shortestExposure) || compareExposureDurations(least, shortestExposure) < 0))
-                shortestExposure = least;
-            if (exposureDurationUsable(most) && (!exposureDurationUsable(longestExposure) || compareExposureDurations(most, longestExposure) > 0))
-                longestExposure = most;
+            exposureLimits.take({format.minExposureDuration.value, format.minExposureDuration.timescale},
+                                {format.maxExposureDuration.value, format.maxExposureDuration.timescale}, format.minISO, format.maxISO);
 #endif
             for (NSValue* value in format.supportedMaxPhotoDimensions) {
                 CMVideoDimensions photo;
@@ -639,11 +633,12 @@ std::vector<Entry> discover()
         info.horizontalFieldOfView = fieldOfView;
 
 #if TARGET_OS_IOS
-        info.isoMinimum = isoMinimum == 0xffffffffu ? 0 : isoMinimum;
-        info.isoMaximum = isoMaximum;
+        // Formats that share no range leave the camera with none stated (and no manual exposure).
+        info.isoMinimum = exposureLimits.usable() ? exposureLimits.lowestIso : 0;
+        info.isoMaximum = exposureLimits.usable() ? exposureLimits.highestIso : 0;
         // The range the guest is told lies inside the device's: its shortest rounded up, its longest rounded down.
-        info.exposureMinimumNanoseconds = exposureNanosecondsCeiling(shortestExposure);
-        info.exposureMaximumNanoseconds = exposureNanosecondsFloor(longestExposure);
+        info.exposureMinimumNanoseconds = exposureLimits.usable() ? exposureNanosecondsCeiling(exposureLimits.shortest) : 0;
+        info.exposureMaximumNanoseconds = exposureLimits.usable() ? exposureNanosecondsFloor(exposureLimits.longest) : 0;
         info.aperture = device.lensAperture;
         info.minimumFocusDistanceMillimetres = device.minimumFocusDistance > 0 ? float(device.minimumFocusDistance) : 0.0f;
         info.maximumWhiteBalanceGain = device.maxWhiteBalanceGain;
@@ -1369,6 +1364,8 @@ public:
                                                               ISO:manual->iso
                                                 completionHandler:settledBy(ticket)];
                     });
+                    // What the guest sees of the frames from now on, once the device holds it.
+                    settle->asked(ExposureReading {exposureNanosecondsFloor(manual->duration), std::uint32_t(std::lround(manual->iso))});
                 }
             } else if (settings.exposureMode == CameraExposureMode::locked) {
                 if ([device isExposureModeSupported:AVCaptureExposureModeLocked]) {
@@ -1376,12 +1373,14 @@ public:
                         device.exposureMode = AVCaptureExposureModeLocked;
                         settle->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
                     });
+                    settle->asked(std::nullopt);
                 }
             } else if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
                 expect([&](ExposureSettle::Ticket ticket) {
                     device.exposureMode = AVCaptureExposureModeContinuousAutoExposure;
                     settle->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
                 });
+                settle->asked(std::nullopt);
             }
             if (settings.exposureMode != CameraExposureMode::manual) {
                 const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
@@ -1908,9 +1907,30 @@ public:
         return exposure;
     }
 
+    // The exposure of a frame or a photo as the guest sees it (exposure_control.hpp): the device's exact reading where it
+    // states what the attachment states in the camera's standard steps; the exposure the guest set by hand as it set it,
+    // once the device holds it; a locked exposure as the one it locked at.
+    ExposureReading statedExposure(std::size_t camera, ExposureReading attachment, ExposureReading device) const
+    {
+#if TARGET_OS_IOS
+        const Entry& held = entries_[camera];
+        const AVCaptureExposureMode mode = held.device.exposureMode;
+        std::optional<ExposureReading> asked;
+        if (mode == AVCaptureExposureModeCustom) asked = held.exposureSettle->asked();
+        ExposureReading shown = frameExposureOf(attachment, device, asked);
+        if (mode == AVCaptureExposureModeLocked) shown = held.exposureSettle->held(shown);
+        return shown;
+#else
+        (void)camera;
+        (void)device;
+        return attachment;
+#endif
+    }
+
     CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample) const
     {
         CameraExposure exposure = deviceExposureOf(camera);
+        ExposureReading attachment;
 #if TARGET_OS_IOS
         // A frame the guest's last change of exposure has not reached is not converged (exposure_control.hpp).
         if (exposure.ae == CameraControlState::converged)
@@ -1923,14 +1943,17 @@ public:
             double time = 0;
             if (auto* number = static_cast<CFNumberRef>(CFDictionaryGetValue(exif, kCGImagePropertyExifExposureTime));
                 number && CFNumberGetValue(number, kCFNumberDoubleType, &time) && time > 0)
-                exposure.exposureNanoseconds = std::uint64_t(time * 1e9);
+                attachment.nanoseconds = std::uint64_t(time * 1e9);
             if (auto* isos = static_cast<CFArrayRef>(CFDictionaryGetValue(exif, kCGImagePropertyExifISOSpeedRatings));
                 isos && CFArrayGetCount(isos) > 0) {
                 int iso = 0;
                 if (CFNumberGetValue(static_cast<CFNumberRef>(CFArrayGetValueAtIndex(isos, 0)), kCFNumberIntType, &iso) && iso > 0)
-                    exposure.iso = std::uint32_t(iso);
+                    attachment.iso = std::uint32_t(iso);
             }
         }
+        const ExposureReading shown = statedExposure(camera, attachment, {exposure.exposureNanoseconds, exposure.iso});
+        exposure.exposureNanoseconds = shown.nanoseconds;
+        exposure.iso = shown.iso;
         return exposure;
     }
 
@@ -3515,6 +3538,17 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
     // reports none of them, so they keep their defaults.
     _result.exposure = uml::platform::stillExposureOf(
         session->deviceExposureOf(_camera), haveJpegReadings ? _jpegReadings : _rawReadings, flashResolved, _dng);
+#if TARGET_OS_IOS
+    // The exposure of a photo the device took with an exposure it holds (set by hand or locked) is stated as the frames'
+    // of that exposure are; a photo the device exposed for itself keeps its own.
+    if (_result.exposure.exposureNanoseconds != 0 && _result.exposure.iso != 0) {
+        const auto device = session->deviceExposureOf(_camera);
+        const auto stated = session->statedExposure(_camera, {_result.exposure.exposureNanoseconds, _result.exposure.iso},
+                                                    {device.exposureNanoseconds, device.iso});
+        _result.exposure.exposureNanoseconds = stated.nanoseconds;
+        _result.exposure.iso = stated.iso;
+    }
+#endif
     session->deliverStill(_camera, std::move(_result));
 }
 

@@ -88,6 +88,102 @@ struct ExposureWrite {
         wanted.exposureNanoseconds != held.exposureNanoseconds || wanted.iso != held.iso || wanted.aeRegion != held.aeRegion;
 }
 
+// The exposure a camera states to the guest is the range every format of it takes, as the device states each (a
+// duration as a CMTime, a sensitivity as a float): the format a capture runs in is one of them, and the guest's request at
+// the edge of the range must be one the device can take, or its result would show the device's bound and not the request.
+// The range of a camera with no format that states a usable one stays empty.
+struct ExposureLimits {
+    ExposureDuration shortest;
+    ExposureDuration longest;
+    std::uint32_t lowestIso {};
+    std::uint32_t highestIso {};
+    bool any {};
+
+    // One more format: the range narrows to what it takes too. The sensitivities are as whole numbers the way a camera
+    // states them: the lowest rounded up, the highest rounded down. A format that states no usable range changes nothing.
+    void take(ExposureDuration least, ExposureDuration most, float lowIso, float highIso) noexcept
+    {
+        if (!exposureDurationUsable(least) || !exposureDurationUsable(most) || compareExposureDurations(most, least) < 0) return;
+        if (!std::isfinite(lowIso) || !std::isfinite(highIso) || lowIso <= 0.0f || highIso < lowIso) return;
+        const auto low = std::uint32_t(std::ceil(lowIso));
+        const auto high = std::uint32_t(std::floor(highIso));
+        if (!any) {
+            shortest = least;
+            longest = most;
+            lowestIso = low;
+            highestIso = high;
+            any = true;
+            return;
+        }
+        if (compareExposureDurations(least, shortest) > 0) shortest = least;
+        if (compareExposureDurations(most, longest) < 0) longest = most;
+        lowestIso = std::max(lowestIso, low);
+        highestIso = std::min(highestIso, high);
+    }
+
+    // Whether what the formats share is a range at all (two formats that share nothing leave none).
+    [[nodiscard]] bool usable() const noexcept
+    {
+        return any && compareExposureDurations(longest, shortest) >= 0 && highestIso >= lowestIso && lowestIso > 0;
+    }
+};
+
+// What a frame was exposed with: a time in nanoseconds and a sensitivity. Zero is a reading not given.
+struct ExposureReading {
+    std::uint64_t nanoseconds {};
+    std::uint32_t iso {};
+};
+
+// A frame's own attachment states the exposure of that frame in the camera's standard steps (a time as 1/N of a second
+// for a whole N, a sensitivity on the series of third-stops), and the device's own reading, taken a moment later, is
+// exact. They state the same exposure when the device's reading rounds to the frame's value. The time's step at a time t
+// is t * t (one whole N), so its rounding is half that.
+[[nodiscard]] inline bool exposureTimeAgrees(std::uint64_t deviceNanoseconds, std::uint64_t frameNanoseconds) noexcept
+{
+    if (deviceNanoseconds == 0 || frameNanoseconds == 0) return false;
+    const double device = double(deviceNanoseconds), frame = double(frameNanoseconds);
+    return std::abs(device - frame) <= 0.55 * frame * frame / 1e9 + 1.0;
+}
+
+// Adjacent standard sensitivities are at most 28 % apart (the third-stop series is rounded to 1250, 1600, 2000, 2500 ...).
+[[nodiscard]] inline bool exposureSensitivityAgrees(std::uint32_t deviceIso, std::uint32_t frameIso) noexcept
+{
+    if (deviceIso == 0 || frameIso == 0) return false;
+    const double ratio = double(deviceIso) / double(frameIso);
+    return ratio >= 1.0 / 1.15 && ratio <= 1.15;
+}
+
+// Whether a reading is the one asked, to the step the device's exposure comes in: it takes a duration at the nearest
+// of its own line times and a sensitivity at the nearest of its own gains, a few percent off the value written.
+[[nodiscard]] inline bool exposureNearAsked(std::uint64_t reading, std::uint64_t asked) noexcept
+{
+    if (reading == 0 || asked == 0) return false;
+    const double ratio = double(reading) / double(asked);
+    return ratio >= 1.0 / 1.05 && ratio <= 1.05;
+}
+
+// The exposure a frame states to the guest. `frame` is the frame's own attachment (a part it does not give is zero),
+// `device` the device's exact reading as the frame is delivered, `asked` the manual exposure the guest wrote and the
+// device holds (none when the exposure is the device's own).
+// - The device's reading replaces the frame's where they state the same exposure, so that a sensitivity of 56 is not
+//   stated as 50 nor an exposure of 19.7 ms as 19.6.
+// - A part that is the one asked, within the device's steps, is stated as asked: the guest sees the value it set. A frame
+//   that has not reached it yet (the device ramps to a new exposure over some frames) states what it was taken with.
+[[nodiscard]] inline ExposureReading frameExposureOf(ExposureReading frame, ExposureReading device,
+                                                      std::optional<ExposureReading> asked) noexcept
+{
+    ExposureReading shown = frame;
+    if (shown.nanoseconds == 0) shown.nanoseconds = device.nanoseconds;
+    else if (exposureTimeAgrees(device.nanoseconds, shown.nanoseconds)) shown.nanoseconds = device.nanoseconds;
+    if (shown.iso == 0) shown.iso = device.iso;
+    else if (exposureSensitivityAgrees(device.iso, shown.iso)) shown.iso = device.iso;
+    if (asked) {
+        if (exposureNearAsked(shown.nanoseconds, asked->nanoseconds)) shown.nanoseconds = asked->nanoseconds;
+        if (exposureNearAsked(shown.iso, asked->iso)) shown.iso = asked->iso;
+    }
+    return shown;
+}
+
 // Whether the exposure a camera reports has settled after the guest changed it. A device takes a change of exposure at a
 // frame of its own choosing and says which (the completion handler's sync time), and the frames before it are of the old
 // setting: they must not be reported as converged. The state belongs to one open of the camera and is made new, or reset,
@@ -131,6 +227,34 @@ public:
         waiting_.clear();
         writtenAt_ = 0;
         sync_ = 0;
+        asked_.reset();
+        held_.reset();
+    }
+
+    // The manual exposure the guest wrote and the device took (none: the exposure is the device's own).
+    void asked(std::optional<ExposureReading> reading)
+    {
+        std::lock_guard lock(mutex_);
+        asked_ = reading;
+        held_.reset();
+    }
+
+    // The exposure a locked device holds, as the guest sees it: the first reading from the lock on, stated again while the
+    // device's reading stays within its own step of it (a locked device's reading still wanders a few percent). A reading
+    // beyond that is a new exposure, and is held from then on. A write of the exposure lets go of it (asked()).
+    [[nodiscard]] ExposureReading held(ExposureReading current)
+    {
+        std::lock_guard lock(mutex_);
+        const bool same = held_ && exposureNearAsked(current.nanoseconds, held_->nanoseconds) &&
+            exposureNearAsked(current.iso, held_->iso);
+        if (!same) held_ = current;
+        return *held_;
+    }
+
+    [[nodiscard]] std::optional<ExposureReading> asked() const
+    {
+        std::lock_guard lock(mutex_);
+        return asked_;
     }
 
     // Whether a frame taken at `frameNanoseconds` may not show the change yet, at `nowNanoseconds`.
@@ -147,6 +271,8 @@ private:
     Ticket last_ {};
     std::uint64_t writtenAt_ {};
     std::uint64_t sync_ {};
+    std::optional<ExposureReading> asked_;
+    std::optional<ExposureReading> held_;
 };
 
 }  // namespace uml::platform
