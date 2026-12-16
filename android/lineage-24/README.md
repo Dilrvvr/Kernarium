@@ -286,7 +286,11 @@ fails at once and the PIN is unaffected. Each user's record (secure user id,
 template id, authenticator id, pairing nonce and tag, failed scans, lockout) is
 one file in `/data/vendor_de/<user>/fpdata`, replaced atomically. Five failed
 scans lock the sensor for five minutes, again at ten and fifteen, and the twentieth
-locks it until the password is entered.
+locks it until the password is entered. A scan that the host has not answered ends
+after 60 seconds with error 3 (timeout). The sensor is declared as a rear sensor and
+ignores the operation context, so a lock screen with the display off asks the host for
+a scan without a touch: the host application shows its biometric request only after
+a person's action.
 
 The private service `kernarium.fingerprint.IFingerprintTokens` of the KeyMint
 process (`p0005`; registered only for these SKUs) verifies the password token of an
