@@ -30,6 +30,11 @@ struct GuestDisplayAccessibility: Equatable {
     /// appears: false while another screen covers the display or an
     /// announcement is still being spoken.
     var takesFocus = false
+    /// VoiceOver's focus is being taken elsewhere on purpose, to an element
+    /// of the application that the display shares the screen with: the
+    /// element does not take it as it appears or as the cover goes, and the
+    /// end of this is not such a moment.
+    var focusKept = false
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -332,6 +337,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// and whether the focus was last allowed to go to it.
     private var directTouchElement: GuestDisplayElement?
     private var focusWasAllowed = false
+    /// How VoiceOver's focus is taken to the direct-touch element, and whether VoiceOver runs; a test answers
+    /// for both.
+    var postsScreenChange: (Any) -> Void = { UIAccessibility.post(notification: .screenChanged, argument: $0) }
+    var voiceOverRunning: () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// What the display last described itself as, for `didMoveToWindow`.
     private var appliedAccessibility: GuestDisplayAccessibility?
 
@@ -509,8 +518,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         // not spent moving the focus there. A post before the view is in a
         // window is lost: it waits for `didMoveToWindow`.
         let mayPost = accessibility.takesFocus && window != nil
-        if mayPost, appeared || !focusWasAllowed, UIAccessibility.isVoiceOverRunning {
-            UIAccessibility.post(notification: .screenChanged, argument: element)
+        if mayPost, !accessibility.focusKept, appeared || !focusWasAllowed, voiceOverRunning() {
+            postsScreenChange(element)
         }
         focusWasAllowed = mayPost
     }

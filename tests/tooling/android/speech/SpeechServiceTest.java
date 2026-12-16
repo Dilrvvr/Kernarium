@@ -252,6 +252,11 @@ final class SpeechServiceTest {
                     && SpeechWire.decodeBody(header, frame).body().equals(new SpeechWire.Tags(List.of("en-GB"))),
                     "language load did not send the reduced tag through the host writer");
         });
+        var offered = SpeechVoiceDataTest.voices();
+        check(offered.contains("eng-AUS") && offered.contains("eng-GBR"),
+                "the voice data check does not list the voices the host offers: " + offered);
+        check(SpeechVoiceDataTest.sample("eng", "AUS", "").status() == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE,
+                "the sample text request does not answer for the host's voice");
         System.out.println("PASS speech adapter HELLO and VOICES through the local descriptor, then listed language PREWARM");
     }
 
