@@ -49,19 +49,21 @@ device reset, so single-stream guests allocate only one audio-session client.
   A guest START that reaches an output in a restart wait requests an immediate
   retry unless one is already in flight.
 - **Back in front.** A wait that was behind the screen at some time while it
-  lasted (it began there, or the app left the front during it) and ran out (the
-  app was suspended past its deadline, or the session was refused to an app
-  that was not active) leaves the output failed with the stream running. When
-  the app is in front again, nothing else owns the output and the stream still
-  runs, the output is asked for once more: a fresh wait with a full limit whose
-  first poll is at once and declines while another app plays. On every stream,
-  whatever its cushion, that wait's attempts check as late as the session layer
-  allows that no other app plays, and a change of the engine's configuration
-  does not prepare a kept engine while the wait holds no session
-  (`FrontRetry`, `guardsActivation`, `mayPrepareEngine`,
-  `playback_output_recovery.hpp`). That wait owes nothing; a wait that was in
-  front throughout, and every other failure, asks again only on a change of the
-  route or a start.
+  lasted (it began there, or the app left the front during it) and ran out
+  (the app was suspended past its deadline, or the session was refused to an
+  app that was not active) leaves the output failed with the stream running.
+  The sink must observe the non-front mode for this: it reads the mode's
+  latest level (`audio_background.hpp`) whenever it refreshes, so a mode that
+  is replaced before the next read is not seen. When the app is in front
+  again, nothing else owns the output and the stream still runs, the output is
+  asked for once more: a fresh wait with a full limit whose first poll is at
+  once and declines while another app plays. On every stream, whatever its
+  cushion, that wait's attempts check as late as the session layer allows that
+  no other app plays, and a change of the engine's configuration does not
+  prepare a kept engine while the wait holds no session (`FrontRetry`,
+  `guardsActivation`, `mayPrepareEngine`, `playback_output_recovery.hpp`).
+  That wait owes nothing; a wait that was in front throughout, and every other
+  failure, asks again only on a change of the route or a start.
 
 ## Background
 
@@ -167,13 +169,17 @@ permission prompt can appear.
   recording indicator lights only when listening or in standby. Recording start
   resets the capture ring and resampler (`CaptureRing::restart`) and the tap
   leaves out the frames the system stamped before it, so audio captured before
-  the start is not recorded; a block with no host time cannot be placed and is
-  not trimmed.
+  the start is not recorded. The cut is placed from the first block's time at
+  each epoch and after each drop; a first block with no host time leaves
+  nothing out of that run or of the blocks that continue it.
 - On iOS, the microphone shares `audio_session.hpp` with playback, never steals
   the session from another active app, and switches to play-and-record with
   Bluetooth hands-free (high-quality recording where supported) only while
-  recording, returning to playback/A2DP afterwards (`audio_session_category.hpp`).
-  Route changes rebuild the input engine and remeasure output latency.
+  the microphone is open, recording or in standby, returning to playback/A2DP
+  afterwards (`audio_session_category.hpp`). A capture that is superseded or
+  refused after it set the category gives the remaining clients their category
+  back, without activating. Route changes rebuild the input engine and
+  remeasure output latency.
 - Opening and closing the input never wait for the system on the thread that
   serves the guest. `MicrophoneActor` (`microphone_actor.hpp`) makes the engine
   what is wanted on a serial queue of its own: the session, the engine and the
@@ -181,22 +187,28 @@ permission prompt can appear.
   One generation, `CaptureDeliveryGate`'s version, advances at every start,
   stop, interruption and change of the engine's configuration. Each queued step
   reads it when it runs: an engine is reused only for the generation it was
-  built for, a step that finds the generation moved does nothing and gives back
-  what it took, and the session's own guard asks it before each system call.
+  built for, and the session's own guard asks it before each system call. A
+  step that finds the generation moved stops there and gives back the engine it
+  made; a session claim it had taken stays for the task that move queued, which
+  uses or releases it. Interruptions are counted: an end notice ends only those
+  begun before it, so a later one stays in force, and `start()` ends them all.
   `stop()` closes the gate and waits for the delivery under way, which is one
-  conversion of at most 40 ms of input, so nothing reaches the ring once it
-  returns. The configuration observer is installed before the engine starts.
+  conversion of a run of about 40 ms of input, or of a larger first block
+  (a run's first block is taken whole, up to 8,192 frames), so nothing reaches
+  the ring once it returns. The configuration observer is installed before the
+  engine starts.
   A failed open (no route yet, a refused session, an engine or a thread that
   cannot be made) is asked for again by `revive()` at most once a second,
   driven by the capture source while the guest records; standby alone arms no
   periodic tick.
 - The input is an `AVAudioSinkNode`, so audio arrives in the I/O cycle's
   blocks (a few milliseconds), not the 100 ms an input tap is limited to. The
-  real-time callback only copies the planes into `CaptureBlockRing`; the
-  relay thread (`apple_microphone_relay.hpp`) converts them in short runs and
-  writes the ring. A rate change (a Bluetooth headset) builds a new relay off
-  the real-time thread. A block that does not fit the ring is dropped whole,
-  and the first block after a drop is marked: the relay never converts a run
+  real-time callback only copies the planes into `CaptureBlockRing` and
+  signals the relay's semaphore; the relay thread
+  (`apple_microphone_relay.hpp`) converts them in short runs and writes the
+  ring. A rate change (a Bluetooth headset) builds a new relay off the
+  real-time thread. A block that does not fit the ring is dropped whole, and
+  the first block after a drop is marked: the relay never converts a run
   across the mark, and the tap starts a new epoch there (converter reset, the
   frames to leave out counted again from that block's own time).
 
