@@ -64,8 +64,9 @@ struct OffscreenDisplayOptions {
  * description command, to the display with that frame, in the call that
  * publishes its pixels (update, or MetalScanout::description). The display
  * keeps no description of its own between frames: whatever a guest before
- * this one left, this one's first frame carries its own. A display tags,
- * converts or shows nothing differently for it yet. */
+ * this one left, this one's first frame carries its own. Each display shows a
+ * frame in the colour space the description names (frame_colour.hpp): a frame
+ * with no description, or one of sRGB SDR, exactly as it always was. */
 struct FrameDescription {
     /* A DRM_MODE_COLORIMETRY_* value; 0 is Default, which is sRGB. */
     std::uint32_t colorimetry {};
@@ -148,6 +149,15 @@ struct DisplayStatistics {
      * the display refused, and neither of the others counts a 2-D update), so
      * it is what the 120 Hz display link paces by. */
     std::uint64_t offeredFrames {};
+    /* What showing a Display P3 frame cost, which a display that has shown
+     * only sRGB frames reports as zero (frame_colour.hpp): the writes of the
+     * glass layer's colour space (one when the frames turn to P3 and one when
+     * they turn back, never one a frame), the frame mirror's buffers tagged
+     * Display P3 (one for each P3 frame it mirrors), and the frames the
+     * display converted to sRGB itself, as a VNC display must. */
+    std::uint64_t colourLayerWrites {};
+    std::uint64_t colourTapWrites {};
+    std::uint64_t convertedFrames {};
 };
 
 class Display {
@@ -326,6 +336,16 @@ public:
     [[nodiscard]] virtual bool needsFullCpuFallback() const noexcept
     {
         return false;
+    }
+    /* The same for the frame that `next` describes, which the caller is about
+     * to read: a display that holds the frames before it in one colour class
+     * needs a frame of another class whole, since the part of the image an
+     * update leaves alone is in the old class. */
+    [[nodiscard]] virtual bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept
+    {
+        (void)next;
+        return needsFullCpuFallback();
     }
     /* Counters for the guest and host timelines. A display that never presents
      * directly still counts the guest frames it was offered. */

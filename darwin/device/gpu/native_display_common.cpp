@@ -122,8 +122,11 @@ void NativeDisplay::releaseResizeNotification() noexcept
 
 void NativeDisplay::clear() noexcept
 {
-    state_->presentation.framebuffer().clear();
-    state_->presentation.publishCpuFrame();
+    (void)state_->presentation.updateCpuFrame(
+        FrameDescription {}, [](ScanoutFramebuffer& framebuffer) {
+            framebuffer.clear();
+            return true;
+        });
 }
 
 void NativeDisplay::update(
@@ -138,30 +141,40 @@ void NativeDisplay::update(
     std::uint32_t destinationY,
     std::uint32_t width,
     std::uint32_t height,
-    const FrameDescription&)
+    const FrameDescription& description)
 {
-    const auto rectangle = state_->presentation.framebuffer().update(
-        source,
-        sourceWidth,
-        sourceHeight,
-        sourceRowBytes,
-        sourceFormat,
-        sourceX,
-        sourceY,
-        destinationX,
-        destinationY,
-        width,
-        height);
-    if (rectangle.width != 0 && rectangle.height != 0) {
+    /* The pixels and the description are one frame: neither is visible to a
+     * draw, a mirror frame or a capture without the other. An empty
+     * rectangle changes neither. */
+    const bool published = state_->presentation.updateCpuFrame(
+        description, [&](ScanoutFramebuffer& framebuffer) {
+            const auto rectangle = framebuffer.update(
+                source,
+                sourceWidth,
+                sourceHeight,
+                sourceRowBytes,
+                sourceFormat,
+                sourceX,
+                sourceY,
+                destinationX,
+                destinationY,
+                width,
+                height);
+            return rectangle.width != 0 && rectangle.height != 0;
+        });
+    if (published)
         state_->presentation.recordGuestUpdate();
-        state_->presentation.publishCpuFrame();
-    }
 }
 
 void NativeDisplay::fillSelfTestPattern()
 {
-    state_->presentation.framebuffer().fillSelfTestPattern();
-    state_->presentation.publishCpuFrame();
+    /* A self-test pattern is an sRGB picture, whatever the last guest frame
+     * was. */
+    (void)state_->presentation.updateCpuFrame(
+        FrameDescription {}, [](ScanoutFramebuffer& framebuffer) {
+            framebuffer.fillSelfTestPattern();
+            return true;
+        });
 }
 
 PresentOutcome NativeDisplay::presentMetal(
@@ -175,11 +188,12 @@ void NativeDisplay::captureFrame(
     CaptureAdmission admit,
     CaptureCompletion done) noexcept
 {
-    /* The encoding of every frame is sRGB 8-bit until a frame description
-     * says otherwise. */
-    const CaptureEncoding encoding {};
-    auto finish = [geometry, encoding, done = std::move(done)](
+    /* The frame's encoding is the one its description named when the
+     * presentation took the frame (frame_colour.hpp); a capture that made no
+     * frame states the sRGB default. */
+    auto finish = [geometry, done = std::move(done)](
                       CaptureStatus status, CaptureFrame frame) mutable {
+        const CaptureEncoding encoding = frame.encoding;
         if (status == CaptureStatus::captured) {
             encodeCaptureLater(
                 std::move(frame), encoding, geometry, std::move(done));

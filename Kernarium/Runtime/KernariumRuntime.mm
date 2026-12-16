@@ -1480,7 +1480,10 @@ void appendKernelCommandLine(
         kernarium::timezone::prefix,
         uml::camera::layoutArgumentPrefix,
         uml::android::safeModePrefix,
-        uml::android::displayEdgesPrefix};
+        uml::android::displayEdgesPrefix,
+        /* The colour test launcher's alone: no application, and no release's
+         * command line, turns the guest's wide colour on. */
+        uml::android::wideColourPrefix};
     /* A run that has the installation's serial number drops the release's
      * fixed one; a run that has none leaves the release's command line as it
      * is. */
