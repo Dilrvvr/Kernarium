@@ -429,9 +429,11 @@ home and in `/var/lib/flatpak`, both on the data disk. polkit answers every
 authorisation of the local session's wheel user, and every Flatpak one of the
 wheel group, because a Flatpak app runs outside the login session. No prompt
 waits for a password; the lock screen, the wallet, file indexing, dimming and
-suspend are off (`/etc/xdg`). There is no software centre or system updater:
-updates come with the app. The Bazaar icon on the desktop installs Bazaar from
-Flathub on its first click (`kernarium-bazaar`). Flatpak apps use the GTK 4
+suspend are off (`/etc/xdg`), and neither a menu nor a shortcut offers the lock
+screen, which an account without a password cannot leave again. There is no
+software centre or system updater: updates come with the app. The Bazaar icon
+on the desktop installs Bazaar from Flathub on its first click
+(`kernarium-bazaar`). Flatpak apps use the GTK 4
 Vulkan renderer (a user override the desktop session sets unless the person
 chose one): through the default renderer their window is transparent. The
 panel is the image's own layout, pinning only programs the image has.

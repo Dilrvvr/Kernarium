@@ -29,6 +29,10 @@ if [ -n "${LANG:-}" ]; then
     kwriteconfig6 --file plasma-localerc --group Formats --key LANG "$LANG" || true
     kwriteconfig6 --file plasma-localerc --group Translations --key LANGUAGE --delete || true
 fi
+# The lock screen of an account without a password stays up after its Unlock button, so nothing offers it:
+# the menus (the restrictions in /etc/xdg/kdeglobals) and the shortcut.
+kwriteconfig6 --file kglobalshortcutsrc --group ksmserver --key "Lock Session" \
+    "$(printf 'none,Meta+L\tCtrl+Alt+L,Lock Session')" || true
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE

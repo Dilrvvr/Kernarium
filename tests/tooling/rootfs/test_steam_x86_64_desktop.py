@@ -529,7 +529,7 @@ class DesktopSessionWatch(unittest.TestCase):
         self.assertEqual(session, ["lang=ja_JP.UTF-8"])
         # Plasma's own settings file follows, and a language list of its own goes.
         self.assertEqual(
-            calls[1:],
+            calls[1:3],
             [
                 "kwriteconfig6 --file plasma-localerc --group Formats --key LANG ja_JP.UTF-8",
                 "kwriteconfig6 --file plasma-localerc --group Translations --key LANGUAGE --delete",
@@ -541,7 +541,19 @@ class DesktopSessionWatch(unittest.TestCase):
             with self.subTest(answer=answer):
                 calls, session = self.language_of_session(answer)
                 self.assertEqual(session, ["lang=none"])
-                self.assertEqual(len(calls), 1, "Plasma's settings file stays as it is")
+                self.assertFalse(
+                    [call for call in calls if "plasma-localerc" in call],
+                    "Plasma's settings file stays as it is",
+                )
+
+    def test_the_lock_screen_has_no_shortcut(self) -> None:
+        # The lock screen of an account without a password cannot be left again, so Meta+L opens nothing.
+        calls, _ = self.language_of_session(None)
+        self.assertEqual(
+            calls[-1],
+            "kwriteconfig6 --file kglobalshortcutsrc --group ksmserver --key Lock Session"
+            " none,Meta+L\tCtrl+Alt+L,Lock Session",
+        )
 
     def test_a_stop_request_reaches_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

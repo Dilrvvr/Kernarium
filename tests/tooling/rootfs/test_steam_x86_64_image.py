@@ -555,6 +555,13 @@ class ImageAudit(unittest.TestCase):
         locker = tracked("etc/xdg/kscreenlockerrc")
         self.assertEqual(locker[("Daemon", "Autolock")], "false")
         self.assertEqual(locker[("Daemon", "LockOnResume")], "false")
+        # No menu offers the lock screen or a second login: the lock screen of an account without a
+        # password cannot be left again.
+        restrictions = tracked("etc/xdg/kdeglobals")
+        self.assertEqual(restrictions[("KDE Action Restrictions", "action/lock_screen")], "false")
+        self.assertEqual(
+            restrictions[("KDE Action Restrictions", "action/start_new_session")], "false"
+        )
         self.assertEqual(tracked("etc/xdg/kwalletrc")[("Wallet", "Enabled")], "false")
         self.assertEqual(
             tracked("etc/xdg/baloofilerc")[("Basic Settings", "Indexing-Enabled")], "false"
