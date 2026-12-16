@@ -105,7 +105,11 @@ private final class Rig {
     private(set) var run: BiometricLinkRun!
     private(set) var traces: [String] = []
 
-    init(front: Bool = true, clock: @escaping () -> Int64 = BiometricLinkRun.systemClock) {
+    /// Uses a frozen manual clock by default so host scheduling delays cannot expire `BiometricHost`'s
+    /// real-time deadlines; tests of the run's real timers pass `BiometricLinkRun.systemClock`.
+    init(front: Bool = true, clock: (() -> Int64)? = nil) {
+        let manual = ManualClock()
+        let clock = clock ?? { manual.now }
         screen.presentationHolds = front
         let link = link
         let screen = screen
@@ -152,9 +156,11 @@ private final class Rig {
 
     struct Unpaired: Error {}
 
+    /// Polls `condition`. The bound counts its own polls, not host time, which the
+    /// package's other tests can hold for longer than any bound here.
     func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !condition(), ContinuousClock.now < deadline {
+        for _ in 0..<1_000 {
+            if condition() { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
@@ -255,8 +261,8 @@ struct BiometricLinkRunTests {
         rig.clean()
     }
 
-    @Test func aMissThatNoNextTryFollowsEndsTheControlAfterTheGrace() async throws {
-        let rig = Rig()
+    @Test(.aheadOfTheBurst) func aMissThatNoNextTryFollowsEndsTheControlAfterTheGrace() async throws {
+        let rig = Rig(clock: BiometricLinkRun.systemClock)
         rig.bringUp()
         rig.enrol()
         await rig.tap()
@@ -459,8 +465,8 @@ struct BiometricLinkRunTests {
         rig.clean()
     }
 
-    @Test func aSensorThatDoesNotAnswerIsAskedAgainAfterHalfASecond() async {
-        let rig = Rig()
+    @Test(.aheadOfTheBurst) func aSensorThatDoesNotAnswerIsAskedAgainAfterHalfASecond() async {
+        let rig = Rig(clock: BiometricLinkRun.systemClock)
         rig.run.guestWillStart()
         rig.run.guestDidBoot()
         #expect(rig.link.opens == 1)

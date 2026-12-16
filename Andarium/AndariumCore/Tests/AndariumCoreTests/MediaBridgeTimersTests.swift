@@ -17,9 +17,10 @@ struct MediaBridgeTimersTests {
         var first: Double? { lock.withLock { times.first } }
     }
 
+    /// Polls `condition`. The bound counts its own polls, not host time, which the
+    /// package's other tests can hold for longer than any bound here.
     private func waitUntil(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date(timeIntervalSinceNow: seconds)
-        while Date() < deadline {
+        for _ in 0..<max(1, Int(seconds * 200)) {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
