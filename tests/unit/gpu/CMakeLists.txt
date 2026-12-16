@@ -602,7 +602,8 @@ if(TARGET uml_gpu_service)
     # What a caller can have from a context that is compiling without waiting
     # for it: a query that is not ready says so, and one that nothing flushes
     # becomes ready; a run of switches between contexts, each ending in a fence
-    # and a flush, queues behind the compile and does not wait.
+    # and a flush, queues behind the compile and does not wait; an image
+    # uploaded into a texture that is busy behind the compile does not wait.
     uml_add_gpu_unit_test(
         gpu-context-nonblocking-polls
         uml_gpu_host_gl_context_nonblocking_tests

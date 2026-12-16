@@ -13,7 +13,10 @@
 //    never reports an earlier run's result; and
 //  - a run of switches between two contexts, each of which ends with a fence
 //    and a flush, does not wait for the driver thread of the context that
-//    compiles, however many of them come while it does.
+//    compiles, however many of them come while it does; and
+//  - an image uploaded into a texture that a draw behind the compile renders
+//    to does not wait for the compile either, and is in the texture, after
+//    that draw, when the compile is over.
 //
 // The contract under test is observed as time, as the epoch waits' is: a fresh
 // fragment shader holds the driver thread for a hundred milliseconds or more.
@@ -32,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -326,6 +330,47 @@ void switchesDoNotWaitForTheCompile(Rig& rig)
     glFinish();
 }
 
+/* The texture that a draw behind a compile renders to takes an upload of an
+ * image that is too large to queue with the call. The upload is not waited
+ * for, and, once the compile is over, the image is in the texture: it came
+ * after the draw that the compile holds. */
+void aBusyTextureUploadIsNotWaitedFor(Rig& rig)
+{
+    rig.useFirst();
+    SlowDraw draw;
+    const auto compile = warmedCompile(draw);
+    glFinish();
+
+    std::vector<std::uint8_t> image(static_cast<std::size_t>(side) * side * 4);
+    for (std::size_t index = 0; index < image.size(); ++index)
+        image[index] = static_cast<std::uint8_t>((index * 7 + index / 5 + 1) & 0xff);
+
+    constexpr unsigned rounds = 4;
+    for (unsigned round = 0; round < rounds; ++round) {
+        draw.queue();
+        glFlush();
+        glBindTexture(GL_TEXTURE_2D, draw.texture());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        const auto begin = Clock::now();
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+        const auto took = Clock::now() - begin;
+        require(glGetError() == GL_NO_ERROR, "the upload failed");
+        std::fprintf(stderr, "round %u of %u: an upload took %.0f ms of a compile of %.0f ms\n",
+            round, rounds, milliseconds(took), milliseconds(compile));
+        require(took < compile / 3,
+            "an upload into a texture behind a compile waited for the compile");
+
+        std::vector<std::uint8_t> back(image.size());
+        glFinish();
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, back.data());
+        require(glGetError() == GL_NO_ERROR, "reading the texture back failed");
+        require(back == image, "the texture does not hold the image that was uploaded after the draw");
+        // The next round's image differs from this one's.
+        for (auto& byte : image)
+            byte = static_cast<std::uint8_t>(byte + 3U);
+    }
+}
+
 struct Case {
     const char* name;
     void (*run)(Rig&);
@@ -347,6 +392,7 @@ int main(int argc, char** argv)
         {"a query used again behind a compile is not stale",
             aQueryUsedAgainBehindACompileIsNotStale},
         {"switches do not wait for the compile", switchesDoNotWaitForTheCompile},
+        {"a busy texture takes an upload without waiting", aBusyTextureUploadIsNotWaitedFor},
     };
     for (const auto& test : cases) {
         if (only != nullptr && std::strstr(test.name, only) == nullptr)

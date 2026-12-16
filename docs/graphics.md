@@ -36,9 +36,10 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   the host memory of a released resource stays mapped until a fence on every
   GL context has signalled. A query result the caller only polls is answered
   "not yet" without waiting for the driver thread, and a context queues up to
-  32 batches, so one that fences and flushes while it compiles keeps going.
-  Naming a texture for display answers "busy" while the work that writes it has
-  not reached the GPU. A query result or readback the caller waits for, and a
+  32 batches, so one that fences and flushes while it compiles keeps going. An
+  image uploaded to a busy texture goes through a staging buffer, and naming a
+  texture for display answers "busy" while the work that writes it has not
+  reached the GPU. A query result or readback the caller waits for, and a
   bindless residency change, still order only through the context's whole
   queue. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
   run a context's work as it is submitted.
