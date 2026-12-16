@@ -180,15 +180,23 @@ class ProbeHandle:
     def domain_restore(self) -> None:
         self.command("domain-restore")
 
-    def machine(self, name: str) -> None:
+    def machine(self, name: str, own: bool = False) -> None:
+        """The run is another virtual machine's; `own` first gives it a generation of its own, as a machine already
+        set up on this device has."""
         mark = self.mark()
-        self.command(f"machine {name}")
+        self.command(f"machine {name} own" if own else f"machine {name}")
         self.wait_event(mark, "machine", STOP_SECONDS)
 
     def retire(self) -> None:
         mark = self.mark()
         self.command("retire")
         self.wait_event(mark, "retired", STOP_SECONDS)
+
+    def regenerate(self) -> None:
+        """The machine's generation is retired and made again, with the guest still holding the old tag."""
+        mark = self.mark()
+        self.command("regenerate")
+        self.wait_event(mark, "regenerated", STOP_SECONDS)
 
     def background(self) -> None:
         self.command("background")

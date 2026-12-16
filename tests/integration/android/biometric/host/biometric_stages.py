@@ -1279,7 +1279,7 @@ def refused_scan(
 
 def stage_faceid(session: guests.Session, checks: Checks) -> None:
     """The application's own host code against the real sensor: what a person's tap and iOS's yes do, and every way a
-    scan must not be matched. Run with --host-probe; the last step retires the pairing, so it ends the run's use of the
+    scan must not be matched. Run with --host-probe; the last steps retire the pairing, so they end the run's use of the
     enrolment."""
     if not getattr(session.options, "host_probe", None):
         raise guests.Blocked("this stage plays the application's host code: run with --host-probe")
@@ -1391,6 +1391,11 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     host.machine("another-machine")
     restarted()
     refused_scan(session, host, checks, "another-machine", "the tag is another machine's")
+    host.machine("copied-machine", own=True)
+    restarted()
+    refused_scan(
+        session, host, checks, "another-machine-set-up", "the tag is another machine's, which has a generation of its own"
+    )
 
     # The machine is its own again, and a restart of Android: the machine connects again and the same tag still opens
     # the key.
@@ -1408,6 +1413,9 @@ def stage_faceid(session: guests.Session, checks: Checks) -> None:
     # Erase or delete: the generation is retired and the tag the guest still holds is worth nothing.
     host.retire()
     refused_scan(session, host, checks, "retired", "the machine's generation is retired")
+    # Erased and set up again, with the data the guest holds from before: the new generation is not the tag's.
+    host.regenerate()
+    refused_scan(session, host, checks, "regenerated", "the machine's generation is not the one the tag was made with")
 
 
 # ---- refusals

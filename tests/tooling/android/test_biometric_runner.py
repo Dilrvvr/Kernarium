@@ -1071,6 +1071,10 @@ for line in sys.stdin:
             say(ev="request", n=7, kind="auth", outcome="hold", queued=0, user=0, template=1, t=0.4)
     elif words[0] == "drop":
         say(ev="closed", reason="peer-closed", t=0.5)
+    elif words[0] == "machine":
+        say(ev="machine", own=len(words) > 2 and words[2] == "own", t=0.5)
+    elif words[0] == "regenerate":
+        say(ev="regenerated", t=0.5)
     elif words[0] == "quit":
         say(ev="quit", t=0.6)
         break
@@ -1090,6 +1094,14 @@ class ProbeHandleTests(unittest.TestCase):
         handle = host_probe.ProbeHandle(Path(directory.name), script)
         self.addCleanup(handle.stop)
         return handle
+
+    def test_a_machine_with_a_generation_of_its_own_and_a_new_generation_are_commands(self) -> None:
+        handle = self.handle()
+        handle.machine("a")
+        handle.machine("b", own=True)
+        handle.regenerate()
+        self.assertEqual([e["own"] for e in handle.events(0, "machine")], [False, True])
+        self.assertEqual(len(handle.events(0, "regenerated")), 1)
 
     def test_the_faceid_stage_is_blocked_before_any_boot_without_the_probe(self) -> None:
         session = types.SimpleNamespace(options=types.SimpleNamespace(host_probe=None))

@@ -40,8 +40,8 @@ The stages, in this order:
   the parent's lock reads the parent's enrolment, and the users it made are removed;
 - faceid: with --host-probe, the application's own host code against the sensor: a person's tap and iOS's yes, a
   request nobody taps, a miss and its retry, the person's close, an application not in front, changed faces, another
-  virtual machine's tag, a restart of Android, and a retired pairing; the last step ends the run's use of the
-  enrolment;
+  virtual machine's tag (with a generation of its own and without), a restart of Android, a retired pairing and a
+  new one made over the guest's old tag; the last steps end the run's use of the enrolment;
 - sigill: the kernel and process logs and the launcher's logs hold no illegal instruction.
 
 An illegal instruction in a log, or a launcher that dies of SIGILL, fails the run at once.
