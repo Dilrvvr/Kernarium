@@ -187,6 +187,63 @@ final class FaceIDUITests: XCTestCase {
         attach("iOS's Face ID")
     }
 
+    /// A device with Touch ID (`-biometry touchID`): the switch, the page before it turns on, the control and a
+    /// miss say Touch ID and a fingerprint where Face ID's say Face ID and a face, and none of them says either of
+    /// those. A picture of each is attached to the result, named for the device and what it shows.
+    @MainActor
+    func testATouchIDDeviceSaysTouchIDOnEveryScreen() {
+        let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        let touch = ["-biometry", "touchID"]
+
+        var app = launch("home-faceid", touch)
+        let faceID = app.switches["home-faceid-switch"].firstMatch
+        XCTAssertTrue(faceID.waitForExistence(timeout: 20), "no switch")
+        XCTAssertTrue(faceID.label.contains("Touch ID in Android"), "the switch is called \(faceID.label)")
+        XCTAssertTrue(
+            app.staticTexts["Use Touch ID to unlock Android and sign in to apps."].exists,
+            "the note says nothing of Touch ID")
+        assertNothingSaysFaceID(app)
+        attach("touchid-\(device)-1-switch")
+        app.terminate()
+
+        app = launch("home-faceid-turn-on", touch)
+        XCTAssertTrue(
+            element(app, "home-faceid-root-warning").waitForExistence(timeout: 20),
+            "no sheet before the switch turns on")
+        XCTAssertTrue(app.staticTexts["Touch ID in Android"].exists, "the sheet is not about Touch ID")
+        XCTAssertTrue(
+            app.staticTexts["Anyone whose fingerprint this \(device) knows can approve."].exists,
+            "the sheet does not say whose fingerprint can approve")
+        XCTAssertTrue(app.staticTexts["Apps see a strong fingerprint check."].exists, "the first point is missing")
+        assertNothingSaysFaceID(app)
+        attach("touchid-\(device)-2-page-before-turning-on")
+        app.terminate()
+
+        app = launch("session-faceid-app", touch)
+        let use = element(app, "faceid-use")
+        XCTAssertTrue(use.waitForExistence(timeout: 20), "no control when Android asks")
+        XCTAssertTrue(
+            app.staticTexts["Use Touch ID"].firstMatch.exists || use.label.contains("Use Touch ID"),
+            "the control does not say Use Touch ID")
+        assertNothingSaysFaceID(app)
+        attach("touchid-\(device)-3-control")
+        app.terminate()
+
+        app = launch("session-faceid-miss", touch)
+        XCTAssertTrue(app.buttons["Try Again"].firstMatch.waitForExistence(timeout: 20), "no card after a miss")
+        assertTheMissCardShows(app)
+        assertNothingSaysFaceID(app)
+        attach("touchid-\(device)-4-miss")
+    }
+
+    /// No label on screen names Face ID or a face: what a Touch ID device shows says fingerprint.
+    @MainActor
+    private func assertNothingSaysFaceID(_ app: XCUIApplication) {
+        let faces = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES %@", "(?is).*\\b(face|faces|face id)\\b.*"))
+        XCTAssertEqual(faces.count, 0, "\(faces.firstMatch.label) is on a Touch ID device")
+    }
+
     private func attach(_ name: String) {
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         picture.name = name
