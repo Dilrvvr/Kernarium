@@ -9,18 +9,16 @@ import UIKit
 /// and the control while Android asks, over mock Android screens, with every
 /// way a scan can end. Requests come from a fake source here, never from
 /// Android, and the check answers from a script unless `-systemFaceID YES`
-/// asks iOS itself. `-faceIDWarning card|aboveButton` draws the sheet's
-/// warning in either form drawn for the owner; `-biometry touchID` draws a
-/// device with Touch ID, `-faceIDKeyboard YES` and `-faceIDController YES`
-/// connect one, `-faceIDTurn left|right` holds an iPhone sideways,
-/// `-faceIDLandscape YES` an iPad, and `-faceIDRoot NO` leaves the root switch
-/// out. Every other screen is what it was without the feature.
+/// asks iOS itself. `-biometry touchID` draws a device with Touch ID,
+/// `-faceIDKeyboard YES` and `-faceIDController YES` connect one,
+/// `-faceIDTurn left|right` holds an iPhone sideways, `-faceIDLandscape YES`
+/// an iPad, and `-faceIDRoot NO` leaves the root switch out. Every other
+/// screen is what it was without the feature.
 @MainActor
 enum FaceIDPreview {
     /// Home's screens, which scroll to the switch.
     static var scrollTargets: [String: String] {
-        configure()
-        return Dictionary(uniqueKeysWithValues: homeScreens.map { ($0, "security") })
+        Dictionary(uniqueKeysWithValues: homeScreens.map { ($0, "security") })
     }
 
     private static let homeScreens = [
@@ -36,17 +34,7 @@ enum FaceIDPreview {
         screen.hasPrefix("home-faceid") || screen.hasPrefix("session-faceid") || screen.hasPrefix("settings-faceid")
     }
 
-    /// The warning's form, read on every launch so that one build draws both.
-    static func configure() {
-        if let form = UserDefaults.standard.string(forKey: "faceIDWarning")
-            .flatMap(FaceIDConsentSheet.WarningForm.init)
-        {
-            FaceIDConsentSheet.warningForm = form
-        }
-    }
-
     static func apply(screen: String, to model: AppModel) {
-        configure()
         guard handles(screen) else { return }
         let defaults = UserDefaults.standard
         model.rootAvailable = defaults.string(forKey: "faceIDRoot") != "NO"

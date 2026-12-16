@@ -144,19 +144,11 @@ extension View {
 /// switch on and closes the sheet; the note under the switch then says what to
 /// do next in Android. Not now leaves it off.
 struct FaceIDConsentSheet: View {
-    /// Where the warning sits, in the two forms drawn for the owner: a card
-    /// under the two points, or a stronger one right above Turn On. The
-    /// application keeps the recommended card; the other form goes once the
-    /// owner has chosen.
-    enum WarningForm: String { case card, aboveButton }
-    static var warningForm = WarningForm.card
-
     let model: AppModel
 
     var body: some View {
         let state = model.faceID
         let biometry = state.biometry ?? .faceID
-        let aboveButton = Self.warningForm == .aboveButton
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 22) {
@@ -172,12 +164,10 @@ struct FaceIDConsentSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         point("checkmark.shield", FaceIDWords.riskStrong)
                         point("person.2", FaceIDWords.riskAnyone(biometry, device: model.host.name))
-                        if !aboveButton {
-                            // Its sign lines up with the points' symbols.
-                            FaceIDRootWarning(strong: false)
-                                .padding(.horizontal, -FaceIDRootWarning.inset)
-                                .padding(.top, 4)
-                        }
+                        // Its sign lines up with the points' symbols.
+                        FaceIDRootWarning()
+                            .padding(.horizontal, -FaceIDRootWarning.inset)
+                            .padding(.top, 4)
                     }
                     .padding(.horizontal, 8)
                 }
@@ -186,11 +176,6 @@ struct FaceIDConsentSheet: View {
                 .frame(maxWidth: .infinity)
             }
             VStack(spacing: 4) {
-                if aboveButton {
-                    FaceIDRootWarning(strong: true)
-                        .padding(.top, 8)
-                        .padding(.bottom, 12)
-                }
                 Button(action: { model.confirmFaceIDOn() }) {
                     Text(FaceIDWords.turnOn)
                         .font(.headline)
@@ -232,36 +217,28 @@ struct FaceIDConsentSheet: View {
 
 /// Where Android keeps the keys, in the look of the app's warnings: the orange
 /// sign of Home's warning cards on an orange tint, and the sentence in the
-/// text colour, as orange words are too faint. The stronger form, right above
-/// Turn On, has a larger sign, a border and bolder words. VoiceOver reads it
-/// as one element: iOS's own name of the sign, in the app's language
-/// ("warning"), then the sentence.
+/// text colour, as orange words are too faint. VoiceOver reads it as one
+/// element: iOS's own name of the sign, in the app's language ("warning"),
+/// then the sentence.
 private struct FaceIDRootWarning: View {
     /// The space around the sign and the words, the same as the sheet's margin beside its points.
     static let inset: CGFloat = 12
     static let sign = "exclamationmark.triangle.fill"
 
-    let strong: Bool
-
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: Self.sign)
-                .font(strong ? .title2 : .title3)
+                .font(.title3)
                 .foregroundStyle(Color.orange)
                 .frame(width: 30)
                 .accessibilityHidden(true)
             Text(FaceIDWords.riskSoftware)
-                .font(strong ? .body.weight(.semibold) : .body)
+                .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(Self.inset)
-        .background(Color.orange.opacity(strong ? 0.2 : 0.13), in: .rect(cornerRadius: 22))
-        .overlay {
-            if strong {
-                RoundedRectangle(cornerRadius: 22).strokeBorder(Color.orange, lineWidth: 1.5)
-            }
-        }
+        .background(Color.orange.opacity(0.13), in: .rect(cornerRadius: 22))
         .accessibilityElement(children: .combine)
         // A sign joined to words loses its own name, so the name comes from the symbol.
         .accessibilityLabel { label in

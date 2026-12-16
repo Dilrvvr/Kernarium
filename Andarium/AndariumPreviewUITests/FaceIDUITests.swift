@@ -3,7 +3,7 @@ import XCTest
 
 /// Face ID in Android in the Simulator preview, with requests from the preview's fake source and a
 /// scripted check: Home's switch, off, in Security above the root switch; the sheet before it turns
-/// on, with its warning about root in both forms drawn for the owner; the control that shows
+/// on, with its warning about root under the two points; the control that shows
 /// when Android asks and answers with one check per tap or goes with a close; a miss that
 /// waits for a tap of its own; and iOS's own Face ID that comes only after the tap
 /// (`-systemFaceID YES`, on a Simulator with an enrolled face: set
@@ -76,37 +76,29 @@ final class FaceIDUITests: XCTestCase {
         XCTAssertEqual(faceID.value as? String, "0", "the switch is on")
     }
 
-    /// Where Android keeps the keys is a warning on the sheet, apart from and after the two plain points,
-    /// in both forms: a card under the points, or right above Turn On. VoiceOver reads it as one element:
-    /// iOS's own name of the sign, then the sentence.
+    /// Where Android keeps the keys is a warning on the sheet, a card apart from and after the two plain
+    /// points. VoiceOver reads it as one element: iOS's own name of the sign, then the sentence.
     @MainActor
     func testTheSheetWarnsAboutRoot() {
-        for form in ["card", "aboveButton"] {
-            let app = launch("home-faceid-turn-on", ["-faceIDWarning", form])
-            let warning = element(app, "home-faceid-root-warning")
-            XCTAssertTrue(warning.waitForExistence(timeout: 20), "no warning (\(form))")
-            XCTAssertTrue(warning.isHittable, "the warning is not on screen (\(form))")
-            XCTAssertEqual(
-                warning.label.lowercased(),
-                "warning, android keeps the keys in software, so root can get past the check.",
-                "VoiceOver does not read it as a warning (\(form))")
-            let points = [
-                app.staticTexts["Apps see a strong fingerprint check."].firstMatch,
-                app.staticTexts["Anyone whose face this iPhone knows can approve."].firstMatch,
-            ]
-            for point in points {
-                XCTAssertTrue(point.exists, "a plain point is missing (\(form))")
-                XCTAssertFalse(point.frame.intersects(warning.frame), "a plain point is inside the warning (\(form))")
-                XCTAssertLessThan(point.frame.maxY, warning.frame.minY, "the warning is not after the points (\(form))")
-            }
-            let turnOn = app.buttons["home-faceid-turn-on"].firstMatch
-            XCTAssertLessThan(warning.frame.maxY, turnOn.frame.minY, "the warning is not above Turn On (\(form))")
-            if form == "aboveButton" {
-                XCTAssertLessThan(
-                    turnOn.frame.minY - warning.frame.maxY, 24, "the warning is not right above Turn On")
-            }
-            app.terminate()
+        let app = launch("home-faceid-turn-on")
+        let warning = element(app, "home-faceid-root-warning")
+        XCTAssertTrue(warning.waitForExistence(timeout: 20), "no warning")
+        XCTAssertTrue(warning.isHittable, "the warning is not on screen")
+        XCTAssertEqual(
+            warning.label.lowercased(),
+            "warning, android keeps the keys in software, so root can get past the check.",
+            "VoiceOver does not read it as a warning")
+        let points = [
+            app.staticTexts["Apps see a strong fingerprint check."].firstMatch,
+            app.staticTexts["Anyone whose face this iPhone knows can approve."].firstMatch,
+        ]
+        for point in points {
+            XCTAssertTrue(point.exists, "a plain point is missing")
+            XCTAssertFalse(point.frame.intersects(warning.frame), "a plain point is inside the warning")
+            XCTAssertLessThan(point.frame.maxY, warning.frame.minY, "the warning is not after the points")
         }
+        let turnOn = app.buttons["home-faceid-turn-on"].firstMatch
+        XCTAssertLessThan(warning.frame.maxY, turnOn.frame.minY, "the warning is not above Turn On")
     }
 
     @MainActor
