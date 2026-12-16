@@ -17,11 +17,30 @@ extension AppModel {
         session.keyBarRun.note(phase: phase, voiceOver: was || now)
         syncKeyBarShowing()
         settleKeyBarNavigation()
-        // The bar appears in a run that is under way: Android shrinks and the side keys go, so
-        // the person is told once what the run's keys are now, after what VoiceOver says of itself.
-        if keyBarShown, !wasShown, let words = RootView.spoken(phase, keyBar: true) {
-            announce(words, queued: true)
+        if was, !now {
+            endRunSentenceHold()
+            displayCovered()
         }
+        // The bar appears in a run that is under way: Android shrinks and the side keys go, so
+        // the person is told once what the run's keys are now, as a run's own start sentence is told:
+        // at high priority, so that VoiceOver's speech of the element its focus lands on as the screen
+        // changes does not cut it off, and with the same hold on what would cut it itself. An alert
+        // that is up has VoiceOver's focus and is being read, so the sentence follows its answer.
+        if keyBarShown, !wasShown, let words = RootView.spoken(phase, keyBar: true) {
+            if alert != nil {
+                session.keyBarSentenceWaiting = words
+            } else {
+                holdForRunSentence(words)
+            }
+        }
+    }
+
+    /// The alerts are answered: the sentence that waited for them is told, if the bar is still up.
+    func alertsAnswered() {
+        guard let words = session.keyBarSentenceWaiting else { return }
+        session.keyBarSentenceWaiting = nil
+        guard keyBarShown, voiceOverRunning() else { return }
+        holdForRunSentence(words)
     }
 
     /// The way back's words follow the bar (`SessionState.keyBarShowing`).
@@ -43,10 +62,64 @@ extension AppModel {
     /// navigation exchange under way. The session record that holds them is made anew at the
     /// next run, so this is where they are ended.
     func keyBarRunEnded() {
+        displayCovered()
         session.keyBarVolume?.end()
         session.keyBarVolume = nil
         session.keyBarNavigationTask?.cancel()
         session.keyBarNavigationTask = nil
+    }
+
+    /// Nothing else has VoiceOver's focus to give as Settings goes: the bar is there and VoiceOver runs, and no
+    /// card, alert, sheet, busy screen, pause for space or sentence of the run is on or being spoken.
+    private var settingsKeyMayTakeFocus: Bool {
+        let reader = session.reader
+        return keyBarShown && voiceOverRunning() && reader.card == nil && !reader.runStartAnnouncing && busy == nil
+            && sheet == nil && spacePause == nil && alert == nil && !sessionSettingsOpen
+    }
+
+    /// Settings, which the bar's Settings key opened, starts to go, however it closes. Left alone VoiceOver's
+    /// focus goes to Android's screen, the first element, and with Android's screen reader on that is the
+    /// direct-touch element, so the person lands in Android's touch area. From here the display does not take
+    /// the focus, and the bar asks for it once the sheet is gone (`KeyBarFocusReturn`).
+    func settingsClosing() {
+        session.reader.focusReturn.closing(canAsk: settingsKeyMayTakeFocus)
+    }
+
+    /// Settings' sheet is gone: VoiceOver's focus is taken to its key.
+    func settingsDismissed() {
+        guard session.reader.focusReturn.closed(canAsk: settingsKeyMayTakeFocus) == .ask else { return }
+        askForSettingsKeyFocus()
+    }
+
+    /// Something covers Android's screen, VoiceOver went off, or the run ended: nothing takes VoiceOver's
+    /// focus to the Settings key, and the display takes it as it does where Settings had not closed.
+    func displayCovered() {
+        session.reader.focusReturn.ended()
+    }
+
+    /// VoiceOver's own notice of where its focus landed (`UIAccessibility.elementFocusedNotification`, from
+    /// the bar). A landing on Settings' key is kept to ask for it again, one on the display is the system's
+    /// focus coming after the request, and any other is the person's.
+    func voiceOverLanded(on element: Any?) {
+        let current = session
+        // Settings' own sheet has a title of the same name, which goes with the sheet.
+        if !sessionSettingsOpen, KeyBarFocus.isSettingsKey(element), let key = element as? NSObject {
+            current.keyBarSettingsKey = key
+        }
+        current.keyBarFocusOnVolume = KeyBarFocus.isVolumeKey(element)
+        let landing: KeyBarFocusReturn.Landing = KeyBarFocus.isDisplay(element) ? .display : .elsewhere
+        if current.reader.focusReturn.landed(landing) == .ask { askForSettingsKeyFocus() }
+    }
+
+    /// Asks VoiceOver to move its focus to the bar's Settings key: by the element the notice of the person's
+    /// own landing on it named, or, where there is none, by the bar's focus state (`SideKeysBar`).
+    private func askForSettingsKeyFocus() {
+        let current = session
+        if let key = current.keyBarSettingsKey {
+            settingsKeyFocuser(key)
+        } else {
+            current.keyBarSettingsFocusRequests += 1
+        }
     }
 
     /// The guest's shell, as the key bar's keys use it.
@@ -62,8 +135,11 @@ extension AppModel {
             guard let self else { return }
             switch event {
             case .changed(let level):
-                if let fraction = level.fraction {
-                    announcer(KeyBarWords.volumeValue(fraction), false, false)
+                // Queued: it follows what VoiceOver says of the key it landed on, which it would cut off.
+                // A level read as VoiceOver landed on Volume is said only while the focus is still there:
+                // on another key it would be said of that key.
+                if session.keyBarFocusOnVolume, let fraction = level.fraction {
+                    announcer(KeyBarWords.volumeValue(fraction), true, false)
                 }
             case .unanswered:
                 announcer(KeyBarWords.volumeUnanswered, false, true)
