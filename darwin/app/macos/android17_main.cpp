@@ -87,6 +87,8 @@ constexpr std::string_view high_refresh_prefix{
  * release command line sets it, and no product launcher has the option. */
 constexpr std::string_view wide_colour_option{"--wide-colour-boot-arg"};
 using uml::app::wide_colour_prefix;
+/* The application runtime reserves the same word (uml::android). */
+static_assert(wide_colour_prefix == uml::android::wideColourPrefix);
 #if UML_APP_COLOUR_TEST
 using uml::app::wide_colour_argument;
 #endif

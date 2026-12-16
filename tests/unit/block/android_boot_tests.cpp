@@ -1230,6 +1230,60 @@ void testSafeModeArgument(const fs::path &directory)
 					 std::string{android::bootDevicesArgument}});
 }
 
+/* The wide-colour switch is the colour test launcher's alone: a launcher or an
+ * application runtime that reserves the prefix refuses a release's command
+ * line that names the property in any form, and takes one that does not. The
+ * name is the property the image's init reads (ro.boot.kernarium.wide_colour). */
+void testWideColourIsReserved(const fs::path &directory)
+{
+	require(android::wideColourPrefix ==
+		std::string_view{"androidboot.kernarium.wide_colour="});
+	constexpr std::array<std::string_view, 2> launcherPrefixes{
+		"androidboot.kernarium.adb_auth=", android::wideColourPrefix};
+	const auto path = directory / "wide-colour-command-line.txt";
+	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
+	for (const char *bad : {"androidboot.kernarium.wide_colour=1",
+				"androidboot.kernarium.wide_colour=0",
+				"androidboot.kernarium.wide_colour=",
+				"androidboot.kernarium.wide_colour",
+				"\"androidboot.kernarium.wide_colour=1\"",
+				"androidboot.\"kernarium\".wide_colour=1",
+				"androidboot.kernarium.'wide_colour'=1",
+				"androidboot.kernarium.wide_colour\"\"=1"}) {
+		writeText(path, std::string{"quiet "} + bad + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
+	/* Every ASCII white space ends a word, so none hides the property behind
+	 * another word: the kernel's parser ends a word at each of them. */
+	for (const char separator : {'\t', '\n', '\r', '\v', '\f'}) {
+		for (const char *bad : {"androidboot.kernarium.wide_colour=1",
+					"androidboot.\"kernarium\".wide_colour=1",
+					"androidboot.kernarium.wide_colour"}) {
+			writeText(path, std::string{"quiet"} + separator + bad + devices);
+			requireThrows([&] {
+				(void)android::readKernelCommandLine(path, launcherPrefixes);
+			});
+		}
+		/* And a word that does not name it is kept, as a word of its own. */
+		writeText(path, std::string{"quiet"} + separator +
+				"androidboot.kernarium.high_refresh=1" + devices);
+		require(android::readKernelCommandLine(path, launcherPrefixes) ==
+			std::vector<std::string>{"quiet", "androidboot.kernarium.high_refresh=1",
+						 std::string{android::bootDevicesArgument}});
+	}
+	/* A file with Windows line ends reads as its words, none with a CR. */
+	writeText(path, "quiet\r\n androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\r\n");
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", std::string{android::bootDevicesArgument}});
+	writeText(path, "quiet androidboot.kernarium.high_refresh=1 wide_colour=1" + devices);
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", "androidboot.kernarium.high_refresh=1",
+					 "wide_colour=1",
+					 std::string{android::bootDevicesArgument}});
+}
+
 /* The screen's shape is the host's to state at boot: a release cannot set it,
  * and a recovery boot carries none. */
 void testDisplayEdgesArgument(const fs::path &directory)
@@ -1456,6 +1510,42 @@ void testSerialNumber(const fs::path &directory)
 	/* The bare key is the prefix's key with no value: one the launcher sets too. */
 	require(android::carriesPrefix("androidboot.serialno", android::serialPrefix));
 	require(android::carriesPrefix("quiet 'androidboot.serialno'", android::serialPrefix));
+	/* Every ASCII white space ends a word, however the word is written. */
+	for (const char separator : {' ', '\t', '\n', '\r', '\v', '\f'}) {
+		for (const char *key : {"androidboot.kernarium.wide_colour=1",
+					"androidboot.kernarium.wide_colour",
+					"androidboot.\"kernarium\".wide_colour=1",
+					"\"androidboot.kernarium.wide_colour=1\"",
+					"androidboot.kernarium.'wide_colour'"}) {
+			require(android::carriesPrefix(std::string{"x"} + separator + key,
+						       android::wideColourPrefix));
+			require(android::carriesPrefix(std::string{key} + separator + "x",
+						       android::wideColourPrefix));
+		}
+		/* A word that merely continues before the key is not the key's. */
+		require(!android::carriesPrefix(
+			std::string{"x"} + separator + "xandroidboot.kernarium.wide_colour=1",
+			android::wideColourPrefix));
+		require(!android::carriesPrefix(
+			std::string{"androidboot.kernarium."} + separator + "wide_colour=1",
+			android::wideColourPrefix));
+	}
+
+	/* The key anywhere in the text, once its quotes are removed: what a
+	 * launcher that takes no such word at all refuses. */
+	constexpr std::string_view property{"androidboot.kernarium.wide_colour"};
+	for (const char *text : {"androidboot.kernarium.wide_colour=1",
+				 "androidboot.kernarium.wide_colour",
+				 "x=androidboot.kernarium.wide_colour=1",
+				 "androidboot.\"kernarium\".wide_colour=1",
+				 "'androidboot.kernarium.wide_colour'=1",
+				 "androidboot.kernarium.wide_\"\"colour",
+				 "quiet\randroidboot.kernarium.wide_colour=1"})
+		require(android::mentionsKey(text, property));
+	for (const char *text : {"", "androidboot.kernarium.wide-colour=1",
+				 "androidboot.kernarium. wide_colour=1",
+				 "androidboot.kernarium.high_refresh=1", "wide_colour=1"})
+		require(!android::mentionsKey(text, property));
 
 	/* The launchers' own multiplier rule is unaffected. */
 	writeText(path, "androidboot.serialno=umlandroid17 "
@@ -1537,6 +1627,9 @@ void testQuotedGroups(const fs::path &directory)
 		     "androidboot.x=\"a b\"",
 		     "\"quiet\tconsole=ttyS0\"",
 		     "\"quiet\nconsole=ttyS0\"",
+		     "\"quiet\rconsole=ttyS0\"",
+		     "\"quiet\vconsole=ttyS0\"",
+		     "\"quiet\fconsole=ttyS0\"",
 		     "\"quiet " + legacySerial,
 		     "quiet " + legacySerial + "\"",
 		     "androidboot.ser\"ialno=umlandroid17",
@@ -1697,6 +1790,7 @@ int main(int argc, char *argv[])
 	testStorageIsExact(fixture, fresh("exact"));
 	testLcdDensity(fresh("density"));
 	testSafeModeArgument(fresh("safe-mode"));
+	testWideColourIsReserved(fresh("wide-colour"));
 	testDisplayEdgesArgument(fresh("display-edges"));
 	testHwTimeoutMultiplier(fresh("multiplier"));
 	testSerialNumber(fresh("serial"));

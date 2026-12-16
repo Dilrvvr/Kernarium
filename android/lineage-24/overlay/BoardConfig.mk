@@ -110,13 +110,20 @@ BOARD_VENDOR_SEPOLICY_DIRS := $(filter-out \
 
 BOARD_VENDOR_SEPOLICY_DIRS += device/kernarium/andarium/sepolicy/vendor
 
-# One image serves devices with and without haptics, and Android learns which at
-# boot from the ODM SKU (ro.boot.product.hardware.sku, which Build.ODM_SKU also
-# reads). Only the "haptics" SKU has an ODM manifest, and its one fragment
-# declares the vibrator HAL (overlay/vibrator). The product and its parents set
-# no ODM_MANIFEST_FILES, so the fragment is that manifest's whole content.
-ODM_MANIFEST_SKUS := haptics
+# One image serves devices with and without haptics and with and without a
+# fingerprint sensor, and Android learns which at boot from the ODM SKU
+# (ro.boot.product.hardware.sku, which Build.ODM_SKU also reads). A SKU's
+# manifest replaces the base ODM manifest, and the product and its parents set
+# no ODM_MANIFEST_FILES, so a SKU's fragments are its manifest's whole content:
+# "haptics" declares the vibrator HAL (overlay/vibrator), "biometric" declares
+# the fingerprint HAL (overlay/biometric), and "haptics_biometric" both. A boot
+# with none of them declares neither.
+ODM_MANIFEST_SKUS := haptics biometric haptics_biometric
 ODM_MANIFEST_HAPTICS_FILES := device/kernarium/andarium/vibrator/manifest_haptics.xml
+ODM_MANIFEST_BIOMETRIC_FILES := device/kernarium/andarium/biometric/manifest_biometric.xml
+ODM_MANIFEST_HAPTICS_BIOMETRIC_FILES := \
+    device/kernarium/andarium/vibrator/manifest_haptics.xml \
+    device/kernarium/andarium/biometric/manifest_biometric.xml
 # The Wi-Fi interface is virt_wifi, a station only: the kernel gives it no
 # access-point or peer-to-peer interface type. The inherited board offers
 # station, access point and peer-to-peer interfaces and a second station, which
