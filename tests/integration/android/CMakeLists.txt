@@ -918,6 +918,91 @@ if(UML_ANDROID_GAMEPAD_RELEASE AND UML_ANDROID_GAMEPAD_PROBE_APK AND TARGET uml-
     )
 endif()
 
+# The fingerprint sensor in the guest (android/lineage-24/overlay/biometric): the
+# runner boots the release with a sensor SKU and the launcher's vsock forward to the
+# sensor's port, connects the phone stand-in (biometric/host/responder.py) and
+# drives the platform's own keystore, BiometricPrompt, lock screen and Settings
+# through the probe application: the original keys, the enrolment, a scan per use
+# and per window, a held request, a cut link and the refusals of the two new
+# services, a changed or removed credential, a lock-out, and a second user and a
+# work profile. android-biometric runs every stage that needs no other release's
+# numbers; android-biometric-off (SKU none: no sensor, process, registration, port
+# or Settings entry, and the same processes and log as a baseline release's off
+# stage) and android-biometric-boot-time (the keyguard against a baseline
+# release's) are registered only when their baseline is named. Each boots Android
+# with the macOS launcher, so they are opt-in: name the release under test and the
+# probe application's APK (tests/integration/android/biometric/build-apk.sh).
+set(UML_ANDROID_BIOMETRIC_RELEASE
+    ""
+    CACHE PATH
+    "Installed Android release directory that the android-biometric tests boot"
+)
+set(UML_ANDROID_BIOMETRIC_PROBE_APK
+    ""
+    CACHE FILEPATH
+    "AndariumBiometricProbe.apk that the android-biometric tests install"
+)
+set(UML_ANDROID_BIOMETRIC_BASELINE_JSON
+    ""
+    CACHE FILEPATH
+    "Result file of the off stage on a baseline release (android-biometric-off)"
+)
+set(UML_ANDROID_BIOMETRIC_BASELINE_KEYGUARD_SECONDS
+    ""
+    CACHE STRING
+    "Seconds to the keyguard on a baseline release (android-biometric-boot-time)"
+)
+if(
+    UML_ANDROID_BIOMETRIC_RELEASE
+    AND UML_ANDROID_BIOMETRIC_PROBE_APK
+    AND TARGET uml-darwin-android17
+)
+    set(_biometric_command
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/biometric/host/run_android_biometric.py
+        --release
+        ${UML_ANDROID_BIOMETRIC_RELEASE}
+        --emulator
+        $<TARGET_FILE:uml-darwin-android17>
+        --probe-apk
+        ${UML_ANDROID_BIOMETRIC_PROBE_APK}
+    )
+    uml_add_integration_test(
+        NAME android-biometric
+        COMMAND ${_biometric_command}
+            --stages
+            pin,keys-make,keys-check,enrol,prompt,hold,linkcut,refusals,pin-change,offline-removal,users,sigill
+        LABELS guest;boot;android
+        TIMEOUT 14400
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4
+    )
+    if(UML_ANDROID_BIOMETRIC_BASELINE_JSON)
+        uml_add_integration_test(
+            NAME android-biometric-off
+            COMMAND ${_biometric_command}
+                --stages off,sigill
+                --baseline-json ${UML_ANDROID_BIOMETRIC_BASELINE_JSON}
+            LABELS guest;boot;android
+            TIMEOUT 3600
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4
+        )
+    endif()
+    if(UML_ANDROID_BIOMETRIC_BASELINE_KEYGUARD_SECONDS)
+        uml_add_integration_test(
+            NAME android-biometric-boot-time
+            COMMAND ${_biometric_command}
+                --stages boot-time,sigill
+                --baseline-keyguard-seconds ${UML_ANDROID_BIOMETRIC_BASELINE_KEYGUARD_SECONDS}
+            LABELS guest;boot;android
+            TIMEOUT 3600
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4
+        )
+    endif()
+endif()
+
 # What an NMEA listener is given when the host takes an approximate position back
 # in the middle of an epoch (android/lineage-24/overlay/gnss, listener_sentences):
 # nothing of that epoch, and the epochs after it. The test-only launcher

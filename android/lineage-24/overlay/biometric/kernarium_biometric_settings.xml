@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+     The Settings components that depend on whether the device has a fingerprint sensor.
+     SystemConfig applies this file to the packages it scans only when it reads this directory,
+     which is for a device with the sensor: no component state is written, so none survives into a
+     boot without it. The fingerprint settings page is disabled by the manifest of a device that
+     has none, and is enabled here. The three Identity Check promotion components are enabled by
+     the manifest and disabled here: Identity Check needs a watch and the primary-device state
+     that this device never sets, so its Safety Center source and its promotion screens would
+     only offer a feature that cannot work.
+-->
+<permissions>
+    <component-override package="com.android.settings">
+        <component class="com.android.settings.Settings$FingerprintSettingsActivity" enabled="true" />
+        <component class="com.android.settings.safetycenter.IdentityCheckSafetySource" enabled="false" />
+        <component class="com.android.settings.biometrics.IdentityCheckPromoCardActivity" enabled="false" />
+        <component class="com.android.settings.biometrics.IdentityCheckNotificationPromoCardActivity" enabled="false" />
+    </component-override>
+</permissions>
