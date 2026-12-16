@@ -293,6 +293,15 @@ struct GuestLanguageTests {
         #expect(GuestLanguage.systemLanguages(system: [1, 2], preferred: preferred) == preferred)
     }
 
+    @Test func theSystemsDefaultReadGivesAListAndNeverAnEmptyOne() {
+        // The default lookup reads through a domain of its own, so an app's language never reaches it; where
+        // the domain gives nothing, the app's preferred languages stand in.
+        #expect(!GuestLanguage.systemLanguages().isEmpty)
+        let own = UserDefaults(suiteName: GuestLanguage.systemLanguagesSuite)
+        #expect(own != nil, "the suite name is no application's own")
+        #expect(own?.persistentDomain(forName: GuestLanguage.systemLanguagesSuite)?["AppleLanguages"] == nil)
+    }
+
     @Test func theSystemListIsReadInPreferenceOrder() {
         #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["ar-AE", "en-US"]) == "ar-AE")
         #expect(
