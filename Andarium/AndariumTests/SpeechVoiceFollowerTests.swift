@@ -87,10 +87,13 @@ final class FollowerClock: Sendable {
     private struct State {
         var now = Duration.zero
         var requested: [Duration] = []
+        var cancelled = 0
     }
 
     private let state = Mutex(State())
     var requested: [Duration] { state.withLock { $0.requested } }
+    /// The sleeps that were cancelled before they ended.
+    var cancelled: Int { state.withLock { $0.cancelled } }
     func advance(_ duration: Duration) { state.withLock { $0.now += duration } }
 
     func sleep(_ duration: Duration) async throws {
@@ -98,7 +101,12 @@ final class FollowerClock: Sendable {
             state.requested.append(duration)
             return state.now + duration
         }
-        while state.withLock({ $0.now }) < end { try await Task.sleep(for: .milliseconds(2)) }
+        do {
+            while state.withLock({ $0.now }) < end { try await Task.sleep(for: .milliseconds(2)) }
+        } catch {
+            state.withLock { $0.cancelled += 1 }
+            throw error
+        }
     }
 }
 
@@ -474,22 +482,55 @@ struct SpeechVoiceFollowerTests {
         try await until { clock.requested == [.seconds(2)] }
         clock.advance(.seconds(2))
         try await until { clock.requested.contains(.seconds(60)) }
-        // Speech goes on until the retry delay is nearly over.
+        // Speech goes on until a second before the retry delay is over, and the quiet time starts again then.
         clock.advance(.seconds(59))
-        rig.follower.setIdle(false)
-        clock.advance(.seconds(1))
-        try await Task.sleep(for: .milliseconds(30))
-        // The delay is over (62 s) while the bridge is not idle: nothing begins, and the quiet time starts when
-        // the bridge is idle again, at 62 s.
-        #expect(rig.synth.writes.count == 1)
         let quiet = clock.requested.filter { $0 == .seconds(2) }.count
+        rig.follower.setIdle(false)
         rig.follower.setIdle(true)
         try await until { clock.requested.filter { $0 == .seconds(2) }.count == quiet + 1 }
+        // At 62 s the delay is over and the quiet time is not: nothing begins until it is, at 63 s.
         clock.advance(.seconds(1))
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(rig.synth.writes.count == 1)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(rig.synth.writes.count == 1 && !rig.follower.scanning)
         clock.advance(.seconds(1))
         try await until { rig.synth.writes.count == 2 }
+    }
+
+    @Test func somethingThatCouldChangeTheChoiceEndsTheRetryDelayAndStartsTheTriesOver() async throws {
+        let clock = FollowerClock()
+        let rig = FollowerRig(chosen: "zed", timeout: .milliseconds(200), clock: clock)
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { clock.requested == [.seconds(2)] }
+        clock.advance(.seconds(2))
+        try await until { clock.requested.contains(.seconds(60)) }
+        try await until { clock.requested.filter { $0 == .seconds(2) }.count == 2 }
+        // The person changes VoiceOver while the first failure's delay is running: a new search, not a retry.
+        rig.follower.invalidate()
+        try await until { clock.requested.filter { $0 == .seconds(2) }.count == 3 }
+        clock.advance(.seconds(2))
+        try await until { rig.synth.writes.count == 2 }
+        // The two failures it takes to give up are counted from that search.
+        try await until { clock.requested.filter { $0 == .seconds(60) }.count == 2 }
+        clock.advance(.seconds(60))
+        try await until { rig.synth.writes.count == 3 }
+        try await until { clock.requested.filter { $0 == .seconds(60) }.count == 3 }
+        #expect(!rig.follower.settled)
+    }
+
+    @Test func stoppingTheFollowerCancelsItsRetryDelayAndItsQuietTime() async throws {
+        let clock = FollowerClock()
+        let rig = FollowerRig(chosen: "zed", timeout: .milliseconds(200), clock: clock)
+        rig.synth.hold = true
+        rig.start(inventory)
+        try await until { clock.requested == [.seconds(2)] }
+        clock.advance(.seconds(2))
+        try await until {
+            clock.requested.filter { $0 == .seconds(2) }.count == 2 && clock.requested.contains(.seconds(60))
+        }
+        #expect(clock.cancelled == 0)
+        rig.follower.stop()
+        try await until { clock.cancelled == 2 }
     }
 
     @Test func nothingIsSearchedForOrPublishedWhileTheAppIsNotActiveAndTheSearchBeginsAgainWhenItIs() async throws {
