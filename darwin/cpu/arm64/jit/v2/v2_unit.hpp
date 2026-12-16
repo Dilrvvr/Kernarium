@@ -264,9 +264,9 @@ public:
 	 * again from a prefix of its words (exhausted()). */
     static constexpr std::size_t capacity_words = 3072;
 
-    /* The records of cold stubs a unit holds: one for each instruction of
-	 * its lowering proper, and one for the stub of each member of a run's
-	 * straddle (which lowers every member again behind a stub of its own,
+    /* The records of sites a unit holds: one for each instruction of its
+	 * lowering proper, and one for each member of a run's straddle (which
+	 * lowers every member again, behind a call of the slab's shared check,
 	 * so a unit of runs of two accesses asks for half as many again, 96 for
 	 * 64 instructions). A straddle that would pass the bound is not lowered
 	 * (room_for_finish) and the unit is placed without it. The least table
@@ -438,6 +438,15 @@ public:
     /* The inline numbered entry and patchable exit of a linked triple. */
     void mops_exit(std::uint32_t instruction, std::uint32_t index) noexcept;
 
+    /* A member of a straddling run enters the thunk's shared probe of its
+	 * slab (thunk_straddle_offset) by its site's number, which number_sites()
+	 * writes: `site.write` and `site.span` choose the entry, so that the
+	 * probe reads neither from the record. The three words of the entry and
+	 * the site's resume label, which follows them, are emitted here, where
+	 * the stub of any other site is emitted by finish(); the site has no
+	 * branch that leaves for a stub. A span with no entry fails the unit. */
+    void straddle_probe(SiteRecord site) noexcept;
+
     /* Records the cold stub of a memory access: the conditional branches at
 	 * words `first`, `second` and `third` (each but the first is no_word
 	 * for none) all leave for it. finish() emits the stub and aims the
@@ -452,10 +461,11 @@ public:
         std::size_t words{};
         std::size_t fixups{};
         std::size_t sites{};
+        std::size_t inline_sites{};
         bool sp_proven{};
     };
     [[nodiscard]] Checkpoint checkpoint() const noexcept {
-        return {count_, fixups_.size(), pending_count_, sp_proven_};
+        return {count_, fixups_.size(), pending_count_, inline_site_count_, sp_proven_};
     }
     void rollback(const Checkpoint& mark) noexcept;
     /* Whether finish() still has the room for the exits and the stubs
@@ -549,6 +559,10 @@ private:
     FixupTable fixups_;
     std::array<PendingSite, maximum_sites> pending_{};
     std::size_t pending_count_{};
+    /* How many of them have their stub already (a MOPS triple's, a straddle
+	 * member's): their words and fixups are in the unit, and finish() emits
+	 * no stub for them. */
+    std::size_t inline_site_count_{};
     std::array<SiteRecord, maximum_sites> sites_{};
     std::size_t site_count_{};
     /* The first word of each instruction's lowering. */

@@ -40,6 +40,10 @@ enum Layout : std::size_t {
     layout_link,
     layout_indirect,
     layout_mops,
+    /* The straddle's entries: the six sizes (1 to 32 bytes) of a read, then of
+     * a write. */
+    layout_straddle,
+    layout_straddle_sizes = 6,
 };
 
 [[nodiscard]] bool exit_slot(Event event, std::size_t& slot) noexcept {
@@ -83,6 +87,13 @@ std::uint32_t thunk_exit_offset(Event event) noexcept {
 
 std::uint32_t thunk_memory_slow_offset() noexcept {
     return uml_arm64_jit_v2_thunk_layout[layout_memory_slow];
+}
+
+std::uint32_t thunk_straddle_offset(bool write, unsigned span) noexcept {
+    if (!straddle_span_supported(span))
+        return 0U;
+    return uml_arm64_jit_v2_thunk_layout[layout_straddle + (write ? layout_straddle_sizes : 0U) +
+        static_cast<std::size_t>(std::countr_zero(span))];
 }
 
 std::uint32_t thunk_link_offset() noexcept {

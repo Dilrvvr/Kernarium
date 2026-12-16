@@ -1180,7 +1180,7 @@ void lower_unit(
         unit.link_exit(ExitKind::end, static_cast<std::uint32_t>(words.size() - 1),
             unit.pc() + 4U * words.size());
     for (std::size_t straddle = 0; straddle < straddle_count; ++straddle)
-        lower_straddle(unit, straddles[straddle], words);
+        lower_straddle(unit, straddles[straddle], words, plan);
     unit.finish(streaming);
 }
 

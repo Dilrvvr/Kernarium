@@ -565,7 +565,7 @@ Lv2_mem_terminal_site:
 	.endm
 
 	.macro V2_MOPS_PROBE address, half, miss
-	ubfx	x27, \address, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_MOPS_TLB_INDEX_BITS
+	ubfx	x27, \address, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_TLB_INDEX_BITS
 	add	x27, x25, x27, lsl #5
 	ldr	x27, [x27, #\half]
 	cmp	x27, \address, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
@@ -694,6 +694,74 @@ Lv2_mops_link:
 	V2_MOPS_BANK Lv2_mops_write_source, write, Lv2_mops_write_destination
 	V2_MOPS_BANK Lv2_mops_write_dest, write, Lv2_mops_write_remaining
 	V2_MOPS_BANK Lv2_mops_write_count, write, Lv2_mops_link
+
+/*
+ * The shared probe of a run's straddle (lower_straddle in v2_memory.cpp). A
+ * run whose span may cross a page end is followed, after its unit's last
+ * word, by each of its accesses again, and each of those enters here by its
+ * own `movz x28; movk x28; b` with x26 = its address (untagged) and
+ * x28 = the number of its site. The entry names the access's direction and
+ * its size in bytes, so that neither is read from the record: it probes the
+ * TLB slot of the last byte for the page of the first (a crossing access
+ * misses), then looks the site up, and a hit goes on at the site's resume
+ * label with the delta in x28, as a refill resumes it. A page the TLB does
+ * not hold, a number that no record has and a record with no label are
+ * misses: Lv2_mem_slow gets them with x28 as it came in, and finds the
+ * fault, the refill or the access that itself crosses.
+ *
+ * x9 and x10 are the guest's. They wait on the stack, which a pre-indexed
+ * store moves in the same instruction, so that no signal, and no unwinder,
+ * ever finds them below it; the frame record in x29 is never touched, and
+ * no instruction here sets the flags. The entries are laid out in the order
+ * of the layout table: reads, then writes, for sizes 1 to 32.
+ */
+	.macro V2_STRADDLE_ENTRY label, half, span
+\label:
+	.if \span == 1
+	ubfx	x27, x26, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_TLB_INDEX_BITS
+	.else
+	add	x27, x26, #(\span - 1)
+	ubfx	x27, x27, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_TLB_INDEX_BITS
+	.endif
+	add	x27, x25, x27, lsl #5
+	stp	x9, x10, [sp, #-16]!
+	ldp	x27, x9, [x27, #\half]
+	b	Lv2_straddle_check
+	.endm
+
+	.p2align	2
+	V2_STRADDLE_ENTRY Lv2_straddle_read_1, 0, 1
+	V2_STRADDLE_ENTRY Lv2_straddle_read_2, 0, 2
+	V2_STRADDLE_ENTRY Lv2_straddle_read_4, 0, 4
+	V2_STRADDLE_ENTRY Lv2_straddle_read_8, 0, 8
+	V2_STRADDLE_ENTRY Lv2_straddle_read_16, 0, 16
+	V2_STRADDLE_ENTRY Lv2_straddle_read_32, 0, 32
+	V2_STRADDLE_ENTRY Lv2_straddle_write_1, 16, 1
+	V2_STRADDLE_ENTRY Lv2_straddle_write_2, 16, 2
+	V2_STRADDLE_ENTRY Lv2_straddle_write_4, 16, 4
+	V2_STRADDLE_ENTRY Lv2_straddle_write_8, 16, 8
+	V2_STRADDLE_ENTRY Lv2_straddle_write_16, 16, 16
+	V2_STRADDLE_ENTRY Lv2_straddle_write_32, 16, 32
+Lv2_straddle_check:
+	eor	x27, x27, x26, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
+	cbnz	x27, Lv2_straddle_miss
+	ldr	x10, [x29, #UML_V2_SLOT_CTX]
+	ldp	x10, x27, [x10, #UML_V2_CTX_SITE_BEGIN]
+	add	x10, x10, x28, lsl #3	/* 24 bytes a record */
+	add	x10, x10, x28, lsl #4
+	sub	x27, x10, x27
+	tbz	x27, #63, Lv2_straddle_miss	/* no record has the number */
+	ldr	w27, [x10, #UML_V2_SITE_RESUME]
+	cbz	w27, Lv2_straddle_miss
+	ldr	x10, [x29, #UML_V2_SLOT_CTX]
+	mov	x28, x9
+	ldr	x10, [x10, #UML_V2_CTX_SITE_BASE]
+	add	x27, x10, x27
+	ldp	x9, x10, [sp], #16
+	br	x27
+Lv2_straddle_miss:
+	ldp	x9, x10, [sp], #16
+	b	Lv2_mem_slow
 Lv2_thunk_end:
 
 	.p2align	2
@@ -710,3 +778,15 @@ _uml_arm64_jit_v2_thunk_layout:
 	.long	Lv2_exit_link - _uml_arm64_jit_v2_thunk
 	.long	Lv2_exit_indirect - _uml_arm64_jit_v2_thunk
 	.long	Lv2_mops_guard - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_read_1 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_read_2 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_read_4 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_read_8 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_read_16 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_read_32 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_write_1 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_write_2 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_write_4 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_write_8 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_write_16 - _uml_arm64_jit_v2_thunk
+	.long	Lv2_straddle_write_32 - _uml_arm64_jit_v2_thunk

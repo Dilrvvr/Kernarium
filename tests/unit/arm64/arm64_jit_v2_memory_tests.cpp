@@ -1290,10 +1290,10 @@ void recycling_the_cache_numbers_the_next_units_sites_from_zero() {
 }
 
 /* At the least arena a v2 geometry has (16 KiB) units of 64 loads in runs of
- * two, each wanting more records than a builder holds, are placed one after
- * another across the resets of the arena. Each is lowered with the straddles
- * that fit and none is refused: the runs without one leave through the helper
- * when they cross a page end, and the result is the legacy backend's. */
+ * two are placed one after another across the resets of the arena and of the
+ * table of records. Each is lowered with the straddles that fit and none is
+ * refused: a run without one leaves through the helper when it crosses a page
+ * end, and the result is the legacy backend's. */
 void units_that_want_more_sites_than_fit_are_placed_at_the_least_arena() {
     constexpr std::size_t units = 12;
     std::vector<std::uint32_t> words;
@@ -1312,14 +1312,14 @@ void units_that_want_more_sites_than_fit_are_placed_at_the_least_arena() {
         compare_case(words, cpu, [](Machine&) {}, data_pages, 16 * 1024, 4 * units + 2000);
     require(result.v2.event == Event::system_call);
     require(result.v2.executed == words.size());
-    /* The arena or the table of the stubs' records (256 of them at the least
-	 * arena) held about four units: the cache was recycled, and each unit
-	 * was placed again. */
+    /* The table of the stubs' records (256 of them at the least arena) held
+	 * about two units: the cache was recycled, and each unit was placed
+	 * again. */
     require(result.v2.v2_counts.arena_resets + result.v2.v2_counts.site_table_resets >= 1 &&
         result.v2.v2_counts.units >= units);
     /* A run with a straddle crosses the page end behind its own probes; the
-	 * others (half of the 32 of a unit or more) leave through the helper. */
-    require(result.v2.v2_counts.terminals > 0 && result.v2.v2_counts.terminals < units * 32 / 2);
+	 * others (fewer than half of the 32 of a unit) leave through the helper. */
+    require(result.v2.v2_counts.terminals < units * 32 / 2);
 }
 
 /* A table that holds a few units' records recycles the cache between them,

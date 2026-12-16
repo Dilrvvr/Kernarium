@@ -1874,7 +1874,9 @@ void a_recycled_cache_ends_the_window() {
     std::size_t recycled_integer_units = 0;
     for (std::size_t block = 0; block < period * repeats + 8; ++block) {
         const auto unit = (cpu.pc - code_base) / unit_bytes;
-        const bool vectors_unit = unit % period == 0;
+        /* The SVC after the last repeat falls on the period's first place,
+         * and is no unit that holds the vectors. */
+        const bool vectors_unit = unit % period == 0 && unit < period * repeats;
         const auto set_up = driver.step(cpu);
         if (set_up == no_unit)
             break;

@@ -148,14 +148,20 @@ struct RunStraddle final {
 [[nodiscard]] std::optional<RunStraddle> lower_run(
     UnitBuilder& unit, std::span<const RunMember> members) noexcept;
 
+class UnitPlan;
+
 /* Lowers `straddle` after the last word of the unit: a miss of the run's
  * probe first asks whether its span leaves its page; one that does not is the
- * ordinary miss, and one that does runs each access behind a probe of its own
- * and goes on after the run. So an access that refills resumes in place, the
- * accesses before one that faults have run, and the fault is the access's.
- * `words` are the unit's guest instructions. A straddle the unit has no room
- * for is left out: the run's miss then leaves for its stub as it did. */
-void lower_straddle(
-    UnitBuilder& unit, const RunStraddle& straddle, std::span<const std::uint32_t> words) noexcept;
+ * ordinary miss, and one that does runs each access behind a call of its slab's
+ * shared probe (UnitBuilder::straddle_probe) and goes on after the run. So an
+ * access that refills resumes in place, the accesses before one that faults
+ * have run, and the fault is the access's. `words` are the unit's guest
+ * instructions and `plan` the decode of them that the unit was lowered from,
+ * whose forms the members use: a plan or a run that is not the unit's own (an
+ * exclusive run's, another mode's, a member that is no plain access of the
+ * run's base, or a tracked unit's store) is left out, like a straddle the unit
+ * has no room for: the run's miss then leaves for its stub as it did. */
+void lower_straddle(UnitBuilder& unit, const RunStraddle& straddle,
+    std::span<const std::uint32_t> words, const UnitPlan& plan) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

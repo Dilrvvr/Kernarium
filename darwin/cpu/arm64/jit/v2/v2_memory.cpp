@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/arm64/jit/v2/v2_plan.hpp"
 #include "cpu/arm64/jit/v2/v2_probe.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
@@ -632,6 +633,50 @@ void lower_zero_block(
     unit.note_store(index);
 }
 
+namespace {
+
+/* The access itself, after its probe has left scratch0 the address and
+ * scratch2 the delta: what the lowering of an access emits at its resume label,
+ * and a straddle's member at its own. */
+void emit_transfer(UnitBuilder& unit, const MemoryForm& form) noexcept {
+    if (form.structure) {
+        /* The guest's own word, on the host address: its registers are
+		 * the host's q0-q31 as they are. */
+        unit.emit(encode::add_shifted(t0, t0, t2, 0));
+        unit.emit(structure_access(form.access));
+    } else if (form.pair) {
+        unit.emit(encode::add_shifted(t0, t0, t2, 0));
+        unsigned first = form.rt;
+        unsigned second = form.rt2;
+        if (!form.vector) {
+            if (form.load) {
+                first = data_destination(form.rt, t1);
+                second = data_destination(form.rt2, t2);
+            } else {
+                first = data_source(unit, form.rt, t1);
+                second = data_source(unit, form.rt2, t2);
+            }
+        }
+        unit.emit(pair_access(form.access, first, second, form.vector));
+        if (form.load && !form.vector) {
+            if (is_virtual(form.rt))
+                unit.store_guest(t1, form.rt);
+            if (is_virtual(form.rt2))
+                unit.store_guest(t2, form.rt2);
+        }
+    } else if (form.vector) {
+        unit.emit(register_access(form.access, form.rt, true));
+    } else if (form.load) {
+        unit.emit(register_access(form.access, data_destination(form.rt, t1), false));
+        if (is_virtual(form.rt))
+            unit.store_guest(t1, form.rt);
+    } else {
+        unit.emit(register_access(form.access, data_source(unit, form.rt, t1), false));
+    }
+}
+
+} // namespace
+
 void lower_memory(
     UnitBuilder& unit, std::uint32_t word, const MemoryForm& form, std::uint32_t index) noexcept {
     if (form.zero_block) {
@@ -692,40 +737,7 @@ void lower_memory(
 	 * that lives in the frame is loaded after the label: it reads the frame
 	 * and nothing a refill could have changed. */
     const auto resume = static_cast<std::uint16_t>(unit.here());
-    if (form.structure) {
-        /* The guest's own word, on the host address: its registers are
-		 * the host's q0-q31 as they are. */
-        unit.emit(encode::add_shifted(t0, t0, t2, 0));
-        unit.emit(structure_access(form.access));
-    } else if (form.pair) {
-        unit.emit(encode::add_shifted(t0, t0, t2, 0));
-        unsigned first = form.rt;
-        unsigned second = form.rt2;
-        if (!form.vector) {
-            if (form.load) {
-                first = data_destination(form.rt, t1);
-                second = data_destination(form.rt2, t2);
-            } else {
-                first = data_source(unit, form.rt, t1);
-                second = data_source(unit, form.rt2, t2);
-            }
-        }
-        unit.emit(pair_access(form.access, first, second, form.vector));
-        if (form.load && !form.vector) {
-            if (is_virtual(form.rt))
-                unit.store_guest(t1, form.rt);
-            if (is_virtual(form.rt2))
-                unit.store_guest(t2, form.rt2);
-        }
-    } else if (form.vector) {
-        unit.emit(register_access(form.access, form.rt, true));
-    } else if (form.load) {
-        unit.emit(register_access(form.access, data_destination(form.rt, t1), false));
-        if (is_virtual(form.rt))
-            unit.store_guest(t1, form.rt);
-    } else {
-        unit.emit(register_access(form.access, data_source(unit, form.rt, t1), false));
-    }
+    emit_transfer(unit, form);
     /* A store of a tracked unit records its range here: scratch0 is the host
 	 * address after a pair or structure access, the guest's with the delta
 	 * in scratch2 after a single register's. */
@@ -937,19 +949,26 @@ std::optional<RunStraddle> lower_run(
     };
 }
 
-void lower_straddle(
-    UnitBuilder& unit, const RunStraddle& straddle, std::span<const std::uint32_t> words) noexcept {
+void lower_straddle(UnitBuilder& unit, const RunStraddle& straddle,
+    std::span<const std::uint32_t> words, const UnitPlan& plan) noexcept {
     if (!unit.ok() || straddle.count < 2 || straddle.count > maximum_run ||
         straddle.first_index + straddle.count > words.size() || straddle.span < 2U ||
         straddle.span > page_bytes)
         return;
-    std::array<RunMember, maximum_run> members;
+    /* The members' forms are the plan's: of the words of this unit, in its
+     * mode, and of ordinary accesses that a run holds (the same base, no
+     * writeback, and no store where the unit tracks its stores). Anything else
+     * is a caller's mistake, and the run's miss is left for its stub. */
+    if (words.size() != unit.length() || plan.exclusive() || plan.count() != words.size() ||
+        plan.tracked() != unit.tracking())
+        return;
     for (std::size_t member = 0; member < straddle.count; ++member) {
-        const auto index = straddle.first_index + member;
-        const auto form = decode_memory(words[index]);
-        if (!form)
+        const auto& decoded = plan.decoded(straddle.first_index + member);
+        if (decoded.kind != plan::Kind::memory || !run_form(decoded.memory) ||
+            (unit.tracking() && !decoded.memory.load) ||
+            (decoded.memory.rn == 31U) != straddle.sp_base ||
+            !straddle_span_supported(static_cast<unsigned>(access_span(decoded.memory))))
             return;
-        members[member] = {words[index], *form, static_cast<std::uint32_t>(index)};
     }
     const auto mark = unit.checkpoint();
     /* The run's probe has left on a miss with the lowest address in
@@ -960,20 +979,33 @@ void lower_straddle(
     unit.emit(encode::add_immediate(t1, t1, straddle.span - 1U));
     const auto inside =
         unit.emit_forward(encode::test_bit_zero_w(t1, page_shift), FixupKind::test14);
-    /* The run's own check of SP, which led here, has passed. */
-    if (straddle.sp_base)
-        unit.prove_sp();
-    for (std::size_t member = 0; member < straddle.count; ++member)
-        lower_memory(unit, members[member].word, members[member].form, members[member].index);
+    /* The run has checked SP's alignment, and excluded writeback and tracked
+     * stores. Each access is its own address and a call of the slab's shared
+     * probe by its site's number (UnitBuilder::straddle_probe), which resumes
+     * the access that follows the call with the host's delta in scratch2, or
+     * leaves for the memory slow path as a stub does. A pair that itself
+     * crosses a page end misses there too, and the helper runs it. */
+    for (unsigned member = 0; member < straddle.count; ++member) {
+        const auto index = straddle.first_index + member;
+        const auto& form = plan.decoded(index).memory;
+        const auto base = address_register(unit, form.rn, t0);
+        emit_address(unit, base, form.displacement);
+        SiteRecord site;
+        site.instruction = words[index];
+        site.index = static_cast<std::uint8_t>(index);
+        site.helper = form.pair ? Helper::pair : Helper::memory;
+        site.write = !form.load;
+        site.sp_base = straddle.sp_base;
+        site.span = static_cast<std::uint16_t>(access_span(form));
+        unit.straddle_probe(site);
+        emit_transfer(unit, form);
+    }
     unit.branch_back(straddle.done);
     if (unit.room_for_finish()) {
         unit.divert_site_branch(
             straddle.site, straddle.miss_branch, static_cast<std::uint16_t>(inside));
-        if (unit.ok()) {
-            if (!mark.sp_proven)
-                unit.forget_sp();
+        if (unit.ok())
             return;
-        }
     }
     unit.rollback(mark);
 }

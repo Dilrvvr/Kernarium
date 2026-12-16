@@ -16,6 +16,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length, bool tbi, UnitMode
     count_ = 0;
     fixups_.clear();
     pending_count_ = 0;
+    inline_site_count_ = 0;
     site_count_ = 0;
     cold_exit_count_ = 0;
     back_edge_test_count_ = 0;
@@ -313,6 +314,24 @@ void UnitBuilder::mops_exit(std::uint32_t instruction, std::uint32_t index) noex
     add_site(no_word, no_word, site);
 }
 
+void UnitBuilder::straddle_probe(SiteRecord site) noexcept {
+    const auto target = thunk_straddle_offset(site.write, site.span);
+    if (target == 0) {
+        fail();
+        return;
+    }
+    site.stub_word = static_cast<std::uint16_t>(here());
+    emit(encode::movz(scratch2, unnumbered_site & 0xffffU, 0));
+    emit(encode::movk(scratch2, unnumbered_site >> 16U, 1));
+    const auto branch = static_cast<std::uint16_t>(here());
+    emit(encode::branch);
+    if (!fixups_.add(
+            {.word = branch, .kind = FixupKind::branch26, .external = true, .target = target}))
+        exhaust();
+    site.resume_word = static_cast<std::uint16_t>(here());
+    add_site(no_word, no_word, site);
+}
+
 void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second, const SiteRecord& site,
     std::uint16_t third) noexcept {
     if (pending_count_ >= site_limit_) {
@@ -320,12 +339,15 @@ void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second, const Site
         return;
     }
     pending_[pending_count_++] = {first, second, third, site};
+    if (site.stub_word != 0)
+        ++inline_site_count_;
 }
 
 void UnitBuilder::rollback(const Checkpoint& mark) noexcept {
     count_ = mark.words;
     fixups_.truncate(mark.fixups);
     pending_count_ = mark.sites;
+    inline_site_count_ = mark.inline_sites;
     sp_proven_ = mark.sp_proven;
     failed_ = false;
     exhausted_ = false;
@@ -346,10 +368,11 @@ bool UnitBuilder::number_sites(std::uint32_t base) noexcept {
 bool UnitBuilder::room_for_finish() const noexcept {
     /* What finish() emits, at most: the budget exit (6 words and 3 fixups
 	 * with the two it makes before it), each conditional's linked exit (8
-	 * words), each back-edge target's exit (6) and each stub (3 and 1). */
-    const auto words =
-        6U + 8U * cold_exit_count_ + 6U * back_edge_test_count_ + 3U * pending_count_;
-    const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ + pending_count_;
+	 * words), each back-edge target's exit (6) and each stub that is not
+	 * already in the unit (3 and 1). */
+    const auto stubs = pending_count_ - inline_site_count_;
+    const auto words = 6U + 8U * cold_exit_count_ + 6U * back_edge_test_count_ + 3U * stubs;
+    const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ + stubs;
     return !failed_ && count_ + words <= word_limit_ && fixups_.size() + fixups <= fixup_capacity;
 }
 
@@ -487,8 +510,14 @@ void UnitBuilder::finish(bool streaming) noexcept {
 	 * that the thunk finds its record, and leaves for the thunk. */
     for (std::size_t index = 0; index < pending_count_ && !failed_; ++index) {
         auto site = pending_[index].site;
-        if (site.helper == Helper::mops_resumable) {
-            sites_[site_count_++] = site;
+        /* A site that has its stub in the unit (a MOPS triple's, a straddle
+         * member's) has no branch for one to take. */
+        if (site.stub_word != 0) {
+            if (pending_[index].first != no_word || pending_[index].second != no_word ||
+                pending_[index].third != no_word)
+                failed_ = true;
+            else
+                sites_[site_count_++] = site;
             continue;
         }
         site.stub_word = static_cast<std::uint16_t>(count_);

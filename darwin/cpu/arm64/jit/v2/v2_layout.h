@@ -89,7 +89,9 @@
 #define UML_V2_MOPS_WRITE_MISS 5
 #define UML_V2_MOPS_OVERSIZE 6
 #define UML_V2_MOPS_SITE_BIT 63
-#define UML_V2_MOPS_TLB_INDEX_BITS 14
+/* The bits of a TLB slot's index in a page number (memory::tlb_index_bits),
+ * which the thunk's probes take with one `ubfx`. */
+#define UML_V2_TLB_INDEX_BITS 14
 
 /* The register-save area of the refill bridge: x0-x17, then x30 and NZCV,
  * the guest's FPCR and FPSR and whether they were live in the host's

@@ -297,6 +297,17 @@ struct ExitRow final {
  * stub of a memory access branches to it (v2_trampolines.S). */
 [[nodiscard]] std::uint32_t thunk_memory_slow_offset() noexcept;
 
+/* The entries of the thunk's shared probe of a run's straddle, one for each
+ * direction of an access and each size in bytes it may have: a member of a
+ * straddling run enters its slab's copy by the one of its own (v2_trampolines.S;
+ * lower_straddle in v2_memory.hpp). A size has an entry when it is a power of two
+ * up to 32, which every access of a run is; thunk_straddle_offset() of any
+ * other is zero. */
+[[nodiscard]] constexpr bool straddle_span_supported(unsigned span) noexcept {
+    return span != 0U && span <= 32U && (span & (span - 1U)) == 0U;
+}
+[[nodiscard]] std::uint32_t thunk_straddle_offset(bool write, unsigned span) noexcept;
+
 /* An entry of the table of indirect targets that an indirect branch probes:
  * its key is the guest target with the dispatch's tag (a nonzero value in the
  * bits above 47, which no guest address has), and the unit's host entry. The
