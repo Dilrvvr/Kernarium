@@ -535,6 +535,27 @@ applies it via `cmd alarm set-timezone` only if the current zone matches the
 last zone it applied (`persist.sys.kernarium.timezone_applied`), preserving
 user-chosen zones.
 
+### Language
+
+A new guest's Setup Wizard starts in the language of the host's person. For a
+guest that has not finished its first start, the host passes
+`androidboot.kernarium.language`, the tag Android itself stores when a language
+is chosen in the wizard (`ja`, `ar-EG`, `zh-Hans-CN`;
+[`android_language.hpp`](../../darwin/device/block/android_language.hpp) owns
+the form, and the standalone macOS launcher passes it only for
+`--android-language`). Init runs `kernarium_language.sh` in `post-fs-data`,
+after the persistent properties load and before the zygote starts, so the
+framework reads the language as it starts: the wizard's first screen is in it,
+every language is still offered, and nothing restarts. The script stores the tag
+as `persist.sys.locale` only while it is of that form, the guest holds no
+language, and Android has never run on its data (`/data/system/packages.xml`
+and its backup are both absent; the platform keeps no provisioned property, and
+a database that cannot be read counts as present). A set-up, restored or
+updated guest, and one whose wizard was left half way, keeps its language.
+Keyboard, spell checker and speech follow the stored language as they follow a
+language chosen in the wizard, which additionally writes `system_locales` and
+pins the keyboard's subtype.
+
 ### Old application switch
 
 Per-package compatibility state lives in

@@ -374,6 +374,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_reclaim_boot_apps.rc",
     "SYSTEM_EXT/bin/kernarium_time_zone.sh",
     "SYSTEM_EXT/etc/init/kernarium_time_zone.rc",
+    "SYSTEM_EXT/bin/kernarium_language.sh",
+    "SYSTEM_EXT/etc/init/kernarium_language.rc",
     "SYSTEM_EXT/bin/kernarium_keyboard_default.sh",
     "SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc",
     SAFE_MODE_RC,
@@ -1059,6 +1061,39 @@ TIME_ZONE_SCRIPT_FORBIDDEN = (
 TIME_ZONE_TRANSITION = re.compile(
     rb"^\(typetransition init(?:_[0-9]+)? kernarium_time_zone_exec process "
     rb"kernarium_time_zone\)$",
+    re.MULTILINE,
+)
+# A new guest starts in the language of the host's person. Before the framework starts, init runs a
+# script that stores the language the host application passed (ro.boot.kernarium.language) as the
+# guest's language setting (persist.sys.locale), in a core domain of its own on system_ext
+# (overlay/tools/kernarium_language.sh, overlay/sepolicy/system_ext/private). It acts only while the
+# guest holds no language and Android has never run on its data, which it tells from the package
+# database the framework writes first. It runs from init's post-fs-data action, after init.rc has
+# loaded the persistent properties and before the zygote starts, and it sets nothing but the
+# platform's language setting.
+LANGUAGE_SERVICE = ("kernarium_language", "/system_ext/bin/kernarium_language.sh")
+LANGUAGE_TRIGGER = "post-fs-data"
+LANGUAGE_PROPERTY = "persist.sys.locale"
+LANGUAGE_PROPERTY_TYPE = "locale_prop"
+LANGUAGE_SCRIPT_REQUIRED = (
+    "ro.boot.kernarium.language",
+    "getprop persist.sys.locale",
+    "/data/system/packages.xml",
+    "/data/system/packages-backup.xml",
+    "No such file or directory",
+    'setprop persist.sys.locale "$language"',
+)
+LANGUAGE_SCRIPT_FORBIDDEN = (
+    "settings ",
+    "cmd ",
+    "svc ",
+    "persist.sys.language",
+    "persist.sys.country",
+    "rm ",
+)
+LANGUAGE_TRANSITION = re.compile(
+    rb"^\(typetransition init(?:_[0-9]+)? kernarium_language_exec process "
+    rb"kernarium_language\)$",
     re.MULTILINE,
 )
 # Android hides its on-screen keyboard while a hardware keyboard is attached unless the user's
@@ -1792,6 +1827,12 @@ def check_boot_policy(
             "utf-8", errors="strict"
         ),
         read_small(archive, infos["SYSTEM_EXT/bin/kernarium_time_zone.sh"]),
+    )
+    check_language(
+        read_small(archive, infos["SYSTEM_EXT/etc/init/kernarium_language.rc"]).decode(
+            "utf-8", errors="strict"
+        ),
+        read_small(archive, infos["SYSTEM_EXT/bin/kernarium_language.sh"]),
     )
     check_keyboard_default(
         read_small(archive, infos["SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc"]).decode(
@@ -5352,6 +5393,10 @@ def check_selinux_policy(
             "utf-8", errors="strict"
         ),
     )
+    check_language_policy(
+        system_ext_policy,
+        read_small(archive, infos["SYSTEM_EXT/etc/selinux/system_ext_file_contexts"]),
+    )
     check_keyboard_default_policy(
         system_ext_policy,
         read_small(archive, infos["SYSTEM_EXT/etc/selinux/system_ext_file_contexts"]),
@@ -5946,6 +5991,63 @@ def check_time_zone_policy(
         if line.strip() and not line.lstrip().startswith("#")
     ):
         fail(f"system_ext property contexts do not label {TIME_ZONE_MARKER}")
+
+
+def check_language(rc_payload: str, script: bytes) -> None:
+    """The script that starts a new guest in the host's language runs inside post-fs-data and only sets the language."""
+    name, executable = LANGUAGE_SERVICE
+    service = init_services(rc_payload).get(name)
+    if service is None or service[0] != executable:
+        fail(f"system_ext init policy does not declare the {name} service at {executable}")
+    for option in ("oneshot", "disabled"):
+        if option not in service[1]:
+            fail(f"system_ext init policy does not declare {name} as {option}")
+    if not any(option.startswith("timeout_period ") for option in service[1]):
+        fail(f"system_ext init policy does not bound {name} with a timeout_period")
+    actions = init_actions(rc_payload)
+    for trigger, commands in actions.items():
+        if f"exec_start {name}" in commands and trigger != LANGUAGE_TRIGGER:
+            fail(f"system_ext init policy runs {name} under '{trigger}'")
+        if f"start {name}" in commands:
+            fail(f"system_ext init policy starts {name} without waiting for it ('{trigger}')")
+    if f"exec_start {name}" not in actions.get(LANGUAGE_TRIGGER, []):
+        fail(f"system_ext init policy does not run {name} in {LANGUAGE_TRIGGER}")
+    code = "\n".join(
+        line
+        for line in script.decode("utf-8", errors="strict").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for token in LANGUAGE_SCRIPT_REQUIRED:
+        if token not in code:
+            fail(f"{executable} does not contain '{token}'")
+    for token in LANGUAGE_SCRIPT_FORBIDDEN:
+        if token in code:
+            fail(
+                f"{executable} contains '{token}': it may only read the boot property and the "
+                "language setting, look for the package database and set the language setting"
+            )
+
+
+def check_language_policy(system_ext_policy: bytes, system_ext_file_contexts: bytes) -> None:
+    """The script runs in its own core domain and sets only the platform's language setting."""
+    domain = LANGUAGE_SERVICE[0]
+    if file_context_label(system_ext_file_contexts, LANGUAGE_SERVICE[1]) != (
+        f"u:object_r:{domain}_exec:s0"
+    ):
+        fail(f"system_ext file contexts do not label {LANGUAGE_SERVICE[1]}")
+    if not LANGUAGE_TRANSITION.search(system_ext_policy):
+        fail("system_ext policy does not move init into the language domain")
+    settable = {
+        CIL_PLATFORM_VERSION_SUFFIX.sub("", match.group(2).decode())
+        for match in CIL_PROPERTY_SET_RULE.finditer(system_ext_policy)
+        if CIL_PLATFORM_VERSION_SUFFIX.sub("", match.group(1).decode()) == domain
+        and b"set" in match.group(3).split()
+    }
+    if settable != {LANGUAGE_PROPERTY_TYPE}:
+        fail(
+            f"system_ext policy lets the language domain set {sorted(settable)}, not only "
+            f"{LANGUAGE_PROPERTY_TYPE} ({LANGUAGE_PROPERTY})"
+        )
 
 
 def check_keyboard_default(rc_payload: str, script: bytes) -> None:

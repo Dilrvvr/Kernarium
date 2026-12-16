@@ -7,7 +7,7 @@
 #
 # One vector per line: `valid` or `invalid`, one tab, then the tag. A line that starts with `#` is a comment.
 # The form is a language of two or three lowercase letters, then optionally a script (four letters, the first a
-# capital) and a region (two capital letters or three digits), each after one hyphen, in 2 to 12 characters.
+# capital) and a region (two capital letters or three digits), each after one hyphen: 2 to 11 characters.
 # Characters that cannot stand in this file (a newline, a NUL) have their cases in the host's test code.
 valid	ja
 valid	fil
@@ -56,6 +56,8 @@ invalid	en-1234
 invalid	en-US-US
 invalid	abcd-US
 invalid	zh-Hans-CN-x
+invalid	zh-hans
+invalid	pa-ARAB
 invalid	abc-Abcd-AB-
 invalid	aaaaaaaaaaaaa
 invalid	 en-US

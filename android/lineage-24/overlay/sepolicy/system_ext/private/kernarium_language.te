@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Before the framework starts, the product stores the host's language for a new
+# guest (tools/kernarium_language.sh): it reads the boot property the host sets
+# and the language setting, looks whether the package database exists, and sets
+# the language setting, persist.sys.locale. The script runs in a core domain of
+# its own, as the time zone script does. Every domain reads the properties and
+# searches /data and /data/system (the platform allows both to domain), so the
+# only access the domain adds to init's service domain is the one property it
+# sets.
+type kernarium_language, domain;
+typeattribute kernarium_language coredomain;
+type kernarium_language_exec, exec_type, system_file_type, file_type;
+
+init_daemon_domain(kernarium_language)
+
+# The shell script, and getprop, setprop, ls and log from the toolbox.
+allow kernarium_language shell_exec:file rx_file_perms;
+allow kernarium_language toolbox_exec:file rx_file_perms;
+
+# The language setting the framework reads as it starts and the setup wizard
+# writes when a person chooses one.
+set_prop(kernarium_language, locale_prop)

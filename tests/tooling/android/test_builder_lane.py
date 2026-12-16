@@ -3195,6 +3195,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             flip_variant: str | None = None,
             reclaim_variant: str | None = None,
             time_zone_variant: str | None = None,
+            language_variant: str | None = None,
             keyboard_default_variant: str | None = None,
             safe_mode_variant: str | None = None,
             oldswitch_variant: str | None = None,
@@ -4002,6 +4003,49 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         time_zone_rc = time_zone_rc.replace(old, new)
                 if time_zone_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_time_zone.rc", time_zone_rc)
+                # The script that starts a new guest in the host's language, with its init file: the
+                # tracked ones, and the ways each can go wrong.
+                language_script = (
+                    verifier.parents[1] / "overlay/tools/kernarium_language.sh"
+                ).read_text()
+                language_rc = (
+                    verifier.parents[1] / "overlay/tools/kernarium_language.rc"
+                ).read_text()
+                for variant, (old, new) in {
+                    "no-property": ("getprop ro.boot.kernarium.language", "getprop ro.boot.other"),
+                    "no-database": ("/data/system/packages.xml", "/data/system/other.xml"),
+                    "no-backup": ("/data/system/packages-backup.xml", "/data/system/other.xml"),
+                    "no-set": ('setprop persist.sys.locale "$language"', "true"),
+                    "writes-setting": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\ncmd settings put system system_locales ja\n",
+                    ),
+                    "clears-language": (
+                        "logtag=kernarium_language\n",
+                        "logtag=kernarium_language\nsetprop persist.sys.language ''\n",
+                    ),
+                }.items():
+                    if language_variant == variant:
+                        if old not in language_script:
+                            fail(f"the language script lacks '{old}' for the {variant} variant")
+                        language_script = language_script.replace(old, new)
+                if language_variant != "missing-script":
+                    archive.writestr("SYSTEM_EXT/bin/kernarium_language.sh", language_script)
+                for variant, (old, new) in {
+                    "missing-service": ("service kernarium_language ", "service other_service "),
+                    "not-oneshot": ("    oneshot\n", ""),
+                    "not-disabled": ("    disabled\n", ""),
+                    "no-timeout": ("    timeout_period 10\n", ""),
+                    "late": ("on post-fs-data", "on property:sys.boot_completed=1"),
+                    "no-wait": ("    exec_start kernarium_language\n", ""),
+                    "not-waited": ("exec_start kernarium_language", "start kernarium_language"),
+                }.items():
+                    if language_variant == variant:
+                        if old not in language_rc:
+                            fail(f"the language init file lacks '{old}' for the {variant} variant")
+                        language_rc = language_rc.replace(old, new)
+                if language_variant != "missing-rc":
+                    archive.writestr("SYSTEM_EXT/etc/init/kernarium_language.rc", language_rc)
                 # The script that moves an older guest to the on-screen keyboard default, with its init
                 # file: the tracked ones, and the ways each can go wrong.
                 keyboard_script = (
@@ -4283,6 +4327,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         if time_zone_variant == "missing-label"
                         else "/(system_ext|system/system_ext)/bin/kernarium_time_zone\\.sh  "
                         "u:object_r:kernarium_time_zone_exec:s0\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-label"
+                        else "/(system_ext|system/system_ext)/bin/kernarium_language\\.sh  "
+                        "u:object_r:kernarium_language_exec:s0\n"
                     )
                     + (
                         ""
@@ -4834,6 +4884,22 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + (
                         "(allow kernarium_time_zone timezone_prop (property_service (set)))\n"
                         if time_zone_variant == "sets-zone-property"
+                        else ""
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-transition"
+                        else "(typetransition init kernarium_language_exec process "
+                        "kernarium_language)\n"
+                    )
+                    + (
+                        ""
+                        if language_variant == "missing-set-rule"
+                        else "(allow kernarium_language locale_prop (property_service (set)))\n"
+                    )
+                    + (
+                        "(allow kernarium_language timezone_prop (property_service (set)))\n"
+                        if language_variant == "sets-other-property"
                         else ""
                     )
                     + "".join(
@@ -7485,6 +7551,25 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("time-zone-missing-marker-rule", {"time_zone_variant": "missing-marker-rule"}),
             ("time-zone-marker-not-system", {"time_zone_variant": "marker-not-system"}),
             ("time-zone-missing-marker-context", {"time_zone_variant": "missing-marker-context"}),
+            ("language-missing-script", {"language_variant": "missing-script"}),
+            ("language-missing-rc", {"language_variant": "missing-rc"}),
+            ("language-missing-service", {"language_variant": "missing-service"}),
+            ("language-not-oneshot", {"language_variant": "not-oneshot"}),
+            ("language-not-disabled", {"language_variant": "not-disabled"}),
+            ("language-no-timeout", {"language_variant": "no-timeout"}),
+            ("language-late", {"language_variant": "late"}),
+            ("language-no-wait", {"language_variant": "no-wait"}),
+            ("language-not-waited", {"language_variant": "not-waited"}),
+            ("language-no-property", {"language_variant": "no-property"}),
+            ("language-no-database", {"language_variant": "no-database"}),
+            ("language-no-backup", {"language_variant": "no-backup"}),
+            ("language-no-set", {"language_variant": "no-set"}),
+            ("language-writes-setting", {"language_variant": "writes-setting"}),
+            ("language-clears-language", {"language_variant": "clears-language"}),
+            ("language-missing-label", {"language_variant": "missing-label"}),
+            ("language-missing-transition", {"language_variant": "missing-transition"}),
+            ("language-missing-set-rule", {"language_variant": "missing-set-rule"}),
+            ("language-sets-other-property", {"language_variant": "sets-other-property"}),
             ("mesa-gles-alignment", {"mesa_gles_alignment": 4096}),
             ("missing-hal-copy", {"init_variant": "missing-hal-copy"}),
             ("missing-gles-copy", {"init_variant": "missing-gles-copy"}),
@@ -10378,6 +10463,101 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "time-zone-marker-not-system-cause",
                 {"time_zone_variant": "marker-not-system"},
                 "does not define the system-owned kernarium_time_zone_prop",
+            ),
+            (
+                "language-missing-script-cause",
+                {"language_variant": "missing-script"},
+                "required entries are missing: .*SYSTEM_EXT/bin/kernarium_language.sh",
+            ),
+            (
+                "language-missing-rc-cause",
+                {"language_variant": "missing-rc"},
+                "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_language.rc",
+            ),
+            (
+                "language-missing-service-cause",
+                {"language_variant": "missing-service"},
+                "does not declare the kernarium_language service",
+            ),
+            (
+                "language-not-oneshot-cause",
+                {"language_variant": "not-oneshot"},
+                "does not declare kernarium_language as oneshot",
+            ),
+            (
+                "language-not-disabled-cause",
+                {"language_variant": "not-disabled"},
+                "does not declare kernarium_language as disabled",
+            ),
+            (
+                "language-no-timeout-cause",
+                {"language_variant": "no-timeout"},
+                "does not bound kernarium_language with a timeout_period",
+            ),
+            (
+                "language-late-cause",
+                {"language_variant": "late"},
+                "runs kernarium_language under 'property:sys.boot_completed=1'",
+            ),
+            (
+                "language-no-wait-cause",
+                {"language_variant": "no-wait"},
+                "does not run kernarium_language in post-fs-data",
+            ),
+            (
+                "language-not-waited-cause",
+                {"language_variant": "not-waited"},
+                "starts kernarium_language without waiting for it",
+            ),
+            (
+                "language-no-property-cause",
+                {"language_variant": "no-property"},
+                "does not contain 'ro.boot.kernarium.language'",
+            ),
+            (
+                "language-no-database-cause",
+                {"language_variant": "no-database"},
+                "does not contain '/data/system/packages.xml'",
+            ),
+            (
+                "language-no-backup-cause",
+                {"language_variant": "no-backup"},
+                "does not contain '/data/system/packages-backup.xml'",
+            ),
+            (
+                "language-no-set-cause",
+                {"language_variant": "no-set"},
+                "does not contain 'setprop persist.sys.locale",
+            ),
+            (
+                "language-writes-setting-cause",
+                {"language_variant": "writes-setting"},
+                "contains 'settings ': it may only read the boot property",
+            ),
+            (
+                "language-clears-language-cause",
+                {"language_variant": "clears-language"},
+                "contains 'persist.sys.language': it may only read the boot property",
+            ),
+            (
+                "language-missing-label-cause",
+                {"language_variant": "missing-label"},
+                "system_ext file contexts do not label /system_ext/bin/kernarium_language.sh",
+            ),
+            (
+                "language-missing-transition-cause",
+                {"language_variant": "missing-transition"},
+                "does not move init into the language domain",
+            ),
+            (
+                "language-missing-set-rule-cause",
+                {"language_variant": "missing-set-rule"},
+                "lets the language domain set \\[\\], not only locale_prop",
+            ),
+            (
+                "language-sets-other-property-cause",
+                {"language_variant": "sets-other-property"},
+                "lets the language domain set .*timezone_prop.*not only locale_prop",
             ),
             (
                 "time-zone-missing-marker-context-cause",
@@ -21087,6 +21267,7 @@ def verify_package_assertions(android_root: Path) -> None:
         "kernarium_wifi_network_script",
         "kernarium_reclaim_boot_apps_script",
         "kernarium_time_zone_script",
+        "kernarium_language_script",
         "kernarium_keyboard_default_script",
         "kernarium_safe_mode.rc",
     ):

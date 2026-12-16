@@ -514,6 +514,8 @@ fi
 	fail "the script that reclaims the cached boot-started apps is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_time_zone_script "* ]] ||
 	fail "the script that applies the host's time zone is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_language_script "* ]] ||
+	fail "the script that starts a new guest in the host's language is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_keyboard_default_script "* ]] ||
 	fail "the script that moves an older guest to the on-screen keyboard default is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_safe_mode.rc "* ]] ||
