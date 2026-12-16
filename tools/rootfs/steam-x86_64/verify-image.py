@@ -14,11 +14,14 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import hashlib
+import base64
 import json
+import mmap
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -49,30 +52,44 @@ REQUIRED_ELF = (
 FORMER_INSTALLER_SIZE = 11917320
 FORMER_INSTALLER_SHA256 = "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387"
 FORMER_INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
-# The desktop every image carries, and the display managers, software centres and other desktops it never does.
-DESKTOP_REQUIRED = (
+# The desktop every image carries, and the programs its launchers, its session and its return path run:
+# each program is an executable file of the image, each library a file.
+DESKTOP_PROGRAMS = (
     "usr/bin/startplasma-wayland", "usr/bin/kwin_wayland", "usr/bin/plasmashell", "usr/bin/systemsettings",
     "usr/bin/dolphin", "usr/bin/konsole", "usr/bin/kate", "usr/bin/ark", "usr/bin/kdialog", "usr/bin/flatpak",
-    "usr/bin/bwrap", "usr/bin/fusermount3", "usr/bin/dbus-send", "usr/lib/libfuse.so.2",
+    "usr/bin/bwrap", "usr/bin/fusermount3", "usr/bin/dbus-send", "usr/bin/dbus-run-session",
+    "usr/bin/ksmserver", "usr/bin/kwriteconfig6", "usr/bin/loginctl", "usr/bin/pgrep", "usr/bin/flock",
+    "usr/bin/mountpoint", "usr/bin/curl",
 )
+DESKTOP_LIBRARIES = ("usr/lib/libfuse.so.2",)
+DESKTOP_REQUIRED = (*DESKTOP_PROGRAMS, *DESKTOP_LIBRARIES)
+# The Flathub remote that Flatpak's own package defines: the repository's address and the digest of the key its
+# commits are signed with. A definition that differs is not Flathub's.
+FLATHUB_REMOTE = "usr/share/flatpak/remotes.d/flathub.flatpakrepo"
+FLATHUB_URL = "https://dl.flathub.org/repo/"
+FLATHUB_KEY_SHA256 = "8bdc20abc4e19c0796460beb5bfe0e7aa4138716999e19c6f2dbdd78cc41aeaa"
 DESKTOP_REJECTED = (
     "usr/bin/startxfce4", "usr/bin/gnome-session", "usr/bin/sddm", "usr/bin/gdm", "usr/bin/lightdm",
     "usr/bin/plasma-discover", "usr/bin/plasma-welcome",
 )
 # A unit of these names enabled anywhere starts a desktop, a display manager or an updater with the system.
-DESKTOP_NEVER_ENABLED = re.compile(r"^(kernarium-desktop|kernarium-session-switch|sddm|gdm|lightdm|plasma-|kde|"
+DESKTOP_NEVER_ENABLED = re.compile(r"^(kernarium-desktop|kernarium-session-|sddm|gdm|lightdm|plasma-|kde|"
                                    r"packagekit|flatpak-|pcscd|bluetooth|upower|udisks|accounts-daemon)")
 # A font for each script of the languages Steam offers, for the other scripts Noto covers and for emoji;
 # the Chinese, Japanese and Korean one is a single family with the four regional forms of the same glyphs.
+# Each entry names the characters the font must have a glyph for, read from its character map: a file of the
+# right name that lacks the script (a stub, a different subset) fails.
+LATIN = "AaÉéÇçÑñßŁłƠơẠạ" + "ΩωΣσ" + "ЖжЯя"
 FONTS_REQUIRED = (
-    ("Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Regular.ttf"),
-    ("bold Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Bold.ttf"),
-    ("Thai", "usr/share/fonts/noto/NotoSansThai-Regular.ttf"),
-    ("Arabic", "usr/share/fonts/noto/NotoSansArabic-Regular.ttf"),
-    ("Hebrew", "usr/share/fonts/noto/NotoSansHebrew-Regular.ttf"),
-    ("Devanagari", "usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf"),
-    ("emoji", "usr/share/fonts/noto/NotoColorEmoji.ttf"),
-    ("Chinese, Japanese and Korean", "usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc"),
+    ("Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Regular.ttf", LATIN),
+    ("bold Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Bold.ttf", LATIN),
+    ("Thai", "usr/share/fonts/noto/NotoSansThai-Regular.ttf", "กอ๙"),
+    ("Arabic", "usr/share/fonts/noto/NotoSansArabic-Regular.ttf", "ابم"),
+    ("Hebrew", "usr/share/fonts/noto/NotoSansHebrew-Regular.ttf", "אתש"),
+    ("Devanagari", "usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf", "अक"),
+    ("emoji", "usr/share/fonts/noto/NotoColorEmoji.ttf", "😀👍"),
+    ("Chinese, Japanese and Korean", "usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc",
+     "中日語あアカ한가"),
 )
 REQUIRED_LIBRARIES = (
     "usr/lib/libX11.so.6",
@@ -353,19 +370,145 @@ def check_desktop(root: Path) -> None:
         resolved = (root / relative).resolve()
         if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
             raise RuntimeError(f"the desktop is incomplete: /{relative} is missing")
+        if relative in DESKTOP_PROGRAMS and not resolved.stat().st_mode & 0o111:
+            raise RuntimeError(f"the desktop is incomplete: /{relative} is not executable")
+    check_flathub_remote(root)
     for directory in ("etc/systemd/system", "usr/lib/systemd/system", "usr/lib/systemd/user", "etc/systemd/user"):
         for link in (root / directory).glob("*.wants/*"):
             if DESKTOP_NEVER_ENABLED.match(link.name):
                 raise RuntimeError(f"the image enables a unit that starts the desktop or its services: {link.relative_to(root)}")
 
 
+def check_flathub_remote(root: Path) -> None:
+    """The remote Flatpak installs from is Flathub's: the file is Flatpak's own, and names Flathub's address and key."""
+    path = root / FLATHUB_REMOTE
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"the image has no definition of the Flathub remote: /{FLATHUB_REMOTE}")
+    if FLATHUB_REMOTE not in packaged_paths(root):
+        raise RuntimeError(f"the Flathub remote is not a file of a package: /{FLATHUB_REMOTE}")
+    settings = parse_settings(path.read_text())
+    if settings.get(("Flatpak Repo", "Url")) != FLATHUB_URL:
+        raise RuntimeError(f"the Flathub remote does not name {FLATHUB_URL}")
+    try:
+        key = base64.b64decode(settings.get(("Flatpak Repo", "GPGKey"), ""), validate=True)
+    except ValueError:
+        key = b""
+    if hashlib.sha256(key).hexdigest() != FLATHUB_KEY_SHA256:
+        raise RuntimeError("the Flathub remote does not carry the key Flathub signs with")
+
+
+# --- the character map of a font file: which characters it has a glyph for
+def read_sfnt(data, offset: int, form: str) -> int:
+    try:
+        return struct.unpack_from(form, data, offset)[0]
+    except struct.error as error:
+        raise ValueError("the font file is cut short") from error
+
+
+def cmap_glyph(data, subtable: int, codepoint: int) -> int:
+    """The glyph a cmap subtable gives a character, 0 when it has none or is a format that is not read."""
+    form = read_sfnt(data, subtable, ">H")
+    if form == 0:
+        return data[subtable + 6 + codepoint] if codepoint < 256 else 0
+    if form == 4:
+        if codepoint > 0xFFFF:
+            return 0
+        width = read_sfnt(data, subtable + 6, ">H")
+        ends, starts = subtable + 14, subtable + 16 + width
+        deltas, offsets = starts + width, starts + 2 * width
+        for segment in range(width // 2):
+            if codepoint > read_sfnt(data, ends + 2 * segment, ">H"):
+                continue
+            start = read_sfnt(data, starts + 2 * segment, ">H")
+            if codepoint < start:
+                return 0
+            delta = read_sfnt(data, deltas + 2 * segment, ">h")
+            shift = read_sfnt(data, offsets + 2 * segment, ">H")
+            if shift == 0:
+                return (codepoint + delta) & 0xFFFF
+            glyph = read_sfnt(data, offsets + 2 * segment + shift + 2 * (codepoint - start), ">H")
+            return (glyph + delta) & 0xFFFF if glyph else 0
+        return 0
+    if form == 6:
+        first, count = read_sfnt(data, subtable + 6, ">H"), read_sfnt(data, subtable + 8, ">H")
+        return read_sfnt(data, subtable + 10 + 2 * (codepoint - first), ">H") if first <= codepoint < first + count else 0
+    if form in (12, 13):
+        low, high = 0, read_sfnt(data, subtable + 12, ">I")
+        while low < high:
+            middle = (low + high) // 2
+            start, end, glyph = struct.unpack_from(">III", data, subtable + 16 + 12 * middle)
+            if codepoint < start:
+                high = middle
+            elif codepoint > end:
+                low = middle + 1
+            else:
+                return glyph + (codepoint - start if form == 12 else 0)
+        return 0
+    return 0
+
+
+def cmap_subtables(data, face: int) -> list[int]:
+    """The offsets of the Unicode subtables of the cmap of the font that starts at `face`."""
+    table = None
+    for index in range(read_sfnt(data, face + 4, ">H")):
+        record = face + 12 + 16 * index
+        if data[record:record + 4] == b"cmap":
+            table = read_sfnt(data, record + 8, ">I")
+    if table is None:
+        raise ValueError("the font has no character map")
+    found = []
+    for index in range(read_sfnt(data, table + 2, ">H")):
+        platform, encoding, offset = struct.unpack_from(">HHI", data, table + 4 + 8 * index)
+        if platform == 0 or (platform == 3 and encoding in (1, 10)):
+            found.append(table + offset)
+    return found
+
+
+def font_lacks(path: Path, text: str) -> list[str]:
+    """The characters of `text` that no font of the file has a glyph for; ValueError for a file that is not a font."""
+    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if data[:4] == b"ttcf":
+            faces = [read_sfnt(data, 12 + 4 * index, ">I") for index in range(min(read_sfnt(data, 8, ">I"), 64))]
+        elif data[:4] in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+            faces = [0]
+        else:
+            raise ValueError("the file is not a font")
+        subtables = []
+        problem = None
+        for face in faces:
+            try:
+                subtables.extend(cmap_subtables(data, face))
+            except (ValueError, struct.error) as error:
+                problem = error
+        if not subtables:
+            raise ValueError(str(problem or "the font has no Unicode character map"))
+        lacking = []
+        for character in text:
+            if character.isspace():
+                continue
+            try:
+                has = any(cmap_glyph(data, subtable, ord(character)) for subtable in subtables)
+            except (ValueError, IndexError, struct.error):
+                has = False
+            if not has:
+                lacking.append(character)
+        return lacking
+
+
 def check_fonts(root: Path) -> None:
-    """Every script of the languages Steam offers, and emoji, has its font file in the image."""
+    """Every script of the languages Steam offers, and emoji, has a font file that has its characters."""
     resolved_root = root.resolve()
-    for script, relative in FONTS_REQUIRED:
+    for script, relative, text in FONTS_REQUIRED:
         resolved = (root / relative).resolve()
         if not resolved.is_relative_to(resolved_root) or not resolved.is_file() or resolved.stat().st_size == 0:
             raise RuntimeError(f"the image has no font for {script}: /{relative}")
+        try:
+            lacking = font_lacks(resolved, text)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"the image has no font for {script}: /{relative} is not readable ({error})") from error
+        if lacking:
+            names = " ".join(f"U+{ord(character):04X}" for character in lacking)
+            raise RuntimeError(f"the image has no font for {script}: /{relative} has no glyph for {names}")
 
 
 def check_locales(root: Path) -> None:

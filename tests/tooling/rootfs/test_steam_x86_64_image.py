@@ -8,6 +8,7 @@ repository or a recorded command list.
 
 from __future__ import annotations
 
+import base64
 import calendar
 import contextlib
 import ctypes
@@ -23,6 +24,7 @@ import select
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,6 +90,85 @@ def write_elf(path: Path, machine: int) -> None:
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+
+
+# Flathub's real key is not in this tree, so the fixtures carry a key of their own and the audit is told its digest;
+# the real pin is kept for the tests that hold it.
+REAL_FLATHUB_KEY_SHA256 = image.FLATHUB_KEY_SHA256
+FIXTURE_KEY = bytes(range(256)) * 3
+image.FLATHUB_KEY_SHA256 = hashlib.sha256(FIXTURE_KEY).hexdigest()
+
+
+def flatpakrepo(
+    *, url: str = "https://dl.flathub.org/repo/", key: bytes | None = FIXTURE_KEY
+) -> str:
+    text = f"[Flatpak Repo]\nTitle=Flathub\nUrl={url}\nHomepage=https://flathub.org/\n"
+    if key is not None:
+        text += f"GPGKey={base64.b64encode(key).decode()}\n"
+    return text
+
+
+def sfnt(
+    characters: str,
+    *,
+    faces: int = 1,
+    platform: tuple[int, int] = (3, 1),
+    glyph: int = 1,
+    form: int | None = None,
+) -> bytes:
+    """A font file that has only a character map: one glyph for each character, in `faces` faces of a
+    collection (a single font when `faces` is 1) that each hold the characters with the index of their face.
+
+    `form` 4 maps the Basic Multilingual Plane, 12 all of it; by default the first the text allows.
+    `glyph` 0 maps every character to the missing glyph.
+    """
+    wide = form == 12 or (form is None and any(ord(c) > 0xFFFF for c in characters))
+    chunks = [characters[index::faces] for index in range(faces)] if faces > 1 else [characters]
+    header = 12 + 4 * faces if faces > 1 else 0
+    blocks = []
+    position = 0
+    for chunk in chunks:
+        codes = sorted({ord(c) for c in chunk})
+        if wide:
+            groups = b"".join(
+                struct.pack(">III", code, code, glyph + number if glyph else 0)
+                for number, code in enumerate(codes)
+            )
+            subtable = struct.pack(">HHIII", 12, 0, 16 + len(groups), 0, len(codes)) + groups
+        else:
+            segments = [
+                (code, code, (glyph + number - code) & 0xFFFF if glyph else (-code) & 0xFFFF)
+                for number, code in enumerate(codes)
+            ]
+            segments.append((0xFFFF, 0xFFFF, 1))
+            width = 2 * len(segments)
+            body = (
+                b"".join(struct.pack(">H", end) for _, end, _ in segments)
+                + b"\0\0"
+                + b"".join(struct.pack(">H", start) for start, _, _ in segments)
+                + b"".join(struct.pack(">H", delta) for _, _, delta in segments)
+                + b"\0\0" * len(segments)
+            )
+            subtable = struct.pack(">HHHHHHH", 4, 14 + len(body), 0, width, 0, 0, 0) + body
+        cmap = struct.pack(">HH", 0, 1) + struct.pack(">HHI", *platform, 12) + subtable
+        base = header + position
+        font = (
+            struct.pack(">IHHHH", 0x00010000, 1, 0, 0, 0)
+            + b"cmap"
+            + struct.pack(">III", 0, base + 28, len(cmap))
+            + cmap
+        )
+        blocks.append((base, font))
+        position += len(font)
+    if faces > 1:
+        offsets = b"".join(struct.pack(">I", base) for base, _ in blocks)
+        return (
+            b"ttcf"
+            + struct.pack(">HHI", 1, 0, faces)
+            + offsets
+            + b"".join(font for _, font in blocks)
+        )
+    return blocks[0][1]
 
 
 def storage_owner(path: Path) -> tuple[int, int]:
@@ -233,8 +314,10 @@ def build_image(root: Path) -> None:
     for relative in image.DESKTOP_REQUIRED:
         write_elf(root / relative, AMD64)
         (root / relative).chmod(0o755)
-    for _, relative in image.FONTS_REQUIRED:
-        write(root / relative, "font\n")
+    for _, relative, text in image.FONTS_REQUIRED:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(sfnt(text, faces=2 if relative.endswith(".ttc") else 1))
+    write(root / image.FLATHUB_REMOTE, flatpakrepo())
     relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
     relay_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
@@ -256,7 +339,8 @@ def build_image(root: Path) -> None:
             *image.REQUIRED_ELF,
             *image.REQUIRED_LIBRARIES,
             *image.DESKTOP_REQUIRED,
-            *(font for _, font in image.FONTS_REQUIRED),
+            *(font for _, font, _ in image.FONTS_REQUIRED),
+            image.FLATHUB_REMOTE,
         )
         if relative not in image.BUILD_OUTPUTS
     ]
@@ -501,7 +585,7 @@ class ImageAudit(unittest.TestCase):
         self.audit()
 
     def test_every_script_of_the_languages_needs_its_font(self) -> None:
-        for script, relative in image.FONTS_REQUIRED:
+        for script, relative, _ in image.FONTS_REQUIRED:
             with self.subTest(script=script):
                 path = self.root / relative
                 original = path.read_bytes()
@@ -513,6 +597,146 @@ class ImageAudit(unittest.TestCase):
                     self.audit()
                 path.write_bytes(original)
         self.audit()
+
+    # The cases below name their fonts, programs and characters themselves: they do not read the audit's own
+    # lists, so a list that lost an entry or a character does not weaken them.
+    def test_a_font_of_the_right_name_that_lacks_the_script_is_refused(self) -> None:
+        thai = self.root / "usr/share/fonts/noto/NotoSansThai-Regular.ttf"
+        thai.write_bytes(sfnt("AaBb"))
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"no font for Thai: /usr/share/fonts/noto/NotoSansThai-Regular.ttf has no glyph for U\+0E01",
+        ):
+            self.audit()
+        for other in ("Arabic", "Hebrew", "Devanagari"):
+            (self.root / f"usr/share/fonts/noto/NotoSans{other}-Regular.ttf").write_bytes(
+                sfnt("AaBb")
+            )
+        with self.assertRaisesRegex(RuntimeError, "no font for Thai"):
+            self.audit()
+
+    def test_a_glyph_that_is_the_missing_glyph_is_no_glyph(self) -> None:
+        thai = self.root / "usr/share/fonts/noto/NotoSansThai-Regular.ttf"
+        thai.write_bytes(sfnt("\u0e01\u0e2d\u0e59", glyph=0))
+        with self.assertRaisesRegex(RuntimeError, r"no font for Thai: .* U\+0E01 U\+0E2D U\+0E59"):
+            self.audit()
+        thai.write_bytes(sfnt("\u0e01\u0e2d\u0e59"))
+        self.audit()
+
+    def test_the_emoji_font_needs_the_characters_beyond_the_basic_plane(self) -> None:
+        emoji = self.root / "usr/share/fonts/noto/NotoColorEmoji.ttf"
+        emoji.write_bytes(sfnt("\u2764\u263a"))
+        with self.assertRaisesRegex(RuntimeError, r"no font for emoji: .* U\+1F600"):
+            self.audit()
+        emoji.write_bytes(sfnt("\U0001f600\U0001f44d", form=12))
+        self.audit()
+
+    def test_a_font_collection_needs_each_character_in_some_face_and_the_whole_script_across_them(
+        self,
+    ) -> None:
+        collection = self.root / "usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc"
+        collection.write_bytes(sfnt("\u4e2d\u65e5\u8a9e\u3042\u30a2\u30ab", faces=2))
+        with self.assertRaisesRegex(
+            RuntimeError, r"no font for Chinese, Japanese and Korean: .* U\+D55C U\+AC00"
+        ):
+            self.audit()
+        collection.write_bytes(sfnt("\u4e2d\u65e5\u8a9e\u3042\u30a2\u30ab\ud55c\uac00", faces=3))
+        self.audit()
+
+    def test_a_file_that_is_not_a_font_or_has_no_unicode_map_is_refused(self) -> None:
+        latin = self.root / "usr/share/fonts/noto/NotoSans-Regular.ttf"
+        original = latin.read_bytes()
+        for label, content in (
+            ("text", b"font\n"),
+            ("cut short", original[:40]),
+            ("only a Macintosh map", sfnt("AaBb", platform=(1, 0))),
+        ):
+            with self.subTest(label):
+                latin.write_bytes(content)
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "no font for Latin, Greek, Cyrillic and Vietnamese: .*(not readable|has no glyph)",
+                ):
+                    self.audit()
+        latin.write_bytes(original)
+        self.audit()
+
+    def test_a_program_of_the_desktop_must_be_there_and_executable(self) -> None:
+        for relative in (
+            "usr/bin/ksmserver",
+            "usr/bin/kwriteconfig6",
+            "usr/bin/loginctl",
+            "usr/bin/pgrep",
+            "usr/bin/flock",
+            "usr/bin/mountpoint",
+            "usr/bin/dbus-run-session",
+            "usr/bin/kdialog",
+            "usr/bin/flatpak",
+        ):
+            path = self.root / relative
+            with self.subTest(relative=relative, case="missing"):
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(
+                    RuntimeError, f"desktop is incomplete: /{relative} is missing"
+                ):
+                    self.audit()
+                path.write_bytes(content)
+            with self.subTest(relative=relative, case="not executable"):
+                path.chmod(0o644)
+                with self.assertRaisesRegex(
+                    RuntimeError, f"desktop is incomplete: /{relative} is not executable"
+                ):
+                    self.audit()
+                path.chmod(0o755)
+        self.audit()
+
+    def test_the_flathub_remote_is_flatpaks_own_definition_of_flathub(self) -> None:
+        remote = self.root / "usr/share/flatpak/remotes.d/flathub.flatpakrepo"
+        original = remote.read_text()
+        for label, content, message in (
+            (
+                "another address",
+                flatpakrepo(url="https://example.org/repo/"),
+                "does not name https://dl.flathub.org/repo/",
+            ),
+            ("another key", flatpakrepo(key=FIXTURE_KEY[::-1]), "does not carry the key"),
+            ("no key", flatpakrepo(key=None), "does not carry the key"),
+            (
+                "a key that is not base64",
+                original.replace("GPGKey=", "GPGKey=!!"),
+                "does not carry the key",
+            ),
+        ):
+            with self.subTest(label):
+                remote.write_text(content)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+        remote.write_text(original)
+        self.audit()
+        remote.unlink()
+        with self.assertRaisesRegex(RuntimeError, "no definition of the Flathub remote"):
+            self.audit()
+        remote.symlink_to(self.root / "etc/os-release")
+        with self.assertRaisesRegex(RuntimeError, "no definition of the Flathub remote"):
+            self.audit()
+
+    def test_a_flathub_remote_that_no_package_owns_is_refused(self) -> None:
+        listing = self.root / "var/lib/pacman/local/fixture-1-1/files"
+        text = listing.read_text()
+        listing.write_text(text.replace("usr/share/flatpak/remotes.d/flathub.flatpakrepo\n", ""))
+        with self.assertRaisesRegex(RuntimeError, "Flathub remote is not a file of a package"):
+            self.audit()
+
+    def test_the_pin_is_flathubs_key(self) -> None:
+        self.assertEqual(
+            REAL_FLATHUB_KEY_SHA256,
+            "8bdc20abc4e19c0796460beb5bfe0e7aa4138716999e19c6f2dbdd78cc41aeaa",
+        )
+        self.assertEqual(image.FLATHUB_URL, "https://dl.flathub.org/repo/")
+        with mock.patch.object(image, "FLATHUB_KEY_SHA256", REAL_FLATHUB_KEY_SHA256):
+            with self.assertRaisesRegex(RuntimeError, "does not carry the key"):
+                self.audit()
 
     def test_a_required_library_may_be_a_link_to_its_versioned_file(self) -> None:
         link = self.root / "usr/lib/libfuse.so.2"

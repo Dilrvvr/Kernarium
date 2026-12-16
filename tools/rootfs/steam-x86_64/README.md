@@ -225,7 +225,10 @@ them: each enabled unit is a link to its unit file in the image, the wired
 profile and the NetworkManager, logind and sleep configuration are taken
 with their drop-ins in order and their comments ignored, every zone of the
 time zone index is data the system accepts, and every locale of the
-languages is compiled.
+languages is compiled. Each program the desktop's session and launchers run is
+an executable file, the Flathub remote is Flatpak's own definition with
+Flathub's address and key, and each font file has the glyphs of its script
+(its character map is read).
 
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk
