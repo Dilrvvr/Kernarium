@@ -1972,7 +1972,9 @@ class SupervisorStop(unittest.TestCase):
 
 
 REAL_ASK_TO_EXIT = session_launcher.ask_steam_to_exit
-REAL_CLIENT_RUNNING = session_launcher.client_running
+REAL_CLIENT_PROCESSES = session_launcher.client_processes
+REAL_EXIT_REQUESTABLE = session_launcher.exit_requestable
+REAL_SIGNAL_PROCESS = session_launcher.signal_process
 
 
 class SessionLauncher(unittest.TestCase):
@@ -2027,14 +2029,32 @@ class SessionLauncher(unittest.TestCase):
             if len(self.asked) >= leaves and self.current is not None:
                 self.current.returncode = 0
 
-        def client_running() -> bool:
+        # The processes the client leaves in the session, as (pid, start time), and what is done to them.
+        self.leftover: list[tuple[int, int]] = []
+        self.ended: list[tuple[int, int, int]] = []
+        self.requestable = True
+
+        def client_processes() -> list[tuple[int, int]]:
             if self.remnants:
                 self.remnants -= 1
-                return True
-            return False
+                return [(4001, 7)]
+            return list(self.leftover)
 
+        def signal_process(pid: int, start_time: int, number: int) -> bool:
+            self.ended.append((pid, start_time, number))
+            self.launches_at_signal.append(len(self.started))
+            if not self.leftover_survives and (number == signal.SIGKILL or self.leftover_ends_on_term):
+                self.leftover = [one for one in self.leftover if one != (pid, start_time)]
+            return True
+
+        self.launches_at_signal: list[int] = []
+        self.leftover_ends_on_term = self.leftover_survives = False
         self.enterContext(mock.patch.object(session_launcher, "ask_steam_to_exit", ask_to_exit))
-        self.enterContext(mock.patch.object(session_launcher, "client_running", client_running))
+        self.enterContext(mock.patch.object(session_launcher, "client_processes", client_processes))
+        self.enterContext(mock.patch.object(session_launcher, "signal_process", signal_process))
+        self.enterContext(
+            mock.patch.object(session_launcher, "exit_requestable", lambda: self.requestable)
+        )
 
         self.system_state = self.directory / "system"
         self.system_state.mkdir()
@@ -2438,20 +2458,77 @@ class SessionLauncher(unittest.TestCase):
             with mock.patch.object(session_launcher.subprocess, "run", side_effect=failure):
                 REAL_ASK_TO_EXIT()
 
-    def test_the_client_is_a_process_of_the_user_called_steam_and_not_its_web_helper(self) -> None:
+    def fake_proc(self, session: str = "0::/system.slice/steam-gaming.service\n") -> Path:
         proc = self.directory / "proc"
-        for pid, name in (("100", "steamwebhelper"), ("101", "bash"), ("self", "steam")):
-            (proc / pid).mkdir(parents=True)
-            (proc / pid / "comm").write_text(name + "\n")
-        (proc / "102").mkdir()
-        self.assertFalse(
-            REAL_CLIENT_RUNNING(proc), "no such process, and a name that is no process"
+        (proc / "self").mkdir(parents=True)
+        (proc / "self/cgroup").write_text(session)
+        return proc
+
+    def add_process(
+        self, proc: Path, pid: int, name: str, start: int = 5, session: str | None = None
+    ) -> None:
+        directory = proc / str(pid)
+        directory.mkdir()
+        (directory / "comm").write_text(name + "\n")
+        (directory / "cgroup").write_text(
+            session or (proc / "self/cgroup").read_text()
         )
-        (proc / "103").mkdir()
-        (proc / "103/comm").write_text("steam\n")
-        self.assertTrue(REAL_CLIENT_RUNNING(proc))
+        zeros = " ".join(["0"] * 17)
+        (directory / "stat").write_text(f"{pid} ({name}) S 1 {zeros} {start}\n")
+
+    def test_the_client_is_a_process_of_the_user_and_the_session_called_steam_not_its_web_helper(
+        self,
+    ) -> None:
+        proc = self.fake_proc()
+        for pid, name in ((100, "steamwebhelper"), (101, "bash")):
+            self.add_process(proc, pid, name)
+        (proc / "102").mkdir()
+        (proc / "self/comm").write_text("steam\n")
+        self.assertEqual(
+            REAL_CLIENT_PROCESSES(proc), [], "no such process, and a name that is no process"
+        )
+        self.add_process(proc, 103, "steam", start=77)
+        self.assertEqual(REAL_CLIENT_PROCESSES(proc), [(103, 77)], "with its start time")
+        self.add_process(proc, 104, "steam", session="0::/user.slice/other.scope\n")
+        self.assertEqual(
+            REAL_CLIENT_PROCESSES(proc), [(103, 77)], "a Steam of another unit is not this session's"
+        )
         with mock.patch.object(session_launcher.os, "getuid", return_value=os.getuid() + 1):
-            self.assertFalse(REAL_CLIENT_RUNNING(proc), "another user's")
+            self.assertEqual(REAL_CLIENT_PROCESSES(proc), [], "another user's")
+
+    def test_the_client_may_be_asked_to_exit_only_when_it_has_shown_big_picture_and_has_its_helper(
+        self,
+    ) -> None:
+        proc = self.fake_proc()
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc))
+        self.add_process(proc, 100, "steamwebhelper")
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc), "its helper alone is not a client that has shown it")
+        (self.progress / "client-shown").touch()
+        self.assertTrue(REAL_EXIT_REQUESTABLE(proc))
+        self.add_process(proc, 101, "steamwebhelper", session="0::/user.slice/other.scope\n")
+        (proc / "100/comm").write_text("bash\n")
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc), "a helper of another session does not count")
+        (proc / "100/comm").write_text("steamwebhelper\n")
+        (self.progress / "client-shown").unlink()
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc), "no client that has shown Big Picture")
+
+    def test_a_process_is_signalled_only_while_it_is_the_one_that_was_seen(self) -> None:
+        proc = self.fake_proc()
+        self.add_process(proc, 100, "steam", start=77)
+        with (
+            mock.patch.object(session_launcher.os, "pidfd_open", create=True, return_value=900) as opened,
+            mock.patch.object(session_launcher.signal, "pidfd_send_signal", create=True) as sent,
+            mock.patch.object(session_launcher.os, "close") as closed,
+        ):
+            self.assertTrue(REAL_SIGNAL_PROCESS(100, 77, signal.SIGTERM, proc))
+            opened.assert_called_once_with(100)
+            sent.assert_called_once_with(900, signal.SIGTERM)
+            closed.assert_called_once_with(900)
+            sent.reset_mock()
+            self.assertFalse(REAL_SIGNAL_PROCESS(100, 78, signal.SIGKILL, proc), "a later process")
+            sent.assert_not_called()
+            opened.side_effect = ProcessLookupError()
+            self.assertFalse(REAL_SIGNAL_PROCESS(100, 77, signal.SIGKILL, proc), "already gone")
 
     def test_the_new_client_waits_for_the_old_ones_processes_to_leave(self) -> None:
         self.remnants = 3
@@ -2470,19 +2547,51 @@ class SessionLauncher(unittest.TestCase):
         waiting = [seconds for seconds, _ in self.sleeps[before:] if seconds == 0.5]
         self.assertGreaterEqual(len(waiting), 3)
 
-    def test_a_client_that_keeps_a_process_is_started_again_after_a_bounded_wait(self) -> None:
-        self.remnants = 10**6
-        self.runs = [
+    def pages_then_ask(self, **run) -> list[dict]:
+        """A first-start client that completes the pages, is asked to exit and leaves; then the plain start."""
+        return [
             {
                 "visible_after": 1,
                 "polls": 1000,
                 "leaves_on_ask": 1,
                 "on_poll": {3: self.complete_pages},
+                **run,
             },
             {"visible_after": 1},
         ]
+
+    def test_a_process_the_client_leaves_is_ended_by_what_it_was_seen_as_before_the_next_start(
+        self,
+    ) -> None:
+        self.leftover = [(4002, 9)]
+        self.runs = self.pages_then_ask()
         self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.ended,
+            [(4002, 9, signal.SIGTERM), (4002, 9, signal.SIGKILL)],
+            "TERM first, then KILL for what stayed",
+        )
+        self.assertEqual(self.launches_at_signal, [1, 1], "both before the next client")
         self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_process_that_leaves_when_asked_is_not_killed(self) -> None:
+        self.leftover, self.leftover_ends_on_term = [(4002, 9)], True
+        self.runs = self.pages_then_ask()
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.ended, [(4002, 9, signal.SIGTERM)])
+
+    def test_a_client_that_cannot_be_made_to_leave_ends_the_session_as_failed_without_a_second_one(
+        self,
+    ) -> None:
+        self.leftover, self.leftover_survives = [(4002, 9)], True
+        self.runs = self.pages_then_ask()
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual(len(self.commands), 1, "no second client forwards to the one that stays")
+        self.assertTrue(any("did not leave" in str(call.args[0]) for call in printed.call_args_list))
+        self.assertEqual(
+            [number for _, _, number in self.ended], [signal.SIGTERM, signal.SIGKILL]
+        )
 
     def test_taking_the_client_down_after_the_pages_is_not_one_of_the_restarts_it_may_ask_for(
         self,
@@ -2502,11 +2611,44 @@ class SessionLauncher(unittest.TestCase):
 
     def test_the_pages_are_remembered_even_if_the_client_then_ends_without_a_restart(self) -> None:
         self.runs = [
-            {"visible_after": 1, "polls": 4, "code": 0, "on_poll": {1: self.complete_pages}}
+            {"visible_after": 1, "polls": 4, "code": 0, "on_poll": {1: self.complete_pages}},
+            {"visible_after": 1},
         ]
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.first_start_record.read_text(), "done\n")
-        self.assertEqual(len(self.commands), 1)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+        self.assertEqual(self.asked, [], "nothing was asked: it ended by itself")
+
+    def test_a_completion_written_as_the_client_ends_is_not_missed(self) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 3, "code": 0, "on_poll": {4: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_client_that_crashes_before_the_first_request_is_still_started_without_the_pages(
+        self,
+    ) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 10, "code": -signal.SIGSEGV, "on_poll": {2: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.asked, [])
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+
+    def test_the_client_is_asked_to_exit_only_when_it_can_be_asked(self) -> None:
+        self.requestable = False
+        self.runs = self.pages_then_ask()
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.asked, [], "a request to a client that is not up would start one")
+        self.assertIn((1001, signal.SIGTERM), self.signalled, "after the same bounded time it is stopped")
+        self.assertTrue(any("did not exit" in str(call.args[0]) for call in printed.call_args_list))
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
 
     def test_a_client_that_ended_before_the_pages_were_complete_shows_them_again(self) -> None:
         self.runs = [{"code": 42, "polls": 2}, {"visible_after": 1}]
@@ -2546,21 +2688,34 @@ class SessionLauncher(unittest.TestCase):
             self.assertTrue(session_launcher.first_start_done(self.directory))
         self.assertFalse(session_launcher.first_start_done(self.directory))
 
-    def test_a_record_that_cannot_be_written_keeps_the_pages_and_the_session(self) -> None:
+    def test_a_record_that_cannot_be_written_is_tried_again_and_the_pages_are_not_shown_again(self) -> None:
         self.runs = [
             {"polls": 3, "code": 42, "on_poll": {1: self.complete_pages}},
-            {"visible_after": 1},
+            {"visible_after": 1, "polls": 24, "code": 0},
         ]
         with (
             mock.patch.object(
-                session_launcher, "record_first_start", side_effect=OSError(28, "no space")
+                session_launcher, "record_first_start", side_effect=[OSError(28, "no space"), None]
             ) as record,
             mock.patch("builtins.print") as printed,
         ):
             self.assertEqual(session_launcher.main(), 0)
-        self.assertGreaterEqual(record.call_count, 1)
-        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 1])
+        self.assertEqual(record.call_count, 2, "again after a wait, and not once it is written")
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
         self.assertTrue(any("not recorded" in str(call.args[0]) for call in printed.call_args_list))
+
+    def test_a_completion_whose_record_cannot_be_written_still_ends_the_pages(self) -> None:
+        self.runs = self.pages_then_ask()
+        with (
+            mock.patch.object(
+                session_launcher, "record_first_start", side_effect=OSError(28, "no space")
+            ) as record,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertGreaterEqual(record.call_count, 1)
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
 
     def test_the_vaapi_option_follows_the_deck_options(self) -> None:
         self.signed_in()
@@ -3389,7 +3544,7 @@ class SessionLauncher(unittest.TestCase):
             with self.subTest(code=code):
                 self.crash_marker.unlink(missing_ok=True)
                 self.runs = [{"code": code, "on_poll": {1: self.crash_marker.touch}}]
-                self.assertEqual(session_launcher.main(), code)
+                self.assertEqual(session_launcher.main(), code or 1, "never a clean end on a blank screen")
                 self.assertTrue(self.crash_marker.exists())
 
     def test_stop_after_the_client_crashed_preserves_its_marker(self) -> None:

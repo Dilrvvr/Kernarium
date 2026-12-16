@@ -46,12 +46,18 @@ OOBE_COMPLETE = "SetOOBEComplete"
 # The client restarts itself when the pages end, inside its launcher and with the options it was started
 # with: it would show the pages again. A while after the record the supervisor asks the client to exit, as the
 # power-off does, and starts it again without the test mode, so the next page is the sign-in. The restarted
-# client answers only once it is up, so the request is made again, up to PAGES_ASKS times.
+# client answers only once it is up, so the request is made again, up to PAGES_ASKS times; a request is made
+# only to a client that has shown Big Picture and has its web helper, as the power-off's is.
 PAGES_END_SECONDS = 20
 PAGES_ASK_SECONDS = 30
 PAGES_ASKS = 4
-# How long a client that was asked to exit may keep a process of the session before it is started again.
+# A client that has left its first process may keep others of the session. The next client is started only
+# when none is left: after this long the rest are asked to end (TERM), and after DEPARTURE_SIGNAL_SECONDS
+# more are ended (KILL); with one still there the session ends as failed and its unit starts it again.
 CLIENT_GONE_SECONDS = 15
+DEPARTURE_SIGNAL_SECONDS = 5
+# How long a first-start record that could not be written waits before it is written again.
+SAVE_RETRY_SECONDS = 5
 OOBE_LOG = "logs/webhelper_js.txt"
 # Relative to the session user's home, which is on the data disk.
 FIRST_START_RECORD = ".local/state/kernarium/first-start"
@@ -456,10 +462,10 @@ class SessionStop(SystemExit):
     """The session received SIGTERM or SIGHUP."""
 
 
-def process_stat(pid: int) -> tuple[str, int, int]:
+def process_stat(pid: int, proc: Path = Path("/proc")) -> tuple[str, int, int]:
     """Return the name, parent PID and start time from Linux's process record."""
     # The parenthesized name may itself contain spaces and parentheses.
-    name, _, tail = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")
+    name, _, tail = (proc / str(pid) / "stat").read_text().rpartition(") ")
     fields = tail.split()
     return name.partition(" (")[2], int(fields[1]), int(fields[19])
 
@@ -674,21 +680,96 @@ def ask_steam_to_exit() -> None:
         )
 
 
-def client_running(proc: Path = Path("/proc")) -> bool:
-    """Whether a process of this user is called `steam`: the client and its launchers, not the web helper."""
+def control_group(process: Path) -> str | None:
+    try:
+        return (process / "cgroup").read_text()
+    except OSError:
+        return None
+
+
+def session_processes(name: str, proc: Path = Path("/proc")) -> list[tuple[int, int]]:
+    """The processes of this user and of this session's control group called `name`, as (pid, start time).
+
+    The session is one unit, so a client that outlives its first process is found here, and a Steam that
+    some other session of the same user runs is not. The start time tells the process from a later one that
+    has its number.
+    """
     uid = os.getuid()
+    own = control_group(proc / "self")
+    found = []
     for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
-        with suppress(OSError):
-            if entry.stat().st_uid == uid and (entry / "comm").read_text().strip() == "steam":
-                return True
-    return False
+        with suppress(OSError, ValueError, IndexError):
+            if entry.stat().st_uid != uid or (entry / "comm").read_text().strip() != name:
+                continue
+            if own is not None and control_group(entry) != own:
+                continue
+            found.append((int(entry.name), process_stat(int(entry.name), proc)[2]))
+    return found
 
 
-def launch_options(home: Path, vaapi: bool) -> list[str]:
+def client_processes(proc: Path = Path("/proc")) -> list[tuple[int, int]]:
+    """The processes called `steam`: the client and its launchers, not the web helper."""
+    return session_processes("steam", proc)
+
+
+def exit_requestable(proc: Path = Path("/proc")) -> bool:
+    """Whether the client may be asked to exit: it has shown Big Picture and its web helper runs.
+
+    The same test as the power-off's. Any other client is fetching, updating or starting, so it answers late
+    or not at all, and with none running the request would start one.
+    """
+    return not marker_absent(STEAM_PROGRESS / CLIENT_SHOWN) and bool(session_processes("steamwebhelper", proc))
+
+
+def signal_process(pid: int, start_time: int, number: int, proc: Path = Path("/proc")) -> bool:
+    """Signal one process, by a handle opened before its identity is checked, so a reused number is safe."""
+    try:
+        handle = os.pidfd_open(pid)
+    except OSError:
+        return False
+    try:
+        if process_stat(pid, proc)[2] != start_time:
+            return False
+        signal.pidfd_send_signal(handle, number)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+    finally:
+        os.close(handle)
+
+
+def wait_for_departure(seconds: float) -> list[tuple[int, int]]:
+    """Look at the client's processes until none is left or the time is up; the ones left."""
+    deadline = time.monotonic() + seconds
+    remaining = client_processes()
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.5)
+        remaining = client_processes()
+    return remaining
+
+
+def await_departure() -> bool:
+    """Whether no process of the client is left in the session, ending the ones that stay.
+
+    The client that was asked to exit may take a while to leave. Only what is still there afterwards is
+    signalled, each by the identity it was seen with, and the session is looked at again.
+    """
+    remaining = wait_for_departure(CLIENT_GONE_SECONDS)
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        if not remaining:
+            break
+        print(f"Kernarium: {len(remaining)} process(es) of the client are still running and are ended", flush=True)
+        for pid, start_time in remaining:
+            signal_process(pid, start_time, number)
+        remaining = wait_for_departure(DEPARTURE_SIGNAL_SECONDS)
+    return not remaining
+
+
+def launch_options(home: Path, vaapi: bool, pages_complete: bool = False) -> list[str]:
     options = [*DECK_OPTIONS]
-    if not first_start_done(home):
+    if not pages_complete and not first_start_done(home):
         options.append(TEST_OOBE)
     if vaapi:
         # Valve's own client option is what turns on the Chromium features that
@@ -745,6 +826,10 @@ def run_session() -> int:
     unread = 0
     restarts = 0
     ready_reported = update_seen = keep_marker = False
+    # The client said its first-start pages are complete (kept across its launches, so no launch after it
+    # shows them again), whether the record is written yet, and when it is tried again.
+    pages_complete = pages_saved = False
+    save_at = 0.0
     log = steam / "logs/bootstrap_log.txt"
     try:
         for number in signals:
@@ -768,7 +853,7 @@ def run_session() -> int:
             unread = reader.offset
             # Preserve unresolved repair from before launch, even across retries.
             keep_marker |= not marker_absent(marker)
-            options = launch_options(home, vaapi)
+            options = launch_options(home, vaapi, pages_complete)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None
             try:
@@ -780,7 +865,6 @@ def run_session() -> int:
             unparked_until = 0.0
             pages_end = None
             asks = 0
-            ended_pages = False
 
             def take(final: bool = False) -> None:
                 nonlocal unread
@@ -790,28 +874,42 @@ def run_session() -> int:
                     if change:
                         tell(reporter, change)
 
-            while True:
-                stages.flush()
-                take()
-                if pages is not None and any(OOBE_COMPLETE in line for line in pages.lines()):
+            def note_pages(final: bool = False) -> None:
+                """The client's word that the pages are complete is kept at once, and its record written until it is.
+
+                A line is read once: it is not lost by a record that cannot be written yet, nor by a client
+                that ends in the same moment (`final` reads what it wrote last).
+                """
+                nonlocal pages_complete, pages_saved, pages_end, save_at
+                if pages is not None and not pages_complete and any(OOBE_COMPLETE in line for line in pages.lines(final)):
+                    pages_complete = True
+                    pages_end = time.monotonic() + PAGES_END_SECONDS
+                if pages_complete and not pages_saved and time.monotonic() >= save_at:
                     # Written before the client restarts itself, so the pages are not shown again.
                     try:
                         record_first_start(home)
-                        pages = None
-                        pages_end = time.monotonic() + PAGES_END_SECONDS
+                        pages_saved = True
                     except OSError as error:
                         print(f"Kernarium: the first start was not recorded: {error}", flush=True)
+                        save_at = time.monotonic() + SAVE_RETRY_SECONDS
+
+            while True:
+                stages.flush()
+                take()
+                note_pages()
                 if client.poll() is not None:
                     take(final=True)
+                    note_pages(final=True)
                     break
                 if pages_end is not None and time.monotonic() >= pages_end:
                     if asks == PAGES_ASKS:
                         print("Kernarium: the client did not exit after the first start", flush=True)
                         take(final=True)
+                        note_pages(final=True)
                         break
-                    ended_pages = True
                     asks += 1
-                    ask_steam_to_exit()
+                    if exit_requestable():
+                        ask_steam_to_exit()
                     pages_end = time.monotonic() + PAGES_ASK_SECONDS
                 if not visible and time.monotonic() >= startup.deadline:
                     reporter.error("timeout")
@@ -837,6 +935,17 @@ def run_session() -> int:
             keep_marker |= not reader.reliable or reader.identity is None
             mark_client(False)
             stop(client)  # whatever the client left running in its group
+            if first_start and pages_complete:
+                # However the client ended, with the pages complete the next one is the start without them: not a
+                # restart the client asked for, so not one of those it may ask for. The next client would only pass
+                # its command line to an instance that is still leaving, and exit; the session goes on only when
+                # none is left.
+                if not await_departure():
+                    print("Kernarium: the client did not leave the session after the first start", flush=True)
+                    reporter.error("failed")
+                    return 1
+                reporter.phase("launch")
+                continue
             if startup.terminal == "offline" and not visible and client.returncode >= 0:
                 # Steam could not reach its servers, and said so last: wait and ask
                 # again. Waiting for the network is not a restart request; a client
@@ -847,18 +956,12 @@ def run_session() -> int:
             # that completed update, but do not override a user's normal Quit.
             # Valve's steam.sh defines 42 as MAGIC_RESTART_EXITCODE. Gamescope
             # does not propagate that child status as its own service status.
-            if ended_pages:
-                # Not a restart the client asked for: it happens once, as the record is there. The next client
-                # would only pass its command line to one that is still leaving.
-                gone = time.monotonic() + CLIENT_GONE_SECONDS
-                while client_running() and time.monotonic() < gone:
-                    time.sleep(0.5)
-                reporter.phase("launch")
-                continue
             restart = client.returncode == 42 or (client.returncode == 0 and startup.updated and not visible)
             if not restart:
                 if not visible:
+                    # A client that ends without ever showing a window leaves a blank screen: not a clean end.
                     reporter.error("failed")
+                    return client.returncode or 1
                 return client.returncode
             reporter.phase("launch")
             restarts += 1
