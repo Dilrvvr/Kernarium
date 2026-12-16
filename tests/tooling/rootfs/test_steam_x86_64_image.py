@@ -492,6 +492,19 @@ class ImageAudit(unittest.TestCase):
                 path.chmod(0o755)
         self.audit()
 
+    def test_a_required_library_may_be_a_link_to_its_versioned_file(self) -> None:
+        link = self.root / "usr/lib/libfuse.so.2"
+        target = self.root / "usr/lib/libfuse.so.2.9.9"
+        target.write_bytes(link.read_bytes())
+        target.chmod(0o755)
+        link.unlink()
+        link.symlink_to(target.name)
+        write_package(self.root, "fuse2", "1-1", ["usr/lib/libfuse.so.2.9.9"])
+        self.audit()
+        target.unlink()
+        with self.assertRaisesRegex(RuntimeError, "desktop is incomplete: /usr/lib/libfuse.so.2"):
+            self.audit()
+
     def test_no_unit_that_starts_the_desktop_is_enabled(self) -> None:
         for unit in (
             "kernarium-desktop.service",

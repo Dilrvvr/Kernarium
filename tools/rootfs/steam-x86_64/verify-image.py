@@ -337,8 +337,9 @@ def check_desktop(root: Path) -> None:
         if os.path.lexists(root / relative):
             raise RuntimeError(f"the image must not carry {relative}")
     for relative in DESKTOP_REQUIRED:
-        path = root / relative
-        if path.is_symlink() or not path.is_file():
+        # A library name is a link to its versioned file; the link must end at a file of the image.
+        resolved = (root / relative).resolve()
+        if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
             raise RuntimeError(f"the desktop is incomplete: /{relative} is missing")
     for directory in ("etc/systemd/system", "usr/lib/systemd/system", "usr/lib/systemd/user", "etc/systemd/user"):
         for link in (root / directory).glob("*.wants/*"):
