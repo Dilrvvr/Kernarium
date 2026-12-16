@@ -61,6 +61,14 @@ enum class RequestEnd {
     return video_stream && buffer_failed && has_record && (record_flags & ended) == ended;
 }
 
+// Whether BeginRequest queues the next buffer of a request: not once a flush or a close has interrupted it (also while it waited
+// for its manual exposure). A buffer that is queued is a wait that the cancel then resets its stream for, and a still that is
+// queued is a capture that the host fires.
+[[nodiscard]] constexpr bool may_queue(bool interrupted) noexcept
+{
+    return !interrupted;
+}
+
 // The one budget that the buffer waits of a request share. Every buffer waits
 // for what is left of it, so the waits of any number of outputs add up to one
 // limit, and a wait that starts after the budget is spent ends at once, taking

@@ -339,6 +339,14 @@ public:
         return request.ae_mode == android_value::ae_off && limits_.manual_sensor;
     }
 
+    // The exposure time that a request holds the sensor for when its exposure is manual, as the planner writes it (within the
+    // camera's range), and 0 when it is not: an application that asks AE_MODE_OFF of a camera without the sensor controls, with
+    // a long time, lengthens nothing.
+    [[nodiscard]] std::int64_t manual_exposure_ns(const Request& request) const noexcept
+    {
+        return manual_exposure_of(request) ? clamp_exposure(request.exposure_ns) : 0;
+    }
+
     // The host takes exposure times and sensitivities from 1 up (its ranges, not
     // below the description's minimum), and the HAL's range may be wider.
     [[nodiscard]] std::int64_t clamp_exposure(std::int64_t ns) const noexcept
@@ -419,7 +427,10 @@ private:
 [[nodiscard]] inline std::uint32_t frame_rate_of(double wanted, bool manual, std::int64_t exposure_ns) noexcept
 {
     constexpr std::int64_t slowest = 1, fastest = 240;
-    if (!(wanted > 0.0)) return 0;
+    // A rate that is not a number, or not a finite one, asks for none; a huge one is the fastest (brought in range before it
+    // is a whole number, which no integer holds beyond its own).
+    if (!std::isfinite(wanted) || !(wanted > 0.0)) return 0;
+    wanted = std::min(wanted, double(fastest));
     if (!manual) return std::uint32_t(std::clamp<std::int64_t>(std::llround(wanted), slowest, fastest));
     constexpr double slack = 1.0 + 1e-6;
     std::int64_t rate = std::clamp<std::int64_t>(std::int64_t(std::floor(wanted * slack)), slowest, fastest);
@@ -428,6 +439,30 @@ private:
         rate = std::clamp<std::int64_t>(std::min(rate, outlasts), slowest, fastest);
     }
     return std::uint32_t(rate);
+}
+
+// Whether a record states the exposure time that a request wrote (`asked_ns`), as either host states it: the device's own reading
+// (it takes a duration at the nearest of its own line times, a few percent off the one written: five), or the frame's own
+// attachment, which the first host stated and the newer states where the device's reading does not agree (a time as one in N
+// seconds for the whole N that the exposure's reciprocal rounds to: a 667 ms exposure is a 1/1 s). A time of over a second has
+// no such step.
+[[nodiscard]] inline bool exposure_time_is(std::int64_t asked_ns, std::uint64_t reported_ns) noexcept
+{
+    if (asked_ns <= 0 || reported_ns == 0) return false;
+    const double asked = double(asked_ns), reported = double(reported_ns);
+    if (std::abs(reported - asked) <= 0.05 * asked) return true;
+    if (asked > 1e9 || reported > 1e9) return false;
+    const double steps = std::round(1e9 / asked);
+    return steps >= 1.0 && std::abs(reported - 1e9 / steps) <= 2.0;
+}
+
+// The same for the sensitivity: the frame's attachment states the series of third-stops (adjacent steps are at most 28 percent
+// apart, so the nearest is within fifteen of the value asked).
+[[nodiscard]] inline bool sensitivity_is(std::int64_t asked, std::uint32_t reported) noexcept
+{
+    if (asked <= 0 || reported == 0) return false;
+    const double ratio = double(reported) / double(asked);
+    return ratio >= 1.0 / 1.15 && ratio <= 1.15;
 }
 
 // A manual exposure that a request changes is not in the frames until the host has applied it: iOS reaches a custom exposure
@@ -451,6 +486,14 @@ public:
         }
     }
 
+    // Whether a request that changes the manual exposure waits for it, given the host's newest record (`has_record`): not while
+    // the record says the camera is black. A camera that is blocked, interrupted or starting again sends no record while the
+    // hold queues no buffer, so there would be none to end the wait and every request would last to the bound.
+    [[nodiscard]] static constexpr bool needed(bool has_record, std::uint32_t newest_flags) noexcept
+    {
+        return !(has_record && (newest_flags & unavailable) != 0);
+    }
+
     // The longest the hold lasts: the host's own limit for a write to take effect, and two frames of the exposure (the one
     // under way and the next, which has it). The hold is cut short by a flush or a close (the caller's cancel).
     [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns) noexcept
@@ -469,24 +512,30 @@ public:
     }
 
     // Whether a record ends the hold; the records are offered in sequence order. The host's state ends it: it said
-    // SEARCHING after the write and says so no more. A record that agrees with the exposure asked ends it at once (the
-    // device held it already). A record the host made black (blocked, interrupted, resuming) ends it, for there is nothing
-    // to wait for. An old frame (one of the records before the write, or one the host exposed before it learned of the
-    // write) is converged on the old exposure, which is neither.
+    // SEARCHING and says so no more, with the exposure asked (exposure_time_is, sensitivity_is). A record that agrees closely
+    // with the exposure asked ends it at once (the device held it already). A record the host made black (blocked,
+    // interrupted, resuming) ends it, for there is nothing to wait for. An old frame (one of the records before the write,
+    // or one the host exposed before it learned of the write) is converged on the old exposure, which is none of these, and
+    // so is an automatic search that ends on its own values just before the write is applied: the search is one the
+    // automatic exposure made, not the manual one's, and only the values tell the two apart. A camera that cannot reach the
+    // exposure (a range the planner did not know) is waited for to the bound, as a host that never answers is.
     [[nodiscard]] bool settled(const abi::Meta& meta) noexcept
     {
         if (meta.sequence <= newest_) return false;
-        constexpr std::uint32_t unavailable = abi::frame_flag::black | abi::frame_flag::interrupted |
-            abi::frame_flag::blocked | abi::frame_flag::resuming;
         if ((meta.flags & unavailable) != 0) return true;
         if (meta.ae_state == android_value::ae_state_searching) {
             saw_searching_ = true;
             return false;
         }
-        return saw_searching_ || agrees(meta);
+        return agrees(meta) || (saw_searching_ && exposure_time_is(exposure_ns_, meta.exposure_ns) &&
+                                sensitivity_is(sensitivity_, meta.iso));
     }
 
 private:
+    // The records of a camera the host made black (blocked, interrupted, resuming): there is nothing to wait for.
+    static constexpr std::uint32_t unavailable = abi::frame_flag::black | abi::frame_flag::interrupted |
+        abi::frame_flag::blocked | abi::frame_flag::resuming;
+
     [[nodiscard]] bool agrees(const abi::Meta& meta) const noexcept
     {
         const auto near = [](double value, double asked) { return asked > 0.0 && std::abs(value - asked) <= 0.03 * asked; };

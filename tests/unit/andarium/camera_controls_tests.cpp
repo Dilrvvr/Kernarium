@@ -307,6 +307,9 @@ void check_the_hold_ends_by_the_records_of_the_host()
     // the same, searching and then converged.
     hold.begin(700'000'000, 330, 20);
     require(!hold.settled(record_of(21, 66'666'666, 100, av::ae_state_converged)), "an old frame");
+    // The values of an old frame can be the ones the host states for the new exposure (a 1 s exposure and a 700 ms one are both a
+    // 1/1 s): only the host's own change of state tells them apart.
+    require(!hold.settled(record_of(21, 1'000'000'000, 320, av::ae_state_converged)), "an old frame of the same steps");
     require(!hold.settled(record_of(22, 1'000'000'000, 320, av::ae_state_searching)), "searching");
     require(hold.settled(record_of(23, 1'000'000'000, 320, av::ae_state_converged)), "converged by the host's steps");
 
@@ -323,7 +326,8 @@ void check_the_hold_ends_by_the_records_of_the_host()
     require(!hold.settled(record_of(31, 16'666'666, 400, av::ae_state_converged)), "not with another time");
     hold.begin(8'333'333, 400, 30);
     require(!hold.settled(record_of(31, 8'333'333, 400, av::ae_state_searching)), "not while the host says searching");
-    require(hold.settled(record_of(32, 9'000'000, 400, av::ae_state_converged)), "searching and then any converged record");
+    require(!hold.settled(record_of(32, 9'000'000, 400, av::ae_state_converged)), "searching and then a record of another exposure");
+    require(hold.settled(record_of(33, 8'400'000, 400, av::ae_state_converged)), "searching and then the exposure asked");
 
     // The host's camera is black (blocked, interrupted, resuming): there is nothing to wait for.
     for (const auto flag : {abi::frame_flag::black, abi::frame_flag::interrupted, abi::frame_flag::blocked, abi::frame_flag::resuming}) {
@@ -338,6 +342,136 @@ void check_the_hold_ends_by_the_records_of_the_host()
     require(ExposureHold::bound_ns(667'000'000) == 1'000'000'000 + 2 * std::int64_t(667'000'000), "and two frames of the exposure");
     require(ExposureHold::bound_ns(-5) == 1'000'000'000 && ExposureHold::bound_ns(std::numeric_limits<std::int64_t>::max()) == 5'000'000'000,
             "within limits");
+}
+
+// An old automatic frame is not the manual exposure: the host's records before it applies a write keep coming (the guest's reader
+// is behind the host, and the write is four messages), and an automatic exposure that was still adjusting says SEARCHING and then
+// CONVERGED, on its own values.
+void check_an_old_automatic_record_does_not_end_the_hold()
+{
+    ExposureHold hold;
+    hold.begin(666'675'000, 55, 100);
+    require(!hold.settled(record_of(101, 20'000'000, 500, av::ae_state_searching)), "the automatic search");
+    require(!hold.settled(record_of(102, 20'000'000, 500, av::ae_state_converged)), "converged on the automatic values: not the manual exposure");
+    require(!hold.settled(record_of(103, 21'000'000, 480, av::ae_state_converged)), "and again");
+    require(!hold.settled(record_of(104, 666'675'000, 500, av::ae_state_converged)), "the time alone is not the exposure");
+    require(!hold.settled(record_of(105, 20'000'000, 55, av::ae_state_converged)), "nor is the sensitivity alone");
+    require(!hold.settled(record_of(106, 700'000'000, 55, av::ae_state_searching)), "the host searches for the manual one");
+    require(hold.settled(record_of(107, 666'675'000, 55, av::ae_state_converged)), "and has it");
+
+    // The values as each host states them: the device's own (a duration within five percent), or the frame's attachment in its
+    // steps (one in N seconds, a sensitivity of the third-stop series).
+    struct Case {
+        std::int64_t asked_ns;
+        std::int64_t asked_iso;
+        std::uint64_t reported_ns;
+        std::uint32_t reported_iso;
+    };
+    const Case cases[] = {
+        {666'675'000, 55, 666'675'000, 55},      // exact
+        {666'675'000, 55, 1'000'000'000, 50},    // the attachment: 1/1 s, ISO 50 (the 1/N step of 1.5 is 1)
+        {65'000'000, 56, 66'666'667, 50},        // 1/15 s, ISO 50
+        {8'333'333, 400, 8'333'333, 400},        // exact
+        {8'333'333, 330, 8'333'333, 320},        // the attachment's third-stop
+        {23'000, 100, 23'000, 100},              // the shortest exposure
+        {1'000'000'000, 5280, 1'000'000'000, 5280}, // the longest, the highest
+    };
+    for (const auto& value : cases) {
+        hold.begin(value.asked_ns, value.asked_iso, 10);
+        require(!hold.settled(record_of(11, 20'000'000, 500, av::ae_state_converged)), "an old frame ends nothing");
+        require(!hold.settled(record_of(12, 20'000'000, 500, av::ae_state_searching)), "searching");
+        require(hold.settled(record_of(13, value.reported_ns, value.reported_iso, av::ae_state_converged)),
+                "the exposure asked, in either host's words, ends it");
+    }
+}
+
+// What a record says for an exposure that was asked: the tolerance of the hold, in one place.
+void check_what_a_record_says_of_an_exposure()
+{
+    // The time: the device's own step (five percent), or one in N seconds for the N that the exposure rounds to.
+    require(exposure_time_is(8'333'333, 8'333'333), "the same");
+    require(exposure_time_is(8'333'333, 8'700'000) && exposure_time_is(8'333'333, 7'950'000), "within five percent");
+    require(!exposure_time_is(8'333'333, 9'000'000) && !exposure_time_is(8'333'333, 7'500'000), "not eight percent");
+    require(exposure_time_is(666'675'000, 1'000'000'000) && exposure_time_is(700'000'000, 1'000'000'000), "1/1 s, as the attachment says it");
+    require(exposure_time_is(66'666'667, 66'666'667) && exposure_time_is(65'000'000, 66'666'667), "1/15 s");
+    require(exposure_time_is(23'000, 23'001), "a nanosecond");
+    require(!exposure_time_is(700'000'000, 990'000'000) && !exposure_time_is(700'000'000, 500'000'000),
+            "the step is the one in N seconds exactly, not near it");
+    require(!exposure_time_is(666'675'000, 20'000'000) && !exposure_time_is(20'000'000, 666'675'000), "unrelated");
+    require(!exposure_time_is(1'000'000'000, 2'000'000'000) && !exposure_time_is(2'000'000'000, 1'000'000'000) &&
+                !exposure_time_is(1'500'000'000, 1'000'000'000),
+            "an exposure of over a second is not the 1/1 s that the attachment states of a shorter one");
+    require(!exposure_time_is(0, 8'333'333) && !exposure_time_is(8'333'333, 0) && !exposure_time_is(-5, 5), "no time, no agreement");
+    // The sensitivity: the third-stop series is at most 28 percent between two steps, so the nearest is within fifteen.
+    require(sensitivity_is(400, 400) && sensitivity_is(56, 50) && sensitivity_is(330, 320) && sensitivity_is(1424, 1250), "near");
+    require(!sensitivity_is(400, 320) && !sensitivity_is(400, 600) && !sensitivity_is(55, 500) && !sensitivity_is(500, 55),
+            "not another step");
+    require(!sensitivity_is(0, 400) && !sensitivity_is(400, 0) && !sensitivity_is(-4, 4), "no sensitivity, no agreement");
+}
+
+// A request that asks for more than the camera takes is held for what the planner wrote, which the camera has: a record of the
+// camera's end of its range ends the hold, and a hold for the application's own value would last to its bound every time.
+void check_the_hold_waits_for_what_the_planner_wrote()
+{
+    ControlPlanner planner(lens_limits());
+    Request request;
+    request.ae_mode = av::ae_off;
+    request.exposure_ns = 5'000'000'000;
+    request.sensitivity = 100'000;
+    const auto writes = planner.plan(request);
+    require(find(writes, abi::cid::exposure_ns)->value == 1'000'000'000 && find(writes, abi::cid::iso)->value == 3200, "the planner clamps");
+    require(planner.manual_exposure_ns(request) == 1'000'000'000, "the exposure it holds the sensor for is the clamped one");
+
+    ExposureHold hold;
+    hold.begin(planner.manual_exposure_ns(request), planner.clamp_iso(request.sensitivity), 10);
+    require(!hold.settled(record_of(11, 20'000'000, 500, av::ae_state_searching)), "searching");
+    require(hold.settled(record_of(12, 1'000'000'000, 3200, av::ae_state_converged)), "the camera's longest and highest ends it");
+    request.exposure_ns = 1;
+    request.sensitivity = 1;
+    require(planner.manual_exposure_ns(request) == 25'000, "the shortest, at the low end");
+    hold.begin(planner.manual_exposure_ns(request), planner.clamp_iso(request.sensitivity), 20);
+    require(!hold.settled(record_of(21, 20'000'000, 500, av::ae_state_searching)), "searching");
+    require(hold.settled(record_of(22, 25'000, 32, av::ae_state_converged)), "and the shortest and lowest");
+}
+
+// A camera the host made black has no frames to wait for, and no record arrives while the hold queues no buffer.
+void check_no_hold_for_a_camera_the_host_made_black()
+{
+    require(ExposureHold::needed(false, 0), "no record yet: the hold waits for the first");
+    require(ExposureHold::needed(false, abi::frame_flag::black), "the flags of no record are none");
+    require(ExposureHold::needed(true, 0) && ExposureHold::needed(true, abi::frame_flag::still), "a camera that makes frames");
+    for (const auto flag : {abi::frame_flag::black, abi::frame_flag::interrupted, abi::frame_flag::blocked, abi::frame_flag::resuming}) {
+        require(!ExposureHold::needed(true, flag), "the newest record says the camera is black: nothing to hold for");
+        require(!ExposureHold::needed(true, flag | abi::frame_flag::still), "whatever else it says");
+    }
+    // The records that end a hold are the ones that it does not start for.
+    ExposureHold hold;
+    for (const auto flag : {abi::frame_flag::black, abi::frame_flag::interrupted, abi::frame_flag::blocked, abi::frame_flag::resuming}) {
+        hold.begin(8'333'333, 400, 5);
+        require(hold.settled(record_of(6, 0, 0, av::ae_state_searching, flag)) == !ExposureHold::needed(true, flag), "one list");
+    }
+}
+
+// The clock of a request counts the exposure of a camera that can hold one.
+void check_the_clock_counts_a_manual_exposure_only_where_there_is_one()
+{
+    Request request;
+    request.ae_mode = av::ae_off;
+    request.exposure_ns = 23'000'000'000;
+    ControlPlanner planner(lens_limits());
+    require(planner.manual_exposure_ns(request) == 1'000'000'000, "the longest the camera has, not the application's 23 s");
+    request.exposure_ns = 667'000'000;
+    require(planner.manual_exposure_ns(request) == 667'000'000, "a manual exposure");
+    request.ae_mode = av::ae_on;
+    require(planner.manual_exposure_ns(request) == 0, "an automatic request has none");
+
+    auto limits = lens_limits();
+    limits.manual_sensor = false;
+    ControlPlanner fixed(limits);
+    request.ae_mode = av::ae_off;
+    request.exposure_ns = 23'000'000'000;
+    require(!fixed.manual_exposure_of(request) && fixed.manual_exposure_ns(request) == 0,
+            "a camera without the sensor controls takes AE_MODE_OFF and a long time and lengthens nothing");
 }
 
 void check_the_frame_rate_of_an_exposure()
@@ -363,6 +497,15 @@ void check_the_frame_rate_of_an_exposure()
     require(frame_rate_of(30.0, true, 8'333'333) == 30, "a short exposure leaves the rate");
     require(frame_rate_of(30.0, true, 33'333'333) == 30, "an exposure of exactly a frame");
     require(frame_rate_of(30.0, true, 2'000'000'000) == 1, "never below one");
+
+    // A value that is not a number of frames a second asks for no rate, and a huge one asks for the fastest.
+    const double infinity = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    for (const bool manual : {false, true}) {
+        require(frame_rate_of(infinity, manual, 0) == 0 && frame_rate_of(-infinity, manual, 0) == 0, "infinity");
+        require(frame_rate_of(nan, manual, 0) == 0 && frame_rate_of(nan, manual, 8'333'333) == 0, "not a number");
+        require(frame_rate_of(1e300, manual, 0) == 240 && frame_rate_of(1e19, manual, 0) == 240, "a huge rate is the fastest");
+    }
+    require(frame_rate_of(1e19, true, 8'333'333) == 120, "a huge rate of a manual exposure is the exposure's own");
 }
 
 void check_a_frame_lasts_as_long_as_its_exposure()
@@ -899,6 +1042,11 @@ int main()
     check_the_lock_is_written_before_the_bias();
     check_only_a_changed_manual_exposure_is_held();
     check_the_hold_ends_by_the_records_of_the_host();
+    check_an_old_automatic_record_does_not_end_the_hold();
+    check_what_a_record_says_of_an_exposure();
+    check_the_hold_waits_for_what_the_planner_wrote();
+    check_no_hold_for_a_camera_the_host_made_black();
+    check_the_clock_counts_a_manual_exposure_only_where_there_is_one();
     check_the_frame_rate_of_an_exposure();
     check_a_frame_lasts_as_long_as_its_exposure();
     check_focus_and_locks();
