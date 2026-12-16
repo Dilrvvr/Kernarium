@@ -54,8 +54,41 @@ final class FaceIDUITests: XCTestCase {
         use.tap()
         let again = app.buttons["Try Again"].firstMatch
         XCTAssertTrue(again.waitForExistence(timeout: 10), "a miss does not ask for another tap")
+        assertTheMissCardShows(app)
         again.tap()
         XCTAssertTrue(element(app, "faceid-banner").waitForNonExistence(timeout: 10), "the control stays after a match")
+    }
+
+    /// The card the preview draws for a miss, as the owner's pictures show it.
+    @MainActor
+    func testTheMissCardSaysSoAndOffersTryAgain() {
+        let app = launch("session-faceid-miss")
+        XCTAssertTrue(app.buttons["Try Again"].firstMatch.waitForExistence(timeout: 20), "no card after a miss")
+        assertTheMissCardShows(app)
+    }
+
+    @MainActor
+    private func assertTheMissCardShows(_ app: XCUIApplication) {
+        let banner = element(app, "faceid-banner")
+        XCTAssertTrue(banner.exists, "no card after a miss")
+        let words = banner.staticTexts["Not recognized"].firstMatch
+        XCTAssertTrue(words.exists, "the card does not say Not recognized")
+        XCTAssertTrue(words.isHittable, "Not recognized is not on screen")
+        XCTAssertTrue(banner.buttons["Try Again"].firstMatch.isHittable, "Try Again cannot be tapped")
+    }
+
+    /// An iPhone held sideways turns the control to the person's top, the edge the side keys are on:
+    /// it keeps clear of the keys' touch frame, and both take their own taps.
+    @MainActor
+    func testSidewaysTheControlKeepsClearOfTheSideKeys() {
+        let app = launch("session-faceid-app", ["-faceIDTurn", "left"])
+        let banner = element(app, "faceid-banner")
+        XCTAssertTrue(banner.waitForExistence(timeout: 20), "no control when Android asks")
+        let keys = element(app, "side-keys")
+        XCTAssertTrue(keys.exists, "no side keys")
+        XCTAssertFalse(banner.frame.intersects(keys.frame), "the control lies under the side keys")
+        XCTAssertTrue(element(app, "faceid-use").isHittable, "the control's button cannot be tapped")
+        XCTAssertTrue(keys.isHittable, "the side keys cannot be tapped")
     }
 
     @MainActor

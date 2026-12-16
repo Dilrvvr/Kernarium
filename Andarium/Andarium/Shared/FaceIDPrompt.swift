@@ -57,7 +57,7 @@ struct FaceIDOverlay: View {
             if model.faceID.failure != nil || model.faceID.request != nil {
                 GeometryReader { geo in
                     FaceIDPromptSlot(turned: true)
-                        .padding(.top, 12)
+                        .padding(.top, keysAtTop(turn) ? ClosedKeysPlacement.size.width + 8 : 12)
                         .padding(.horizontal, 16)
                         .frame(width: geo.size.height, height: geo.size.width, alignment: .top)
                         .rotationEffect(turn.angle)
@@ -67,6 +67,13 @@ struct FaceIDOverlay: View {
         } else {
             FaceIDTabOverlay()
         }
+    }
+
+    /// The closed side keys are on the edge that is the person's top: the control keeps clear of their
+    /// touch frame, which is drawn over it and would take a tap meant for it.
+    private func keysAtTop(_ turn: FaceIDTurn) -> Bool {
+        guard model.session.keysOnAnEdge, !model.keyBarShown else { return false }
+        return model.session.keysSide == (turn == .left ? .right : .left)
     }
 }
 
@@ -81,7 +88,7 @@ private struct FaceIDInlineKeys: View {
     var body: some View {
         if state.keyboard || state.controller {
             HStack(spacing: 4) {
-                if state.keyboard { Text(verbatim: "⌘↩") }
+                if state.keyboard { FaceIDCommandReturn() }
                 if state.controller { Image(systemName: "house.circle") }
             }
             .accessibilityHidden(true)
@@ -95,20 +102,30 @@ struct FaceIDKeyHints: View {
     var body: some View {
         if model.faceID.keyboard || model.faceID.controller {
             HStack(spacing: 6) {
-                if model.faceID.keyboard { keycap(Text(verbatim: "⌘↩")) }
-                if model.faceID.controller { keycap(Text(Image(systemName: "house.circle"))) }
+                if model.faceID.keyboard { keycap(FaceIDCommandReturn()) }
+                if model.faceID.controller { keycap(Image(systemName: "house.circle")) }
             }
             .accessibilityHidden(true)
         }
     }
 
-    private func keycap(_ face: Text) -> some View {
+    private func keycap(_ face: some View) -> some View {
         face
             .font(.caption.weight(.semibold))
             .noticeLineColor()
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(.separator), lineWidth: 1))
+    }
+}
+
+/// ⌘Return as the keys' own symbols: the return arrow as a character is drawn as an emoji.
+private struct FaceIDCommandReturn: View {
+    var body: some View {
+        HStack(spacing: 1) {
+            Image(systemName: "command")
+            Image(systemName: "return")
+        }
     }
 }
 

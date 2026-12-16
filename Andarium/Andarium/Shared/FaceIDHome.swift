@@ -78,7 +78,8 @@ struct FaceIDRow: View {
         let blocked = !state.on && state.availability != .ready
         OptionRow(
             title: FaceIDWords.rowTitle(state.name), symbol: state.symbol,
-            detail: Self.detail(state, device: model.host.name), dimmed: blocked
+            detail: Self.detail(state, device: model.host.name), dimmed: blocked,
+            detailAsks: state.on && state.facesChanged
         ) {
             Toggle(
                 FaceIDWords.rowTitle(state.name),
@@ -261,7 +262,10 @@ struct FaceIDSettingsSection: View {
             let state = model.faceID
             Section {
                 Toggle(isOn: .constant(state.on)) {
-                    Label(FaceIDWords.rowTitle(state.name), systemImage: state.symbol)
+                    HStack(spacing: 12) {
+                        IconTile(symbol: state.symbol, color: state.on ? .accentColor : .gray)
+                        Text(FaceIDWords.rowTitle(state.name))
+                    }
                 }
                 .disabled(true)
                 .accessibilityIdentifier("settings-faceid-switch")
