@@ -105,8 +105,10 @@ public:
     static constexpr auto gap = routeWaitGap;
 
     /* Starts waiting at `now`, unless a wait is under way: asking again does
-     * not extend it, but says what is awaited now. */
-    void begin(Clock::time_point now, WaitCause cause) noexcept
+     * not extend it, but says what is awaited now. `behindTheScreen` is
+     * whether the app was not in front when the wait began (FrontRetry). */
+    void begin(Clock::time_point now, WaitCause cause,
+        bool behindTheScreen = false) noexcept
     {
         cause_ = cause;
         if (!waiting_) {
@@ -114,6 +116,7 @@ public:
             since_ = now;
             looked_ = now;
             owed_ = false;
+            behind_ = behindTheScreen;
         }
     }
 
@@ -126,6 +129,12 @@ public:
     [[nodiscard]] bool waiting() const noexcept { return waiting_; }
 
     [[nodiscard]] WaitCause cause() const noexcept { return cause_; }
+
+    // The wait began while the app was not in front.
+    [[nodiscard]] bool beganBehind() const noexcept
+    {
+        return waiting_ && behind_;
+    }
 
     /* The wait is looked at, on the device thread, at every turn and wherever
      * a call that may have blocked ended (a failure site, the beginning of an
@@ -165,6 +174,7 @@ public:
 private:
     bool waiting_ {};
     bool owed_ {};
+    bool behind_ {};
     WaitCause cause_ {WaitCause::route};
     Clock::time_point since_ {};
     Clock::time_point looked_ {};
@@ -220,6 +230,61 @@ struct ExpiryAction final {
         .keepRunning = true,
         .endWait = true};
 }
+
+/* The output that a wait behind the screen gave up on is asked for once more
+ * when the app is in front again. Behind the screen the wait can run out for
+ * reasons that are over when the person returns: the app was suspended past
+ * its deadline, or the session was refused to an app that was not active
+ * (RouteWait). A stream that goes on playing to no output until the person
+ * pauses and plays again is the result, so the expiry of such a wait leaves one
+ * debt, which the first look in front pays: the output waits again, with a
+ * full limit of its own, through the poll that declines while another app
+ * plays. That wait begins in front and so owes nothing: an output that cannot
+ * come back is asked once for each wait that ended behind the screen, never in
+ * a loop. A wait that began in front, and every other failure, asks again only
+ * by a change of the route or a new start. */
+class FrontRetry final {
+public:
+    /* The output failed by the expiry of a wait that awaited `cause`; the
+     * debt is owed only if the wait began behind the screen. */
+    void failed(bool beganBehind, WaitCause cause) noexcept
+    {
+        owed_ = beganBehind;
+        cause_ = cause;
+    }
+
+    // Any other failure, and anything that makes the debt moot.
+    void cleared() noexcept { owed_ = false; }
+
+    [[nodiscard]] bool owed() const noexcept { return owed_; }
+
+    // What the wait that is asked again awaits.
+    [[nodiscard]] WaitCause cause() const noexcept { return cause_; }
+
+    /* Whether to ask the output again now, once: the app is in front (the
+     * effective mode, so not while the host holds the guest), the stream runs
+     * and its output is still failed, and nothing else owns the output (an
+     * interruption, a mute, a thread taking the session back). A stream that
+     * stopped or whose output works again owes nothing. */
+    [[nodiscard]] bool due(bool inFront, bool running, bool failedNow,
+        bool owned) noexcept
+    {
+        if (!owed_)
+            return false;
+        if (!running || !failedNow) {
+            owed_ = false;
+            return false;
+        }
+        if (!inFront || owned)
+            return false;
+        owed_ = false;
+        return true;
+    }
+
+private:
+    bool owed_ {};
+    WaitCause cause_ {WaitCause::route};
+};
 
 /* What the muted sink does at a turn of the device thread, from what it knows.
  * Nothing activates a session unless the stream runs and is muted (the guest's

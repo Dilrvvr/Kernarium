@@ -48,6 +48,15 @@ device reset, so single-stream guests allocate only one audio-session client.
   replaced and retried on a bounded schedule (`playback_output_recovery.hpp`).
   A guest START that reaches an output in a restart wait requests an immediate
   retry unless one is already in flight.
+- **Back in front.** A wait that began behind the screen and ran out (the
+  app was suspended past its deadline, or the session was refused to an app
+  that was not active) leaves the output failed with the stream running. When
+  the app is in front again, nothing else owns the output and the stream still
+  runs, the output is asked for once more: a fresh wait with a full limit whose
+  first poll is at once and declines while another app plays
+  (`FrontRetry`, `playback_output_recovery.hpp`). That wait began in front and
+  so owes nothing; a wait that began in front, and every other failure, asks
+  again only on a change of the route or a start.
 
 ## Background
 

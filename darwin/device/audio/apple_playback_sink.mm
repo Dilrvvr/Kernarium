@@ -1170,6 +1170,7 @@ public:
 #if TARGET_OS_IPHONE
             serviceHeldStart();
             muteIfStillInterrupted();
+            askAgainInFront();
             // A resumption in flight owns the engine: a configuration change
             // it provokes is acted on once it has ended.
             const bool settled = resumption_ == nullptr;
@@ -2422,6 +2423,7 @@ private:
             : cause == WaitCause::restart
             ? "the output did not restart in time"
             : "the audio session would not activate";
+        const bool beganBehind = routeWait_.beganBehind();
         const ExpiryAction end = expiryAction();
         if (end.sayFailure)
             restartFailed(reason);
@@ -2431,12 +2433,36 @@ private:
             abortPending();
         if (end.releaseSession)
             claim_.release();
-        if (end.sayFailure)
+        if (end.sayFailure) {
             fault(reason);
+            // A wait that ran out behind the screen is asked again once the
+            // app is in front (FrontRetry); the turn that finds it so may be
+            // this one's successor.
+            frontRetry_.failed(beganBehind, cause);
+            if (beganBehind)
+                wake_->notify();
+        }
         if (!end.keepRunning)
             running_ = false;
         if (end.endWait)
             endMute();
+    }
+
+    /* The output that a wait behind the screen gave up on is asked for again,
+     * once, in front (FrontRetry): the stream waits for it afresh, with a full
+     * limit and the first ask at once, and the poll that asks declines while
+     * another app plays, so the sound is never taken from one. */
+    void askAgainInFront()
+    {
+        if (!frontRetry_.due(effective_ == BackgroundMode::front, running_,
+                faulted_,
+                muted_ || interrupted_ || resumption_ != nullptr))
+            return;
+        say("Audio output: the app is in front again, asking for the output "
+            "once more\n");
+        (void)waitForOutput(frontRetry_.cause());
+        nextHintPoll_ = Clock::now();
+        armMute();
     }
 
     // Wakes the device thread when the next period or the next poll is due.
@@ -2796,7 +2822,8 @@ private:
     {
 #if TARGET_OS_IPHONE
         const bool said = routeWait_.waiting() && routeWait_.cause() == cause;
-        routeWait_.begin(Clock::now(), cause);
+        routeWait_.begin(
+            Clock::now(), cause, effective_ != BackgroundMode::front);
         faulted_ = false;
         const char* const line = cause == WaitCause::route
             ? "Audio muted: the output route is not available\n"
@@ -2872,6 +2899,9 @@ private:
     void fault(const char* reason) noexcept
     {
         faulted_ = true;
+#if TARGET_OS_IPHONE
+        frontRetry_.cleared();
+#endif
         const auto now = std::chrono::steady_clock::now();
         if (faultLogged_ != std::chrono::steady_clock::time_point {} &&
             now - faultLogged_ < std::chrono::seconds(10))
@@ -3548,6 +3578,8 @@ private:
     MuteClock muteClock_;
     // The output has no route and the stream plays muted until it returns.
     RouteWait routeWait_;
+    // A wait that ran out behind the screen is asked again in front.
+    FrontRetry frontRetry_;
     // The session and engine being taken back on another thread, if any.
     std::shared_ptr<Resumption> resumption_;
     // The engine is paused, or not started, behind media the host holds, and
