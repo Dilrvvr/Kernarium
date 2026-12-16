@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace uml::gpu::gamut {
 
@@ -52,10 +54,6 @@ public:
     {
         for (std::size_t code = 0; code < decoded_.size(); ++code)
             decoded_[code] = srgbDecode(static_cast<double>(code) / 255.0);
-        for (std::size_t code = 0; code < decodedTen_.size(); ++code) {
-            decodedTen_[code] = srgbDecode(
-                static_cast<double>(code) / tenbit::maximumCode);
-        }
         /* Code k is the nearest code to every linear value from the sRGB
          * decode of k - 1/2 up to that of k + 1/2, so the code of a value is
          * the number of boundaries at or below it. */
@@ -74,8 +72,14 @@ public:
     [[nodiscard]] std::array<std::uint8_t, 3> mapTen(
         std::uint32_t red, std::uint32_t green, std::uint32_t blue) const noexcept
     {
-        return encodeLinear(
-            {decodedTen_[red], decodedTen_[green], decodedTen_[blue]});
+        return mapTenWith(decodedTen(), red, green, blue);
+    }
+
+    /* Whether a 10-bit colour has been mapped: the table of the 10-bit codes
+     * is made by the first one, and an 8-bit frame never makes it. */
+    [[nodiscard]] bool tenBitTableBuilt() const noexcept
+    {
+        return tenBitTableBuilt_.load(std::memory_order_acquire);
     }
 
     /* `count` four-byte pixels in place: red, green, blue with `redFirst`,
@@ -110,14 +114,15 @@ public:
         std::uint8_t* pixels,
         std::size_t count) const noexcept
     {
+        const auto& table = decodedTen();
         std::uint32_t previousIn = 0;
         std::array<std::uint8_t, 3> previousOut {};
         bool have = false;
         for (std::size_t index = 0; index < count; ++index, pixels += 4) {
             const std::uint32_t colour = words[index] & 0x3fffffffU;
             if (!have || colour != previousIn) {
-                previousOut = mapTen(
-                    tenbit::red(colour), tenbit::green(colour),
+                previousOut = mapTenWith(
+                    table, tenbit::red(colour), tenbit::green(colour),
                     tenbit::blue(colour));
                 previousIn = colour;
                 have = true;
@@ -137,6 +142,31 @@ public:
     }
 
 private:
+    using TenBitTable = std::array<double, tenbit::maximumCode + 1U>;
+
+    /* The sRGB decode of every 10-bit code, made when the first 10-bit colour
+     * is mapped and then only read. */
+    [[nodiscard]] const TenBitTable& decodedTen() const noexcept
+    {
+        std::call_once(tenBitTableOnce_, [this] {
+            for (std::size_t code = 0; code < decodedTen_.size(); ++code) {
+                decodedTen_[code] = srgbDecode(
+                    static_cast<double>(code) / tenbit::maximumCode);
+            }
+            tenBitTableBuilt_.store(true, std::memory_order_release);
+        });
+        return decodedTen_;
+    }
+
+    [[nodiscard]] std::array<std::uint8_t, 3> mapTenWith(
+        const TenBitTable& table,
+        std::uint32_t red,
+        std::uint32_t green,
+        std::uint32_t blue) const noexcept
+    {
+        return encodeLinear({table[red], table[green], table[blue]});
+    }
+
     [[nodiscard]] std::array<std::uint8_t, 3> encodeLinear(
         const std::array<double, 3>& linear) const noexcept
     {
@@ -158,8 +188,10 @@ private:
     }
 
     std::array<double, 256> decoded_ {};
-    std::array<double, tenbit::maximumCode + 1U> decodedTen_ {};
     std::array<double, 255> boundaries_ {};
+    mutable std::once_flag tenBitTableOnce_;
+    mutable std::atomic_bool tenBitTableBuilt_ {false};
+    mutable TenBitTable decodedTen_ {};
 };
 
 } // namespace uml::gpu::gamut

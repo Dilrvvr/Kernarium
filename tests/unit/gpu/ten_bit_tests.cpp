@@ -504,13 +504,19 @@ int main(int argc, char** argv)
     const auto fixture = readFixture(argv[1]);
     checkRule(fixture);
     checkWords(fixture);
+    /* The table of the 10-bit codes is made by the first 10-bit colour that
+     * is mapped, not by 8-bit frames in either gamut. */
+    const auto& map = DisplayP3ToSrgb8::shared();
+    require(!map.tenBitTableBuilt());
+    checkEightBitFramesUnchanged();
+    require(!map.tenBitTableBuilt());
     checkGamut(fixture);
+    require(map.tenBitTableBuilt());
     checkEightBitFramebuffer(fixture);
     checkEightBitRectangle(fixture);
     checkEightBitDisplayP3(fixture);
     checkTenBitFramebuffer();
     checkDepthChanges(fixture);
-    checkEightBitFramesUnchanged();
     checkRefusals();
     std::puts("ten-bit: ok");
     return 0;
