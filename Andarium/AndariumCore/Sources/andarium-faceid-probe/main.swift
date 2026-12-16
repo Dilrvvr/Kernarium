@@ -22,6 +22,10 @@
 //                                           followed by a new setup does, while the guest keeps its old tag
 //   background | foreground                 the application leaves the front, or returns
 //   pause | resume                          the guest is suspended, or runs again
+//   arm-stale                               the control that shows now is the one the next taps are for
+//   stale-tap [COUNT]                       COUNT taps (one by default) for the armed control, whatever shows
+//                                           now: each must end as a tap for a request that is gone
+//   act                                     the person taps the control that shows now, and iOS says yes
 //   quit
 //
 // It is never linked into the application.
@@ -112,7 +116,12 @@ private final class Domain: BiometricDomainReading {
 @MainActor
 private final class Device: BiometricDeviceAsking {
     var next = BiometricDeviceResult.matched
-    func ask(reason: String) async -> BiometricDeviceResult { next }
+    /// How often iOS was asked.
+    private(set) var asked = 0
+    func ask(reason: String) async -> BiometricDeviceResult {
+        asked += 1
+        return next
+    }
     func abandon() { journal.emit("sheet-closed") }
 }
 
@@ -327,6 +336,8 @@ private final class Probe {
     private let box = LinkBox()
     private var observed: ObservedLink? { box.link }
     private var inFront = true
+    /// The showing of the control that `arm-stale` named.
+    private var staleShown: Int?
 
     init(folder: URL, machine: String) {
         self.folder = folder
@@ -388,6 +399,21 @@ private final class Probe {
         }
     }
 
+    /// Taps for a control that is no longer the one that shows, a little apart; what each ended as is counted.
+    private func staleTaps(_ count: Int, shown: Int) async {
+        let asked = device.asked
+        var ends: [String: Int] = [:]
+        for _ in 0..<count {
+            let end = await run.check(reason: "probe", shown: shown)
+            ends["\(end)", default: 0] += 1
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let withdrawn = ends["withdrawn"] ?? 0
+        journal.emit(
+            "stale-tap",
+            ["count": count, "withdrawn": withdrawn, "other": count - withdrawn, "asked": device.asked - asked])
+    }
+
     private func cut() {
         observed?.cut()
         run.linkEvent(.lost)
@@ -437,6 +463,21 @@ private final class Probe {
             _ = generations.retire(machine)
             _ = generations.ensure(machine)
             journal.emit("regenerated")
+        case "arm-stale":
+            staleShown = screen.request == nil ? nil : screen.shown
+            journal.emit("armed", ["control": staleShown != nil])
+        case "stale-tap":
+            guard let shown = staleShown else {
+                journal.emit("error", ["command": name, "reason": "no control was armed"])
+                return true
+            }
+            let count = words.count > 1 ? Int(words[1]) ?? 1 : 1
+            Task { @MainActor in await self.staleTaps(count, shown: shown) }
+        case "act":
+            device.next = .matched
+            let act = screen.shown
+            journal.emit("act", ["control": screen.request != nil])
+            Task { @MainActor in _ = await run.check(reason: "probe", shown: act) }
         case "background", "foreground":
             inFront = name == "foreground"
             screen.presentationHolds = inFront

@@ -990,7 +990,7 @@ if(
             NAME android-biometric-host
             COMMAND ${_biometric_command}
                 --host-probe ${UML_ANDROID_BIOMETRIC_HOST_PROBE}
-                --stages enrol,prompt,hold,linkcut,faceid
+                --stages enrol,prompt,hold,linkcut,staletap,faceid
             LABELS guest;boot;android
             TIMEOUT 7200
             PROCESSORS 4

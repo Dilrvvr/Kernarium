@@ -38,6 +38,8 @@ The stages, in this order:
   the lock-out of the next scan;
 - users: a second user and a work profile: the owner's scan opens the owner's key and nobody else's, a work profile with
   the parent's lock reads the parent's enrolment, and the users it made are removed;
+- staletap: with --host-probe, a tap made for a request that Android withdrew answers nothing, with the next
+  request already shown; the tap for the control that shows then answers it;
 - faceid: with --host-probe, the application's own host code against the sensor: a person's tap and iOS's yes, a
   request nobody taps, a miss and its retry, the person's close, an application not in front, changed faces, another
   virtual machine's tag (with a generation of its own and without), a restart of Android, a retired pairing and a

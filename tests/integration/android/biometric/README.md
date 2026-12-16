@@ -13,7 +13,7 @@ application's own host code instead
 |-------|------------|
 | `host/biometric_wire.py` | The R16 frame codec: encode, decode, the order rules both ends keep, and the tag derivation. The golden frames in `tests/unit/andarium/fixtures/biometric-golden-frames.txt` are the one format check the C++ unit tests and the codec's test share. |
 | `host/responder.py` | The phone stand-in, on threads of the runner's process. It connects to the forwarded port after boot, answers HELLO with READY, serves ENROL and AUTH under a scenario (a queue of outcomes taken one per request, then a default: match, miss, cancel, unavailable, timeout, hold, drop), and logs every request without a nonce, tag or secret. The sensor asks again at once after a miss, so a scenario that must not be retried has the default `hold`. |
-| `host/host_probe.py` | The same handle over `andarium-faceid-probe`, the application's host code on the Mac (see below); the `faceid` stage needs it. |
+| `host/host_probe.py` | The same handle over `andarium-faceid-probe`, the application's host code on the Mac (see below); the `staletap` and `faceid` stages need it. |
 | `app/`, `build-apk.sh` | `AndariumBiometricProbe`, a foreground application that uses AndroidKeyStore and BiometricPrompt the way an application does, and probes the callers of the two new Binder services. |
 | `host/run_android_biometric.py` | The runner. Its modules are `biometric_guest.py` (adb, the launcher, the responder handle), `biometric_stages.py` (the stages) and `biometric_parsers.py` (the readers of platform output). |
 
@@ -111,7 +111,7 @@ and a control boot of `--control-sku` shows its checks can see a sensor.
 
 `android-biometric-host` also registers when `UML_ANDROID_BIOMETRIC_HOST_PROBE`
 names the built `andarium-faceid-probe`; it runs the `enrol`, `prompt`, `hold`,
-`linkcut` and `faceid` stages against it.
+`linkcut`, `staletap` and `faceid` stages against it.
 
 `android-biometric` registers when `UML_ANDROID_BIOMETRIC_RELEASE` and
 `UML_ANDROID_BIOMETRIC_PROBE_APK` name a release and the built APK and the

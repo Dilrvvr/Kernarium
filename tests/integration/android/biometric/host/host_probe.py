@@ -214,6 +214,25 @@ class ProbeHandle:
         self.command("regenerate")
         self.wait_event(mark, "regenerated", STOP_SECONDS)
 
+    def arm_stale(self) -> dict:
+        """The control that shows now is the one the next `stale_taps` are for; the probe says whether one shows."""
+        mark = self.mark()
+        self.command("arm-stale")
+        return self.wait_event(mark, "armed", STOP_SECONDS)
+
+    def stale_taps(self, count: int) -> dict:
+        """`count` taps made for the control armed by `arm_stale`, whatever the control is now: how many ended as a
+        tap for a request that is gone (`withdrawn`), how many ended otherwise (`other`) and how often iOS was asked."""
+        mark = self.mark()
+        self.command(f"stale-tap {count}")
+        return self.wait_event(mark, "stale-tap", STOP_SECONDS + count * 0.1)
+
+    def act(self) -> None:
+        """The person taps the control that shows now, and iOS says yes."""
+        mark = self.mark()
+        self.command("act")
+        self.wait_event(mark, "act", STOP_SECONDS)
+
     def background(self) -> None:
         self.command("background")
 

@@ -1277,6 +1277,82 @@ def refused_scan(
     return answers
 
 
+def stage_staletap(session: guests.Session, checks: Checks) -> None:
+    """A tap made for a request that Android has withdrawn answers nothing, even when the next request has arrived:
+    the person's tap is for the control they saw. Run with --host-probe."""
+    if not getattr(session.options, "host_probe", None):
+        raise guests.Blocked("this stage plays the application's host code: run with --host-probe")
+    prepare(session, sensor=True)
+    host = session.r
+    assert isinstance(host, host_probe.ProbeHandle)
+    guest = session.g
+    ensure_enrolled(session, checks)
+    make_keys(guest, checks, [("bio-peruse-aes", "aes", "biometric", 0)], "")
+    reauthenticate(session)
+
+    host.scenario(default="hold")
+    first_id = guest.prompt("bio-peruse-aes", "encrypt", "biometric", wait=False)
+    assert isinstance(first_id, str)
+    first = wait_for_held(session, host, "the scan whose tap comes late")
+    armed = host.arm_stale()
+    checks.expect(
+        "control-shown",
+        bool(armed.get("control")),
+        f"the control for request {first} showed when the tap was made ready",
+        "no control showed for the request the tap was made for",
+    )
+    # Android withdraws the request and asks again at once: the app cancels its prompt and starts the next.
+    mark = host.mark()
+    guest.broadcast("cancelprompt")
+    second_id = guest.prompt("bio-peruse-aes", "encrypt", "biometric", wait=False)
+    assert isinstance(second_id, str)
+    deadline = time.monotonic() + SCAN_SECONDS
+    while True:
+        status = host.status()
+        if status["last_request"] > first and status["held"] == status["last_request"]:
+            break
+        guest.alive()
+        if time.monotonic() > deadline:
+            raise parsers.Failure(
+                "the sensor sent no second AUTH request after the first was withdrawn"
+            )
+        time.sleep(0.5)
+    second = int(status["held"])
+    checks.ok("next-request", f"request {first} was withdrawn and request {second} is held")
+    taps = host.stale_taps(20)
+    checks.expect(
+        "late-tap-refused",
+        taps.get("withdrawn") == taps.get("count") and taps.get("asked") == 0,
+        f"{taps.get('withdrawn')} of {taps.get('count')} taps for request {first} began nothing and iOS was asked {taps.get('asked')} times",
+        f"taps for request {first}: {taps}",
+    )
+    answers = host.events(mark, "answer", n=second)
+    still = guests.PromptOutcome(guest.events(second_id)).outcome == "open"
+    checks.expect(
+        "next-request-unanswered",
+        not answers and still and host.status().get("held") == second,
+        f"request {second} was left alone by those taps",
+        f"request {second}: answers {answers}, prompt open {still}",
+    )
+    # A tap for the control that shows now is the only one that answers.
+    host.act()
+    done = guests.PromptOutcome(
+        guest.wait_for(
+            second_id,
+            "the second scan",
+            SCAN_SECONDS,
+            lambda events: guests.PromptOutcome(events).outcome != "open",
+        )
+    )
+    checks.expect(
+        "own-tap-answers",
+        done.outcome == "succeeded"
+        and bool(host.events(mark, "answer", n=second, result="match", tag_ok=True)),
+        f"the tap for request {second} matched it",
+        f"prompt {done.outcome}, answers {host.events(mark, 'answer', n=second)}",
+    )
+
+
 def stage_faceid(session: guests.Session, checks: Checks) -> None:
     """The application's own host code against the real sensor: what a person's tap and iOS's yes do, and every way a
     scan must not be matched. Run with --host-probe; the last steps retire the pairing, so they end the run's use of the
@@ -2586,6 +2662,11 @@ STAGES = (
         "users",
         stage_users,
         "the owner's scan opens the owner's scan-only key before another user exists",
+    ),
+    Stage(
+        "staletap",
+        stage_staletap,
+        "a tap for a request that was withdrawn answers nothing, with the next request already shown",
     ),
     Stage(
         "faceid",

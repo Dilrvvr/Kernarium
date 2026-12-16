@@ -1075,6 +1075,13 @@ for line in sys.stdin:
         say(ev="machine", own=len(words) > 2 and words[2] == "own", t=0.5)
     elif words[0] == "regenerate":
         say(ev="regenerated", t=0.5)
+    elif words[0] == "arm-stale":
+        say(ev="armed", control=True, t=0.5)
+    elif words[0] == "stale-tap":
+        count = int(words[1])
+        say(ev="stale-tap", count=count, withdrawn=count - {late}, other=0 + {late}, asked=0, t=0.6)
+    elif words[0] == "act":
+        say(ev="act", control=True, t=0.6)
     elif words[0] == "quit":
         say(ev="quit", t=0.6)
         break
@@ -1085,11 +1092,13 @@ class ProbeHandleTests(unittest.TestCase):
     """The application's own host code as the runner holds it: a process that takes commands and prints JSON lines in
     the phone stand-in's shapes. The probe itself is a Swift tool; these use a script that speaks its protocol."""
 
-    def handle(self, refuse_first: bool = False) -> host_probe.ProbeHandle:
+    def handle(self, refuse_first: bool = False, late: int = 0) -> host_probe.ProbeHandle:
         directory = tempfile.TemporaryDirectory(prefix="bio")
         self.addCleanup(directory.cleanup)
         script = Path(directory.name) / "andarium-faceid-probe"
-        script.write_text(FAKE_PROBE.format(python=sys.executable, refuse_first=refuse_first))
+        script.write_text(
+            FAKE_PROBE.format(python=sys.executable, refuse_first=refuse_first, late=late)
+        )
         script.chmod(0o755)
         handle = host_probe.ProbeHandle(Path(directory.name), script)
         self.addCleanup(handle.stop)
@@ -1108,6 +1117,29 @@ class ProbeHandleTests(unittest.TestCase):
         with self.assertRaises(guests.Blocked):
             stages.stage_faceid(session, stages.Checks())
 
+    def test_the_staletap_stage_is_blocked_before_any_boot_without_the_probe(self) -> None:
+        session = types.SimpleNamespace(options=types.SimpleNamespace(host_probe=None))
+        with self.assertRaises(guests.Blocked):
+            stages.stage_staletap(session, stages.Checks())
+
+    def test_a_tap_for_a_request_that_ended_is_armed_made_and_counted(self) -> None:
+        handle = self.handle()
+        armed = handle.arm_stale()
+        self.assertTrue(armed["control"])
+        taps = handle.stale_taps(20)
+        self.assertEqual(
+            (taps["count"], taps["withdrawn"], taps["other"], taps["asked"]), (20, 20, 0, 0)
+        )
+        mark = handle.mark()
+        handle.act()
+        self.assertEqual(len(handle.events(mark, "act")), 1)
+
+    def test_a_stale_tap_that_was_not_refused_is_reported_as_it_was(self) -> None:
+        handle = self.handle(late=2)
+        handle.arm_stale()
+        taps = handle.stale_taps(5)
+        self.assertEqual((taps["withdrawn"], taps["other"]), (3, 2))
+
     def test_a_connect_makes_the_link_and_the_status_reads_the_log(self) -> None:
         handle = self.handle()
         handle.scenario(default="hold", queue=["miss", "match"])
@@ -1116,6 +1148,7 @@ class ProbeHandleTests(unittest.TestCase):
         self.assertEqual(handle.status()["links"], 0)
         self.assertGreaterEqual(handle.connect(4242, 10), 0)
         self.assertEqual(handle.events(0, "boot")[0]["port"], 4242)
+        handle.wait_event(0, "request", 10)
         status = handle.status()
         self.assertEqual(status["links"], 1)
         self.assertTrue(status["connected"] and status["ready"])
