@@ -363,7 +363,11 @@ private final class Rig {
     }
 }
 
+/// A test waits for what the channel or the stand-in guest signals, never for time, so a channel that
+/// stopped signalling would hold it for ever. The limit only ends such a hang as a failure: it is
+/// far past the longest a starved run has kept a test waiting, and no passing test comes near it.
 @MainActor
+@Suite(.timeLimit(.minutes(5)))
 struct KeyBarVolumeTests {
     @Test func aReadShowsAndroidsLevel() async {
         let rig = Rig(level: 9)
