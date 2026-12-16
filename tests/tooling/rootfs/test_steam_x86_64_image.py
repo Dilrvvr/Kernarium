@@ -754,6 +754,8 @@ class ImageAudit(unittest.TestCase):
     def test_no_unit_that_starts_the_desktop_is_enabled(self) -> None:
         for unit in (
             "kernarium-desktop.service",
+            "kernarium-session-switch@desktop.service",
+            "kernarium-session-recover.service",
             "sddm.service",
             "plasma-kwin_wayland.service",
             "packagekit.service",

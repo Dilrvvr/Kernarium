@@ -1112,7 +1112,9 @@ class DesktopSessionWatch(unittest.TestCase):
             try:
                 time.sleep(0.5)
                 self.assertFalse((runtime / "kernarium-logout-asked").exists())
-                self.assertTrue((runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own")
+                self.assertTrue(
+                    (runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own"
+                )
             finally:
                 process.kill()
 
@@ -1310,6 +1312,18 @@ class DesktopSessionWatch(unittest.TestCase):
             self.run_to_the_end(path, marker=True)
             self.assertEqual(self.launchers(path), [], "after the marker nothing is put back")
 
+    def test_a_launcher_that_appears_while_the_copy_is_made_is_not_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            late = {
+                "install": (
+                    '#!/bin/sh\n/usr/bin/install "$@" || exit 1\n'
+                    'case "$*" in *kernarium-bazaar*) echo mine > "$HOME/Desktop/kernarium-bazaar.desktop" ;; esac\n'
+                )
+            }
+            self.run_to_the_end(path, marker=False, programs=late)
+            self.assertEqual((path / "Desktop/kernarium-bazaar.desktop").read_text(), "mine\n")
+
     def locked_session(self, directory: Path, *, stuck: bool = False, env=None) -> subprocess.Popen:
         (directory / "manager").write_text("")
         (directory / "locked").write_text("")
@@ -1402,6 +1416,43 @@ class DesktopSessionWatch(unittest.TestCase):
                 (path / "locked").write_text("")
                 time.sleep(0.4)
                 self.assertIsNone(process.poll(), "a new lock starts counting again")
+                process.terminate()
+                process.wait(timeout=10)
+            finally:
+                process.kill()
+
+    def test_the_limit_is_for_one_lock_and_not_for_all_of_them_together(self) -> None:
+        # The screen is found locked by the first eight polls and the eight after two that find it open: each
+        # lock is shorter than the limit, together they are longer.
+        stub = (
+            '#!/bin/sh\necho "loginctl $*" >> "$LOGIN_LOG"\n'
+            'case "$1" in\nshow-session)\n'
+            "    n=$(grep -c '^loginctl show-session' \"$LOGIN_LOG\")\n"
+            '    echo "User=$(id -u)"\n'
+            '    if [ "$n" -le 8 ] || { [ "$n" -ge 11 ] && [ "$n" -le 18 ]; }; then echo LockedHint=yes;\n'
+            "    else echo LockedHint=no; fi ;;\nesac\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "manager").write_text("")
+            process = self.start(
+                path,
+                self.RUNNING,
+                programs={"loginctl": stub},
+                env={"KERNARIUM_LOCKED_LIMIT": "12", "KERNARIUM_UNLOCK_TRIES": "5"},
+            )
+            try:
+                deadline = time.monotonic() + 30
+                while (
+                    len(
+                        [c for c in self.login_calls(path) if c.startswith("loginctl show-session")]
+                    )
+                    < 24
+                    and process.poll() is None
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.05)
+                self.assertIsNone(process.poll(), "two short locks are not one long one")
                 process.terminate()
                 process.wait(timeout=10)
             finally:
