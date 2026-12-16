@@ -288,8 +288,9 @@ Lv2_mem_slow:
 	ldr	x27, [x27, #UML_TLB_VICTIM_PAGE]
 	eor	x27, x27, x26, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
 	cbnz	x27, Lv2_walk
-	/* A MOPS site's number has bit 63, and the numbers of the
-	 * one-instruction unit and of an unnumbered stub have bit 31. */
+	/* A MOPS site's number has bit 63, a straddle member's offset has bit
+	 * 62, and the numbers of the one-instruction unit and of an unnumbered
+	 * stub have bit 31. */
 	lsr	x27, x28, #31
 	cbnz	x27, Lv2_walk
 	stp	x9, x10, [sp, #-16]!

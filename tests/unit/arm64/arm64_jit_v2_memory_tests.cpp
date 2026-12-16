@@ -1519,21 +1519,27 @@ void a_pair_that_crosses_a_page_end_is_stored_or_loaded_whole_or_not_at_all() {
     }
 }
 
-/* The shared probe borrows x9, x10 and the third scratch register from the
- * guest and sets no flag. Runs whose base is x9, whose data is x10, x28 (which
- * lives in the frame) or x30, and whose pairs hold x9 itself, leave every
- * register and every flag as the gadget reference does, whether both pages are
- * cached, neither is, or the second member faults. */
-void a_straddle_returns_the_guests_x9_x10_and_flags() {
+/* A member calls the shared probe with the guest's x30 waiting in the frame,
+ * and the probe borrows two scratch registers and sets no flag. Runs whose base
+ * is x9 or x30, whose data is x10, x28 (which lives in the frame) or x30, and
+ * whose pairs hold x9 itself, leave every register and every flag as the gadget
+ * reference does, whether both pages are cached, neither is, or the second
+ * member faults. */
+void a_straddle_returns_the_guests_x9_x10_x30_and_flags() {
     struct Program final {
         const char* name;
         std::array<std::uint32_t, 2> run;
+        unsigned base;
     };
     const std::array programs{
-        Program{"stores", {access_x(false, 10, 9, 0), access_x(false, 28, 9, 32)}},
-        Program{"loads", {access_x(true, 10, 9, 0), access_x(true, 30, 9, 32)}},
-        Program{"store pairs", {pair_x(false, 30, 28, 9, 0), pair_x(false, 10, 9, 9, 32)}},
-        Program{"load pairs", {pair_x(true, 10, 28, 9, 0), pair_x(true, 30, 11, 9, 32)}},
+        Program{"stores", {access_x(false, 10, 9, 0), access_x(false, 28, 9, 32)}, 9},
+        Program{"loads", {access_x(true, 10, 9, 0), access_x(true, 30, 9, 32)}, 9},
+        Program{"store pairs", {pair_x(false, 30, 28, 9, 0), pair_x(false, 10, 9, 9, 32)}, 9},
+        Program{"load pairs", {pair_x(true, 10, 28, 9, 0), pair_x(true, 30, 11, 9, 32)}, 9},
+        Program{"stores through x30", {access_x(false, 10, 30, 0), access_x(false, 9, 30, 32)}, 30},
+        Program{"loads through x30", {access_x(true, 10, 30, 0), access_x(true, 28, 30, 32)}, 30},
+        Program{"store pairs through x30",
+            {pair_x(false, 9, 28, 30, 0), pair_x(false, 10, 11, 30, 32)}, 30},
     };
     enum class Meets { cached, refilled, faulted };
     for (const auto& program : programs) {
@@ -1552,10 +1558,13 @@ void a_straddle_returns_the_guests_x9_x10_and_flags() {
                 words.push_back(program.run[1]);
                 words.push_back(svc);
                 auto cpu = initial_state();
-                cpu.registers[9] = (meets == Meets::faulted ? unmapped : data_base + page) - 32;
+                cpu.registers[9] = 0x0909'0909'0909'0909ULL;
+                cpu.registers[program.base] =
+                    (meets == Meets::faulted ? unmapped : data_base + page) - 32;
                 cpu.registers[10] = 0x1010'1010'1010'1010ULL;
                 cpu.registers[28] = 0x2828'2828'2828'2828ULL;
-                cpu.registers[30] = 0x3030'3030'3030'3030ULL;
+                if (program.base != 30)
+                    cpu.registers[30] = 0x3030'3030'3030'3030ULL;
                 cpu.registers[12] = data_base + 0x100;
                 cpu.registers[13] = data_base + page + 0x100;
                 cpu.nzcv = flags;
@@ -1674,7 +1683,7 @@ int main(int argc, char** argv) {
     ROW(a_frame_on_a_page_end_is_crossed_without_the_helper);
     ROW(a_straddle_probes_the_half_of_the_tlb_entry_of_its_direction);
     ROW(a_pair_that_crosses_a_page_end_is_stored_or_loaded_whole_or_not_at_all);
-    ROW(a_straddle_returns_the_guests_x9_x10_and_flags);
+    ROW(a_straddle_returns_the_guests_x9_x10_x30_and_flags);
     ROW(a_straddle_takes_the_address_of_the_units_own_mode);
     if (rows_run == 0) {
         std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

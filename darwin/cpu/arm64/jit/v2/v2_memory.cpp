@@ -981,10 +981,10 @@ void lower_straddle(UnitBuilder& unit, const RunStraddle& straddle,
         unit.emit_forward(encode::test_bit_zero_w(t1, page_shift), FixupKind::test14);
     /* The run has checked SP's alignment, and excluded writeback and tracked
      * stores. Each access is its own address and a call of the slab's shared
-     * probe by its site's number (UnitBuilder::straddle_probe), which resumes
-     * the access that follows the call with the host's delta in scratch2, or
-     * leaves for the memory slow path as a stub does. A pair that itself
-     * crosses a page end misses there too, and the helper runs it. */
+     * probe (UnitBuilder::straddle_probe), which returns to the access that
+     * follows the call with the host's delta in scratch2, or leaves for the
+     * memory slow path as a stub does. A pair that itself crosses a page end
+     * misses there too, and the helper runs it. */
     for (unsigned member = 0; member < straddle.count; ++member) {
         const auto index = straddle.first_index + member;
         const auto& form = plan.decoded(index).memory;

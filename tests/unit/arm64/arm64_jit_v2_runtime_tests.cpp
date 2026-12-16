@@ -1518,6 +1518,45 @@ void a_site_table_refuses_what_would_pass_its_capacity() {
     require(v2::site_capacity(1024) == v2::UnitBuilder::maximum_sites);
 }
 
+/* A member that called the shared probe is found by the word its call
+ * returned to: the record whose label is the word after it, among records
+ * with no label, and no record for any other word. */
+void a_site_table_finds_the_member_that_returned_to_a_word() {
+    constexpr std::array<std::uint32_t, 10> labels{0, 0, 0x100, 0, 0, 0x140, 0x144, 0, 0, 0x1000};
+    v2::SiteTable empty{4};
+    require(empty.find_return(0x7c) == nullptr && empty.find_return(0) == nullptr);
+    for (std::size_t count = 1; count <= labels.size(); ++count) {
+        v2::SiteTable table{16};
+        require(table.reserve_more(count));
+        for (std::size_t index = 0; index < count; ++index) {
+            v2::MemSite site;
+            site.pc = 0x4000 + 4 * index;
+            site.resume = labels[index];
+            table.add(site);
+        }
+        for (std::uint64_t offset = 0; offset <= 0x1010; offset += 4) {
+            const auto* found = table.find_return(offset);
+            const auto wanted = std::find(labels.begin(), labels.begin() + count, offset + 4);
+            if (wanted == labels.begin() + count) {
+                require(found == nullptr);
+            } else {
+                require(found != nullptr);
+                require(found->resume == offset + 4);
+                require(
+                    found->pc == 0x4000 + 4 * static_cast<std::uint64_t>(wanted - labels.begin()));
+            }
+        }
+        require(table.find_return(0xffff'ffff'ffff'fffcULL) == nullptr);
+    }
+    /* A table of records that have no label has no member. */
+    v2::SiteTable unlabelled{8};
+    require(unlabelled.reserve_more(5));
+    for (std::size_t index = 0; index < 5; ++index)
+        unlabelled.add(v2::MemSite{});
+    for (std::uint64_t offset = 0; offset < 64; offset += 4)
+        require(unlabelled.find_return(offset) == nullptr);
+}
+
 /* The thunk reads a site's helper and flags as one halfword, which is zero
  * for a plain read whatever the memory the record was made in held. */
 void a_plain_sites_kind_has_no_padding() {
@@ -3224,6 +3263,7 @@ int main(int argc, char** argv) {
     ROW(install_numbers_the_stubs_from_the_base_it_is_given);
     ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
     ROW(a_site_table_refuses_what_would_pass_its_capacity);
+    ROW(a_site_table_finds_the_member_that_returned_to_a_word);
     ROW(a_plain_sites_kind_has_no_padding);
     ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
     ROW(the_terminal_exit_reports_the_instruction_and_its_count);
