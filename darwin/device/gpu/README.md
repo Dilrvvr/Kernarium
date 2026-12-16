@@ -69,9 +69,13 @@ The host holds the GPU still for a suspended or backgrounded app in three
 steps: the gate stops admitting requests, the deferred fences complete, and
 the renderer quiesces: it makes a fence on every GL context and polls them
 until each has signalled or the hold's own deadline has passed, so no wait on
-one context outlasts the hold, whichever context is current. A hold that has
-not drained by then reports that the host is not quiet, and the renderer frees
-and wakes nothing after it. A device reset quiesces the renderer the same way
+one context outlasts the hold, whichever context is current. It checks the
+deadline before each context it makes current and stops walking once it has
+passed. Leaving a context flushes it, and a flush into a queue with no batch
+left waits for that driver thread, as every context switch of the renderer
+does; that one flush can run past the deadline. A hold that has not drained by
+then reports that the host is not quiet, and the renderer frees and wakes
+nothing after it. A device reset quiesces the renderer the same way
 before it releases a resource, so no context's queue reads memory that has
 gone. Work a context had queued before the hold still reaches the GPU from its
 driver thread; iOS rejects each such commit, which the driver reports and

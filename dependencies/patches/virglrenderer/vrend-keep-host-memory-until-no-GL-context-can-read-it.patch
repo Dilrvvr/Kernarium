@@ -31,9 +31,9 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/virglrenderer.c        |  12 +
  src/virglrenderer.h        |  22 +-
- src/vrend/vrend_renderer.c | 435 ++++++++++++++++++++++++++++++-------
+ src/vrend/vrend_renderer.c | 465 ++++++++++++++++++++++++++++++-------
  src/vrend/vrend_renderer.h |   2 +
- 4 files changed, 387 insertions(+), 84 deletions(-)
+ 4 files changed, 415 insertions(+), 86 deletions(-)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
 index a3c3edbb1a46279dd099a951471f96288c3362e1..a6f7bea4505f122a96fa90e2101c7c0cdb1eea93 100644
@@ -100,7 +100,7 @@ index 122ef6c45d3c080bd08f3834c2ee4b1b32c25d5d..8b607bc8ea5b5c9f8fbc05779fc3d6b3
  VIRGL_EXPORT void *virgl_renderer_get_cursor_data(uint32_t resource_id, uint32_t *width, uint32_t *height);
  
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f9293873d9c 100644
+index 7a423277862d6e87ef997681b116f596bdeee71f..080ae2cf4c2463a3989a456d4de4b1cbb0050c20 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -7633,6 +7633,12 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
@@ -175,7 +175,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
     GLuint pbo = 0;
     glGenBuffers(1, &pbo);
     if (vrend_pin_host_pages(pbo, map, size))
-@@ -8418,88 +8440,316 @@ fail:
+@@ -8418,90 +8440,326 @@ fail:
     return EINVAL;
  }
  
@@ -215,12 +215,8 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 -   GLsync fence;
 +   void *map;
 +   size_t size;
- };
- 
--static struct list_head vrend_retired_shm_list;
--static bool vrend_retired_shm_ready;
--static unsigned vrend_retired_shm_count;
--static size_t vrend_retired_shm_bytes;
++};
++
 +struct vrend_retire_sweep {
 +   struct list_head head;
 +   struct list_head mem;
@@ -228,12 +224,12 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +   GLsync *sync;
 +   /* A context could not be given its fence. */
 +   bool failed;
-+};
+ };
  
--/* A retired allocation stays resident on the host until its fence signals, so
-- * the wait list is a memory budget as much as a count. Both bounds are small
-- * enough that a guest churning coherent buffers cannot inflate the process.
-- */
+-static struct list_head vrend_retired_shm_list;
+-static bool vrend_retired_shm_ready;
+-static unsigned vrend_retired_shm_count;
+-static size_t vrend_retired_shm_bytes;
 +static struct list_head vrend_retired_open;
 +static struct list_head vrend_retire_sweeps;
 +static bool vrend_retired_ready;
@@ -241,8 +237,13 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +static size_t vrend_retired_bytes;
 +/* The sweep the GL contexts are adding their fences to. */
 +static struct vrend_retire_sweep *vrend_retire_sweep_building;
-+
+ 
+-/* A retired allocation stays resident on the host until its fence signals, so
+- * the wait list is a memory budget as much as a count. Both bounds are small
+- * enough that a guest churning coherent buffers cannot inflate the process.
+- */
 +static void vrend_for_each_gl_context(void (*fn)(void));
++static bool vrend_for_each_gl_context_until(void (*fn)(void), uint64_t deadline_ns);
 +
 +/* The bound on what waits: both small enough that a guest churning coherent
 + * buffers cannot inflate the process while one context is stuck. */
@@ -263,7 +264,8 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +}
 +
 +static void vrend_retired_free_mem(struct vrend_retired_mem *mem)
-+{
+ {
+-   if (!vrend_retired_shm_ready)
 +   if (mem->shm)
 +      virgl_host_shm_free(mem->shm);
 +   else
@@ -290,8 +292,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +/* Free everything that is retired, without waiting: the caller has seen every
 + * GL context idle. */
 +static void vrend_retire_free_all(void)
- {
--   if (!vrend_retired_shm_ready)
++{
 +   if (!vrend_retired_ready)
        return;
  
@@ -331,10 +332,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +/* Wait for every GL context to finish what it has, and release everything
 + * that is retired. Only where every context is going away. */
 +static void vrend_retire_drain_all(void)
- {
--   if (!vrend_retired_shm_ready) {
--      list_inithead(&vrend_retired_shm_list);
--      vrend_retired_shm_ready = true;
++{
 +   if (!vrend_retired_ready)
 +      return;
 +
@@ -345,7 +343,10 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +/* Run for each GL context, with it current: a fence behind what it has queued,
 + * flushed so that the fence signals without a later command. */
 +static void vrend_retire_sweep_add_sync(void)
-+{
+ {
+-   if (!vrend_retired_shm_ready) {
+-      list_inithead(&vrend_retired_shm_list);
+-      vrend_retired_shm_ready = true;
 +   struct vrend_retire_sweep *sweep = vrend_retire_sweep_building;
 +   GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +   GLsync *grown = sync ? realloc(sweep->sync, (sweep->count + 1) * sizeof(sync))
@@ -391,9 +392,14 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +         glDeleteSync(sweep->sync[i]);
 +      free(sweep->sync);
 +      free(sweep);
-+      return;
-+   }
-+
+       return;
+    }
+ 
+-   entry->shm = shm;
+-   entry->fence = fence;
+-   list_addtail(&entry->head, &vrend_retired_shm_list);
+-   vrend_retired_shm_count++;
+-   vrend_retired_shm_bytes += shm->size;
 +   list_for_each_entry_safe(struct vrend_retired_mem, mem,
 +                            &vrend_retired_open, head) {
 +      list_del(&mem->head);
@@ -401,14 +407,21 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +   }
 +   list_addtail(&sweep->head, &vrend_retire_sweeps);
 +}
-+
+ 
+-   /* A guest that churns coherent buffers must not accumulate host mappings
+-    * faster than the fences retire them.
+-    */
+-   if (vrend_retired_shm_count > VREND_RETIRED_SHM_MAX_COUNT ||
+-       vrend_retired_shm_bytes > VREND_RETIRED_SHM_MAX_BYTES) {
+-      glFinish();
+-      vrend_drain_retired_shm(true);
 +/* Release every allocation whose sweep has signalled. Never waits, and never
 + * leaves the GL context that is current, which a resource that is being
 + * destroyed relies on. */
 +static void vrend_retire_poll_sweeps(void)
 +{
 +   if (!vrend_retired_ready)
-       return;
++      return;
 +
 +   list_for_each_entry_safe(struct vrend_retire_sweep, sweep,
 +                            &vrend_retire_sweeps, head) {
@@ -424,27 +437,15 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +      if (!left)
 +         vrend_retire_sweep_free(sweep);
     }
-+}
+ }
  
--   entry->shm = shm;
--   entry->fence = fence;
--   list_addtail(&entry->head, &vrend_retired_shm_list);
--   vrend_retired_shm_count++;
--   vrend_retired_shm_bytes += shm->size;
 +/* Release what has signalled, and cover the allocations that no sweep covers
 + * yet. Called where the renderer polls, between commands; never waits. */
 +static void vrend_retire_poll(void)
 +{
 +   if (!vrend_retired_ready)
 +      return;
- 
--   /* A guest that churns coherent buffers must not accumulate host mappings
--    * faster than the fences retire them.
--    */
--   if (vrend_retired_shm_count > VREND_RETIRED_SHM_MAX_COUNT ||
--       vrend_retired_shm_bytes > VREND_RETIRED_SHM_MAX_BYTES) {
--      glFinish();
--      vrend_drain_retired_shm(true);
++
 +   vrend_retire_poll_sweeps();
 +   vrend_retire_begin_sweep();
 +}
@@ -473,7 +474,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +      virgl_error("%s: no record for %zu retired bytes; leaving them mapped\n",
 +                  __func__, shm ? (size_t)shm->size : size);
 +      return;
-    }
++   }
 +
 +   mem->shm = shm;
 +   mem->map = map;
@@ -498,25 +499,32 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +/* A fence behind each GL context's queue, polled until every one has signalled
 + * or `timeout_ms` has passed: what each context had queued has been submitted
 + * and has completed. Returns 0 when all of them did, ETIMEDOUT when one had
-+ * not by then. The fences are polled, never waited for inside GL: a timed wait
-+ * on a fence the caller did not defer first drains the queue of the context
-+ * that is current, and the context that is busy is often that one. Nothing is
-+ * queued behind the fences after they signal, so the host's GPU is idle for as
-+ * long as the caller submits nothing. */
++ * not by then, or when the time ended before every context had its fence. The
++ * fences are polled, never waited for inside GL: a timed wait on a fence the
++ * caller did not defer first drains the queue of the context that is current,
++ * and the context that is busy is often that one. The one wait that remains is
++ * the flush a switch away from a context makes: into a full queue it waits for
++ * the driver thread to run its oldest batch (as every context switch and every
++ * fence poll of the renderer does), so the time can be overrun by that one
++ * switch and by nothing after it. Nothing is queued behind the fences after
++ * they signal, so the host's GPU is idle for as long as the caller submits
++ * nothing. */
 +int vrend_renderer_quiesce(unsigned timeout_ms)
 +{
 +   struct vrend_retire_sweep sweep = {0};
 +   int ret = 0;
 +
-+   list_inithead(&sweep.mem);
-+   vrend_retire_sweep_building = &sweep;
-+   vrend_for_each_gl_context(vrend_retire_sweep_add_sync);
-+   vrend_retire_sweep_building = NULL;
-+   if (sweep.failed)
-+      ret = ETIMEDOUT;
-+
 +   const uint64_t deadline =
 +      vrend_monotonic_ns() + (uint64_t)timeout_ms * 1000000ull;
++
++   list_inithead(&sweep.mem);
++   vrend_retire_sweep_building = &sweep;
++   const bool walked =
++      vrend_for_each_gl_context_until(vrend_retire_sweep_add_sync, deadline);
++   vrend_retire_sweep_building = NULL;
++   if (sweep.failed || !walked)
++      ret = ETIMEDOUT;
++
 +   while (!ret && sweep.count) {
 +      unsigned left = 0;
 +      for (unsigned i = 0; i < sweep.count; i++) {
@@ -548,10 +556,12 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
 +   else
 +      vrend_retire_poll_sweeps();
 +   return ret;
- }
- 
++}
++
  void
-@@ -8521,12 +8771,9 @@ vrend_renderer_fini(void)
+ vrend_renderer_fini(void)
+ {
+@@ -8521,12 +8779,9 @@ vrend_renderer_fini(void)
     vrend_video_fini();
  #endif
  
@@ -566,7 +576,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
  
     vrend_state.current_ctx = NULL;
     vrend_state.current_hw_ctx = NULL;
-@@ -9162,8 +9409,9 @@ static int check_resource_valid(const struct vrend_renderer_resource_create_args
+@@ -9162,8 +9417,9 @@ static int check_resource_valid(const struct vrend_renderer_resource_create_args
   * memory the GPU reads. GL_AMD_pinned_memory is the only GL entry point that
   * takes host pages the caller allocated; a driver that implements it over
   * Vulkan external host memory (Zink does) keeps the mapping coherent on a
@@ -578,7 +588,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
   */
  static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
                                                 uint32_t width)
-@@ -9171,7 +9419,8 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
+@@ -9171,7 +9427,8 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
     if (!has_feature(feat_amd_pinned_memory) || vrend_state.use_external_blob)
        return false;
  
@@ -588,7 +598,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
  
     struct virgl_host_shm *shm = virgl_host_shm_alloc(width, 0);
     if (!shm)
-@@ -10293,6 +10542,9 @@ static void *vrend_resource_alias_shm(struct vrend_resource *gr,
+@@ -10293,6 +10550,9 @@ static void *vrend_resource_alias_shm(struct vrend_resource *gr,
     if (!virgl_egl_supports_host_pointer_image(egl))
        return NULL;
  
@@ -598,7 +608,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
     const uint32_t fourcc = vrend_shm_import_fourcc(format);
     if (!fourcc)
        return NULL;
-@@ -10554,6 +10806,10 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10554,6 +10814,10 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
           vrend_resource_reference(&res->packed_yuv->plane[i], NULL);
        FREE(res->packed_yuv);
     }
@@ -609,7 +619,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
     if (res->shm_import_pbo)
        glDeleteBuffers(1, &res->shm_import_pbo);
  #ifdef ENABLE_METAL
-@@ -10562,12 +10818,15 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10562,12 +10826,15 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
  #endif
     if (res->shm_export_dirty)
        list_del(&res->shm_export_head);
@@ -630,7 +640,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
  #ifdef ENABLE_METAL
     if (res->native_import_buffer)
        virgl_metal_release_object(res->native_import_buffer);
-@@ -10594,8 +10853,15 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10594,8 +10861,15 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
        glDeleteMemoryObjectsEXT(1, &res->memobj);
     }
  
@@ -648,7 +658,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
  
  #ifdef ENABLE_GBM
     if (res->egl_image) {
-@@ -13549,6 +13815,8 @@ void vrend_renderer_check_fences(void)
+@@ -13549,6 +13823,8 @@ void vrend_renderer_check_fences(void)
  
     if (queries)
        vrend_renderer_check_queries();
@@ -657,7 +667,53 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
  }
  
  static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
-@@ -13823,7 +14091,7 @@ static bool vrend_reclaim_host_memory(void)
+@@ -13756,10 +14032,16 @@ static uint64_t vrend_monotonic_ns(void)
+ 
+ /* Runs `fn` once for each GL context of every vrend context, with that GL
+  * context current, and leaves current what was current when it was called.
+- * A context in error has no GL context to use and is skipped. */
+-static void vrend_for_each_gl_context(void (*fn)(void))
++ * A context in error has no GL context to use and is skipped. With a
++ * `deadline_ns` (CLOCK_MONOTONIC) it starts no visit once that has passed and
++ * returns false: leaving a GL context flushes it, and a flush into a context's
++ * full queue waits for its driver thread to make room, as every switch does,
++ * so the time is looked at before each one and the walk never goes on after
++ * it. */
++static bool vrend_for_each_gl_context_until(void (*fn)(void), uint64_t deadline_ns)
+ {
+    struct vrend_context *current = vrend_state.current_ctx;
++   bool complete = true;
+ 
+    list_for_each_entry(struct vrend_context, ctx, &vrend_state.contexts, all_head) {
+       if (!ctx->sub || (ctx->ctx_id != 0 && ctx->in_error))
+@@ -13767,14 +14049,26 @@ static void vrend_for_each_gl_context(void (*fn)(void))
+ 
+       struct vrend_sub_context *selected = ctx->sub;
+       list_for_each_entry(struct vrend_sub_context, sub, &ctx->sub_ctxs, head) {
++         if (deadline_ns && vrend_monotonic_ns() >= deadline_ns) {
++            complete = false;
++            break;
++         }
+          if (vrend_hw_switch_context_with_sub(ctx, sub->sub_ctx_id))
+             fn();
+       }
+       vrend_hw_switch_context_with_sub(ctx, selected->sub_ctx_id);
++      if (!complete)
++         break;
+    }
+ 
+    if (!vrend_hw_switch_context(current ? current : vrend_state.ctx0, true))
+       vrend_hw_switch_context(vrend_state.ctx0, true);
++   return complete;
++}
++
++static void vrend_for_each_gl_context(void (*fn)(void))
++{
++   (void)vrend_for_each_gl_context_until(fn, 0);
+ }
+ 
+ static void vrend_reclaim_flush(void)
+@@ -13823,7 +14117,7 @@ static bool vrend_reclaim_host_memory(void)
     vrend_for_each_gl_context(vrend_reclaim_flush);
     vrend_for_each_gl_context(vrend_reclaim_finish);
     vrend_for_each_gl_context(vrend_reclaim_trim);
@@ -666,7 +722,7 @@ index 7a423277862d6e87ef997681b116f596bdeee71f..dad2bced3b562075414f90dfa8540f92
  #ifdef HAVE_EPOXY_EGL_H
     virgl_egl_release_cached_memory(egl);
  #endif
-@@ -15627,6 +15895,11 @@ void vrend_renderer_reset(void)
+@@ -15627,6 +15921,11 @@ void vrend_renderer_reset(void)
     vrend_free_fences();
     vrend_blitter_fini();
  

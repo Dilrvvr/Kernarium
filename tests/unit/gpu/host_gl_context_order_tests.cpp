@@ -206,28 +206,36 @@ public:
 
     /* Draws the source into the target with a fragment shader that has never
      * run, and returns the fence of the context's work. A draw of a later
-     * `shaderOffset` has a shader of its own to compile. Without `check` the
-     * test does not look at the fence, which leaves the drawing context the
-     * renderer's current one, as a guest's draw does. */
-    [[nodiscard]] std::uint64_t draw(bool check = true, unsigned shaderOffset = 0)
+     * `shaderOffset` has a shader of its own to compile; `draws` of them go in
+     * one command buffer, so that they take one batch of the context's queue
+     * and not one each. Without `check` the test does not look at the fence,
+     * which leaves the drawing context the renderer's current one, as a
+     * guest's draw does. */
+    [[nodiscard]] std::uint64_t draw(bool check = true, unsigned shaderOffset = 0,
+        unsigned draws = 1)
     {
         const auto view =
             drawer_.createView(base() + 0, virglFormatR8g8b8a8Unorm, 0);
-        const auto shader = drawer_.newHandle();
         const auto surface = drawer_.newHandle();
         Commands commands;
-        commands.addShader(shader, shaderFragment, freshFragment(seed_ + shaderOffset));
-        commands.add(commandBindShader, 0, {shader, shaderFragment});
-        commands.add(commandCreateObject, objectSurface,
-            {surface, target(), virglFormatR8g8b8a8Unorm, 0, 0});
-        commands.add(commandSetFramebufferState, 0, {1, 0, surface});
-        const float half = static_cast<float>(size) / 2.0F;
-        commands.add(commandSetViewportState, 0,
-            {0, bits(half), bits(half), bits(0.5F), bits(half), bits(half),
-                bits(0.5F)});
-        commands.add(commandSetSamplerViews, 0, {shaderFragment, 0, view});
-        commands.add(commandDrawVbo, 0,
-            {0, 4, primitiveTriangleStrip, 0, 1, 0, 0, 0, 0, 0, 3, 0});
+        for (unsigned index = 0; index < draws; ++index) {
+            const auto shader = drawer_.newHandle();
+            commands.addShader(shader, shaderFragment,
+                freshFragment(seed_ + shaderOffset + 100U * index));
+            commands.add(commandBindShader, 0, {shader, shaderFragment});
+            if (index == 0) {
+                commands.add(commandCreateObject, objectSurface,
+                    {surface, target(), virglFormatR8g8b8a8Unorm, 0, 0});
+                commands.add(commandSetFramebufferState, 0, {1, 0, surface});
+                const float half = static_cast<float>(size) / 2.0F;
+                commands.add(commandSetViewportState, 0,
+                    {0, bits(half), bits(half), bits(0.5F), bits(half),
+                        bits(half), bits(0.5F)});
+                commands.add(commandSetSamplerViews, 0, {shaderFragment, 0, view});
+            }
+            commands.add(commandDrawVbo, 0,
+                {0, 4, primitiveTriangleStrip, 0, 1, 0, 0, 0, 0, 0, 3, 0});
+        }
         require(commands.submit(env_.renderer, context_) == 0,
             "the writer's draw failed");
         const auto cookie = asyncFence(env_, context_);
@@ -700,20 +708,22 @@ void writerDestroyed(Env& env)
 
 /* The time a hold gives the renderer to settle is the most it waits, also
  * when the context with the work is the one that is current: the writer's
- * draws are three compiles, a timed wait on it would last for all of them,
- * and a quiesce of 50 ms is back in about that, with the work still there and
- * the renderer's promise that nothing it holds is freed early. Once the work
+ * draws are three compiles in one batch, a timed wait on its fence would last
+ * for all of them, and a quiesce of 50 ms is back in about that, with the work
+ * still there and the renderer's promise that nothing it holds is freed
+ * early. A quiesce whose time is over has put a fence nowhere. Once the work
  * is done a quiesce succeeds.
- * Mutant: the quiesce waits for the current context's fence with the
- * driver's own timed wait. */
+ * (One batch: leaving a context flushes it, and a flush into a queue with no
+ * batch left waits for the driver thread, which every switch of the renderer
+ * does; the case is about the quiesce's own waiting.)
+ * Mutants: the quiesce waits for the current context's fence with the
+ * driver's own timed wait, or walks the contexts after its time. */
 void quiesceEndsAtItsTime(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     using Clock = std::chrono::steady_clock;
     const auto began = Clock::now();
-    std::uint64_t last = 0;
-    for (unsigned draw = 0; draw < 3; ++draw)
-        last = scene.draw(false, 100U * draw);
+    const std::uint64_t last = scene.draw(false, 0, 3);
     const auto asked = Clock::now();
     const int result = env.renderer.quiesce(std::chrono::milliseconds {50});
     const auto took = Clock::now() - asked;
@@ -725,6 +735,8 @@ void quiesceEndsAtItsTime(Env& env)
         "a quiesce of work that was still compiling did not say it timed out");
     require(took < std::chrono::milliseconds {200} && took * 2 < total,
         "a quiesce ran on after its time while the current context compiled");
+    require(env.renderer.quiesce(std::chrono::milliseconds {0}) == ETIMEDOUT,
+        "a quiesce with no time left did not say so");
     require(env.renderer.quiesce(std::chrono::milliseconds {5000}) == 0,
         "a quiesce of work that had finished did not succeed");
 }
