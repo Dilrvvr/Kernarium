@@ -2618,6 +2618,47 @@ class SessionLauncher(unittest.TestCase):
             self.assertEqual(self.environments[0], dict(os.environ))
         self.assertEqual(list(self.system_state.iterdir()), [])
 
+    def zone_database(self) -> Path:
+        zones = self.directory / "zoneinfo"
+        for name in ("Europe/Berlin", "Pacific/Pago_Pago"):
+            write(zones / name, "TZif2" + "\0" * 40)
+        self.enterContext(mock.patch.object(session_launcher, "ZONEINFO", zones))
+        return zones
+
+    def test_the_zone_a_person_chose_is_named_to_the_client_at_every_start(self) -> None:
+        zones = self.zone_database()
+        self.signed_in()
+        kernarium_system.store_zone("Europe/Berlin", self.system_state, zones)
+        self.runs = [
+            {
+                "visible_after": 1,
+                "code": 42,
+                "polls": 3,
+                "on_poll": {
+                    1: lambda: kernarium_system.store_zone(
+                        "Pacific/Pago_Pago", self.system_state, zones
+                    )
+                },
+            },
+            {"visible_after": 1},
+        ]
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [environment["TZ"] for environment in self.environments],
+            ["Europe/Berlin", "Pacific/Pago_Pago"],
+        )
+
+    def test_a_zone_that_is_no_zone_of_the_system_is_not_named_to_the_client(self) -> None:
+        self.zone_database()
+        self.signed_in()
+        write(self.system_state / "timezone", "../../etc/hosts\n")
+        self.runs = [{"visible_after": 1}]
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TZ", None)
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertNotIn("TZ", self.environments[0])
+
     def test_a_language_that_cannot_be_kept_does_not_stop_the_client(self) -> None:
         self.signed_in()
         self.choose("french")

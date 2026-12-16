@@ -60,6 +60,7 @@ LOGIN_USERS = ".local/share/Steam/config/loginusers.vdf"
 CLIENT_REGISTRY = ".steam/registry.vdf"
 # Where the language the person chose is kept for the next boot.
 SYSTEM_STATE = system.STATE
+ZONEINFO = system.ZONEINFO
 SUPERVISOR_PID = "supervisor.pid"
 SUPERVISOR_LOCK = "supervisor.lock"
 UPDATE_PHASES = {"download", "extract", "install"}
@@ -691,12 +692,17 @@ def launch_options(home: Path, vaapi: bool) -> list[str]:
 
 
 def session_environment(home: Path) -> dict[str, str]:
-    """The environment of the client: this one, with the locale of the language the person chose.
+    """The environment of the client: this one, with the locale of the language and the zone the person chose.
 
-    The choice is the client's own, kept in its registry file. The language page changes the interface at
-    once; the system's locale follows at the client's next start, and, kept on the data disk, at the next boot.
+    The language is the client's own choice, kept in its registry file. The language page changes the interface
+    at once; the system's locale follows at the client's next start, and, kept on the data disk, at the next boot.
+    The zone is named: the client's web engine finds the zone of a link outside the zone database by comparing
+    files, and for some zones that finds another one (Samoa showed a clock two hours off).
     """
     environment = dict(os.environ)
+    zone = system.stored_zone(SYSTEM_STATE, ZONEINFO)
+    if zone is not None:
+        environment["TZ"] = zone
     language = system.registry_language(home / CLIENT_REGISTRY)
     if language is not None:
         locale = system.locale_for(language)
