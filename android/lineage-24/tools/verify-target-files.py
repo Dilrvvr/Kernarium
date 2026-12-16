@@ -6342,11 +6342,13 @@ def check_speech_app(
             fail(f"{SPEECH_APK}: unexpected {path[-1]} element")
     if speech_profile:
         activities = speech_activities(nodes)
-        classes = [manifest_component_class(SPEECH_PACKAGE, own.get("name")) for own, _ in activities]
+        classes = [
+            manifest_component_class(SPEECH_PACKAGE, own.get("name")) for own, _ in activities
+        ]
         wanted = {SPEECH_PAGE, *SPEECH_ANSWERS}
         if len(classes) != len(wanted) or set(classes) != wanted:
             fail(f"{SPEECH_APK}: expected the engine's activities {', '.join(sorted(wanted))}")
-        for (own, below), name in zip(activities, classes):
+        for (own, below), name in zip(activities, classes, strict=True):
             if name == SPEECH_PAGE:
                 check_speech_page(package, below, own, metadata["resource"])
             else:
