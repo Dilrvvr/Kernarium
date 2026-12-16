@@ -101,8 +101,11 @@ private final class Gate: @unchecked Sendable {
     }
 }
 
+/// A channel for the tests. Its deadline is far past anything a test waits for, except in the tests that are
+/// about the deadline, which give their own: a test of something else must not depend on the clock, which a
+/// process that is starved can run past.
 @MainActor
-private func channel(_ android: FakeAndroid, events: Events? = nil, deadline: Duration = KeyBarVolume.deadline)
+private func channel(_ android: FakeAndroid, events: Events? = nil, deadline: Duration = .seconds(120))
     -> KeyBarVolume
 {
     let volume = KeyBarVolume(deadline: deadline) { command, _ in try await android.run(command) }
@@ -119,8 +122,10 @@ private final class Events {
 /// while the test waits. (Not named `eventually`: the module's blocking helper of that name would be picked
 /// for a closure that has no `await`, and would hold the main actor.)
 private func volumeSettles(_ condition: @escaping @MainActor @Sendable () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(10)
-    while ContinuousClock.now < deadline {
+    // The wait is a count of polls, about ten seconds of them, and not a time: in the whole run of the
+    // module's tests the process can be starved for longer than that, and a wait that counts the clock
+    // would give up on a channel that has not been given a turn.
+    for _ in 0..<2000 {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(5))
     }
