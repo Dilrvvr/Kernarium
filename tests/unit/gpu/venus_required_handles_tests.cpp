@@ -70,7 +70,7 @@ enum Id : std::uint64_t {
     imageId = 10, bufferId = 20, memoryId = 30, imageMemoryId = 31,
     poolId = 40, commandBufferId = 41, moduleId = 50, layoutId = 51,
     pipelineId = 60, otherPipelineId = 61,
-    otherImageId = 11, otherImageMemoryId = 32,
+    otherImageId = 11, otherImageMemoryId = 32, probeImageId = 90,
 };
 constexpr std::uint32_t extent = 16;
 constexpr std::uint64_t memorySize = 64 * 1024;
@@ -156,15 +156,46 @@ void encodeImage(Stream& s, std::uint64_t id, VkFormat format = VK_FORMAT_R8G8B8
     s.ptr(true); s.u64(id);
 }
 
+// The memory type of every memory the rows allocate. The host's layout decides
+// which index is the device-local type that the host reads and writes with the
+// CPU for a host image copy, and a row learns it before it runs
+// (learnMemoryType), as a guest does from the memory type bits of an image.
+std::uint32_t memoryTypeIndex = 0;
+
 void encodeMemory(Stream& s, std::uint64_t id)
 {
     s.command(allocateMemory);
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO); s.u64(0);
-    s.u64(memorySize); s.u32(0);
+    s.u64(memorySize); s.u32(memoryTypeIndex);
     s.ptr(false);
     s.ptr(true); s.u64(id);
+}
+
+// The lowest memory type a host copy image may be bound to, from the memory
+// type bits the renderer answers for an image of its usage.
+void learnMemoryType(Session& session)
+{
+    Stream s;
+    encodeImage(s, probeImageId, VK_FORMAT_R8G8B8A8_UNORM, 1,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_HOST_TRANSFER_BIT);
+    s.command(getImageMemoryRequirements, true);
+    s.u64(deviceId); s.u64(probeImageId); s.ptr(true);
+    const Answer answer = session.ask(s);
+    require(answer.submitted && answer.command == static_cast<std::int32_t>(getImageMemoryRequirements),
+        "the memory type bits were not answered");
+    // The reply: the command, the pointer, then the size, the alignment and
+    // the memory type bits of the requirements.
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, session.replyData() + 28, sizeof(bits));
+    require(bits != 0, "a host copy image has no memory type");
+    memoryTypeIndex = static_cast<std::uint32_t>(__builtin_ctz(bits));
+
+    Stream destroy;
+    destroy.command(destroyImage);
+    destroy.u64(deviceId); destroy.u64(probeImageId); destroy.ptr(false);
+    require(session.send(destroy), "the image of the memory type probe was refused");
 }
 
 void encodePool(Stream& s, std::uint64_t pool)
@@ -720,7 +751,7 @@ constexpr const char* aspectLine = "is not one aspect of the image";
 constexpr const char* outsideLine = "lies outside the image's extent";
 constexpr const char* reachLine = "past what its";
 
-const std::vector<Row>& rows()
+const std::vector<Row>& declaredRows()
 {
     static const std::vector<Row> all = {
         // The memory requirements and the binds of buffers and images.
@@ -1076,6 +1107,22 @@ const std::vector<Row>& rows()
         noInfoServedRow("copy-memory-to-image-with-no-info-is-served", cmdCopyMemoryToImage),
         noInfoServedRow("copy-image-to-memory-with-no-info-is-served", cmdCopyImageToMemory),
     };
+    return all;
+}
+
+// Every row learns its memory type first.
+const std::vector<Row>& rows()
+{
+    static const std::vector<Row> all = [] {
+        std::vector<Row> table = declaredRows();
+        for (Row& row : table) {
+            row.run = [run = std::move(row.run)](Session& session) {
+                learnMemoryType(session);
+                run(session);
+            };
+        }
+        return table;
+    }();
     return all;
 }
 
