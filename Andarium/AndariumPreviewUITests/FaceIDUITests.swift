@@ -150,7 +150,15 @@ final class FaceIDUITests: XCTestCase {
         XCTAssertTrue(banner.waitForExistence(timeout: 20), "no control when Android asks")
         let keys = element(app, "side-keys")
         XCTAssertTrue(keys.exists, "no side keys")
-        XCTAssertFalse(banner.frame.intersects(keys.frame), "the control lies under the side keys")
+        // The card's own pieces: its accessibility container is as large as the layer it is turned in.
+        let pieces = banner.buttons.allElementsBoundByIndex + banner.staticTexts.allElementsBoundByIndex
+        XCTAssertGreaterThanOrEqual(pieces.count, 3, "the control has no words or buttons to measure")
+        for piece in pieces {
+            XCTAssertFalse(piece.frame.isEmpty, "\(piece.identifier) \(piece.label) has no frame")
+            XCTAssertFalse(
+                piece.frame.intersects(keys.frame),
+                "\(piece.identifier) \(piece.label) at \(piece.frame) lies under the side keys at \(keys.frame)")
+        }
         XCTAssertTrue(keys.isHittable, "the side keys cannot be tapped")
         // A turned button reports no hit point to the test, so a tap says it takes one: the answer takes the
         // control away.
