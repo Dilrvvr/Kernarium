@@ -24,9 +24,12 @@ that declares neither mode is translated exactly as before.
 The operations the specification names are covered too: derivatives
 (a lane difference of the quad), float atomic add (a compare-exchange
 loop over the helper), frexp and ldexp (NIR passes, one rounding),
-the negated arm of FaceForward and the operand of group minimum,
-maximum and scans in flush mode, and the reference value of a shadow
-lookup, which the sampler compares unflushed.
+the operand of group minimum, maximum and scans in flush mode, and the
+reference value of a shadow lookup, which the sampler compares
+unflushed. FaceForward returns N as it is, so the SPIR-V translation
+canonicalizes N where the shader flushes denormals for its type, as the
+negated N is; a shader that does not flush gets the NIR it had. OpSelect
+keeps its operands as they are.
 
 The device reports denormBehaviorIndependence 32_BIT_ONLY and both
 float32 denormal properties. A new test runs every operation in both
@@ -35,32 +38,331 @@ are held to the error bounds Vulkan gives them, and the text of the
 flush-mode min, max, pow, lrp and shadow lookups is checked for the
 flushes the hardware would hide. In flush mode a result that rounds up
 to the smallest normal number still comes back as zero from the
-hardware's arithmetic.
+hardware's arithmetic, and so does exp2 or pow of an exact 2^-126 on a
+part that returns it a few ulps low, which the bounds allow: Vulkan
+lets exp2(-126) be off by 255 ulp. A SPIR-V translation test checks the
+canonicalization of FaceForward and that OpSelect has none.
 
-The exp2 helper computes every result under 2^-125 from the exp2 of
-the argument plus 24. M1 returns a few ulps under an exact power of two
-and flushes a result under the smallest normal number, so exp2(-126)
-and the pow that needs it came back as zero.
+The preserve exp2 helper computes every result under 2^-125 from the
+exp2 of the argument plus 24. M1 returns a few ulps under an exact power
+of two and flushes a result under the smallest normal number, so
+exp2(-126) and the pow that needs it came back as zero.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
+ src/compiler/spirv/meson.build                |    1 +
+ src/compiler/spirv/tests/glsl450.cpp          |  248 +++
+ src/compiler/spirv/vtn_glsl450.c              |   11 +-
  src/kosmickrisp/compiler/meson.build          |   30 +-
  src/kosmickrisp/compiler/msl_fp32_denorm.c    |  225 +++
- src/kosmickrisp/compiler/msl_fp32_denorm.msl  |  591 +++++++
+ src/kosmickrisp/compiler/msl_fp32_denorm.msl  |  594 ++++++
  .../compiler/msl_fp32_denorm_gen.py           |   43 +
- .../compiler/msl_nir_lower_fp32_denorm.c      |  259 +++
+ .../compiler/msl_nir_lower_fp32_denorm.c      |  223 +++
  .../compiler/msl_nir_lower_subgroups.c        |   33 +
- src/kosmickrisp/compiler/msl_private.h        |   83 +
- src/kosmickrisp/compiler/nir_to_msl.c         |  101 +-
- .../compiler/tests/test_fp32_denorms.m        | 1565 +++++++++++++++++
+ src/kosmickrisp/compiler/msl_private.h        |   82 +
+ src/kosmickrisp/compiler/nir_to_msl.c         |  100 +-
+ .../compiler/tests/test_fp32_denorms.m        | 1760 +++++++++++++++++
  src/kosmickrisp/vulkan/kk_physical_device.c   |    7 +-
- 10 files changed, 2925 insertions(+), 12 deletions(-)
+ 13 files changed, 3343 insertions(+), 14 deletions(-)
+ create mode 100644 src/compiler/spirv/tests/glsl450.cpp
  create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm.c
  create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm.msl
  create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm_gen.py
  create mode 100644 src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c
  create mode 100644 src/kosmickrisp/compiler/tests/test_fp32_denorms.m
 
+diff --git a/src/compiler/spirv/meson.build b/src/compiler/spirv/meson.build
+index fd706bb1ba9a1ba0b0ac068e393283a742539905..3776b7c6a59c9484beef4555c37368c35f6eadbd 100644
+--- a/src/compiler/spirv/meson.build
++++ b/src/compiler/spirv/meson.build
+@@ -115,6 +115,7 @@ if with_tests and not with_nir_headers_only
+         'tests/avail_vis.cpp',
+         'tests/volatile.cpp',
+         'tests/cmat.cpp',
++        'tests/glsl450.cpp',
+         'tests/control_flow_tests.cpp',
+         'tests/non_semantic.cpp',
+         'tests/workarounds.cpp',
+diff --git a/src/compiler/spirv/tests/glsl450.cpp b/src/compiler/spirv/tests/glsl450.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..93f0b525faf300d7267f04206a5d02212d9bd23e
+--- /dev/null
++++ b/src/compiler/spirv/tests/glsl450.cpp
+@@ -0,0 +1,248 @@
++/* SPDX-License-Identifier: MIT */
++
++/* FaceForward and OpSelect of a shader that flushes denormals: the N that
++ * FaceForward returns is flushed as the negated N is, and a select between a
++ * value and its negation returns the value as it is. */
++
++#include "helpers.h"
++#include "compiler/nir/nir_builder.h"
++
++class Glsl450 : public spirv_test {
++protected:
++   Glsl450()
++   {
++      spirv_caps.DenormFlushToZero = true;
++      spirv_caps.DenormPreserve = true;
++   }
++
++   nir_alu_instr *find_alu(nir_op op)
++   {
++      nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type == nir_instr_type_alu &&
++                nir_instr_as_alu(instr)->op == op)
++               return nir_instr_as_alu(instr);
++         }
++      }
++      return NULL;
++   }
++
++   /* The instruction that makes an operand of an instruction, or NULL. */
++   nir_alu_instr *operand(nir_alu_instr *alu, unsigned index)
++   {
++      nir_def *def = alu->src[index].src.ssa;
++      return nir_def_is_alu(def) ? nir_def_as_alu(def) : NULL;
++   }
++};
++
++/*
++ * A compute shader that reads N, I and NRef from a buffer and writes
++ * FaceForward(N, I, NRef) to it, with DenormFlushToZero 32, with
++ * DenormPreserve 32 and with neither.
++ *
++ *              OpCapability Shader
++ *              OpCapability DenormFlushToZero
++ *              OpExtension "SPV_KHR_float_controls"
++ *         %1 = OpExtInstImport "GLSL.std.450"
++ *              OpMemoryModel Logical GLSL450
++ *              OpEntryPoint GLCompute %main "main"
++ *              OpExecutionMode %main LocalSize 1 1 1
++ *              OpExecutionMode %main DenormFlushToZero 32
++ *              OpDecorate %data BufferBlock
++ *              OpMemberDecorate %data 0..3 Offset 0, 4, 8, 12
++ *              OpDecorate %ssbo Binding 0
++ *              OpDecorate %ssbo DescriptorSet 0
++ *       %main = OpFunction %void None %fn
++ *        %26 = OpExtInst %float %1 FaceForward %n %i %nref
++ *              OpStore %out %26
++ */
++static const uint32_t faceforward_flush[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x00020011, 0x00001171, 0x0007000a, 0x5f565053, 0x5f52484b,
++      0x616f6c66, 0x6f635f74, 0x6f72746e, 0x0000736c, 0x0006000b, 0x00000001,
++      0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000,
++      0x00000001, 0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
++      0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
++      0x00040010, 0x00000004, 0x0000116c, 0x00000020, 0x00030047, 0x00000007,
++      0x00000003, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000,
++      0x00050048, 0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048,
++      0x00000007, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007,
++      0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021,
++      0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013,
++      0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
++      0x00000020, 0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006,
++      0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b,
++      0x00000008, 0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020,
++      0x00000001, 0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b,
++      0x0000000a, 0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d,
++      0x00000001, 0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b,
++      0x0000000a, 0x0000000f, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
++      0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b,
++      0x00000014, 0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015,
++      0x00000014, 0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d,
++      0x0004003d, 0x00000006, 0x00000017, 0x00000016, 0x00050041, 0x0000000b,
++      0x00000018, 0x00000009, 0x0000000e, 0x0004003d, 0x00000006, 0x00000019,
++      0x00000018, 0x0008000c, 0x00000006, 0x0000001a, 0x00000001, 0x00000046,
++      0x00000015, 0x00000017, 0x00000019, 0x00050041, 0x0000000b, 0x0000001b,
++      0x00000009, 0x0000000f, 0x0003003e, 0x0000001b, 0x0000001a, 0x000100fd,
++      0x00010038,
++};
++
++static const uint32_t faceforward_default[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
++      0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0005000f, 0x00000005,
++      0x00000004, 0x6e69616d, 0x00000000, 0x00060010, 0x00000004, 0x00000011,
++      0x00000001, 0x00000001, 0x00000001, 0x00030047, 0x00000007, 0x00000003,
++      0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000, 0x00050048,
++      0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048, 0x00000007,
++      0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007, 0x00000003,
++      0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021, 0x00000000,
++      0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013, 0x00000002,
++      0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
++      0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006, 0x00000006,
++      0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b, 0x00000008,
++      0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020, 0x00000001,
++      0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b, 0x0000000a,
++      0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d, 0x00000001,
++      0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b, 0x0000000a,
++      0x0000000f, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
++      0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b, 0x00000014,
++      0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015, 0x00000014,
++      0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d, 0x0004003d,
++      0x00000006, 0x00000017, 0x00000016, 0x00050041, 0x0000000b, 0x00000018,
++      0x00000009, 0x0000000e, 0x0004003d, 0x00000006, 0x00000019, 0x00000018,
++      0x0008000c, 0x00000006, 0x0000001a, 0x00000001, 0x00000046, 0x00000015,
++      0x00000017, 0x00000019, 0x00050041, 0x0000000b, 0x0000001b, 0x00000009,
++      0x0000000f, 0x0003003e, 0x0000001b, 0x0000001a, 0x000100fd, 0x00010038,
++};
++
++/* The same with DenormPreserve 32. */
++static const uint32_t faceforward_preserve[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x00020011, 0x00001170, 0x0007000a, 0x5f565053, 0x5f52484b,
++      0x616f6c66, 0x6f635f74, 0x6f72746e, 0x0000736c, 0x0006000b, 0x00000001,
++      0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000,
++      0x00000001, 0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
++      0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
++      0x00040010, 0x00000004, 0x0000116b, 0x00000020, 0x00030047, 0x00000007,
++      0x00000003, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000,
++      0x00050048, 0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048,
++      0x00000007, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007,
++      0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021,
++      0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013,
++      0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
++      0x00000020, 0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006,
++      0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b,
++      0x00000008, 0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020,
++      0x00000001, 0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b,
++      0x0000000a, 0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d,
++      0x00000001, 0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b,
++      0x0000000a, 0x0000000f, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
++      0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b,
++      0x00000014, 0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015,
++      0x00000014, 0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d,
++      0x0004003d, 0x00000006, 0x00000017, 0x00000016, 0x00050041, 0x0000000b,
++      0x00000018, 0x00000009, 0x0000000e, 0x0004003d, 0x00000006, 0x00000019,
++      0x00000018, 0x0008000c, 0x00000006, 0x0000001a, 0x00000001, 0x00000046,
++      0x00000015, 0x00000017, 0x00000019, 0x00050041, 0x0000000b, 0x0000001b,
++      0x00000009, 0x0000000f, 0x0003003e, 0x0000001b, 0x0000001a, 0x000100fd,
++      0x00010038,
++};
++
++/* The same with OpSelect %float %c %n %neg, where %neg = OpFNegate %n and %c
++ * is OpFOrdLessThan %i 0.0, in a shader that flushes. */
++static const uint32_t select_flush[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x00020011, 0x00001171, 0x0007000a, 0x5f565053, 0x5f52484b,
++      0x616f6c66, 0x6f635f74, 0x6f72746e, 0x0000736c, 0x0006000b, 0x00000001,
++      0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000,
++      0x00000001, 0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
++      0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
++      0x00040010, 0x00000004, 0x0000116c, 0x00000020, 0x00030047, 0x00000007,
++      0x00000003, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000,
++      0x00050048, 0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048,
++      0x00000007, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007,
++      0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021,
++      0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013,
++      0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
++      0x00000020, 0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006,
++      0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b,
++      0x00000008, 0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020,
++      0x00000001, 0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b,
++      0x0000000a, 0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d,
++      0x00000001, 0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b,
++      0x0000000a, 0x0000000f, 0x00000003, 0x00020014, 0x00000010, 0x0004002b,
++      0x00000006, 0x00000011, 0x00000000, 0x00050036, 0x00000002, 0x00000004,
++      0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b,
++      0x00000014, 0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015,
++      0x00000014, 0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d,
++      0x0004003d, 0x00000006, 0x00000017, 0x00000016, 0x0004007f, 0x00000006,
++      0x0000001a, 0x00000015, 0x000500b8, 0x00000010, 0x0000001c, 0x00000017,
++      0x00000011, 0x000600a9, 0x00000006, 0x0000001d, 0x0000001c, 0x00000015,
++      0x0000001a, 0x00050041, 0x0000000b, 0x0000001b, 0x00000009, 0x0000000f,
++      0x0003003e, 0x0000001b, 0x0000001d, 0x000100fd, 0x00010038,
++};
++
++TEST_F(Glsl450, faceforward_flushes_n)
++{
++   get_nir(sizeof(faceforward_flush) / sizeof(faceforward_flush[0]),
++           faceforward_flush);
++   ASSERT_NE(shader, nullptr);
++   ASSERT_TRUE(shader->info.float_controls_execution_mode &
++               FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++
++   nir_alu_instr *select = find_alu(nir_op_bcsel);
++   ASSERT_NE(select, nullptr);
++   nir_alu_instr *positive = operand(select, 1);
++   nir_alu_instr *negative = operand(select, 2);
++   ASSERT_NE(positive, nullptr);
++   ASSERT_NE(negative, nullptr);
++   EXPECT_EQ(positive->op, nir_op_fcanonicalize);
++   EXPECT_EQ(negative->op, nir_op_fneg);
++}
++
++/* A shader that does not flush denormals gets the select it always had. */
++TEST_F(Glsl450, faceforward_without_flush_is_unchanged)
++{
++   const struct {
++      const uint32_t *words;
++      size_t count;
++   } shaders[] = {
++      {faceforward_default,
++       sizeof(faceforward_default) / sizeof(faceforward_default[0])},
++      {faceforward_preserve,
++       sizeof(faceforward_preserve) / sizeof(faceforward_preserve[0])},
++   };
++   for (const auto &module : shaders) {
++      ralloc_free(shader);
++      get_nir(module.count, module.words);
++      ASSERT_NE(shader, nullptr);
++      ASSERT_EQ(shader->info.float_controls_execution_mode &
++                   FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32,
++                0u);
++
++      EXPECT_EQ(find_alu(nir_op_fcanonicalize), nullptr);
++      nir_alu_instr *select = find_alu(nir_op_bcsel);
++      ASSERT_NE(select, nullptr);
++      EXPECT_EQ(operand(select, 1), nullptr);
++      nir_alu_instr *negative = operand(select, 2);
++      ASSERT_NE(negative, nullptr);
++      EXPECT_EQ(negative->op, nir_op_fneg);
++   }
++}
++
++/* OpSelect keeps the bits of its operands, so nothing is added to it. */
++TEST_F(Glsl450, select_keeps_its_operand)
++{
++   get_nir(sizeof(select_flush) / sizeof(select_flush[0]), select_flush);
++   ASSERT_NE(shader, nullptr);
++   ASSERT_TRUE(shader->info.float_controls_execution_mode &
++               FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++
++   EXPECT_EQ(find_alu(nir_op_fcanonicalize), nullptr);
++   nir_alu_instr *select = find_alu(nir_op_bcsel);
++   ASSERT_NE(select, nullptr);
++   EXPECT_EQ(operand(select, 1), nullptr);
++}
+diff --git a/src/compiler/spirv/vtn_glsl450.c b/src/compiler/spirv/vtn_glsl450.c
+index 80adcaf2f7868d47016bd7756b39865cddc244b7..3a4ec9c156feb8e8c9d59ca39591eec364911da9 100644
+--- a/src/compiler/spirv/vtn_glsl450.c
++++ b/src/compiler/spirv/vtn_glsl450.c
+@@ -396,12 +396,19 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
+       break;
+    }
+ 
+-   case GLSLstd450FaceForward:
++   case GLSLstd450FaceForward: {
++      /* The negated N is flushed with the mode of the shader and a plain
++       * copy of N is not, so a shader that flushes denormals flushes both. */
++      unsigned execution_mode = b->shader->info.float_controls_execution_mode;
++      nir_def *n = src[0];
++      if (nir_is_denorm_flush_to_zero(execution_mode, n->bit_size))
++         n = nir_fcanonicalize(nb, n);
+       dest->def =
+          nir_bcsel(nb, nir_flt(nb, nir_fdot(nb, src[2], src[1]),
+                                    NIR_IMM_FP(nb, 0.0)),
+-                       src[0], nir_fneg(nb, src[0]));
++                       n, nir_fneg(nb, src[0]));
+       break;
++   }
+ 
+    case GLSLstd450Reflect:
+       /* I - 2 * dot(N, I) * N */
 diff --git a/src/kosmickrisp/compiler/meson.build b/src/kosmickrisp/compiler/meson.build
 index 91cb3f9d61859968099a90ae42ca4001f9ed1d3b..39a6e75f1755a5b4a2c48b3d052d09b79e9dd23d 100644
 --- a/src/kosmickrisp/compiler/meson.build
@@ -348,10 +650,10 @@ index 0000000000000000000000000000000000000000..8c7cce17951f323dad073fdebb93d384
 +}
 diff --git a/src/kosmickrisp/compiler/msl_fp32_denorm.msl b/src/kosmickrisp/compiler/msl_fp32_denorm.msl
 new file mode 100644
-index 0000000000000000000000000000000000000000..41705ce0c8993464fdca98ecd4d6689744791e22
+index 0000000000000000000000000000000000000000..a8972adfbae9b7b6e82cf27d778c469b46831dbc
 --- /dev/null
 +++ b/src/kosmickrisp/compiler/msl_fp32_denorm.msl
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,594 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* Float32 helpers for shaders that declare a denormal execution mode, in
@@ -622,7 +924,10 @@ index 0000000000000000000000000000000000000000..41705ce0c8993464fdca98ecd4d66897
 +}
 +
 +/* Operands and result of at least 2^-100 are none flushed, and a denormal
-+ * product that the hardware drops is under half an ulp of the sum. */
++ * product that the hardware drops is under half an ulp of the sum.  fmin
++ * passes a NaN over and fma gives one back, so a NaN operand reaches here as
++ * the hardware's NaN, not the slow body's canonical one; Vulkan leaves the
++ * bits of a NaN open. */
 +static inline float kk_ffma32(float fa, float fb, float fc)
 +{
 +   float r = precise::fma(fa, fb, fc);
@@ -994,16 +1299,16 @@ index 0000000000000000000000000000000000000000..55059f14e2d3966961dfedb259ed5127
 +    main()
 diff --git a/src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c b/src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..fe6bf7d7baa74791a76d843af57a0d7e01bd9e98
+index 0000000000000000000000000000000000000000..0c55822b94ab873454dbeb6af0d51d5d49bf60f1
 --- /dev/null
 +++ b/src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,223 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* NIR lowering for the float32 operations that a shader declaring a denormal
 + * mode would get wrong from the common code: the common lowering of frexp and
-+ * ldexp rounds twice or reads a denormal as zero, and a select that returns
-+ * its operand keeps a denormal that a flushing shader must not return.  A
++ * ldexp rounds twice or reads a denormal as zero, and a derivative is flushed
++ * by the hardware that a shader preserving denormals must not flush.  A
 + * shader that declares neither mode keeps the common lowering. */
 +
 +#include "msl_private.h"
@@ -1167,42 +1472,6 @@ index 0000000000000000000000000000000000000000..fe6bf7d7baa74791a76d843af57a0d7e
 +                              &flush);
 +}
 +
-+/* A select between a value and its negation, which is how FaceForward is
-+ * lowered, returns the value itself without an arithmetic operation.  The
-+ * negation is flushed with the mode, so the other arm has to be as well. */
-+static bool
-+flush_negated_select(nir_builder *b, nir_alu_instr *alu, UNUSED void *data)
-+{
-+   if (alu->op != nir_op_bcsel || alu->def.bit_size != 32 ||
-+       alu->def.num_components != 1)
-+      return false;
-+
-+   const nir_scalar select = nir_get_scalar(&alu->def, 0);
-+   for (unsigned negated = 1; negated <= 2; negated++) {
-+      const unsigned plain_index = 3 - negated;
-+      const nir_scalar arm = nir_scalar_chase_alu_src(select, negated);
-+      if (!nir_scalar_is_alu(arm) || nir_scalar_alu_op(arm) != nir_op_fneg)
-+         continue;
-+      const nir_scalar plain = nir_scalar_chase_alu_src(select, plain_index);
-+      if (!nir_scalar_equal(nir_scalar_chase_alu_src(arm, 0), plain))
-+         continue;
-+
-+      b->cursor = nir_before_instr(&alu->instr);
-+      nir_def *flushed = nir_fcanonicalize(b, nir_mov_scalar(b, plain));
-+      nir_src_rewrite(&alu->src[plain_index].src, flushed);
-+      alu->src[plain_index].swizzle[0] = 0;
-+      return true;
-+   }
-+   return false;
-+}
-+
-+bool
-+msl_nir_flush_fp32_selects(nir_shader *nir)
-+{
-+   return nir_shader_alu_pass(nir, flush_negated_select,
-+                              nir_metadata_control_flow, NULL);
-+}
-+
 +/* A derivative is the difference of two lanes of a quad.  The hardware
 + * flushes the operands and the result, so a shader that preserves denormals
 + * takes the difference of the quad's two values itself, which the exact
@@ -1307,7 +1576,7 @@ index 01bfbe41a9bda83c48a2e3d8f66a309a5766522b..61e556d2cc4185836f5bbf4e579de469
      * expands into shuffles and ballots never appear, then lower again to
      * retire the subgroup size and invocation reads that its own lowering of
 diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
-index eae6f1541cae2dd297b99044654e346c49f2f1c7..4895c8631744634b696df104b406b17b7395af17 100644
+index eae6f1541cae2dd297b99044654e346c49f2f1c7..c19a382ba173023973ed49d08098985d6d5633db 100644
 --- a/src/kosmickrisp/compiler/msl_private.h
 +++ b/src/kosmickrisp/compiler/msl_private.h
 @@ -18,12 +18,24 @@ struct io_slot_info {
@@ -1335,7 +1604,7 @@ index eae6f1541cae2dd297b99044654e346c49f2f1c7..4895c8631744634b696df104b406b17b
     bool uses_per_draw_data;
     /* KK_WORKAROUND_20 */
     bool image_atomics_unordered;
-@@ -95,4 +107,75 @@ bool msl_def_is_texture(struct nir_to_msl_ctx *ctx, nir_def *def);
+@@ -95,4 +107,74 @@ bool msl_def_is_texture(struct nir_to_msl_ctx *ctx, nir_def *def);
  
  void msl_nir_lower_subgroups(nir_shader *nir);
  
@@ -1343,7 +1612,6 @@ index eae6f1541cae2dd297b99044654e346c49f2f1c7..4895c8631744634b696df104b406b17b
 + * shader that declares a denormal mode, in msl_nir_lower_fp32_denorm.c. */
 +bool msl_nir_lower_fp32_frexp(nir_shader *nir, bool preserve);
 +bool msl_nir_lower_fp32_ldexp(nir_shader *nir, bool flush);
-+bool msl_nir_flush_fp32_selects(nir_shader *nir);
 +bool msl_nir_lower_fp32_derivatives(nir_shader *nir);
 +
  bool msl_nir_lower_algebraic_late(nir_shader *shader);
@@ -1412,7 +1680,7 @@ index eae6f1541cae2dd297b99044654e346c49f2f1c7..4895c8631744634b696df104b406b17b
 +
 +void msl_emit_fp32_denorm_helpers(struct nir_to_msl_ctx *ctx, uint32_t helpers);
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index b925874688d36bc353b8f955ce53963792380884..aa69baff05f73eec7091fcba05261955282fed15 100644
+index b925874688d36bc353b8f955ce53963792380884..0f3f02858b3761cad3117561afe4f158e9ce9f83 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -538,6 +538,9 @@ static void
@@ -1578,7 +1846,7 @@ index b925874688d36bc353b8f955ce53963792380884..aa69baff05f73eec7091fcba05261955
     NIR_PASS(_, nir, nir_lower_frexp);
  
     NIR_PASS(_, nir, nir_lower_vars_to_ssa);
-@@ -2898,6 +2970,14 @@ msl_preprocess_nir(struct nir_shader *nir)
+@@ -2898,6 +2970,13 @@ msl_preprocess_nir(struct nir_shader *nir)
              nir_var_function_temp | nir_var_shader_in | nir_var_shader_out);
     NIR_PASS(_, nir, nir_lower_alu_to_scalar, kk_scalarize_filter, NULL);
  
@@ -1587,13 +1855,12 @@ index b925874688d36bc353b8f955ce53963792380884..aa69baff05f73eec7091fcba05261955
 +      NIR_PASS(_, nir, msl_nir_lower_fp32_derivatives);
 +   } else if (fp32_denorm == MSL_FP32_DENORM_FLUSH) {
 +      NIR_PASS(_, nir, msl_nir_lower_fp32_ldexp, true);
-+      NIR_PASS(_, nir, msl_nir_flush_fp32_selects);
 +   }
 +
     NIR_PASS(_, nir, nir_opt_large_constants, glsl_get_natural_size_align_bytes,
              32);
  
-@@ -3146,8 +3226,13 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+@@ -3146,8 +3225,13 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
     const uint32_t alias_types_at = ctx.text->length;
     ctx.alias_types = _mesa_set_create(options->mem_ctx, _mesa_hash_string,
                                        _mesa_key_string_equal);
@@ -1610,10 +1877,10 @@ index b925874688d36bc353b8f955ce53963792380884..aa69baff05f73eec7091fcba05261955
        emit_coherent_access_helpers(&ctx);
 diff --git a/src/kosmickrisp/compiler/tests/test_fp32_denorms.m b/src/kosmickrisp/compiler/tests/test_fp32_denorms.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58bfd4321a
+index 0000000000000000000000000000000000000000..7980ff54bdd7349b36b574469ccff18efd556742
 --- /dev/null
 +++ b/src/kosmickrisp/compiler/tests/test_fp32_denorms.m
-@@ -0,0 +1,1565 @@
+@@ -0,0 +1,1760 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* Float32 denormal controls, end to end: a NIR kernel that declares a mode is
@@ -1980,6 +2247,8 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   bool preserve_only;
 +   /* The kernel is translated and its text checked, and not run. */
 +   bool text_only;
++   /* The operation returns an operand as it is, a denormal included. */
++   bool bit_preserving;
 +};
 +
 +#define BUILD1(fn)                                                             \
@@ -2144,13 +2413,80 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   return quad_difference(in, index & ~2u, index | 2u);
 +}
 +
-+/* GLSL.std.450 FaceForward as the SPIR-V translation builds it. */
++/* GLSL.std.450 FaceForward as the SPIR-V translation builds it: N is
++ * canonicalized, so that a shader that flushes denormals flushes it as it
++ * does the negated N. */
 +static nir_def *
 +build_faceforward(nir_builder *b, const struct operands *in)
 +{
 +   nir_def *dot = nir_fmul(b, in->c, in->b);
++   return nir_bcsel(b, nir_flt(b, dot, nir_imm_float(b, 0.0f)),
++                    nir_fcanonicalize(b, in->a), nir_fneg(b, in->a));
++}
++
++/* FaceForward of a shader that declares no mode does not differ from the
++ * select without the canonicalization. */
++static nir_def *
++build_faceforward_plain(nir_builder *b, const struct operands *in)
++{
++   nir_def *dot = nir_fmul(b, in->c, in->b);
 +   return nir_bcsel(b, nir_flt(b, dot, nir_imm_float(b, 0.0f)), in->a,
 +                    nir_fneg(b, in->a));
++}
++
++/* FaceForward of a constant N, which the optimizer folds, so that a denormal
++ * N is flushed by the folding and not by an instruction. */
++#define FACEFORWARD_CONSTANT(suffix, bits)                                     \
++   static nir_def *build_faceforward_##suffix(nir_builder *b,                  \
++                                              const struct operands *in)       \
++   {                                                                           \
++      nir_def *n = nir_imm_int(b, bits);                                       \
++      nir_def *dot = nir_fmul(b, in->c, in->b);                                \
++      return nir_bcsel(b, nir_flt(b, dot, nir_imm_float(b, 0.0f)),             \
++                       nir_fcanonicalize(b, n), nir_fneg(b, n));               \
++   }                                                                           \
++   static u32 ref_faceforward_##suffix(const struct record *r)                 \
++   {                                                                           \
++      struct record n = *r;                                                    \
++      n.x[0] = bits;                                                           \
++      return ref_faceforward(&n);                                              \
++   }                                                                           \
++   static u32 ref_faceforward_##suffix##_flush(const struct record *r)         \
++   {                                                                           \
++      struct record n = *r;                                                    \
++      n.x[0] = bits;                                                           \
++      return ref_faceforward_flush(&n);                                        \
++   }
++
++FACEFORWARD_CONSTANT(min, 0x00000001u)
++FACEFORWARD_CONSTANT(max, 0x007fffffu)
++FACEFORWARD_CONSTANT(neg_min, 0x80000001u)
++FACEFORWARD_CONSTANT(neg_max, 0x807fffffu)
++FACEFORWARD_CONSTANT(normal, 0x3f800000u)
++
++/* OpSelect between a value and its negation, which returns the value itself,
++ * bits and denormal included, whatever the mode. */
++static nir_def *
++build_select_negated(nir_builder *b, const struct operands *in)
++{
++   return nir_bcsel(b, nir_flt(b, in->b, nir_imm_float(b, 0.0f)), in->a,
++                    nir_fneg(b, in->a));
++}
++
++static u32
++ref_select_negated(const struct record *r)
++{
++   volatile float condition = as_float(r->x[1]);
++   return condition < 0.0f ? r->x[0] : r->x[0] ^ 0x80000000u;
++}
++
++/* The comparison flushes its operand, and so does the negation, which is not
++ * a selection. */
++static u32
++ref_select_negated_flush(const struct record *r)
++{
++   volatile float condition = as_float(ftz(r->x[1]));
++   return condition < 0.0f ? r->x[0] : ftz(r->x[0]) ^ 0x80000000u;
 +}
 +
 +/* The word is set to a, b is added to it atomically, and the kernel returns
@@ -2309,6 +2645,19 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +    false, false, false, false, NULL, NULL, false, NULL, false, true},
 +   {"faceforward", build_faceforward, ref_faceforward, EXACT, FLUSH_MODEL, 0,
 +    false, false, false, false, false, ref_faceforward_flush},
++#define FACEFORWARD_ROW(suffix)                                                \
++   {"faceforward_" #suffix, build_faceforward_##suffix,                        \
++    ref_faceforward_##suffix, EXACT, FLUSH_MODEL, 0, false, false, false,      \
++    false, false, ref_faceforward_##suffix##_flush}
++   FACEFORWARD_ROW(min),
++   FACEFORWARD_ROW(max),
++   FACEFORWARD_ROW(neg_min),
++   FACEFORWARD_ROW(neg_max),
++   FACEFORWARD_ROW(normal),
++#undef FACEFORWARD_ROW
++   {"select_negated", build_select_negated, ref_select_negated, EXACT,
++    FLUSH_MODEL, 0, false, false, false, false, false, ref_select_negated_flush,
++    NULL, false, NULL, false, false, true},
 +   {"atomic_fadd_old", build_atomic_fadd_old, ref_operand, EXACT, FLUSH_MODEL},
 +   {"atomic_fadd_new", build_atomic_fadd_new, ref_fadd, EXACT, FLUSH_MODEL},
 +   {"shared_atomic_old", build_shared_atomic_fadd_old, ref_operand, EXACT,
@@ -2734,6 +3083,25 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   return compare == EXP2 ? exp2(x) : compare == LOG2 ? log2(x) : pow(x, y);
 +}
 +
++/* What Vulkan allows a result of exp2, log2 or pow to be off the exact one,
++ * which is not under 2^-126, where the operands are those the operation was
++ * given: for exp2 it is 3 + 2 * |x| ulp, for log2 3 ulp or 2^-21 within [0.5,
++ * 2], and pow inherits the error of exp2 of y * log2(x).  Both bounds here are
++ * a little wider than that. */
++static double
++allowed_error(enum compare compare, double x, double y, double exact)
++{
++   const double ulp = ldexp(1.0, ilogb(exact) - 23);
++   if (compare == EXP2)
++      return 4 * ulp + ldexp(1.0, ilogb(fabs(exact)) - 22) * fabs(x);
++   if (compare == LOG2) {
++      /* 3 ulp, or 2^-21 absolute in [0.5, 2]. */
++      return x >= 0.5 && x <= 2.0 ? 0x1p-21 : 3 * ulp;
++   }
++   const double scale = log2(fabs(x)) * y;
++   return (8 + 2 * (isfinite(scale) ? fabs(scale) : 0.0)) * ulp;
++}
++
 +/* Whether a result of exp2, log2 or pow is within what Vulkan allows of the
 + * exact one, where the operands are those the operation was given. */
 +static bool
@@ -2758,18 +3126,7 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +      return fabs((double)result - exact) <
 +             0.99 * 0x1p-149 + fabs(exact) * 1.5e-5;
 +
-+   const double ulp = ldexp(1.0, ilogb(exact) - 23);
-+   double tolerance;
-+   if (compare == EXP2) {
-+      tolerance = 4 * ulp + ldexp(1.0, ilogb(fabs(exact)) - 22) * fabs(x);
-+   } else if (compare == LOG2) {
-+      /* 3 ulp, or 2^-21 absolute in [0.5, 2]. */
-+      tolerance = x >= 0.5 && x <= 2.0 ? 0x1p-21 : 3 * ulp;
-+   } else {
-+      const double scale = log2(fabs(x)) * y;
-+      tolerance = (8 + 2 * (isfinite(scale) ? fabs(scale) : 0.0)) * ulp;
-+   }
-+   return fabs((double)result - exact) <= tolerance;
++   return fabs((double)result - exact) <= allowed_error(compare, x, y, exact);
 +}
 +
 +/* An interpolation is a + (b - a) * c or a * (1 - c) + b * c, whichever the
@@ -2793,7 +3150,10 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +}
 +
 +/* The same for a flush shader, from the operands it flushed: a result under
-+ * the smallest normal number is zero. */
++ * the smallest normal number is zero.  The result a part gives may be off the
++ * exact one by what Vulkan allows, which at 2^-126 is more than 250 ulp, so
++ * where that reaches under the smallest normal number the part may return a
++ * denormal, and a flush shader then returns zero. */
 +static bool
 +tolerance_flush_ok(enum compare compare, u32 a, u32 b, u32 got)
 +{
@@ -2803,6 +3163,10 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   const double exact = exact_value(compare, fa, fb);
 +   if (fabs(exact) < 0x1p-126)
 +      return (got & 0x7fffffffu) <= 0x00800000u;
++   if ((got & 0x7fffffffu) == 0 && isfinite(exact) &&
++       fabs(exact) - allowed_error(compare, (double)as_float(fa),
++                                   (double)as_float(fb), exact) < 0x1p-126)
++      return true;
 +   return tolerance_ok(compare, fa, fb, got);
 +}
 +
@@ -2915,7 +3279,7 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +      bool ok = true;
 +      if (op->bool_result) {
 +         ok = got == op->reference(&flushed);
-+      } else if (is_subnormal(got)) {
++      } else if (is_subnormal(got) && !op->bit_preserving) {
 +         ok = false;
 +      } else if (op->compare == EXP2 || op->compare == LOG2 ||
 +                 op->compare == POW) {
@@ -2923,9 +3287,9 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +      } else if (op->build == build_flrp) {
 +         ok = flrp_flush_ok(r, got);
 +      } else if (op->flush == FLUSH_MODEL) {
-+         const u32 expected = ftz(op->flush_reference
-+                                     ? op->flush_reference(r)
-+                                     : op->reference(&flushed));
++         const u32 model = op->flush_reference ? op->flush_reference(r)
++                                               : op->reference(&flushed);
++         const u32 expected = op->bit_preserving ? model : ftz(model);
 +         if (is_nan(expected))
 +            ok = is_nan(got);
 +         else if (((got | expected) & 0x7fffffffu) == 0)
@@ -2944,6 +3308,68 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +                 op->name, r->x[0], r->x[1], r->x[2], r->x[3], r->y[0], r->y[1],
 +                 r->y[2], r->y[3], got);
 +   }
++   return bad;
++}
++
++/* What the flush tolerance of exp2 and pow accepts, from results that a flush
++ * shader may and may not return.  The exact result 2^-126 is 2^-126 plus or
++ * minus more than 250 ulp as far as Vulkan is concerned, so a part that
++ * rounds it down into the denormal range, as one does by two ulp, gives zero
++ * in a flush shader; a result well above the smallest normal number is never
++ * zero, and a denormal is never a result. */
++static unsigned
++check_flush_tolerance(void)
++{
++   struct {
++      enum compare compare;
++      float x, y;
++      u32 got;
++      bool accepted;
++   } cases[] = {
++      /* exp2(-126) is 2^-126. */
++      {EXP2, -126.0f, 0, 0x00000000u, true},
++      {EXP2, -126.0f, 0, 0x80000000u, true},
++      {EXP2, -126.0f, 0, 0x00800000u, true},
++      {EXP2, -126.0f, 0, 0x00800002u, true},
++      {EXP2, -126.0f, 0, 0x007ffffeu, false},
++      {EXP2, -126.0f, 0, 0x00000001u, false},
++      {EXP2, -126.0f, 0, 0x01000000u, false},
++      /* A little above it, as far as the error reaches. */
++      {EXP2, -126.0f + 0x1p-16f, 0, 0x00000000u, true},
++      {EXP2, -126.0f + 0x1p-15f, 0, 0x00000000u, true},
++      {EXP2, -126.0f + 0x1p-14f, 0, 0x00000000u, false},
++      {EXP2, -126.0f + 0x1p-12f, 0, 0x00000000u, false},
++      {EXP2, -125.99f, 0, 0x00000000u, false},
++      {EXP2, -125.5f, 0, 0x00000000u, false},
++      {EXP2, -100.0f, 0, 0x00000000u, false},
++      {EXP2, -100.0f, 0, 0x0d800000u, true},
++      /* Under it the result is zero or the smallest normal number. */
++      {EXP2, -127.0f, 0, 0x00000000u, true},
++      {EXP2, -127.0f, 0, 0x00800000u, true},
++      {EXP2, -127.0f, 0, 0x00800001u, false},
++      /* pow reaches the same results through other operands. */
++      {POW, 0x1p63f, -2.0f, 0x00000000u, true},
++      {POW, 0x1p126f, -1.0f, 0x00000000u, true},
++      {POW, 0x1p-7f, 18.0f, 0x00000000u, true},
++      {POW, 0x1p-7f, 18.0f, 0x00800000u, true},
++      {POW, 0x1p-7f, 18.0f, 0x00000001u, false},
++      {POW, 0x1p63f, -1.99f, 0x00000000u, false},
++      {POW, 2.0f, -125.5f, 0x00000000u, false},
++      {POW, 2.0f, -100.0f, 0x00000000u, false},
++   };
++   unsigned bad = 0;
++   for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++      const bool accepted = tolerance_flush_ok(
++         cases[i].compare, as_bits(cases[i].x), as_bits(cases[i].y),
++         cases[i].got);
++      if (accepted != cases[i].accepted) {
++         fprintf(stderr, "  flush tolerance: case %u accepted=%d, wanted %d\n",
++                 i, accepted, cases[i].accepted);
++         bad++;
++      }
++   }
++   printf("flush tolerance: %zu cases, %u wrong\n",
++          sizeof(cases) / sizeof(cases[0]), bad);
 +   return bad;
 +}
 +
@@ -3073,9 +3499,44 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   free(plain);
 +}
 +
++/* FaceForward canonicalizes its N, and a shader that does not flush denormals
++ * gets the text it had without that. */
++static void
++check_faceforward_text(void)
++{
++   const struct op *op = NULL;
++   for (unsigned i = 0; i < OP_COUNT; i++) {
++      if (strcmp(ops[i].name, "faceforward") == 0)
++         op = &ops[i];
++   }
++   CHECK(op != NULL);
++   struct op plain = *op;
++   plain.build = build_faceforward_plain;
++
++   const unsigned unrelated = FLOAT_CONTROLS_DENORM_PRESERVE_FP16 |
++                              FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP64 |
++                              FLOAT_CONTROLS_ROUNDING_MODE_RTE_FP32;
++   const unsigned modes[] = {0, FLOAT_CONTROLS_DENORM_PRESERVE_FP32, unrelated};
++   for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
++      char *with = translate(op, modes[i]);
++      char *without = translate(&plain, modes[i]);
++      CHECK(strcmp(with, without) == 0);
++      free(with);
++      free(without);
++   }
++
++   /* A flush shader flushes N, which the plain select does not. */
++   char *with = translate(op, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++   char *without = translate(&plain, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++   CHECK(strcmp(with, without) != 0);
++   free(with);
++   free(without);
++}
++
 +static void
 +check_texts(void)
 +{
++   check_faceforward_text();
 +   check_shadow_text();
 +   check_flush_text("fmin", "fmin", 2);
 +   check_flush_text("fmax", "fmax", 2);
@@ -3134,7 +3595,7 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   struct buffers *run_buffers = calloc(1, sizeof(*run_buffers));
 +   CHECK(buffers != NULL && run_buffers != NULL);
 +
-+   unsigned failures = 0;
++   unsigned failures = check_flush_tolerance();
 +   for (unsigned i = 0; i < OP_COUNT; i++) {
 +      const struct op *op = &ops[i];
 +      if ((op->shared && !shared_float_atomics) || op->text_only)
@@ -3173,6 +3634,7 @@ index 0000000000000000000000000000000000000000..3ee83b8e9091462327042cd7c2e4cc58
 +   free(buffers);
 +   glsl_type_singleton_decref();
 +   if (failures) {
++      fflush(stdout);
 +      fprintf(stderr, "fp32 denormals FAIL: %u mismatches\n", failures);
 +      return 1;
 +   }
