@@ -11,6 +11,7 @@
  * one stops the display from the capture's own queue, which must not wait for
  * itself. The steps are those of the test variant of the display library. */
 
+#include "capture_steps.hpp"
 #include "gpu_metal_test_support.hpp"
 #include "metal_presentation.hpp"
 #include "require.hpp"
@@ -85,70 +86,7 @@ private:
     CaptureStatus status_{CaptureStatus::captured};
 };
 
-/* The capture steps a test watches, and the one thread it holds at a step
- * until it lets it go. A held thread gives up by itself and fails the run, so
- * that a hang is a failure. */
-class Steps final {
-public:
-    Steps() {
-        uml::gpu::testing::setCaptureObserver([this](CaptureStep step) { taken(step); });
-    }
-    ~Steps() {
-        uml::gpu::testing::setCaptureObserver({});
-    }
-    Steps(const Steps&) = delete;
-    Steps& operator=(const Steps&) = delete;
-
-    /* The next thread that takes `step` waits there. */
-    void hold(CaptureStep step) {
-        std::lock_guard lock(mutex_);
-        held_ = step;
-        holding_ = true;
-        reached_ = false;
-        released_ = false;
-    }
-
-    [[nodiscard]] bool waitReached() {
-        std::unique_lock lock(mutex_);
-        return changed_.wait_for(lock, limit, [this] { return reached_; });
-    }
-
-    void release() {
-        {
-            std::lock_guard lock(mutex_);
-            released_ = true;
-        }
-        changed_.notify_all();
-    }
-
-    [[nodiscard]] unsigned count(CaptureStep step) {
-        std::lock_guard lock(mutex_);
-        return counts_[static_cast<std::size_t>(step)];
-    }
-
-private:
-    void taken(CaptureStep step) {
-        std::unique_lock lock(mutex_);
-        ++counts_[static_cast<std::size_t>(step)];
-        if (!holding_ || step != held_)
-            return;
-        holding_ = false;
-        reached_ = true;
-        changed_.notify_all();
-        if (!changed_.wait_for(lock, limit, [this] { return released_; })) {
-            std::fputs("metal-capture-shutdown: a held thread was never released\n", stderr);
-            std::_Exit(1);
-        }
-    }
-
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    std::array<unsigned, 4> counts_{};
-    CaptureStep held_{};
-    bool holding_{};
-    bool reached_{};
-    bool released_{};
-};
+using Steps = uml::testing::CaptureSteps;
 
 /* What a display shows: a frame the GPU holds, or the CPU's. */
 enum class Shown { gpuTexture, cpuFrame };

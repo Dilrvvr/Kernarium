@@ -4,6 +4,10 @@
 
 #include "ten_bit.hpp"
 
+#if UML_GPU_VNC_STARTUP_TESTING
+#include "vnc_display_testing.hpp"
+#endif
+
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
@@ -288,6 +292,9 @@ void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
      * file is made while only the file is held. */
     runCaptureLater(
         [frame = std::move(owned), encoding, geometry, done = std::move(done)]() mutable {
+#if UML_GPU_VNC_STARTUP_TESTING
+            testing::captureStep(testing::CaptureStep::encoding);
+#endif
             auto result = encodeCapture(frame->image(), encoding, geometry);
             frame.reset();
             done(std::move(result));

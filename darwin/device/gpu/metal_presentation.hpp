@@ -150,6 +150,13 @@ public:
         DisplaySize drawable,
         CaptureAdmission admit,
         FrameCaptureCompletion done) noexcept;
+    /* captureFrame() to a written file: the frame is encoded on a host queue
+     * (encodeCaptureLater) and `done` is given the PNG, or the reason there
+     * is none. The capture is busy until that file is written: a capture asked
+     * for before then is refused with `busy` at once, with no frame read and
+     * no GPU work begun, so two files are never made at the same time. */
+    void captureFile(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
+        CaptureCompletion done) noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
     /* A CPU update of the guest's pixels was accepted: one offered frame

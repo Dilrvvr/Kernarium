@@ -647,6 +647,31 @@ struct MetalPresentationState final :
         }
     }
 
+    /* One capture, to its file: the capture of the frame, then its encoding
+     * on a host queue, with `done` given the PNG. A capture is busy until its
+     * file is written, so a second is refused without a frame being read, a
+     * pass built or memory taken. */
+    void captureFile(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
+        CaptureCompletion done) noexcept {
+        const CaptureStatus claimed = captureFiles.claim(done);
+        if (claimed != CaptureStatus::captured) {
+            completeCaptureLater(claimed, {}, geometry, std::move(done));
+            return;
+        }
+        /* The frame's encoding is the one its description named when the
+         * presentation took the frame (frame_colour.hpp); a capture that made
+         * no frame states the sRGB default. */
+        captureFrame(geometry, drawable, std::move(admit),
+            [geometry, done = std::move(done)](CaptureStatus status, CaptureFrame frame) mutable {
+                const CaptureEncoding encoding = frame.encoding;
+                if (status == CaptureStatus::captured) {
+                    encodeCaptureLater(std::move(frame), encoding, geometry, std::move(done));
+                } else {
+                    completeCaptureLater(status, encoding, geometry, std::move(done));
+                }
+            });
+    }
+
     /* Whether `serial` is still the capture that waits for a result, on a
      * display that has not been shut down. A capture that finds this false
      * begins nothing more: no allocation, no encoding, no commit. */
@@ -1945,6 +1970,8 @@ struct MetalPresentationState final :
      * the readback that reads a scanout. */
     std::mutex captureMutex;
     FrameCaptureCompletion captureDone;
+    /* From a capture's request (captureFile) to its written file. */
+    CaptureFileBook captureFiles;
     std::uint32_t captureSerial {};
     /* What the codes of the frame the capture in flight reads mean. */
     CaptureEncoding captureEncoding {};
@@ -2113,6 +2140,11 @@ void MetalPresentation::captureFrame(
     FrameCaptureCompletion done) noexcept
 {
     state_->captureFrame(geometry, drawable, std::move(admit), std::move(done));
+}
+
+void MetalPresentation::captureFile(CaptureGeometry geometry, DisplaySize drawable,
+    CaptureAdmission admit, CaptureCompletion done) noexcept {
+    state_->captureFile(geometry, drawable, std::move(admit), std::move(done));
 }
 
 DisplayStatistics MetalPresentation::statistics() const noexcept

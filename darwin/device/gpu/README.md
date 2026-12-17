@@ -173,7 +173,9 @@ call. The runtime offers it to an application as
   main thread). The GPU work runs on the presentation's own queue and command
   queue, and the picture is copied and encoded off the draw path.
 - **Memory:** a capture's readback buffer and draw target are released when it
-  ends, whichever way it ends. The rows of a 16-bit file are made as the
+  ends, whichever way it ends. A capture is busy until its file is written
+  (`MetalPresentation::captureFile`), not only while the GPU works, so two
+  files are never made together; the rows of a 16-bit file are made as the
   encoder reads them.
 - **Stop:** `MetalPresentation::shutdown` ends the capture in flight as `failed`
   and waits for the capture thread, so no capture of that display allocates,
@@ -203,10 +205,10 @@ call. The runtime offers it to an application as
 - **Refusals:** `noGuest` (no display), `noFrame` (nothing drawn yet, or a
   cleared CPU display for `scanout`; a cleared CPU display is black for
   `presented`), `notOnScreen` (`presented` while the view is in no window,
-  hidden, without a drawable, or absent), `busy` (a capture is running),
-  `gpuHeld` (the guest's GPU is held), and `failed` (a failed command buffer,
-  no completion within ten seconds, or the presentation stopped). A `presented`
-  capture whose view is gone first is `notOnScreen`.
+  hidden, without a drawable, or absent), `busy` (the previous capture's file
+  is not yet written), `gpuHeld` (the guest's GPU is held), and `failed` (a
+  failed command buffer, no completion within ten seconds, or the presentation
+  stopped). A `presented` capture whose view is gone first is `notOnScreen`.
 - **Displays:** `scanout` of a GPU frame reads it through `MetalReadback`,
   shared with VNC. The VNC display captures nothing (`noFrame`); the offscreen
   display captures `scanout` and has no view for `presented`.
@@ -215,7 +217,7 @@ call. The runtime offers it to an application as
 
 `ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
 `ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.
-`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-shutdown|service-capture-hold)$'`
+`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-file|metal-capture-shutdown|service-capture-hold)$'`
 holds the capture contract, and `ctest -R '^gpu-(ten-bit|native-ten-bit-presentation)$'`
 its ten-bit part (the rules against an exact-arithmetic fixture, and captures
 decoded from the PNG's own bytes).
