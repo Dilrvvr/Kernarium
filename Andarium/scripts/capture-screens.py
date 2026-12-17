@@ -853,7 +853,7 @@ SHOTS: list[Shot] = [
         "display-sheet-wide-release",
         "Sheets",
         "display-sheet-wide-release",
-        "The Display sheet on a release made before Wide color: the switch is dimmed and says that this version of Android cannot do it.",
+        "The Display sheet on a release made before Wide color: the switch is dimmed and gives the same reason as a release without Screen area, that it needs a newer Android version.",
         "-displayEdges",
         "1",
     ),

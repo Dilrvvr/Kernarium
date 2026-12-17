@@ -477,8 +477,10 @@ show the end screen and require reopening the app.
   it off and applies at the next start. The start asks for it
   (`AppModel.asksForWideColour`) when the installed release names the
   `wide_colour` boot option, the window's screen shows Display P3 and the host is
-  not the iOS Simulator; a Recovery start never asks. Where any of these fails
-  the switch is dimmed with its reason and the stored choice stays. The runtime
+  neither the iOS Simulator nor a Mac or Vision Pro running the iPad app (which
+  offers no row); a start asks the same in Recovery, whose boot the runtime
+  keeps without it. Where any of these fails the switch is dimmed with its
+  reason and the stored choice stays. The runtime
   grants it once against the boot view's own screen
   ([Display wide colour](../Kernarium/README.md#display-wide-colour)); a window
   that later moves to a standard screen needs nothing of the application,

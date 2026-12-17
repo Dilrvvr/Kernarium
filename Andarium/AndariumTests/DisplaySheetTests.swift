@@ -1088,7 +1088,7 @@ struct DisplaySheetTests {
 
     // MARK: Wide color
 
-    private static let colourNote = "Richer colors on screens that can show them."
+    private static let colourNote = "Richer colors, smoother gradients."
     private static let colourTitle = "Wide color"
 
     /// A phone on which the switch can be changed: the release names wide colour, the screen shows Display P3 and
@@ -1130,6 +1130,21 @@ struct DisplaySheetTests {
         #expect(!row.traits.contains(.notEnabled), "the row is offered")
         #expect(Self.inputLabels(row) == [Self.colourTitle], "\(Self.inputLabels(row))")
         #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing is picked")
+    }
+
+    /// An iPad app on a Mac or a Vision Pro has no wide color to offer, as it has no "120 Hz": the sheet draws no
+    /// "Color" section there, and the rows around it stay.
+    @Test func anIPadAppOnAMacHasNoColorSection() async throws {
+        let model = offeringWideColour()
+        model.host.idiom = .mac
+        #expect(model.wideColourUnavailable == .host)
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        let elements = try await sheet.settled()
+        let labels = elements.map(\.label)
+        #expect(Self.colour(elements) == nil, "\(labels)")
+        #expect(!labels.contains("Color"), "\(labels)")
+        #expect(labels.contains(Self.footer), "\(labels)")
     }
 
     /// The switch is a pick like the others: touching it keeps nothing, Save puts it on the preference, Cancel and
@@ -1217,10 +1232,10 @@ struct DisplaySheetTests {
     @Test func eachReasonDimsTheSwitchSaysItselfAndShowsTheKeptChoice() async throws {
         let reasons: [(String, String, (AppModel) -> Void)] = [
             (
-                "the screen", "This screen shows standard colors only.",
+                "the screen", "This screen only shows standard colors.",
                 { $0.screenDidChange(nativeScale: 3, displayGamutIsP3: false) }
             ),
-            ("the release", "Not available in this version of Android.", { $0.releaseOffersWideColour = false }),
+            ("the release", "Needs a newer Android version.", { $0.releaseOffersWideColour = false }),
             ("the Simulator", "Not available in the iOS Simulator.", { $0.wideColourHostIsSimulator = true }),
         ]
         for (name, reason, apply) in reasons {
@@ -1247,7 +1262,7 @@ struct DisplaySheetTests {
         all.screenDidChange(nativeScale: 3, displayGamutIsP3: false)
         all.releaseOffersWideColour = false
         #expect(
-            WideColourWords.line(unavailable: all.wideColourUnavailable) == "Not available in this version of Android.")
+            WideColourWords.line(unavailable: all.wideColourUnavailable) == "Needs a newer Android version.")
         all.wideColourHostIsSimulator = true
         #expect(WideColourWords.line(unavailable: all.wideColourUnavailable) == "Not available in the iOS Simulator.")
     }
@@ -1268,10 +1283,12 @@ struct DisplaySheetTests {
         #expect(row.traits.contains(.notEnabled))
         #expect(try Self.save(in: elements).traits.contains(.notEnabled), "a dimmed switch is a pick")
         #expect(model.wideColourOn, "the stored choice changed")
+        #expect(row.node.accessibilityValue == "1", "a dimmed switch shows the choice that is kept, not the touch")
         // The window comes back to a screen that shows Display P3: the touch is a pick again.
         model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
         elements = try await sheet.settled()
         #expect(!(try Self.save(in: elements).traits.contains(.notEnabled)), "the pick did not come back")
+        #expect(Self.colour(elements)?.node.accessibilityValue == "0", "the touch did not come back")
     }
 
     /// Change has something to open wherever the switch can be changed, and nothing where it cannot and the

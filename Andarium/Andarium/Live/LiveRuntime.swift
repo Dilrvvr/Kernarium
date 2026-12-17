@@ -1087,7 +1087,7 @@ final class LiveRuntime: RuntimeDriver {
         // Wide colour is asked for at the start as well, for the run: the runtime decides once, against the
         // boot view's own screen, and every boot of the run states it alike. A window that moves to another screen
         // later changes nothing of it: the glass maps Display P3 for a standard screen at ten bits.
-        let asksForWideColour = model?.asksForWideColour(recovery: run.mode == .recovery) == true
+        let asksForWideColour = model?.asksForWideColour() == true
         runHasHighRefresh = false
         displayGrantKnown = false
         model?.runStarted(withHighRefresh: false)

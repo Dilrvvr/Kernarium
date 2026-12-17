@@ -53,6 +53,10 @@ public enum WideColour {
     /// Why the switch cannot be changed, in the order the sheet judges them:
     /// the first that holds is the one it says.
     public enum Unavailable: Equatable, Sendable, CaseIterable {
+        /// The iPad app runs on a Mac or a Vision Pro, which draws no wide
+        /// colour for it; the sheet shows no switch there, as it shows no
+        /// 120 Hz.
+        case host
         /// The iOS Simulator does not offer wide colour.
         case simulator
         /// The installed Android release does not name the capability
@@ -66,28 +70,26 @@ public enum WideColour {
     /// stored choice is never changed by it: a person who moves between
     /// screens keeps the choice for the screen that can show it.
     public static func unavailable(
-        releaseNamesIt: Bool, screenShowsDisplayP3: Bool, isSimulator: Bool
+        releaseNamesIt: Bool, screenShowsDisplayP3: Bool, isSimulator: Bool, isMacOrVision: Bool = false
     ) -> Unavailable? {
+        if isMacOrVision { return .host }
         if isSimulator { return .simulator }
         if !releaseNamesIt { return .release }
         if !screenShowsDisplayP3 { return .screen }
         return nil
     }
 
-    /// Whether the boot asks for wide colour: the setting is on, the offer
-    /// holds, and the start is not a recovery start (Recovery draws none). A
-    /// device that cannot never asks, whatever a launch states.
+    /// Whether the start asks for wide colour: the setting is on and the offer
+    /// holds. The run asks once whatever it starts in; each boot's mark says
+    /// whether that boot has it, and a recovery boot never does
+    /// (`kernarium::hostfeatures::forBoot`). A device that cannot never asks,
+    /// whatever a launch states.
     public static func asksAtBoot(
-        isOn: Bool, releaseNamesIt: Bool, screenShowsDisplayP3: Bool, isSimulator: Bool, isRecovery: Bool = false
+        isOn: Bool, releaseNamesIt: Bool, screenShowsDisplayP3: Bool, isSimulator: Bool, isMacOrVision: Bool = false
     ) -> Bool {
-        isOn && !isRecovery
+        isOn
             && unavailable(
-                releaseNamesIt: releaseNamesIt, screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: isSimulator)
-                == nil
+                releaseNamesIt: releaseNamesIt, screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: isSimulator,
+                isMacOrVision: isMacOrVision) == nil
     }
-
-    /// "on" while the next start asks for wide colour, "off" while it does
-    /// not, in the fixed English the session record and the feedback
-    /// information use.
-    public static func state(isOn: Bool) -> String { isOn ? "on" : "off" }
 }

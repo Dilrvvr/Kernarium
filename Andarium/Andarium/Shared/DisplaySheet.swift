@@ -105,16 +105,18 @@ enum HighRefreshWords {
 enum WideColourWords {
     static let heading = String(localized: "Color")
     static let title = String(localized: "Wide color")
-    static let note = String(localized: "Richer colors on screens that can show them.")
-    static let screenReason = String(localized: "This screen shows standard colors only.")
-    static let releaseReason = String(localized: "Not available in this version of Android.")
+    static let note = String(localized: "Richer colors, smoother gradients.")
+    static let screenReason = String(localized: "This screen only shows standard colors.")
+    /// The release that cannot do it says what Whole screen says of the same cause.
+    static let releaseReason = ScreenAreaWords.unavailable
     static let simulatorReason = String(localized: "Not available in the iOS Simulator.")
 
     /// The line under the switch: the note, or why it is dimmed.
     static func line(unavailable: WideColour.Unavailable?) -> String {
         switch unavailable {
         case nil: note
-        case .screen?: screenReason
+        // The sheet draws no section on an iPad app on a Mac, so the line is never read there.
+        case .host?, .screen?: screenReason
         case .release?: releaseReason
         case .simulator?: simulatorReason
         }
@@ -182,11 +184,15 @@ struct DisplaySheet: View {
     /// A switch that is not drawn (the ticked choices give a display that cannot show 120 Hz, or the screen changed
     /// under the sheet) keeps what it was: what was switched before the row went is not written.
     private var highRefreshChanged: Bool { highRefreshOffered && shownHighRefresh != model.highRefreshOn }
-    /// The "Wide color" switch as the sheet shows it: the stored choice, or the pick, dimmed or not.
-    private var shownWideColour: Bool { wideColour ?? model.wideColourOn }
+    /// The "Wide color" switch as the sheet shows it: the pick where it can be changed, else the stored choice.
+    /// A touch made before the screen changed comes back when the window returns to a screen that shows it.
+    private var shownWideColour: Bool { model.wideColourOffered ? wideColour ?? model.wideColourOn : model.wideColourOn }
     /// A switch that is dimmed (the screen the window moved to cannot show it) changes nothing: what was picked
     /// before is not written, and the stored choice stays for the screen that can.
-    private var wideColourChanged: Bool { model.wideColourOffered && shownWideColour != model.wideColourOn }
+    /// Whether the "Color" section is drawn: not on an iPad app on a Mac or a Vision Pro, which has no wide
+    /// color to offer, as it has no "120 Hz" row.
+    private var showsWideColour: Bool { model.wideColourUnavailable != .host }
+    private var wideColourChanged: Bool { model.wideColourOffered && (wideColour ?? model.wideColourOn) != model.wideColourOn }
     private var changed: Bool { areaChanged || resolutionChanged || highRefreshChanged || wideColourChanged }
 
     var body: some View {
@@ -195,7 +201,8 @@ struct DisplaySheet: View {
         // An iPad's sheet keeps the whole screen once VoiceOver ran with it up, as a phone's stays at full height.
         let page = voiceOver || (isPad && voiceOverRan)
         let height = Self.height(
-            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: highRefreshOffered)
+            areas: areas.count, resolutions: model.resolutionChoices.count, highRefresh: highRefreshOffered,
+            wideColour: showsWideColour)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -210,9 +217,11 @@ struct DisplaySheet: View {
                         group { highRefreshRow() }
                             .padding(.top, 6)
                     }
-                    heading(WideColourWords.heading)
-                        .padding(.top, 14)
-                    group { wideColourRow() }
+                    if showsWideColour {
+                        heading(WideColourWords.heading)
+                            .padding(.top, 14)
+                        group { wideColourRow() }
+                    }
                     Text(DisplayWords.footer)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -223,6 +232,8 @@ struct DisplaySheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            // The sheet goes on below its first screen on a phone: the bar flashes once as it opens.
+            .scrollIndicatorsFlash(onAppear: true)
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(DisplayWords.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -273,12 +284,14 @@ struct DisplaySheet: View {
 
     /// The bar and the margins are 72 points, a heading 30, a screen area's row 84 and a resolution's 61, the
     /// "120 Hz" row and its gap 66, the "Wide color" section (a heading 30 and its gap 14, and a row with its
-    /// note 66) 110, and the footer with the bottom margin 50.
-    private static func height(areas: Int, resolutions: Int, highRefresh: Bool) -> CGFloat {
+    /// note 66) 110, and the footer with the bottom margin 50, at the default text size; the sum grows with the
+    /// text size, to the cap.
+    private static func height(areas: Int, resolutions: Int, highRefresh: Bool, wideColour: Bool) -> CGFloat {
         let areaPart: CGFloat = areas > 0 ? 30 + CGFloat(areas) * 84 + 14 + 8 : 0
         let refreshPart: CGFloat = highRefresh ? 66 : 0
-        let colourPart: CGFloat = 110
-        return min(72 + areaPart + 30 + CGFloat(resolutions) * 61 + refreshPart + colourPart + 50, 820)
+        let colourPart: CGFloat = wideColour ? 110 : 0
+        let content = 72 + areaPart + 30 + CGFloat(resolutions) * 61 + refreshPart + colourPart + 50
+        return min(UIFontMetrics.default.scaledValue(for: content), 820)
     }
 
     private func heading(_ text: String) -> some View {

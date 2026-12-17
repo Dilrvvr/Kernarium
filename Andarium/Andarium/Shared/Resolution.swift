@@ -120,6 +120,10 @@ struct WindowReading: Equatable {
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var isPhone = false
+
+    /// Whether a screen of this gamut shows Display P3: the P3 gamut and no other; a screen that does not say is
+    /// a standard one. Every read of a screen's gamut goes through it.
+    static func showsDisplayP3(_ gamut: UIDisplayGamut) -> Bool { gamut == .P3 }
 }
 
 private struct WindowReader: UIViewRepresentable {
@@ -141,6 +145,20 @@ private final class WindowReadingView: UIView {
     var report: (@MainActor (WindowReading) -> Void)?
     private var reported: WindowReading?
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // A screen's gamut can change under the window (the display's colour mode, an external display's
+        // profile) without the window moving: the reading follows the trait, so that the offer of wide
+        // color and the choice a start asks with are the screen's now.
+        registerForTraitChanges([UITraitDisplayGamut.self]) { (view: WindowReadingView, _) in
+            view.update()
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         update()
@@ -161,7 +179,7 @@ private final class WindowReadingView: UIView {
         let reading = WindowReading(
             nativeScale: Double(scene.screen.nativeScale),
             maximumFramesPerSecond: scene.screen.maximumFramesPerSecond,
-            displayGamutIsP3: scene.screen.traitCollection.displayGamut == .P3,
+            displayGamutIsP3: WindowReading.showsDisplayP3(scene.screen.traitCollection.displayGamut),
             topInset: window.safeAreaInsets.top, bottomInset: window.safeAreaInsets.bottom,
             isPhone: UIDevice.current.userInterfaceIdiom == .phone)
         guard reading != reported else { return }

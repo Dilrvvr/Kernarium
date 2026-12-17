@@ -8,8 +8,11 @@ import Testing
 /// The Display sheet's "Wide colour": when the switch can be changed, what
 /// the boot asks for, and how the choice is kept.
 struct WideColourPolicyTests {
-    private func reason(release: Bool = true, screen: Bool = true, simulator: Bool = false) -> WideColour.Unavailable? {
-        WideColour.unavailable(releaseNamesIt: release, screenShowsDisplayP3: screen, isSimulator: simulator)
+    private func reason(
+        release: Bool = true, screen: Bool = true, simulator: Bool = false, macOrVision: Bool = false
+    ) -> WideColour.Unavailable? {
+        WideColour.unavailable(
+            releaseNamesIt: release, screenShowsDisplayP3: screen, isSimulator: simulator, isMacOrVision: macOrVision)
     }
 
     @Test func theSwitchCanBeChangedOnlyWithTheReleaseAndAScreenThatShowsDisplayP3() {
@@ -17,25 +20,27 @@ struct WideColourPolicyTests {
         #expect(reason(release: false) == .release)
         #expect(reason(screen: false) == .screen)
         #expect(reason(simulator: true) == .simulator)
+        #expect(reason(macOrVision: true) == .host)
     }
 
-    /// One reason is said: the Simulator's first, then the release's, then the screen's.
+    /// One reason is said: the host's first, then the Simulator's, the release's and the screen's.
     @Test func whenSeveralReasonsHoldTheFirstIsSaid() {
         #expect(reason(release: false, screen: false) == .release)
         #expect(reason(release: false, simulator: true) == .simulator)
         #expect(reason(screen: false, simulator: true) == .simulator)
         #expect(reason(release: false, screen: false, simulator: true) == .simulator)
-        #expect(WideColour.Unavailable.allCases == [.simulator, .release, .screen])
+        #expect(reason(release: false, screen: false, simulator: true, macOrVision: true) == .host)
+        #expect(WideColour.Unavailable.allCases == [.host, .simulator, .release, .screen])
     }
 
     @Test func theBootAsksOnlyWhenTheSettingIsOnAndTheOfferHolds() {
         func asks(
             on: Bool = true, release: Bool = true, screen: Bool = true, simulator: Bool = false,
-            recovery: Bool = false
+            macOrVision: Bool = false
         ) -> Bool {
             WideColour.asksAtBoot(
                 isOn: on, releaseNamesIt: release, screenShowsDisplayP3: screen, isSimulator: simulator,
-                isRecovery: recovery)
+                isMacOrVision: macOrVision)
         }
         #expect(asks())
         #expect(!asks(on: false))
@@ -43,21 +48,16 @@ struct WideColourPolicyTests {
         #expect(!asks(release: false))
         #expect(!asks(screen: false))
         #expect(!asks(simulator: true))
-        // Recovery draws no wide colour.
-        #expect(!asks(recovery: true))
+        // An iPad app on a Mac or a Vision Pro never asks.
+        #expect(!asks(macOrVision: true))
         for combination in 0..<32 {
             let on = combination & 1 != 0, release = combination & 2 != 0, screen = combination & 4 != 0
-            let simulator = combination & 8 != 0, recovery = combination & 16 != 0
+            let simulator = combination & 8 != 0, macOrVision = combination & 16 != 0
             #expect(
-                asks(on: on, release: release, screen: screen, simulator: simulator, recovery: recovery)
-                    == (on && release && screen && !simulator && !recovery),
+                asks(on: on, release: release, screen: screen, simulator: simulator, macOrVision: macOrVision)
+                    == (on && release && screen && !simulator && !macOrVision),
                 "combination \(combination)")
         }
-    }
-
-    @Test func theWordsAreFixedEnglish() {
-        #expect(WideColour.state(isOn: true) == "on")
-        #expect(WideColour.state(isOn: false) == "off")
     }
 }
 

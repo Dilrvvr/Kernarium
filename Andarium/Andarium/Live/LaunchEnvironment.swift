@@ -301,11 +301,12 @@ extension AppEntry {
     #if !NO_JIT
     private static let harnessSettings = [
         JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
-        HapticsLaunch.environmentName,
+        HapticsLaunch.environmentName, WideColourLaunch.environmentName,
     ]
     #else
     private static let harnessSettings = [
         JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, HapticsLaunch.environmentName,
+        WideColourLaunch.environmentName,
     ]
     #endif
 

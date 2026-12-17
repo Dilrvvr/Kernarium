@@ -67,10 +67,85 @@ struct WideColourTests {
         #endif
     }
 
-    @Test func aRecoveryStartNeverAsks() {
+    /// The run asks once and is granted once, whatever it starts in; each boot's mark says whether that boot has
+    /// it (`kernarium::hostfeatures::forBoot` strips it from a recovery boot), so a run that starts in Recovery has
+    /// wide colour once it reboots to Android.
+    @Test func theRunAsksTheSameWhateverItStartsIn() {
         let model = phone()
-        #expect(model.asksForWideColour(recovery: false))
-        #expect(!model.asksForWideColour(recovery: true), "Recovery asked for wide colour")
+        #expect(model.asksForWideColour())
+        let bit = UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR)
+        #expect(LiveRuntime.hostFeatures(hapticsAvailable: false, wideColour: model.asksForWideColour()) == bit)
+        model.setWideColour(false)
+        #expect(!model.asksForWideColour())
+    }
+
+    /// An iPad app on a Mac or a Vision Pro is offered none and never asks, as for 120 Hz.
+    @Test func anIPadAppOnAMacOrAVisionProIsNeverOfferedWideColourOrAsksForIt() {
+        let model = phone()
+        #expect(model.wideColourOffered && model.asksForWideColour())
+        for (name, host) in [
+            ("a Vision Pro", IPadAppHost(isiOSAppOnMac: false, isiOSAppOnVision: true)),
+            ("a Mac", IPadAppHost(isiOSAppOnMac: true, isiOSAppOnVision: false)),
+        ] {
+            model.playedPadAppHost = host
+            #expect(model.wideColourUnavailable == .host, "\(name)")
+            #expect(!model.wideColourOffered && !model.asksForWideColour(), "\(name) asked for wide colour")
+        }
+        model.playedPadAppHost = IPadAppHost(isiOSAppOnMac: false, isiOSAppOnVision: false)
+        model.host.idiom = .mac
+        #expect(model.wideColourUnavailable == .host, "the Mac idiom")
+        model.host.idiom = .phone
+        #expect(model.wideColourOffered && model.asksForWideColour())
+    }
+
+    /// What the installed release names among its boot options is what the sheet offers.
+    @Test func theReleaseOffersWideColourOnlyWhenItsBootOptionsNameIt() {
+        let model = model()
+        model.wideColourHostIsSimulator = false
+        model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
+        model.adoptReleaseBootOptions(ReleaseBootOptions(wideColour: true))
+        #expect(model.releaseOffersWideColour && model.asksForWideColour())
+        model.adoptReleaseBootOptions(ReleaseBootOptions(safeMode: true, edges: true, clipboard: true, biometric: true))
+        #expect(!model.releaseOffersWideColour && model.wideColourUnavailable == .release)
+        model.adoptReleaseBootOptions(ReleaseBootOptions(wideColour: true))
+        model.adoptReleaseBootOptions(nil)
+        #expect(!model.releaseOffersWideColour, "no release installed")
+        let manifest = Data(#"{"android": {"boot_options": ["wide_colour"]}}"#.utf8)
+        model.adoptReleaseBootOptions(ReleaseBootOptions(manifest: manifest))
+        #expect(model.releaseOffersWideColour)
+    }
+
+    /// A screen shows Display P3 by its gamut and by no other trait.
+    @Test func aScreenShowsDisplayP3OnlyWithTheP3Gamut() {
+        #expect(WindowReading.showsDisplayP3(.P3))
+        #expect(!WindowReading.showsDisplayP3(.SRGB))
+        #expect(!WindowReading.showsDisplayP3(.unspecified))
+    }
+
+    /// The launch's own words reach the model: a harness launch that states the value starts as stated, another
+    /// harness launch starts on, and a person's launch has the choice that was kept.
+    @Test func theModelOfALaunchHasTheWideColourItsEnvironmentStates() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: WideColourPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: WideColourPreference.key) }
+            else { defaults.removeObject(forKey: WideColourPreference.key) }
+        }
+        let entry = AppEntry.fromArguments()
+        defaults.set(false, forKey: WideColourPreference.key)
+        let person = entry.makeModel(environment: [:])
+        #expect(!person.wideColourOn && !person.wideColourDecidedByLaunch && person.wideColourToKeep == false)
+        let stated = entry.makeModel(environment: ["ANDARIUM_WIDE_COLOUR": "1"])
+        #expect(stated.wideColourOn && stated.wideColourDecidedByLaunch && stated.wideColourToKeep == nil)
+        defaults.set(true, forKey: WideColourPreference.key)
+        let off = entry.makeModel(environment: ["ANDARIUM_WIDE_COLOUR": "0"])
+        #expect(!off.wideColourOn && off.wideColourDecidedByLaunch)
+        // Any other harness launch (the 120 Hz setting says nothing of wide colour) starts with the default.
+        defaults.set(false, forKey: WideColourPreference.key)
+        let harness = entry.makeModel(environment: ["ANDARIUM_HIGH_REFRESH": "0"])
+        #expect(harness.wideColourOn && harness.wideColourDecidedByLaunch)
+        // The Display sheet's own words never mark a person's launch as a harness's by themselves.
+        #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:]))
     }
 
     @Test func aStatedScreenWinsOverTheReadOne() {

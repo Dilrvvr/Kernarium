@@ -78,7 +78,7 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
         model?.screenDidChange(
             nativeScale: Double(windowScene.screen.nativeScale),
             maximumFramesPerSecond: windowScene.screen.maximumFramesPerSecond,
-            displayGamutIsP3: windowScene.screen.traitCollection.displayGamut == .P3)
+            displayGamutIsP3: WindowReading.showsDisplayP3(windowScene.screen.traitCollection.displayGamut))
         (window?.rootViewController as? SceneGeometryObserver)?.sceneGeometryDidChange()
     }
 
@@ -96,7 +96,7 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
         model.screenDidChange(
             nativeScale: Double(scene.screen.nativeScale),
             maximumFramesPerSecond: scene.screen.maximumFramesPerSecond,
-            displayGamutIsP3: scene.screen.traitCollection.displayGamut == .P3)
+            displayGamutIsP3: WindowReading.showsDisplayP3(scene.screen.traitCollection.displayGamut))
         let window = UIWindow(windowScene: scene)
         entry.attachJitDisplay(to: window)
         window.rootViewController = AndariumHostingController(

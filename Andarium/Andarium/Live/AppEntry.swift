@@ -365,7 +365,7 @@ struct AppEntry {
         // The Display sheet's "Wide colour" is the person's last choice, on at first, unless the launch
         // is a harness's and decides for its run alone (`WideColourPreference`).
         let wideColour = WideColourPreference().launch(
-            automated: !launch.isEmpty || ThermalOverride.stated(in: environment) != nil,
+            automated: !Self.isPersonsLaunch(overrides: launch, environment: environment),
             stated: WideColourLaunch.stated(in: environment))
         model.wideColourOn = wideColour.isOn
         model.wideColourDecidedByLaunch = !wideColour.keepsChanges
@@ -429,7 +429,7 @@ struct AppEntry {
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
             // Only a release that names wide colour among its boot options offers it (`AppModel.wideColourUnavailable`).
-            model.releaseOffersWideColour = carried?.bootOptions.wideColour == true
+            model.adoptReleaseBootOptions(carried?.bootOptions)
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil

@@ -257,7 +257,7 @@ final class DisplayUITests: XCTestCase {
         add(attachment)
     }
 
-    private static let colourNote = "Richer colors on screens that can show them."
+    private static let colourNote = "Richer colors, smoother gradients."
 
     /// "Wide color" is on to begin with where the release, the screen and the host can show it: its own section
     /// below the resolutions, a note and a switch, Save waiting for a change; the switch turns it off, Save keeps
@@ -296,8 +296,8 @@ final class DisplayUITests: XCTestCase {
     @MainActor
     func testWideColorIsDimmedWithItsReasonWhereItCannotBeShown() {
         let cases = [
-            ("display-sheet-wide-screen", "This screen shows standard colors only."),
-            ("display-sheet-wide-release", "Not available in this version of Android."),
+            ("display-sheet-wide-screen", "This screen only shows standard colors."),
+            ("display-sheet-wide-release", "Needs a newer Android version."),
             ("display-sheet-wide-simulator", "Not available in the iOS Simulator."),
         ]
         for (screen, reason) in cases {

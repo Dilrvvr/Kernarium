@@ -6559,7 +6559,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Colores"
+            "value" : "Color"
           }
         },
         "ja" : {
@@ -11914,7 +11914,7 @@
       }
     },
     "Needs a newer Android version." : {
-      "comment" : "The line under the Whole screen choice of Screen area while the installed Android release cannot be told where the camera is; the choice is dimmed.",
+      "comment" : "The line under a choice or a switch of the Display sheet that the installed Android release cannot do: the Whole screen choice of Screen area while the release cannot be told where the camera is, and the Wide color switch while the release does not support wide color. The choice or the switch is dimmed.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -12673,35 +12673,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此安裝方式無法使用"
-          }
-        }
-      }
-    },
-    "Not available in this version of Android." : {
-      "comment" : "The line under the dimmed Wide color switch in the Display sheet while the installed Android release does not support wide color (an older release). The switch shows the choice that is kept and cannot be changed.",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No disponible en esta versión de Android."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このバージョンのAndroidでは使用できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此版本的Android不支持。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此版本的Android不支援。"
           }
         }
       }
@@ -16243,31 +16214,31 @@
         }
       }
     },
-    "Richer colors on screens that can show them." : {
-      "comment" : "The note under the Wide color switch in the Display sheet, in one short line: what it gives. It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
+    "Richer colors, smoother gradients." : {
+      "comment" : "The note under the Wide color switch in the Display sheet, in one short line the length of the 120 Hz row's note: what it gives, richer colors and smoother gradients (no banding). It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Colores más intensos en pantallas que pueden mostrarlos."
+            "value" : "Colores más vivos, degradados más suaves."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "対応する画面で、より豊かな色を表示します。"
+            "value" : "より豊かな色彩と滑らかな階調。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在支持的屏幕上显示更丰富的色彩。"
+            "value" : "色彩更丰富，渐变更顺滑。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在支援的螢幕上顯示更豐富的色彩。"
+            "value" : "色彩更豐富，漸層更平滑。"
           }
         }
       }
@@ -22228,7 +22199,7 @@
         }
       }
     },
-    "This screen shows standard colors only." : {
+    "This screen only shows standard colors." : {
       "comment" : "The line under the dimmed Wide color switch in the Display sheet while the screen the window is on has no wide color range (a standard screen). The switch shows the choice that is kept and cannot be changed.",
       "localizations" : {
         "es" : {
@@ -22240,7 +22211,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この画面は標準の色のみ表示できます。"
+            "value" : "この画面は標準の色しか表示できません。"
           }
         },
         "zh-Hans" : {
@@ -24332,7 +24303,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Color amplio"
+            "value" : "Gama cromática amplia"
           }
         },
         "ja" : {

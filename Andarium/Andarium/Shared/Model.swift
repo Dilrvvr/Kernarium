@@ -1601,7 +1601,10 @@ final class AppModel {
     /// on a Mac or on a Vision Pro has none that the display link can pace, so
     /// nothing of the setting is offered or asked there (the gate the list of
     /// Android's apps uses).
-    var hostOffersHighRefresh: Bool {
+    var hostOffersHighRefresh: Bool { hostIsPhoneOrPad }
+    /// The host is an iPhone or an iPad and not an iPad app on a Mac or a Vision Pro: the question 120 Hz and
+    /// wide colour both ask of it.
+    private var hostIsPhoneOrPad: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
     /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
@@ -1685,7 +1688,7 @@ final class AppModel {
     var wideColourUnavailable: WideColour.Unavailable? {
         WideColour.unavailable(
             releaseNamesIt: releaseOffersWideColour, screenShowsDisplayP3: screenShowsDisplayP3,
-            isSimulator: wideColourHostIsSimulator)
+            isSimulator: wideColourHostIsSimulator, isMacOrVision: !hostIsPhoneOrPad)
     }
     /// Whether the switch can be changed: Home's Display row opens the sheet
     /// for it, as it does for the 120 Hz switch.
@@ -1702,14 +1705,20 @@ final class AppModel {
     /// decided it.
     var wideColourToKeep: Bool? { wideColourDecidedByLaunch ? nil : wideColourOn }
     /// Whether a start asks for wide colour: the setting is on and the offer
-    /// holds, and the start is not a recovery start. The runtime decides at the start against the display's own
+    /// holds, in whatever the run starts in; each boot's mark says whether that boot has it, and a
+    /// recovery boot never does. The runtime decides at the start against the display's own
     /// view and the run has what it granted, for as long as it runs: a window
     /// that moves to another screen needs nothing of the application.
-    func asksForWideColour(recovery: Bool = false) -> Bool {
+    func asksForWideColour() -> Bool {
         WideColour.asksAtBoot(
             isOn: wideColourOn, releaseNamesIt: releaseOffersWideColour,
             screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
-            isRecovery: recovery)
+            isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// What the installed release names among its boot options is what the Display sheet offers
+    /// (`ReleaseBootOptions.wideColour`).
+    func adoptReleaseBootOptions(_ options: ReleaseBootOptions?) {
+        releaseOffersWideColour = options?.wideColour == true
     }
     /// The Display sheet's "Wide colour". It applies at the next start (the
     /// sheet opens from Home, which shows only while no guest runs).
