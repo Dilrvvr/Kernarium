@@ -18,6 +18,28 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
+# The script that starts a new guest in the host's language: its guards, run with stub
+# tools against the golden tags the host's tests read, and mutants of it.
+uml_add_tooling_test(
+    NAME lineage24-language-script
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_language_script.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 180
+)
+
+# The tool that makes the table of languages a new guest can start in from a release's
+# framework and Setup Wizard, run on synthetic resource tables.
+uml_add_tooling_test(
+    NAME lineage24-guest-language-table
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_guest_language_table.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME lineage24-aosp-patch-regenerator
     COMMAND ${Python3_EXECUTABLE} -B

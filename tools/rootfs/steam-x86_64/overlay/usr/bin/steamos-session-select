@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Steam's "Switch to Desktop" calls this with the session it wants, and the desktop's "Return to Gaming Mode"
+# calls it with `gamescope`. It asks for the switch and returns: the session that called it is the one the
+# switch ends, so the work is a unit of its own (kernarium-session-switch@.service). A return from a running
+# desktop is Plasma's own logout instead (kernarium-desktop-return), which the desktop service's end follows.
+set -u
+logger -t steamos-session-select -- "called with: $*"
+case "${1-gamescope}" in
+    gamescope | gaming | steam | steamos) target=gaming ;;
+    plasma | plasma-* | desktop | kde) target=desktop ;;
+    *)
+        echo "steamos-session-select: unknown session: ${1-}" >&2
+        exit 1
+        ;;
+esac
+if [ "$target" = gaming ] && systemctl is-active --quiet kernarium-desktop.service; then
+    PATH="$PATH:/usr/local/bin"
+    exec kernarium-desktop-return
+fi
+exec systemctl start --no-block "kernarium-session-switch@$target.service"

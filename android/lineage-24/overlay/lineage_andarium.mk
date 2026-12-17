@@ -580,6 +580,13 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # release manifest records as the boot option "edges".
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
 
+# The composer (route p0017) takes the host's wide-colour argument
+# (androidboot.kernarium.wide_colour=1, overlay/config/init.vendor.rc) and
+# then asks SurfaceFlinger for the 10-bit client target, so that a gradient
+# shows the steps of 10 bits; the property marks an image that does, which the
+# release manifest records as the boot option "wide_colour".
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.wide_colour_boot=1
+
 # The speech property names the host wire protocol major.
 PRODUCT_PACKAGES += KernariumSpeech kernarium_speech_relay
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.speech=1
@@ -612,6 +619,13 @@ PRODUCT_PACKAGES += kernarium_reclaim_boot_apps_script
 # while "Set time zone automatically" is on, and leaves a zone the user chose
 # with it off alone. It runs from system_ext in a core domain of its own.
 PRODUCT_PACKAGES += kernarium_time_zone_script
+
+# The setup wizard of a new guest starts in the language of the host's person: the host
+# application passes it once (ro.boot.kernarium.language) for a guest that has not finished
+# its first start, and before the framework starts this script stores it as the guest's
+# language setting when the guest holds none and Android has never run on its data. It runs
+# from system_ext in a core domain of its own.
+PRODUCT_PACKAGES += kernarium_language_script
 
 # Android hides its on-screen keyboard while a hardware keyboard is attached unless
 # "Show on-screen keyboard" is on. The SettingsProvider overlay turns it off for a new

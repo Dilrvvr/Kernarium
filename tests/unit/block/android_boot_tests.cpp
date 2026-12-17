@@ -2,6 +2,7 @@
 
 #include "android_boot.hpp"
 #include "android_display_edges.hpp"
+#include "android_language.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
 
@@ -1333,6 +1334,46 @@ void testDisplayEdgesArgument(const fs::path &directory)
 					 std::string{android::bootDevicesArgument}});
 }
 
+/* The language of a new Android's Setup Wizard is the host's to state at boot:
+ * a release cannot set it, and a recovery boot carries none. */
+void testLanguageArgument(const fs::path &directory)
+{
+	require(std::string{android::languagePrefix} ==
+		"androidboot.kernarium.language=");
+	require(android::languageArgument("ja", false) ==
+		"androidboot.kernarium.language=ja");
+	require(android::languageArgument("zh-Hans-CN", false) ==
+		"androidboot.kernarium.language=zh-Hans-CN");
+	require(android::languageArgument("ja", true).empty());
+	require(android::languageArgument("", false).empty());
+	/* What is not a tag is never carried. */
+	for (const char *bad : {"en_US", "EN-US", "en-US,ja-JP", "en-US x", "$(id)"})
+		require(android::languageArgument(bad, false).empty());
+
+	constexpr std::array<std::string_view, 2> launcherPrefixes{
+		"androidboot.kernarium.adb_auth=", android::languagePrefix};
+	const auto path = directory / "language-command-line.txt";
+	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
+	for (const char *bad :
+	     {"androidboot.kernarium.language=ja",
+	      "\"androidboot.kernarium.language=zh-Hans-CN\"",
+	      /* The bare key is an empty property in Android's init, and the
+	       * first word of a key wins: it would shadow the launcher's. */
+	      "androidboot.kernarium.language",
+	      "\"androidboot.kernarium.language\"",
+	      "androidboot.kernarium.language="}) {
+		writeText(path, std::string{"quiet "} + bad + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
+	/* A key that only begins like the prefix's is another key. */
+	writeText(path, "quiet androidboot.kernarium.languages=ja" + devices);
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", "androidboot.kernarium.languages=ja",
+					 std::string{android::bootDevicesArgument}});
+}
+
 /* Every launcher gives the guest a timeout multiplier from its vCPU count.
  * A release cannot set it, apart from the `=5` that the releases published
  * before the launchers set it carry, which a launcher that sets the value
@@ -1792,6 +1833,7 @@ int main(int argc, char *argv[])
 	testSafeModeArgument(fresh("safe-mode"));
 	testWideColourIsReserved(fresh("wide-colour"));
 	testDisplayEdgesArgument(fresh("display-edges"));
+	testLanguageArgument(fresh("language"));
 	testHwTimeoutMultiplier(fresh("multiplier"));
 	testSerialNumber(fresh("serial"));
 	testQuotedGroups(fresh("quoted-groups"));

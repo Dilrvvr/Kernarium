@@ -188,22 +188,8 @@ void NativeDisplay::captureFrame(
     CaptureAdmission admit,
     CaptureCompletion done) noexcept
 {
-    /* The frame's encoding is the one its description named when the
-     * presentation took the frame (frame_colour.hpp); a capture that made no
-     * frame states the sRGB default. */
-    auto finish = [geometry, done = std::move(done)](
-                      CaptureStatus status, CaptureFrame frame) mutable {
-        const CaptureEncoding encoding = frame.encoding;
-        if (status == CaptureStatus::captured) {
-            encodeCaptureLater(
-                std::move(frame), encoding, geometry, std::move(done));
-        } else {
-            completeCaptureLater(status, encoding, geometry, std::move(done));
-        }
-    };
     if (geometry == CaptureGeometry::scanout) {
-        state_->presentation.captureFrame(
-            geometry, {}, std::move(admit), std::move(finish));
+        state_->presentation.captureFile(geometry, {}, std::move(admit), std::move(done));
         return;
     }
     /* The presented picture is the view's, so the view says first whether it
@@ -211,15 +197,13 @@ void NativeDisplay::captureFrame(
      * that owns the view. The capture itself only books its work there; the
      * frame is read, copied and drawn on the capture's own thread. */
     state_->captureDrawableSize(
-        [state = state_, geometry, admit = std::move(admit),
-            finish = std::move(finish)](
+        [state = state_, geometry, admit = std::move(admit), done = std::move(done)](
             std::optional<DisplaySize> drawable) mutable {
             if (!drawable) {
-                finish(CaptureStatus::notOnScreen, {});
+                completeCaptureLater(CaptureStatus::notOnScreen, {}, geometry, std::move(done));
                 return;
             }
-            state->presentation.captureFrame(
-                geometry, *drawable, std::move(admit), std::move(finish));
+            state->presentation.captureFile(geometry, *drawable, std::move(admit), std::move(done));
         });
 }
 
