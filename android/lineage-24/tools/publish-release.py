@@ -163,6 +163,24 @@ def display_edges_boot(archive: zipfile.ZipFile, display_edges: int | None) -> b
     return True
 
 
+# The property the product sets for an image whose composer takes androidboot.kernarium.wide_colour=1 and then asks
+# SurfaceFlinger for the 10-bit client target (the same file); the manifest names it as the boot option "wide_colour".
+WIDE_COLOUR_BOOT_PROPERTY = "ro.kernarium.wide_colour_boot"
+
+
+def wide_colour_boot(archive: zipfile.ZipFile) -> bool:
+    """Whether the image takes wide colour at boot, from the system_ext properties the product sets. The property is
+    1 or absent; the host passes the argument, and the application offers the switch, only to a release that names it."""
+    text = None
+    if SYSTEM_EXT_PROPERTIES in archive.namelist():
+        text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get(WIDE_COLOUR_BOOT_PROPERTY)
+    if text is None:
+        return False
+    if text != "1":
+        fail(f"the image's {WIDE_COLOUR_BOOT_PROPERTY} is not 1: {text}")
+    return True
+
+
 # The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
 MEDIA_BRIDGE_COMMAND = "SYSTEM_EXT/bin/kernarium_media"
 
@@ -529,10 +547,12 @@ def main() -> None:
         # safe-mode argument into Android's safe mode, and the manifest names each
         # option only because the file that makes the image take it is in the image.
         display_edges = display_edges_version(archive)
-        boot_options = boot_options_of(
-            archive.namelist(),
-            {DISPLAY_EDGES_BOOT_PROPERTY: "1"} if display_edges_boot(archive, display_edges) else None,
-        )
+        marked_boot_options = {}
+        if display_edges_boot(archive, display_edges):
+            marked_boot_options[DISPLAY_EDGES_BOOT_PROPERTY] = "1"
+        if wide_colour_boot(archive):
+            marked_boot_options[WIDE_COLOUR_BOOT_PROPERTY] = "1"
+        boot_options = boot_options_of(archive.namelist(), marked_boot_options)
         # The ABIs the image enables, in its own preference order.
         abi_list = [
             abi.strip()

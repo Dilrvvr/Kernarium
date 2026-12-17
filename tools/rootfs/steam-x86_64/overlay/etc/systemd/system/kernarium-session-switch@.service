@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Moves the seat to the session its instance name gives (`desktop` or `gaming`). It is a unit of
+# its own because the session that asks for it, Steam's or the desktop's, is the one it ends. A switch
+# that fails, or is killed in the middle, is answered by kernarium-session-recover.service, so one
+# session has the seat whatever happens.
+[Unit]
+Description=Switch the seat to the %i session
+OnFailure=kernarium-session-recover.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/kernarium-session switch %i
+# The worker's own bounds are 60 s for the lock, 330 s for the switch and 200 s for its recovery, and
+# the queries between the steps; the unit's timeout is the last resort above all of them.
+TimeoutStartSec=900
