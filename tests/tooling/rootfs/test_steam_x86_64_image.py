@@ -2608,7 +2608,9 @@ class FontRule(unittest.TestCase):
         self.assertFalse(root.findall(".//*[@name='lang']") + root.findall(".//*[@name='weight']"))
         self.assertFalse(root.findall(".//*[@name='charset']"))
 
-    def test_the_rule_carries_the_mark_by_which_the_launcher_may_replace_it(self) -> None:
+    def test_the_rule_carries_the_mark_by_which_the_launcher_knows_it_for_the_images_own(
+        self,
+    ) -> None:
         self.assertIn(session_launcher.FONT_RULE_MARK, self.RULE.read_text())
         self.assertEqual(session_launcher.FONT_RULE, Path("/etc/fonts/conf.d") / self.RULE.name)
         self.assertEqual(session_launcher.USER_FONT_RULES, ".config/fontconfig/conf.d")
@@ -3409,16 +3411,60 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(len(self.commands), 1)
 
-    def test_the_font_rule_is_copied_once_and_kept_up_to_date(self) -> None:
+    def test_the_font_rule_is_copied_once_and_an_earlier_shipped_copy_is_replaced(self) -> None:
         installed = self.font_rule()
         self.assertTrue(session_launcher.install_font_rule(self.directory))
         self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
         self.assertFalse(session_launcher.install_font_rule(self.directory), "already there")
-        installed.write_text(self.FONT_RULE_TEXT.replace("Noto Sans", "An Earlier Font"))
-        self.assertTrue(
-            session_launcher.install_font_rule(self.directory), "an older copy of the image's own"
+        earlier = self.FONT_RULE_TEXT.replace("Noto Sans", "An Earlier Font")
+        installed.write_text(earlier)
+        self.assertFalse(
+            session_launcher.install_font_rule(self.directory),
+            "a text no image shipped is not ours",
         )
+        self.assertEqual(installed.read_text(), earlier)
+        digest = hashlib.sha256(earlier.encode()).hexdigest()
+        with mock.patch.object(session_launcher, "EARLIER_FONT_RULES", frozenset({digest})):
+            self.assertTrue(
+                session_launcher.install_font_rule(self.directory),
+                "a copy an earlier image shipped",
+            )
         self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+
+    def test_an_edited_copy_stays_whether_or_not_it_keeps_the_mark(self) -> None:
+        installed = self.font_rule()
+        self.assertTrue(session_launcher.install_font_rule(self.directory))
+        shipped = hashlib.sha256(self.FONT_RULE_TEXT.encode()).hexdigest()
+        earlier = self.FONT_RULE_TEXT.replace("Noto Sans", "An Earlier Font")
+        earlier_digest = hashlib.sha256(earlier.encode()).hexdigest()
+        for name, text in (
+            ("a family changed", self.FONT_RULE_TEXT.replace("Noto Sans", "Their Font")),
+            ("a line added", self.FONT_RULE_TEXT + "<!-- mine -->\n"),
+            (
+                "the mark alone",
+                f"<fontconfig><!-- {session_launcher.FONT_RULE_MARK} --></fontconfig>\n",
+            ),
+            ("the shipped text with other line ends", self.FONT_RULE_TEXT.replace("\n", "\r\n")),
+            ("an earlier text, edited", earlier + " "),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(
+                    session_launcher, "EARLIER_FONT_RULES", frozenset({shipped, earlier_digest})
+                ),
+            ):
+                installed.write_bytes(text.encode())
+                self.assertFalse(session_launcher.install_font_rule(self.directory))
+                self.assertEqual(installed.read_bytes(), text.encode())
+
+    def test_the_digests_of_earlier_rules_are_digests(self) -> None:
+        for digest in session_launcher.EARLIER_FONT_RULES:
+            self.assertRegex(digest, r"[0-9a-f]{64}")
+            self.assertNotEqual(
+                digest,
+                hashlib.sha256(FontRule.RULE.read_bytes()).hexdigest(),
+                "this is the current text",
+            )
 
     def test_a_rule_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
         installed = self.font_rule()
