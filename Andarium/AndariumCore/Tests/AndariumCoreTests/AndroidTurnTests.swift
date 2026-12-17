@@ -92,6 +92,35 @@ struct AndroidTurnTests {
         #expect(turn.keysLieAlongPersonTop(on: keys) == along)
     }
 
+    @Test(arguments: [
+        (AndroidTurn.left, GlassEdge.left, true), (.left, .right, false), (.right, .right, true),
+        (.right, .left, false), (.upright, .left, false), (.upright, .right, false),
+        (.upsideDown, .left, false), (.upsideDown, .right, false), (.upright, .bottom, true),
+        (.upsideDown, .top, true),
+    ])
+    func theClosedKeysLieAlongThePersonsBottomOnlyOnTheEdgeAcrossFromTheTop(
+        turn: AndroidTurn, keys: GlassEdge, along: Bool
+    ) {
+        #expect(turn.keysLieAlongPersonBottom(on: keys) == along)
+    }
+
+    @Test(arguments: [(GlassEdge.top, GlassEdge.bottom), (.left, .right), (.bottom, .top), (.right, .left)])
+    func anEdgeHasItsOppositeAcrossTheGlass(edge: GlassEdge, opposite: GlassEdge) {
+        #expect(edge.opposite == opposite)
+    }
+
+    /// An edge a layout names by its leading side is the glass's other physical side where the layout runs right to
+    /// left; the top and the bottom are the same in both.
+    @Test(arguments: [
+        (GlassEdge.left, false, GlassEdge.left), (.left, true, .right), (.right, false, .right), (.right, true, .left),
+        (.top, false, .top), (.top, true, .top), (.bottom, false, .bottom), (.bottom, true, .bottom),
+    ])
+    func anEdgeNamedByTheLayoutIsMirroredOnlyWhereTheLayoutRunsRightToLeft(
+        edge: GlassEdge, rightToLeft: Bool, physical: GlassEdge
+    ) {
+        #expect(edge.mirrored(rightToLeft: rightToLeft) == physical)
+    }
+
     // MARK: The hold
 
     /// A slide on the glass, as a drag reports it (right and down positive), and how far it goes toward the

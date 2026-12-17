@@ -79,12 +79,39 @@ public enum AndroidTurn: Int, CaseIterable, Sendable {
     public func keysLieAlongPersonTop(on keys: GlassEdge) -> Bool {
         personTop == keys
     }
+
+    /// Whether the closed side keys, on the glass edge `keys`, lie along the person's bottom: what a column that
+    /// grows down from the person's top keeps clear of at its foot.
+    public func keysLieAlongPersonBottom(on keys: GlassEdge) -> Bool {
+        personTop.opposite == keys
+    }
 }
 
 /// An edge of the glass, as the person who holds the phone upright sees it: physical, so a layout that reads from
 /// the right does not move it.
 public enum GlassEdge: Sendable {
     case top, left, bottom, right
+
+    /// The edge across the glass.
+    public var opposite: GlassEdge {
+        switch self {
+        case .top: .bottom
+        case .left: .right
+        case .bottom: .top
+        case .right: .left
+        }
+    }
+
+    /// The same place in the other layout direction: an edge a layout names by its leading and trailing sides
+    /// (`.left` for leading) is physically the other side where the layout runs right to left. Top and bottom stay.
+    public func mirrored(rightToLeft: Bool) -> GlassEdge {
+        guard rightToLeft else { return self }
+        return switch self {
+        case .left: .right
+        case .right: .left
+        case .top, .bottom: self
+        }
+    }
 }
 
 /// Insets on the four physical edges.

@@ -98,8 +98,10 @@ public struct AndroidTurnWatch: Equatable, Sendable {
             if lived >= Self.stableAfter { streamFailures = 0 }
             stream = .closed
             guard streamFailures < Self.backoff.count else {
-                // The wait is over and so is the watch's own part: the next lifecycle event begins it again.
+                // The wait is over and so is the watch's own part: the next lifecycle event begins it again. Nothing
+                // tells the turn meanwhile, so the views are upright, as they are for a run that is not watched.
                 stream = .gaveUp
+                turn = .upright
                 defer { timer = nil }
                 return timer == nil ? [] : [.cancelTimer]
             }

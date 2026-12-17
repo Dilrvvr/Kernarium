@@ -246,7 +246,25 @@ struct AndroidTurnWatchTests {
         #expect(rig.give(.wish(.on)) == [.openStream])
         // The count began again.
         #expect(rig.give(.streamEnded(lived: .zero)) == [.startTimer(.seconds(1))])
+        #expect(rig.watch.turn == .upright, "nothing has been read since the watch gave up")
+    }
+
+    @Test func aWatchThatGaveUpPutsTheViewsUprightAndTheNextReadTurnsThemAgain() {
+        var rig = Rig()
+        rig.running(turns: 1)
         #expect(rig.watch.turn == .left)
+        for _ in 0..<4 {
+            rig.give(.streamEnded(lived: .zero))
+            #expect(rig.watch.turn == .left, "a stream that is tried again keeps the turn it has")
+            rig.give(.timerFired)
+        }
+        rig.give(.streamEnded(lived: .zero))
+        #expect(
+            rig.watch.turn == .upright, "nothing tells the turn now: the views are as for a run that is not watched")
+        rig.give(.wish(.on))
+        rig.give(.streamOpened)
+        rig.give(.readFinished(quarterTurns: 3))
+        #expect(rig.watch.turn == .right)
     }
 
     @Test func aStreamThatStayedUpBeginsTheBackoffAgain() {
