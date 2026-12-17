@@ -71,6 +71,20 @@ inline constexpr std::uint32_t opaqueAlphaBits = 3U << 30U;
     return (1023U * code + 127U) / 255U;
 }
 
+/* The 16-bit code a capture's PNG holds for a 10-bit code: the one nearest to
+ * code * 65535 / 1023, which is (65535 code + 511) / 1023. It maps 0 and 1023
+ * to 0 and 65535, and, as 1023 is odd, has no tie to break. fromSixteen is its
+ * inverse on the codes it forms, so a reader that scales a file's 16-bit codes
+ * back by 1023 / 65535 finds the frame's codes exactly. */
+[[nodiscard]] constexpr std::uint32_t toSixteen(std::uint32_t code) noexcept {
+    return (65535U * code + 511U) / 1023U;
+}
+
+/* The 10-bit code nearest to a 16-bit one, (1023 code + 32767) / 65535. */
+[[nodiscard]] constexpr std::uint32_t fromSixteen(std::uint32_t code) noexcept {
+    return (1023U * code + 32767U) / 65535U;
+}
+
 /* The same as toEight for a code of 0 to 1023, with the division by 1023
  * written as the shift and add that a vector register does:
  * floor(x / 1023) = (x + 1 + (x >> 10)) >> 10 for every x the rule forms. */

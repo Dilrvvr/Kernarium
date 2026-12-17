@@ -107,6 +107,42 @@ struct PNGParts {
         }
     }
 
+    /// A real picture of 16 bits a channel as the runtime's capture writes a frame that keeps ten bits: RGB without
+    /// alpha, each 10-bit code scaled to 16 bits by 65535 / 1023, written by ImageIO with the colour space's
+    /// profile (so its file also holds the colour chunks that the reader leaves out). `noise` fills it with codes
+    /// that do not compress; otherwise it is a ramp of every code across the width.
+    static func sixteenBit(
+        width: Int = 64, height: Int = 48, space: CFString = CGColorSpace.sRGB, noise: Bool = false
+    ) -> Data {
+        var generator = SystemRandomNumberGenerator()
+        var samples = [UInt8]()
+        samples.reserveCapacity(width * height * 6)
+        for _ in 0..<height {
+            for column in 0..<width {
+                for channel in 0..<3 {
+                    let code =
+                        noise
+                        ? Int.random(in: 0...1_023, using: &generator)
+                        : (column * 1_023 / max(1, width - 1) + channel * 100) % 1_024
+                    let scaled = (65_535 * code + 511) / 1_023
+                    samples.append(UInt8(scaled >> 8))
+                    samples.append(UInt8(scaled & 0xFF))
+                }
+            }
+        }
+        let provider = CGDataProvider(data: Data(samples) as CFData)!
+        let image = CGImage(
+            width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 48, bytesPerRow: width * 6,
+            space: CGColorSpace(name: space)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder16Big.rawValue | CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, image, nil)
+        precondition(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
     /// A real picture, written by ImageIO: a teal ground with a yellow block.
     static func real(width: Int = 64, height: Int = 48) -> Data {
         let context = CGContext(
