@@ -6754,6 +6754,8 @@ class Licences(unittest.TestCase):
             "\u00a9 2024 A",
             "\u00a9 The Holder",
             "Copyright (c) 2001-2005, 2007 The Holder",
+            "Copyright 2001-05 The Holder",
+            "Copyright 1999-2001, 03 The Holder",
             "Copyright 2024 by The Holder",
             "Copyright (C) 2024 Joe <joe@example.org>",
             "\u00a9 2024 <joe@example.org>",
@@ -6793,6 +6795,10 @@ class Licences(unittest.TestCase):
             "Copyright (c) 2024 <owner>",
             "Copyright (c) 2024 [name of copyright owner]",
             "Copyright (c) 2024 <copyright holders>",
+            # A word of a licence template after the years names no holder.
+            "Copyright 2024 holders of this file",
+            "Copyright (c) 2024 notice of terms",
+            "Copyright 2024 licence terms",
             # Nothing on the next line that names a holder: a blank line, licence wording, another notice.
             "Copyright 2024\n\nThe Holder",
             "Copyright 2024\nPermission is hereby granted, free of charge, to any person",
@@ -7121,6 +7127,14 @@ class Licences(unittest.TestCase):
             with self.subTest(name=name):
                 notice = self.DEP5 + f"\nLicense: {name}\n"
                 self.assertEqual(licences.licence_names(notice.encode()), "")
+        # The Debian pairs are the Arch pairs whose exception that vocabulary knew, and some pairs are not.
+        self.assertEqual(
+            licences.DEBIAN_EXCEPTION_PAIRS,
+            {pair for pair in licences.EXCEPTION_PAIRS if pair[1] in licences.DEBIAN_EXCEPTIONS},
+        )
+        self.assertIn(("Apache-2.0", "LLVM-exception"), licences.DEBIAN_EXCEPTION_PAIRS)
+        self.assertIn(("GPL-3.0-or-later", "GCC-exception-3.1"), licences.EXCEPTION_PAIRS)
+        self.assertNotIn(("GPL-3.0-or-later", "GCC-exception-3.1"), licences.DEBIAN_EXCEPTION_PAIRS)
         for name, exception in sorted(licences.EXCEPTION_PAIRS - licences.DEBIAN_EXCEPTION_PAIRS):
             with self.subTest(name=name, exception=exception):
                 self.assertNotIn(exception, licences.DEBIAN_EXCEPTIONS)
