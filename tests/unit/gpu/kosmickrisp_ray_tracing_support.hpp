@@ -90,6 +90,11 @@ constexpr uint32_t kMaxInstanceCount = (1u << 24) - 1u;
     X(DestroyDescriptorPool) \
     X(AllocateDescriptorSets) \
     X(UpdateDescriptorSets) \
+    X(CreateDescriptorUpdateTemplate) \
+    X(DestroyDescriptorUpdateTemplate) \
+    X(UpdateDescriptorSetWithTemplate) \
+    X(CmdPushDescriptorSetKHR) \
+    X(CmdPushDescriptorSetWithTemplateKHR) \
     X(CmdBindPipeline) \
     X(CmdBindDescriptorSets) \
     X(CmdPushConstants) \
@@ -182,7 +187,7 @@ inline void open_device(Device& d, bool ray_tracing, bool ray_query = false) {
     std::vector<const char*> extensions;
     if (ray_tracing) {
         extensions = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-            VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+            VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
             VK_EXT_EXTERNAL_MEMORY_METAL_EXTENSION_NAME};
         d.address_commands =
             has_extension(available, VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);

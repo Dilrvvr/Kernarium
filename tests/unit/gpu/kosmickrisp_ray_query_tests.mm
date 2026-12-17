@@ -316,14 +316,17 @@ void check_on(Device& d, const char* picture) {
     Pipeline pipeline = make_pipeline(d);
     bind_scene(d, pipeline, top_as, hits);
 
-    const auto run = [&](const Ray& ray) {
+    const auto push_of = [](const Ray& ray) {
         Push push{};
         push.ray_flags = ray.flags;
         push.cull_mask = ray.mask;
         push.mode = ray.mode;
         push.tmin = ray.tmin;
         push.tmax = ray.tmax;
-        const auto result = trace(d, pipeline, hits, push);
+        return push;
+    };
+    const auto run = [&](const Ray& ray) {
+        const auto result = trace(d, pipeline, hits, push_of(ray));
         check_all(result, ray);
         return result;
     };
@@ -345,6 +348,59 @@ void check_on(Device& d, const char* picture) {
     run({.flags = kSkipBoxes, .mode = kResolve});     // only the triangles
     run({.mode = kResolve, .tmax = 0.5f});       // nothing within reach
     run({.mode = kResolve, .tmin = 1.2f});       // everything is nearer
+
+    // The same scene through every other way to write the structure's
+    // descriptor: a template that updates a set, and push descriptors, written
+    // directly and through a template. A structure named by a descriptor of
+    // eight bytes of a wrong kind finds nothing, so each must trace the scene.
+    const Ray resolve{.mode = kResolve};
+    const SceneData scene{top_as.handle, {hits.buffer, 0, VK_WHOLE_SIZE}};
+    const auto run_pushed = [&](const Pipeline& p, auto&& push_descriptors) {
+        std::memset(hits.mapped, 0xAA, hits.size);
+        submit(d, [&](VkCommandBuffer cmd) {
+            d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+            push_descriptors(cmd, p);
+            record_trace(d, cmd, p, push_of(resolve));
+        });
+        check_all(read_hits(hits), resolve);
+    };
+    {
+        Pipeline templated = make_pipeline(d);
+        const VkDescriptorUpdateTemplate update =
+            make_scene_template(d, templated, VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET);
+        d.UpdateDescriptorSetWithTemplate(d.device, templated.set, update, &scene);
+        check_all(trace(d, templated, hits, push_of(resolve)), resolve);
+        d.DestroyDescriptorUpdateTemplate(d.device, update, nullptr);
+        destroy_pipeline(d, templated);
+    }
+    {
+        Pipeline pushed = make_pipeline(d, true);
+        run_pushed(pushed, [&](VkCommandBuffer cmd, const Pipeline& p) {
+            auto as_write = structure<VkWriteDescriptorSetAccelerationStructureKHR>(
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR);
+            as_write.accelerationStructureCount = 1;
+            as_write.pAccelerationStructures = &scene.structure;
+            VkWriteDescriptorSet writes[2]{};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].pNext = &as_write;
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[1].pBufferInfo = &scene.hits;
+            d.CmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 2, writes);
+        });
+        const VkDescriptorUpdateTemplate update =
+            make_scene_template(d, pushed, VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS_KHR);
+        run_pushed(pushed, [&](VkCommandBuffer cmd, const Pipeline& p) {
+            d.CmdPushDescriptorSetWithTemplateKHR(cmd, update, p.layout, 0, &scene);
+        });
+        d.DestroyDescriptorUpdateTemplate(d.device, update, nullptr);
+        destroy_pipeline(d, pushed);
+    }
 
     destroy_pipeline(d, pipeline);
     destroy_buffer(d, hits);

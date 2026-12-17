@@ -10,6 +10,8 @@
 #include "kosmickrisp_ray_tracing_support.hpp"
 #include "shaders/ray_query_spirv.hpp"
 
+#include <cstddef>
+
 namespace uml::gpu::test::rt {
 
 constexpr uint32_t kWidth = 64;
@@ -55,7 +57,8 @@ constexpr uint32_t kSkipBoxes = 0x200;
 
 enum Mode : uint32_t { kTake = 0, kResolve = 1, kStopAtFirst = 2 };
 
-// The compute pipeline of the shader and the one descriptor set it uses.
+// The compute pipeline of the shader and the one descriptor set it uses, which
+// has no memory of its own when the commands push it.
 struct Pipeline {
     VkShaderModule module{};
     VkDescriptorSetLayout set_layout{};
@@ -65,7 +68,7 @@ struct Pipeline {
     VkDescriptorSet set{};
 };
 
-inline Pipeline make_pipeline(Device& d) {
+inline Pipeline make_pipeline(Device& d, bool push_descriptors = false) {
     Pipeline p;
     auto module_info =
         structure<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
@@ -86,6 +89,8 @@ inline Pipeline make_pipeline(Device& d) {
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
     set_info.bindingCount = 2;
     set_info.pBindings = bindings;
+    if (push_descriptors)
+        set_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     check(d.CreateDescriptorSetLayout(d.device, &set_info, nullptr, &p.set_layout),
         "vkCreateDescriptorSetLayout");
 
@@ -111,6 +116,8 @@ inline Pipeline make_pipeline(Device& d) {
         d.CreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &p.pipeline),
         "vkCreateComputePipelines");
 
+    if (push_descriptors)
+        return p;
     VkDescriptorPoolSize sizes[2] = {
         {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
     auto pool_info =
@@ -129,7 +136,8 @@ inline Pipeline make_pipeline(Device& d) {
 }
 
 inline void destroy_pipeline(Device& d, Pipeline& p) {
-    d.DestroyDescriptorPool(d.device, p.pool, nullptr);
+    if (p.pool != VK_NULL_HANDLE)
+        d.DestroyDescriptorPool(d.device, p.pool, nullptr);
     d.DestroyPipeline(d.device, p.pipeline, nullptr);
     d.DestroyPipelineLayout(d.device, p.layout, nullptr);
     d.DestroyDescriptorSetLayout(d.device, p.set_layout, nullptr);
@@ -159,6 +167,40 @@ inline void bind_scene(Device& d, const Pipeline& p, const As& top, const Buffer
     d.UpdateDescriptorSets(d.device, 2, writes, 0, nullptr);
 }
 
+// The two descriptors of the scene as a descriptor update template reads them.
+struct SceneData {
+    VkAccelerationStructureKHR structure;
+    VkDescriptorBufferInfo hits;
+};
+
+inline VkDescriptorUpdateTemplate make_scene_template(
+    Device& d, const Pipeline& p, VkDescriptorUpdateTemplateType type) {
+    VkDescriptorUpdateTemplateEntry entries[2]{};
+    entries[0].dstBinding = 0;
+    entries[0].descriptorCount = 1;
+    entries[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    entries[0].offset = offsetof(SceneData, structure);
+    entries[0].stride = sizeof(SceneData);
+    entries[1].dstBinding = 1;
+    entries[1].descriptorCount = 1;
+    entries[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    entries[1].offset = offsetof(SceneData, hits);
+    entries[1].stride = sizeof(SceneData);
+    auto info = structure<VkDescriptorUpdateTemplateCreateInfo>(
+        VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO);
+    info.descriptorUpdateEntryCount = 2;
+    info.pDescriptorUpdateEntries = entries;
+    info.templateType = type;
+    info.descriptorSetLayout = p.set_layout;
+    info.pipelineBindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
+    info.pipelineLayout = p.layout;
+    info.set = 0;
+    VkDescriptorUpdateTemplate created{};
+    check(d.CreateDescriptorUpdateTemplate(d.device, &info, nullptr, &created),
+        "vkCreateDescriptorUpdateTemplate");
+    return created;
+}
+
 // Records the dispatch that shoots the grid.
 inline void record_trace(Device& d, VkCommandBuffer cmd, const Pipeline& p, Push push) {
     push.min_x = kMinX;
@@ -168,8 +210,9 @@ inline void record_trace(Device& d, VkCommandBuffer cmd, const Pipeline& p, Push
     push.width = kWidth;
     push.height = kHeight;
     d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
-    d.CmdBindDescriptorSets(
-        cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &p.set, 0, nullptr);
+    if (p.set != VK_NULL_HANDLE)
+        d.CmdBindDescriptorSets(
+            cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &p.set, 0, nullptr);
     d.CmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
     d.CmdDispatch(cmd, (kWidth + 7) / 8, (kHeight + 7) / 8, 1);
 }
