@@ -1499,6 +1499,7 @@ if(TARGET uml_gpu_display)
             "-framework CoreFoundation"
             "-framework CoreGraphics"
             "-framework ImageIO"
+            compression
         UNIT_DIRECTORY
     )
 
@@ -1550,9 +1551,10 @@ if(TARGET uml_gpu_display)
         set_tests_properties(gpu-native-metal-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
         # A frame of ten bits a channel reaches the glass with its ten bits
-        # on every path, an 8-bit frame is unchanged, and what stays at 8
-        # bits is rounded once. Draws into a view and a layer; skips on a
-        # host with no Metal device or no drawables.
+        # on every path, a capture of it keeps them (as words and as a 16-bit
+        # PNG read from the file's own bytes), an 8-bit frame is unchanged,
+        # and what stays at 8 bits is rounded once. Draws into a view and a
+        # layer; skips on a host with no Metal device or no drawables.
         uml_add_gpu_unit_test(
             gpu-native-ten-bit-presentation
             uml_gpu_ten_bit_presentation_tests
@@ -1567,6 +1569,7 @@ if(TARGET uml_gpu_display)
                 "-framework Metal"
                 "-framework MetalKit"
                 "-framework QuartzCore"
+                compression
             INCLUDES ${_uml_gpu_device_directory}
             UNIT_DIRECTORY
             TIMEOUT 120
@@ -1637,6 +1640,28 @@ if(TARGET uml_gpu_display)
             TIMEOUT 90
         )
         set_tests_properties(gpu-metal-capture-shutdown PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A capture is busy until its file is written: the next is refused as
+        # busy while the encoder of the first is held, and taken after. Links
+        # the test variant of the display library, whose capture steps a test
+        # can hold.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-file
+            uml_gpu_metal_capture_file_tests
+            metal_capture_file_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-file PROPERTIES SKIP_RETURN_CODE 77)
 
         # The windowless display (DisplayMode::offscreen) that measurement
         # runs use for the memory a view and Picture in Picture take on an

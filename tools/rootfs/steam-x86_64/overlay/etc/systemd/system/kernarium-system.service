@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Switch the system to the time zone and language chosen on the data disk
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --watch
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

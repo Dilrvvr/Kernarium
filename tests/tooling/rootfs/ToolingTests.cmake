@@ -63,6 +63,48 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# Steam's Deck mode in the Deckarium image: the settings its first-start pages choose, the stand-ins for
+# what it asks of a handheld, and the data disk's two-number layout rule.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-deck-mode
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_deck_mode.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Plasma desktop of the Deckarium image: the switch between it and Steam's session, the units that
+# keep the two apart, and the launchers of the desktop folder.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --rest
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The desktop's session wrapper, which polls its session manager and the lock screen: a process for each
+# look.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-session
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --session
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Bazaar icon and what the desktop's scripts say in each language.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-words
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --words
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
 # What the image tells the app while Steam starts: the status line, its reader, the units that
 # carry it, and the lists the app reads.
 uml_add_tooling_test(

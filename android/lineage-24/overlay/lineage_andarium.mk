@@ -580,6 +580,13 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # release manifest records as the boot option "edges".
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
 
+# The composer (route p0017) takes the host's wide-colour argument
+# (androidboot.kernarium.wide_colour=1, overlay/config/init.vendor.rc) and
+# then asks SurfaceFlinger for the 10-bit client target, so that a gradient
+# shows the steps of 10 bits; the property marks an image that does, which the
+# release manifest records as the boot option "wide_colour".
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.wide_colour_boot=1
+
 # The speech property names the host wire protocol major.
 PRODUCT_PACKAGES += KernariumSpeech kernarium_speech_relay
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.speech=1

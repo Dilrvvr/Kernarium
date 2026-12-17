@@ -93,3 +93,9 @@ gtk3
 gdk-pixbuf2
 sdl3
 libnm
+
+# The network service Steam's own pages talk to: its Network page reads
+# NetworkManager and has no way on while there is none.
+networkmanager
+# iproute2, which NetworkManager needs, links iptables' libxtables: two packages provide it.
+iptables-legacy

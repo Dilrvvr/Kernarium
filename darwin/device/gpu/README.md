@@ -122,7 +122,7 @@ colour attachments of the mirror's buffer.
 | --- | --- |
 | Glass | The view's layer takes the Display P3 colour space before the drawable is acquired, because a drawable keeps the space the layer had at that moment; the frame that turns the layer is therefore drawn into a drawable of its own colour with no synchronous present. A frame that is not P3 gives the layer back the space it had, a blank frame (the first after a resize) keeps the layer as it is, and a presentation that stops restores a layer it turned, on the main thread, and a draw that began before the stop either tagged first or finds the presentation stopped and writes nothing. The system converts for a screen that cannot show P3, so a window on a second screen needs no pass of ours. A CPU frame's pixels and colour are read together, in the claim that draws it. |
 | VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`), so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
-| Capture | A P3 PNG with the Display P3 profile and the frame's own codes, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
+| Capture | A P3 PNG with the Display P3 profile and the frame's own codes, at the frame's own depth, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
 | Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. A mirrored CPU frame is uploaded to a private texture of the mirror, so the glass's draw and the mirror never share one; the mirror gives those textures back when a native frame replaces the CPU image, when the mode changes and when it stops. The application remakes its sample format description when the attachment values change ([`KernariumRuntime.h`](../../../Kernarium/Runtime/KernariumRuntime.h)). |
 
 ## Ten-bit frames
@@ -130,15 +130,17 @@ colour attachments of the mirror's buffer.
 A frame's depth is its source's: the pixel format of a native texture, the
 format code of a CPU frame. `ten_bit.hpp` holds the one rule that reduces a
 10-bit code to 8 bits (`(255 * c + 511) / 1023`, which has no ties) and the
-widening that is its inverse, and `gamut_map.hpp` maps a 10-bit Display P3
-code to sRGB with one rounding. Only the glass keeps ten bits; every other path
-rounds once, by that rule, where it reads the frame.
+widening that is its inverse, `toSixteen` (`(65535 * c + 511) / 1023`, also
+without ties, exact under `fromSixteen`) that scales a code to a 16-bit
+sample, and `gamut_map.hpp` maps a 10-bit Display P3 code to sRGB with one
+rounding. Only the glass and the `scanout` capture keep ten bits; every other
+path rounds once, by the 8-bit rule, where it reads the frame.
 
 | Path | A ten-bit frame |
 | --- | --- |
 | Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable's pixel format changes only when a frame's depth differs from the last drawn frame's, before the drawable is acquired, and is restored to `BGRA8Unorm` when the presentation stops, so an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A texture of 10-bit pixels is shown at ten bits only behind a scanout the guest declared in a 10-bit format (`MetalScanout::tenBitAllowed`); behind any other it is drawn at 8 bits. A layer that refuses the format stays at 8 bits, which rounds on the store. |
 | VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written or, for a CPU frame at another size than the guest's mode, when its 10-bit staging texture is read (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). |
-| Capture | The `scanout` source reads the 10-bit words and rounds once; a `presented` capture is rendered into an 8-bit target, whose store equals the rule. The PNG is 8 bits. |
+| Capture | A `scanout` capture keeps ten bits wherever the glass shows them: a CPU frame of a 10-bit format, and a 10-bit texture behind a scanout declared in a 10-bit format; it reads the words as they are, and the PNG is 16 bits ([Capture](#capture)). A `presented` capture is drawn by the glass's pass into an 8-bit target, whose store is the rule, so its PNG is 8 bits, as is a frame the glass shows at 8 bits (a 10-bit texture behind an 8-bit scanout), rounded once. |
 | Picture in Picture | The mirror's buffers stay `BGRA8Unorm`; a 10-bit texture or CPU frame is drawn into them at ten bits and rounded by the store. |
 
 `DisplayStatistics::tenBitFrames`, `drawableFormatWrites`, `scanoutPasses` and
@@ -171,7 +173,10 @@ call. The runtime offers it to an application as
   main thread). The GPU work runs on the presentation's own queue and command
   queue, and the picture is copied and encoded off the draw path.
 - **Memory:** a capture's readback buffer and draw target are released when it
-  ends, whichever way it ends.
+  ends, whichever way it ends. A capture is busy until its file is written
+  (`MetalPresentation::captureFile`), not only while the GPU works, so two
+  files are never made together; the rows of a 16-bit file are made as the
+  encoder reads them.
 - **Stop:** `MetalPresentation::shutdown` ends the capture in flight as `failed`
   and waits for the capture thread, so no capture of that display allocates,
   encodes or commits anything once it returns. A stop made from the capture
@@ -182,18 +187,28 @@ call. The runtime offers it to an application as
   presentation's own pass (sampling, rotation, aspect-fit bars), at the size
   of the view's drawable. The pixels of `presented` are drawn on the GPU and
   only encoded by the writer.
-- **Encoding:** an 8-bit RGB PNG whose tag is the frame's encoding: sRGB with
-  an `sRGB` chunk, Display P3 with its profile. The encoding is decided with
-  the frame (`captureEncodingOf` in `frame_colour.hpp`) and travels with its
+- **Encoding:** an RGB PNG whose tag is the frame's encoding: sRGB with an
+  `sRGB` chunk, Display P3 with its profile. The encoding is decided with the
+  frame (`captureEncodingOf` in `frame_colour.hpp`) and travels with its
   pixels; the writer never changes a code, so a frame in another colour space
-  is refused (`unsupportedEncoding`).
+  (BT.2020, theatre P3, PQ or HLG) is refused (`unsupportedEncoding`). No
+  frame of BT.2020 primaries with an SDR transfer is shown by any display
+  class yet, so none is captured either.
+- **Depth:** `CaptureEncoding::bitDepth` is the depth of the frame's own
+  words, and only a `scanout` capture of a frame the glass shows at ten bits
+  is 10. An 8-bit frame, and every `presented` capture, is an 8-bit PNG, byte
+  for byte as before; a frame of ten bits that a `presented` capture shows is
+  rounded once. A `scanout` frame of ten bits is a 16-bit PNG whose samples
+  are the codes scaled by 65535 / 1023 (`tenbit::toSixteen`), alpha dropped.
+  The writer states 10 bits only for an image of 10-bit words, and rounds
+  such an image once to 8 bits when the encoding says 8.
 - **Refusals:** `noGuest` (no display), `noFrame` (nothing drawn yet, or a
   cleared CPU display for `scanout`; a cleared CPU display is black for
   `presented`), `notOnScreen` (`presented` while the view is in no window,
-  hidden, without a drawable, or absent), `busy` (a capture is running),
-  `gpuHeld` (the guest's GPU is held), and `failed` (a failed command buffer,
-  no completion within ten seconds, or the presentation stopped). A `presented`
-  capture whose view is gone first is `notOnScreen`.
+  hidden, without a drawable, or absent), `busy` (the previous capture's file
+  is not yet written), `gpuHeld` (the guest's GPU is held), and `failed` (a
+  failed command buffer, no completion within ten seconds, or the presentation
+  stopped). A `presented` capture whose view is gone first is `notOnScreen`.
 - **Displays:** `scanout` of a GPU frame reads it through `MetalReadback`,
   shared with VNC. The VNC display captures nothing (`noFrame`); the offscreen
   display captures `scanout` and has no view for `presented`.
@@ -202,5 +217,7 @@ call. The runtime offers it to an application as
 
 `ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
 `ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.
-`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-shutdown|service-capture-hold)$'`
-holds the capture contract.
+`ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-file|metal-capture-shutdown|service-capture-hold)$'`
+holds the capture contract, and `ctest -R '^gpu-(ten-bit|native-ten-bit-presentation)$'`
+its ten-bit part (the rules against an exact-arithmetic fixture, and captures
+decoded from the PNG's own bytes).
