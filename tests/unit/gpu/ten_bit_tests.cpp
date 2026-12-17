@@ -55,6 +55,7 @@ struct P3Case {
 struct Fixture {
     std::array<std::uint8_t, 1024> round {};
     std::array<unsigned, 256> widen {};
+    std::array<unsigned, 1024> sixteen{};
     std::vector<Word> words;
     std::vector<P3Case> p3;
 };
@@ -66,6 +67,7 @@ Fixture readFixture(const char* path)
     Fixture fixture;
     std::size_t rounds = 0;
     std::size_t widens = 0;
+    std::size_t sixteens = 0;
     std::string line;
     while (std::getline(file, line)) {
         if (line.empty() || line[0] == '#')
@@ -85,6 +87,12 @@ Fixture readFixture(const char* path)
             require(static_cast<bool>(text >> code >> value) && code < 256 && value < 1024);
             fixture.widen[code] = value;
             ++widens;
+        } else if (kind == "sixteen") {
+            unsigned code = 0;
+            unsigned value = 0;
+            require(static_cast<bool>(text >> code >> value) && code < 1024 && value < 65536);
+            fixture.sixteen[code] = value;
+            ++sixteens;
         } else if (kind == "word") {
             Word word;
             std::string hex;
@@ -103,7 +111,7 @@ Fixture readFixture(const char* path)
             require(false);
         }
     }
-    require(rounds == 1024 && widens == 256);
+    require(rounds == 1024 && widens == 256 && sixteens == 1024);
     require(fixture.words.size() >= 9 && fixture.p3.size() > 6000);
     return fixture;
 }
@@ -120,6 +128,13 @@ void checkRule(const Fixture& fixture)
          * it started as. */
         require(tenbit::toEight(fixture.widen[code]) == code);
     }
+    for (std::uint32_t code = 0; code < 1024; ++code) {
+        require(tenbit::toSixteen(code) == fixture.sixteen[code]);
+        /* The scaling is undone exactly, and no two codes share a 16-bit one. */
+        require(tenbit::fromSixteen(tenbit::toSixteen(code)) == code);
+        require(code == 0 || tenbit::toSixteen(code) > tenbit::toSixteen(code - 1));
+    }
+    require(tenbit::toSixteen(0) == 0 && tenbit::toSixteen(1023) == 65535);
     require(tenbit::toEight(0) == 0 && tenbit::toEight(1023) == 255);
     /* Every 8-bit code is the nearest to at least three 10-bit codes, and
      * the rule is monotonic. */
@@ -498,11 +513,30 @@ void checkRefusals()
 
 } // namespace
 
+/* Red and blue exchanged and nothing else, twice is the word itself, for every
+ * code of each channel and every alpha. */
+void checkRedAndBlueSwap() {
+    for (std::uint32_t code = 0; code <= tenbit::maximumCode; ++code) {
+        for (std::uint32_t alpha = 0; alpha < 4; ++alpha) {
+            const std::uint32_t alphaBits = alpha << 30U;
+            const auto word =
+                tenbit::pack(code, (code * 7U) & 0x3ffU, (code * 13U + 5U) & 0x3ffU, alphaBits);
+            const auto swapped = tenbit::swapRedAndBlue(word);
+            require(tenbit::red(swapped) == tenbit::blue(word));
+            require(tenbit::blue(swapped) == tenbit::red(word));
+            require(tenbit::green(swapped) == tenbit::green(word));
+            require((swapped & 0xc0000000U) == alphaBits);
+            require(tenbit::swapRedAndBlue(swapped) == word);
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     require(argc == 2);
     const auto fixture = readFixture(argv[1]);
     checkRule(fixture);
+    checkRedAndBlueSwap();
     checkWords(fixture);
     /* The table of the 10-bit codes is made by the first 10-bit colour that
      * is mapped, not by 8-bit frames in either gamut. */
