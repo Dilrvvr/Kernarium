@@ -62,7 +62,7 @@ home_path() {
 	fi
 }
 publish_receipt() {
-	printf 'run=%s id=%s n=72 rc=0\n' "$publisher" "$id" | cmp -s "$work/rel-$id/publish-receipt" -
+	printf 'run=%s id=%s n=74 rc=0\n' "$publisher" "$id" | cmp -s "$work/rel-$id/publish-receipt" -
 }
 publication_floor() {
 	[ -n "${home_dir:-}" ] || return 1
@@ -115,8 +115,8 @@ for root in dict.fromkeys((work, legacy)):
             # a positive JSON integer. In particular, bool is an int subclass.
             if type(number) is not int or number <= 0:
                 raise ValueError("invalid publication build number")
-            if module.build_order(number) > module.build_order(71):
-                raise ValueError("publication already uses build 72 or newer")
+            if module.build_order(number) > module.build_order(73):
+                raise ValueError("publication already uses build 74 or newer")
 PY
 }
 old_requests_absent() {
@@ -166,9 +166,9 @@ check old-requests old_requests_absent
 check prepared-aosp verify_source verify-aosp-patches --expect final
 check prepared-mesa verify_source verify-mesa-venus-source
 if [ "$mode" = launch ]; then
-	echo "PASS live build-71 baseline, prepared stamp, source, free disk and publication floor"
+	echo "PASS live build-72 baseline, prepared stamp, source, free disk and publication floor"
 elif [ "$mode" = verify ]; then
-	echo "PASS published build-72 baseline and prepared sources"
+	echo "PASS published build-74 baseline and prepared sources"
 else
 	printf 'OBSERVE builder complete\n'
 fi
