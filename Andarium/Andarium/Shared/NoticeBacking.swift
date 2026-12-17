@@ -38,7 +38,7 @@ enum NoticeBacking {
     /// that clips (a scroll view) leaves around the cards it holds.
     static var shadowRoom: CGFloat { shadowRadius + shadowOffset }
 
-    /// The widest a notice is drawn.
+    /// The width of a notice, the heat and camera notices (their own 640) aside.
     static let cardWidth: CGFloat = 480
 
     /// The line under a title is the text colour at this share, which is the
