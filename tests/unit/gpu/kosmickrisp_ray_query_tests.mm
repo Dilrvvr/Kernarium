@@ -115,12 +115,19 @@ void check_point(const Hit& hit, uint32_t column, uint32_t row, const Ray& ray) 
     const bool opaque_triangles = (ray.flags & kNoOpaque) == 0;
     const bool culled = (ray.flags & (kCullBack | kSkipTriangles)) != 0;
     const bool skipped_boxes = (ray.flags & kSkipBoxes) != 0;
+    // Every geometry of the scene is opaque, so culling the opaque takes all
+    // of it, and culling the non-opaque, forcing opacity and stopping at the
+    // first hit change nothing the scene shows.
+    const bool culled_opaque = (ray.flags & kCullOpaque) != 0;
+    // A generated hit has to lie within the ray.
+    const bool generated_in_range = ray.tmin <= kBoxHit && kBoxHit <= ray.tmax;
 
     // The second query sees every instance with no flags.
     const bool other_hits = covering >= 0 && !kScene[covering].box && in_range;
     require(hit.other_type == (other_hits ? 1u : 0u), label("what the second query found"));
 
-    if (!visible || !(covering >= 0 && kScene[covering].box ? box_reached : in_range)) {
+    if (culled_opaque || !visible ||
+        !(covering >= 0 && kScene[covering].box ? box_reached : in_range)) {
         require(hit.type == 0, label("a miss"));
         require(hit.candidates == 0, label("no candidates"));
         return;
@@ -137,7 +144,10 @@ void check_point(const Hit& hit, uint32_t column, uint32_t row, const Ray& ray) 
         require(hit.candidate_type == 1, label("the candidate is a box"));
         require(hit.candidate_custom == static_cast<int32_t>(placement.custom),
             label("the box's custom index"));
-        if (ray.mode == kResolve) {
+        if (ray.mode == kResolve && !generated_in_range) {
+            // The generated distance is outside the ray: nothing is committed.
+            require(hit.type == 0, label("a generated hit outside the ray"));
+        } else if (ray.mode == kResolve) {
             require(hit.type == 2, label("a generated hit"));
             require(near(hit.t, kBoxHit), label("the generated distance"));
             require(
@@ -484,6 +494,21 @@ void check_on(Device& d, const char* picture) {
     run({.flags = kSkipBoxes, .mode = kResolve});     // only the triangles
     run({.mode = kResolve, .tmax = 0.5f});       // nothing within reach
     run({.mode = kResolve, .tmin = 1.2f});       // everything is nearer
+    // Flags that change nothing in a scene of opaque geometry, and the one that
+    // takes all of it.
+    run({.flags = kOpaque, .mode = kResolve});
+    run({.flags = kTerminateOnFirstHit, .mode = kResolve});
+    run({.flags = kCullNoOpaque, .mode = kResolve});
+    run({.flags = kCullOpaque, .mode = kResolve});
+    // A ray that starts and ends at one distance still tests it: at 1.5 it is
+    // inside the box, which it finds, and the hit generated at 1.5 is within
+    // the ray; the triangles at 1 are not. A generated hit at the end of the
+    // range counts as well. (The distance of a triangle hit is the hardware's,
+    // so no ray ends exactly on one.)
+    run({.mode = kResolve, .tmin = 1.5f, .tmax = 1.5f});
+    run({.mode = kResolve, .tmin = 0.9f, .tmax = 1.5f});
+    run({.mode = kResolve, .tmin = 0.9f, .tmax = 1.4f}); // a generated hit past the end is dropped
+    run({.mode = kResolve, .tmin = 1.6f});               // ... and one before the start
 
     // The same scene through every other way to write the structure's
     // descriptor: a template that updates a set, and push descriptors, written

@@ -104,6 +104,17 @@ DeviceExtras addressCommandsDevice()
     return extras;
 }
 
+// A device with acceleration structures and nothing of what builds from
+// device memory, which the driver does not offer.
+DeviceExtras accelerationStructureDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+        VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    return extras;
+}
+
 DeviceExtras semaphoreFdDevice()
 {
     DeviceExtras extras;
@@ -315,6 +326,40 @@ void encodeFreeDescriptorSets(Stream& s, std::uint64_t pool)
     s.command(freeDescriptorSets);
     s.u64(deviceId); s.u64(pool);
     s.u32(0); s.arraySize(0);
+}
+
+// One write of an acceleration structure to the null set, which names none:
+// either with no structure chained, or with a chained structure of count zero.
+void encodeAccelerationStructureWrite(Stream& s, bool chained)
+{
+    s.command(updateDescriptorSets);
+    s.u64(deviceId);
+    s.u32(1); s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    if (chained) {
+        s.ptr(true);
+        s.u32(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR);
+        s.ptr(false);
+        s.u32(0); s.arraySize(0);
+    } else {
+        s.ptr(false);
+    }
+    s.u64(0);                       // dstSet
+    s.u32(0); s.u32(0);             // dstBinding, dstArrayElement
+    s.u32(1);                       // descriptorCount
+    s.u32(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
+    s.arraySize(0); s.arraySize(0); s.arraySize(0);
+    s.u32(0); s.arraySize(0);       // no copies
+}
+
+// The indirect build of no structures, which a device without the feature
+// has no business receiving.
+void encodeIndirectBuild(Stream& s)
+{
+    s.command(cmdBuildAccelerationStructuresIndirect);
+    s.u64(commandBufferId);
+    s.u32(0);
+    s.arraySize(0); s.arraySize(0); s.arraySize(0); s.arraySize(0);
 }
 
 void encodeFramebuffer(Stream& s, std::uint64_t renderPass)
@@ -693,6 +738,38 @@ Row imageToImageRefusedRow(const char* name, const char* line, const ImageCopy& 
     }, false, setupOf(hostCopyDevice())};
 }
 
+// Whether the host is asked for ray tracing, which a device with
+// acceleration structures needs.
+bool rayTracingAsked()
+{
+    const char* allowed = std::getenv("UML_TEST_RAY_TRACING_ALLOWED");
+    if (allowed != nullptr && std::strcmp(allowed, "1") == 0)
+        return true;
+    const char* experimental = std::getenv("MESA_KK_EXPERIMENTAL");
+    return experimental != nullptr && std::strstr(experimental, "ray_tracing") != nullptr;
+}
+
+// A guest that builds structures from device memory on a device that never
+// enabled it ends its own context, and the renderer says so; a context of
+// its own is served.
+Row indirectBuildRow()
+{
+    Row row {"build-acceleration-structures-indirect-without-the-feature",
+        [](Session& session) {
+            recordingCommandBuffer()(session);
+            Stream s;
+            encodeIndirectBuild(s);
+            require(!session.send(s), "an indirect build was served by a device without it");
+            require(rendererSaid("vkCmdBuildAccelerationStructuresIndirectKHR: the device did "
+                                 "not enable accelerationStructureIndirectBuild"),
+                "the renderer did not refuse the indirect build itself");
+            requireFreshContextServed(accelerationStructureDevice());
+        },
+        false, setupOf(accelerationStructureDevice())};
+    row.skippedIfDeviceRefused = true;
+    return row;
+}
+
 // A command that sends no info, where the registry lets it, is served: the
 // driver ignores it, so the renderer must not read it.
 Row noInfoServedRow(const char* name, Cmd command)
@@ -828,6 +905,14 @@ const std::vector<Row>& declaredRows()
             "vkr_dispatch_vkCmdCopyImageToMemoryKHR", recordingCommandBuffer(),
             [](Stream& s) { encodeCopyDeviceMemoryImage(s, cmdCopyImageToMemory, 0); }),
 
+        // What a guest sends that the driver would read through a null
+        // pointer or that the device never enabled.
+        stageRefusedRow("update-descriptor-sets-with-a-structure-write-that-chains-none",
+            "vkUpdateDescriptorSets: a write of acceleration structures names too few of them",
+            [](Stream& s) { encodeAccelerationStructureWrite(s, false); }),
+        stageRefusedRow("update-descriptor-sets-with-a-structure-write-of-count-zero",
+            "vkUpdateDescriptorSets: a write of acceleration structures names too few of them",
+            [](Stream& s) { encodeAccelerationStructureWrite(s, true); }),
         // A shader stage that names no shader.
         stageRefusedRow("compute-stage-with-no-module", noShaderLine,
             [](Stream& s) { encodeComputePipeline(s, pipelineId, {}); }),
@@ -1115,6 +1200,10 @@ const std::vector<Row>& rows()
 {
     static const std::vector<Row> all = [] {
         std::vector<Row> table = declaredRows();
+        // The device with acceleration structures exists where the host is
+        // asked for ray tracing; its test names this row alone.
+        if (rayTracingAsked())
+            table.push_back(indirectBuildRow());
         for (Row& row : table) {
             row.run = [run = std::move(row.run)](Session& session) {
                 learnMemoryType(session);

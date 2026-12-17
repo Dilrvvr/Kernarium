@@ -38,7 +38,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_buffer.c            |   2 +-
  src/kosmickrisp/vulkan/kk_buffer_view.c       |   6 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  21 ++-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   6 +
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  15 +++
  src/kosmickrisp/vulkan/kk_descriptor_set.c    |  56 ++++++++
  .../vulkan/kk_descriptor_set_layout.c         |  47 ++++++-
  .../vulkan/kk_nir_lower_descriptors.c         |  14 +-
@@ -50,7 +50,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_shader.c            |  79 ++++++++++++
  src/kosmickrisp/vulkan/kk_shader.h            |   4 +
  src/kosmickrisp/vulkan/meson.build            |   1 +
- 15 files changed, 383 insertions(+), 26 deletions(-)
+ 15 files changed, 392 insertions(+), 26 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
@@ -135,10 +135,18 @@ index f9ca6f325b71bd2d9609c22939046e5b3ca235a5..4bac2bf37fe4e5471ed91c7f21d2dbb7
  
     return root_ptr.gpu;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 6f580d52d66efd67b2ad689425d79d5bcf3b9926..da7a217bb6aa2b9bdea06cabe5330ea7ea546f72 100644
+index 6f580d52d66efd67b2ad689425d79d5bcf3b9926..82a57fbf01602d1b0033f229f5bad01d5b54d62d 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -81,6 +81,12 @@ struct kk_root_descriptor_table {
+@@ -24,6 +24,7 @@
+ 
+ #include "vk_command_buffer.h"
+ 
++#include <stddef.h>
+ #include <stdio.h>
+ 
+ struct kk_query_pool;
+@@ -81,8 +82,22 @@ struct kk_root_descriptor_table {
  
     /* Start index in dynamic_buffers where each set starts */
     uint8_t set_dynamic_buffer_start[KK_MAX_SETS];
@@ -150,7 +158,17 @@ index 6f580d52d66efd67b2ad689425d79d5bcf3b9926..da7a217bb6aa2b9bdea06cabe5330ea7
 +   uint64_t rt_control;
  };
  
++/* What the comment above promises: nothing follows the control block, so a
++ * shader that never asks for it reads every other field at the offset it had
++ * before ray tracing, and its translation is the one it had. */
++static_assert(offsetof(struct kk_root_descriptor_table, rt_control) +
++                    sizeof(uint64_t) ==
++                 sizeof(struct kk_root_descriptor_table),
++              "rt_control is the last field of the root descriptor table");
++
  struct kk_descriptor_state {
+    bool root_dirty;
+    struct kk_root_descriptor_table root;
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 index af8ac77c6aba2fda99c8847d86e10e7b2b2b3006..3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c

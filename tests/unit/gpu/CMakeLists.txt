@@ -596,6 +596,21 @@ if(TARGET uml_gpu_service)
         TIMEOUT 900
     )
     set_tests_properties(gpu-venus-required-handles PROPERTIES SKIP_RETURN_CODE 77)
+    # The row that needs a device with acceleration structures, which a host
+    # offers when it is asked for ray tracing and has the hardware; a host
+    # without it skips.
+    uml_add_unit_test(NAME gpu-venus-required-handles-ray-tracing
+        COMMAND uml_gpu_venus_required_handles_tests --only
+            build-acceleration-structures-indirect-without-the-feature
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-required-handles-ray-tracing
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-required-handles-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
 
     # A host with a device-only memory type, which a GPU with hardware ray
     # tracing has behind its unified one, shows the guest that type, a

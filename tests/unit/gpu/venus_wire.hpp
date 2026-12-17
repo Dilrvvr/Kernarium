@@ -59,7 +59,7 @@ enum Cmd : std::uint32_t {
     destroyPipelineCache = 62, getPipelineCacheData = 63, mergePipelineCaches = 64,
     createGraphicsPipelines = 65,
     createComputePipelines = 66, createPipelineLayout = 68,
-    freeDescriptorSets = 78, createFramebuffer = 80,
+    freeDescriptorSets = 78, updateDescriptorSets = 79, createFramebuffer = 80,
     createRenderPass = 82,
     createCommandPool = 85, resetCommandPool = 87, allocateCommandBuffers = 88,
     freeCommandBuffers = 89, beginCommandBuffer = 90, endCommandBuffer = 91,
@@ -77,6 +77,7 @@ enum Cmd : std::uint32_t {
     copyImageToMemory = 297, copyMemoryToImage = 298,
     cmdCopyMemoryToImage = 356, cmdCopyImageToMemory = 357,
     cmdCopyQueryPoolResultsToMemory = 360,
+    cmdBuildAccelerationStructuresIndirect = 307,
     createPipelineBinaries = 371, destroyPipelineBinary = 372, getPipelineKey = 373,
     getPipelineBinaryData = 374, releaseCapturedPipelineData = 375,
 };
@@ -150,6 +151,11 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type)
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
         // robustImageAccess to maintenance4, in the order the structure has them.
         for (const VkBool32 feature : {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
+        // accelerationStructure on, and capture and replay, indirect build, host
+        // commands and update after bind off.
+        for (const VkBool32 feature : {1, 0, 0, 0, 0})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
         // globalPriorityQuery to pushDescriptor, in the order the structure has

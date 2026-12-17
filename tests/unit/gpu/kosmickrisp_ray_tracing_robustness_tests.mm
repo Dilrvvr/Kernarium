@@ -236,8 +236,7 @@ Many make_many(Device& d, const Scene& scene, uint32_t capacity) {
 // when it ends well. A structure takes its place in the table when it is
 // first used, so it is the builds that fill the table. Returns what ending the
 // command buffer returned.
-VkResult build_many(Device& d, const Scene& scene, Many& many, uint32_t first, uint32_t count,
-    std::vector<Submission>& submissions) {
+void create_many(Device& d, Many& many, uint32_t count) {
     while (many.handles.size() < count) {
         auto info = structure<VkAccelerationStructureCreateInfoKHR>(
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR);
@@ -250,6 +249,11 @@ VkResult build_many(Device& d, const Scene& scene, Many& many, uint32_t first, u
             "vkCreateAccelerationStructureKHR");
         many.handles.push_back(handle);
     }
+}
+
+VkResult build_many(Device& d, const Scene& scene, Many& many, uint32_t first, uint32_t count,
+    std::vector<Submission>& submissions) {
+    create_many(d, many, count);
     VkCommandBuffer cmd = allocate_recording(d);
     for (uint32_t i = first; i < count; ++i) {
         auto build = scene.quad.info();
@@ -321,6 +325,34 @@ void check_table_growth_while_in_flight(Device& d) {
     // And the scene is found by what runs after.
     require(hit_count(trace(d, tracer.pipeline, tracer.hits, plain_ray())) == kCovered,
         "the scene is traced after the table was replaced");
+    destroy_scene(d, scene);
+}
+
+// The table is replaced while the GPU is busy and the work that follows is
+// never submitted: structures that are only created make the table grow, and
+// what the replacement is made of must reach the GPU without a submission to
+// carry it. The work that was running still finds its scene.
+void check_creating_while_running(Device& d) {
+    Scene scene = make_scene(d);
+    Tracer tracer(d);
+    bind_scene(d, tracer.pipeline, scene.top, tracer.hits);
+    uint32_t rounds = rounds_for(d, tracer, 1.0);
+    for (;; rounds *= 4) {
+        require(rounds < 4000000, "the GPU could not be kept busy while structures were made");
+        std::memset(tracer.hits.mapped, 0xAA, tracer.hits.size);
+        Submission busy = submit_traces(d, tracer, rounds);
+        Many many = make_many(d, scene, 513);
+        create_many(d, many, 513);
+        const bool in_flight = still_running(d, busy);
+        finish(d, busy);
+        if (in_flight) {
+            require(hit_count(read_hits(tracer.hits)) == kCovered,
+                "a trace that was running while structures were created still finds its scene");
+        }
+        destroy_many(d, many);
+        if (in_flight)
+            break;
+    }
     destroy_scene(d, scene);
 }
 
@@ -414,6 +446,46 @@ void check_destroyed_before_submission(Device& d) {
         destroy_buffer(d, scratch);
         destroy_as(d, as);
         destroy_scene(d, scene);
+    }
+}
+
+// A structure in host-visible memory that is serialized, and destroyed before
+// the command buffer that serializes it is submitted, as a guest may: the heap
+// it lives in and the memory the copy reads stay until the work has run. Only
+// the first submission is covered: a buffer that may be submitted again
+// re-records its commands from the queue, which names the destroyed handle as
+// it does for every object a command names, and the specification makes such
+// a buffer invalid.
+void check_host_visible_destroyed_before_submission(Device& d) {
+    for (const bool one_time : {true, false}) {
+        Scene scene = make_scene(d, 16, Placement::Host);
+        Buffer blob = make_buffer(d, 1 << 20, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Placement::Host);
+        VkCommandBuffer cmd = allocate_recording(d, one_time);
+        auto copy = structure<VkCopyAccelerationStructureToMemoryInfoKHR>(
+            VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_TO_MEMORY_INFO_KHR);
+        copy.src = scene.bottom.handle;
+        copy.dst.deviceAddress = blob.address;
+        copy.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_SERIALIZE_KHR;
+        d.CmdCopyAccelerationStructureToMemoryKHR(cmd, &copy);
+        check(d.EndCommandBuffer(cmd), "vkEndCommandBuffer");
+        destroy_as(d, scene.top);
+        d.DestroyAccelerationStructureKHR(d.device, scene.bottom.handle, nullptr);
+        scene.bottom.handle = VK_NULL_HANDLE;
+        auto submit_info = structure<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &cmd;
+        check(d.QueueSubmit(d.queue, 1, &submit_info, VK_NULL_HANDLE), "vkQueueSubmit");
+        check(d.QueueWaitIdle(d.queue), "vkQueueWaitIdle");
+        Header header;
+        std::memcpy(&header, blob.mapped, sizeof header);
+        require(header.serialized_size > sizeof header && header.serialized_size < blob.size,
+            "a structure destroyed before the submission is still serialized");
+        d.FreeCommandBuffers(d.device, d.pool, 1, &cmd);
+        destroy_buffer(d, blob);
+        destroy_as(d, scene.bottom);
+        destroy_buffer(d, scene.instance_buffer);
+        destroy_buffer(d, scene.indices);
+        destroy_buffer(d, scene.vertices);
     }
 }
 
@@ -960,6 +1032,7 @@ constexpr Case kCases[] = {
     // First, while the table is the size a device starts with: what the limit
     // case needs is a table with no more room than that.
     {"table_limit_while_in_flight", check_table_limit_while_in_flight},
+    {"creating_while_running", check_creating_while_running},
     {"memory_types", check_memory_types},
     {"identical_memory_types", [](Device& d) { check_identical_memory_types(d, false); }},
     {"entry_points", check_entry_points},
@@ -970,6 +1043,7 @@ constexpr Case kCases[] = {
     {"top_level_serialization", check_top_level_serialization},
     {"buffer_destroyed_first", check_buffer_destroyed_first},
     {"destroyed_before_submission", check_destroyed_before_submission},
+    {"host_visible_destroyed_before_submission", check_host_visible_destroyed_before_submission},
     {"destroyed_while_running", check_destroyed_while_running},
     {"table_growth_while_in_flight", check_table_growth_while_in_flight},
 };

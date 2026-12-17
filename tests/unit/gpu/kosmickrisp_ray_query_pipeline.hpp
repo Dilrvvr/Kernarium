@@ -49,9 +49,13 @@ struct Push {
 static_assert(sizeof(Push) == 44);
 
 // The values of VkRayFlags the shader is given.
+constexpr uint32_t kOpaque = 0x1;
 constexpr uint32_t kNoOpaque = 0x2;
+constexpr uint32_t kTerminateOnFirstHit = 0x4;
 constexpr uint32_t kCullBack = 0x10;
 constexpr uint32_t kCullFront = 0x20;
+constexpr uint32_t kCullOpaque = 0x40;
+constexpr uint32_t kCullNoOpaque = 0x80;
 constexpr uint32_t kSkipTriangles = 0x100;
 constexpr uint32_t kSkipBoxes = 0x200;
 

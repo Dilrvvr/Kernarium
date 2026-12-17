@@ -31,7 +31,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../bridge/mtl_acceleration_structure.m       | 326 ++++++++++++++++++
  src/kosmickrisp/bridge/mtl_bridge.h           |   1 +
  src/kosmickrisp/bridge/mtl_device.h           |  11 +
- src/kosmickrisp/bridge/mtl_device.m           |  45 ++-
+ src/kosmickrisp/bridge/mtl_device.m           |  48 ++-
  src/kosmickrisp/bridge/mtl_heap.h             |   2 +
  src/kosmickrisp/bridge/mtl_heap.m             |  16 +-
  src/kosmickrisp/bridge/mtl_types.h            |   2 +
@@ -39,7 +39,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/bridge/stubs/mtl_device.c     |  20 ++
  src/kosmickrisp/bridge/stubs/mtl_heap.c       |   6 +
  src/kosmickrisp/vulkan/kk_private.h           |   7 +
- 13 files changed, 651 insertions(+), 10 deletions(-)
+ 13 files changed, 654 insertions(+), 10 deletions(-)
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.h
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.m
  create mode 100644 src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
@@ -537,7 +537,7 @@ index 2e5f83e2d636cf5bd6f9a2cc8089426aef9ad3ef..657347c2e7fdb3aa486ec087efac716c
  #include "mtl_buffer.h"
  #include "mtl_command_buffer.h"
 diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
-index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..bd2f37ca5980c83e6aa67f1213b2c693b63c16ba 100644
+index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..0c236477fa0240d3ffda51d9b5c0ad7c6d9e18f3 100644
 --- a/src/kosmickrisp/bridge/mtl_device.h
 +++ b/src/kosmickrisp/bridge/mtl_device.h
 @@ -42,6 +42,9 @@ bool mtl_device_supports_bc_texture_compression(mtl_device *dev);
@@ -545,7 +545,7 @@ index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..bd2f37ca5980c83e6aa67f1213b2c693
   * samples them but ignores the filter. */
  bool mtl_device_supports_32bit_float_filtering(mtl_device *dev);
 +/* Whether the device builds acceleration structures and traces rays against
-+ * them in compute. */
++ * them in compute and in render passes. */
 +bool mtl_device_supports_raytracing(mtl_device *dev);
  struct mtl_size mtl_device_max_threads_per_threadgroup(mtl_device *dev);
  uint32_t mtl_device_max_threadgroup_memory_length(mtl_device *dev);
@@ -573,10 +573,10 @@ index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..bd2f37ca5980c83e6aa67f1213b2c693
  uint32_t mtl_sparse_tile_size_in_bytes(mtl_device *device);
  struct mtl_size mtl_sparse_tile_size(mtl_device *device,
 diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
-index a3680c86f840352b44824b37c76684254661407f..0c0f5773dd0790dea93ac87ca388639c16f366d9 100644
+index a3680c86f840352b44824b37c76684254661407f..187df2e9fc9bd4bf92a31448eebfd183c1fd0076 100644
 --- a/src/kosmickrisp/bridge/mtl_device.m
 +++ b/src/kosmickrisp/bridge/mtl_device.m
-@@ -162,6 +162,15 @@
+@@ -162,6 +162,18 @@
     }
  }
  
@@ -585,14 +585,17 @@ index a3680c86f840352b44824b37c76684254661407f..0c0f5773dd0790dea93ac87ca388639c
 +{
 +   @autoreleasepool {
 +      id<MTLDevice> device = (id<MTLDevice>)dev;
-+      return [device supportsRaytracing];
++      /* Ray queries are advertised for every shader stage, so a device that
++       * traces only from compute does not count. */
++      return [device supportsRaytracing] &&
++             [device supportsRaytracingFromRender];
 +   }
 +}
 +
  struct mtl_size
  mtl_device_max_threads_per_threadgroup(mtl_device *dev)
  {
-@@ -267,19 +276,28 @@
+@@ -267,19 +279,28 @@
  }
  
  /* Resource queries */
@@ -625,7 +628,7 @@ index a3680c86f840352b44824b37c76684254661407f..0c0f5773dd0790dea93ac87ca388639c
  /* TODO_KOSMICKRISP Remove */
  static MTLTextureDescriptor *
  mtl_new_texture_descriptor(const struct kk_image_layout *layout)
-@@ -323,15 +341,14 @@
+@@ -323,15 +344,14 @@
  }
  
  void
@@ -645,7 +648,7 @@ index a3680c86f840352b44824b37c76684254661407f..0c0f5773dd0790dea93ac87ca388639c
  
        MTLSizeAndAlign size_align = [dev heapTextureSizeAndAlignWithDescriptor:descriptor];
        if (size_B)
-@@ -341,6 +358,16 @@
+@@ -341,6 +361,16 @@
     }
  }
  

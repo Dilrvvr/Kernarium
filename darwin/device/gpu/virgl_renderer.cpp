@@ -307,8 +307,27 @@ void VirglRenderer::setRayTracingAllowed(bool allowed) noexcept
     rayTracingAllowed.store(allowed, std::memory_order_release);
 }
 
+namespace {
+
+/*
+ * The driver decides once for each device it creates whether to advertise ray
+ * tracing, and the host GL driver's device is the first it creates, so the
+ * host's answer is stated before the provider exists and withdrawn with the
+ * renderer.
+ */
+std::unique_ptr<HostGlProvider> makeProvider()
+{
+#if !UML_GPU_SOFTWARE_RENDERER
+    virgl_renderer_set_ray_tracing_allowed(
+        rayTracingAllowed.load(std::memory_order_acquire));
+#endif
+    return std::make_unique<HostGlProvider>();
+}
+
+} // namespace
+
 VirglRenderer::VirglRenderer()
-    : provider_(std::make_unique<HostGlProvider>())
+    : provider_(makeProvider())
     , idleContexts_(idleTrimInterval().value_or(defaultIdleTrim))
     , idleTrimEnabled_(idleTrimInterval().has_value())
 {
@@ -370,12 +389,6 @@ VirglRenderer::VirglRenderer()
          */
         virgl_renderer_set_host_visible_aperture_size(
             protocol::hostVisibleSharedMemoryRegionSize);
-        /*
-         * The driver decides once for each device it creates whether to
-         * advertise ray tracing, so its host states the answer first.
-         */
-        virgl_renderer_set_ray_tracing_allowed(
-            rayTracingAllowed.load(std::memory_order_acquire));
         /*
          * GPU memory is charged to this process like the guest's own RAM.
          * The guest is shown, and may allocate, only the share the host
@@ -524,6 +537,9 @@ VirglRenderer::VirglRenderer()
             uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
             virgl_renderer_cleanup(this);
         }
+#if !UML_GPU_SOFTWARE_RENDERER
+        virgl_renderer_set_ray_tracing_allowed(false);
+#endif
         rendererInstanceActive.store(false, std::memory_order_release);
         throw;
     }
@@ -636,6 +652,9 @@ VirglRenderer::~VirglRenderer()
     /* The pool is the renderer's: nothing the cleanup left can reach it, and
      * the guest that comes after this one starts with nothing reserved. */
     virgl_renderer_set_device_memory_pool(nullptr);
+#if !UML_GPU_SOFTWARE_RENDERER
+    virgl_renderer_set_ray_tracing_allowed(false);
+#endif
     if (deviceMemoryPool) {
         uml::platform::publishGpuCacheReclaimer(nullptr);
         uml::platform::publishGpuMemoryBudget(0);

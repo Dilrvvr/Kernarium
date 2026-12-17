@@ -103,8 +103,11 @@ class Session {
 public:
     // `replyBytes` sizes the reply stream, for a reply longer than one page
     // (a device's whole extension list is).
+    // `skipIfRefused` ends the process as skipped (status 77) when the host
+    // does not bring the device up, for a device only some hosts offer.
     Session(std::uint32_t ctxId, const std::function<void(Stream&)>& setup,
-        std::uint32_t resourceId = replyResourceId, std::uint64_t replyBytes = replySize)
+        std::uint32_t resourceId = replyResourceId, std::uint64_t replyBytes = replySize,
+        bool skipIfRefused = false)
         : ctxId_(ctxId), resourceId_(resourceId), replyBytes_(replyBytes)
     {
         uml::testing::require(
@@ -112,8 +115,12 @@ public:
             "the Venus context could not be created");
         Stream stream;
         setup(stream);
-        uml::testing::require(
-            vkr_renderer_submit_cmd(ctxId_, stream.bytes().data(), stream.size()),
+        const bool up = vkr_renderer_submit_cmd(ctxId_, stream.bytes().data(), stream.size());
+        if (!up && skipIfRefused) {
+            std::fprintf(stderr, "the host does not offer the device the row needs; skipping\n");
+            std::exit(77);
+        }
+        uml::testing::require(up,
             "the context was lost bringing the device up; the host driver may be "
             "unavailable in this environment, or lacks what the row needs");
 
@@ -189,6 +196,8 @@ struct Row {
     // Run the child with each fresh block filled with a pattern, for a row that
     // asserts a reply holds only what was written.
     bool fillsMemory = false;
+    // The row is skipped on a host that does not bring that device up.
+    bool skippedIfDeviceRefused = false;
 };
 
 inline void requireAnswered(const Answer& answer, Cmd command, std::int32_t result, const char* what)
@@ -274,7 +283,8 @@ inline int runRow(const Suite& suite, const char* name)
             vkr_renderer_init(vkrRendererThreadSync | vkrRendererAsyncFenceCb, &callbacks),
             "the Venus renderer could not be initialised");
         {
-            Session session(1, row.setup ? row.setup : suite.setup);
+            Session session(1, row.setup ? row.setup : suite.setup, replyResourceId, replySize,
+                row.skippedIfDeviceRefused);
             row.run(session);
         }
         vkr_renderer_fini();

@@ -142,7 +142,9 @@ derived from guest state: host writes stay within attached resource backings,
 control-queue reply descriptors, declared Venus reply windows and bound
 transform-feedback ranges. Destroyed render-pass attachment views/images,
 unexposed entry points, null required handles, shaderless pipeline stages,
-failed asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
+acceleration-structure descriptor writes that name no structure, indirect
+acceleration-structure builds on a device that did not enable them, failed
+asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
 context lost or fail safely before reaching the driver. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
@@ -320,10 +322,12 @@ Run-time guarantees of the patched host KosmicKrisp driver
   encoder rather than between draws; where the command buffer may already have
   written what they read, only a long pass is split for it.
 - Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
-  family 9 or newer, and either the host process allowing it
-  (`virgl_renderer_set_ray_tracing_allowed`, which the x86-64 products make
-  and no other product does) or `MESA_KK_EXPERIMENTAL=ray_tracing`, which host
-  tests set. It is off by default. With the gate closed the driver advertises neither
+  family 9 or newer that traces from every shader stage, and either the host
+  process allowing it (`virgl_renderer_set_ray_tracing_allowed`, which the
+  x86-64 products make before the renderer first uses the driver and withdraw
+  with the renderer, and no other product does) or
+  `MESA_KK_EXPERIMENTAL=ray_tracing`, which host tests set. It is off by
+  default. With the gate closed the driver advertises neither
   `VK_KHR_acceleration_structure` nor `VK_KHR_ray_query` and keeps its single
   memory type, and holds nothing for either. With it open the device has a
   device-only memory type in front of the unified one: Metal private storage
