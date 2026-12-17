@@ -36,7 +36,7 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
                 if model.session.showStats {
                     stats()
                         .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift(turn: turn)))
+                        .padding(.top, TurnedHudPlacement.capsuleTop(turn: turn, lift: model.hudLift(turn: turn)))
                         .allowsHitTesting(false)
                         .turnedSlot(.capsule)
                 }

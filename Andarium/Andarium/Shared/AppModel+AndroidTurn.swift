@@ -24,6 +24,15 @@ extension AppModel {
         }
     }
 
+    /// A notice, card or pill hangs over Android's picture (`SessionNoticesOverlay`).
+    var noticesShowing: Bool {
+        let opening = androidApps.open.pending.map { $0.stage == .opening || $0.stage == .launching } ?? false
+        return networkDenialShowing != nil || graphicsNotice.isShowing || edgesNoticeShowing || thermalNotice.isShowing
+            || cameraNoticeShowing || opening || androidApps.open.banner != nil || locationBanner != nil
+            || locationConfirmationShowing || clipboardNotice != nil || clipboardOffer != nil
+            || FaceIDPromptSlot.showing(self)
+    }
+
     /// How far the capsule and the notices hang below the sensor housing (`hudLift`): the housing is at the glass's
     /// top, which is the person's top only while Android is upright.
     func hudLift(turn: AndroidTurn) -> CGFloat {

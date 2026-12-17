@@ -74,12 +74,6 @@ public enum AndroidTurn: Int, CaseIterable, Sendable {
         }
     }
 
-    /// Whether the closed side keys, on the glass edge `keys`, lie along the person's top: what the views at the
-    /// person's top keep clear of.
-    public func keysLieAlongPersonTop(on keys: GlassEdge) -> Bool {
-        personTop == keys
-    }
-
     /// Whether the closed side keys, on the glass edge `keys`, lie along the person's bottom: what a column that
     /// grows down from the person's top keeps clear of at its foot.
     public func keysLieAlongPersonBottom(on keys: GlassEdge) -> Bool {

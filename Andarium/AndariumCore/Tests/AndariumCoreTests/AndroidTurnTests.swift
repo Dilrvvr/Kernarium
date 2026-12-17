@@ -84,15 +84,6 @@ struct AndroidTurnTests {
     }
 
     @Test(arguments: [
-        (AndroidTurn.left, GlassEdge.right, true), (.left, .left, false), (.right, .left, true),
-        (.right, .right, false), (.upright, .left, false), (.upright, .right, false),
-        (.upsideDown, .left, false), (.upsideDown, .right, false),
-    ])
-    func theClosedKeysLieAlongThePersonsTopOnlyOnTheEdgeThatIsTheTop(turn: AndroidTurn, keys: GlassEdge, along: Bool) {
-        #expect(turn.keysLieAlongPersonTop(on: keys) == along)
-    }
-
-    @Test(arguments: [
         (AndroidTurn.left, GlassEdge.left, true), (.left, .right, false), (.right, .right, true),
         (.right, .left, false), (.upright, .left, false), (.upright, .right, false),
         (.upsideDown, .left, false), (.upsideDown, .right, false), (.upright, .bottom, true),

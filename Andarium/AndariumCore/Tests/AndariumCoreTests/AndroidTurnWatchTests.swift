@@ -267,6 +267,24 @@ struct AndroidTurnWatchTests {
         #expect(rig.watch.turn == .right)
     }
 
+    @Test func aReadStillOutWhenTheWatchGivesUpDoesNotTurnTheViewsAgainNorStartAnother() {
+        var rig = Rig()
+        rig.running(turns: 1)
+        for _ in 0..<4 {
+            rig.give(.streamEnded(lived: .zero))
+            rig.give(.timerFired)
+            rig.give(.streamOpened)
+        }
+        // The last stream asks for a read, hears a line meanwhile, and dies before the answer.
+        rig.give(.line)
+        rig.asked = []
+        rig.give(.streamEnded(lived: .zero))
+        #expect(rig.watch.turn == .upright)
+        #expect(rig.give(.readFinished(quarterTurns: 3)).isEmpty, "no read follows the answer of one that is moot")
+        #expect(rig.watch.turn == .upright, "the answer of a read that was out does not turn the views")
+        #expect(!rig.asked.contains(.read))
+    }
+
     @Test func aStreamThatStayedUpBeginsTheBackoffAgain() {
         var rig = Rig()
         rig.running()

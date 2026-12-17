@@ -70,10 +70,7 @@ struct SessionNoticesOverlay: View {
         let denial = model.networkDenialShowing
         let opening = model.androidApps.open.pending.flatMap { $0.stage == .opening || $0.stage == .launching ? $0.request : nil }
         let failure = model.androidApps.open.banner
-        let showing = denial != nil || model.graphicsNotice.isShowing || model.edgesNoticeShowing
-            || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
-            || model.locationBanner != nil || model.locationConfirmationShowing || model.clipboardNotice != nil
-            || model.clipboardOffer != nil || FaceIDPromptSlot.showing(model)
+        let showing = model.noticesShowing
         VStack(spacing: StatsPlacement.noticeGap) {
             // Android's sensor asks, or a scan could not be answered: first, over everything else.
             FaceIDPromptSlot()
@@ -97,7 +94,8 @@ struct SessionNoticesOverlay: View {
         .padding(
             .top,
             showing
-                ? StatsPlacement.noticeTop(statsShowing: model.session.showStats, lift: model.hudLift(turn: turn)) : 0
+                ? TurnedHudPlacement.noticeTop(
+                    turn: turn, statsShowing: model.session.showStats, lift: model.hudLift(turn: turn)) : 0
         )
         .animation(.easeInOut(duration: 0.2), value: denial)
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)

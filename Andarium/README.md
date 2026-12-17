@@ -84,25 +84,32 @@ turns (`AndroidTurn`): the status capsule and the notice cards (the Paste card
 and the Face ID control among them), and the busy, low-space and screen reader
 covers, which keep their dimming on the whole glass. They are laid out for the
 person and turned onto the glass inside the glass's safe area (`TurnedLayer`),
-so a card hangs from the person's top whichever edge that is, clears the closed
-side keys where those lie along it, and keeps its place in a right-to-left
-layout, where physical sides stay physical (an edge the layout names is the
-leading or trailing one). A turn fades the views out, moves them and fades
-them in, 0.15 s each way, and waits while a finger is down on one of these
-views (`AndroidTurnPresenter`, which redraws nothing while the turn the views
-draw is the same); a finger on Android's picture holds nothing. VoiceOver
-reads the pieces in the person's order from the top in all four turns: the
-capsule, the opening pill, then the cards from the top of the column
-(`TurnedSlot`), and each card's title, its line, its main button, then the
-rest, the close last (`TurnedReadingRank`). A column taller than its room
-scrolls at the width of the notices and leaves the rest of Android's picture
-touchable.
+so a card hangs from the person's top whichever edge that is and keeps its place
+in a right-to-left layout, where physical sides stay physical (an edge the
+layout names is the leading or trailing one). While Android is sideways the
+first piece, the capsule or the first notice, hangs 20 points in from the glass
+edge that is the person's top: the closed keys' glass and the room beside it, so
+it is the same with the keys on that edge or the other (`TurnedHudPlacement`,
+`ClosedKeysPlacement.neighbourInset`); the column keeps the same room at the
+person's bottom where the keys lie along it. Upright and upside down keep their
+24 and 36 points. A turn fades the views out, moves them and fades them in, 0.15
+s each way, and waits while a finger is down on one of these views
+(`AndroidTurnPresenter`, which redraws nothing while the turn the views draw is
+the same); a finger on Android's picture holds nothing. VoiceOver reads the
+pieces in the person's order from the top in all four turns: the capsule, the
+opening pill, then the cards from the top of the column (`TurnedSlot`), and each
+card's title, its line, its main button, then the rest, the close last
+(`TurnedReadingRank`). A column taller than its room scrolls at the width of the
+notices and leaves the rest of Android's picture touchable.
 
-The side keys keep their place, their order and their hit areas; open keys turn
-their symbols, a turn brings faded closed keys back, and the key bar's faces
-show their symbol alone while Android is sideways (the names stay as
-accessibility labels) and its volume slide goes toward the person's top. Their
-symbols change place without spinning under Reduce Motion.
+The side keys keep their place and their order; their hit area is the same, but
+for a closed pair while Android is sideways and a notice is up, whose touch
+frame is 20 points wide, not 36 (`ClosedKeysPlacement.touchWidth`), so that no
+button, close or Paste control of a card lies under it; it is 36 again when the
+notice goes. Open keys turn their symbols, a turn brings faded closed keys back,
+and the key bar's faces show their symbol alone while Android is sideways (the
+names stay as accessibility labels) and its volume slide goes toward the
+person's top. Their symbols change place without spinning under Reduce Motion.
 Settings, alerts, the share and file windows and the iOS keyboard follow the
 interface and stay upright, and the keys' tip waits for an upright moment. An
 iPad, a folding iPhone's inner display and the Mac, where the host turns the
@@ -128,7 +135,7 @@ and a run whose adb link never works stays upright.
 
 Tests: `AndroidTurnTests`, `AndroidTurnEventsTests` and `AndroidTurnWatchTests`
 in `AndariumCore`; `AndroidTurnRuntimeTests`, `TurnedLayerTests`,
-`TurnedViewsTests` and `TurnedCoversTests` in `AndariumTests`;
+`TurnedGapTests`, `TurnedViewsTests` and `TurnedCoversTests` in `AndariumTests`;
 `AndroidTurnUITests` in `AndariumPreviewUITests`, whose preview arguments
 `-androidTurn left|right|down` and `-androidTurnAfter <ms>` belong to the
 preview target alone. Whether iOS pastes from a turned Paste control on a real

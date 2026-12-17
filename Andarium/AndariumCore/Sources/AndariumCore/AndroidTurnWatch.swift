@@ -102,6 +102,9 @@ public struct AndroidTurnWatch: Equatable, Sendable {
                 // tells the turn meanwhile, so the views are upright, as they are for a run that is not watched.
                 stream = .gaveUp
                 turn = .upright
+                // A read still out is no answer to anything now: it must not turn the views again, nor start another.
+                reading = false
+                readAgain = false
                 defer { timer = nil }
                 return timer == nil ? [] : [.cancelTimer]
             }

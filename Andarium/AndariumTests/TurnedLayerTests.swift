@@ -179,39 +179,43 @@ struct TurnedLayerTests {
         #expect(abs(b.minX - want.b.x) < 1.5 && abs(b.minY - want.b.y) < 1.5, "\(turn), right to left: B is at \(b)")
     }
 
-    @Test func aLayerKeepsClearOfTheClosedKeysWhereTheyLieAlongThePersonsTop() async throws {
-        // Android's top is the glass's right edge (`left`), and the keys are on that edge: the marks keep a key's width
-        // away from it.
-        let clear = TurnedLayer<Marks>.keysClearance
-        let free = try await draw(layer(.left))
-        let keyed = try await draw(TurnedLayer(keys: .right) { Marks() }.environment(\.androidTurn, .left))
-        let a = try #require(free.frames["A"])
-        let b = try #require(keyed.frames["A"])
-        #expect(abs((a.maxX - b.maxX) - clear) < 1.5, "free \(a), keyed \(b), clearance \(clear)")
-        // The keys on the other edge are no hindrance.
-        let apart = try await draw(TurnedLayer(keys: .left) { Marks() }.environment(\.androidTurn, .left))
-        #expect(abs(try #require(apart.frames["A"]).maxX - a.maxX) < 1.5)
+    /// The first piece's place at the person's top is the pieces' own (`TurnedHudPlacement`): the layer leaves the
+    /// person's top to them, with the keys on that edge or not.
+    @Test(arguments: [(AndroidTurn.left, GlassEdge.right), (.right, .left)], [false, true])
+    func aLayerAddsNothingAtThePersonsTopWhereTheClosedKeysLieAlongIt(
+        _ cases: (AndroidTurn, GlassEdge), rightToLeft: Bool
+    ) async throws {
+        let (turn, edge) = cases
+        // The layout names an edge by its leading side: where it runs right to left the same name is the other edge.
+        let named = edge.mirrored(rightToLeft: rightToLeft)
+        let free = try #require(try await draw(layer(turn), rightToLeft: rightToLeft).frames["A"])
+        let keyed = try #require(
+            try await draw(
+                TurnedLayer(keys: named) { Marks() }.environment(\.androidTurn, turn), rightToLeft: rightToLeft
+            )
+            .frames["A"])
+        #expect(abs(free.minX - keyed.minX) < 1.5 && abs(free.maxX - keyed.maxX) < 1.5, "\(turn): \(free), \(keyed)")
     }
 
     /// The keys on the edge the layout names by its trailing side (`.right`, the default) are on the glass's left edge
-    /// where the layout runs right to left, and the cards keep clear of them there.
-    @Test func theKeysEdgeIsTheLayoutsAndTheClearanceFollowsItWhereTheLayoutRunsRightToLeft() async throws {
-        let clear = TurnedLayer<Marks>.keysClearance
+    /// where the layout runs right to left, and the column ends above them there when that is the person's bottom.
+    @Test func theKeysEdgeIsTheLayoutsAndTheFootsRoomFollowsItWhereTheLayoutRunsRightToLeft() async throws {
+        let room = TurnedHudPlacement.keysAtFoot
         func layer(keys: GlassEdge?) -> some View {
-            TurnedLayer(keys: keys) { Marks() }.environment(\.androidTurn, .right)
+            // Turned left, the person's bottom is the glass's left edge.
+            TurnedLayer(keys: keys) { Marks() }.environment(\.androidTurn, .left)
         }
-        // Turned right, the person's top is the glass's left edge.
-        let free = try #require(try await draw(layer(keys: nil), rightToLeft: true).frames["A"])
-        let trailing = try #require(try await draw(layer(keys: .right), rightToLeft: true).frames["A"])
-        let leading = try #require(try await draw(layer(keys: .left), rightToLeft: true).frames["A"])
-        #expect(abs(trailing.minX - free.minX - clear) < 1.5, "trailing keys: free \(free), keyed \(trailing)")
+        let free = try #require(try await draw(layer(keys: nil), rightToLeft: true).frames["B"])
+        let trailing = try #require(try await draw(layer(keys: .right), rightToLeft: true).frames["B"])
+        let leading = try #require(try await draw(layer(keys: .left), rightToLeft: true).frames["B"])
+        #expect(abs(trailing.minX - free.minX - room) < 1.5, "trailing keys are on the glass's left: \(trailing)")
         #expect(abs(leading.minX - free.minX) < 1.5, "leading keys are on the glass's right edge: \(leading)")
         // Left to right, the same names are the physical edges.
-        let right = try #require(try await draw(layer(keys: .right)).frames["A"])
-        let left = try #require(try await draw(layer(keys: .left)).frames["A"])
-        let plain = try #require(try await draw(layer(keys: nil)).frames["A"])
+        let right = try #require(try await draw(layer(keys: .right)).frames["B"])
+        let left = try #require(try await draw(layer(keys: .left)).frames["B"])
+        let plain = try #require(try await draw(layer(keys: nil)).frames["B"])
         #expect(abs(right.minX - plain.minX) < 1.5)
-        #expect(abs(left.minX - plain.minX - clear) < 1.5)
+        #expect(abs(left.minX - plain.minX - room) < 1.5)
     }
 
     /// A column that grows down from the person's top ends above keys that lie along the person's bottom, which
@@ -219,7 +223,7 @@ struct TurnedLayerTests {
     @Test(arguments: [(AndroidTurn.right, GlassEdge.right), (.left, .left)])
     func aLayerEndsAboveTheClosedKeysWhereTheyLieAlongThePersonsBottom(turn: AndroidTurn, keys: GlassEdge) async throws
     {
-        let clear = TurnedLayer<Marks>.keysClearance
+        let clear = TurnedHudPlacement.keysAtFoot
         let free = try #require(
             try await draw(TurnedLayer { Marks() }.environment(\.androidTurn, turn)).frames["B"])
         let keyed = try #require(
@@ -227,6 +231,7 @@ struct TurnedLayerTests {
         // B is the person's bottom-right mark.
         let moved = turn == .right ? free.maxX - keyed.maxX : keyed.minX - free.minX
         #expect(abs(moved - clear) < 1.5, "\(turn): free \(free), keyed \(keyed), clearance \(clear)")
+        #expect(abs(moved - 20) < 1.5, "the room is the keys' glass and 8 points: \(moved)")
         // Keys on the other edge are no hindrance at the bottom.
         let apart = try #require(
             try await draw(TurnedLayer(keys: keys.opposite) { Marks() }.environment(\.androidTurn, turn)).frames["B"])
@@ -289,7 +294,7 @@ struct TurnedLayerTests {
     func theScrollFormStaysClearOfKeysAlongThePersonsBottom(turn: AndroidTurn, keys: GlassEdge) async throws {
         let free = try #require(try await draw(TallColumn().environment(\.androidTurn, turn)).scrolls.first)
         let keyed = try #require(try await draw(TallColumn(keys: keys).environment(\.androidTurn, turn)).scrolls.first)
-        let clear = TurnedLayer<Marks>.keysClearance
+        let clear = TurnedHudPlacement.keysAtFoot
         let moved = turn == .right ? free.maxX - keyed.maxX : keyed.minX - free.minX
         #expect(abs(moved - clear) < 1.5, "\(turn): free \(free), keyed \(keyed)")
     }

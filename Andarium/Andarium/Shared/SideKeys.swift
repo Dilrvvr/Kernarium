@@ -219,7 +219,11 @@ struct SideKeysOverlay: View {
                 }
                 .position(x: group.midX, y: group.midY)
             } else {
-                ClosedKeys(space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity)
+                ClosedKeys(
+                    space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity,
+                    touchWidth: ClosedKeysPlacement.touchWidth(
+                        turn: turn, noticeShowing: model?.noticesShowing ?? false)
+                )
                     .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
                         if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                         guard !fade.keepsKeysOpaque else { return }
@@ -390,6 +394,9 @@ struct ClosedKeys: View {
     /// How much of the keys shows ("Side keys opacity when idle"). Only what
     /// is drawn fades: the keys take their touches where they are.
     var opacity: Double = 1
+    /// How much of the frame, from the edge, takes touches (`ClosedKeysPlacement.touchWidth`).
+    var touchWidth = ClosedKeysPlacement.size.width
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         VStack(spacing: 6) {
@@ -403,7 +410,9 @@ struct ClosedKeys: View {
         .frame(
             width: ClosedKeysPlacement.size.width, height: ClosedKeysPlacement.size.height,
             alignment: leading ? .leading : .trailing)
-        .contentShape(Rectangle())
+        // The strip is the part of the frame at the glass's edge: a shape's own coordinates do not turn with a
+        // right-to-left layout, where the keys' edge does (`leading` is the layout's).
+        .contentShape(EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight)))
         .accessibilityElement()
         .accessibilityLabel("Side keys")
         .accessibilityHint(
@@ -415,9 +424,21 @@ struct ClosedKeys: View {
     private func key(height: CGFloat) -> some View {
         Capsule()
             .fill(.white.opacity(0.9))
-            .frame(width: 9, height: height)
+            .frame(width: ClosedKeysPlacement.glassWidth, height: height)
             .glassEffect(.regular, in: .capsule)
             .shadow(color: .black.opacity(0.35), radius: 3, x: leading ? 1 : -1)
+    }
+}
+
+/// The part of a frame that lies within `width` of its left or its right edge.
+private nonisolated struct EdgeStrip: Shape {
+    let width: CGFloat
+    let onTheLeft: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let strip = min(width, rect.width)
+        let x = onTheLeft ? rect.minX : rect.maxX - strip
+        return Path(CGRect(x: x, y: rect.minY, width: strip, height: rect.height))
     }
 }
 

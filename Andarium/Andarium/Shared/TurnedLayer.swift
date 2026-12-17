@@ -62,8 +62,9 @@ struct TurnedLayer<Content: View>: View {
     @Environment(\.androidTurn) private var turn
     @Environment(\.layoutDirection) private var layoutDirection
     /// The edge the closed side keys are on, where they are, as the layout names it (`.left` is the leading side, as
-    /// `SessionState.keysEdge` says it): the cards keep clear of them when it is the person's top, and a column that
-    /// grows down from the top ends above them when it is the person's bottom.
+    /// `SessionState.keysEdge` says it): a column that grows down from the top ends above them when it is the
+    /// person's bottom (`TurnedHudPlacement.keysAtFoot`). The first piece at the person's top is as near the edge
+    /// with the keys there as without them (`TurnedHudPlacement.sidewaysFirstPiece`).
     var keys: GlassEdge?
     var alignment: Alignment = .top
     /// The content takes the person's safe area as padding.
@@ -77,9 +78,6 @@ struct TurnedLayer<Content: View>: View {
     @State private var drawn: AndroidTurn?
     @State private var visible = true
 
-    /// What the person's top keeps clear: the closed keys' touch frame and a little more.
-    static var keysClearance: CGFloat { ClosedKeysPlacement.size.width + 8 }
-
     var body: some View {
         let shown = drawn ?? turn
         // The reader keeps to the safe area, and says how much it keeps out: the glass is the safe area and its insets,
@@ -91,14 +89,13 @@ struct TurnedLayer<Content: View>: View {
                 insetted ? shown.personPadding(geo.safeAreaInsets, layoutDirection: layoutDirection) : EdgeInsets()
             // The keys' edge is the layout's; the glass's is physical.
             let keysOnGlass = keys.map { $0.mirrored(rightToLeft: layoutDirection == .rightToLeft) }
-            let clearance = keysOnGlass.map { shown.keysLieAlongPersonTop(on: $0) } == true ? Self.keysClearance : 0
             let footClearance =
-                keysOnGlass.map { shown.keysLieAlongPersonBottom(on: $0) } == true ? Self.keysClearance : 0
+                keysOnGlass.map { shown.keysLieAlongPersonBottom(on: $0) } == true ? TurnedHudPlacement.keysAtFoot : 0
             // Places are the reader's own: its origin is the safe area's top corner on the leading side, and its
             // horizontal axis runs from there (toward the left in a right-to-left layout).
             content()
                 .environment(\.androidTurn, shown)
-                .padding(.top, insets.top + clearance)
+                .padding(.top, insets.top)
                 .padding(.leading, insets.leading)
                 .padding(.trailing, insets.trailing)
                 .padding(.bottom, insets.bottom + footClearance)
