@@ -439,9 +439,9 @@ that is only open does not count; a look at the locks or processes that fails
 counts as an install) is named first, and the person chooses to stay or to
 return. A desktop that does not answer is ended through the switch unit only
 when the person says so in a question of ours. A question that cannot be shown
-leaves the first request on the desktop, remembered for five minutes (a
-request that cannot be remembered stays too), and a second request in that
-time goes on. `kernarium-session`
+leaves the first request on the desktop, remembered for five minutes for that
+question alone (a request that cannot be remembered stays too), and a second
+request for it in that time goes on. `kernarium-session`
 ends the session that has the seat, waits until none of its processes is left
 (twice, before it gives up) and starts the other, under one lock and one bound,
 so the Gamescope and KWin sessions never run together. A switch that ends in

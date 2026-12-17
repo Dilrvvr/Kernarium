@@ -838,10 +838,11 @@ class SelectStandIn(unittest.TestCase):
 
 class DesktopReturn(unittest.TestCase):
     """kernarium-desktop-return, run with its commands replaced: the desktop's own logout, and a desktop that
-    never answers ended only on the person's word (or a second request soon after the first, when a question
-    cannot be shown)."""
+    never answers ended only on the person's word (or a second request soon after the first, when the question
+    cannot be shown; each of the two questions remembers its own)."""
 
     COMMAND = OVERLAY / "usr/local/bin/kernarium-desktop-return"
+    QUESTIONS = ("installing", "unanswered")
     QUESTION = "The desktop isn't responding."
     INSTALL_QUESTION = "An app is still installing."
     WINDOW = 300
@@ -868,6 +869,7 @@ class DesktopReturn(unittest.TestCase):
         installing: str = "no",
         dialog: str = "continue",
         pending_before: str | bool = False,
+        pending_for: tuple[str, ...] = QUESTIONS,
         lock_held: bool = False,
         store_open: bool = False,
         pull_after_look: bool = False,
@@ -885,8 +887,9 @@ class DesktopReturn(unittest.TestCase):
         `locks_unlistable` and `processes_unlistable`: lslocks and pgrep fail (True), pgrep only for the helper
         (`revokefs`) or the store (`store`), lslocks only at the second look (`second`); `pending_before`: a request
         whose question could not be shown, fresh (a second ago), stale (past the window), junk (not a time)
-        or future (a time to come), or True for a fresh one; `marker_is_a_folder`: the request cannot be
-        remembered. The marker the run leaves is `self.marker`."""
+        or future (a time to come), or True for a fresh one, remembered for the questions of `pending_for`;
+        `marker_is_a_folder`: the request cannot be remembered. The markers the run leaves are `self.markers`
+        (by question, None where there is none) and the third result says whether there is any."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_directory = root / "bin"
@@ -942,9 +945,10 @@ class DesktopReturn(unittest.TestCase):
             if installing == "lock" or lock_held:
                 (runtime / "kernarium-bazaar.lock").touch()
             now = int(time.time())
-            marker = runtime / "kernarium-return-pending"
+            markers = {q: runtime / f"kernarium-return-pending-{q}" for q in self.QUESTIONS}
             if marker_is_a_folder:
-                marker.mkdir()
+                for marker in markers.values():
+                    marker.mkdir()
             elif pending_before:
                 when = {
                     True: now,
@@ -953,7 +957,8 @@ class DesktopReturn(unittest.TestCase):
                     "junk": "not a time",
                     "future": now + 10 * self.WINDOW,
                 }[pending_before]
-                marker.write_text(f"{when}\n")
+                for question in pending_for:
+                    markers[question].write_text(f"{when}\n")
             result = subprocess.run(
                 ["/bin/sh", str(self.COMMAND)],
                 capture_output=True,
@@ -969,9 +974,12 @@ class DesktopReturn(unittest.TestCase):
                 },
             )
             lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-            self.marker = marker.read_text().strip() if marker.is_file() else None
+            self.markers = {
+                question: marker.read_text().strip() if marker.is_file() else None
+                for question, marker in markers.items()
+            }
             self.stderr = result.stderr
-            return result.returncode, lines, marker.exists()
+            return result.returncode, lines, any(marker.exists() for marker in markers.values())
 
     @staticmethod
     def commands(lines: list[str], name: str) -> list[str]:
@@ -1063,12 +1071,16 @@ class DesktopReturn(unittest.TestCase):
                 )
                 self.assertFalse(self.commands(lines, "systemctl"))
                 self.assertTrue(pending)
-                self.assertTrue(self.marker is not None and self.marker.isdigit(), self.marker)
+                self.assertTrue((self.markers["installing"] or "").isdigit(), self.markers)
+                self.assertIsNone(self.markers["unanswered"])
                 self.assertTrue(
                     any("could not be shown" in line for line in self.commands(lines, "logger"))
                 )
                 code, lines, pending = self.run_return(
-                    installing="pull", dialog=dialog, pending_before="fresh"
+                    installing="pull",
+                    dialog=dialog,
+                    pending_before="fresh",
+                    pending_for=("installing",),
                 )
                 self.assertEqual(code, 0)
                 self.assertEqual(
@@ -1080,6 +1092,7 @@ class DesktopReturn(unittest.TestCase):
                 self.assertFalse(pending, "the logout answered")
 
     def test_a_second_request_that_finds_no_logout_either_ends_the_desktop(self) -> None:
+        # Both questions have been asked of the person before and could not be shown.
         code, lines, pending = self.run_return(
             installing="pull", dialog="none", logout="timeout", pending_before="fresh"
         )
@@ -1119,20 +1132,24 @@ class DesktopReturn(unittest.TestCase):
         for before in ("stale", "junk", "future"):
             with self.subTest(before=before):
                 code, lines, pending = self.run_return(
-                    logout="timeout", dialog="none", pending_before=before
+                    logout="timeout",
+                    dialog="none",
+                    pending_before=before,
+                    pending_for=("unanswered",),
                 )
                 self.assertEqual(code, 0)
                 self.assertFalse(self.commands(lines, "systemctl"))
                 self.assertTrue(pending)
-                self.assertTrue(self.marker.isdigit(), "the window starts again")
-                self.assertGreater(int(self.marker), int(time.time()) - 60)
+                marker = self.markers["unanswered"]
+                self.assertTrue(marker.isdigit(), "the window starts again")
+                self.assertGreater(int(marker), int(time.time()) - 60)
                 self.assertEqual(self.stderr, "", "a marker that is no time is not a shell error")
 
     def test_a_second_request_in_the_window_ends_a_desktop_that_can_neither_ask_nor_log_out(
         self,
     ) -> None:
         code, lines, pending = self.run_return(
-            logout="timeout", dialog="none", pending_before="fresh"
+            logout="timeout", dialog="none", pending_before="fresh", pending_for=("unanswered",)
         )
         self.assertEqual(code, 0)
         self.assertEqual(lines[-1], self.END)
@@ -1168,7 +1185,10 @@ class DesktopReturn(unittest.TestCase):
         self.assertFalse(self.commands(lines, "dbus-send"))
         self.assertTrue(pending)
         code, lines, pending = self.run_return(
-            locks_unlistable=True, dialog="none", pending_before="fresh"
+            locks_unlistable=True,
+            dialog="none",
+            pending_before="fresh",
+            pending_for=("installing",),
         )
         self.assertTrue(self.commands(lines, "dbus-send"))
         self.assertFalse(pending)
@@ -1199,7 +1219,8 @@ class DesktopReturn(unittest.TestCase):
         self.assertEqual(len(self.commands(lines, "kdialog")), 2, lines)
         self.assertFalse(self.commands(lines, "systemctl"))
         self.assertTrue(pending)
-        self.assertTrue(self.marker.isdigit())
+        self.assertIsNone(self.markers["installing"])
+        self.assertTrue(self.markers["unanswered"].isdigit())
 
     def test_a_desktop_that_does_not_answer_is_asked_a_bounded_number_of_times_and_then_the_person_is_asked(
         self,
@@ -1247,11 +1268,69 @@ class DesktopReturn(unittest.TestCase):
                 )
                 self.assertTrue(pending, "it is remembered")
                 code, lines, pending = self.run_return(
-                    logout="timeout", dialog=dialog, pending_before="fresh", runtime=runtime
+                    logout="timeout",
+                    dialog=dialog,
+                    pending_before="fresh",
+                    pending_for=("unanswered",),
+                    runtime=runtime,
                 )
                 self.assertEqual(code, 0)
                 self.assertEqual(lines[-1], self.END)
                 self.assertFalse(pending)
+
+    def test_the_remembered_request_of_one_question_never_counts_for_the_other(self) -> None:
+        # An install that the person could not be told of is not an unsaved-work question that they could not
+        # be asked, and the other way round: each is a first request until its own question is asked twice.
+        code, lines, _ = self.run_return(
+            logout="timeout", dialog="none", pending_before="fresh", pending_for=("installing",)
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(
+            self.commands(lines, "systemctl"), "the install's request is not this one's"
+        )
+        self.assertTrue(self.markers["unanswered"].isdigit())
+        code, lines, _ = self.run_return(
+            installing="pull", dialog="none", pending_before="fresh", pending_for=("unanswered",)
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(self.commands(lines, "dbus-send"), "the other's request is not this one's")
+        self.assertTrue(self.markers["installing"].isdigit())
+        # The install question that goes on to a logout that gets no answer does not carry the next one.
+        code, lines, _ = self.run_return(
+            installing="pull",
+            dialog="none",
+            logout="timeout",
+            pending_before="fresh",
+            pending_for=("installing",),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.commands(lines, "dbus-send")), 3)
+        self.assertFalse(self.commands(lines, "systemctl"), lines)
+        self.assertTrue(self.markers["unanswered"].isdigit())
+
+    def test_each_question_is_asked_twice_before_a_desktop_that_cannot_ask_is_ended(self) -> None:
+        # An install is running, no question can be shown and the desktop does not log out: the first request
+        # stays, the second goes on to a logout that gets no answer and stays again, and the third ends it.
+        with tempfile.TemporaryDirectory() as directory:
+            options = {
+                "installing": "pull",
+                "dialog": "none",
+                "logout": "timeout",
+                "runtime": Path(directory),
+            }
+            code, lines, _ = self.run_return(**options)
+            self.assertEqual(code, 0)
+            self.assertFalse(self.commands(lines, "dbus-send"))
+            self.assertFalse(self.commands(lines, "systemctl"))
+            code, lines, _ = self.run_return(**options)
+            self.assertEqual(len(self.commands(lines, "dbus-send")), 3)
+            self.assertFalse(self.commands(lines, "systemctl"))
+            self.assertTrue(self.markers["installing"].isdigit(), self.markers)
+            self.assertTrue(self.markers["unanswered"].isdigit(), self.markers)
+            code, lines, pending = self.run_return(**options)
+            self.assertEqual(code, 0)
+            self.assertEqual(lines[-1], self.END)
+            self.assertFalse(pending)
 
     def test_a_pending_request_is_not_a_choice_of_the_person(self) -> None:
         # The person answered this time: that answer decides, whatever an earlier request left.
@@ -1738,13 +1817,15 @@ class DesktopSessionWatch(unittest.TestCase):
             path = Path(directory)
             runtime = path / "run"
             runtime.mkdir()
-            (runtime / "kernarium-return-pending").write_text("")
+            for question in DesktopReturn.QUESTIONS:
+                (runtime / f"kernarium-return-pending-{question}").write_text("")
             (runtime / "kernarium-bazaar.lock").write_text("")
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING, env={"XDG_RUNTIME_DIR": str(runtime)})
             try:
                 self.wait_for_looks(path, process, 2)
-                self.assertFalse((runtime / "kernarium-return-pending").exists())
+                for question in DesktopReturn.QUESTIONS:
+                    self.assertFalse((runtime / f"kernarium-return-pending-{question}").exists())
                 self.assertTrue(
                     (runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own"
                 )

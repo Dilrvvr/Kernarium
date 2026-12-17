@@ -120,7 +120,8 @@ own_session_locked() {
 poll=${KERNARIUM_DESKTOP_POLL:-3}
 # The runtime directory outlives a desktop session; what an earlier one's "Return to Gaming Mode" left there
 # (kernarium-desktop-return) is not this one's.
-rm -f "${XDG_RUNTIME_DIR:-/tmp}/kernarium-return-pending"
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/kernarium-return-pending-installing" \
+    "${XDG_RUNTIME_DIR:-/tmp}/kernarium-return-pending-unanswered"
 dbus-run-session -- startplasma-wayland &
 session=$!
 terminate() { kill "$session" 2>/dev/null || true; }
