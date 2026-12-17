@@ -27,10 +27,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 70 insertions(+), 15 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_sync.c b/src/virtio/vulkan/vn_sync.c
-index 6bbda3bc86287128d11c7428d465dd471c22d6fe..08e1ddbbae5547ca698bb24a3ba204ab363dd2af 100644
+index 72a2b034cc3aea6928ef30fec7a9f3bc5c3ae61b..566e5f98f3e08dfd59b02a1bcba7aa8d7d521a29 100644
 --- a/src/virtio/vulkan/vn_sync.c
 +++ b/src/virtio/vulkan/vn_sync.c
-@@ -203,23 +203,35 @@ vn_WaitForFences(VkDevice device,
+@@ -214,23 +214,35 @@ vn_WaitForFences(VkDevice device,
     if (fenceCount == 0)
        return VK_SUCCESS;
  
@@ -72,7 +72,7 @@ index 6bbda3bc86287128d11c7428d465dd471c22d6fe..08e1ddbbae5547ca698bb24a3ba204ab
           continue;
        }
  
-@@ -230,19 +242,62 @@ vn_WaitForFences(VkDevice device,
+@@ -241,19 +253,62 @@ vn_WaitForFences(VkDevice device,
        sync_count++;
     }
  

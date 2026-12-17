@@ -29,10 +29,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/virtio/vulkan/vn_renderer_shmem_pool_size.h
 
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
-index fbc5d54b08d829309b8ce6cec94e4f6109d188c9..f615308bc3788812e580eebe3bbe2594ab561af1 100644
+index 8d79172c6719d8440d47a9b5a4034d31d9cc06f2..e934d0b63431708cd4362df0031a21e09c345cd9 100644
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build
-@@ -205,4 +205,11 @@ if with_tests
+@@ -211,4 +211,11 @@ if with_tests
                 include_directories : inc_include),
      suite : ['venus'],
    )
