@@ -247,6 +247,142 @@ void write_picture(const std::vector<Hit>& hits, const char* path) {
     std::fclose(file);
 }
 
+// ---- Boxes that touch -----------------------------------------------------------
+
+// A ray that meets only a face, an edge or a corner of a box still touches it
+// in Vulkan, where Metal's test takes a box as open: the driver makes every
+// box a little larger on its way to Metal. The scene is a lattice of unit
+// boxes that share their faces, stride 32 with garbage between them, and
+// boxes that are not what they seem: a flat one, which a ray crosses in its
+// plane, one whose minimum is above its maximum by a single step, and one
+// with a NaN, both of which Vulkan takes as inactive and no ray may find. The
+// grid of rays has a point at every half, so every ray that meets the
+// lattice does so at the middle of a box, on a face, on an edge, or at a
+// corner, and the candidates of each are those of the closed boxes.
+struct PaddedBox {
+    float bounds[6];
+    uint32_t padding[2];
+};
+static_assert(sizeof(PaddedBox) == 32);
+
+constexpr uint32_t kLatticeSide = 3;
+constexpr float kFlatX = 8.0f;
+constexpr float kInactiveX = 12.0f;
+constexpr float kNanX = 14.0f;
+
+std::vector<PaddedBox> touching_boxes(float shift) {
+    std::vector<PaddedBox> boxes;
+    const auto add = [&](std::initializer_list<float> bounds) {
+        PaddedBox box{};
+        std::copy(bounds.begin(), bounds.end(), box.bounds);
+        box.padding[0] = box.padding[1] = 0x7FC0FFEEu;
+        boxes.push_back(box);
+    };
+    for (uint32_t j = 0; j < kLatticeSide; ++j) {
+        for (uint32_t i = 0; i < kLatticeSide; ++i) {
+            const float x = static_cast<float>(i) + shift;
+            add({x, static_cast<float>(j), 0.0f, x + 1.0f, static_cast<float>(j + 1), 1.0f});
+        }
+    }
+    add({kFlatX + shift, 0.0f, 0.5f, kFlatX + 1.0f + shift, 1.0f, 0.5f});
+    add({std::nextafter(kInactiveX + shift, 100.0f), 0.0f, 0.0f, kInactiveX + shift, 1.0f, 1.0f});
+    add({std::nanf(""), 0.0f, 0.0f, kNanX + 1.0f + shift, 1.0f, 1.0f});
+    return boxes;
+}
+
+// How many boxes the closed rays along z through (x, y) meet.
+uint32_t touching_candidates(float x, float y, float shift) {
+    uint32_t count = 0;
+    for (uint32_t j = 0; j < kLatticeSide; ++j) {
+        for (uint32_t i = 0; i < kLatticeSide; ++i) {
+            const float x0 = static_cast<float>(i) + shift;
+            if (x >= x0 && x <= x0 + 1.0f && y >= static_cast<float>(j) &&
+                y <= static_cast<float>(j + 1))
+                ++count;
+        }
+    }
+    if (x >= kFlatX + shift && x <= kFlatX + 1.0f + shift && y >= 0.0f && y <= 1.0f)
+        ++count;
+    return count;
+}
+
+void check_touching_boxes(Device& d) {
+    constexpr VkBufferUsageFlags input =
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    constexpr VkBuildAccelerationStructureFlagsKHR flags =
+        VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+        VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+
+    const auto boxes = touching_boxes(0.0f);
+    Buffer data = make_host_buffer(d, boxes.data(), boxes.size() * sizeof(PaddedBox), input);
+    Geometry bottom;
+    bottom.flags = flags;
+    bottom.add(aabbs(data.address, sizeof(PaddedBox)), range(static_cast<uint32_t>(boxes.size())));
+    const auto bottom_sizes = build_sizes(d, bottom);
+    As bottom_as = build_as(d, bottom);
+
+    Buffer instance_buffer =
+        make_buffer(d, sizeof(VkAccelerationStructureInstanceKHR), input, Placement::Host);
+    const Instance list[1] = {{translation(0), 7, 0xff, 0, 0, bottom_as.address}};
+    write_instances(instance_buffer, list);
+    Geometry top = tlas_geometry(instance_buffer.address, 1, flags);
+    const auto top_sizes = build_sizes(d, top);
+    As top_as = build_as(d, top);
+
+    Buffer hits = make_buffer(
+        d, kWidth * kHeight * sizeof(Hit), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Placement::Host);
+    Pipeline pipeline = make_pipeline(d);
+    bind_scene(d, pipeline, top_as, hits);
+
+    const auto check = [&](float shift, const char* what) {
+        Push push{};
+        push.min_x = push.min_y = -0.25f;
+        push.step_x = push.step_y = 0.5f;
+        push.cull_mask = 0xff;
+        push.mode = kTake;
+        push.tmax = 100.0f;
+        const auto result = trace(d, pipeline, hits, push);
+        for (uint32_t row = 0; row < kHeight; ++row) {
+            for (uint32_t column = 0; column < kWidth; ++column) {
+                const Hit& hit = result[row * kWidth + column];
+                const float x = 0.5f * static_cast<float>(column);
+                const float y = 0.5f * static_cast<float>(row);
+                const uint32_t expected = touching_candidates(x, y, shift);
+                const std::string label = std::string(what) + ": " + where(column, row, "ray");
+                require(
+                    hit.candidates == expected, label + " has the candidates of the closed boxes");
+                require(hit.type == 0, label + " commits nothing");
+                if (expected > 0)
+                    require(hit.candidate_type == 1 && hit.candidate_custom == 7,
+                        label + " finds a box of the instance");
+            }
+        }
+    };
+    check(0.0f, "built");
+
+    // The same boxes a step along, as an update: the structure that holds
+    // them is built again, as Vulkan asks of what refers to an updated one.
+    const auto moved = touching_boxes(1.0f);
+    std::memcpy(data.mapped, moved.data(), moved.size() * sizeof(PaddedBox));
+    Buffer update_scratch =
+        make_scratch(d, std::max(bottom_sizes.updateScratchSize, bottom_sizes.buildScratchSize));
+    submit(d, [&](VkCommandBuffer cmd) {
+        record_build(d, cmd, bottom, bottom_as, update_scratch, &bottom_as);
+    });
+    Buffer top_scratch = make_scratch(d, top_sizes.buildScratchSize);
+    submit(d, [&](VkCommandBuffer cmd) { record_build(d, cmd, top, top_as, top_scratch); });
+    check(1.0f, "updated");
+
+    destroy_buffer(d, top_scratch);
+    destroy_buffer(d, update_scratch);
+    destroy_pipeline(d, pipeline);
+    destroy_buffer(d, hits);
+    destroy_as(d, top_as);
+    destroy_buffer(d, instance_buffer);
+    destroy_as(d, bottom_as);
+    destroy_buffer(d, data);
+}
+
 // ---- The scenarios ------------------------------------------------------------
 
 void check_off(Device& d) {
@@ -411,6 +547,8 @@ void check_on(Device& d, const char* picture) {
     destroy_buffer(d, box_buffer);
     destroy_buffer(d, index_buffer);
     destroy_buffer(d, vertices);
+    check_touching_boxes(d);
+
     check(d.DeviceWaitIdle(d.device), "vkDeviceWaitIdle");
     d.DestroyDevice(d.device, nullptr);
 }

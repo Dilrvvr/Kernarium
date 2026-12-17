@@ -570,7 +570,7 @@ index 490e6addf78ed2f2502974f213558dd378ffa00f..b51c88a5960c99a1bf7bed0ea55ad990
  kk_physical_device_instance(struct kk_physical_device *pdev)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
-index 4c0ed1065fe33f3421d87772c960a61ac4e848fc..3ce048007dcc2d35f32206584cd7f3bc623a21d8 100644
+index b8d30ab213ca347df05ab7f86da5dc7e403501e7..7c3e1be911c5141ea4fac6af9b89b161ffd9a07a 100644
 --- a/src/kosmickrisp/vulkan/kk_rt_state.c
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.c
 @@ -49,7 +49,6 @@
@@ -582,7 +582,7 @@ index 4c0ed1065fe33f3421d87772c960a61ac4e848fc..3ce048007dcc2d35f32206584cd7f3bc
  /* A table is replaced when a quarter of its slots are in use, by one that is
   * an eighth in use, and no insertion goes in a table that is three quarters in
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.h b/src/kosmickrisp/vulkan/kk_rt_state.h
-index c28d58f4d83e260aca01ca11ba8751a425c23d19..a8be683f041758ac151428523f8f581c70c9ec71 100644
+index f24970e49f4f0ccc8b7748fdc771b50347fdd524..3d61a9d4ed2745971d707e089ab30d07a17c4e1d 100644
 --- a/src/kosmickrisp/vulkan/kk_rt_state.h
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.h
 @@ -13,6 +13,11 @@

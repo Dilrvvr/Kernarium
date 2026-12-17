@@ -36,6 +36,16 @@ identifier in a table of addresses that is created, and grows, with the
 first structure an application makes. A device that makes none holds
 nothing: no table, no kernel, no empty structure.
 
+Metal tests a ray against a box as one with open faces, where Vulkan's
+is closed: a ray that meets only a face, an edge or a corner finds
+nothing. A bottom level build over boxes therefore copies them first,
+in the scratch ahead of Metal's own, each larger than the application's
+by what the ray's arithmetic can be off by, a few parts in a million of
+its largest coordinate, and Metal builds from the copy. A box Vulkan
+takes as inactive, a minimum above its maximum or a NaN, is copied as it
+is, and an infinite bound stays infinite. Updates copy the boxes too.
+The scratch sizes carry the copy, 24 bytes a box.
+
 A table that is replaced is not what work already submitted reads: the
 new table is filled and made resident first, takes every change the old
 one takes, and is named by the control block only once the work
@@ -63,8 +73,8 @@ acceleration structure stage as well.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        | 1435 +++++++++++++++++
- .../vulkan/kk_acceleration_structure.h        |   72 +
+ .../vulkan/kk_acceleration_structure.c        | 1528 +++++++++++++++++
+ .../vulkan/kk_acceleration_structure.h        |   75 +
  src/kosmickrisp/vulkan/kk_as_limits.h         |   63 +
  src/kosmickrisp/vulkan/kk_buffer_view.c       |    4 +
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   45 +-
@@ -75,12 +85,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_query_pool.c        |   30 +-
  src/kosmickrisp/vulkan/kk_query_pool.h        |    9 +
  src/kosmickrisp/vulkan/kk_query_retire.h      |   42 +
- src/kosmickrisp/vulkan/kk_rt_state.c          |  706 ++++++++
- src/kosmickrisp/vulkan/kk_rt_state.h          |   61 +
+ src/kosmickrisp/vulkan/kk_rt_state.c          |  784 +++++++++
+ src/kosmickrisp/vulkan/kk_rt_state.h          |   63 +
  src/kosmickrisp/vulkan/meson.build            |   14 +
  src/kosmickrisp/vulkan/tests/test_as_checks.c |  140 ++
  src/vulkan/runtime/vk_cmd_enqueue.c           |   36 +-
- 17 files changed, 2685 insertions(+), 22 deletions(-)
+ 17 files changed, 2861 insertions(+), 22 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.c
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.h
  create mode 100644 src/kosmickrisp/vulkan/kk_as_limits.h
@@ -91,10 +101,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d74437c8273fd
+index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8cf908b864
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-@@ -0,0 +1,1435 @@
+@@ -0,0 +1,1528 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -664,20 +674,43 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +/* A fake address a size query gives a buffer Metal only needs to be present. */
 +#define KK_AS_FAKE_ADDRESS 0x1000ull
 +
++/* The boxes of a bottom-level build, copied and made a little larger on their
++ * way to Metal (kk_rt_inflate_boxes): from where the application keeps them,
++ * at its stride, to the build's scratch, where they follow one another. */
++struct kk_box_pass {
++   uint64_t source;
++   uint64_t destination;
++   uint32_t stride;
++   uint32_t count;
++};
++
++/* The room one geometry's boxes take in the scratch. */
++static inline uint64_t
++kk_as_box_region_B(uint64_t count)
++{
++   return align64(count * KK_AS_BOX_SIZE_B, 16u);
++}
++
 +/* Fills in Metal's description of a bottom-level build. For the sizes a build
 + * needs, `ranges` is NULL and every buffer is a stand-in. Returns false, with
 + * `error` set, for what Metal cannot build or the limits do not allow; none
 + * of it reaches Metal. The lengths of the buffers are given where the build
-+ * says them. */
++ * says them. Metal reads the boxes from the copy the build makes in its
++ * scratch, from `scratch` on, which `passes` (a pass for each geometry) say
++ * how to make; `box_scratch_B` is what those copies take. */
 +static bool
 +kk_as_translate_geometries(
 +   const VkAccelerationStructureBuildGeometryInfoKHR *info,
 +   const uint32_t *max_counts,
-+   const VkAccelerationStructureBuildRangeInfoKHR *ranges,
-+   struct mtl_as_geometry *out, uint64_t *total_primitives, VkResult *error)
++   const VkAccelerationStructureBuildRangeInfoKHR *ranges, uint64_t scratch,
++   struct mtl_as_geometry *out, struct kk_box_pass *passes,
++   uint32_t *pass_count, uint64_t *box_scratch_B, uint64_t *total_primitives,
++   VkResult *error)
 +{
 +   const bool sizes_only = ranges == NULL;
 +   uint64_t total = 0;
++   uint64_t box_B = 0;
++   uint32_t passes_made = 0;
 +
 +   if (sizes_only && max_counts == NULL && info->geometryCount > 0) {
 +      *error = VK_ERROR_UNKNOWN;
@@ -781,15 +814,23 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +            return false;
 +         }
 +         g->type = MTL_AS_GEOMETRY_BOUNDING_BOXES;
-+         g->box_stride = (uint32_t)a->stride;
++         g->box_stride = KK_AS_BOX_SIZE_B;
 +         g->box_len = UINT64_MAX;
 +         if (sizes_only) {
 +            g->box_addr = KK_AS_FAKE_ADDRESS;
 +         } else {
-+            g->box_addr = a->data.deviceAddress + ranges[i].primitiveOffset;
-+            if (count > 0)
-+               g->box_len = (uint64_t)count * a->stride;
++            g->box_addr = scratch + box_B;
++            if (count > 0) {
++               g->box_len = (uint64_t)count * KK_AS_BOX_SIZE_B;
++               passes[passes_made++] = (struct kk_box_pass){
++                  .source = a->data.deviceAddress + ranges[i].primitiveOffset,
++                  .destination = scratch + box_B,
++                  .stride = (uint32_t)a->stride,
++                  .count = count,
++               };
++            }
 +         }
++         box_B += kk_as_box_region_B(count);
 +      } else {
 +         *error = VK_ERROR_FEATURE_NOT_PRESENT;
 +         return false;
@@ -804,6 +845,9 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +   }
 +
 +   *total_primitives = total;
++   *box_scratch_B = box_B;
++   if (pass_count != NULL)
++      *pass_count = passes_made;
 +   return true;
 +}
 +
@@ -828,6 +872,14 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +kk_as_convert_size_B(uint64_t instances)
 +{
 +   return align64(instances * KK_MTL_INSTANCE_SIZE_B, KK_AS_SCRATCH_ALIGNMENT);
++}
++
++/* The part of a bottom-level build's scratch that holds the copy of its
++ * boxes. */
++static inline uint64_t
++kk_as_box_scratch_size_B(uint64_t box_B)
++{
++   return align64(box_B, KK_AS_SCRATCH_ALIGNMENT);
 +}
 +
 +static inline uint64_t
@@ -889,8 +941,11 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +      } else if (pBuildInfo->geometryCount == 0) {
 +         kk_as_empty_geometry(&geometries[0]);
 +      } else {
-+         kk_as_translate_geometries(pBuildInfo, pMaxPrimitiveCounts, NULL,
-+                                    geometries, &total, &error);
++         uint64_t box_B = 0;
++         if (kk_as_translate_geometries(pBuildInfo, pMaxPrimitiveCounts, NULL, 0,
++                                        geometries, NULL, NULL, &box_B, &total,
++                                        &error))
++            convert_B = kk_as_box_scratch_size_B(box_B);
 +      }
 +
 +      if (error == VK_SUCCESS)
@@ -1040,6 +1095,41 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +   uint32_t pointers;
 +};
 +
++struct kk_inflate_args {
++   uint64_t source;
++   uint64_t destination;
++   uint32_t stride;
++   uint32_t count;
++};
++
++/* Copies the boxes of a build to the scratch, where Metal reads them. */
++static bool
++kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
++                    const struct kk_box_pass *passes, uint32_t pass_count)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   struct kk_rt_state *rt = kk_rt_state_get(dev);
++   const struct kk_rt_programs *programs =
++      rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
++   if (programs == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return false;
++   }
++
++   for (uint32_t i = 0; i < pass_count; i++) {
++      const struct kk_inflate_args args = {
++         .source = passes[i].source,
++         .destination = passes[i].destination,
++         .stride = passes[i].stride,
++         .count = passes[i].count,
++      };
++      kk_as_dispatch(cmd, encoder, programs->inflate_boxes, &args,
++                     sizeof(args), passes[i].count);
++   }
++   kk_as_barrier_dispatch_to_build(encoder);
++   return true;
++}
++
 +static void
 +kk_as_build_bottom_level(
 +   struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
@@ -1051,51 +1141,64 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +
 +   const uint32_t count = MAX2(info->geometryCount, 1u);
 +   STACK_ARRAY(struct mtl_as_geometry, geometries, count);
++   STACK_ARRAY(struct kk_box_pass, passes, count);
 +   uint64_t total = 0;
++   uint64_t box_B = 0;
++   uint32_t pass_count = 0;
 +   VkResult error = VK_SUCCESS;
++   const uint64_t scratch = info->scratchData.deviceAddress;
 +
-+   if (geometries == NULL) {
++   if (geometries == NULL || passes == NULL) {
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
-+      return;
++      goto out;
 +   }
 +
 +   if (info->geometryCount == 0)
 +      kk_as_empty_geometry(&geometries[0]);
-+   else if (!kk_as_translate_geometries(info, NULL, ranges, geometries, &total,
++   else if (!kk_as_translate_geometries(info, NULL, ranges, scratch, geometries,
++                                        passes, &pass_count, &box_B, &total,
 +                                        &error)) {
 +      vk_command_buffer_set_error(&cmd->vk, error);
-+      STACK_ARRAY_FINISH(geometries);
-+      return;
++      goto out;
 +   }
 +
 +   mtl_as_descriptor *descriptor = mtl_new_primitive_as_descriptor(
 +      geometries, count, kk_as_usage(info->flags, total));
-+   STACK_ARRAY_FINISH(geometries);
 +   if (descriptor == NULL) {
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
-+      return;
++      goto out;
 +   }
 +
 +   const struct mtl_as_sizes sizes = mtl_device_as_sizes(dev->mtl_handle, descriptor);
-+   const uint64_t scratch = info->scratchData.deviceAddress;
 +
 +   /* Metal takes a build into a structure too small for it as a failure of
 +    * the whole submission. */
 +   if (sizes.as_size_B > dst->mtl_size_B) {
 +      mtl_release(descriptor);
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
-+      return;
++      goto out;
 +   }
 +
++   if (pass_count > 0 && !kk_as_inflate_boxes(cmd, encoder, passes, pass_count)) {
++      mtl_release(descriptor);
++      goto out;
++   }
++
++   /* Metal's own scratch follows the copy of the boxes. */
++   const uint64_t metal_scratch = scratch + kk_as_box_scratch_size_B(box_B);
 +   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
 +      mtl_encode_as_refit(encoder, src->mtl, descriptor,
-+                          src == dst ? NULL : dst->mtl, scratch,
++                          src == dst ? NULL : dst->mtl, metal_scratch,
 +                          kk_as_metal_scratch_B(sizes.refit_scratch_B));
 +   } else {
-+      mtl_encode_as_build(encoder, dst->mtl, descriptor, scratch,
++      mtl_encode_as_build(encoder, dst->mtl, descriptor, metal_scratch,
 +                          kk_as_metal_scratch_B(sizes.build_scratch_B));
 +   }
 +   mtl_release(descriptor);
++
++out:
++   STACK_ARRAY_FINISH(passes);
++   STACK_ARRAY_FINISH(geometries);
 +}
 +
 +static void
@@ -1532,10 +1635,10 @@ index 0000000000000000000000000000000000000000..87fa8a8417d5fe09ca6658575b7d7443
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.h b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9be258f00b6d5ac39ab620eebe3c99112d5a34d7
+index 0000000000000000000000000000000000000000..e767efc7ff483def34edbf4981d1ea489a26f70a
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,75 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -1565,6 +1668,9 @@ index 0000000000000000000000000000000000000000..9be258f00b6d5ac39ab620eebe3c9911
 +/* VkAccelerationStructureInstanceKHR and the instance Metal builds from. */
 +#define KK_VK_INSTANCE_SIZE_B 64u
 +#define KK_MTL_INSTANCE_SIZE_B 72u
++
++/* VkAabbPositionsKHR, and the box Metal reads: two corners of three floats. */
++#define KK_AS_BOX_SIZE_B 24u
 +
 +/* What a ray tracing device asks of Metal, and keeps for every structure. */
 +struct kk_acceleration_structure {
@@ -2126,10 +2232,10 @@ index 0000000000000000000000000000000000000000..a399ad264254f5d4e5dc571e976ac9c8
 +#endif /* KK_QUERY_RETIRE_H */
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c0ed1065fe33f3421d87772c960a61ac4e848fc
+index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e403501e7
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.c
-@@ -0,0 +1,706 @@
+@@ -0,0 +1,784 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -2733,6 +2839,80 @@ index 0000000000000000000000000000000000000000..4c0ed1065fe33f3421d87772c960a61a
 +   "   *(device uint *)args->available = 1u;\n"
 +   "}\n"
 +   "\n"
++   "struct InflateArgs {\n"
++   "   ulong source;\n"
++   "   ulong destination;\n"
++   "   uint stride;\n"
++   "   uint count;\n"
++   "};\n"
++   "\n"
++   /* Floats are taken apart as bits, since a device may compile the
++    * comparisons of floats with no regard for NaN and infinity. The order of
++    * the bits is that of the numbers, and -0 and +0 are one number. */
++   "static uint order_of(float f)\n"
++   "{\n"
++   "   uint b = as_type<uint>(f);\n"
++   "   if ((b & 0x7fffffffu) == 0u)\n"
++   "      b = 0u;\n"
++   "   return (b & 0x80000000u) != 0u ? ~b : (b | 0x80000000u);\n"
++   "}\n"
++   "static bool is_nan(float f) { return (as_type<uint>(f) & 0x7fffffffu) > "
++   "0x7f800000u; }\n"
++   "static bool is_inf(float f) { return (as_type<uint>(f) & 0x7fffffffu) == "
++   "0x7f800000u; }\n"
++   "\n"
++   /* Metal tests a ray against a box as against one with open faces: a ray
++    * that meets a face, an edge or a corner and no more finds nothing, where
++    * Vulkan's box is closed. Each box a ray might meet that way is made
++    * larger, outwards in all three directions, by what the ray's own
++    * arithmetic can be off by. The ray reaches the test through a transform
++    * (three roundings of 2^-24 of the largest term) and the test (a
++    * subtraction, a product and the reciprocal of the direction, three more),
++    * so a point where it meets a face is off by 6 * 2^-24 of the larger of
++    * the face's and the ray's coordinates. The ray's are taken to be at
++    * most twice the box's own, which makes the error 12 * 2^-24 of its
++    * largest coordinate and so less than 24 * 2^-24 of the largest power of
++    * two at or below it; a box grows by 2^-19 of that power of two, which is
++    * more. A box that Vulkan takes as inactive, a minimum above its maximum
++    * or a NaN, stays as it was, and so does an infinite bound. */
++   "kernel void kk_rt_inflate_boxes(device const InflateArgs *args "
++   "[[buffer(0)]],\n"
++   "                                uint gid [[thread_position_in_grid]])\n"
++   "{\n"
++   "   if (gid >= args->count)\n"
++   "      return;\n"
++   "   device const float *s = (device const float *)(args->source + "
++   "(ulong)gid * (ulong)args->stride);\n"
++   "   device float *d = (device float *)(args->destination + (ulong)gid * "
++   "24ul);\n"
++   "   float v[6];\n"
++   "   bool valid = true;\n"
++   "   uint largest = 0u;\n"
++   "   for (uint i = 0; i < 6u; i++) {\n"
++   "      v[i] = s[i];\n"
++   "      if (is_nan(v[i]))\n"
++   "         valid = false;\n"
++   "      else if (!is_inf(v[i]))\n"
++   "         largest = max(largest, as_type<uint>(v[i]) & 0x7fffffffu);\n"
++   "   }\n"
++   "   for (uint a = 0; a < 3u; a++) {\n"
++   "      if (valid && order_of(v[a]) > order_of(v[a + 3u]))\n"
++   "         valid = false;\n"
++   "   }\n"
++   "   if (valid) {\n"
++   "      float binade = as_type<float>(largest & 0x7f800000u);\n"
++   "      float pad = max(binade * 1.9073486328125e-6f, 1.17549435e-38f);\n"
++   "      for (uint a = 0; a < 3u; a++) {\n"
++   "         if (!is_inf(v[a]))\n"
++   "            v[a] -= pad;\n"
++   "         if (!is_inf(v[a + 3u]))\n"
++   "            v[a + 3u] += pad;\n"
++   "      }\n"
++   "   }\n"
++   "   for (uint i = 0; i < 6u; i++)\n"
++   "      d[i] = v[i];\n"
++   "}\n"
++   "\n"
 +   "struct CopyArgs {\n"
 +   "   ulong blob;\n"
 +   "   ulong destination;\n"
@@ -2793,12 +2973,15 @@ index 0000000000000000000000000000000000000000..4c0ed1065fe33f3421d87772c960a61a
 +            build_program(dev, library, "kk_rt_fixup_query");
 +         rt->programs.copy_bytes =
 +            build_program(dev, library, "kk_rt_copy_bytes");
++         rt->programs.inflate_boxes =
++            build_program(dev, library, "kk_rt_inflate_boxes");
 +         mtl_release(library);
 +      }
 +
 +      rt->programs_valid = rt->programs.convert_instances != NULL &&
 +                           rt->programs.fixup_query != NULL &&
-+                           rt->programs.copy_bytes != NULL;
++                           rt->programs.copy_bytes != NULL &&
++                           rt->programs.inflate_boxes != NULL;
 +      if (!rt->programs_valid)
 +         mesa_loge("kosmickrisp: Metal would not build the ray tracing "
 +                   "programs");
@@ -2819,6 +3002,7 @@ index 0000000000000000000000000000000000000000..4c0ed1065fe33f3421d87772c960a61a
 +   mtl_release(rt->programs.convert_instances);
 +   mtl_release(rt->programs.fixup_query);
 +   mtl_release(rt->programs.copy_bytes);
++   mtl_release(rt->programs.inflate_boxes);
 +
 +   mtl_release(rt->null_as);
 +   if (rt->null_bo)
@@ -2838,10 +3022,10 @@ index 0000000000000000000000000000000000000000..4c0ed1065fe33f3421d87772c960a61a
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.h b/src/kosmickrisp/vulkan/kk_rt_state.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c28d58f4d83e260aca01ca11ba8751a425c23d19
+index 0000000000000000000000000000000000000000..f24970e49f4f0ccc8b7748fdc771b50347fdd524
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -2866,6 +3050,8 @@ index 0000000000000000000000000000000000000000..c28d58f4d83e260aca01ca11ba8751a4
 +   mtl_compute_pipeline_state *fixup_query;
 +   /* Copies the bytes of a serialized structure into a structure. */
 +   mtl_compute_pipeline_state *copy_bytes;
++   /* Copies the boxes of a bottom-level build, each made a little larger. */
++   mtl_compute_pipeline_state *inflate_boxes;
 +};
 +
 +/* What a device keeps once an application makes its first acceleration

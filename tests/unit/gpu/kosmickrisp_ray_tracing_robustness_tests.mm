@@ -20,6 +20,8 @@
 //     counts and strides Metal is not given, and queries that are not there;
 //   - a degenerate stride, and a structure in host-visible memory that is
 //     serialized and restored;
+//   - the memory pool that counts what a structure in host-visible memory
+//     holds while it lives and what it frees;
 //   - a top-level structure that is reported as not restorable.
 //
 // "off" is the same device without the switch: its memory types are alike.
@@ -32,6 +34,9 @@
 
 #import <Foundation/Foundation.h>
 
+#include <dlfcn.h>
+
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 
@@ -805,6 +810,116 @@ void check_host_visible_serialization(Device& d) {
     destroy_scene(d, scene);
 }
 
+// ---- The memory pool -------------------------------------------------------------------------------
+
+// The pool a host hands the driver, as KosmicKrisp's kk_device_memory_pool.h
+// declares it: an interface between two libraries of the prefix that is not
+// installed with it. This one admits everything and counts what it is asked.
+struct PoolInfo {
+    VkStructureType sType;
+    const void* pNext;
+    void* pUserData;
+    VkBool32(VKAPI_PTR* pfnReserve)(void* userData, VkDeviceSize size);
+    void(VKAPI_PTR* pfnRelease)(void* userData, VkDeviceSize size);
+    VkDeviceSize(VKAPI_PTR* pfnHeadroom)(void* userData);
+};
+
+struct CountingPool {
+    std::atomic<uint64_t> reserved{0};
+    std::atomic<uint64_t> released{0};
+    std::atomic<uint64_t> largest{0};
+
+    static VkBool32 VKAPI_CALL reserve(void* self, VkDeviceSize size) {
+        auto& pool = *static_cast<CountingPool*>(self);
+        pool.reserved += size;
+        uint64_t seen = pool.largest.load();
+        while (size > seen && !pool.largest.compare_exchange_weak(seen, size)) {
+        }
+        return VK_TRUE;
+    }
+    static void VKAPI_CALL release(void* self, VkDeviceSize size) {
+        static_cast<CountingPool*>(self)->released += size;
+    }
+    static VkDeviceSize VKAPI_CALL headroom(void*) {
+        return UINT64_MAX;
+    }
+};
+
+// The entry points of the driver's library that the pool and its counts are
+// read through. The library is the one the structure functions come from.
+struct DriverCounts {
+    void (*set_pool)(const PoolInfo*) = nullptr;
+    uint64_t (*resident)(void) = nullptr;
+    uint64_t (*freed)(void) = nullptr;
+};
+
+DriverCounts find_driver_counts(Device& d) {
+    Dl_info where{};
+    require(dladdr(reinterpret_cast<void*>(d.DestroyAccelerationStructureKHR), &where) != 0 &&
+            where.dli_fname != nullptr,
+        "the library of the driver is known");
+    void* library = dlopen(where.dli_fname, RTLD_NOLOAD | RTLD_LAZY);
+    require(library != nullptr, "the library of the driver is loaded");
+    DriverCounts counts;
+    counts.set_pool =
+        reinterpret_cast<void (*)(const PoolInfo*)>(dlsym(library, "kk_set_device_memory_pool"));
+    counts.resident = reinterpret_cast<uint64_t (*)()>(dlsym(library, "kk_resident_heap_bytes"));
+    counts.freed = reinterpret_cast<uint64_t (*)()>(dlsym(library, "kk_freed_memory_bytes"));
+    dlclose(library);
+    require(counts.set_pool != nullptr && counts.resident != nullptr && counts.freed != nullptr,
+        "the driver counts the memory it holds");
+    return counts;
+}
+
+// A structure in host-visible memory lives in a heap of the driver's own,
+// made with the structure once its buffer has memory. The pool is asked for
+// the heap and gets back every byte it was asked for once the heap is there;
+// the heap counts as resident for as long as the structure lives, and as
+// freed when the structure is gone.
+void check_standalone_structure_accounting(Device& d) {
+    const DriverCounts counts = find_driver_counts(d);
+
+    // The table of structures and its kin are the device's, not the
+    // structure's, and are made with the first structure.
+    Scene warm = make_scene(d);
+    destroy_scene(d, warm);
+
+    // The memory of the structure's own buffer is made before the pool counts:
+    // what is asked of it afterwards is the heap of the structure.
+    Scene scene;
+    scene.quad = quad_geometry(d, scene, 16);
+    const VkDeviceSize size = build_sizes(d, scene.quad).accelerationStructureSize;
+    require(size > 0, "the structure has a size");
+    auto storage = std::make_shared<Buffer>(make_buffer(
+        d, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, Placement::Host));
+
+    CountingPool pool;
+    const PoolInfo info{static_cast<VkStructureType>(1000237900), nullptr, &pool,
+        &CountingPool::reserve, &CountingPool::release, &CountingPool::headroom};
+    counts.set_pool(&info);
+    const uint64_t resident_before = counts.resident();
+    const uint64_t freed_before = counts.freed();
+
+    As structure = create_as(d, storage, kBottom, 0, size);
+    const uint64_t reserved = pool.reserved.load();
+    require(reserved > 0, "the pool is asked for the heap of the structure");
+    require(pool.released.load() == reserved,
+        "the pool gets back what it reserved once the heap is made");
+    require(counts.resident() >= resident_before + reserved,
+        "the heap of the structure counts as resident while it lives");
+
+    destroy_as(d, structure);
+    require(counts.resident() <= resident_before,
+        "the heap of the structure is no longer resident when it is gone");
+    require(counts.freed() >= freed_before + reserved,
+        "the memory of the structure counts as freed when it is gone");
+    counts.set_pool(nullptr);
+
+    destroy_buffer(d, *storage);
+    destroy_buffer(d, scene.indices);
+    destroy_buffer(d, scene.vertices);
+}
+
 // A top-level structure is not restorable here, and its blob says so.
 void check_top_level_serialization(Device& d) {
     Scene scene = make_scene(d);
@@ -846,6 +961,7 @@ constexpr Case kCases[] = {
     {"null_and_ranges", check_null_and_ranges},
     {"zero_stride", check_zero_stride},
     {"host_visible_serialization", check_host_visible_serialization},
+    {"standalone_structure_accounting", check_standalone_structure_accounting},
     {"top_level_serialization", check_top_level_serialization},
     {"buffer_destroyed_first", check_buffer_destroyed_first},
     {"destroyed_before_submission", check_destroyed_before_submission},

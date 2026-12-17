@@ -198,19 +198,26 @@ shrinks advertised heaps and budgets to its headroom.
   memory; it is placed when a command first uses it. It lives in the guest's
   own buffer memory at the buffer's address, so it costs nothing beyond that
   buffer and the padding below; one bound to host-visible memory gets a private
-  heap of its own, which the pool counts and the driver logs. Metal places a
-  structure at the alignment the device reports for heaps, which the driver
-  reads from the device (1 KiB on some GPUs, 16 KiB on others) and Vulkan's 256
-  bytes does not cover, so the size the driver reports for a structure carries
+  heap of its own, which the pool counts. Metal places a structure at the
+  alignment the device reports for heaps, which the driver reads from the
+  device (1 KiB on some GPUs, 16 KiB on others) and Vulkan's 256 bytes does not
+  cover, so the size the driver reports for a structure carries
   that alignment less 256 bytes as padding. A device that makes its first
   structure also holds, counted by the pool, a 4 KiB control block, an address
   table of 16 KiB that grows as structures are made, and an empty top-level
-  structure, and its first top-level build compiles three small Metal
-  programs. The first descriptor set layout with an acceleration-structure
+  structure, and the first command that needs one, such as a top-level
+  build or a build over boxes, compiles four small Metal programs. The first descriptor set layout with an acceleration-structure
   binding makes the same table and control block. A guest that makes no
   structure and binds none, and a device with the gate closed, hold none of
   it. Build scratch is the guest's memory, and a top-level structure's scratch
-  also holds its converted instances (72 bytes each).
+  also holds its converted instances (72 bytes each), as a bottom-level
+  structure's holds its boxes (24 bytes each), in updates as well as builds.
+- **Boxes:** Metal tests a ray against a box as one with open faces, where a
+  Vulkan box is closed, so a build copies each box to its scratch a little
+  larger (by a few parts in a million of its largest coordinate) and Metal
+  builds from the copy. A ray that only touches a face, an edge or a corner is
+  a candidate, and so may be one that passes just outside; the shader decides
+  what hits. A box Vulkan takes as inactive stays inactive.
 - **Address table:** Work that is already submitted reads the table through a
   control block and sees only the memory its submission made resident, so a
   larger table is filled and made resident first, takes every change the old
@@ -245,10 +252,13 @@ shrinks advertised heaps and budgets to its headroom.
   committed one. A triangle is front facing when it is clockwise, as in
   Vulkan. A ray query variable that is copied, as a by-value argument is,
   names the same Metal query as the original. The instance shader-binding-table
-  record offset reads 0, and triangle vertex positions (position fetch) are
-  not advertised. Metal gives each thread storage for every query of its
-  shader, so a shader with many queries, such as an array of 48, makes the GPU
-  hold gigabytes of private memory while it runs, which the budget counts.
+  record offset reads 0, since Metal's ray query cannot report it, and
+  triangle vertex positions (position fetch) are not advertised. A ray that
+  meets two triangles at their shared edge may be reported for neither, where
+  Vulkan's watertight test reports exactly one. Metal gives each thread
+  storage for every query of its shader, so a shader with many queries, such
+  as an array of 48, makes the GPU hold gigabytes of private memory while it
+  runs, which the budget counts and a smaller budget refuses.
 - **Idle release:** a Venus context quiet for two idle intervals has the host's
   Vulkan devices release the command storage they keep for reuse; critical
   memory pressure and a pool refusal release it too, beside the OpenGL

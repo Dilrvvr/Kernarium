@@ -201,12 +201,15 @@ inline VkDescriptorUpdateTemplate make_scene_template(
     return created;
 }
 
-// Records the dispatch that shoots the grid.
+// Records the dispatch that shoots the grid: the one at kMinX, kMinY and kStep
+// unless the push constants give another.
 inline void record_trace(Device& d, VkCommandBuffer cmd, const Pipeline& p, Push push) {
-    push.min_x = kMinX;
-    push.min_y = kMinY;
-    push.step_x = kStep;
-    push.step_y = kStep;
+    if (push.step_x == 0.0f) {
+        push.min_x = kMinX;
+        push.min_y = kMinY;
+        push.step_x = kStep;
+        push.step_y = kStep;
+    }
     push.width = kWidth;
     push.height = kHeight;
     d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
