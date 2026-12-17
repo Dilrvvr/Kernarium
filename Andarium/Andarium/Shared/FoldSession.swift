@@ -52,6 +52,9 @@ struct FoldSessionOverlay: View {
                     // The statistics are in the strip; the notices hang from
                     // the guest's top.
                     SessionNoticesOverlay()
+                        // A container, so that the cards' reading ranks order them among themselves and not against
+                        // the strip and the keys (`TurnedSlot`).
+                        .accessibilityElement(children: .contain)
                         .frame(width: plan.hud.width, height: plan.hud.height, alignment: .top)
                         .offset(x: plan.hud.minX - origin.x, y: plan.hud.minY - origin.y)
                     VStack(spacing: 0) {
@@ -102,9 +105,13 @@ struct FoldSessionOverlay: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .padding(.top, StatsPlacement.top)
                     .allowsHitTesting(false)
+                    .turnedSlot(.capsule)
             }
             SessionNoticesOverlay()
         }
+        // A container: the capsule's and the cards' reading ranks order them among themselves, the statistics first,
+        // and the container takes its own place among the keys.
+        .accessibilityElement(children: .contain)
     }
 }
 

@@ -899,6 +899,8 @@ private struct PresentedSessionSettings: View {
     var body: some View {
         SessionSettingsSheet(large: large, voiceOver: voiceOver)
             .environment(model)
+            // The sheet follows the interface, which stays upright whatever Android does.
+            .environment(\.androidTurn, .upright)
             .statusBarHidden(true)
             // On a turned inner display the sheet rises to the fold and
             // lets touches through to the guest above it.

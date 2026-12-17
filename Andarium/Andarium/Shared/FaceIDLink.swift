@@ -315,15 +315,3 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
         func bootBegan() { model?.faceIDBootBegan() }
     }
 }
-
-extension FaceIDTurn {
-    /// The turn of Android's display (`AndroidDisplayRotation`): its top on the left is the control's turn to the
-    /// left. Android's screen upside down leaves the control upright, as the interface of an iPhone stays.
-    init(androidQuarterTurns turns: Int) {
-        switch turns {
-        case 1: self = .left
-        case 3: self = .right
-        default: self = .upright
-        }
-    }
-}
