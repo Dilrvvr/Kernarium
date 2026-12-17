@@ -40,7 +40,11 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   releasing a resource waits for no context. A query result the caller only
   polls is answered "not yet" without waiting for the driver thread, and a
   context queues up to 24 batches, so one that fences and flushes while it
-  compiles keeps going. An
+  compiles keeps going. A context starts with ten batches and forty buffer
+  lists and takes one more of either only when the next is still with its
+  driver thread, so one that never waits keeps the memory of the small
+  rings; `GALLIUM_TC_STATS=true` prints what each context used when it is
+  destroyed. An
   image uploaded to a busy texture, in a render pass or not, goes through a
   staging buffer and is ordered on the driver thread, so no upload waits for
   another context's compile, and naming a texture for display answers "busy"

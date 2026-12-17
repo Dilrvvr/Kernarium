@@ -27,10 +27,10 @@ an upload that the calling thread runs itself waits for it there.
  1 file changed, 54 insertions(+), 11 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e253585c034d90 100644
+index f03ed72524d8cebdf346848bd1a39237a7bf02f4..f88e703e706c474b26f42fc9b4ea242dc85464ec 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -1429,6 +1429,32 @@ tc_touch_sync(struct threaded_context *tc, struct pipe_resource *res)
+@@ -1538,6 +1538,32 @@ tc_touch_sync(struct threaded_context *tc, struct pipe_resource *res)
        tc_touch_slow(tc, threaded_resource(res), NULL, true);
  }
  
@@ -63,7 +63,7 @@ index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e25358
  static inline void
  tc_touch_scan(struct threaded_context *tc, struct pipe_resource *res,
                struct tc_epoch_waits *waits)
-@@ -4271,11 +4297,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4380,11 +4406,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
     uint64_t size;
     uint32_t last_row_stride;
  
@@ -75,7 +75,7 @@ index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e25358
     assert(box->height >= 1);
     assert(box->depth >= 1);
  
-@@ -4284,6 +4305,22 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4393,6 +4414,22 @@ tc_texture_subdata(struct pipe_context *_pipe,
     size = (box->depth - 1) * layer_stride +
            (box->height - 1) * (uint64_t)stride +
            last_row_stride;
@@ -98,7 +98,7 @@ index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e25358
     if (!size)
        return;
  
-@@ -4292,7 +4329,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4401,7 +4438,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
        ended = tc_check_fb_access(tc, NULL, resource);
  
     /* Small uploads can be enqueued, big uploads must sync. */
@@ -107,7 +107,7 @@ index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e25358
        struct tc_texture_subdata *p =
           tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
  
-@@ -4311,14 +4348,17 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4420,14 +4457,17 @@ tc_texture_subdata(struct pipe_context *_pipe,
        struct threaded_resource *tres = threaded_resource(resource);
        unsigned unsync_usage = TC_TRANSFER_MAP_THREADED_UNSYNC | PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_WRITE;
        /* if the info ended here, sync so that tc_sync resets it */
@@ -129,7 +129,7 @@ index 80117ba7d07036a9aec1038eab5b7d64bb1aa354..624ad6855ad5aee80fd8929209e25358
           pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, layer_stride * box->depth);
  
        if (pres) {
-@@ -4327,8 +4367,11 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4436,8 +4476,11 @@ tc_texture_subdata(struct pipe_context *_pipe,
           pipe_resource_reference(&pres, NULL);
        } else {
           /* Either the upload is not staged, or the driver had no memory for

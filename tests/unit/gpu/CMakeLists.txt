@@ -614,6 +614,20 @@ if(TARGET uml_gpu_service)
         TIMEOUT 180
     )
 
+    # A context starts with ten batches and forty buffer lists and takes one
+    # more of either, up to 24 and 56, only when the next is still with its
+    # driver thread: one that never waits keeps the small rings, and one
+    # behind a compile fills them without losing or reordering a round.
+    uml_add_gpu_unit_test(
+        gpu-context-batch-ring
+        uml_gpu_host_gl_context_batch_ring_tests
+        host_gl_context_batch_ring_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 400
+    )
+
     # A driver that reads host memory in place says when it is done with it:
     # EGL_MESA_host_memory_release calls the caller's function once, after the
     # driver has destroyed what it made over the memory, and not while a
@@ -1171,6 +1185,7 @@ if(TARGET uml_gpu_service)
         gpu-resource-metal-texture
         gpu-host-backing-lifetime
         gpu-host-memory-releaser
+        gpu-context-batch-ring
         gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
         gpu-cross-context-order
