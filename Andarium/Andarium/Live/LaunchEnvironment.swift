@@ -81,6 +81,23 @@ nonisolated enum HighRefreshLaunch {
     }
 }
 
+/// The state of the Display sheet's "Wide colour" a harness launch states for
+/// its run (`ANDARIUM_WIDE_COLOUR`): "1" asks for it at the start of Android,
+/// where the release and the screen can show it, and "0" does not, whatever
+/// the person chose; anything else is no setting. The stored choice stays as
+/// it is (`WideColourPreference.launch`).
+nonisolated enum WideColourLaunch {
+    static let environmentName = "ANDARIUM_WIDE_COLOUR"
+
+    static func stated(in environment: [String: String]) -> Bool? {
+        switch environment[environmentName] {
+        case "1"?: true
+        case "0"?: false
+        default: nil
+        }
+    }
+}
+
 /// Whether a harness launch keeps the translated libraries (AOT) out of its
 /// run (`ANDARIUM_AOT=0`). AOT is always on otherwise, with no switch in the
 /// application: `1`, which the device runners also use to ask a run to prove
@@ -261,13 +278,14 @@ nonisolated enum SpeechCheckLaunch {
 extension AppEntry {
     /// Whether the launch is the person's own, which announces the release
     /// notes (`announceWhatsNew`). A launch that states any setting, the JIT
-    /// or the thermal state or the heat limit or the 120 Hz display included, or runs under XCTest is a
+    /// or the thermal state or the heat limit or the 120 Hz display or wide colour included, or runs under XCTest is a
     /// harness's.
     static func isPersonsLaunch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
         overrides.isEmpty && JitLaunchPolicy.stated(in: environment) == nil
             && ThermalOverride.stated(in: environment) == nil
             && HeatLimitLaunch.stated(in: environment) == nil
             && HighRefreshLaunch.stated(in: environment) == nil
+            && WideColourLaunch.stated(in: environment) == nil
             && TranslatedLibrariesLaunch.stated(in: environment) == nil
             && !InputProbeLaunch.requested(in: environment)
             && !CompassReadoutLaunch.requested(in: environment)

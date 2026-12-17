@@ -6553,6 +6553,35 @@
         }
       }
     },
+    "Color" : {
+      "comment" : "Heading over the Wide color switch in the Display sheet, below the resolutions and the 120 Hz row. The sheet opens only while Android is stopped and its footer says a change takes effect at the next start. The whole section is the one switch.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colores"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カラー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        }
+      }
+    },
     "Copied" : {
       "localizations" : {
         "es" : {
@@ -12591,6 +12620,35 @@
         }
       }
     },
+    "Not available in the iOS Simulator." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet when the application runs in the iOS Simulator, which offers no wide color. Only developers see it.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No disponible en el simulador de iOS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOSシミュレータでは使用できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS模拟器中不可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS模擬器中無法使用。"
+          }
+        }
+      }
+    },
     "Not available in this install" : {
       "localizations" : {
         "es" : {
@@ -12615,6 +12673,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此安裝方式無法使用"
+          }
+        }
+      }
+    },
+    "Not available in this version of Android." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet while the installed Android release does not support wide color (an older release). The switch shows the choice that is kept and cannot be changed.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No disponible en esta versión de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このバージョンのAndroidでは使用できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本的Android不支持。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本的Android不支援。"
           }
         }
       }
@@ -16152,6 +16239,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在繼續…"
+          }
+        }
+      }
+    },
+    "Richer colors on screens that can show them." : {
+      "comment" : "The note under the Wide color switch in the Display sheet, in one short line: what it gives. It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colores más intensos en pantallas que pueden mostrarlos."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対応する画面で、より豊かな色を表示します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在支持的屏幕上显示更丰富的色彩。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在支援的螢幕上顯示更豐富的色彩。"
           }
         }
       }
@@ -22112,6 +22228,35 @@
         }
       }
     },
+    "This screen shows standard colors only." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet while the screen the window is on has no wide color range (a standard screen). The switch shows the choice that is kept and cannot be changed.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta pantalla solo muestra colores estándar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この画面は標準の色のみ表示できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此屏幕只能显示标准色彩。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此螢幕只能顯示標準色彩。"
+          }
+        }
+      }
+    },
     "This snapshot is not there any more." : {
       "localizations" : {
         "es" : {
@@ -24177,6 +24322,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全螢幕"
+          }
+        }
+      }
+    },
+    "Wide color" : {
+      "comment" : "The title of the switch in the Display sheet that asks for the wide (Display P3) color range at the next start. It is on unless the person turned it off, and dimmed, in the choice that is kept, where the screen, the Android version or the Simulator cannot show it. Voice Control matches this name.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color amplio"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "広色域"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "广色域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "廣色域"
           }
         }
       }

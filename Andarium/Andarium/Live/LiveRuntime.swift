@@ -1084,6 +1084,10 @@ final class LiveRuntime: RuntimeDriver {
         // guest renders to what that screen shows.
         let asksForHighRefresh = model?.asksForHighRefresh(
             displaySize: (Int(width), Int(height))) == true
+        // Wide colour is asked for at the start as well, for the run: the runtime decides once, against the
+        // boot view's own screen, and every boot of the run states it alike. A window that moves to another screen
+        // later changes nothing of it: the glass maps Display P3 for a standard screen at ten bits.
+        let asksForWideColour = model?.asksForWideColour(recovery: run.mode == .recovery) == true
         runHasHighRefresh = false
         displayGrantKnown = false
         model?.runStarted(withHighRefresh: false)
@@ -1111,7 +1115,7 @@ final class LiveRuntime: RuntimeDriver {
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested,
-            biometric: biometricRequested)
+            biometric: biometricRequested, wideColour: asksForWideColour)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1291,11 +1295,12 @@ final class LiveRuntime: RuntimeDriver {
     /// field, on a device that can give one, a 120 Hz display, where the
     /// person asked for it and the screen can show it, and the clipboard, where
     /// the release offers it, and the fingerprint sensor, where the release has
-    /// it and the person turned Face ID on for this Android: a run states it
-    /// once, and every boot of the run carries it alike.
+    /// it and the person turned Face ID on for this Android, and wide colour,
+    /// where the release names it, the screen shows Display P3 and the setting
+    /// is on: a run states it once, and every boot of the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, clipboard: Bool = false, biometric: Bool = false
+        highRefresh: Bool = false, clipboard: Bool = false, biometric: Bool = false, wideColour: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
@@ -1303,6 +1308,7 @@ final class LiveRuntime: RuntimeDriver {
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
             | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
             | (biometric ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) : 0)
+            | (wideColour ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) : 0)
     }
 
     /// The camera mode the boot request states. iOS may have changed the

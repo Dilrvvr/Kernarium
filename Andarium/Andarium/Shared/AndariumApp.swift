@@ -77,7 +77,8 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
         // holds the guest of a run on the 120 Hz display.
         model?.screenDidChange(
             nativeScale: Double(windowScene.screen.nativeScale),
-            maximumFramesPerSecond: windowScene.screen.maximumFramesPerSecond)
+            maximumFramesPerSecond: windowScene.screen.maximumFramesPerSecond,
+            displayGamutIsP3: windowScene.screen.traitCollection.displayGamut == .P3)
         (window?.rootViewController as? SceneGeometryObserver)?.sceneGeometryDidChange()
     }
 
@@ -94,7 +95,8 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.model = model
         model.screenDidChange(
             nativeScale: Double(scene.screen.nativeScale),
-            maximumFramesPerSecond: scene.screen.maximumFramesPerSecond)
+            maximumFramesPerSecond: scene.screen.maximumFramesPerSecond,
+            displayGamutIsP3: scene.screen.traitCollection.displayGamut == .P3)
         let window = UIWindow(windowScene: scene)
         entry.attachJitDisplay(to: window)
         window.rootViewController = AndariumHostingController(

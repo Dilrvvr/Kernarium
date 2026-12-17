@@ -79,7 +79,8 @@ struct DisplayAreaProbe: View {
                 WindowReader {
                     window = $0
                     model.screenDidChange(
-                        nativeScale: $0.nativeScale, maximumFramesPerSecond: $0.maximumFramesPerSecond)
+                        nativeScale: $0.nativeScale, maximumFramesPerSecond: $0.maximumFramesPerSecond,
+                        displayGamutIsP3: $0.displayGamutIsP3)
                     publish()
                 }
             }
@@ -114,6 +115,8 @@ struct WindowReading: Equatable {
     var nativeScale = 1.0
     /// The most frames a second the window's screen shows.
     var maximumFramesPerSecond = 60
+    /// The window's screen has a Display P3 gamut.
+    var displayGamutIsP3 = false
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var isPhone = false
@@ -158,6 +161,7 @@ private final class WindowReadingView: UIView {
         let reading = WindowReading(
             nativeScale: Double(scene.screen.nativeScale),
             maximumFramesPerSecond: scene.screen.maximumFramesPerSecond,
+            displayGamutIsP3: scene.screen.traitCollection.displayGamut == .P3,
             topInset: window.safeAreaInsets.top, bottomInset: window.safeAreaInsets.bottom,
             isPhone: UIDevice.current.userInterfaceIdiom == .phone)
         guard reading != reported else { return }
