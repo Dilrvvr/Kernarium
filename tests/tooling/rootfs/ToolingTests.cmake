@@ -79,6 +79,18 @@ uml_add_tooling_test(
     NAME rootfs-steam-x86-64-desktop
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --rest
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The desktop's session wrapper, which polls its session manager and the lock screen: a process for each
+# look, so under load it is the slow half of the module.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-session
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --session
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 120
 )

@@ -2908,6 +2908,40 @@ class StoragePlace(unittest.TestCase):
         self.assertEqual(tuple(match.group(1).split()), storage.USER_VAR)
 
 
+# The tests of the session wrapper start a process for each look it takes; ctest runs them as a test of
+# their own (`--session`) beside the rest of the module (`--rest`), so that neither is slow under load.
+SESSION_CLASSES = ("DesktopSessionWatch",)
+
+
+def classes(session: bool) -> list[str]:
+    return sorted(
+        name
+        for name, value in globals().items()
+        if isinstance(value, type)
+        and issubclass(value, unittest.TestCase)
+        and (name in SESSION_CLASSES) == session
+    )
+
+
+class Registration(unittest.TestCase):
+    """The two groups are the whole module, and ctest runs both."""
+
+    def test_each_class_is_in_one_group_and_both_groups_are_registered(self) -> None:
+        self.assertEqual(classes(True), sorted(SESSION_CLASSES))
+        self.assertTrue(classes(False))
+        self.assertEqual(
+            len(classes(True)) + len(classes(False)), len(set(classes(True) + classes(False)))
+        )
+        registry = (Path(__file__).parent / "ToolingTests.cmake").read_text()
+        for flag in ("--session", "--rest"):
+            self.assertRegex(registry, rf"test_steam_x86_64_desktop\.py\s+{flag}\n")
+
+
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    unittest.main()
+    arguments = sys.argv[1:]
+    for flag, wanted in (("--session", True), ("--rest", False)):
+        if flag in arguments:
+            arguments.remove(flag)
+            arguments += classes(wanted)
+    unittest.main(argv=[sys.argv[0], *arguments])
