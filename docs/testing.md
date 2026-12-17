@@ -114,6 +114,7 @@ test's header holds the mechanics.
 | `guest-gbm-dmabuf` | `UML_GBM_DMABUF_PROBE_BINARY` | virtio-gpu dma-buf contract |
 | `guest-drm-vblank` | `UML_DRM_FLIP_PROBE_BINARY` | Virtio-GPU vblank pacing across idle gaps |
 | `guest-venus-sync-export` | `UML_VENUS_SYNC_EXPORT_PROBE_BINARY` with `UML_VULKAN_VENUS_ROOTFS` | the guest Venus driver's [sync handle contract](graphics.md#vulkan), on an image sealed from the current Mesa series |
+| `guest-venus-query` | `UML_VENUS_QUERY_PROBE_BINARY` with `UML_VULKAN_VENUS_ROOTFS` | the guest Venus driver answers a query for a feature, handle type or extension the device lacks without ending the application, on an image sealed from the current Mesa series |
 | `guest-aarch32-kernel` | built from `tests/integration/aarch32/` | kernel AArch32 task support (needs `python3`, `as`, `ld` in rootfs) |
 | `apple-audio-playback`, `-interruption`, `-interruption-ios26`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | real macOS output, iOS interruption/background/activity behavior (iOS 27 and iOS 26 Simulators), and guest stream delay |
 

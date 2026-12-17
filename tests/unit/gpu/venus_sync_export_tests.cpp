@@ -3,15 +3,22 @@
 // An app may ask for a semaphore or a fence of a handle type the driver does
 // not offer: gamescope asks for an exportable timeline semaphore, which a
 // Venus guest cannot export. The driver answers VK_ERROR_INVALID_EXTERNAL_HANDLE
-// and creates nothing. A semaphore created anyway is one the renderer refused,
+// (Mesa's own code for it, though the specification lists it for the import
+// commands only, so another driver is held to refusing, not to the code) and
+// creates nothing. A semaphore created anyway is one the renderer refused,
 // and the next command that names it ends the app; a descriptor asked of a
-// semaphore that holds none overwrote the object's own state, and destroying it
-// crashed. What the driver offers is not assumed. The capability queries say
+// semaphore or a fence that holds none overwrote the object's own state or went
+// through a null function, and destroying it crashed. The commands that read,
+// signal or wait on a counter end the ring when they are given a binary
+// semaphore. What the driver offers is not assumed. The capability queries say
 // which requests are valid, so on a host driver that offers no handle type the
 // same program is its own control, and a Venus guest run adds the descriptor
-// commands. The valid uses it must not disturb are checked beside them: a sync
-// file out of a binary semaphore or a fence and back into another, and a
-// timeline semaphore that is never exported.
+// commands and the requests that only an invalid use makes. The valid uses it
+// must not disturb are checked beside them: a sync file out of a binary
+// semaphore or a fence, back into another and out again, an export structure
+// that asks for nothing, a binary type named in the chain, a fence created
+// signaled, waits on values of zero, and a timeline semaphore that is never
+// exported. A Venus guest has to offer the sync file, or the run fails.
 //
 // The same source is the host unit test and the guest probe of
 // tests/integration/gpu/run_vulkan_probe.py: build it for the guest with
@@ -25,6 +32,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 
 #include <array>
@@ -69,6 +77,24 @@ constexpr std::array<VkExternalFenceHandleTypeFlagBits, 4> fenceHandles{
 constexpr std::array<VkSemaphoreType, 2> semaphoreTypes{
     VK_SEMAPHORE_TYPE_BINARY, VK_SEMAPHORE_TYPE_TIMELINE};
 
+// Handle types no core extension names, in both bits that sit outside the five
+// of Vulkan 1.1: DRM syncobj and the highest bit.
+constexpr std::array<std::uint32_t, 3> unknownHandles{0x40, 0x80, 0x80000000u};
+
+constexpr std::uint32_t syncFileSemaphore = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+constexpr std::uint32_t opaqueSemaphore = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr std::uint32_t syncFileFence = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+constexpr std::uint32_t opaqueFence = VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_FD_BIT;
+
+// A value of an enumeration outside its named values, which the compiler does
+// not know how to cast.
+template <typename Enum> Enum raw(std::uint32_t value) {
+    static_assert(sizeof(Enum) == sizeof(value));
+    Enum result;
+    std::memcpy(&result, &value, sizeof(result));
+    return result;
+}
+
 const char* typeName(VkSemaphoreType type) {
     return type == VK_SEMAPHORE_TYPE_TIMELINE ? "timeline" : "binary";
 }
@@ -87,6 +113,29 @@ template <typename Handle> Handle poisoned() {
 bool descriptorOpen(int descriptor) {
     return fcntl(descriptor, F_GETFD) != -1;
 }
+
+// Whether a sync file has signaled. The value -1 stands for one that has.
+bool signaled(int descriptor) {
+    if (descriptor == noDescriptor)
+        return true;
+    pollfd entry{descriptor, POLLIN, 0};
+    return poll(&entry, 1, 10'000) == 1 && (entry.revents & POLLIN) != 0;
+}
+
+// What one semaphore creation asks. A request is the chain it builds: the type
+// as a number, so a value outside the enumeration can be asked, whether the
+// type structure is chained for a binary semaphore too, and one export
+// structure for each entry of `exports`, in that order, an empty one included.
+struct SemaphoreRequest {
+    std::int32_t type = VK_SEMAPHORE_TYPE_BINARY;
+    bool typeStructure = false;
+    std::vector<std::uint32_t> exports;
+};
+
+struct FenceRequest {
+    bool signaled = false;
+    std::vector<std::uint32_t> exports;
+};
 
 #define CALL(name, ...) function<PFN_vk##name>("vk" #name)(__VA_ARGS__)
 
@@ -146,15 +195,14 @@ public:
             instance_, nullptr);
     }
 
-    bool semaphoreExportable(
-        VkSemaphoreType type, VkExternalSemaphoreHandleTypeFlagBits handle) const {
+    bool semaphoreExportable(std::int32_t type, std::uint32_t handle) const {
         auto typeInfo =
             structure<VkSemaphoreTypeCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
-        typeInfo.semaphoreType = type;
+        typeInfo.semaphoreType = static_cast<VkSemaphoreType>(type);
         auto info = structure<VkPhysicalDeviceExternalSemaphoreInfo>(
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO);
         info.pNext = &typeInfo;
-        info.handleType = handle;
+        info.handleType = raw<VkExternalSemaphoreHandleTypeFlagBits>(handle);
         auto properties = structure<VkExternalSemaphoreProperties>(
             VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES);
         instance_function<PFN_vkGetPhysicalDeviceExternalSemaphoreProperties>(instance_,
@@ -163,10 +211,10 @@ public:
                    VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0;
     }
 
-    bool fenceExportable(VkExternalFenceHandleTypeFlagBits handle) const {
+    bool fenceExportable(std::uint32_t handle) const {
         auto info = structure<VkPhysicalDeviceExternalFenceInfo>(
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO);
-        info.handleType = handle;
+        info.handleType = raw<VkExternalFenceHandleTypeFlagBits>(handle);
         auto properties =
             structure<VkExternalFenceProperties>(VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES);
         instance_function<PFN_vkGetPhysicalDeviceExternalFenceProperties>(
@@ -177,24 +225,27 @@ public:
     // The semaphore starts as a handle no driver returns, so a refusal that
     // leaves it alone shows; a made semaphore is destroyed with the device
     // unless the test destroys it first.
-    VkResult createSemaphore(
-        VkSemaphoreType type, VkExternalSemaphoreHandleTypeFlags handles, VkSemaphore& semaphore) {
-        auto exportInfo =
-            structure<VkExportSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO);
-        exportInfo.handleTypes = handles;
+    VkResult createSemaphore(const SemaphoreRequest& request, VkSemaphore& semaphore) {
         auto typeInfo =
             structure<VkSemaphoreTypeCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
-        typeInfo.semaphoreType = type;
-        auto info = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+        typeInfo.semaphoreType = static_cast<VkSemaphoreType>(request.type);
+        std::vector<VkExportSemaphoreCreateInfo> exports;
+        exports.reserve(request.exports.size());
+        for (const std::uint32_t handles : request.exports) {
+            auto& exportInfo = exports.emplace_back(structure<VkExportSemaphoreCreateInfo>(
+                VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO));
+            exportInfo.handleTypes = handles;
+        }
         const void* chain = nullptr;
-        if (type == VK_SEMAPHORE_TYPE_TIMELINE) {
+        for (auto it = exports.rbegin(); it != exports.rend(); ++it) {
+            it->pNext = chain;
+            chain = &*it;
+        }
+        if (request.typeStructure) {
             typeInfo.pNext = chain;
             chain = &typeInfo;
         }
-        if (handles != 0) {
-            exportInfo.pNext = chain;
-            chain = &exportInfo;
-        }
+        auto info = structure<VkSemaphoreCreateInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
         info.pNext = chain;
         semaphore = poisoned<VkSemaphore>();
         const VkResult result = CALL(CreateSemaphore, device_, &info, nullptr, &semaphore);
@@ -203,7 +254,16 @@ public:
         return result;
     }
 
-    VkSemaphore semaphore(VkSemaphoreType type, VkExternalSemaphoreHandleTypeFlags handles = 0) {
+    VkResult createSemaphore(VkSemaphoreType type, std::uint32_t handles, VkSemaphore& semaphore) {
+        SemaphoreRequest request;
+        request.type = type;
+        request.typeStructure = type == VK_SEMAPHORE_TYPE_TIMELINE;
+        if (handles != 0)
+            request.exports.push_back(handles);
+        return createSemaphore(request, semaphore);
+    }
+
+    VkSemaphore semaphore(VkSemaphoreType type, std::uint32_t handles = 0) {
         VkSemaphore made = VK_NULL_HANDLE;
         require(createSemaphore(type, handles, made) == VK_SUCCESS,
             describe("create semaphore", type, handles));
@@ -215,13 +275,23 @@ public:
         CALL(DestroySemaphore, device_, semaphore, nullptr);
     }
 
-    VkResult createFence(VkExternalFenceHandleTypeFlags handles, VkFence& fence) {
-        auto exportInfo =
-            structure<VkExportFenceCreateInfo>(VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO);
-        exportInfo.handleTypes = handles;
+    VkResult createFence(const FenceRequest& request, VkFence& fence) {
+        std::vector<VkExportFenceCreateInfo> exports;
+        exports.reserve(request.exports.size());
+        for (const std::uint32_t handles : request.exports) {
+            auto& exportInfo = exports.emplace_back(
+                structure<VkExportFenceCreateInfo>(VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO));
+            exportInfo.handleTypes = handles;
+        }
+        const void* chain = nullptr;
+        for (auto it = exports.rbegin(); it != exports.rend(); ++it) {
+            it->pNext = chain;
+            chain = &*it;
+        }
         auto info = structure<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
-        if (handles != 0)
-            info.pNext = &exportInfo;
+        info.pNext = chain;
+        if (request.signaled)
+            info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         fence = poisoned<VkFence>();
         const VkResult result = CALL(CreateFence, device_, &info, nullptr, &fence);
         if (result == VK_SUCCESS)
@@ -229,9 +299,20 @@ public:
         return result;
     }
 
-    VkFence fence(VkExternalFenceHandleTypeFlags handles = 0) {
+    VkResult createFence(std::uint32_t handles, VkFence& fence) {
+        FenceRequest request;
+        if (handles != 0)
+            request.exports.push_back(handles);
+        return createFence(request, fence);
+    }
+
+    VkFence fence(std::uint32_t handles = 0, bool signaled = false) {
+        FenceRequest request;
+        request.signaled = signaled;
+        if (handles != 0)
+            request.exports.push_back(handles);
         VkFence made = VK_NULL_HANDLE;
-        require(createFence(handles, made) == VK_SUCCESS, "create fence");
+        require(createFence(request, made) == VK_SUCCESS, "create fence");
         return made;
     }
 
@@ -259,42 +340,65 @@ public:
         check(CALL(WaitForFences, device_, 1, &fence, VK_TRUE, waitNanoseconds), "vkWaitForFences");
     }
 
-    VkResult getSemaphoreFd(
-        VkSemaphore semaphore, VkExternalSemaphoreHandleTypeFlagBits handle, int& descriptor) {
+    VkResult getSemaphoreFd(VkSemaphore semaphore, std::uint32_t handle, int& descriptor) {
         auto info = structure<VkSemaphoreGetFdInfoKHR>(VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR);
         info.semaphore = semaphore;
-        info.handleType = handle;
+        info.handleType = raw<VkExternalSemaphoreHandleTypeFlagBits>(handle);
         descriptor = untouched;
         return CALL(GetSemaphoreFdKHR, device_, &info, &descriptor);
     }
 
-    VkResult importSemaphoreFd(
-        VkSemaphore semaphore, VkExternalSemaphoreHandleTypeFlagBits handle, int descriptor) {
+    VkResult importSemaphoreFd(VkSemaphore semaphore, std::uint32_t handle, int descriptor) {
         auto info =
             structure<VkImportSemaphoreFdInfoKHR>(VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR);
         info.semaphore = semaphore;
         info.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
-        info.handleType = handle;
+        info.handleType = raw<VkExternalSemaphoreHandleTypeFlagBits>(handle);
         info.fd = descriptor;
         return CALL(ImportSemaphoreFdKHR, device_, &info);
     }
 
-    VkResult getFenceFd(VkFence fence, VkExternalFenceHandleTypeFlagBits handle, int& descriptor) {
+    VkResult getFenceFd(VkFence fence, std::uint32_t handle, int& descriptor) {
         auto info = structure<VkFenceGetFdInfoKHR>(VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR);
         info.fence = fence;
-        info.handleType = handle;
+        info.handleType = raw<VkExternalFenceHandleTypeFlagBits>(handle);
         descriptor = untouched;
         return CALL(GetFenceFdKHR, device_, &info, &descriptor);
     }
 
-    VkResult importFenceFd(
-        VkFence fence, VkExternalFenceHandleTypeFlagBits handle, int descriptor) {
+    VkResult importFenceFd(VkFence fence, std::uint32_t handle, int descriptor) {
         auto info = structure<VkImportFenceFdInfoKHR>(VK_STRUCTURE_TYPE_IMPORT_FENCE_FD_INFO_KHR);
         info.fence = fence;
         info.flags = VK_FENCE_IMPORT_TEMPORARY_BIT;
-        info.handleType = handle;
+        info.handleType = raw<VkExternalFenceHandleTypeFlagBits>(handle);
         info.fd = descriptor;
         return CALL(ImportFenceFdKHR, device_, &info);
+    }
+
+    VkResult fenceStatus(VkFence fence) {
+        return CALL(GetFenceStatus, device_, fence);
+    }
+
+    VkResult signalSemaphore(VkSemaphore semaphore, std::uint64_t value) {
+        auto info = structure<VkSemaphoreSignalInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO);
+        info.semaphore = semaphore;
+        info.value = value;
+        return CALL(SignalSemaphore, device_, &info);
+    }
+
+    VkResult counterValue(VkSemaphore semaphore, std::uint64_t& value) {
+        value = 0;
+        return CALL(GetSemaphoreCounterValue, device_, semaphore, &value);
+    }
+
+    VkResult waitSemaphores(
+        std::span<const VkSemaphore> semaphores, std::span<const std::uint64_t> values, bool any) {
+        auto info = structure<VkSemaphoreWaitInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO);
+        info.flags = any ? VK_SEMAPHORE_WAIT_ANY_BIT : 0;
+        info.semaphoreCount = static_cast<std::uint32_t>(semaphores.size());
+        info.pSemaphores = semaphores.data();
+        info.pValues = values.data();
+        return CALL(WaitSemaphores, device_, &info, waitNanoseconds);
     }
 
     // A timeline semaphore is signaled from the host, waited on by a batch that
@@ -406,6 +510,13 @@ private:
 
 #undef CALL
 
+// The Venus driver answers VK_ERROR_INVALID_EXTERNAL_HANDLE, which is the code
+// the common runtime of Mesa gives for the same requests; the specification
+// lists it for the import commands only. Another driver is held to refusing.
+bool refusal(const Driver& driver, VkResult result) {
+    return driver.venus ? result == VK_ERROR_INVALID_EXTERNAL_HANDLE : result < VK_SUCCESS;
+}
+
 // Every handle type the driver does not report as exportable is refused at
 // creation, for both semaphore types and for fences, alone and next to one it
 // does offer; every one it does report is made. Returns the requests tried.
@@ -425,7 +536,7 @@ unsigned creation(Driver& driver) {
                     describe("an offered handle type was refused", type, handle));
                 driver.destroy(made);
             } else {
-                require(result == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+                require(refusal(driver, result),
                     describe("an unoffered handle type was not refused", type, handle));
                 if (driver.venus)
                     require(made == VK_NULL_HANDLE, "a refused semaphore left a handle behind");
@@ -434,9 +545,11 @@ unsigned creation(Driver& driver) {
             // With one type offered, a request for it and another is refused.
             if (offered != 0 && (offered & handle) == 0) {
                 const VkResult both = driver.createSemaphore(type, offered | handle, made);
-                require(both == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+                require(refusal(driver, both),
                     describe("an unoffered handle type beside an offered one was not refused", type,
                         offered | handle));
+                if (driver.venus)
+                    require(made == VK_NULL_HANDLE, "a refused semaphore left a handle behind");
                 ++requests;
             }
         }
@@ -456,16 +569,17 @@ unsigned creation(Driver& driver) {
             require(result == VK_SUCCESS, "an offered fence handle type was refused");
             driver.destroy(made);
         } else {
-            require(result == VK_ERROR_INVALID_EXTERNAL_HANDLE,
-                "an unoffered fence handle type was not refused");
+            require(refusal(driver, result), "an unoffered fence handle type was not refused");
             if (driver.venus)
                 require(made == VK_NULL_HANDLE, "a refused fence left a handle behind");
         }
         ++requests;
         if (offeredFences != 0 && (offeredFences & handle) == 0) {
             const VkResult both = driver.createFence(offeredFences | handle, made);
-            require(both == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            require(refusal(driver, both),
                 "an unoffered fence handle type beside an offered one was not refused");
+            if (driver.venus)
+                require(made == VK_NULL_HANDLE, "a refused fence left a handle behind");
             ++requests;
         }
     }
@@ -474,6 +588,243 @@ unsigned creation(Driver& driver) {
     // What follows the refusals is as usable as if they had not happened.
     driver.usable();
     return requests;
+}
+
+// Requests that are valid and must be served whatever the driver offers: an
+// export structure that asks for nothing, a binary type that is named, and a
+// fence that starts signaled.
+unsigned validForms(Driver& driver) {
+    unsigned requests = 0;
+    for (const VkSemaphoreType type : semaphoreTypes) {
+        SemaphoreRequest request;
+        request.type = type;
+        request.typeStructure = true;
+        VkSemaphore made = VK_NULL_HANDLE;
+        require(driver.createSemaphore(request, made) == VK_SUCCESS,
+            describe("a semaphore that names its type was refused", type, 0));
+        driver.destroy(made);
+        request.exports = {0};
+        require(driver.createSemaphore(request, made) == VK_SUCCESS,
+            describe("an export of no handle type was refused", type, 0));
+        driver.destroy(made);
+        request.exports = {0, 0};
+        require(driver.createSemaphore(request, made) == VK_SUCCESS,
+            describe("two exports of no handle type were refused", type, 0));
+        driver.destroy(made);
+        requests += 3;
+    }
+
+    // The type that is named, with the sync file the driver offers.
+    if (driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore)) {
+        SemaphoreRequest request;
+        request.typeStructure = true;
+        request.exports = {syncFileSemaphore};
+        VkSemaphore made = VK_NULL_HANDLE;
+        require(driver.createSemaphore(request, made) == VK_SUCCESS,
+            "a binary semaphore that names its type was refused a sync file");
+        driver.destroy(made);
+        ++requests;
+    }
+
+    FenceRequest empty;
+    empty.exports = {0};
+    VkFence made = VK_NULL_HANDLE;
+    require(driver.createFence(empty, made) == VK_SUCCESS, "an export of no fence handle type");
+    driver.destroy(made);
+    ++requests;
+
+    // A fence created signaled is signaled, with or without a sync file.
+    const VkFence signaledFence = driver.fence(0, true);
+    require(driver.fenceStatus(signaledFence) == VK_SUCCESS, "a fence created signaled");
+    driver.destroy(signaledFence);
+    if (driver.fenceExportable(syncFileFence)) {
+        const VkFence exported = driver.fence(syncFileFence, true);
+        require(driver.fenceStatus(exported) == VK_SUCCESS,
+            "a fence created signaled and for a sync file");
+        driver.destroy(exported);
+        ++requests;
+    }
+    ++requests;
+    driver.usable();
+    return requests;
+}
+
+// The requests that only an invalid use makes, which the Venus driver refuses
+// before anything is made and which its capability query agrees with: a type
+// no extension names, several types at once, a semaphore type that is neither
+// binary nor timeline, and export structures that ask together what one of
+// them would not.
+unsigned creationEdges(Driver& driver) {
+    unsigned requests = 0;
+    const auto semaphoreRefused = [&](const SemaphoreRequest& request, const char* what) {
+        VkSemaphore made = VK_NULL_HANDLE;
+        const VkResult result = driver.createSemaphore(request, made);
+        require(result < VK_SUCCESS, what);
+        require(made == VK_NULL_HANDLE, "a refused semaphore left a handle behind");
+        ++requests;
+    };
+    const auto fenceRefused = [&](const FenceRequest& request, const char* what) {
+        VkFence made = VK_NULL_HANDLE;
+        const VkResult result = driver.createFence(request, made);
+        require(result == VK_ERROR_INVALID_EXTERNAL_HANDLE, what);
+        require(made == VK_NULL_HANDLE, "a refused fence left a handle behind");
+        ++requests;
+    };
+
+    std::vector<std::uint32_t> semaphoreRequests{syncFileSemaphore | opaqueSemaphore,
+        syncFileSemaphore | opaqueSemaphore | VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT};
+    std::vector<std::uint32_t> fenceRequests{syncFileFence | opaqueFence};
+    for (const std::uint32_t unknown : unknownHandles) {
+        semaphoreRequests.push_back(unknown);
+        semaphoreRequests.push_back(syncFileSemaphore | unknown);
+        fenceRequests.push_back(unknown);
+        fenceRequests.push_back(syncFileFence | unknown);
+    }
+    for (const VkSemaphoreType type : semaphoreTypes) {
+        for (const std::uint32_t handles : semaphoreRequests) {
+            SemaphoreRequest request;
+            request.type = type;
+            request.typeStructure = type == VK_SEMAPHORE_TYPE_TIMELINE;
+            request.exports = {handles};
+            VkSemaphore made = VK_NULL_HANDLE;
+            const VkResult result = driver.createSemaphore(request, made);
+            require(result == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+                describe(
+                    "a request for handle types that are not offered was served", type, handles));
+            require(made == VK_NULL_HANDLE, "a refused semaphore left a handle behind");
+            // The capability query says the same.
+            require(!driver.semaphoreExportable(type, handles),
+                describe("the query offered what creation refused", type, handles));
+            ++requests;
+        }
+    }
+    for (const std::uint32_t handles : fenceRequests) {
+        FenceRequest request;
+        request.exports = {handles};
+        fenceRefused(request, "a request for fence handle types that are not offered was served");
+        require(!driver.fenceExportable(handles), "the query offered what creation refused");
+    }
+
+    // A semaphore type that is neither binary nor timeline is made as neither.
+    for (const std::int32_t type : {2, -1}) {
+        SemaphoreRequest request;
+        request.type = type;
+        request.typeStructure = true;
+        semaphoreRefused(request, "a semaphore of a type no one defined was made");
+        request.exports = {syncFileSemaphore};
+        semaphoreRefused(request, "a semaphore of a type no one defined was made for a sync file");
+        require(!driver.semaphoreExportable(type, syncFileSemaphore),
+            "the query offered a sync file for a semaphore type no one defined");
+    }
+
+    // The renderer reads every export structure of the chain, and so does the
+    // driver: an empty one first does not hide one that asks for more.
+    for (const VkSemaphoreType type : semaphoreTypes) {
+        for (const auto& exports : std::vector<std::vector<std::uint32_t>>{{0, opaqueSemaphore},
+                 {opaqueSemaphore, 0}, {syncFileSemaphore, opaqueSemaphore},
+                 {opaqueSemaphore, syncFileSemaphore}, {0, 0, opaqueSemaphore}, {0, 0x80000000u}}) {
+            SemaphoreRequest request;
+            request.type = type;
+            request.typeStructure = type == VK_SEMAPHORE_TYPE_TIMELINE;
+            request.exports = exports;
+            semaphoreRefused(request, "export structures that ask together were served");
+        }
+    }
+    for (const auto& exports : std::vector<std::vector<std::uint32_t>>{{0, opaqueFence},
+             {opaqueFence, 0}, {syncFileFence, opaqueFence}, {opaqueFence, syncFileFence},
+             {0, 0, opaqueFence}, {0, 0x80000000u}}) {
+        FenceRequest request;
+        request.exports = exports;
+        fenceRefused(request, "fence export structures that ask together were served");
+    }
+    // A sync file for a timeline semaphore is refused whatever else is chained.
+    {
+        SemaphoreRequest request;
+        request.type = VK_SEMAPHORE_TYPE_TIMELINE;
+        request.typeStructure = true;
+        request.exports = {0, syncFileSemaphore};
+        semaphoreRefused(request, "a timeline semaphore was made for a sync file");
+        request.exports = {syncFileSemaphore, syncFileSemaphore};
+        semaphoreRefused(request, "a timeline semaphore was made for a sync file");
+    }
+
+    // The same structures that ask for what is offered are served, and the
+    // semaphore or fence made is one a sync file can be taken from.
+    if (driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore)) {
+        for (const auto& exports : std::vector<std::vector<std::uint32_t>>{{0, syncFileSemaphore},
+                 {syncFileSemaphore, 0}, {syncFileSemaphore, syncFileSemaphore}}) {
+            SemaphoreRequest request;
+            request.exports = exports;
+            const VkSemaphore made = [&] {
+                VkSemaphore handle = VK_NULL_HANDLE;
+                require(driver.createSemaphore(request, handle) == VK_SUCCESS,
+                    "export structures of an offered handle type were refused");
+                return handle;
+            }();
+            driver.submit({}, std::span<const VkSemaphore>(&made, 1));
+            int syncFile = untouched;
+            check(driver.getSemaphoreFd(made, syncFileSemaphore, syncFile),
+                "a sync file of a semaphore whose export structures ask together");
+            require(signaled(syncFile), "the sync file did not signal");
+            if (syncFile >= 0)
+                close(syncFile);
+            driver.destroy(made);
+            ++requests;
+        }
+    }
+    if (driver.fenceExportable(syncFileFence)) {
+        for (const auto& exports : std::vector<std::vector<std::uint32_t>>{
+                 {0, syncFileFence}, {syncFileFence, 0}, {syncFileFence, syncFileFence}}) {
+            FenceRequest request;
+            request.exports = exports;
+            VkFence made = VK_NULL_HANDLE;
+            require(driver.createFence(request, made) == VK_SUCCESS,
+                "fence export structures of an offered handle type were refused");
+            driver.submit({}, {}, made);
+            int syncFile = untouched;
+            check(driver.getFenceFd(made, syncFileFence, syncFile),
+                "a sync file of a fence whose export structures ask together");
+            require(signaled(syncFile), "the sync file did not signal");
+            if (syncFile >= 0)
+                close(syncFile);
+            driver.destroy(made);
+            ++requests;
+        }
+    }
+
+    // Asked as a type to export, nothing and several at once have no answer.
+    require(!driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, 0),
+        "the query offered no handle type");
+    require(
+        !driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore | opaqueSemaphore),
+        "the query offered two handle types at once");
+    require(!driver.fenceExportable(0), "the query offered no fence handle type");
+    require(!driver.fenceExportable(syncFileFence | opaqueFence),
+        "the query offered two fence handle types at once");
+    driver.usable();
+    return requests;
+}
+
+// A sync file out of a semaphore that has signaled, which a descriptor test
+// takes ownership of.
+int syncFileOfSemaphore(Driver& driver) {
+    const VkSemaphore source = driver.semaphore(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore);
+    driver.submit({}, std::span<const VkSemaphore>(&source, 1));
+    int syncFile = untouched;
+    check(driver.getSemaphoreFd(source, syncFileSemaphore, syncFile), "vkGetSemaphoreFdKHR");
+    require(syncFile >= noDescriptor, "no sync file, nor the value for a signaled one");
+    driver.destroy(source);
+    return syncFile;
+}
+
+int syncFileOfFence(Driver& driver) {
+    const VkFence source = driver.fence(syncFileFence);
+    driver.submit({}, {}, source);
+    int syncFile = untouched;
+    check(driver.getFenceFd(source, syncFileFence, syncFile), "vkGetFenceFdKHR");
+    require(syncFile >= noDescriptor, "no sync file, nor the value for a signaled one");
+    driver.destroy(source);
+    return syncFile;
 }
 
 // A descriptor asked of a semaphore the driver gave none to, or in a handle
@@ -488,8 +839,7 @@ unsigned semaphoreCommands(Driver& driver) {
         for (const VkSemaphoreType type : semaphoreTypes) {
             // One made without an export request has no sync file to give.
             const VkSemaphore plain = driver.semaphore(type);
-            for (const auto handle : {VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-                     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT}) {
+            for (const std::uint32_t handle : {syncFileSemaphore, opaqueSemaphore}) {
                 int descriptor = untouched;
                 require(driver.getSemaphoreFd(plain, handle, descriptor) ==
                         VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -502,49 +852,53 @@ unsigned semaphoreCommands(Driver& driver) {
         }
     }
 
-    if (!driver.semaphoreExportable(
-            VK_SEMAPHORE_TYPE_BINARY, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT))
+    if (!driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore))
         return commands;
-    const VkSemaphore exported =
-        driver.semaphore(VK_SEMAPHORE_TYPE_BINARY, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
+    const VkSemaphore exported = driver.semaphore(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore);
     driver.submit({}, std::span<const VkSemaphore>(&exported, 1));
+    if (driver.venus) {
+        // What is refused is refused while the semaphore holds its signal, so
+        // a refusal that took the signal would leave the export below with
+        // none to give.
+        for (const std::uint32_t handle :
+            {opaqueSemaphore, std::uint32_t{0}, syncFileSemaphore | opaqueSemaphore}) {
+            int other = untouched;
+            require(
+                driver.getSemaphoreFd(exported, handle, other) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+                "an unoffered handle type of an exportable semaphore was given");
+            require(other == noDescriptor, "a refused export left a descriptor behind");
+            ++commands;
+        }
+    }
     int syncFile = untouched;
-    check(driver.getSemaphoreFd(exported, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, syncFile),
+    check(driver.getSemaphoreFd(exported, syncFileSemaphore, syncFile),
         "vkGetSemaphoreFdKHR of a sync file");
     require(syncFile >= noDescriptor, "no sync file, nor the value for a signaled one");
+    require(signaled(syncFile), "the sync file of a signaled semaphore did not signal");
     ++commands;
 
     const VkSemaphore importer = driver.semaphore(VK_SEMAPHORE_TYPE_BINARY);
     if (driver.venus) {
-        int other = untouched;
-        require(driver.getSemaphoreFd(exported, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
-                    other) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
-            "an unoffered handle type of an exportable semaphore was given");
-        require(other == noDescriptor, "a refused export left a descriptor behind");
-        ++commands;
-
         // A timeline semaphore takes no sync file, from a descriptor that is
         // valid or a signaled one, and a refusal leaves the descriptor with its
         // owner.
         const VkSemaphore timeline = driver.semaphore(VK_SEMAPHORE_TYPE_TIMELINE);
         if (syncFile >= 0) {
-            require(
-                driver.importSemaphoreFd(importer, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
-                    syncFile) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            require(driver.importSemaphoreFd(importer, opaqueSemaphore, syncFile) ==
+                    VK_ERROR_INVALID_EXTERNAL_HANDLE,
                 "a sync file was imported as the wrong handle type");
             require(descriptorOpen(syncFile), "a refused import closed the descriptor");
-            require(
-                driver.importSemaphoreFd(timeline, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-                    syncFile) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            require(driver.importSemaphoreFd(timeline, syncFileSemaphore, syncFile) ==
+                    VK_ERROR_INVALID_EXTERNAL_HANDLE,
                 "a sync file was imported into a timeline semaphore");
             require(descriptorOpen(syncFile), "a refused import closed the descriptor");
             commands += 2;
         }
-        require(driver.importSemaphoreFd(importer, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
-                    noDescriptor) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+        require(driver.importSemaphoreFd(importer, opaqueSemaphore, noDescriptor) ==
+                VK_ERROR_INVALID_EXTERNAL_HANDLE,
             "a signaled sync file was imported as the wrong handle type");
-        require(driver.importSemaphoreFd(timeline, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-                    noDescriptor) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+        require(driver.importSemaphoreFd(timeline, syncFileSemaphore, noDescriptor) ==
+                VK_ERROR_INVALID_EXTERNAL_HANDLE,
             "a signaled sync file was imported into a timeline semaphore");
         commands += 2;
         driver.destroy(timeline);
@@ -552,8 +906,7 @@ unsigned semaphoreCommands(Driver& driver) {
 
     // Both semaphores are still what they were: the sync file the exporter
     // gave goes into the binary one, which a batch then waits on.
-    check(
-        driver.importSemaphoreFd(importer, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, syncFile),
+    check(driver.importSemaphoreFd(importer, syncFileSemaphore, syncFile),
         "vkImportSemaphoreFdKHR of a sync file");
     const VkFence done = driver.fence();
     driver.submit(std::span<const VkSemaphore>(&importer, 1), {}, done);
@@ -562,6 +915,30 @@ unsigned semaphoreCommands(Driver& driver) {
     driver.destroy(done);
     driver.destroy(importer);
     driver.destroy(exported);
+
+    // What went in can come out again: the descriptor of a temporary import is
+    // the semaphore's payload until something takes it, and it is the same
+    // descriptor, handed over, or the signaled marker.
+    const VkSemaphore holder = driver.semaphore(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore);
+    check(driver.importSemaphoreFd(holder, syncFileSemaphore, noDescriptor),
+        "vkImportSemaphoreFdKHR of a signaled sync file");
+    int again = untouched;
+    check(driver.getSemaphoreFd(holder, syncFileSemaphore, again),
+        "vkGetSemaphoreFdKHR of an imported signaled sync file");
+    require(again == noDescriptor, "an imported signaled sync file did not come out as one");
+    ++commands;
+    int real = syncFileOfSemaphore(driver);
+    check(driver.importSemaphoreFd(holder, syncFileSemaphore, real),
+        "vkImportSemaphoreFdKHR of a sync file");
+    check(driver.getSemaphoreFd(holder, syncFileSemaphore, again),
+        "vkGetSemaphoreFdKHR of an imported sync file");
+    if (driver.venus)
+        require(again == real, "an imported sync file did not come out as it went in");
+    require(signaled(again), "an imported sync file did not signal");
+    if (again >= 0)
+        close(again);
+    ++commands;
+    driver.destroy(holder);
     driver.usable();
     return commands;
 }
@@ -570,8 +947,7 @@ unsigned semaphoreCommands(Driver& driver) {
 // semaphore that was never made for export, and a batch waits on it.
 unsigned acquireLikeImport(Driver& driver) {
     const VkSemaphore semaphore = driver.semaphore(VK_SEMAPHORE_TYPE_BINARY);
-    check(driver.importSemaphoreFd(
-              semaphore, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, noDescriptor),
+    check(driver.importSemaphoreFd(semaphore, syncFileSemaphore, noDescriptor),
         "vkImportSemaphoreFdKHR of a signaled sync file");
     const VkFence fence = driver.fence();
     driver.submit(std::span<const VkSemaphore>(&semaphore, 1), {}, fence);
@@ -583,43 +959,190 @@ unsigned acquireLikeImport(Driver& driver) {
 
 unsigned fenceCommands(Driver& driver) {
     unsigned commands = 0;
-    if (!driver.fenceExportable(VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT))
+    if (!driver.fenceExportable(syncFileFence))
         return commands;
-    const VkFence exported = driver.fence(VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT);
+
+    if (driver.venus) {
+        // A fence made without export has no sync file to give, signaled by
+        // a batch or created so, and the refusal does not take its signal.
+        const VkFence plain = driver.fence();
+        driver.submit({}, {}, plain);
+        int descriptor = untouched;
+        require(
+            driver.getFenceFd(plain, syncFileFence, descriptor) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            "a descriptor of an unexportable fence was given");
+        require(descriptor == noDescriptor, "a refused export left a descriptor behind");
+        driver.waitFence(plain);
+        driver.destroy(plain);
+
+        const VkFence born = driver.fence(0, true);
+        require(
+            driver.getFenceFd(born, syncFileFence, descriptor) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            "a descriptor of an unexportable signaled fence was given");
+        require(descriptor == noDescriptor, "a refused export left a descriptor behind");
+        require(driver.fenceStatus(born) == VK_SUCCESS, "a refused export reset the fence");
+        driver.destroy(born);
+
+        const VkFence empty = driver.fence(0);
+        FenceRequest nothing;
+        nothing.exports = {0};
+        VkFence none = VK_NULL_HANDLE;
+        check(driver.createFence(nothing, none), "an export of no fence handle type");
+        require(
+            driver.getFenceFd(none, syncFileFence, descriptor) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            "a descriptor of a fence made for no handle type was given");
+        driver.destroy(none);
+        driver.destroy(empty);
+        commands += 4;
+        driver.usable();
+    }
+
+    const VkFence exported = driver.fence(syncFileFence);
     driver.submit({}, {}, exported);
+    if (driver.venus) {
+        // Refused while the fence holds its signal, so that a refusal that
+        // took it would leave the export below with none to give.
+        for (const std::uint32_t handle :
+            {opaqueFence, std::uint32_t{0}, syncFileFence | opaqueFence}) {
+            int other = untouched;
+            require(driver.getFenceFd(exported, handle, other) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+                "an unoffered handle type of an exportable fence was given");
+            require(other == noDescriptor, "a refused export left a descriptor behind");
+            ++commands;
+        }
+    }
     int syncFile = untouched;
-    check(driver.getFenceFd(exported, VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT, syncFile),
-        "vkGetFenceFdKHR of a sync file");
+    check(driver.getFenceFd(exported, syncFileFence, syncFile), "vkGetFenceFdKHR of a sync file");
     require(syncFile >= noDescriptor, "no sync file, nor the value for a signaled one");
+    require(signaled(syncFile), "the sync file of a signaled fence did not signal");
     ++commands;
 
     const VkFence importer = driver.fence();
     if (driver.venus) {
-        int other = untouched;
-        require(driver.getFenceFd(exported, VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_FD_BIT, other) ==
-                VK_ERROR_INVALID_EXTERNAL_HANDLE,
-            "an unoffered handle type of an exportable fence was given");
-        require(other == noDescriptor, "a refused export left a descriptor behind");
-        ++commands;
         if (syncFile >= 0) {
-            require(driver.importFenceFd(importer, VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_FD_BIT,
-                        syncFile) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+            require(driver.importFenceFd(importer, opaqueFence, syncFile) ==
+                    VK_ERROR_INVALID_EXTERNAL_HANDLE,
                 "a sync file was imported as the wrong handle type");
             require(descriptorOpen(syncFile), "a refused import closed the descriptor");
             ++commands;
         }
-        require(driver.importFenceFd(importer, VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_FD_BIT,
-                    noDescriptor) == VK_ERROR_INVALID_EXTERNAL_HANDLE,
+        require(driver.importFenceFd(importer, opaqueFence, noDescriptor) ==
+                VK_ERROR_INVALID_EXTERNAL_HANDLE,
             "a signaled sync file was imported as the wrong handle type");
         ++commands;
     }
-    check(driver.importFenceFd(importer, VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT, syncFile),
+    check(driver.importFenceFd(importer, syncFileFence, syncFile),
         "vkImportFenceFdKHR of a sync file");
     driver.waitFence(importer);
     ++commands;
     driver.destroy(importer);
     driver.destroy(exported);
+
+    // A fence created signaled gives a signaled sync file, and gives it up:
+    // exporting resets it.
+    const VkFence born = driver.fence(syncFileFence, true);
+    int bornFile = untouched;
+    check(driver.getFenceFd(born, syncFileFence, bornFile), "vkGetFenceFdKHR of a signaled fence");
+    require(bornFile >= noDescriptor, "no sync file, nor the value for a signaled one");
+    require(signaled(bornFile), "the sync file of a fence created signaled did not signal");
+    if (bornFile >= 0)
+        close(bornFile);
+    require(driver.fenceStatus(born) == VK_NOT_READY, "an exported fence was not reset");
+    driver.destroy(born);
+    ++commands;
+
+    // What went in can come out again, as it went in or as the signaled marker.
+    const VkFence holder = driver.fence(syncFileFence);
+    check(driver.importFenceFd(holder, syncFileFence, noDescriptor),
+        "vkImportFenceFdKHR of a signaled sync file");
+    int again = untouched;
+    check(driver.getFenceFd(holder, syncFileFence, again),
+        "vkGetFenceFdKHR of an imported signaled sync file");
+    require(again == noDescriptor, "an imported signaled sync file did not come out as one");
+    ++commands;
+    const int real = syncFileOfFence(driver);
+    check(driver.importFenceFd(holder, syncFileFence, real), "vkImportFenceFdKHR of a sync file");
+    check(driver.getFenceFd(holder, syncFileFence, again),
+        "vkGetFenceFdKHR of an imported sync file");
+    if (driver.venus)
+        require(again == real, "an imported sync file did not come out as it went in");
+    require(signaled(again), "an imported sync file did not signal");
+    if (again >= 0)
+        close(again);
+    ++commands;
+    driver.destroy(holder);
     driver.usable();
+    return commands;
+}
+
+// The commands that read, signal or wait on a counter are for timeline
+// semaphores. A wait on values of zero is satisfied at once: valid use, served
+// whatever the semaphores and in either mode. A binary semaphore, made for a
+// sync file or not, has no counter, and the Venus driver refuses it before
+// anything reaches the renderer, which would end the ring for one made for
+// export, and read the syncs of a payload that has none for one made without.
+unsigned counterCommands(Driver& driver) {
+    unsigned commands = 0;
+    const VkSemaphore first = driver.semaphore(VK_SEMAPHORE_TYPE_TIMELINE);
+    const VkSemaphore second = driver.semaphore(VK_SEMAPHORE_TYPE_TIMELINE);
+    const std::array<VkSemaphore, 2> both{first, second};
+    const std::array<std::uint64_t, 2> zeros{0, 0};
+    for (const bool any : {false, true}) {
+        check(driver.waitSemaphores(std::span(both).first(1), std::span(zeros).first(1), any),
+            "a wait on a value of zero");
+        check(driver.waitSemaphores(both, zeros, any), "a wait on two values of zero");
+        commands += 2;
+    }
+    check(driver.signalSemaphore(second, 1), "vkSignalSemaphore");
+    // A value of zero is satisfied whatever else is waited on.
+    const std::array<std::uint64_t, 2> mixed{0, 1};
+    check(driver.waitSemaphores(both, mixed, false), "a wait on zero and a signaled value");
+    const std::array<std::uint64_t, 2> pending{0, 5};
+    check(driver.waitSemaphores(both, pending, true), "a wait for any on a value of zero");
+    commands += 2;
+    driver.destroy(first);
+    driver.destroy(second);
+    driver.usable();
+
+    if (!driver.venus)
+        return commands;
+    const VkSemaphore timeline = driver.semaphore(VK_SEMAPHORE_TYPE_TIMELINE);
+    std::vector<VkSemaphore> binaries{driver.semaphore(VK_SEMAPHORE_TYPE_BINARY)};
+    if (driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore))
+        binaries.push_back(driver.semaphore(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore));
+    for (const VkSemaphore binary : binaries) {
+        std::uint64_t value = 7;
+        require(driver.signalSemaphore(binary, 1) == VK_ERROR_VALIDATION_FAILED,
+            "vkSignalSemaphore was served for a binary semaphore");
+        require(driver.counterValue(binary, value) == VK_ERROR_VALIDATION_FAILED,
+            "vkGetSemaphoreCounterValue was served for a binary semaphore");
+        require(value == 0, "a refused counter read wrote a value");
+        const std::array<std::uint64_t, 1> one{1};
+        const std::array<VkSemaphore, 1> alone{binary};
+        for (const bool any : {false, true}) {
+            require(driver.waitSemaphores(alone, one, any) == VK_ERROR_VALIDATION_FAILED,
+                "vkWaitSemaphores was served for a binary semaphore");
+            // A value of zero is no excuse for a semaphore that has no counter.
+            require(driver.waitSemaphores(alone, std::span(zeros).first(1), any) ==
+                    VK_ERROR_VALIDATION_FAILED,
+                "vkWaitSemaphores of zero was served for a binary semaphore");
+            // Nor is a timeline semaphore beside it, first or last.
+            const std::array<VkSemaphore, 2> before{timeline, binary};
+            const std::array<VkSemaphore, 2> after{binary, timeline};
+            const std::array<std::uint64_t, 2> values{0, 1};
+            require(driver.waitSemaphores(before, values, any) == VK_ERROR_VALIDATION_FAILED,
+                "vkWaitSemaphores was served for a binary semaphore after a timeline one");
+            require(driver.waitSemaphores(after, values, any) == VK_ERROR_VALIDATION_FAILED,
+                "vkWaitSemaphores was served for a binary semaphore before a timeline one");
+            commands += 4;
+        }
+        commands += 2;
+        // The ring is alive, and the semaphore is as it was.
+        driver.usable();
+    }
+    for (const VkSemaphore binary : binaries)
+        driver.destroy(binary);
+    driver.destroy(timeline);
     return commands;
 }
 
@@ -628,21 +1151,35 @@ unsigned fenceCommands(Driver& driver) {
 int main() {
     try {
         Driver driver;
-        const unsigned requests = creation(driver);
-        unsigned commands = 0;
+        if (driver.requireVenus) {
+            // A guest that stops offering the sync file for both would pass
+            // every check that reads the offer from the driver itself.
+            require(driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore),
+                "a Venus guest offers a sync file for a binary semaphore");
+            require(driver.fenceExportable(syncFileFence),
+                "a Venus guest offers a sync file for a fence");
+            require(!driver.semaphoreExportable(VK_SEMAPHORE_TYPE_TIMELINE, syncFileSemaphore),
+                "a Venus guest offers a sync file for a timeline semaphore");
+        }
+        unsigned requests = creation(driver);
+        requests += validForms(driver);
+        if (driver.venus)
+            requests += creationEdges(driver);
+        unsigned commands = counterCommands(driver);
         if (driver.semaphoreFd) {
             commands += semaphoreCommands(driver);
-            if (driver.semaphoreExportable(
-                    VK_SEMAPHORE_TYPE_BINARY, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT))
+            if (driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore))
                 commands += acquireLikeImport(driver);
         }
         if (driver.fenceFd)
             commands += fenceCommands(driver);
-        std::printf("PASS venus sync export: %u creation requests, %u descriptor commands%s\n",
-            requests, commands,
-            driver.semaphoreFd || driver.fenceFd ? "" : " (no descriptor extensions)");
-        if (driver.requireVenus)
+        std::printf("PASS venus sync export: %u creation requests, %u commands%s\n", requests,
+            commands, driver.semaphoreFd || driver.fenceFd ? "" : " (no descriptor extensions)");
+        if (driver.requireVenus) {
+            require(driver.semaphoreFd && driver.fenceFd,
+                "a Venus guest has the descriptor extensions");
             require(commands != 0, "a Venus guest has the descriptor extensions");
+        }
         return 0;
     } catch (const std::exception& error) {
         std::printf("FAIL venus sync export: %s\n", error.what());

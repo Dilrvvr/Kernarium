@@ -319,6 +319,7 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_typed_alias
         kosmickrisp_multi_draw_unroll
         kosmickrisp_pre_render_heap
+        venus_query
         venus_sync_export
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
