@@ -151,6 +151,31 @@ struct GuestCaptureGuestTests {
         return drawn ? image.cgImage : nil
     }
 
+    /// Where the pixels that differ lie, outside the moving ones: their bounding box, and how many are in each
+    /// twentieth of the height, so a failure says which part of the view holds something the picture does not.
+    private func whereDiffer(_ flags: [Bool], moving: [Bool], picture: Pixels, view: Pixels) -> String {
+        let width = picture.width
+        let height = flags.count / max(width, 1)
+        var box: (left: Int, top: Int, right: Int, bottom: Int)?
+        var bands = [Int](repeating: 0, count: 20)
+        var differing = [Int]()
+        for pixel in flags.indices where flags[pixel] && !moving[pixel] {
+            let (x, y) = (pixel % width, pixel / width)
+            box = box.map { (min($0.left, x), min($0.top, y), max($0.right, x), max($0.bottom, y)) } ?? (x, y, x, y)
+            bands[min(19, y * 20 / max(height, 1))] += 1
+            differing.append(pixel)
+        }
+        guard let box else { return "none" }
+        func codes(_ pixels: Pixels, _ pixel: Int) -> String {
+            "\(pixels.bytes[pixel * 4]),\(pixels.bytes[pixel * 4 + 1]),\(pixels.bytes[pixel * 4 + 2])"
+        }
+        let samples = stride(from: 0, to: differing.count, by: max(1, differing.count / 5)).prefix(5).map {
+            "(\(differing[$0] % width),\(differing[$0] / width)) picture \(codes(picture, differing[$0])) view \(codes(view, differing[$0]))"
+        }
+        return
+            "columns \(box.left)...\(box.right), rows \(box.top)...\(box.bottom) of \(width)x\(height); per twentieth of the height \(bands); samples \(samples)"
+    }
+
     @Test(.timeLimit(.minutes(25)))
     func theFeedbackPictureIsTheViewsFrameAtItsDrawablePixelsTaggedSRGB() async throws {
         guard ProcessInfo.processInfo.environment["ANDARIUM_CAPTURE_TESTS"] == "1" else { return }
@@ -174,6 +199,9 @@ struct GuestCaptureGuestTests {
             var moving = [Bool]()
             var againstScanout = [[Bool]]()
             var againstView = [[Bool]]()
+            var firstRender: Pixels?
+            var firstRenderImage: CGImage?
+            var firstMade: Data?
             for round in 0..<10 {
                 let (madePicture, firstGap) = await heartbeat.during { await runtime.captureGuestDisplay() }
                 let made = try #require(madePicture, "the runtime made no picture")
@@ -207,6 +235,11 @@ struct GuestCaptureGuestTests {
                 if let rendered, let hierarchy = Pixels(rendered), hierarchy.width == presented.width,
                     hierarchy.height == presented.height {
                     againstView.append(presented.differs(from: hierarchy))
+                    if firstRender == nil {
+                        firstRender = hierarchy
+                        firstRenderImage = rendered
+                        firstMade = made
+                    }
                 }
             }
             let movingPixels = moving.reduce(0) { $0 + ($1 ? 1 : 0) }
@@ -218,6 +251,21 @@ struct GuestCaptureGuestTests {
             let scanouts = againstScanout.map(outside)
             let views = againstView.map(outside)
             print("CAPTURE: \(movingPixels) of \(moving.count) pixels moved; outside them, per round, differ from the scanout \(scanouts) and from the view's render \(views)")
+            if let flags = againstView.first, let render = firstRender, let base = first, views.min() != 0 {
+                print(
+                    "CAPTURE: the view's render differs from the picture at \(whereDiffer(flags, moving: moving, picture: base, view: render))"
+                )
+                // Both pictures stay in the test's temporary directory for a look.
+                let folder = FileManager.default.temporaryDirectory
+                if let firstMade, let firstRenderImage {
+                    try? firstMade.write(to: folder.appendingPathComponent("capture-picture.png"))
+                    try? UIImage(cgImage: firstRenderImage).pngData()?.write(
+                        to: folder.appendingPathComponent("capture-view.png"))
+                    print(
+                        "CAPTURE: the first round's pictures are capture-picture.png and capture-view.png in \(folder.path)"
+                    )
+                }
+            }
             print("CAPTURE: main queue's longest gap while a capture awaited \(Self.milliseconds(longestGap)) ms, idle \(Self.milliseconds(idle)) ms (a 2 ms timer on the main queue)")
             #expect(longestGap < .milliseconds(500), "a capture held the main thread")
             #expect(movingPixels < moving.count / 100, "the guest's screen moved too much to compare")
