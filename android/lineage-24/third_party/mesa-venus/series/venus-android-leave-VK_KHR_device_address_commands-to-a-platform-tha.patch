@@ -21,7 +21,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index f96ab4ce9d315ab45dd2ffb9e4807cba29bb96f4..d3fe3eb5cb35f37394a356ae534e91aaeba1c42c 100644
+index 92ca7362b9a3ed27df2d10935ef013416aec8396..4483e6e5ed81e8e66d6408eab4809787ee0bfd69 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
 @@ -1364,7 +1364,12 @@ vn_physical_device_get_passthrough_extensions(

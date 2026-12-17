@@ -151,13 +151,13 @@ index e2739dc946dd2e4f3f7e4d1f02adfa513c902a05..1c5b3021c0c2ad3991ae9bd76acccffc
  
  static void
 diff --git a/src/virtio/vulkan/vn_sync.c b/src/virtio/vulkan/vn_sync.c
-index d3b05f35a8da2b65277f71fb149ba17b54c666bf..72a2b034cc3aea6928ef30fec7a9f3bc5c3ae61b 100644
+index 3d284ce0029094995a03375d0d3a1ebde37e4361..ec9355905cfe3a8bc25b7f8f35b675069b7606c1 100644
 --- a/src/virtio/vulkan/vn_sync.c
 +++ b/src/virtio/vulkan/vn_sync.c
-@@ -313,9 +313,21 @@ vn_GetFenceFdKHR(VkDevice device,
+@@ -326,9 +326,21 @@ vn_GetFenceFdKHR(VkDevice device,
+       if (!fence->sync_fd_export)
+          return vn_error(dev->instance, VK_ERROR_INVALID_EXTERNAL_HANDLE);
  
-    int fd = -1;
-    if (payload->type == VN_SYNC_TYPE_SYNC) {
 -      fd = vn_renderer_sync_export_syncobj(dev->renderer,
 -                                           fence->payload->sync, sync_file);
 -      vn_renderer_sync_reset(dev->renderer, fence->payload->sync);
@@ -179,7 +179,7 @@ index d3b05f35a8da2b65277f71fb149ba17b54c666bf..72a2b034cc3aea6928ef30fec7a9f3bc
     } else {
        assert(payload->type == VN_SYNC_TYPE_IMPORTED_SYNC_FD);
  
-@@ -877,9 +889,20 @@ vn_GetSemaphoreFdKHR(VkDevice device,
+@@ -910,9 +922,20 @@ vn_GetSemaphoreFdKHR(VkDevice device,
     int fd = -1;
     if (payload->type == VN_SYNC_TYPE_SYNC) {
        assert(sem->sync_fd_export);

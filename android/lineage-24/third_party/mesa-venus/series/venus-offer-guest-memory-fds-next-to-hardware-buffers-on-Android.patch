@@ -35,7 +35,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 20 insertions(+), 11 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index d3fe3eb5cb35f37394a356ae534e91aaeba1c42c..18320f17eb23bcefe4c55aa0dec0cc2216de04a5 100644
+index 4483e6e5ed81e8e66d6408eab4809787ee0bfd69..91ed71d3efdb1e4478e8a79c464fa4867961077d 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
 @@ -1102,13 +1102,12 @@ vn_physical_device_init_external_memory(
@@ -94,7 +94,7 @@ index d3fe3eb5cb35f37394a356ae534e91aaeba1c42c..18320f17eb23bcefe4c55aa0dec0cc22
  
  #ifdef VN_USE_WSI_PLATFORM
     exts->KHR_incremental_present = true;
-@@ -2721,8 +2724,14 @@ vn_sanitize_external_memory_properties(
+@@ -2727,8 +2730,14 @@ vn_sanitize_external_memory_properties(
     VkExternalMemoryHandleTypeFlagBits renderer_handle_type,
     VkExternalMemoryProperties *props)
  {

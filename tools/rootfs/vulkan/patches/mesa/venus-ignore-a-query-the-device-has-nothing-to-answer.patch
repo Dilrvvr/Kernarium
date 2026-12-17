@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:10:16 +0900
+Subject: [PATCH] venus: ignore a query the device has nothing to answer
+
+The driver keeps the global priority, ownership transfer and optimal
+image transfer granularity properties of each queue family only when
+the renderer's device has the feature behind them, and they are null
+otherwise. vkGetPhysicalDeviceQueueFamilyProperties2 copied the one
+that matches each structure of the chain it knows, so a chain that
+held one of them on a device without the feature copied from a null
+pointer and ended the application. A structure the device has nothing
+for is now left as the caller made it.
+
+Four physical device queries went to the renderer whatever the device
+exposes: cooperative matrix properties, fragment shading rates,
+multisample properties and descriptor sizes. An application can call
+each of them through vkGetInstanceProcAddr, and the renderer has
+nothing to run for a command of an extension its device does not
+expose. On the Apple host the first two went through a null pointer
+and ended the host process, with the guest application that made the
+call as the only cause. When the driver does not expose the extension
+it now answers no properties, no shading rates, a zero grid and a zero
+size, and sends nothing.
+---
+ src/virtio/vulkan/vn_physical_device.c | 41 ++++++++++++++++++++++----
+ 1 file changed, 35 insertions(+), 6 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+index 7d47cf91efe0299e6c1a41e0b7400c62a34a275f..92ca7362b9a3ed27df2d10935ef013416aec8396 100644
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -2177,16 +2177,22 @@ vn_fill_queue_family_properties(struct vn_physical_device *physical_dev,
+    vk_foreach_struct(sType, pnext, props->pNext) {
+       switch (sType) {
+       case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES:
+-         VN_COPY_STRUCT_GUTS(pnext, &physical_dev->qfgpp[qfi],
+-                             sizeof(*physical_dev->qfgpp));
++         if (physical_dev->qfgpp) {
++            VN_COPY_STRUCT_GUTS(pnext, &physical_dev->qfgpp[qfi],
++                                sizeof(*physical_dev->qfgpp));
++         }
+          break;
+       case VK_STRUCTURE_TYPE_QUEUE_FAMILY_OWNERSHIP_TRANSFER_PROPERTIES_KHR:
+-         VN_COPY_STRUCT_GUTS(pnext, &physical_dev->qfotp[qfi],
+-                             sizeof(*physical_dev->qfotp));
++         if (physical_dev->qfotp) {
++            VN_COPY_STRUCT_GUTS(pnext, &physical_dev->qfotp[qfi],
++                                sizeof(*physical_dev->qfotp));
++         }
+          break;
+       case VK_STRUCTURE_TYPE_QUEUE_FAMILY_OPTIMAL_IMAGE_TRANSFER_GRANULARITY_PROPERTIES_KHR:
+-         VN_COPY_STRUCT_GUTS(pnext, &physical_dev->qfoitgp[qfi],
+-                             sizeof(*physical_dev->qfoitgp));
++         if (physical_dev->qfoitgp) {
++            VN_COPY_STRUCT_GUTS(pnext, &physical_dev->qfoitgp[qfi],
++                                sizeof(*physical_dev->qfoitgp));
++         }
+          break;
+       default:
+          break;
+@@ -3087,6 +3093,15 @@ vn_GetPhysicalDeviceCooperativeMatrixPropertiesKHR(
+       vn_physical_device_from_handle(physicalDevice);
+    struct vn_ring *ring = physical_dev->instance->ring.ring;
+ 
++   /* The renderer has nothing to run for a command of an extension its
++    * device does not expose, and a call goes through a null pointer of the
++    * host process.
++    */
++   if (!physical_dev->base.vk.supported_extensions.KHR_cooperative_matrix) {
++      *pPropertyCount = 0;
++      return VK_SUCCESS;
++   }
++
+    return vn_call_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(
+       ring, physicalDevice, pPropertyCount, pProperties);
+ }
+@@ -3101,6 +3116,11 @@ vn_GetPhysicalDeviceFragmentShadingRatesKHR(
+       vn_physical_device_from_handle(physicalDevice);
+    struct vn_ring *ring = physical_dev->instance->ring.ring;
+ 
++   if (!physical_dev->base.vk.supported_extensions.KHR_fragment_shading_rate) {
++      *pFragmentShadingRateCount = 0;
++      return VK_SUCCESS;
++   }
++
+    return vn_call_vkGetPhysicalDeviceFragmentShadingRatesKHR(
+       ring, physicalDevice, pFragmentShadingRateCount, pFragmentShadingRates);
+ }
+@@ -3115,6 +3135,12 @@ vn_GetPhysicalDeviceMultisamplePropertiesEXT(
+       vn_physical_device_from_handle(physicalDevice);
+    struct vn_ring *ring = physical_dev->instance->ring.ring;
+ 
++   if (!physical_dev->base.vk.supported_extensions.EXT_sample_locations) {
++      pMultisampleProperties->maxSampleLocationGridSize =
++         (VkExtent2D){ .width = 0, .height = 0 };
++      return;
++   }
++
+    /* TODO per-device cache */
+    vn_call_vkGetPhysicalDeviceMultisamplePropertiesEXT(
+       ring, physicalDevice, samples, pMultisampleProperties);
+@@ -3127,6 +3153,9 @@ vn_GetPhysicalDeviceDescriptorSizeEXT(VkPhysicalDevice physicalDevice,
+    struct vn_physical_device *physical_dev =
+       vn_physical_device_from_handle(physicalDevice);
+ 
++   if (!physical_dev->base.vk.supported_extensions.EXT_descriptor_heap)
++      return 0;
++
+    const VkDescriptorType vn_descriptor_heap_types[] = {
+       /* clang-format off */
+       VK_DESCRIPTOR_TYPE_SAMPLER,

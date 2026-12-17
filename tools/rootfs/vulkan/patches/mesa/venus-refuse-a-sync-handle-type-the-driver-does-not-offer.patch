@@ -20,15 +20,29 @@ over the low half of the pointer to its syncs, so vkDestroySemaphore
 freed an address that was not one. On a binary semaphore made without
 export it returned descriptor 0 as the sync file. Importing a sync file
 into a timeline semaphore replaced a payload that is not a file.
+vkGetFenceFdKHR took any fence: one made without export was exported
+and reset, and on a renderer without external sync the call went
+through a null function.
 
 Decide on the offered set before anything exists. A creation for a
 handle type that is not offered returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 and creates nothing, here or in the renderer, and sets the handle to
-null. The file descriptor commands serve one handle type of one kind of
-object: a sync file of a binary semaphore or of a fence. Any other
-request returns the same error, an export leaves -1 in the descriptor
-it returns, and an export of a semaphore with no sync file to give is
-refused instead of read as one.
+null. The renderer reads every export structure of the chain, so a
+request is what they ask together. The file descriptor commands serve
+one handle type of one kind of object: a sync file of a binary semaphore
+or of a fence made for export. Any other request returns the same error,
+an export leaves -1 in the descriptor it returns, and an export of an
+object with no sync file to give is refused instead of read as one.
+
+The semaphore commands that read, signal or wait on a counter returned
+a crash or ended the ring for a binary semaphore, which has none, and a
+type that is neither binary nor timeline was made as a binary one. They
+refuse both with VK_ERROR_VALIDATION_FAILED before anything is sent. The
+capability queries answer for one handle type and agree with creation.
+
+The error code is the one the common runtime of Mesa returns for the
+same requests, although the specification lists it only for the import
+commands.
 
 The checks are small functions of the handle type, the semaphore type
 and the offered set, in a header the physical device query shares, so
@@ -36,11 +50,12 @@ that a unit test sees the same decision the driver makes. Requests the
 driver does offer take the paths they took.
 ---
  src/virtio/vulkan/meson.build                 |   6 +
- .../vulkan/tests/vn_sync_handles_test.c       | 155 ++++++++++++++++++
- src/virtio/vulkan/vn_physical_device.c        |   7 +-
- src/virtio/vulkan/vn_sync.c                   |  85 +++++++---
- src/virtio/vulkan/vn_sync_handles.h           |  76 +++++++++
- 5 files changed, 303 insertions(+), 26 deletions(-)
+ .../vulkan/tests/vn_sync_handles_test.c       | 309 ++++++++++++++++++
+ src/virtio/vulkan/vn_physical_device.c        |  14 +-
+ src/virtio/vulkan/vn_sync.c                   | 122 +++++--
+ src/virtio/vulkan/vn_sync.h                   |   2 +
+ src/virtio/vulkan/vn_sync_handles.h           | 141 ++++++++
+ 6 files changed, 563 insertions(+), 31 deletions(-)
  create mode 100644 src/virtio/vulkan/tests/vn_sync_handles_test.c
  create mode 100644 src/virtio/vulkan/vn_sync_handles.h
 
@@ -63,10 +78,10 @@ index 491450b6c2bcb929f29fdf06d98f841e700c41df..b5856512fe0aad2166d254576c4026fd
      executable('vn_object_alloc_test', 'tests/vn_object_alloc_test.c',
 diff --git a/src/virtio/vulkan/tests/vn_sync_handles_test.c b/src/virtio/vulkan/tests/vn_sync_handles_test.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..1c666fae37266243fe1e62452e902474469e63b6
+index 0000000000000000000000000000000000000000..ba23dd132117bf8fe98c9943e15398b75b35676b
 --- /dev/null
 +++ b/src/virtio/vulkan/tests/vn_sync_handles_test.c
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,309 @@
 +/*
 + * Copyright 2026
 + * SPDX-License-Identifier: MIT
@@ -75,6 +90,7 @@ index 0000000000000000000000000000000000000000..1c666fae37266243fe1e62452e902474
 +#include "../vn_sync_handles.h"
 +
 +#include <stdbool.h>
++#include <stdint.h>
 +#include <stdio.h>
 +
 +#define CHECK(expr)                                                          \
@@ -89,6 +105,12 @@ index 0000000000000000000000000000000000000000..1c666fae37266243fe1e62452e902474
 +#define SEM_OPAQUE_FD VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT
 +#define FENCE_SYNC_FD VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT
 +#define FENCE_OPAQUE_FD VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_FD_BIT
++
++/* handle types no Vulkan 1.1 core extension names, which the driver does not
++ * offer: DRM syncobj and the highest bit
++ */
++#define UNKNOWN_LOW 0x40
++#define UNKNOWN_HIGH 0x80000000u
 +
 +/* what a renderer with external sync offers: a sync file for binary
 + * semaphores and fences, and nothing for timeline semaphores
@@ -116,11 +138,155 @@ index 0000000000000000000000000000000000000000..1c666fae37266243fe1e62452e902474
 +   CHECK(vn_sync_handle_types_offered(SEM_SYNC_FD,
 +                                      SEM_SYNC_FD | SEM_OPAQUE_FD));
 +
++   /* a type no core extension names is not offered either, alone or beside
++    * one that is
++    */
++   CHECK(!vn_sync_handle_types_offered(UNKNOWN_LOW, SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_types_offered(UNKNOWN_HIGH, SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_types_offered(SEM_SYNC_FD | UNKNOWN_LOW,
++                                       SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_types_offered(SEM_SYNC_FD | UNKNOWN_HIGH,
++                                       SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_types_offered(UNKNOWN_HIGH, 0));
++
 +   /* a fence request is read the same way */
 +   CHECK(vn_sync_handle_types_offered(FENCE_SYNC_FD, OFFERED_FENCE));
 +   CHECK(!vn_sync_handle_types_offered(FENCE_OPAQUE_FD, OFFERED_FENCE));
 +   CHECK(!vn_sync_handle_types_offered(FENCE_SYNC_FD | FENCE_OPAQUE_FD,
 +                                       OFFERED_FENCE));
++   CHECK(!vn_sync_handle_types_offered(UNKNOWN_LOW, OFFERED_FENCE));
++   CHECK(!vn_sync_handle_types_offered(UNKNOWN_HIGH, OFFERED_FENCE));
++
++   return 0;
++}
++
++/* The capability query names one handle type.  What it reports as offered is
++ * what a creation for that type would be served, and a request for none or for
++ * several is not a type that is offered.
++ */
++static int
++test_query_offered(void)
++{
++   CHECK(vn_sync_handle_type_offered(SEM_SYNC_FD, SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_type_offered(SEM_OPAQUE_FD, SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_type_offered(SEM_SYNC_FD, 0));
++
++   /* none is not a type; creation serves it, the query has no answer to give */
++   CHECK(!vn_sync_handle_type_offered(0, 0));
++   CHECK(!vn_sync_handle_type_offered(0, SEM_SYNC_FD));
++
++   /* a type that is offered beside one that is not is not offered */
++   CHECK(!vn_sync_handle_type_offered(SEM_SYNC_FD | SEM_OPAQUE_FD,
++                                      SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_type_offered(SEM_SYNC_FD | UNKNOWN_LOW,
++                                      SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_type_offered(SEM_SYNC_FD | UNKNOWN_HIGH,
++                                      SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_type_offered(UNKNOWN_LOW, SEM_SYNC_FD));
++   CHECK(!vn_sync_handle_type_offered(UNKNOWN_HIGH, SEM_SYNC_FD));
++
++   CHECK(vn_sync_handle_type_offered(FENCE_SYNC_FD, OFFERED_FENCE));
++   CHECK(!vn_sync_handle_type_offered(FENCE_SYNC_FD | FENCE_OPAQUE_FD,
++                                      OFFERED_FENCE));
++
++   return 0;
++}
++
++static int
++test_semaphore_type(void)
++{
++   CHECK(vn_semaphore_type_valid(VK_SEMAPHORE_TYPE_BINARY));
++   CHECK(vn_semaphore_type_valid(VK_SEMAPHORE_TYPE_TIMELINE));
++
++   /* what is neither is not a type of semaphore, and offers nothing */
++   CHECK(!vn_semaphore_type_valid((VkSemaphoreType)2));
++   CHECK(!vn_semaphore_type_valid((VkSemaphoreType)-1));
++   CHECK(vn_semaphore_offered_handle_types((VkSemaphoreType)2, OFFERED_BINARY,
++                                           OFFERED_BINARY) == 0);
++   CHECK(vn_semaphore_offered_handle_types((VkSemaphoreType)-1, OFFERED_BINARY,
++                                           OFFERED_BINARY) == 0);
++
++   /* only a timeline semaphore has a counter to read, signal or wait on */
++   CHECK(vn_semaphore_counter_valid(VK_SEMAPHORE_TYPE_TIMELINE));
++   CHECK(!vn_semaphore_counter_valid(VK_SEMAPHORE_TYPE_BINARY));
++   CHECK(!vn_semaphore_counter_valid((VkSemaphoreType)2));
++
++   return 0;
++}
++
++/* The renderer reads every export structure of a chain, so what a creation
++ * asks is what they ask together, wherever they sit and whatever lies between.
++ */
++static int
++test_export_chains(void)
++{
++   CHECK(vn_semaphore_export_handle_types(NULL) == 0);
++   CHECK(vn_fence_export_handle_types(NULL) == 0);
++
++   VkExportSemaphoreCreateInfo sem_first = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
++      .handleTypes = SEM_SYNC_FD,
++   };
++   VkExportSemaphoreCreateInfo sem_second = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
++      .handleTypes = SEM_OPAQUE_FD,
++   };
++   VkExportSemaphoreCreateInfo sem_empty = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
++      .handleTypes = 0,
++   };
++   VkSemaphoreTypeCreateInfo other = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++      .semaphoreType = VK_SEMAPHORE_TYPE_BINARY,
++   };
++
++   CHECK(vn_semaphore_export_handle_types(&sem_first) == SEM_SYNC_FD);
++   CHECK(vn_semaphore_export_handle_types(&sem_empty) == 0);
++
++   /* an empty request ahead of one that asks for something */
++   sem_empty.pNext = &sem_second;
++   CHECK(vn_semaphore_export_handle_types(&sem_empty) == SEM_OPAQUE_FD);
++
++   /* two that ask together, with another structure between them */
++   sem_first.pNext = &other;
++   other.pNext = &sem_second;
++   CHECK(vn_semaphore_export_handle_types(&sem_first) ==
++         (SEM_SYNC_FD | SEM_OPAQUE_FD));
++   CHECK(!vn_sync_handle_types_offered(
++      vn_semaphore_export_handle_types(&sem_first), OFFERED_BINARY));
++
++   /* the last one of a chain is read too, and a chain that has none asks for
++    * nothing
++    */
++   other.pNext = NULL;
++   CHECK(vn_semaphore_export_handle_types(&other) == 0);
++
++   VkExportFenceCreateInfo fence_first = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
++      .handleTypes = FENCE_SYNC_FD,
++   };
++   VkExportFenceCreateInfo fence_second = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
++      .handleTypes = FENCE_OPAQUE_FD,
++   };
++   VkExportFenceCreateInfo fence_empty = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
++      .handleTypes = 0,
++   };
++
++   CHECK(vn_fence_export_handle_types(&fence_first) == FENCE_SYNC_FD);
++   fence_empty.pNext = &fence_second;
++   CHECK(vn_fence_export_handle_types(&fence_empty) == FENCE_OPAQUE_FD);
++   fence_first.pNext = &fence_second;
++   CHECK(vn_fence_export_handle_types(&fence_first) ==
++         (FENCE_SYNC_FD | FENCE_OPAQUE_FD));
++
++   /* a fence request is not read out of a semaphore structure, nor the other
++    * way round
++    */
++   sem_first.pNext = NULL;
++   CHECK(vn_fence_export_handle_types(&sem_first) == 0);
++   CHECK(vn_semaphore_export_handle_types(&fence_first) == 0);
 +
 +   return 0;
 +}
@@ -211,6 +377,9 @@ index 0000000000000000000000000000000000000000..1c666fae37266243fe1e62452e902474
 +   int failed = 0;
 +
 +   failed |= test_offered();
++   failed |= test_query_offered();
++   failed |= test_semaphore_type();
++   failed |= test_export_chains();
 +   failed |= test_offered_by_type();
 +   failed |= test_creation_requests();
 +   failed |= test_semaphore_fd_commands();
@@ -223,7 +392,7 @@ index 0000000000000000000000000000000000000000..1c666fae37266243fe1e62452e902474
 +   return 0;
 +}
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index b9f0eac29934ab8aed410c8b132de29ed0276220..f96ab4ce9d315ab45dd2ffb9e4807cba29bb96f4 100644
+index b9f0eac29934ab8aed410c8b132de29ed0276220..7d47cf91efe0299e6c1a41e0b7400c62a34a275f 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
 @@ -21,6 +21,7 @@
@@ -234,21 +403,35 @@ index b9f0eac29934ab8aed410c8b132de29ed0276220..f96ab4ce9d315ab45dd2ffb9e4807cba
  
  #define IMAGE_FORMAT_CACHE_MAX_ENTRIES 100
  #define VN_BASE_OFFSET                 sizeof(VkBaseOutStructure)
-@@ -3058,9 +3059,9 @@ vn_GetPhysicalDeviceExternalSemaphoreProperties(
+@@ -3028,8 +3029,8 @@ vn_GetPhysicalDeviceExternalFenceProperties(
+    struct vn_physical_device *physical_dev =
+       vn_physical_device_from_handle(physicalDevice);
+ 
+-   if (pExternalFenceInfo->handleType &
+-       physical_dev->external_fence_handles) {
++   if (vn_sync_handle_type_offered(pExternalFenceInfo->handleType,
++                                   physical_dev->external_fence_handles)) {
+       pExternalFenceProperties->compatibleHandleTypes =
+          physical_dev->external_fence_handles;
+       pExternalFenceProperties->exportFromImportedHandleTypes =
+@@ -3058,10 +3059,11 @@ vn_GetPhysicalDeviceExternalSemaphoreProperties(
     const VkSemaphoreType sem_type =
        type_info ? type_info->semaphoreType : VK_SEMAPHORE_TYPE_BINARY;
     const VkExternalSemaphoreHandleTypeFlags valid_handles =
 -      sem_type == VK_SEMAPHORE_TYPE_BINARY
 -         ? physical_dev->external_binary_semaphore_handles
 -         : physical_dev->external_timeline_semaphore_handles;
+-   if (pExternalSemaphoreInfo->handleType & valid_handles) {
 +      vn_semaphore_offered_handle_types(
 +         sem_type, physical_dev->external_binary_semaphore_handles,
 +         physical_dev->external_timeline_semaphore_handles);
-    if (pExternalSemaphoreInfo->handleType & valid_handles) {
++   if (vn_sync_handle_type_offered(pExternalSemaphoreInfo->handleType,
++                                   valid_handles)) {
        pExternalSemaphoreProperties->compatibleHandleTypes = valid_handles;
        pExternalSemaphoreProperties->exportFromImportedHandleTypes =
+          valid_handles;
 diff --git a/src/virtio/vulkan/vn_sync.c b/src/virtio/vulkan/vn_sync.c
-index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b54c666bf 100644
+index f05fa899993a9933e4afe5ab9b689c12b4852f01..3d284ce0029094995a03375d0d3a1ebde37e4361 100644
 --- a/src/virtio/vulkan/vn_sync.c
 +++ b/src/virtio/vulkan/vn_sync.c
 @@ -14,6 +14,7 @@
@@ -259,16 +442,18 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
  #include "vn_wsi.h"
  
  static void
-@@ -76,6 +77,16 @@ vn_CreateFence(VkDevice device,
+@@ -76,6 +77,18 @@ vn_CreateFence(VkDevice device,
     const bool signaled = pCreateInfo->flags & VK_FENCE_CREATE_SIGNALED_BIT;
     VkResult result;
  
-+   /* a fence made for a handle type that is not offered cannot be exported */
-+   const VkExportFenceCreateInfo *export_info =
-+      vk_find_struct_const(pCreateInfo->pNext, EXPORT_FENCE_CREATE_INFO);
-+   if (export_info &&
-+       !vn_sync_handle_types_offered(
-+          export_info->handleTypes, dev->physical_device->external_fence_handles)) {
++   /* A fence made for a handle type that is not offered cannot be exported.
++    * The renderer reads every export structure of the chain, so the request
++    * is what they ask together.
++    */
++   const VkExternalFenceHandleTypeFlags export_handles =
++      vn_fence_export_handle_types(pCreateInfo->pNext);
++   if (!vn_sync_handle_types_offered(
++          export_handles, dev->physical_device->external_fence_handles)) {
 +      *pFence = VK_NULL_HANDLE;
 +      return vn_error(dev->instance, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 +   }
@@ -276,7 +461,17 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
     struct vn_fence *fence = vk_zalloc(alloc, sizeof(*fence), VN_DEFAULT_ALIGN,
                                        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
     if (!fence)
-@@ -265,11 +276,10 @@ vn_ImportFenceFdKHR(VkDevice device,
+@@ -83,6 +96,9 @@ vn_CreateFence(VkDevice device,
+ 
+    vn_object_base_init(&fence->base, VK_OBJECT_TYPE_FENCE, &dev->base);
+ 
++   fence->sync_fd_export =
++      export_handles & VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
++
+    result = vn_fence_init_payloads(dev, fence, signaled);
+    if (result != VK_SUCCESS) {
+       vn_object_base_fini(&fence->base);
+@@ -265,11 +281,10 @@ vn_ImportFenceFdKHR(VkDevice device,
     VN_TRACE_FUNC();
     struct vn_device *dev = vn_device_from_handle(device);
     struct vn_fence *fence = vn_fence_from_handle(pImportFenceFdInfo->fence);
@@ -290,7 +485,7 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
  
     if (!vn_sync_valid_fd(fd))
        return vn_error(dev->instance, VK_ERROR_INVALID_EXTERNAL_HANDLE);
-@@ -295,7 +305,11 @@ vn_GetFenceFdKHR(VkDevice device,
+@@ -295,10 +310,22 @@ vn_GetFenceFdKHR(VkDevice device,
        pGetFdInfo->handleType == VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
     struct vn_sync_payload *payload = fence->payload;
  
@@ -303,27 +498,40 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
  
     int fd = -1;
     if (payload->type == VN_SYNC_TYPE_SYNC) {
-@@ -413,6 +427,30 @@ vn_CreateSemaphore(VkDevice device,
++      /* A fence made without a sync file to give has none: exporting it would
++       * hand out and reset a sync of the renderer that was never meant to
++       * leave the driver, and a renderer without external sync cannot export
++       * one at all.
++       */
++      if (!fence->sync_fd_export)
++         return vn_error(dev->instance, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
+       fd = vn_renderer_sync_export_syncobj(dev->renderer,
+                                            fence->payload->sync, sync_file);
+       vn_renderer_sync_reset(dev->renderer, fence->payload->sync);
+@@ -413,6 +440,32 @@ vn_CreateSemaphore(VkDevice device,
     const VkAllocationCallbacks *alloc =
        pAllocator ? pAllocator : &dev->base.vk.alloc;
  
 +   const VkSemaphoreTypeCreateInfo *type_info =
 +      vk_find_struct_const(pCreateInfo->pNext, SEMAPHORE_TYPE_CREATE_INFO);
 +   const VkSemaphoreType type =
-+      type_info && type_info->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE
-+         ? VK_SEMAPHORE_TYPE_TIMELINE
-+         : VK_SEMAPHORE_TYPE_BINARY;
-+   const struct VkExportSemaphoreCreateInfo *export_info =
-+      vk_find_struct_const(pCreateInfo->pNext, EXPORT_SEMAPHORE_CREATE_INFO);
++      type_info ? type_info->semaphoreType : VK_SEMAPHORE_TYPE_BINARY;
++   if (!vn_semaphore_type_valid(type)) {
++      *pSemaphore = VK_NULL_HANDLE;
++      return vn_error(dev->instance, VK_ERROR_VALIDATION_FAILED);
++   }
 +
 +   /* Refuse a handle type that is not offered before anything exists, here or
 +    * in the renderer: the renderer would refuse the semaphore after this
 +    * command has returned, and the command ring would end up fatal at the
-+    * next command that names it.
++    * next command that names it.  The renderer reads every export structure
++    * of the chain, so the request is what they ask together.
 +    */
-+   if (export_info &&
-+       !vn_sync_handle_types_offered(
-+          export_info->handleTypes,
++   const VkExternalSemaphoreHandleTypeFlags export_handles =
++      vn_semaphore_export_handle_types(pCreateInfo->pNext);
++   if (!vn_sync_handle_types_offered(
++          export_handles,
 +          vn_semaphore_offered_handle_types(
 +             type, dev->physical_device->external_binary_semaphore_handles,
 +             dev->physical_device->external_timeline_semaphore_handles))) {
@@ -334,7 +542,7 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
     struct vn_semaphore *sem = vk_zalloc(alloc, sizeof(*sem), VN_DEFAULT_ALIGN,
                                          VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
     if (!sem)
-@@ -420,18 +458,10 @@ vn_CreateSemaphore(VkDevice device,
+@@ -420,21 +473,12 @@ vn_CreateSemaphore(VkDevice device,
  
     vn_object_base_init(&sem->base, VK_OBJECT_TYPE_SEMAPHORE, &dev->base);
  
@@ -354,9 +562,53 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
 -   const struct VkExportSemaphoreCreateInfo *export_info =
 -      vk_find_struct_const(pCreateInfo->pNext, EXPORT_SEMAPHORE_CREATE_INFO);
     sem->sync_fd_export =
-       export_info && (export_info->handleTypes &
-                       VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
-@@ -805,12 +835,14 @@ vn_ImportSemaphoreFdKHR(
+-      export_info && (export_info->handleTypes &
+-                      VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
++      export_handles & VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+ 
+    VkResult result = vn_semaphore_init_payloads(dev, sem, initial_val, alloc);
+    if (result != VK_SUCCESS)
+@@ -577,6 +621,10 @@ vn_GetSemaphoreCounterValue(VkDevice device,
+    VK_FROM_HANDLE(vn_semaphore, sem, semaphore);
+    struct vn_sync_payload *payload = sem->payload;
+ 
++   /* a binary semaphore has no counter, and none in the renderer to ask */
++   if (!vn_semaphore_counter_valid(sem->type))
++      return vn_error(dev->instance, VK_ERROR_VALIDATION_FAILED);
++
+    if (payload->type != VN_SYNC_TYPE_TIMELINE_SYNC)
+       return vn_get_semaphore_counter_value(device, semaphore, NULL, pValue);
+ 
+@@ -607,6 +655,10 @@ vn_SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo *pSignalInfo)
+       vn_semaphore_from_handle(pSignalInfo->semaphore);
+    struct vn_sync_payload *payload = sem->payload;
+ 
++   /* a binary semaphore is signaled by a batch, not by the host */
++   if (!vn_semaphore_counter_valid(sem->type))
++      return vn_error(dev->instance, VK_ERROR_VALIDATION_FAILED);
++
+    vn_async_vkSignalSemaphore(dev->primary_ring, device, pSignalInfo);
+ 
+    if (payload->type != VN_SYNC_TYPE_TIMELINE_SYNC) {
+@@ -721,6 +773,17 @@ vn_WaitSemaphores(VkDevice device,
+    if (!pWaitInfo->semaphoreCount)
+       return VK_SUCCESS;
+ 
++   /* Only a timeline semaphore has a value to wait for.  The syncs of any
++    * other payload are not a list of syncs, and the renderer has no object for
++    * a binary semaphore made for export, so this is decided before either is
++    * read.
++    */
++   for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; i++) {
++      VK_FROM_HANDLE(vn_semaphore, sem, pWaitInfo->pSemaphores[i]);
++      if (!vn_semaphore_counter_valid(sem->type))
++         return vn_error(dev->instance, VK_ERROR_VALIDATION_FAILED);
++   }
++
+    if (!dev->renderer->info.has_timeline_sync)
+       return vn_wait_semaphores_legacy(device, pWaitInfo, timeout);
+ 
+@@ -805,12 +868,14 @@ vn_ImportSemaphoreFdKHR(
     struct vn_device *dev = vn_device_from_handle(device);
     struct vn_semaphore *sem =
        vn_semaphore_from_handle(pImportSemaphoreFdInfo->semaphore);
@@ -375,7 +627,7 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
  
     if (!vn_sync_valid_fd(fd))
        return vn_error(dev->instance, VK_ERROR_INVALID_EXTERNAL_HANDLE);
-@@ -836,7 +868,11 @@ vn_GetSemaphoreFdKHR(VkDevice device,
+@@ -836,7 +901,11 @@ vn_GetSemaphoreFdKHR(VkDevice device,
        pGetFdInfo->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
     struct vn_sync_payload *payload = sem->payload;
  
@@ -388,7 +640,7 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
  
     int fd = -1;
     if (payload->type == VN_SYNC_TYPE_SYNC) {
-@@ -847,15 +883,18 @@ vn_GetSemaphoreFdKHR(VkDevice device,
+@@ -847,15 +916,18 @@ vn_GetSemaphoreFdKHR(VkDevice device,
  
        if (fd >= 0)
           vn_wsi_sync_wait(dev, fd);
@@ -410,12 +662,25 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..d3b05f35a8da2b65277f71fb149ba17b
     }
  
     *pFd = fd;
+diff --git a/src/virtio/vulkan/vn_sync.h b/src/virtio/vulkan/vn_sync.h
+index 28d92020ab97c425393cda5148f4f126e44c4b68..1974855fd33425b35df74ab9d38b87c305e0334e 100644
+--- a/src/virtio/vulkan/vn_sync.h
++++ b/src/virtio/vulkan/vn_sync.h
+@@ -48,6 +48,8 @@ struct vn_sync_payload {
+ struct vn_fence {
+    struct vn_object_base base;
+ 
++   bool sync_fd_export;
++
+    struct vn_sync_payload *payload;
+ 
+    struct vn_sync_payload permanent;
 diff --git a/src/virtio/vulkan/vn_sync_handles.h b/src/virtio/vulkan/vn_sync_handles.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5bf8d61169ea51faeb3f125e8c15c4ecd159aa7f
+index 0000000000000000000000000000000000000000..720d2ea54838ef0c6391aba68e273a25edb19f23
 --- /dev/null
 +++ b/src/virtio/vulkan/vn_sync_handles.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,141 @@
 +/*
 + * Copyright 2026
 + * SPDX-License-Identifier: MIT
@@ -462,6 +727,28 @@ index 0000000000000000000000000000000000000000..5bf8d61169ea51faeb3f125e8c15c4ec
 +   return (requested & ~offered) == 0;
 +}
 +
++/* Whether a capability query for one handle type reports it as offered.  The
++ * query names a single type, so a request for none, or for several at once, is
++ * not offered, and the answer agrees with the creation of an object for that
++ * type.
++ */
++static inline bool
++vn_sync_handle_type_offered(VkFlags handle_type, VkFlags offered)
++{
++   return handle_type != 0 &&
++          vn_sync_handle_types_offered(handle_type, offered);
++}
++
++/* A semaphore is binary or timeline.  Any other value is not a semaphore type,
++ * and no semaphore is made for it.
++ */
++static inline bool
++vn_semaphore_type_valid(VkSemaphoreType type)
++{
++   return type == VK_SEMAPHORE_TYPE_BINARY ||
++          type == VK_SEMAPHORE_TYPE_TIMELINE;
++}
++
 +/* The handle types a semaphore of this type can be created for export with. */
 +static inline VkExternalSemaphoreHandleTypeFlags
 +vn_semaphore_offered_handle_types(
@@ -469,7 +756,40 @@ index 0000000000000000000000000000000000000000..5bf8d61169ea51faeb3f125e8c15c4ec
 +   VkExternalSemaphoreHandleTypeFlags binary_handles,
 +   VkExternalSemaphoreHandleTypeFlags timeline_handles)
 +{
-+   return type == VK_SEMAPHORE_TYPE_BINARY ? binary_handles : timeline_handles;
++   switch (type) {
++   case VK_SEMAPHORE_TYPE_BINARY:
++      return binary_handles;
++   case VK_SEMAPHORE_TYPE_TIMELINE:
++      return timeline_handles;
++   default:
++      return 0;
++   }
++}
++
++/* The handle types a creation asks to export, from every export structure in
++ * the chain.  The renderer reads all of them, so a request is what they ask
++ * together and not what the first one does.
++ */
++static inline VkExternalSemaphoreHandleTypeFlags
++vn_semaphore_export_handle_types(const void *create_pnext)
++{
++   VkExternalSemaphoreHandleTypeFlags handles = 0;
++   for (const VkBaseInStructure *in = create_pnext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO)
++         handles |= ((const VkExportSemaphoreCreateInfo *)in)->handleTypes;
++   }
++   return handles;
++}
++
++static inline VkExternalFenceHandleTypeFlags
++vn_fence_export_handle_types(const void *create_pnext)
++{
++   VkExternalFenceHandleTypeFlags handles = 0;
++   for (const VkBaseInStructure *in = create_pnext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO)
++         handles |= ((const VkExportFenceCreateInfo *)in)->handleTypes;
++   }
++   return handles;
 +}
 +
 +/* Whether the file descriptor commands serve this semaphore and handle type.
@@ -489,6 +809,16 @@ index 0000000000000000000000000000000000000000..5bf8d61169ea51faeb3f125e8c15c4ec
 +vn_fence_fd_handle_valid(VkExternalFenceHandleTypeFlagBits handle_type)
 +{
 +   return handle_type == VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
++}
++
++/* Whether the commands that read, signal or wait on a semaphore's counter
++ * serve it.  A binary semaphore has no counter, and the renderer has no object
++ * for one made for export, so a command that names it ends the command ring.
++ */
++static inline bool
++vn_semaphore_counter_valid(VkSemaphoreType type)
++{
++   return type == VK_SEMAPHORE_TYPE_TIMELINE;
 +}
 +
 +#endif /* VN_SYNC_HANDLES_H */
