@@ -531,6 +531,68 @@ class Acknowledgements(ReleaseCase):
         self.assertFalse(self.tool.named_licence("custom", names, exceptions))
         self.assertFalse(self.tool.named_licence("GPL3", names, exceptions))
 
+    def test_the_producer_takes_the_pairs_and_references_the_catalogue_names_and_no_other(
+        self,
+    ) -> None:
+        # What acceptance takes is what the list of acknowledgements can show: the pairs of an exception, the
+        # references and the reviewed-only names are the catalogue's, in both directions.
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        licences = image_release.licences
+        self.assertEqual({(a.lower(), b.lower()) for a, b in licences.EXCEPTION_PAIRS}, exceptions)
+        self.assertEqual(
+            {n.lower() for n in licences.LICENCE_REFERENCES},
+            {n for n in names if n.startswith("licenseref-")},
+        )
+        self.assertEqual(
+            licences.LICENCE_REFERENCES,
+            frozenset(n for n in licences.LICENCE_REFERENCES if n.startswith("LicenseRef-")),
+        )
+        for name in licences.REVIEWED_ONLY_NAMES:
+            self.assertIn(name.lower(), names)
+        self.assertLessEqual(licences.DEBIAN_EXCEPTION_PAIRS, licences.EXCEPTION_PAIRS)
+
+    def test_acceptance_reads_an_expression_as_the_acknowledgements_do(self) -> None:
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        licences = image_release.licences
+        every = sorted(
+            licences.CANONICAL_NAMES | licences.REVIEWED_ONLY_NAMES | licences.LICENCE_REFERENCES
+        )
+        every_exception = sorted(licences.CANONICAL_EXCEPTIONS) + ["Made-Up-exception"]
+        checked = 0
+        for name in every:
+            for exception in (None, *every_exception):
+                expression = name if exception is None else f"{name} WITH {exception}"
+                producer = licences.canonical_expression(
+                    expression,
+                    licences.CANONICAL_NAMES | licences.REVIEWED_ONLY_NAMES,
+                    references=True,
+                )
+                reader = self.tool.named_licence(expression, names, exceptions)
+                checked += 1
+                if reader != (producer == expression):
+                    self.fail(f"{expression}: acceptance says {producer!r}, the list says {reader}")
+        self.assertGreater(checked, 1000)
+        # Each pair of the catalogue is taken, and no licence pairs with the exception of another.
+        for name, exception in licences.EXCEPTION_PAIRS:
+            self.assertEqual(
+                licences.canonical_expression(f"({name} WITH {exception}) AND MIT"),
+                f"({name} WITH {exception}) AND MIT",
+            )
+
+    def test_the_catalogue_names_every_term_of_a_reviewed_row(self) -> None:
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        reviewed = image_release.licences.reviewed_licences()
+        self.assertTrue(reviewed)
+        for (package, _), terms in sorted(reviewed.items()):
+            for term in terms.split("; "):
+                with self.subTest(package=package, term=term):
+                    self.assertTrue(self.tool.named_licence(term, names, exceptions))
+        # An accepted Debian release reads the catalogue without the schema 4 rows.
+        legacy, _ = self.tool.licence_names(ROOT)
+        for name in ("LicenseRef-tz", "WTFPL", "NCSA", "OFL-1.1-no-RFN"):
+            self.assertIn(name.lower(), names)
+            self.assertNotIn(name.lower(), legacy)
+
 
 class Publish(ReleaseCase):
     def test_a_release_is_published_and_verifies(self) -> None:

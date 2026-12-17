@@ -75,7 +75,14 @@ class Parsers(unittest.TestCase):
     def test_package_lists_are_plain_and_distinct(self) -> None:
         base = inputs.package_list("base")
         self.assertIn("systemd", base)
-        self.assertFalse(set(base) & set(inputs.package_list("builder")))
+        image = inputs.image_packages()
+        self.assertEqual(
+            image, base + inputs.package_list("desktop") + inputs.package_list("fonts")
+        )
+        self.assertIn("plasma-desktop", image)
+        self.assertIn("flatpak", image)
+        self.assertIn("noto-fonts", image)
+        self.assertFalse(set(image) & set(inputs.package_list("builder")))
         self.assertTrue(set(inputs.package_list("first")) <= set(base))
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "bad.txt").write_text("fine\nnot fine\n")
@@ -84,6 +91,12 @@ class Parsers(unittest.TestCase):
             (Path(directory) / "twice.txt").write_text("a\n# note\nb\na\n")
             with self.assertRaisesRegex(ValueError, "repeats"):
                 inputs.package_list("twice", Path(directory))
+            for name, text in (("base", "a\nb\n"), ("desktop", "c\nb\n"), ("fonts", "d\n")):
+                (Path(directory) / f"{name}.txt").write_text(text)
+            with self.assertRaisesRegex(ValueError, "two of the lists"):
+                inputs.image_packages(Path(directory))
+            (Path(directory) / "desktop.txt").write_text("c\n")
+            self.assertEqual(inputs.image_packages(Path(directory)), ["a", "b", "c", "d"])
 
     def test_a_day_has_the_archive_form_and_a_verification_time(self) -> None:
         self.assertEqual(inputs.arch_day("2026/12/15"), datetime.date(2026, 12, 15))
@@ -462,6 +475,8 @@ class Proposal(unittest.TestCase):
         packages = self.work / "packages"
         packages.mkdir()
         (packages / "base.txt").write_text("app\n")
+        (packages / "desktop.txt").write_text("")
+        (packages / "fonts.txt").write_text("")
         (packages / "builder.txt").write_text("make\n")
         directory = self.work / "lists"
         directory.mkdir()
@@ -497,6 +512,8 @@ class Proposal(unittest.TestCase):
         packages = self.work / "packages"
         packages.mkdir()
         (packages / "base.txt").write_text("gamescope\n")
+        (packages / "desktop.txt").write_text("")
+        (packages / "fonts.txt").write_text("")
         (packages / "builder.txt").write_text("make\n")
         directory = self.work / "lists"
         directory.mkdir()
@@ -536,7 +553,7 @@ class RootClosures(unittest.TestCase):
         )
 
     def lists(self, name: str, directory: Path = inputs.PACKAGES) -> list[str]:
-        return {"base": ["gamescope"], "builder": ["make"]}[name]
+        return {"base": ["gamescope"], "desktop": [], "fonts": [], "builder": ["make"]}[name]
 
     def test_the_roots_are_resolved_only_for_the_supported_gamescope_series(self) -> None:
         with mock.patch.object(inputs, "package_list", self.lists):

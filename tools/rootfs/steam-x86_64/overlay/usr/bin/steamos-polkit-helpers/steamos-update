@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Steam's Update page and Settings ask this for a system update. This system is updated with its app, so
+# there is never one: "7" is the answer SteamOS gives when nothing is available.
+for argument in "$@"; do
+    if [ "$argument" = --supports-duplicate-detection ]; then
+        exit 0
+    fi
+done
+exit 7
