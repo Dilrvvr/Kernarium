@@ -811,6 +811,21 @@ class DesktopReturn(unittest.TestCase):
     INSTALL_QUESTION = "An app is still installing."
     WINDOW = 300
 
+    @staticmethod
+    def lslocks_body(
+        log: Path, held: str, installing: str, pull_after_look: bool, locks_unlistable: bool | str
+    ) -> str:
+        """What the lslocks stub does after it logs: fail, fail at the second look, list a pull or list a lock."""
+        if locks_unlistable is True:
+            return "exit 1"
+        if locks_unlistable == "second":
+            return f'if grep -q "^sleep" "{log}"; then exit 1; fi\necho /run/user/1000/some.lock'
+        if installing == "pull":
+            return f'echo "{held}"'
+        if pull_after_look:
+            return f'if grep -q "^sleep" "{log}"; then echo "{held}"; fi'
+        return "echo /run/user/1000/some.lock"
+
     def run_return(
         self,
         *,
@@ -821,8 +836,8 @@ class DesktopReturn(unittest.TestCase):
         lock_held: bool = False,
         store_open: bool = False,
         pull_after_look: bool = False,
-        locks_unlistable: bool = False,
-        processes_unlistable: bool = False,
+        locks_unlistable: bool | str = False,
+        processes_unlistable: bool | str = False,
         runtime: Path | None = None,
         lang: str | None = None,
         marker_is_a_folder: bool = False,
@@ -831,7 +846,8 @@ class DesktopReturn(unittest.TestCase):
         pull (a lock on a child repository of Flatpak's); `dialog`: continue, cancel, none (not there) or
         crash (it ends on a signal): the last two cannot be shown; `store_open`: a store or a flatpak command
         runs; `pull_after_look`: the lock files are free at the first look and held at the second;
-        `locks_unlistable` and `processes_unlistable`: lslocks and pgrep fail; `pending_before`: a request
+        `locks_unlistable` and `processes_unlistable`: lslocks and pgrep fail (True), pgrep only for the helper
+        (`revokefs`) or the store (`store`), lslocks only at the second look (`second`); `pending_before`: a request
         whose question could not be shown, fresh (a second ago), stale (past the window), junk (not a time)
         or future (a time to come), or True for a fresh one; `marker_is_a_folder`: the request cannot be
         remembered. The marker the run leaves is `self.marker`."""
@@ -862,33 +878,25 @@ class DesktopReturn(unittest.TestCase):
                 "systemctl": f'echo "systemctl $*" >> "{log}"',
                 # revokefs-fuse for a helper, a store or a flatpak command for the second look.
                 "pgrep": (
-                    "exit 2"
-                    if processes_unlistable
-                    else 'case "$*" in *revokefs-fuse*) '
-                    + ("exit 0" if installing == "helper" else "exit 1")
+                    'case "$*" in *revokefs-fuse*) '
+                    + (
+                        "exit 2"
+                        if processes_unlistable in (True, "revokefs")
+                        else ("exit 0" if installing == "helper" else "exit 1")
+                    )
                     + " ;; *bazaar*) "
-                    + ("exit 0" if (store_open or pull_after_look) else "exit 1")
+                    + (
+                        "exit 2"
+                        if processes_unlistable in (True, "store")
+                        else ("exit 0" if (store_open or pull_after_look) else "exit 1")
+                    )
                     + " ;; esac\nexit 1"
                 ),
                 "flock": "exit 1" if (installing == "lock" or lock_held) else "exit 0",
                 "sleep": f'echo "sleep $*" >> "{log}"',
                 # The first look finds the lock files free when the pull passes from one ref to the next.
-                "lslocks": (
-                    f'echo "lslocks $*" >> "{log}"\n'
-                    + (
-                        "exit 1"
-                        if locks_unlistable
-                        else (
-                            f'echo "{held}"'
-                            if installing == "pull"
-                            else (
-                                f'if grep -q "^sleep" "{log}"; then echo "{held}"; fi'
-                                if pull_after_look
-                                else "echo /run/user/1000/some.lock"
-                            )
-                        )
-                    )
-                ),
+                "lslocks": f'echo "lslocks $*" >> "{log}"\n'
+                + self.lslocks_body(log, held, installing, pull_after_look, locks_unlistable),
             }
             for name, body in stubs.items():
                 program = bin_directory / name
@@ -1096,6 +1104,9 @@ class DesktopReturn(unittest.TestCase):
         for name, options in (
             ("lslocks fails", {"locks_unlistable": True}),
             ("pgrep fails", {"processes_unlistable": True}),
+            ("pgrep fails for the helper", {"processes_unlistable": "revokefs"}),
+            ("pgrep fails for the store", {"processes_unlistable": "store"}),
+            ("the second look fails", {"locks_unlistable": "second", "store_open": True}),
             ("neither lists", {"locks_unlistable": True, "processes_unlistable": True}),
             ("a store runs and lslocks fails", {"locks_unlistable": True, "store_open": True}),
         ):
