@@ -23,7 +23,8 @@
 //    vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR and
 //    vkGetPhysicalDeviceFragmentShadingRatesKHR, which count what the device
 //    offers, answer VK_SUCCESS with a count of zero when the device was not
-//    offered the extension, and the host driver's own answer when it was;
+//    offered the extension (whatever count the guest sent), and the host
+//    driver's own answer when it was;
 //  - vkGetPhysicalDeviceMultisamplePropertiesEXT answers a grid of zero by
 //    zero when the extension was not offered, and the driver's answer when it
 //    was;
@@ -192,7 +193,7 @@ void encodeQuery(Stream& s, const Query& query)
     s.u64(physDevId);
     switch (query.shape) {
     case Shape::count:
-        s.ptr(true); s.u32(0);              // the count, in
+        s.ptr(true); s.u32(7);              // the count, in, which the answer replaces
         s.arraySize(0);                     // no array
         break;
     case Shape::grid:
@@ -212,8 +213,7 @@ Row physicalDeviceRow(const Query& query)
 {
     return {query.name, [query](Session& session) {
         const bool offered = offersAny(query.extensions);
-        std::fprintf(stderr, "  the host device %s offers the extension\n",
-            offered ? "does" : "does not");
+        std::fprintf(stderr, "  the guest is offered the extension: %s\n", offered ? "yes" : "no");
 
         Session other(secondContext, bringUp, secondReplyResource);
         requireAnswers(other, "before the query, the second context");
@@ -237,8 +237,12 @@ Row physicalDeviceRow(const Query& query)
                 std::uint32_t count = 0;
                 std::memcpy(&count, answer.raw.data() + 16, sizeof(count));
                 std::fprintf(stderr, "  the query counted %u\n", count);
-                require(offered || count == 0,
-                    what + "a device not offered the extension listed something");
+                // A device offered the extension lists at least one entry (a
+                // time domain, a shading rate, a matrix size); one that was not
+                // lists none, and not the count the guest sent.
+                require(offered ? count > 0 : count == 0,
+                    what + (offered ? "a device offered the extension lists nothing"
+                                    : "a device not offered the extension listed something"));
             } else if (query.shape == Shape::grid) {
                 // The reply: the command, a pointer, then the structure's type,
                 // its chain pointer and the grid's width and height.
@@ -247,8 +251,9 @@ Row physicalDeviceRow(const Query& query)
                 std::memcpy(&width, answer.raw.data() + 24, sizeof(width));
                 std::memcpy(&height, answer.raw.data() + 28, sizeof(height));
                 std::fprintf(stderr, "  the grid is %u by %u\n", width, height);
-                require(offered || (width == 0 && height == 0),
-                    what + "a device not offered the extension has a sample location grid");
+                require(offered ? width > 0 && height > 0 : width == 0 && height == 0,
+                    what + (offered ? "a device offered the extension has no sample location grid"
+                                    : "a device not offered the extension has a sample location grid"));
             }
             requireAnswers(session, what + "the context that asked");
         }
