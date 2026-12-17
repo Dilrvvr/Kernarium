@@ -647,6 +647,31 @@ struct MetalPresentationState final :
         }
     }
 
+    /* One capture, to its file: the capture of the frame, then its encoding
+     * on a host queue, with `done` given the PNG. A capture is busy until its
+     * file is written, so a second is refused without a frame being read, a
+     * pass built or memory taken. */
+    void captureFile(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
+        CaptureCompletion done) noexcept {
+        const CaptureStatus claimed = captureFiles.claim(done);
+        if (claimed != CaptureStatus::captured) {
+            completeCaptureLater(claimed, {}, geometry, std::move(done));
+            return;
+        }
+        /* The frame's encoding is the one its description named when the
+         * presentation took the frame (frame_colour.hpp); a capture that made
+         * no frame states the sRGB default. */
+        captureFrame(geometry, drawable, std::move(admit),
+            [geometry, done = std::move(done)](CaptureStatus status, CaptureFrame frame) mutable {
+                const CaptureEncoding encoding = frame.encoding;
+                if (status == CaptureStatus::captured) {
+                    encodeCaptureLater(std::move(frame), encoding, geometry, std::move(done));
+                } else {
+                    completeCaptureLater(status, encoding, geometry, std::move(done));
+                }
+            });
+    }
+
     /* Whether `serial` is still the capture that waits for a result, on a
      * display that has not been shut down. A capture that finds this false
      * begins nothing more: no allocation, no encoding, no commit. */
@@ -792,10 +817,22 @@ struct MetalPresentationState final :
             }
             /* The file says what the frame's codes mean, from the description
              * that came with the frame; a frame it cannot say anything true
-             * about is refused by name, before any GPU work. */
-            const auto encoding = captureEncodingOf(colour);
+             * about is refused by name, before any GPU work. A scanout
+             * capture keeps the frame's ten bits when the glass shows them (a
+             * CPU frame's depth is its own; a texture's is shown only when
+             * the guest declared a 10-bit scanout, MetalScanout::tenBitAllowed)
+             * and rounds a frame the glass shows at 8 bits once, as it always
+             * did. A presented picture is drawn at 8 bits, which is one
+             * rounding of a frame of ten. */
+            auto encoding = captureEncodingOf(colour);
             if (refused == CaptureStatus::captured && !encoding)
                 refused = CaptureStatus::unsupportedEncoding;
+            if (encoding && geometry == CaptureGeometry::scanout &&
+                (cpu ? frameDepthOf(cpuFrame.format) == FrameDepth::ten
+                     : texture != nil && scanout.tenBitAllowed &&
+                            isTenBitPixelFormat(texture.pixelFormat))) {
+                encoding->bitDepth = 10;
+            }
             if (refused != CaptureStatus::captured) {
                 finishCapture(serial, refused, {});
                 return;
@@ -824,13 +861,7 @@ struct MetalPresentationState final :
                 return;
             }
             capturePresented(
-                serial,
-                drawable,
-                rotation,
-                *sampling,
-                texture,
-                std::move(cpuFrame),
-                cpu);
+                serial, drawable, rotation, *sampling, texture, std::move(cpuFrame), cpu);
         }
     }
 
@@ -915,15 +946,8 @@ struct MetalPresentationState final :
     /* The frame as draw() puts it into a drawable: the same pass, rotation
      * and viewport, into a shared BGRA8 target of the drawable's size cleared
      * to the view's black. */
-    void capturePresented(
-        std::uint32_t serial,
-        DisplaySize drawable,
-        DisplayRotation rotation,
-        const ScanoutSampling& sampling,
-        id<MTLTexture> texture,
-        CaptureFrame cpuFrame,
-        bool cpu)
-    {
+    void capturePresented(std::uint32_t serial, DisplaySize drawable, DisplayRotation rotation,
+        const ScanoutSampling& sampling, id<MTLTexture> texture, CaptureFrame cpuFrame, bool cpu) {
 #if UML_GPU_VNC_STARTUP_TESTING
         testing::captureStep(testing::CaptureStep::beginning);
 #endif
@@ -965,11 +989,11 @@ struct MetalPresentationState final :
             finishCapture(serial, CaptureStatus::failed, {});
             return;
         }
-        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:drawable.width
-            height:drawable.height
-            mipmapped:NO];
+        MTLTextureDescriptor* descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:drawable.width
+                                                              height:drawable.height
+                                                           mipmapped:NO];
         descriptor.storageMode = MTLStorageModeShared;
         descriptor.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> target = [device newTextureWithDescriptor:descriptor];
@@ -989,13 +1013,8 @@ struct MetalPresentationState final :
             return;
         }
         if (!blank) {
-            encodeScanoutPass(
-                encoder,
-                pipelines.forTexture(source),
-                source,
-                sampling,
-                rotation,
-                MTLViewport {
+            encodeScanoutPass(encoder, pipelines.forTexture(source), source, sampling, rotation,
+                MTLViewport{
                     .originX = placed->viewport.x,
                     .originY = placed->viewport.y,
                     .width = placed->viewport.width,
@@ -1951,6 +1970,8 @@ struct MetalPresentationState final :
      * the readback that reads a scanout. */
     std::mutex captureMutex;
     FrameCaptureCompletion captureDone;
+    /* From a capture's request (captureFile) to its written file. */
+    CaptureFileBook captureFiles;
     std::uint32_t captureSerial {};
     /* What the codes of the frame the capture in flight reads mean. */
     CaptureEncoding captureEncoding {};
@@ -2119,6 +2140,11 @@ void MetalPresentation::captureFrame(
     FrameCaptureCompletion done) noexcept
 {
     state_->captureFrame(geometry, drawable, std::move(admit), std::move(done));
+}
+
+void MetalPresentation::captureFile(CaptureGeometry geometry, DisplaySize drawable,
+    CaptureAdmission admit, CaptureCompletion done) noexcept {
+    state_->captureFile(geometry, drawable, std::move(admit), std::move(done));
 }
 
 DisplayStatistics MetalPresentation::statistics() const noexcept
