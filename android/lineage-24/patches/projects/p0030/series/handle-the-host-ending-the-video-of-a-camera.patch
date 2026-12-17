@@ -380,10 +380,10 @@ index cea72f2711ef850a568d7fc8830a4414dc430326..9627a5c5d186c88327be7bf600c5cb4d
    // result's metadata, and the trailing blob header.
    virtual status_t ProduceBlob(uint32_t /*camera_id*/,
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index 777627ff5de2e2e4babc72fdb6b02b83cb1facf7..cbda51f87ec894b523d4645b746432a658ab7122 100644
+index ca7a3d97422058fa710d31eb86c469a08fe9f4c1..b757cbe13599101b85e48eeb98b19abdbd4ac637 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -430,6 +430,15 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
+@@ -470,6 +470,15 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
      }
      pending_.clear();
    }
@@ -399,7 +399,7 @@ index 777627ff5de2e2e4babc72fdb6b02b83cb1facf7..cbda51f87ec894b523d4645b746432a6
    // The stills the device takes in this request are one capture. A JPEG made
    // here from a video frame is not one of them. The whole request has one
    // deadline.
-@@ -569,6 +578,49 @@ bool V4l2FrameSource::MetaOf(Camera* camera, uint64_t sequence, abi::Meta* meta)
+@@ -637,6 +646,49 @@ bool V4l2FrameSource::MetaOf(Camera* camera, uint64_t sequence, abi::Meta* meta)
    return camera->meta->Latest(meta);
  }
  
@@ -449,7 +449,7 @@ index 777627ff5de2e2e4babc72fdb6b02b83cb1facf7..cbda51f87ec894b523d4645b746432a6
  bool V4l2FrameSource::WaitFor(const SensorBuffer* buffer, V4l2Stream::Completion* completion,
                                const uint8_t** mapped, Pending* pending) {
    auto found = pending_.find(buffer);
-@@ -608,6 +660,7 @@ status_t V4l2FrameSource::ProduceFrame(uint32_t camera_id, nsecs_t /*timestamp*/
+@@ -676,6 +728,7 @@ status_t V4l2FrameSource::ProduceFrame(uint32_t camera_id, nsecs_t /*timestamp*/
      return BAD_VALUE;
    }
    if (completion.error) {
@@ -458,7 +458,7 @@ index 777627ff5de2e2e4babc72fdb6b02b83cb1facf7..cbda51f87ec894b523d4645b746432a6
    }
    if (camera->request_timestamp == 0) {
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-index be94cc58ad4cf269179c11203a4dfb4417544ee5..8f900a837db42ece7ede94f0aefeb12d23e42ae9 100644
+index f28e5b4b60ed314c50d66028576d0cb9708428be..a396edff80720893606851536c32915a5c1b839c 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 @@ -65,6 +65,12 @@ class V4l2FrameSource : public IFrameSource {
@@ -474,7 +474,7 @@ index be94cc58ad4cf269179c11203a4dfb4417544ee5..8f900a837db42ece7ede94f0aefeb12d
    status_t ProduceBlob(uint32_t camera_id, const SensorSettings& settings,
                         SensorBuffer* buffer, HalCameraMetadata* result_metadata,
                         const SensorCharacteristics& chars) override;
-@@ -140,6 +146,8 @@ class V4l2FrameSource : public IFrameSource {
+@@ -149,6 +155,8 @@ class V4l2FrameSource : public IFrameSource {
      nsecs_t boottime_offset = 0;
      // The sizes the camera serves, with how each is made.
      andarium::camera::StreamSizes sizes;
@@ -483,16 +483,16 @@ index be94cc58ad4cf269179c11203a4dfb4417544ee5..8f900a837db42ece7ede94f0aefeb12d
    };
  
    struct Pending {
-@@ -165,6 +173,8 @@ class V4l2FrameSource : public IFrameSource {
-                          SensorBuffer* buffer, HalCameraMetadata* result_metadata,
-                          const SensorCharacteristics& chars);
+@@ -176,6 +184,8 @@ class V4l2FrameSource : public IFrameSource {
    bool MetaOf(Camera* camera, uint64_t sequence, andarium::camera::abi::Meta* meta);
+   static bool HoldsVideo(const Camera& camera);
+   void HoldForExposure(Camera* camera, int64_t exposure_ns, int64_t sensitivity, uint64_t newest);
 +  void NoteFailedBuffer(Camera* camera, const v4l2cam::V4l2Stream& stream);
 +  void CloseVideoStreams(Camera* camera);
    static andarium::camera::Request RequestOf(const SensorSettings& settings);
  
    std::map<uint32_t, Camera> cameras_;
-@@ -176,6 +186,11 @@ class V4l2FrameSource : public IFrameSource {
+@@ -187,6 +197,11 @@ class V4l2FrameSource : public IFrameSource {
    uint64_t still_free_requests_begun_ = 0;
    // A flush or a close is under way (Interrupt); the sensor clears it as it takes the next request.
    std::atomic<bool> interrupted_{false};

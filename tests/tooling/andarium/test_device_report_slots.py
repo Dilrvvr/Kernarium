@@ -737,7 +737,8 @@ class SlotTests(Scratch):
             f"moved the store to {self.root / 'moved'}: 21 files before, 2 after", self.lines[0]
         )
         self.assertNotIn("whole store", self.lines[0])
-        self.assertNotIn("19", self.lines[0])
+        # 21 - 2 is not the number moved; the temporary directory's own name may hold any digits.
+        self.assertNotIn("19", self.lines[0].replace(str(self.root), ""))
 
     def test_no_report_name_is_ever_printed(self) -> None:
         names = invent("JetsamEvent", 25) + invent("Kernarium", 6)

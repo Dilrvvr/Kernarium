@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Daemon]
+Autolock=false
+LockOnResume=false
+LockGrace=0
+Timeout=0

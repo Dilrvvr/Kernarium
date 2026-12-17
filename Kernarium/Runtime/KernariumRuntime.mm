@@ -13,6 +13,7 @@
 #include "KernariumDisplayEdges.hpp"
 #include "KernariumEngine.hpp"
 #include "KernariumGpuHold.hpp"
+#include "KernariumGuestLanguage.hpp"
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
 #include "KernariumImageBoot.hpp"
@@ -1481,6 +1482,7 @@ void appendKernelCommandLine(
         uml::camera::layoutArgumentPrefix,
         uml::android::safeModePrefix,
         uml::android::displayEdgesPrefix,
+        uml::android::languagePrefix,
         /* The colour test launcher's alone: no application, and no release's
          * command line, turns the guest's wide colour on. */
         uml::android::wideColourPrefix};
@@ -1679,6 +1681,9 @@ struct GuestRequest final {
     /* The host's time zone an Android guest is given for the launch, empty for
      * none; a Linux guest ignores it. */
     std::string timeZone;
+    /* The language a new Android guest's Setup Wizard starts in, empty for
+     * none; a Linux guest ignores it. */
+    std::string language;
     /* The host features an Android guest is told, the known bits of the boot
      * request's android_host_features; a Linux guest ignores them. */
     std::uint32_t hostFeatures {};
@@ -2374,6 +2379,14 @@ private:
             std::fputs(
                 "Kernarium: the first boot starts in safe mode\n", stderr);
         }
+        /* The language the guest's Setup Wizard starts in, which the release's
+         * file cannot state: every boot of the run carries it but a recovery
+         * boot, and the guest's own check keeps it to a first start. */
+        if (auto language = uml::android::languageArgument(
+                request_.language,
+                androidBoot_.kind() == uml::android::RamdiskKind::recovery);
+            !language.empty())
+            arguments.push_back(std::move(language));
         /* The shape of the screen's edges this boot is told, which the
          * release's file cannot state: the run's first boot carries its
          * request's value, every restart the one the application holds then,
@@ -2691,6 +2704,8 @@ int runtimeRun(
                     "Kernarium: ignoring an invalid time zone name\n",
                     stderr);
         }
+        /* The language is read the same way and dropped the same way. */
+        std::string language = kernarium::language::requestedTag(*boot, stderr);
         const uint32_t width = boot->width;
         const uint32_t height = boot->height;
         const uint32_t dotsPerInch = boot->dots_per_inch;
@@ -2735,6 +2750,7 @@ int runtimeRun(
         std::uint32_t grantedRefreshRate = 60;
         request.adbPublicKey = std::move(adbPublicKey);
         request.timeZone = std::move(timeZone);
+        request.language = std::move(language);
         if (boot->struct_size >= bootSizeBeforeJit &&
             boot->session_record_path != nullptr) {
             const std::size_t length =

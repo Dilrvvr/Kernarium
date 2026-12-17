@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Starts a new guest in the host's language (kernarium_language.sh). The script
+# runs inside init's post-fs-data action, after init.rc has loaded the
+# persistent properties (a persistent property is written to disk only from then
+# on) and before the zygote starts, so the framework reads the language as it
+# starts. init waits for it, and kills it after the timeout.
+service kernarium_language /system_ext/bin/kernarium_language.sh
+    user root
+    group shell
+    oneshot
+    disabled
+    timeout_period 10
+
+on post-fs-data
+    exec_start kernarium_language
