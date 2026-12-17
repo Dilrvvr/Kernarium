@@ -167,12 +167,18 @@ the `License` fields of the package database, as SPDX identifiers the reviewed
 list in `licences.py` accepts, and only where the notice holds the evidence:
 an identifier whose text names no holder (MIT, the BSD licences, ISC and the
 like) needs a licence file of the package of its own, with a copyright statement
-that names a holder (a GNU licence text is none), any other identifier needs its
+that names a holder (a year alone and a GNU licence text name none; files of the
+same content count once), any other identifier needs its
 SPDX text in the notice, and each `WITH` exception needs its SPDX exception text
-or the licence file of the package that carries it. Every term of an `AND` needs
+or the licence file of the package that carries it, and stands only with the
+licences it is an exception of. Every term of an `AND` needs
 its evidence; of an `OR`, one. `metadata/reviewed-licences.tsv` holds the terms
 read from the notice of a package by a person, by package and notice digest,
-and outranks the declaration. A blank licence name means catalogue review is
+and outranks the declaration; a package with a row for another notice is pending
+again, and so is a held package (`HELD_PACKAGES`, whose licence the owner
+settles) without a row for this one. The pairs and `LicenseRef-` names the
+terms may use are the catalogue's, which the acknowledgements read
+(`scripts/deckarium-image-licence-names.tsv`). A blank licence name means catalogue review is
 pending and the row still names its original notice digest; the manifest lists
 the pending packages. In build output the three inventories are in `common/`
 with the same basenames. An accepted release has an empty pending licence list.

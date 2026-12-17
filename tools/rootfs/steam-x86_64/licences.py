@@ -78,11 +78,43 @@ OFL-1.1-no-RFN OpenVision RSA-MD Spencer-86 TU-Berlin-2.0 bzip2-1.0.6 lsof
 """.split())
 # Reviewed identifiers that a package's declaration does not settle by itself, so that an unreviewed package
 # that declares one stays pending: only a row of the reviewed table may name them.
-REVIEWED_ONLY_NAMES = frozenset({"WTFPL"})
-CANONICAL_EXCEPTIONS = frozenset("""
-Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
-GCC-exception-3.1 LLVM-exception Libtool-exception Linux-syscall-note PCRE2-exception Qt-GPL-exception-1.0
+REVIEWED_ONLY_NAMES = frozenset({
+    "AML-glslang", "BSD-3-Clause-LBNL", "BSD-4.3TAHOE", "MIT-Khronos-old", "MIT-Modern-Variant", "Python-2.0",
+    "WTFPL", "dtoa",
+})
+# The (licence, exception) pairs that a WITH clause may name: an exception stands only with the licences it
+# is an exception of. They are the pairs the acknowledgements reader names (the `exception` rows of
+# scripts/deckarium-image-licence-names.tsv), so that what acceptance takes is what the list can show.
+EXCEPTION_PAIRS = frozenset({
+    ("Apache-2.0", "LLVM-exception"),
+    ("GPL-2.0-only", "Classpath-exception-2.0"),
+    ("GPL-2.0-or-later", "Autoconf-exception-2.0"),
+    ("GPL-3.0-or-later", "Autoconf-exception-3.0"),
+    ("GPL-3.0-or-later", "Bison-exception-2.2"),
+    ("GPL-2.0-only", "Linux-syscall-note"),
+    ("GPL-2.0-or-later", "Linux-syscall-note"),
+    ("GPL-3.0-or-later", "GCC-exception-3.1"),
+    ("BSD-3-Clause", "PCRE2-exception"),
+    ("GPL-2.0-or-later", "Libtool-exception"),
+    ("LGPL-2.0-or-later", "Libtool-exception"),
+    ("GPL-3.0-only", "Qt-GPL-exception-1.0"),
+})
+CANONICAL_EXCEPTIONS = frozenset(exception for _, exception in EXCEPTION_PAIRS)
+# The `LicenseRef-` names a reviewed row may use: the ones the reader's catalogue names.
+LICENCE_REFERENCES = frozenset("""
+LicenseRef-AMSFonts-2.2 LicenseRef-Arch-licenses-collection LicenseRef-Arev-Fonts
+LicenseRef-BSD-5-clause-Peter-Wemm LicenseRef-KDE-Accepted-LGPL LicenseRef-MIT-SIPB LicenseRef-PublicDomain
+LicenseRef-Qt-Commercial LicenseRef-Sqlite LicenseRef-Tektronix-TekHVC LicenseRef-hidapi-orig
+LicenseRef-iana-etc-no-copyright LicenseRef-krb5-NRL-CCS LicenseRef-krb5-UMich-CITI
+LicenseRef-leancrypto-gpl3-unspecified LicenseRef-leancrypto-nordic-bsd2 LicenseRef-libdmtx-alternate
+LicenseRef-libglvnd LicenseRef-libjxl-PATENTS LicenseRef-soxr-examples-exception LicenseRef-sudo-redblack
+LicenseRef-tz LicenseRef-xkeyboard-config-Soos LicenseRef-xkeyboard-config-Zinoviev-variant
 """.split())
+# Packages whose licence only a row of the reviewed table may settle, whatever their notice declares: the
+# owner decides how each is offered. A package without such a row is pending.
+HELD_PACKAGES = frozenset({
+    "aom", "kdsoap-ws-discovery-client", "libfdk-aac", "libgcrypt", "ripgrep-all", "rav1e", "svt-av1",
+})
 # The text of an exception that a package installs among its own licence files, by a line that only that text
 # carries; the other exceptions are read from the SPDX exception text of the notice.
 EXCEPTION_TEXTS = {
@@ -110,6 +142,7 @@ DEBIAN_EXCEPTIONS = frozenset("""
 Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
 LLVM-exception Linux-syscall-note
 """.split())
+DEBIAN_EXCEPTION_PAIRS = frozenset(pair for pair in EXCEPTION_PAIRS if pair[1] in DEBIAN_EXCEPTIONS)
 # Identifiers whose reviewed text is a template that names no holder: the licence stands on the notice of the
 # package's own licence file, which has to carry a copyright statement. The standard text of the others
 # (the GNU licences, the Mozilla licences, Apache-2.0, CC0-1.0 ...) is complete as the licences package ships it.
@@ -126,7 +159,17 @@ HPND-export-US-acknowledgement HPND-export-US-modify HPND-sell-MIT-disclaimer-xs
 OFL-1.1-no-RFN OpenVision RSA-MD Spencer-86 TU-Berlin-2.0 bzip2-1.0.6 lsof
 """.split())
 COPYRIGHT_MARK = re.compile(r"copyright|\(c\)|\u00a9", re.IGNORECASE)
-COPYRIGHT_YEAR = re.compile(r"(?:19|20)\d\d\b")
+# A year, years of a range or a list: "2001", "2001-2005", "2001, 2003".
+COPYRIGHT_YEARS = re.compile(r"(?:19|20)\d\d\b(?:\s*[-\u2013,]\s*(?:(?:19|20)\d\d|\d\d)\b)*")
+# What may follow the years without naming anyone.
+COPYRIGHT_NO_HOLDER = re.compile(r"(?:all\s+rights?\b|rights?\s+reserved)", re.IGNORECASE)
+# A placeholder where a holder goes: "<owner>", "[name of copyright owner]", "<copyright holders>".
+COPYRIGHT_PLACEHOLDER = re.compile(
+    r"[<\[({]\s*(?:the\s+)?(?:copyright\s+)?(?:owners?|holders?|names?|authors?|your|year|yyyy|company|organi[sz]ation)\b",
+    re.IGNORECASE)
+# The text of a licence that follows the years of a statement on the next line is no holder.
+COPYRIGHT_LICENCE_TEXT = re.compile(
+    r"(?:permission|redistribut|licen[cs]|this\b|the\s+software|all\b|rights?\b|terms\b|without\b)", re.IGNORECASE)
 # What follows the word in a licence template: "the above copyright notice", "COPYRIGHT HOLDERS".
 COPYRIGHT_TEMPLATE = re.compile(r"(?:notice|holders?|owners?|statement|laws?|licen[cs]es?|act)\b", re.IGNORECASE)
 # The text of a GNU licence names the Free Software Foundation, the holder of the text and not of the package.
@@ -274,20 +317,25 @@ def write_packages(root: Path, output: Path) -> None:
 
 
 def canonical_expression(value: str, names: frozenset[str] = CANONICAL_NAMES,
-                         exceptions: frozenset[str] = CANONICAL_EXCEPTIONS, *, references: bool = False) -> str:
+                         exceptions: frozenset[tuple[str, str]] = EXCEPTION_PAIRS, *,
+                         references: bool = False) -> str:
+    """The expression in its canonical spelling, or "" when a term is not a reviewed one: a name of `names`
+    (and with `references`, a `LicenseRef-` name of the catalogue), joined by AND and OR, grouped, and
+    followed by WITH only for a (licence, exception) pair of `exceptions`."""
     tokens = re.findall(r"[()]|[^\s()]+", value)
     result = []
     depth = 0
     state = "term"
+    licence = ""
     for token in tokens:
         operator = token.upper()
         if state == "term" and token == "(":
             depth += 1
-        elif state == "term" and (token in names or (references and LICENCE_REF.fullmatch(token))):
-            state = "after-name"
+        elif state == "term" and (token in names or (references and token in LICENCE_REFERENCES)):
+            state, licence = "after-name", token
         elif state == "after-name" and operator == "WITH":
             state, token = "exception", operator
-        elif state == "exception" and token in exceptions:
+        elif state == "exception" and (licence, token) in exceptions:
             state = "after-term"
         elif state in ("after-name", "after-term") and token == ")" and depth:
             state, depth = "after-term", depth - 1
@@ -328,18 +376,31 @@ def notice_pieces(text: str) -> list[tuple[str, str, str]]:
 
 
 def has_copyright_statement(text: str) -> bool:
-    """Whether the text states a holder's copyright: the word, the symbol or the sign, then a year or a name.
+    """Whether the text states a holder's copyright: the word, the symbol or the sign, then a holder, which
+    may follow years on the same line, and which a year alone is not.
 
     The wording of a licence template names no holder ("the above copyright notice", "COPYRIGHT HOLDERS",
-    "Copyright [yyyy] [name of copyright owner]", "(c) Neither the name of"), and `(c)` alone needs a year.
+    "Copyright [yyyy] [name of copyright owner]", "(c) Neither the name of", "Copyright 2020 All rights
+    reserved"), and `(c)` alone needs a year and a holder. The holder follows the years on the line, or
+    stands on the line after them.
     """
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
         for mark in COPYRIGHT_MARK.finditer(line):
             rest = re.sub(r"^[\s,:]*(?:\(c\)|\u00a9)?[\s,:]*(?:by\b[\s,:]*)?", "", line[mark.end():],
                           flags=re.IGNORECASE)
-            if COPYRIGHT_YEAR.match(rest):
-                return True
-            if (mark.group() != "(c)" and re.match(r"[A-Z][a-z]", rest)
+            years = COPYRIGHT_YEARS.match(rest)
+            if years:
+                holder = re.sub(r"^[\s,.:;\-\u2013]*(?:by\b[\s,:]*)?", "", rest[years.end():],
+                                flags=re.IGNORECASE)
+                # The holder may stand alone on the line that follows the years, as BSD notices set it.
+                following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+                if not holder.strip() and following and not COPYRIGHT_LICENCE_TEXT.match(following):
+                    holder = following
+                if (re.match(r"[<(]?[^\W\d_]", holder) and not COPYRIGHT_NO_HOLDER.match(holder)
+                        and not COPYRIGHT_TEMPLATE.match(holder) and not COPYRIGHT_PLACEHOLDER.match(holder)):
+                    return True
+            elif (mark.group() != "(c)" and re.match(r"[A-Z][a-z]", rest)
                     and not COPYRIGHT_TEMPLATE.match(rest)):
                 return True
     return False
@@ -433,8 +494,9 @@ def declared_evidence(data: bytes) -> tuple[str, list[str]]:
     files = [body for kind, _, body in pieces if kind == "file"]
     exceptions = {label for kind, label, _ in pieces if kind == "exception"}
     exceptions |= {name for name, marker in EXCEPTION_TEXTS.items() if any(marker.search(body) for body in files)}
-    attributing = sum(1 for body in files
-                      if has_copyright_statement(body) and not GNU_LICENCE_TEXT.search(body[:400]))
+    # Files of the same content are one piece of evidence, however many names the package gives them.
+    attributing = len({" ".join(body.split()).casefold() for body in files
+                       if has_copyright_statement(body) and not GNU_LICENCE_TEXT.search(body[:400])})
     try:
         ways = [[]]
         for name in names:
@@ -486,7 +548,7 @@ def licence_names(data: bytes) -> str:
     if not format_field or not DEP5.fullmatch(format_field[1]):
         return ""
     declared = re.findall(r"^License:[ \t]*([^\n]*)$", text, re.M)
-    names = {canonical_expression(value, DEBIAN_NAMES, DEBIAN_EXCEPTIONS) for value in declared}
+    names = {canonical_expression(value, DEBIAN_NAMES, DEBIAN_EXCEPTION_PAIRS) for value in declared}
     return "; ".join(sorted(names)) if "" not in names else ""
 
 
@@ -633,6 +695,22 @@ def reviewed_licences(path: Path | None = None) -> dict[tuple[str, str], str]:
     return rows
 
 
+def package_terms(reviewed: dict[tuple[str, str], str], name: str, data: bytes) -> str:
+    """The licence terms of a package's notice, the one reading that the inventory and its verification share.
+
+    The row of the reviewed table for this package and this notice is the terms. Without one, a package of
+    HELD_PACKAGES has none (only a reviewed row settles it), and neither does a package that has a reviewed row
+    for another notice: its notice changed and is read again by a person. Any other package has what its
+    notice declares, when the notice carries the evidence (see declared_evidence), else none.
+    """
+    row = reviewed.get((name, digest(data)))
+    if row:
+        return row
+    if name in HELD_PACKAGES or any(package == name for package, _ in reviewed):
+        return ""
+    return licence_names(data)
+
+
 def inventory(root: Path, packages_path: Path,
               reviewed: dict[tuple[str, str], str] | None = None) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
     packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
@@ -652,7 +730,7 @@ def inventory(root: Path, packages_path: Path,
 
     for package in sorted(database, key=lambda item: (item.name, item.version, item.architecture)):
         data = package_notice(root, package)
-        terms = reviewed.get((package.name, digest(data))) or licence_names(data)
+        terms = package_terms(reviewed, package.name, data)
         append(package.name, package.version, package.architecture, terms, data)
     for row in direct_rows(root):
         append(*row)
@@ -722,9 +800,8 @@ def verify_inventory(packages: Path, licences: Path, archive: Path,
                 data = stream.read()
             if not data.strip() or digest(data) != member.name:
                 raise ValueError("copyright archive has an invalid notice")
-            read = licence_names(data)
             for name, terms in needed.pop(member.name):
-                if terms and terms != (reviewed.get((name, member.name)) or read):
+                if terms and terms != package_terms(reviewed, name, data):
                     raise ValueError("package licence terms differ from the notice")
     if needed:
         raise ValueError("copyright archive is missing a notice")
