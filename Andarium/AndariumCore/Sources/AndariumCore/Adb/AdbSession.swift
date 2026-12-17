@@ -22,8 +22,12 @@ public final class AdbWatchdog: @unchecked Sendable {
     private var armed = false
     private var cause = Cause.none
     private var stopped = false
+    private var looks = 0
 
-    /// `tick` is the real time between looks at the limits.
+    /// `tick` is the real time between looks at the limits, while a phase with
+    /// a limit is armed. Unarmed, the thread sleeps until `arm`, `attach`,
+    /// `cancel` or `stop` wakes it: a stream that stays open for the whole run
+    /// (Android's configuration events) never arms it.
     public init(clock: GuestRunClock, tick: TimeInterval = 0.25) {
         self.clock = clock
         self.tick = tick
@@ -35,6 +39,12 @@ public final class AdbWatchdog: @unchecked Sendable {
 
     public var currentCause: Cause {
         condition.withLock { cause }
+    }
+
+    /// How often the thread has looked at the limits, for tests that bound
+    /// its wake-ups.
+    var timesLooked: Int {
+        condition.withLock { looks }
     }
 
     /// Throws what ended the operation: `AdbError.cancelled` or `.timedOut`.
@@ -54,6 +64,7 @@ public final class AdbWatchdog: @unchecked Sendable {
     public func attach(_ transport: any AdbTransport) {
         let ended = condition.withLock { () -> Bool in
             self.transport = transport
+            condition.broadcast()
             return cause != .none
         }
         if ended { transport.shutdown() }
@@ -67,6 +78,7 @@ public final class AdbWatchdog: @unchecked Sendable {
             overallDeadline = overall.map { clock.now + $0 }
             lastActivity = clock.now
             armed = true
+            condition.broadcast()
         }
     }
 
@@ -110,6 +122,8 @@ public final class AdbWatchdog: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         while !stopped {
+            looks += 1
+            var limited = false
             if armed, cause == .none {
                 let now = clock.now
                 let idle = idleLimit.map { now - lastActivity >= $0 } ?? false
@@ -121,9 +135,16 @@ public final class AdbWatchdog: @unchecked Sendable {
                     condition.unlock()
                     target?.shutdown()
                     condition.lock()
+                    // A `stop` while the lock was open had no one to wake.
+                    continue
                 }
+                limited = idleLimit != nil || overallDeadline != nil
             }
-            _ = condition.wait(until: Date(timeIntervalSinceNow: tick))
+            if limited {
+                _ = condition.wait(until: Date(timeIntervalSinceNow: tick))
+            } else {
+                condition.wait()
+            }
         }
     }
 }

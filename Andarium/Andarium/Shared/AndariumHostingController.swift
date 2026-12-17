@@ -82,6 +82,11 @@ final class AndariumHostingController<Content: View>: GuestHostingController<Con
         foldReader.attach(to: view)
         screenReader.probeDidLayout = { [weak self] in self?.updateFold() }
         screenReader.attach(to: view)
+        // The views over Android's picture keep their turn while a finger is on one of them.
+        view.addGestureRecognizer(
+            OwnTouchRecognizer(
+                began: { [model] in model.ownTouchBegan() }, ended: { [model] in model.ownTouchEnded() },
+                lost: { [model] in model.ownTouchesLost() }))
     }
 
     /// Reads the folding display again and hands it to the model, which the

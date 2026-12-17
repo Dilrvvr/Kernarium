@@ -24,6 +24,7 @@ struct CameraNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
+        .turnedSlot(.camera)
     }
 
     private var identifier: String {

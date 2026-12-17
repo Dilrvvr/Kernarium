@@ -136,6 +136,118 @@ struct AdbWatchdogTests {
         watchdog.attach(transport)
         #expect(transport.shutdowns == 1)
     }
+
+    // The thread blocks while nothing limits the connection: a stream that
+    // stays open for a whole run arms nothing, and a tick of 0.01 s would show
+    // as a hundred looks a second.
+
+    @Test func anUnarmedWatchdogDoesNotWake() {
+        let watchdog = AdbWatchdog(clock: GuestRunClock(), tick: 0.01)
+        defer { watchdog.stop() }
+        watchdog.attach(CountingTransport())
+        Thread.sleep(forTimeInterval: 0.1)
+        let settled = watchdog.timesLooked
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(watchdog.timesLooked == settled)
+        #expect(settled <= 3)
+    }
+
+    @Test func aDisarmedWatchdogGoesBackToSleep() {
+        let watchdog = AdbWatchdog(clock: GuestRunClock(), tick: 0.01)
+        defer { watchdog.stop() }
+        watchdog.arm(idle: .seconds(60), overall: .seconds(600))
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(watchdog.timesLooked > 3)
+        watchdog.disarm()
+        Thread.sleep(forTimeInterval: 0.1)
+        let settled = watchdog.timesLooked
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(watchdog.timesLooked == settled)
+    }
+
+    @Test func aWatchdogThatEndedTheConnectionGoesBackToSleep() {
+        let source = ManualSource()
+        let watchdog = AdbWatchdog(clock: GuestRunClock(source: { source.now }), tick: 0.01)
+        defer { watchdog.stop() }
+        watchdog.attach(CountingTransport())
+        watchdog.arm(idle: .seconds(60))
+        source.advance(.seconds(61))
+        #expect(eventually { watchdog.currentCause == .timedOut })
+        Thread.sleep(forTimeInterval: 0.1)
+        let settled = watchdog.timesLooked
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(watchdog.timesLooked == settled)
+    }
+
+    @Test func aPhaseWithoutLimitsDoesNotTick() {
+        let watchdog = AdbWatchdog(clock: GuestRunClock(), tick: 0.01)
+        defer { watchdog.stop() }
+        watchdog.arm(idle: nil)
+        Thread.sleep(forTimeInterval: 0.1)
+        let settled = watchdog.timesLooked
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(watchdog.timesLooked == settled)
+    }
+
+    @Test func aWatchdogArmedAfterItSleptStillEndsTheConnection() {
+        let source = ManualSource()
+        let clock = GuestRunClock(source: { source.now })
+        let watchdog = AdbWatchdog(clock: clock, tick: 0.01)
+        defer { watchdog.stop() }
+        let transport = CountingTransport()
+        watchdog.attach(transport)
+        Thread.sleep(forTimeInterval: 0.1)
+        watchdog.arm(idle: .seconds(60))
+        source.advance(.seconds(61))
+        #expect(eventually { watchdog.currentCause == .timedOut })
+        #expect(eventually { transport.shutdowns >= 1 })
+    }
+
+    @Test func aWatchdogThatSleptAndIsArmedWithAnOverallLimitStillEndsTheConnection() {
+        let source = ManualSource()
+        let clock = GuestRunClock(source: { source.now })
+        let watchdog = AdbWatchdog(clock: clock, tick: 0.01)
+        defer { watchdog.stop() }
+        Thread.sleep(forTimeInterval: 0.1)
+        watchdog.arm(idle: nil, overall: .seconds(30))
+        source.advance(.seconds(31))
+        #expect(eventually { watchdog.currentCause == .timedOut })
+    }
+
+    @Test func stoppingEndsTheThreadOfAWatchdogThatSleeps() {
+        weak var gone: AdbWatchdog?
+        do {
+            let watchdog = AdbWatchdog(clock: GuestRunClock(), tick: 0.01)
+            gone = watchdog
+            Thread.sleep(forTimeInterval: 0.1)
+            watchdog.stop()
+        }
+        // The thread holds the watchdog until it leaves its loop.
+        #expect(eventually { gone == nil })
+    }
+
+    @Test func stoppingWhileTheTimedOutConnectionShutsDownEndsTheThread() {
+        final class StoppingTransport: AdbTransport, @unchecked Sendable {
+            nonisolated(unsafe) var watchdog: AdbWatchdog?
+            func readExactly(_ count: Int) throws -> Data { throw AdbError.guestGone }
+            func writeAll(_ data: Data) throws {}
+            func shutdown() { watchdog?.stop() }
+        }
+        let source = ManualSource()
+        let transport = StoppingTransport()
+        weak var gone: AdbWatchdog?
+        do {
+            let watchdog = AdbWatchdog(clock: GuestRunClock(source: { source.now }), tick: 0.01)
+            gone = watchdog
+            transport.watchdog = watchdog
+            watchdog.attach(transport)
+            watchdog.arm(idle: .seconds(1))
+            source.advance(.seconds(2))
+            #expect(eventually { watchdog.currentCause == .timedOut })
+        }
+        transport.watchdog = nil
+        #expect(eventually { gone == nil })
+    }
 }
 
 @Suite(.timeLimit(.minutes(1)))
@@ -299,6 +411,34 @@ struct AdbSessionTests {
                 return try stream.read()
             }
         }
+    }
+
+    @Test func aStreamThatNeverArmsTheWatchdogLeavesItsThreadAsleep() {
+        final class Looks: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Int?
+            var moved: Int? { lock.withLock { value } }
+            func set(_ looks: Int) { lock.withLock { value = looks } }
+        }
+        let adbd = FakeAdbd(services: ["silent:": { stream in _ = try stream.receive() }])
+        defer { adbd.shutdown() }
+        let operation = session(ScriptedConnector { adbd.client })
+        let looks = Looks()
+        let sampler = Thread {
+            Thread.sleep(forTimeInterval: 0.15)
+            let early = operation.watchdog.timesLooked
+            Thread.sleep(forTimeInterval: 0.3)
+            looks.set(operation.watchdog.timesLooked - early)
+            operation.cancel()
+        }
+        sampler.start()
+        #expect(throws: AdbError.cancelled) {
+            try operation.run { connection in
+                let stream = try connection.open("silent:")
+                return try stream.read()
+            }
+        }
+        #expect(looks.moved == 0)
     }
 
     @Test func cancellingDuringTheConnectRetryEndsIt() {

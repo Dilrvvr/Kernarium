@@ -173,6 +173,8 @@ struct RootView: View {
         }
         // Toggles take the jade accent too, not the system green.
         .tint(Color.accentColor)
+        // The views over Android's picture turn with it (`TurnedLayer`).
+        .environment(\.androidTurn, model.androidTurn)
         .animation(.easeInOut(duration: 0.4), value: model.phase)
         // The key bar follows VoiceOver and the run (`AppModel+KeyBar.swift`).
         .task { model.followVoiceOver() }

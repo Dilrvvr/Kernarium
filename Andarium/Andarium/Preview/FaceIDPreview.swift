@@ -11,8 +11,8 @@ import UIKit
 /// Android, and the check answers from a script unless `-systemFaceID YES`
 /// asks iOS itself. `-biometry touchID` draws a device with Touch ID,
 /// `-faceIDKeyboard YES` and `-faceIDController YES` connect one,
-/// `-faceIDTurn left|right` holds an iPhone sideways, `-faceIDLandscape YES`
-/// an iPad, and `-faceIDRoot NO` leaves the root switch out. Every other
+/// `-androidTurn left|right|down` holds an iPhone sideways (`AndroidTurnPreview`),
+/// `-faceIDLandscape YES` an iPad, and `-faceIDRoot NO` leaves the root switch out. Every other
 /// screen is what it was without the feature.
 @MainActor
 enum FaceIDPreview {
@@ -42,12 +42,6 @@ enum FaceIDPreview {
         model.faceID.biometry = defaults.string(forKey: "biometry") == "touchID" ? .touchID : .faceID
         model.faceID.keyboard = defaults.bool(forKey: "faceIDKeyboard")
         model.faceID.controller = defaults.bool(forKey: "faceIDController")
-        model.faceID.turn =
-            switch defaults.string(forKey: "faceIDTurn") {
-            case "left": .left
-            case "right": .right
-            default: .upright
-            }
         if !defaults.bool(forKey: "systemFaceID") {
             model.faceIDChecker = ScriptedFaceIDCheck(
                 results: (defaults.string(forKey: "faceIDResults") ?? "")
@@ -130,7 +124,7 @@ enum FaceIDPreview {
             case "lock", "changed", "cancelled-lock": .lock
             case "pin": .pin
             case "setup", "setup-done": .setup
-            default: model.faceID.turn == .upright ? .app : .game
+            default: AndroidTurnPreview.turn == nil ? .app : .game
             }
         let kind: FaceIDRequest.Kind = androidScreen == .setup ? .setup : .scan
         if screen == "session-faceid-setup" { model.faceID.added = false }
@@ -390,7 +384,7 @@ private struct FaceIDMockGame: View {
                     .frame(width: 420)
             }
             .frame(width: geo.size.height, height: geo.size.width)
-            .rotationEffect(model.faceID.turn.angle)
+            .rotationEffect(model.androidTurn.angle)
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
     }
