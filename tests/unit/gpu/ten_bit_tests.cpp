@@ -135,6 +135,18 @@ void checkRule(const Fixture& fixture)
         require(code == 0 || tenbit::toSixteen(code) > tenbit::toSixteen(code - 1));
     }
     require(tenbit::toSixteen(0) == 0 && tenbit::toSixteen(1023) == 65535);
+    /* fromSixteen reads any 16-bit sample, not only the ones toSixteen forms:
+     * the 10-bit code nearest to sample * 1023 / 65535, found here by
+     * comparing the distances of its two neighbours in whole numbers (there
+     * is no tie: 65535 is odd). */
+    for (std::uint32_t sample = 0; sample < 65536; ++sample) {
+        const std::uint32_t below = sample * 1023U / 65535U;
+        const std::uint64_t scaled = static_cast<std::uint64_t>(sample) * 1023U;
+        const std::uint64_t downward = scaled - static_cast<std::uint64_t>(below) * 65535U;
+        const std::uint64_t upward = static_cast<std::uint64_t>(below + 1U) * 65535U - scaled;
+        require(downward != upward);
+        require(tenbit::fromSixteen(sample) == (downward < upward ? below : below + 1U));
+    }
     require(tenbit::toEight(0) == 0 && tenbit::toEight(1023) == 255);
     /* Every 8-bit code is the nearest to at least three 10-bit codes, and
      * the rule is monotonic. */
@@ -513,30 +525,11 @@ void checkRefusals()
 
 } // namespace
 
-/* Red and blue exchanged and nothing else, twice is the word itself, for every
- * code of each channel and every alpha. */
-void checkRedAndBlueSwap() {
-    for (std::uint32_t code = 0; code <= tenbit::maximumCode; ++code) {
-        for (std::uint32_t alpha = 0; alpha < 4; ++alpha) {
-            const std::uint32_t alphaBits = alpha << 30U;
-            const auto word =
-                tenbit::pack(code, (code * 7U) & 0x3ffU, (code * 13U + 5U) & 0x3ffU, alphaBits);
-            const auto swapped = tenbit::swapRedAndBlue(word);
-            require(tenbit::red(swapped) == tenbit::blue(word));
-            require(tenbit::blue(swapped) == tenbit::red(word));
-            require(tenbit::green(swapped) == tenbit::green(word));
-            require((swapped & 0xc0000000U) == alphaBits);
-            require(tenbit::swapRedAndBlue(swapped) == word);
-        }
-    }
-}
-
 int main(int argc, char** argv)
 {
     require(argc == 2);
     const auto fixture = readFixture(argv[1]);
     checkRule(fixture);
-    checkRedAndBlueSwap();
     checkWords(fixture);
     /* The table of the 10-bit codes is made by the first 10-bit colour that
      * is mapped, not by 8-bit frames in either gamut. */

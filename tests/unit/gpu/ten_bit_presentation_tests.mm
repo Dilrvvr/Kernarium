@@ -973,32 +973,15 @@ struct Captured {
                         : tenbit::blue(word);
 }
 
-/* The file written for `frame` under its own encoding, decoded from its bytes:
- * 16 bits a channel, and every sample the scaled code of the frame's word at
- * that pixel. */
-void requireSixteenBitFileOf(
-    const CaptureFrame& frame, CaptureGeometry geometry, const char* path) {
-    require(frame.encoding.bitDepth == 10, "a ten-bit capture's encoding is not ten bits");
-    const auto written = uml::gpu::encodeCapture(frame.image(), frame.encoding, geometry);
-    require(
-        written.status == CaptureStatus::captured, "the PNG of a ten-bit frame was not written");
-    const auto raw = uml::testing::decodeRawPng(written.png);
-    require(raw.error == nullptr, raw.error != nullptr ? raw.error : "");
-    require(raw.depth == 16 && raw.width == frame.width && raw.height == frame.height,
-        "the PNG of a ten-bit frame is not 16 bits at the frame's size");
-    std::uint32_t wrong = 0;
-    for (std::uint32_t y = 0; y < frame.height; ++y) {
-        for (std::uint32_t x = 0; x < frame.width; ++x) {
-            for (unsigned channel = 0; channel < 3; ++channel) {
-                if (raw.sample(x, y, channel) != sixteenOf(codeOf(frame, x, y, channel)))
-                    ++wrong;
-            }
-        }
-    }
-    std::printf("ten-bit-presentation: PNG of %s: %u of %u samples differ from the scaled "
-                "codes\n",
-        path, wrong, frame.width * frame.height * 3U);
-    require(wrong == 0, "a 16-bit sample is not the frame's scaled code");
+/* The red, green and blue values at x, y of a capture of either depth: the
+ * 10-bit codes of a frame of words, the bytes of an 8-bit BGRA frame. */
+[[nodiscard]] std::array<std::uint32_t, 3> pixelOf(
+    const CaptureFrame& frame, std::uint32_t x, std::uint32_t y) {
+    if (uml::gpu::frameDepthOf(frame.format) == FrameDepth::ten)
+        return {codeOf(frame, x, y, 0), codeOf(frame, x, y, 1), codeOf(frame, x, y, 2)};
+    require(frame.format == protocol::GpuFormat::b8g8r8a8Unorm, "an 8-bit capture is not BGRA");
+    const std::uint8_t* bytes = &frame.pixels[y * frame.rowBytes + 4U * x];
+    return {bytes[2], bytes[1], bytes[0]};
 }
 
 /* The four ramps in a frame of words: every code of every ramp is the one it
@@ -1048,39 +1031,151 @@ void requireSixteenBitRamps(const CaptureFrame& frame, CaptureGeometry geometry,
     require(kept == levels, "the 16-bit file lost a level of a ramp");
 }
 
-/* A scanout capture keeps the guest's words, and the presented one, as large
- * as the frame, keeps the same codes, in the same order of channels; the file
- * of each is 16 bits with every code of every ramp. */
-void capturesKeepTenBits(id<MTLDevice> device) {
-    for (const bool cpu : {false, true}) {
+/* The words of Metal's BGR10A2Unorm texture (red in bits 20-29, blue in 0-9)
+ * that show the same colours as the private words (red in 0-9, blue in
+ * 20-29): red and blue exchanged, green and alpha where they are. */
+[[nodiscard]] Words bgrWords(const Words& words) {
+    Words swapped(words.size());
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const std::uint32_t word = words[i];
+        swapped[i] = (word & 0xc00ffc00U) | ((word >> 20U) & 0x3ffU) | ((word & 0x3ffU) << 20U);
+    }
+    return swapped;
+}
+
+/* A scanout capture keeps the guest's words, whatever holds them (a CPU frame,
+ * an RGB10A2 or a BGR10A2 texture, which is read in the private order of
+ * channels), and the file of it is 16 bits with every code of every ramp. */
+void scanoutCapturesKeepTenBits(id<MTLDevice> device) {
+    struct Source {
+        const char* name;
+        bool cpu;
+        MTLPixelFormat format;
+    };
+    const std::array<Source, 3> sources{{
+        {"CPU frame", true, MTLPixelFormatInvalid},
+        {"RGB10A2 texture", false, MTLPixelFormatRGB10A2Unorm},
+        {"BGR10A2 texture", false, MTLPixelFormatBGR10A2Unorm},
+    }};
+    for (const auto& source : sources) {
         MetalPresentation presentation(levels, ramps);
-        const char* source = cpu ? "CPU frame" : "texture";
-        if (cpu) {
+        if (source.cpu) {
             writeCpuRamps(presentation, rampWords(),
                 privateFormat(protocol::gpuFormatUmlR10G10B10A2));
         } else {
             /* The scanout names the texture by pointer: this keeps it. */
-            const auto texture =
-                tenBitTexture(device, rampWords(), MTLPixelFormatRGB10A2Unorm);
+            const auto texture = tenBitTexture(device,
+                source.format == MTLPixelFormatBGR10A2Unorm ? bgrWords(rampWords()) : rampWords(),
+                source.format);
             auto scanout = uml::gpu::testing::wholeScanout(texture, levels, ramps);
             require(presentation.present(scanout) != PresentOutcome::unsupported,
                 "a 10-bit texture was refused");
         }
-        for (const auto geometry : {CaptureGeometry::scanout, CaptureGeometry::presented}) {
-            const bool scanout = geometry == CaptureGeometry::scanout;
-            auto taken = capture(presentation, geometry, {levels, ramps});
-            require(taken.status == CaptureStatus::captured, "a capture of a 10-bit frame failed");
-            char path[96];
-            std::snprintf(
-                path, sizeof(path), "%s capture, %s", scanout ? "scanout" : "presented", source);
-            requireRampWords(taken.frame, path);
-            require(taken.frame.encoding.bitDepth == 10 &&
-                    taken.frame.encoding.primaries == uml::gpu::CapturePrimaries::srgb,
-                "a capture of a 10-bit sRGB frame is not a ten-bit sRGB encoding");
-            requireSixteenBitRamps(taken.frame, geometry, path);
-        }
+        auto taken = capture(presentation, CaptureGeometry::scanout);
+        require(taken.status == CaptureStatus::captured, "a capture of a 10-bit frame failed");
+        char path[96];
+        std::snprintf(path, sizeof(path), "scanout capture, %s", source.name);
+        requireRampWords(taken.frame, path);
+        require(taken.frame.encoding.bitDepth == 10 &&
+                taken.frame.encoding.primaries == uml::gpu::CapturePrimaries::srgb,
+            "a capture of a 10-bit sRGB frame is not a ten-bit sRGB encoding");
+        requireSixteenBitRamps(taken.frame, CaptureGeometry::scanout, path);
         presentation.shutdown();
     }
+}
+
+/* A presented capture is the view's picture at 8 bits: a frame of ten bits is
+ * rounded once, as the glass of 8 bits shows it (at the frame's own size, one
+ * rule for each channel), whatever holds the frame, and so is the file. */
+void presentedCapturesRoundOnce(id<MTLDevice> device) {
+    struct Source {
+        const char* name;
+        bool cpu;
+        bool array;
+    };
+    const std::array<Source, 3> sources{{
+        {"CPU frame", true, false},
+        {"texture", false, false},
+        /* What Zink asks KosmicKrisp for when a GL texture might gain layers. */
+        {"one-layer array texture", false, true},
+    }};
+    for (const auto& source : sources) {
+        MetalPresentation presentation(levels, ramps);
+        if (source.cpu) {
+            writeCpuRamps(
+                presentation, rampWords(), privateFormat(protocol::gpuFormatUmlR10G10B10A2));
+        } else {
+            const auto texture =
+                tenBitTexture(device, rampWords(), MTLPixelFormatRGB10A2Unorm, source.array);
+            auto scanout = uml::gpu::testing::wholeScanout(texture, levels, ramps);
+            require(presentation.present(scanout) != PresentOutcome::unsupported,
+                "a 10-bit texture was refused");
+        }
+        auto taken = capture(presentation, CaptureGeometry::presented, {levels, ramps});
+        require(taken.status == CaptureStatus::captured,
+            "a presented capture of a 10-bit frame failed");
+        require(uml::gpu::frameDepthOf(taken.frame.format) == FrameDepth::eight &&
+                taken.frame.encoding.bitDepth == 8 && taken.frame.width == levels &&
+                taken.frame.height == ramps,
+            "a presented capture is not 8 bits at the drawable's size");
+        char path[96];
+        std::snprintf(path, sizeof(path), "presented capture, %s", source.name);
+        requireRoundedRamps(taken.frame.pixels, path);
+        const auto written = uml::gpu::encodeCapture(
+            taken.frame.image(), taken.frame.encoding, CaptureGeometry::presented);
+        require(written.status == CaptureStatus::captured, "the PNG was not written");
+        const auto raw = uml::testing::decodeRawPng(written.png);
+        require(
+            raw.error == nullptr && raw.depth == 8, "the PNG of a presented capture is not 8 bits");
+        requireRoundedRamps(decodePng(written.png), "PNG, presented of ten bits");
+        presentation.shutdown();
+    }
+}
+
+/* A capture the gate refuses, and one asked for a drawable that is none, do
+ * no GPU work: nothing is allocated on the device and no pass is built, for a
+ * frame of ten bits as for any other. */
+void refusedCapturesDoNoGpuWork(id<MTLDevice> device) {
+    MetalPresentation presentation(levels, ramps);
+    const auto texture = tenBitTexture(device, rampWords(), MTLPixelFormatRGB10A2Unorm);
+    auto scanout = uml::gpu::testing::wholeScanout(texture, levels, ramps);
+    require(presentation.present(scanout) != PresentOutcome::unsupported,
+        "a 10-bit texture was refused");
+    const auto passes = presentation.statistics().tenBitPassBuilds;
+    const auto allocated = static_cast<std::uint64_t>(device.currentAllocatedSize);
+
+    std::atomic_int asked{0};
+    const auto held = [&asked]() -> std::shared_ptr<void> {
+        asked.fetch_add(1);
+        return nullptr;
+    };
+    for (const auto geometry : {CaptureGeometry::scanout, CaptureGeometry::presented}) {
+        auto done = std::make_shared<std::atomic_bool>(false);
+        auto result = std::make_shared<Captured>();
+        presentation.captureFrame(geometry, {levels, ramps}, held,
+            [done, result](CaptureStatus status, CaptureFrame frame) {
+                result->status = status;
+                result->frame = std::move(frame);
+                done->store(true, std::memory_order_release);
+            });
+        require(uml::testing::waitUntil([&] { return done->load(std::memory_order_acquire); },
+                    std::chrono::seconds(30), std::chrono::milliseconds(2)),
+            "a held capture never completed");
+        require(result->status == CaptureStatus::gpuHeld, "a held capture was not refused");
+        require(result->frame.pixels.empty(), "a refused capture holds pixels");
+    }
+    require(asked.load() == 2, "a held capture did not ask the gate");
+    for (const uml::gpu::DisplaySize size : {uml::gpu::DisplaySize{0, 0},
+             uml::gpu::DisplaySize{levels, 0}, uml::gpu::DisplaySize{1U << 20U, 1U << 20U}}) {
+        require(capture(presentation, CaptureGeometry::presented, size).status ==
+                CaptureStatus::notOnScreen,
+            "a drawable that is none was not refused");
+    }
+    require(presentation.statistics().tenBitPassBuilds == passes,
+        "a refused capture built a ten-bit pass");
+    require(static_cast<std::uint64_t>(device.currentAllocatedSize) <= allocated + 65536U,
+        "a refused capture allocated GPU memory");
+    presentation.shutdown();
 }
 
 /* A texture that holds ten bits behind a scanout the guest declared at 8 bits
@@ -1146,11 +1241,11 @@ constexpr std::array<std::array<std::uint32_t, 3>, 4> quadrantCodes{{
     return words;
 }
 
-/* The picture of the view at ten bits, taken as the view draws it: a
- * presented capture holds the very words of the drawable (red and blue
- * exchanged for Metal's BGR10A2), at every aspect of the drawable and for a
- * turned display, with the pillarbox bars the clear colour. */
-void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDrawables) {
+/* The picture of the view at 8 bits, taken as the view draws it: a presented
+ * capture of a ten-bit frame is the view's own drawable at ten bits rounded
+ * once, at every aspect of the drawable and for a turned display, with the
+ * pillarbox bars the clear colour. */
+void presentedCaptureIsTheGlassRoundedOnce(id<MTLDevice> device, bool& hostGaveDrawables) {
     constexpr std::uint32_t width = 128;
     constexpr std::uint32_t height = 72;
     struct Case {
@@ -1170,7 +1265,7 @@ void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDra
     for (const bool cpu : {false, true}) {
         for (const bool wide : {false, true}) {
             const auto description = wide ? displayP3() : FrameDescription{};
-        /* One view a presentation: the layer's format is written once. */
+            /* One view a presentation: the layer's format is written once. */
             for (const auto& item : cases) {
                 MetalPresentation presentation(width, height);
                 id<MTLTexture> texture;
@@ -1188,7 +1283,7 @@ void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDra
                 if (item.rotation != DisplayRotation::upright) {
                     require(presentation.setRotation(item.rotation), "the rotation did not change");
                     if (!cpu) {
-                    /* A turn is a new thing to show. */
+                        /* A turn is a new thing to show. */
                         auto scanout = uml::gpu::testing::wholeScanout(texture, width, height);
                         scanout.description = description;
                         require(presentation.present(scanout) != PresentOutcome::unsupported,
@@ -1198,30 +1293,28 @@ void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDra
                 auto taken = capture(presentation, CaptureGeometry::presented, item.size);
                 require(taken.status == CaptureStatus::captured, "a presented capture failed");
                 const auto& frame = taken.frame;
-                require(uml::gpu::frameDepthOf(frame.format) == FrameDepth::ten &&
+                require(uml::gpu::frameDepthOf(frame.format) == FrameDepth::eight &&
                         frame.width == item.size.width && frame.height == item.size.height &&
-                        frame.encoding.bitDepth == 10 &&
+                        frame.encoding.bitDepth == 8 &&
                         frame.encoding.primaries ==
                             (wide ? uml::gpu::CapturePrimaries::displayP3
                                   : uml::gpu::CapturePrimaries::srgb),
-                    "a presented capture of a 10-bit frame is not words of the drawable's size, "
+                    "a presented capture of a 10-bit frame is not 8 bits of the drawable's size, "
                     "or not in the frame's colour");
-
-            /* The file, whatever the drawable. */
                 char path[128];
                 std::snprintf(path, sizeof(path), "%s, %s, %s", cpu ? "CPU frame" : "texture",
                     wide ? "Display P3" : "sRGB", item.name);
-                requireSixteenBitFileOf(frame, CaptureGeometry::presented, path);
 
-            /* The codes in the places the aspect fit and the turn put them. */
+                /* The codes in the places the aspect fit and the turn put them. */
                 const auto codeIs = [&](std::uint32_t x, std::uint32_t y, std::size_t quadrant) {
                     const auto word = quadrantWord(quadrant);
-                    return codeOf(frame, x, y, 0) == tenbit::red(word) &&
-                        codeOf(frame, x, y, 1) == tenbit::green(word) &&
-                        codeOf(frame, x, y, 2) == tenbit::blue(word);
+                    const auto at = pixelOf(frame, x, y);
+                    return at[0] == tenbit::toEight(tenbit::red(word)) &&
+                        at[1] == tenbit::toEight(tenbit::green(word)) &&
+                        at[2] == tenbit::toEight(tenbit::blue(word));
                 };
                 const bool turned = item.rotation == DisplayRotation::clockwise90;
-            /* The centre of each quarter of the drawable, inside the fit. */
+                /* The centre of each quarter of the drawable, inside the fit. */
                 const std::uint32_t w = item.size.width;
                 const std::uint32_t h = item.size.height;
                 const double contentAspect =
@@ -1234,9 +1327,9 @@ void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDra
                         static_cast<std::uint32_t>(w / 2.0 + (fx - 0.5) * fitWidth),
                         static_cast<std::uint32_t>(h / 2.0 + (fy - 0.5) * fitHeight)};
                 };
-            /* Upright: TL, TR, BL, BR as drawn. Turned clockwise: the old
-             * bottom-left is at the top left, the old top-left at the top
-             * right, the old bottom-right at the bottom left. */
+                /* Upright: TL, TR, BL, BR as drawn. Turned clockwise: the old
+                 * bottom-left is at the top left, the old top-left at the top
+                 * right, the old bottom-right at the bottom left. */
                 const std::array<std::size_t, 4> order = turned
                     ? std::array<std::size_t, 4>{2, 0, 3, 1}
                     : std::array<std::size_t, 4>{0, 1, 2, 3};
@@ -1245,16 +1338,15 @@ void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDra
                 for (std::size_t i = 0; i < 4; ++i) {
                     const auto [x, y] = at(centres[i].first, centres[i].second);
                     require(codeIs(x, y, order[i]),
-                        "a quadrant is not where the view puts it, or lost a bit");
+                        "a quadrant is not where the view puts it, or not the rounded code");
                 }
-            /* The bars of the aspect fit are the clear colour. */
+                /* The bars of the aspect fit are the clear colour. */
                 const bool barAtCorner = fitWidth < w - 1 || fitHeight < h - 1;
-                require(!barAtCorner ||
-                        (codeOf(frame, 0, 0, 0) == 0 && codeOf(frame, 0, 0, 1) == 0 &&
-                            codeOf(frame, 0, 0, 2) == 0),
+                const auto corner = pixelOf(frame, 0, 0);
+                require(!barAtCorner || (corner[0] == 0 && corner[1] == 0 && corner[2] == 0),
                     "a bar of the aspect fit is not black");
 
-            /* And the same words as the view's own drawable. */
+                /* And the view's own drawable at ten bits, rounded once. */
                 Glass glass(presentation, false, item.size);
                 std::vector<std::uint8_t> drawn;
                 if (!glass.draw(drawn)) {
@@ -1263,21 +1355,27 @@ void presentedCaptureIsTheGlassAtTenBits(id<MTLDevice> device, bool& hostGaveDra
                 }
                 require(glass.lastTexture().pixelFormat == MTLPixelFormatBGR10A2Unorm,
                     "the view did not draw at ten bits");
-                require(drawn.size() == frame.pixels.size(), "the drawable has another size");
+                require(drawn.size() == static_cast<std::size_t>(w) * h * 4U,
+                    "the drawable has another size");
                 std::uint32_t differ = 0;
-                for (std::size_t at = 0; at + 4 <= drawn.size(); at += 4) {
-                    std::uint32_t viewWord = 0;
-                    std::uint32_t captured = 0;
-                    std::memcpy(&viewWord, &drawn[at], 4);
-                    std::memcpy(&captured, &frame.pixels[at], 4);
-                    if ((tenbit::swapRedAndBlue(viewWord) & 0x3fffffffU) !=
-                        (captured & 0x3fffffffU))
-                        ++differ;
+                for (std::uint32_t y = 0; y < h; ++y) {
+                    for (std::uint32_t x = 0; x < w; ++x) {
+                        std::uint32_t viewWord = 0;
+                        std::memcpy(
+                            &viewWord, &drawn[(static_cast<std::size_t>(y) * w + x) * 4U], 4);
+                        const auto view = decode(viewWord, MTLPixelFormatBGR10A2Unorm);
+                        const auto captured = pixelOf(frame, x, y);
+                        if (captured[0] != tenbit::toEight(view.red) ||
+                            captured[1] != tenbit::toEight(view.green) ||
+                            captured[2] != tenbit::toEight(view.blue)) {
+                            ++differ;
+                        }
+                    }
                 }
-                std::printf("ten-bit-presentation: presented capture, %s: %u of %zu words differ "
-                            "from the view's\n",
-                    path, differ, drawn.size() / 4);
-                require(differ == 0, "a presented capture is not what the view draws at ten bits");
+                std::printf("ten-bit-presentation: presented capture, %s: %u of %u pixels differ "
+                            "from the view's, rounded once\n",
+                    path, differ, w * h);
+                require(differ == 0, "a presented capture is not the view's picture rounded once");
                 presentation.shutdown();
             }
         }
@@ -1295,12 +1393,14 @@ struct AspectChange {
 };
 
 /* Which frame `frame` holds, by size or by where its bars are (nothing when
- * it is neither); the quadrant codes must be those of that frame only. */
+ * it is neither); the quadrant colours must be those of that frame only, as
+ * codes in a capture of words and rounded once in a presented 8-bit one. */
 [[nodiscard]] bool isWholeFrame(
     const CaptureFrame& frame, CaptureGeometry geometry, std::uint32_t& which) {
-    const auto landscape = [&](std::uint32_t x, std::uint32_t y) {
-        return codeOf(frame, x, y, 0) != 0 || codeOf(frame, x, y, 1) != 0 ||
-            codeOf(frame, x, y, 2) != 0;
+    const bool eight = uml::gpu::frameDepthOf(frame.format) == FrameDepth::eight;
+    const auto black = [&](std::uint32_t x, std::uint32_t y) {
+        const auto pixel = pixelOf(frame, x, y);
+        return pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0;
     };
     bool other;
     if (geometry == CaptureGeometry::scanout) {
@@ -1315,21 +1415,26 @@ struct AspectChange {
          * left and right of a 9:16 one. */
         if (frame.width != 200 || frame.height != 200)
             return false;
-        const bool barsAbove = !landscape(100, 2);
-        const bool barsBeside = !landscape(2, 100);
+        const bool barsAbove = black(100, 2);
+        const bool barsBeside = black(2, 100);
         if (barsAbove == barsBeside)
             return false;
         other = barsBeside;
     }
-    std::array<std::uint32_t, 4> expected;
-    for (std::size_t quadrant = 0; quadrant < 4; ++quadrant)
-        expected[quadrant] = quadrantWord(quadrant, other) & 0x3fffffffU;
+    std::array<std::array<std::uint32_t, 3>, 4> expected;
+    for (std::size_t quadrant = 0; quadrant < 4; ++quadrant) {
+        const auto word = quadrantWord(quadrant, other);
+        expected[quadrant] = {tenbit::red(word), tenbit::green(word), tenbit::blue(word)};
+        if (eight) {
+            for (auto& value : expected[quadrant])
+                value = tenbit::toEight(value);
+        }
+    }
     for (std::uint32_t y = 0; y < frame.height; ++y) {
         for (std::uint32_t x = 0; x < frame.width; ++x) {
-            std::uint32_t word = 0;
-            std::memcpy(&word, &frame.pixels[y * frame.rowBytes + 4U * x], 4);
-            word &= 0x3fffffffU;
-            if (word != 0 && std::find(expected.begin(), expected.end(), word) == expected.end())
+            const auto pixel = pixelOf(frame, x, y);
+            if ((pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0) &&
+                std::find(expected.begin(), expected.end(), pixel) == expected.end())
                 return false;
         }
     }
@@ -1346,9 +1451,7 @@ struct AspectChange {
         const double fy = quadrant < 2 ? 0.25 : 0.75;
         const auto x = static_cast<std::uint32_t>(frame.width / 2.0 + (fx - 0.5) * contentWidth);
         const auto y = static_cast<std::uint32_t>(frame.height / 2.0 + (fy - 0.5) * contentHeight);
-        std::uint32_t word = 0;
-        std::memcpy(&word, &frame.pixels[y * frame.rowBytes + 4U * x], 4);
-        if ((word & 0x3fffffffU) != expected[quadrant])
+        if (pixelOf(frame, x, y) != expected[quadrant])
             return false;
     }
     which = other ? 1U : 0U;
@@ -1413,9 +1516,10 @@ void capturesAcrossAnAspectChange(id<MTLDevice> device) {
             require(done->load() == 1, "a capture across an aspect change completed twice");
             if (result->status == CaptureStatus::captured) {
                 std::uint32_t which = 0;
-                require(result->frame.encoding.bitDepth == 10 &&
+                require(result->frame.encoding.bitDepth ==
+                            (change.geometry == CaptureGeometry::scanout ? 10 : 8) &&
                         isWholeFrame(result->frame, change.geometry, which),
-                    "a capture across an aspect change is neither frame, whole, at ten bits");
+                    "a capture across an aspect change is neither frame, whole, at its depth");
                 ++seen[which];
             } else {
                 require(result->status == CaptureStatus::noFrame,
@@ -1465,11 +1569,13 @@ int main()
                 aTextureOfAnEightBitScanoutIsShownAtEightBits(
                     device, hostGaveDrawables);
             theMirrorRoundsOnce(device);
-            capturesKeepTenBits(device);
+            scanoutCapturesKeepTenBits(device);
+            presentedCapturesRoundOnce(device);
+            refusedCapturesDoNoGpuWork(device);
             capturesOfAnEightBitScanoutRoundOnce(device);
             capturesAcrossAnAspectChange(device);
             if (hostGaveDrawables)
-                presentedCaptureIsTheGlassAtTenBits(device, hostGaveDrawables);
+                presentedCaptureIsTheGlassRoundedOnce(device, hostGaveDrawables);
             if (!hostGaveDrawables)
                 return skipped;
         } catch (const std::exception& error) {

@@ -1639,6 +1639,28 @@ if(TARGET uml_gpu_display)
         )
         set_tests_properties(gpu-metal-capture-shutdown PROPERTIES SKIP_RETURN_CODE 77)
 
+        # A capture is busy until its file is written: the next is refused as
+        # busy while the encoder of the first is held, and taken after. Links
+        # the test variant of the display library, whose capture steps a test
+        # can hold.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-file
+            uml_gpu_metal_capture_file_tests
+            metal_capture_file_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-file PROPERTIES SKIP_RETURN_CODE 77)
+
         # The windowless display (DisplayMode::offscreen) that measurement
         # runs use for the memory a view and Picture in Picture take on an
         # iPad. It skips on a host without a Metal device or without

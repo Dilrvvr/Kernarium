@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 
 from contextlib import ExitStack, suppress
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -68,7 +69,12 @@ CLIENT_REGISTRY = ".steam/registry.vdf"
 # fonts but not the host's /etc/fonts.
 FONT_RULE = Path("/etc/fonts/conf.d/55-kernarium-noto-sans-first.conf")
 USER_FONT_RULES = ".config/fontconfig/conf.d"
+# What the image's own rule says of itself: a file of /etc/fonts/conf.d without it is not placed.
 FONT_RULE_MARK = "Managed by kernarium-steam"
+# The SHA-256 of the text of each earlier rule that an image has shipped (none yet). A rule that changes puts
+# the digest of its old text here, so that the copies of the earlier image are replaced; every other copy under
+# the name is the person's, edited or not.
+EARLIER_FONT_RULES: frozenset[str] = frozenset()
 # Where the language the person chose is kept for the next boot.
 SYSTEM_STATE = system.STATE
 ZONEINFO = system.ZONEINFO
@@ -673,8 +679,10 @@ def first_start_done(home: Path) -> bool:
 def install_font_rule(home: Path, rule: Path | None = None) -> bool:
     """Make the image's font rule the one Steam's runtime reads, and say whether it was not already.
 
-    A file under the rule's name that the person made (it lacks the mark) stays. A rule that cannot be
-    read or written is not Steam's start to hold up: the text falls back to the fonts' own order.
+    A copy is replaced only when its text is one that an image shipped (this image's own, or one of
+    EARLIER_FONT_RULES): a file under the rule's name that anything else made, a copy that was edited and a
+    link all stay. A rule that cannot be read or written is not Steam's start to hold up: the text falls
+    back to the fonts' own order.
     """
     rule = FONT_RULE if rule is None else rule
     try:
@@ -685,7 +693,9 @@ def install_font_rule(home: Path, rule: Path | None = None) -> bool:
         directory.mkdir(parents=True, exist_ok=True)
         if os.path.lexists(directory / rule.name):
             present = system.read_file(directory, rule.name)
-            if present is None or FONT_RULE_MARK not in present:
+            if present is None or (
+                present != text and hashlib.sha256(present.encode()).hexdigest() not in EARLIER_FONT_RULES
+            ):
                 return False
         return system.write_state(directory, rule.name, text)
     except OSError:

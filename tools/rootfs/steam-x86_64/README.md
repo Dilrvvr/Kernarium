@@ -166,12 +166,13 @@ multiple declarations separated by semicolons. For pacman rows these come from
 the `License` fields of the package database, as SPDX identifiers the reviewed
 list in `licences.py` accepts, and only where the notice holds the evidence:
 an identifier whose text names no holder (MIT, the BSD licences, ISC and the
-like) needs a licence file of the package of its own, with a copyright statement
-that names a holder (a year alone and a GNU licence text name none; files of the
-same content count once), any other identifier needs its
-SPDX text in the notice, and each `WITH` exception needs its SPDX exception text
-or the licence file of the package that carries it, and stands only with the
-licences it is an exception of. Every term of an `AND` needs
+like) needs a licence file of the package with a copyright statement that names
+a holder (a year alone and a GNU licence text name none), and only one such
+identifier may hold at once: several are pending until a person has read the
+notice, since a count of files does not say which is whose. Any other
+identifier needs its SPDX text in the notice, and each `WITH` exception needs
+its SPDX exception text or the licence file of the package that carries it, and
+stands only with the licences it is an exception of. Every term of an `AND` needs
 its evidence; of an `OR`, one. `metadata/reviewed-licences.tsv` holds the terms
 read from the notice of a package by a person, by package and notice digest,
 and outranks the declaration; a package with a row for another notice is pending
@@ -439,9 +440,9 @@ that is only open does not count; a look at the locks or processes that fails
 counts as an install) is named first, and the person chooses to stay or to
 return. A desktop that does not answer is ended through the switch unit only
 when the person says so in a question of ours. A question that cannot be shown
-leaves the first request on the desktop, remembered for five minutes (a
-request that cannot be remembered stays too), and a second request in that
-time goes on. `kernarium-session`
+leaves the first request on the desktop, remembered for five minutes for that
+question alone (a request that cannot be remembered stays too), and a second
+request for it in that time goes on. `kernarium-session`
 ends the session that has the seat, waits until none of its processes is left
 (twice, before it gives up) and starts the other, under one lock and one bound,
 so the Gamescope and KWin sessions never run together. A switch that ends in
@@ -486,7 +487,8 @@ ranks Noto Sans before the font of the interface language for the generic
 sans-serif, so that Latin, Greek and Cyrillic never come from the Japanese,
 Korean or Chinese font's full-width forms while Hangul, kana and Han still do.
 The Steam launcher copies it to `~/.config/fontconfig/conf.d`, the one place
-Steam's own runtime reads, at each start of the client.
+Steam's own runtime reads, at each start of the client, and replaces a copy
+there only when its text is one an image shipped: an edited one stays.
 
 ## Video decode
 

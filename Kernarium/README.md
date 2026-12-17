@@ -258,13 +258,14 @@ begin before the call has returned to its caller). The call only queues the
 capture, so the main thread may make it. The geometry is `SCANOUT` (the frame
 as the guest drew it) or `PRESENTED` (the picture the display view shows, at
 its drawable's size); the PNG carries the frame's encoding, which the capture
-also states. `bit_depth` is the depth of the frame's own codes: 8 is an 8-bit
-PNG, 10 is a 16-bit PNG whose samples are the codes scaled by 65535 / 1023
-(a reader finds a code again by `(1023 * v + 32767) / 65535`), for both
-geometries. A capture nothing completes ends as `FAILED` after fifteen
-seconds, one made while another runs is `BUSY`, and one made while the guest's
-GPU is held is `GPU_HELD`. Andarium's Send feedback screenshot is this
-picture. The display's contract is in
+also states. `bit_depth` is the depth of the file's codes: 8 is an 8-bit PNG,
+10 is a 16-bit PNG whose samples are the codes scaled by 65535 / 1023 (a
+reader finds a code again by `(1023 * v + 32767) / 65535`); only a `SCANOUT`
+capture of a frame the display shows at ten bits is 10, and a `PRESENTED`
+picture is always 8. A capture nothing completes ends as `FAILED` after
+fifteen seconds, one made before the previous capture's file is written is
+`BUSY`, and one made while the guest's GPU is held is `GPU_HELD`. Andarium's
+Send feedback screenshot is this picture. The display's contract is in
 [`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
 
 ### Display refresh rate

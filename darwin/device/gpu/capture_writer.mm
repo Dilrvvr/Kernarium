@@ -4,6 +4,10 @@
 
 #include "ten_bit.hpp"
 
+#if UML_GPU_VNC_STARTUP_TESTING
+#include "vnc_display_testing.hpp"
+#endif
+
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
@@ -99,52 +103,33 @@ private:
     return rounded;
 }
 
-/* The rows of the 16-bit file of a frame of 10-bit words, made as the encoder
- * asks for them: RGB, big-endian, each code scaled to 16 bits by the one rule
- * (ten_bit.hpp), the alpha bits dropped. The file's row is width * 6 bytes
- * whatever the stride of the frame, so that a frame is not copied to be
- * written. A read of any position and length is answered from the image alone,
- * so the encoder may read in any order and from any thread. */
+/* The rows of the 16-bit file (sixteenBitRows). ImageIO reads the whole
+ * picture in one call and keeps its own copy while it encodes, so the frame
+ * and that copy are what the encoder holds; a read of any position and length
+ * is still answered from the image alone. */
 constexpr std::size_t sixteenBitBytesPerPixel = 6;
 
 [[nodiscard]] std::size_t sixteenBitRowBytes(const CaptureImage& image) noexcept {
     return static_cast<std::size_t>(image.width) * sixteenBitBytesPerPixel;
 }
 
-std::size_t sixteenBitBytes(const CaptureImage& image, std::size_t position, std::uint8_t* out,
-    std::size_t count) noexcept {
-    const std::size_t line = sixteenBitRowBytes(image);
-    const std::size_t total = line * image.height;
-    if (position >= total)
-        return 0;
-    count = std::min(count, total - position);
-    std::size_t done = 0;
-    while (done < count) {
-        const std::size_t at = position + done;
-        const std::size_t row = at / line;
-        const std::size_t column = (at % line) / sixteenBitBytesPerPixel;
-        const std::size_t part = (at % line) % sixteenBitBytesPerPixel;
-        std::uint32_t word = 0;
-        std::memcpy(&word, image.pixels.data() + image.rowBytes * row + 4U * column, sizeof(word));
-        const std::uint32_t codes[3] = {
-            tenbit::toSixteen(tenbit::red(word)),
-            tenbit::toSixteen(tenbit::green(word)),
-            tenbit::toSixteen(tenbit::blue(word)),
-        };
-        std::uint8_t pixel[sixteenBitBytesPerPixel];
-        for (std::size_t channel = 0; channel < 3; ++channel) {
-            pixel[2 * channel] = static_cast<std::uint8_t>(codes[channel] >> 8U);
-            pixel[2 * channel + 1] = static_cast<std::uint8_t>(codes[channel]);
-        }
-        const std::size_t taken = std::min(sixteenBitBytesPerPixel - part, count - done);
-        std::memcpy(out + done, pixel + part, taken);
-        done += taken;
+/* The six bytes of the pixel whose word is at `source`. */
+void sixteenBitPixel(const std::uint8_t* source, std::uint8_t* out) noexcept {
+    std::uint32_t word = 0;
+    std::memcpy(&word, source, sizeof(word));
+    const std::uint32_t codes[3] = {
+        tenbit::toSixteen(tenbit::red(word)),
+        tenbit::toSixteen(tenbit::green(word)),
+        tenbit::toSixteen(tenbit::blue(word)),
+    };
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        out[2 * channel] = static_cast<std::uint8_t>(codes[channel] >> 8U);
+        out[2 * channel + 1] = static_cast<std::uint8_t>(codes[channel]);
     }
-    return done;
 }
 
 std::size_t sixteenBitRead(void* info, void* buffer, off_t position, size_t count) {
-    return sixteenBitBytes(*static_cast<const CaptureImage*>(info),
+    return sixteenBitRows(*static_cast<const CaptureImage*>(info),
         static_cast<std::size_t>(position), static_cast<std::uint8_t*>(buffer), count);
 }
 
@@ -192,6 +177,46 @@ std::size_t sixteenBitRead(void* info, void* buffer, off_t position, size_t coun
 }
 
 } // namespace
+
+std::size_t sixteenBitRows(const CaptureImage& image, std::size_t position, std::uint8_t* out,
+    std::size_t count) noexcept {
+    const std::size_t line = sixteenBitRowBytes(image);
+    const std::size_t total = line * image.height;
+    if (position >= total)
+        return 0;
+    count = std::min(count, total - position);
+    std::size_t done = 0;
+    std::uint8_t edge[sixteenBitBytesPerPixel];
+    while (done < count) {
+        const std::size_t at = position + done;
+        const std::size_t row = at / line;
+        const std::size_t offset = at % line;
+        const std::uint8_t* source = image.pixels.data() + image.rowBytes * row;
+        std::size_t pixel = offset / sixteenBitBytesPerPixel;
+        const std::size_t part = offset % sixteenBitBytesPerPixel;
+        std::size_t left = std::min(count - done, line - offset);
+        /* A pixel the read starts in the middle of, whole pixels, and a pixel
+         * it ends in the middle of. */
+        if (part != 0) {
+            sixteenBitPixel(source + 4U * pixel, edge);
+            const std::size_t taken = std::min(sixteenBitBytesPerPixel - part, left);
+            std::memcpy(out + done, edge + part, taken);
+            done += taken;
+            left -= taken;
+            ++pixel;
+        }
+        for (; left >= sixteenBitBytesPerPixel; left -= sixteenBitBytesPerPixel, ++pixel) {
+            sixteenBitPixel(source + 4U * pixel, out + done);
+            done += sixteenBitBytesPerPixel;
+        }
+        if (left != 0) {
+            sixteenBitPixel(source + 4U * pixel, edge);
+            std::memcpy(out + done, edge, left);
+            done += left;
+        }
+    }
+    return done;
+}
 
 CaptureResult encodeCapture(
     const CaptureImage& image, const CaptureEncoding& encoding, CaptureGeometry geometry) noexcept {
@@ -267,6 +292,9 @@ void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
      * file is made while only the file is held. */
     runCaptureLater(
         [frame = std::move(owned), encoding, geometry, done = std::move(done)]() mutable {
+#if UML_GPU_VNC_STARTUP_TESTING
+            testing::captureStep(testing::CaptureStep::encoding);
+#endif
             auto result = encodeCapture(frame->image(), encoding, geometry);
             frame.reset();
             done(std::move(result));
