@@ -3,17 +3,17 @@
 # "Return to Gaming Mode" on the desktop: Plasma's own logout. The applications may ask to save, the person may
 # cancel and the desktop then stays; when the logout is done the desktop service ends and its OnSuccess path
 # starts Steam. Nothing here stops the desktop or goes back on its own account: a question of ours ends in
-# "Return anyway" only on the person's answer. When a question cannot be shown, the first request stays on the
-# desktop and is remembered, and a second one soon after goes through, because a desktop that can show neither a
-# question nor a logout is hung and the person has asked twice.
+# "Return anyway" only on the person's answer.
 set -u
 # The words, in the language of the person's Steam.
 # shellcheck disable=SC1091
 . "${0%/*}/../libexec/kernarium-messages.sh"
 runtime=${XDG_RUNTIME_DIR:-/tmp}
-# The time of a request whose question could not be shown. Removed by whatever answers: the logout, a choice,
-# and the start of a desktop session.
-pending="$runtime/kernarium-return-pending"
+# The time of a request whose question could not be shown, one file for each question: that the person could not
+# be told of an install says nothing of whether they could be asked about ending a desktop. Removed by whatever
+# answers: the logout, a choice, and the start of a desktop session.
+pending_installing="$runtime/kernarium-return-pending-installing"
+pending_unanswered="$runtime/kernarium-return-pending-unanswered"
 window=${KERNARIUM_RETURN_WINDOW:-300}
 tries=${KERNARIUM_RETURN_TRIES:-3}
 pause=${KERNARIUM_RETURN_PAUSE:-5}
@@ -72,10 +72,15 @@ ask() {
     esac
     return 2
 }
-# A question could not be shown. 0: an earlier request, within the window, could not either, so this one goes
-# through. 1: this is the first, which is remembered (the window starts here) and stays on the desktop; a
-# request that cannot be remembered stays too.
+forget() {
+    rm -f "$pending_installing" "$pending_unanswered"
+}
+# A question ($1: the file of its request) could not be shown. 0: an earlier request for it, within the window,
+# could not either, so this one goes on: a desktop that shows no question is hung or has lost its dialogs, and
+# staying for ever would leave a person who has asked twice with no way back. 1: this is the first, which is
+# remembered (the window starts here) and stays on the desktop; a request that cannot be remembered stays too.
 repeated() {
+    pending=$1
     now=$(date +%s) || return 1
     before=
     if [ -r "$pending" ]; then
@@ -98,19 +103,19 @@ repeated() {
     return 1
 }
 end_the_desktop() {
-    rm -f "$pending"
+    forget
     exec systemctl start --no-block kernarium-session-switch@gaming.service
 }
 
 if installing; then
     ask "$MSG_RETURN_INSTALLING"
     case $? in
-    0) rm -f "$pending" ;;
+    0) forget ;;
     1)
-        rm -f "$pending"
+        forget
         exit 0
         ;;
-    *) repeated || exit 0 ;;
+    *) repeated "$pending_installing" || exit 0 ;;
     esac
 fi
 
@@ -119,7 +124,7 @@ while [ "$attempt" -lt "$tries" ]; do
     attempt=$((attempt + 1))
     if answer=$(dbus-send --session --print-reply --reply-timeout=15000 --dest=org.kde.Shutdown /Shutdown \
         org.kde.Shutdown.logout 2>&1 >/dev/null); then
-        rm -f "$pending"
+        forget
         exit 0
     fi
     case $answer in
@@ -135,9 +140,9 @@ ask "$MSG_RETURN_NO_ANSWER"
 case $? in
 0) end_the_desktop ;;
 1)
-    rm -f "$pending"
+    forget
     exit 0
     ;;
 esac
-repeated && end_the_desktop
+repeated "$pending_unanswered" && end_the_desktop
 exit 0
