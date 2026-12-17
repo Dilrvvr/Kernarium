@@ -72,6 +72,14 @@ inline constexpr Feature features[] = {
      * port 706 for every enrolment and scan. */
     {"biometric", KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC, skuPrefix,
      "biometric"},
+    /* The display is a wide-colour one at ten bits: the guest's composer turns
+     * its colour policy on, asks for a 10-bit client target and shows each
+     * frame in the Display P3 colour space only when
+     * ro.boot.kernarium.wide_colour is true, and the display tells it the
+     * gamut and offers it the formats. A run the host did not grant it has no
+     * such property and runs as it always has. */
+    {"wide-colour", KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR,
+     "androidboot.kernarium.wide_colour=", "1"},
 };
 
 [[nodiscard]] constexpr bool singleBit(std::uint32_t value) noexcept

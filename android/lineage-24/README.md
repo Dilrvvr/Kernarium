@@ -201,13 +201,15 @@ colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
 space and HDR metadata to the host. On a display whose primary plane lists
 `ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
-test launcher), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+test launcher and to a run that states wide colour), it also asks SurfaceFlinger for an `RGBA_1010102` client target
 in the active mode's dataspace. Without the argument, colour handling is
-stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
-the product launchers refuse it
+stock. The colour test launcher passes it on its command line
+(`--wide-colour-boot-arg`); the product launchers refuse that
 (`tests/integration/android/run_android_colour_policy.py`), the application
 runtime reserves it so a release command-line file cannot set it, and
-`product-colour-lab-unreachable` checks the product trees. An image whose
+`product-colour-lab-unreachable` checks the product trees. A product run gets
+it from the host-feature table
+([Kernarium](../../Kernarium/README.md#display-wide-colour)). An image whose
 composer takes the argument and asks for the 10-bit client target sets
 `ro.kernarium.wide_colour_boot=1` (system_ext), which the publisher records as
 the manifest's boot option `wide_colour`: the application offers wide colour

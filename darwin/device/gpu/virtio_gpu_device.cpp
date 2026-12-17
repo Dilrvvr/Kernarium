@@ -913,8 +913,8 @@ bool VirtioGpuDevice::offersMemoryReport() const noexcept
 
 bool VirtioGpuDevice::offersScanout10Bit() const noexcept
 {
-    return protocol::productOffersScanout10Bit ||
-        UML_GPU_DISPLAY.colourOptions().test.offerScanout10Bit;
+    const auto colour = UML_GPU_DISPLAY.colourOptions();
+    return protocol::productOffersScanout10Bit || colour.test.offerScanout10Bit || colour.wideRun;
 }
 
 void VirtioGpuDevice::featuresNegotiated(std::uint64_t features) noexcept

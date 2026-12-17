@@ -2,22 +2,29 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The colour lab switches reach no application a user can start.
 
-The guest's wide-colour argument (androidboot.kernarium.wide_colour) and the
-display's colour test options (--display-colour, --offer-scanout-10bit) belong
-to the colour test launcher, which nothing installs or packages: 8-bit Display
-P3 is never shipped alone, and the 10-bit scanout formats (the second UML
-feature bit of the GPU) are offered to no guest outside it. This checks the
-repository from its sources, for the three applications' product builds:
-Andarium and Kernarium here, and the runtime and GuestHost sources that
-Deckarium, a separate repository, builds from the same way.
+The display's colour test options (--display-colour, --offer-scanout-10bit)
+and the colour test launcher's `--wide-colour-boot-arg` belong to the colour
+test launcher, which nothing installs or packages. The product states wide
+colour in one way: the application's wide-colour switch asks the runtime for
+KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR, which the runtime grants once
+against the boot view's own screen; the granted run tells its guest the
+Display P3 gamut and offers it the 10-bit scanout formats together, never the
+gamut at 8 bits alone. This checks the repository from its sources, for the
+three applications' product builds: Andarium and Kernarium here, and the
+runtime and GuestHost sources that Deckarium, a separate repository, builds
+from the same way.
 
   - the application runtime reserves the argument, so that no release's
     kernel command line turns wide colour on for a user's boot;
   - no product file (any text file of the three source trees) names a lab
-    switch, the colour test options or the symbols that carry them;
+    switch, the colour test options or the symbols that carry them; the
+    word `wide_colour` is the host-feature row's and the release manifest's
+    boot option's alone;
+  - the product's wide colour reaches the display through the one run option,
+    which the runtime sets from the grant;
   - the host offers the 10-bit scanout feature bit only when the product
-    constant (false) or the lab's option says so, and only the lab block of
-    the desktop launcher sets that option;
+    constant (false), the lab's option or a wide run says so, and only the
+    lab block of the desktop launcher sets the lab's option;
   - the CMake wiring: a COLOUR_TEST launcher is a TEST_ONLY target, only it
     links the colour test options and defines UML_APP_COLOUR_TEST, and the
     sources test that macro only with `#if`;
@@ -50,8 +57,7 @@ PRUNED_NAMES = {".git", ".build", "DerivedData", "build", "node_modules", "Pods"
 PRUNED_TOP = {"linux", "dependencies"}
 
 LAB_SWITCHES = re.compile(
-    r"wide_colou?r"
-    r"|wide-colou?r-boot-arg"
+    r"wide-colou?r-boot-arg"
     r"|has_wide_color_display"
     r"|UML_APP_COLOUR_TEST"
     r"|UML_ANDROID_COLOUR_TEST_LAUNCHER"
@@ -66,6 +72,14 @@ LAB_SWITCHES = re.compile(
     r"|ColourCapability"
     r"|colour_capability"
 )
+# The product's own wide-colour word: the guest's argument and the release
+# manifest's boot option. Only the host-feature table composes the argument,
+# and only the manifest reader names the option.
+WIDE_COLOUR_WORD = re.compile(r"wide_colou?r")
+WIDE_COLOUR_FILES = {
+    "Kernarium/Runtime/KernariumHostFeatures.hpp",
+    "Andarium/AndariumCore/Sources/AndariumCore/ReleaseBootOptions.swift",
+}
 # A colour test launcher by its name: either spelling of colour and either
 # separator.
 COLOUR_TEST_NAME = re.compile(r"colou?r[-_]test", re.IGNORECASE)
@@ -344,9 +358,117 @@ class ProductColourLabTests(unittest.TestCase):
         header = (ROOT / "darwin/device/block/android_boot.hpp").read_text()
         self.assertIn('wideColourPrefix{\n\t"androidboot.kernarium.wide_colour="}', header)
 
-    def test_no_feature_row_makes_the_argument(self) -> None:
+    def test_only_the_wide_colour_row_makes_the_argument(self) -> None:
         features = (ROOT / "Kernarium/Runtime/KernariumHostFeatures.hpp").read_text()
-        self.assertNotRegex(features, r"wide[_-]?[Cc]olour")
+        rows = re.findall(
+            r"\{\s*\"([a-z-]+)\",\s*(KERNARIUM_RUNTIME_ANDROID_HOST_\w+),\s*(\w+|\"[^\"]*\"),\s*\"([^\"]*)\"\s*\}",
+            features,
+        )
+        self.assertGreaterEqual(len(rows), 7, "the feature rows were not found")
+        named = [row for row in rows if "wide_colour" in row[2]]
+        self.assertEqual(
+            named,
+            [
+                (
+                    "wide-colour",
+                    "KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR",
+                    '"androidboot.kernarium.wide_colour="',
+                    "1",
+                )
+            ],
+        )
+        # The argument is the one the runtime and every launcher reserve.
+        header = (ROOT / "darwin/device/block/android_boot.hpp").read_text()
+        self.assertIn('wideColourPrefix{\n\t"androidboot.kernarium.wide_colour="}', header)
+        # The release's kernel command line cannot state it: the table's
+        # prefixes are reserved too (launcherPrefixes).
+        self.assertIn(
+            "kernarium::hostfeatures::launcherPrefixes()",
+            (ROOT / "Kernarium/Runtime/KernariumRuntime.mm").read_text(),
+        )
+
+    def test_the_runtime_grants_wide_colour_once_against_the_screen(self) -> None:
+        runtime = (ROOT / "Kernarium/Runtime/KernariumRuntime.mm").read_text()
+        # The grant is the display's own answer for the boot view, and the one
+        # place that sets the run option is the grant's result.
+        self.assertEqual(runtime.count("NativeDisplay::grantedWideColour("), 1)
+        self.assertRegex(
+            runtime,
+            r"grantedWideColour\s*=\s*!recovery\s*&&\s*uml::gpu::NativeDisplay::grantedWideColour\(\s*\(__bridge void\*\)view\)",
+        )
+        self.assertEqual(len(re.findall(r"\.wideColour\s*=", runtime)), 1)
+        self.assertRegex(runtime, r"\.wideColour\s*=\s*grantedWideColour\b")
+        # A refusal drops the bit, so that the argument is never composed for a
+        # run the display did not grant.
+        self.assertRegex(
+            runtime,
+            r"(?s)if\s*\(!grantedWideColour\)\s*\{.*?request\.hostFeatures\s*&=\s*~KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR",
+        )
+        for path in product_files():
+            if path.as_posix() == "Kernarium/Runtime/KernariumRuntime.mm":
+                continue
+            self.assertNotRegex(
+                read(path),
+                r"InProcessGpuOptions",
+                f"{path} reaches the display's wide run",
+            )
+
+    def test_no_product_code_follows_the_gamut_of_the_screen_a_window_is_on(self) -> None:
+        # The run's display is fixed at the start, against the boot view's own
+        # screen: the one place that reads a screen's gamut is the grant. A
+        # window that moves to a standard screen is shown by the system, which
+        # maps the Display P3 frames the glass tags (at ten bits as at eight),
+        # so nothing in the glass, the mirror or the runtime reads it again.
+        readers = {}
+        for path in repository_files():
+            if path.suffix not in CODE_SUFFIXES | {".inc"} or path.parts[0] in {"tests", "docs"}:
+                continue
+            count = len(re.findall(r"traitCollection\.displayGamut\b", read(path) or ""))
+            if count:
+                readers[path.as_posix()] = count
+        self.assertEqual(
+            readers,
+            {
+                "Andarium/Andarium/Shared/AndariumApp.swift": 2,
+                "Andarium/Andarium/Shared/Resolution.swift": 1,
+                "darwin/device/gpu/native_display_ios.mm": 1,
+            },
+            "a file reads the gamut of a screen",
+        )
+
+    def test_the_wide_run_is_the_one_option_that_offers_the_gamut_with_the_ten_bit_formats(
+        self,
+    ) -> None:
+        setters = {}
+        for path in repository_files():
+            if path.suffix not in CODE_SUFFIXES | {".inc"} or path.parts[0] in {"tests", "docs"}:
+                continue
+            for line in (read(path) or "").splitlines():
+                if re.search(r"\.?wideRun\s*=[^=]|wideRunColourOptions\(\)", line):
+                    setters.setdefault(path.as_posix(), []).append(line.strip())
+        self.assertEqual(
+            sorted(setters),
+            [
+                "darwin/device/gpu/colour_capability.hpp",
+                "darwin/device/gpu/display.hpp",
+                "darwin/device/gpu/in_process_service.cpp",
+            ],
+        )
+        self.assertEqual(
+            setters["darwin/device/gpu/display.hpp"], [".wideRun = (word & 64U) != 0,"]
+        )
+        service = (ROOT / "darwin/device/gpu/in_process_service.cpp").read_text()
+        self.assertRegex(
+            " ".join(service.split()),
+            r"options_\.wideColour \? wideRunColourOptions\(\) : options_\.colour",
+        )
+        # The run states the gamut and the 10-bit formats together: its
+        # options are the capability W and the run flag, and nothing else.
+        header = (ROOT / "darwin/device/gpu/colour_capability.hpp").read_text()
+        self.assertRegex(
+            " ".join(header.split()),
+            r"return \{\.capability = \{\.wide = true\}, \.test = \{\}, \.wideRun = true\};",
+        )
 
     def test_no_product_file_names_a_lab_switch(self) -> None:
         files = product_files()
@@ -362,6 +484,14 @@ class ProductColourLabTests(unittest.TestCase):
                 found,
                 f"{path} names the colour lab switch {found and found.group(0)!r}",
             )
+            if path.as_posix() not in WIDE_COLOUR_FILES:
+                found = WIDE_COLOUR_WORD.search(read(path))
+                self.assertIsNone(
+                    found,
+                    f"{path} names the wide-colour word {found and found.group(0)!r}",
+                )
+        for name in sorted(WIDE_COLOUR_FILES):
+            self.assertIn(pathlib.Path(name), files, f"{name} is no product file")
 
     # ---- the CMake wiring -------------------------------------------------
 
@@ -513,8 +643,9 @@ class ProductColourLabTests(unittest.TestCase):
         self.assertIsNotNone(match, "the offer's one function is gone")
         self.assertEqual(
             " ".join(match.group(1).split()),
+            "const auto colour = UML_GPU_DISPLAY.colourOptions(); "
             "return protocol::productOffersScanout10Bit || "
-            "UML_GPU_DISPLAY.colourOptions().test.offerScanout10Bit;",
+            "colour.test.offerScanout10Bit || colour.wideRun;",
         )
         # Nothing else of the host reads the constant or the option to decide
         # the offer: the one function is the only way to the feature bit.

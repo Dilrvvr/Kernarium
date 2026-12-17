@@ -91,8 +91,9 @@ public:
      * the colour of the frames of its scanout, and gets an EDID with colour
      * blocks when the display has a wide-colour or HDR capability. The device
      * always offers it. The 10-bit scanout formats it also carries are offered
-     * only when the product does (protocol::productOffersScanout10Bit) or a
-     * test launcher says so. */
+     * only to a run that states wide colour (`DisplayColourOptions::wideRun`),
+     * when the product does (protocol::productOffersScanout10Bit) or a test
+     * launcher says so. */
     [[nodiscard]] bool offersScanout10Bit() const noexcept;
     /* The features the guest's driver negotiated, as the transport learns
      * them with SET_FEATURES, and none when the connection ends. The colour

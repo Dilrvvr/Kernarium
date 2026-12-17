@@ -78,7 +78,7 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   connection, reset or resume even when it changes nothing.
 - **EDID:** `edid_colour.cpp` builds the base block and the CTA-861 extension.
   A capability of `{wide colour, extended range, headroom, transfer}` (all off
-  in the product) adds the P3 chromaticities, the colorimetry block, and for
+  unless a run states wide colour, below) adds the P3 chromaticities, the colorimetry block, and for
   extended range the HDR static metadata block; the result goes only to a
   driver that negotiated the feature and is otherwise the sRGB EDID, byte for
   byte. The headroom code is `floor(32 * log2(H * 203 / 50))` and HDR is
@@ -92,16 +92,28 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   offers the 10-bit feature; every other byte of every capset is the
   renderer's.
 
-Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
-capability or offers the 10-bit feature (`colour_test_options.hpp`). A lab host
-and an Android image that asks for a 10-bit client target
+Two things set a capability or offer the 10-bit feature. A test launcher
+(`UML_APP_COLOUR_TEST`, never part of a product) sets any capability and the
+offer on its own (`colour_test_options.hpp`). A product states **wide colour**
+as one option of the run, `InProcessGpuOptions::wideColour`, which the
+application runtime sets once at the start from its grant
+([Kernarium](../../../Kernarium/README.md#display-wide-colour)): the run's
+display states the P3 gamut and offers the 10-bit formats together, never one
+without the other, and nothing else of a capability (no extended range). Its
+EDID is the lab's P3 display with the 10-bit offer, byte for byte. A run
+without the option, which is every run that was not granted it, differs from
+the product before it by no byte. A lab host and an Android image that asks
+for a 10-bit client target
 ([`android/lineage-24`](../../../android/lineage-24/README.md)) come from the
 same revision: an earlier colour test launcher offers the feature but refuses
-that client target's scanout. The guest's `androidboot.kernarium.wide_colour=`
-argument is the same lab switch: `uml::android::wideColourPrefix`
-(`android_boot.hpp`) is reserved by every product launcher and by the
-application runtime, and `product-colour-lab-unreachable` fails a product tree
-that names the switch.
+that client target's scanout. A guest that asks for the gamut without having
+negotiated the extension gets the sRGB EDID and a log line. The guest's
+`androidboot.kernarium.wide_colour=` argument is reserved for the host-feature
+table's row and the colour test launcher's switch
+(`uml::android::wideColourPrefix` in `android_boot.hpp`): every product
+launcher and the application runtime reserve it, so no command-line file sets
+it, and `product-colour-lab-unreachable` fails a product tree that names the
+lab's switches or any other use of the word.
 
 ## Colour paths
 

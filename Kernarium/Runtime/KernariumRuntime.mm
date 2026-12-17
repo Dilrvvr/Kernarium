@@ -1483,8 +1483,8 @@ void appendKernelCommandLine(
         uml::android::safeModePrefix,
         uml::android::displayEdgesPrefix,
         uml::android::languagePrefix,
-        /* The colour test launcher's alone: no application, and no release's
-         * command line, turns the guest's wide colour on. */
+        /* The guest's wide colour is the host-feature table's alone, and the
+         * colour test launcher's: no release's command line turns it on. */
         uml::android::wideColourPrefix};
     /* A run that has the installation's serial number drops the release's
      * fixed one; a run that has none leaves the release's command line as it
@@ -2748,6 +2748,7 @@ int runtimeRun(
         }
         GuestRequest request;
         std::uint32_t grantedRefreshRate = 60;
+        bool grantedWideColour = false;
         request.adbPublicKey = std::move(adbPublicKey);
         request.timeZone = std::move(timeZone);
         request.language = std::move(language);
@@ -2806,6 +2807,28 @@ int runtimeRun(
                         stderr);
                     request.hostFeatures &=
                         ~KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH;
+                }
+            }
+            /* Wide colour is granted here, once: to a run whose first boot is
+             * not recovery's (recovery draws no wide colour), on a boot view
+             * whose own screen has a Display P3 gamut, and not in the iOS
+             * Simulator. The answer is the host-feature bit and the guest's
+             * boot property, and the display's gamut and 10-bit offer
+             * (InProcessGpuOptions::wideColour). A request on any other
+             * keeps the display it has always had, and the log says why. */
+            if ((request.hostFeatures & KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) != 0) {
+                const bool recovery =
+                    static_cast<uml::android::BootMode>(boot->android_boot_mode) ==
+                    uml::android::BootMode::recovery;
+                grantedWideColour =
+                    !recovery && uml::gpu::NativeDisplay::grantedWideColour((__bridge void*)view);
+                if (!grantedWideColour) {
+                    std::fputs(recovery ? "Kernarium: wide colour is not asked of a "
+                                          "recovery boot: keeping the sRGB display\n"
+                                        : "Kernarium: this display shows no Display P3 "
+                                          "gamut: keeping the sRGB display\n",
+                        stderr);
+                    request.hostFeatures &= ~KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR;
                 }
             }
         }
@@ -3089,6 +3112,7 @@ int runtimeRun(
                     .refreshRate = grantedRefreshRate,
                     .sharedMemoryRegions = sharedMemoryRegions,
                     .deviceMemoryLimit = deviceMemoryLimit,
+                    .wideColour = grantedWideColour,
                 });
             /* Discovery of the hardware encoder takes test encodes, so it starts
              * now and the capability check at each boot finds it done or nearly. */

@@ -876,6 +876,26 @@ std::uint32_t NativeDisplay::grantedRefreshRate(
         : 60U;
 }
 
+bool NativeDisplay::grantedWideColour(void* nativeView) noexcept {
+#if TARGET_OS_SIMULATOR
+    (void)nativeView;
+    return false;
+#else
+    if (nativeView == nullptr)
+        return false;
+    __block bool wide = false;
+    const auto read = ^{
+      UIWindowScene* scene = displaySceneFor((__bridge MTKView*)nativeView);
+      wide = scene != nil && scene.screen.traitCollection.displayGamut == UIDisplayGamutP3;
+    };
+    if ([NSThread isMainThread])
+        read();
+    else
+        dispatch_sync(dispatch_get_main_queue(), read);
+    return wide;
+#endif
+}
+
 NativeDisplay::NativeDisplay(
     std::uint32_t width,
     std::uint32_t height,

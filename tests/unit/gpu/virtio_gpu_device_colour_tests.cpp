@@ -13,6 +13,7 @@
  * the device does not know is refused with the description in force kept. */
 
 #include "colour_test_support.hpp"
+#include "edid_colour_reader.hpp"
 #include "require.hpp"
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -1124,6 +1126,20 @@ void theProductOffersNo10BitUnlessATestSaysSo()
         "the test launcher's offer was not honoured");
 }
 
+/* The EDID a driver is given, by the bytes the device states. */
+[[nodiscard]] std::vector<std::uint8_t> edidBytes(Guest& guest) {
+    protocol::GpuGetEdid request{};
+    request.header.type = static_cast<std::uint32_t>(protocol::GpuCommand::getEdid);
+    std::vector<std::uint8_t> bytes(sizeof(request));
+    std::memcpy(bytes.data(), &request, sizeof(request));
+    const auto reply = guest.device.process(bytes, false);
+    require(responseOf(reply) == GpuResponse::okEdid, "no EDID");
+    protocol::GpuEdid information{};
+    std::memcpy(&information, reply.data(), std::min(reply.size(), sizeof(information)));
+    require(information.size <= sizeof(information.edid), "a long EDID");
+    return {information.edid.begin(), information.edid.begin() + information.size};
+}
+
 /* A 3D resource in R10G10B10A2 (the renderer's name for the private A2
  * layout) is a scanout only when the driver negotiated the 10-bit feature,
  * and a renderer's texture of it or a readback of it reaches the display in
@@ -1369,6 +1385,121 @@ void theCapsetNamesTheTenBitFormatOnlyWhenTheDisplayOffersIt()
     }
 }
 
+/* A run that states wide colour (the application's switch, granted by the
+ * runtime) tells its guest the Display P3 gamut and offers it the 10-bit
+ * scanout, and does nothing else: its EDID is the one a lab's Display P3
+ * display that offers the formats gives, byte for byte, with no HDR block; a
+ * driver that has not negotiated the colour extension is given the sRGB EDID,
+ * which is the display's EDID without the run, and the log says so once; and a
+ * run that does not state it is the product's display, which offers nothing.
+ * Mutants: the wide run offers no 10-bit formats; it gives an HDR block; a
+ * run without it offers them. */
+void aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse() {
+    Guest wide;
+    wide.renderer.options = wideRunColourOptions();
+    require(wide.device.offersScanout10Bit(), "a wide run does not offer the 10-bit formats");
+    require(!protocol::productOffersScanout10Bit, "the product constant offers the 10-bit formats");
+    Guest lab;
+    lab.renderer.options.capability.wide = true;
+    lab.renderer.options.test.offerScanout10Bit = true;
+    const auto wideEdid = edidBytes(wide);
+    require(wideEdid.size() == 256, "a wide run's EDID has no colour blocks");
+    require(wideEdid == edidBytes(lab), "a wide run's EDID is not the lab's Display P3 display");
+    /* The extension is well formed and states no HDR block: wide colour is
+     * not HDR. The base block differs from the sRGB display's in its
+     * chromaticities. */
+    const auto extension = readExtension(std::span<const std::uint8_t>{wideEdid}.subspan(128));
+    require(extension.wellFormed && !extension.hasHdrBlock && !extension.pq && !extension.hlg,
+        "a wide run's EDID states more than the gamut");
+    Guest srgbDisplay;
+    require(!std::equal(wideEdid.begin(), wideEdid.begin() + 128, edidBytes(srgbDisplay).begin()),
+        "a wide run's base block is the sRGB display's");
+
+    /* A driver that did not negotiate the extension gets today's EDID. */
+    Guest plain{0};
+    plain.renderer.options = wideRunColourOptions();
+    Guest srgb{0};
+    require(edidBytes(plain) == edidBytes(srgb) && edidBytes(plain).size() == 128,
+        "an old driver got colour blocks from a wide run");
+    require(std::count_if(plain.renderer.lines.begin(), plain.renderer.lines.end(),
+                [](const std::string& line) {
+                    return line.find("did not negotiate the colour extension") != std::string::npos;
+                }) == 1,
+        "the mismatch was not logged once");
+
+    /* A run without W is the product's display. */
+    Guest ordinary;
+    require(!ordinary.device.offersScanout10Bit() && edidBytes(ordinary).size() == 128,
+        "a run without wide colour is not the product's display");
+    require(!DisplayColourOptions{}.wideRun, "the default display states a wide run");
+
+    /* The Virgl2 capset names the 10-bit format for a wide run, and for it
+     * alone. */
+    const auto renderer = rendererCapset(capsetV2Size);
+    auto expected = renderer;
+    expected[capsetScanoutMask + 1] |= 0x01;
+    const auto reply = capsetReply(wide, protocol::virgl2CapsetId, renderer);
+    require(reply.size() == capsetHeaderSize + capsetV2Size &&
+            std::equal(expected.begin(), expected.end(), reply.begin() + capsetHeaderSize),
+        "a wide run's capset does not differ by the 10-bit bit alone");
+    const auto untouched = capsetReply(ordinary, protocol::virgl2CapsetId, renderer);
+    require(std::equal(renderer.begin(), renderer.end(), untouched.begin() + capsetHeaderSize),
+        "a run without wide colour changed the renderer's capset");
+}
+
+/* A display that shows nothing: the colour options' word is all it is asked
+ * about. */
+class OptionsDisplay final : public Display {
+public:
+    [[nodiscard]] std::uint32_t width() const noexcept override {
+        return 64;
+    }
+    [[nodiscard]] std::uint32_t height() const noexcept override {
+        return 64;
+    }
+    void clear() noexcept override {}
+    void update(std::span<const std::uint8_t>, std::uint32_t, std::uint32_t, std::size_t,
+        protocol::GpuFormat, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+        std::uint32_t, std::uint32_t, const FrameDescription&) override {}
+    void fillSelfTestPattern() override {}
+};
+
+/* The display's one word keeps every colour option as it was set, and the
+ * wide run's flag is a bit of its own: a run that states wide colour is not
+ * the lab's capability W with the 10-bit offer (the two answer alike to the
+ * device but a lab option must not become a product's state), and a display
+ * that was told nothing states nothing. Mutants: the flag shares a bit with
+ * another option; a combination loses a field. */
+void aDisplayKeepsEveryColourOptionAsSet() {
+    OptionsDisplay untold;
+    require(untold.colourOptions() == DisplayColourOptions{},
+        "a display that was told nothing states colour options");
+    for (unsigned word = 0; word < (1U << 7U); ++word) {
+        DisplayColourOptions options;
+        options.capability.wide = (word & 1U) != 0;
+        options.capability.hdr = (word & 2U) != 0;
+        options.test.offerScanout10Bit = (word & 4U) != 0;
+        options.test.allowLowHeadroom = (word & 8U) != 0;
+        options.wideRun = (word & 16U) != 0;
+        options.capability.transfer = static_cast<HdrTransfer>((word >> 5U) & 3U);
+        for (const std::uint8_t code :
+            {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{37}, std::uint8_t{255}}) {
+            options.capability.luminanceCode = code;
+            OptionsDisplay display;
+            display.setColourOptions(options);
+            require(display.colourOptions() == options,
+                "a combination of colour options was changed by the display");
+        }
+    }
+    /* The wide run alone is the wide run alone. */
+    OptionsDisplay display;
+    display.setColourOptions(wideRunColourOptions());
+    const auto stated = display.colourOptions();
+    require(stated.wideRun && stated.capability.wide && !stated.capability.hdr &&
+            !stated.test.offerScanout10Bit && !stated.test.allowLowHeadroom,
+        "the wide run states more than the gamut");
+}
+
 /* A device whose display offers nothing is the device it was before the
  * 10-bit scanout: the formats a driver may use for a resource, a scanout of
  * either kind and a blob scanout are the eight of 8 bits and no other, whether
@@ -1568,6 +1699,8 @@ int main()
         uml::gpu::testing::theColourEdidGoesToANegotiatingDriverOnly();
         uml::gpu::testing::tenBitFormatsAreRefusedUnlessNegotiated();
         uml::gpu::testing::theProductOffersNo10BitUnlessATestSaysSo();
+        uml::gpu::testing::aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse();
+        uml::gpu::testing::aDisplayKeepsEveryColourOptionAsSet();
         uml::gpu::testing::aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated();
         uml::gpu::testing::aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits();
         uml::gpu::testing::theCapsetNamesTheTenBitFormatOnlyWhenTheDisplayOffersIt();

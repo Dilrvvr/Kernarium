@@ -56,9 +56,22 @@ struct ColourTestOptions {
 struct DisplayColourOptions {
     ColourCapability capability;
     ColourTestOptions test;
+    /* A run of the product that states W, the application's wide-colour
+     * switch (InProcessGpuOptions::wideColour): the capability is the Display
+     * P3 gamut and the 10-bit scanout formats are on offer, which together
+     * give the guest wide colour at ten bits. A run that does not state it has
+     * the display it has always had. */
+    bool wideRun{};
 
     [[nodiscard]] bool operator==(const DisplayColourOptions&) const = default;
 };
+
+/* The options of a run that states W: the Display P3 gamut, and the 10-bit
+ * formats the wide display needs to be free of banding. Nothing else is
+ * stated: no HDR, no test option. */
+[[nodiscard]] constexpr DisplayColourOptions wideRunColourOptions() noexcept {
+    return {.capability = {.wide = true}, .test = {}, .wideRun = true};
+}
 
 /* The luminance code of a display whose peak is `headroom` times an SDR
  * white of 203 cd/m2: floor(32 * log2(headroom * 203 / 50)), within one byte.
