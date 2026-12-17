@@ -73,6 +73,17 @@ struct DisplayColourOptions {
     return {.capability = {.wide = true}, .test = {}, .wideRun = true};
 }
 
+/* Whether a run that asks for wide colour is granted it, decided once before
+ * the guest boots: the host is an iPhone or an iPad (never the iOS Simulator,
+ * whose display is drawn by software, nor an iPad app on a Mac or a Vision
+ * Pro, which paces no wide screen) and the screen of the boot view's own
+ * window scene has a Display P3 gamut (NativeDisplay::grantedWideColour). */
+[[nodiscard]] constexpr bool wideColourGranted(
+    bool simulator, bool macOrVision, bool screenShowsDisplayP3) noexcept
+{
+    return !simulator && !macOrVision && screenShowsDisplayP3;
+}
+
 /* The luminance code of a display whose peak is `headroom` times an SDR
  * white of 203 cd/m2: floor(32 * log2(headroom * 203 / 50)), within one byte.
  * A headroom that is not positive has the code 0. */

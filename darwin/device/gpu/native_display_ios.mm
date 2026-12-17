@@ -2,6 +2,7 @@
 
 #include "native_display.hpp"
 
+#include "colour_capability.hpp"
 #include "edid_timing.hpp"
 #include "native_display_state.hpp"
 #include "present_pacer.hpp"
@@ -878,22 +879,24 @@ std::uint32_t NativeDisplay::grantedRefreshRate(
 
 bool NativeDisplay::grantedWideColour(void* nativeView) noexcept {
 #if TARGET_OS_SIMULATOR
-    (void)nativeView;
-    return false;
+    constexpr bool simulator = true;
 #else
+    constexpr bool simulator = false;
+#endif
     if (nativeView == nullptr)
         return false;
     __block bool wide = false;
     const auto read = ^{
       UIWindowScene* scene = displaySceneFor((__bridge MTKView*)nativeView);
-      wide = scene != nil && scene.screen.traitCollection.displayGamut == UIDisplayGamutP3;
+      wide = wideColourGranted(
+          simulator, hostIsMacOrVision(),
+          scene != nil && scene.screen.traitCollection.displayGamut == UIDisplayGamutP3);
     };
     if ([NSThread isMainThread])
         read();
     else
         dispatch_sync(dispatch_get_main_queue(), read);
     return wide;
-#endif
 }
 
 NativeDisplay::NativeDisplay(

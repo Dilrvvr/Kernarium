@@ -40,6 +40,18 @@ constexpr std::uint32_t colorimetryBt2020Ycc = 10;
 constexpr std::uint8_t eotfPq = 2;
 constexpr std::uint8_t eotfHlg = 3;
 
+/* A display that advertises every colour the extension can describe: the
+ * wide gamut, BT.2020 and ICtCp, and both transfers, with headroom. The
+ * tests that follow what a guest may state use it; the ones about what a
+ * display does not advertise state their own. */
+DisplayColourOptions everyColourDisplay()
+{
+    return {.capability = {.wide = true,
+                .hdr = true,
+                .luminanceCode = 115,
+                .transfer = HdrTransfer::both}};
+}
+
 /* A device and its renderer, with a driver that negotiated what the test
  * says. */
 struct Guest {
@@ -52,6 +64,7 @@ struct Guest {
     explicit Guest(std::uint64_t features = protocol::virtioGpuFeatureUmlColor)
         : renderer(ownedRenderer)
     {
+        ownedRenderer.options = everyColourDisplay();
         device.featuresNegotiated(features);
     }
 
@@ -210,7 +223,10 @@ void everyColorimetryValueIsKept()
 {
     Guest guest;
     guest.showResource();
-    for (std::uint32_t value = 0; value <= 15; ++value) {
+    /* The ones the EDID of the display lists (edid_colour.hpp); the rest are
+     * refused, which aDescriptionTheDisplayDidNotAdvertiseIsRefused tries. */
+    for (const std::uint32_t value : {0U, colorimetryBt2020Rgb,
+             colorimetryBt2020Ycc, colorimetryDisplayP3}) {
         require(guest.describe(wireDescription(value)) == GpuResponse::okNoData,
             "a colorimetry value was refused");
         guest.flush();
@@ -225,7 +241,7 @@ void everyColorimetryValueIsKept()
             GpuResponse::errorInvalidParameter,
         "an unknown colorimetry was accepted");
     guest.flush();
-    require(guest.lastFrame().colorimetry == 15,
+    require(guest.lastFrame().colorimetry == colorimetryDisplayP3,
         "a refused colorimetry changed the frames");
 }
 
@@ -274,13 +290,15 @@ void metadataIsPresentAbsentOrSdr()
     require(frame.hasMetadata && frame.eotf == 0 && !frame.hdr() &&
             frame.colorimetry == colorimetryDisplayP3,
         "metadata with the SDR EOTF is HDR");
-    /* Traditional gamma HDR is an EOTF too. */
+    /* Traditional gamma HDR is an EOTF of the wire, which no EDID block of
+     * this display lists: refused, and the SDR metadata stays. */
     require(guest.describe(withMetadata(colorimetryDisplayP3, 1)) ==
-            GpuResponse::okNoData,
-        "EOTF 1 was refused");
+            GpuResponse::errorInvalidParameter,
+        "EOTF 1 was accepted");
     guest.flush();
-    require(guest.lastFrame().eotf == 1 && guest.lastFrame().hdr(),
-        "traditional gamma HDR is not HDR");
+    require(guest.lastFrame().eotf == 0 && !guest.lastFrame().hdr() &&
+            guest.lastFrame().hasMetadata,
+        "a refused EOTF changed the frames");
 
     /* No metadata: the committed blob is gone, whatever the colorimetry. */
     require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
@@ -987,6 +1005,112 @@ void aBodyTheDeviceDoesNotKnowIsRefused()
         "the whole body did not apply");
 }
 
+/* A description states a colorimetry and an EOTF the display's EDID lists or
+ * it is refused like any body the device does not take, with the description
+ * in force kept: the frames after the refusal carry what they carried before
+ * it, nothing the display did not advertise reaches the display, and the
+ * refusal is said once. Each display below is tried with every colorimetry
+ * and every EOTF there is, in order, and the answer is the one the EDID
+ * gives.
+ * Mutants: a colorimetry or transfer accepted that no block lists (the
+ * sRGB display accepting BT.2020; the pq display accepting HLG); a refusal
+ * that changes what the frames carry; one log line per refusal; the low
+ * headroom HDR display taken for an HDR one. */
+void aDescriptionTheDisplayDidNotAdvertiseIsRefused()
+{
+    struct Display {
+        const char* name;
+        DisplayColourOptions options;
+    };
+    DisplayColourOptions pq = everyColourDisplay();
+    pq.capability.transfer = HdrTransfer::pq;
+    DisplayColourOptions hlg = everyColourDisplay();
+    hlg.capability.transfer = HdrTransfer::hlg;
+    DisplayColourOptions lowHeadroom = everyColourDisplay();
+    lowHeadroom.capability.luminanceCode = 83;
+    DisplayColourOptions lowHeadroomAllowed = lowHeadroom;
+    lowHeadroomAllowed.test.allowLowHeadroom = true;
+    const Display displays[] = {
+        {"an sRGB display", DisplayColourOptions {}},
+        {"a wide display", wideRunColourOptions()},
+        {"an HDR display with PQ", pq},
+        {"an HDR display with HLG", hlg},
+        {"an HDR display with both", everyColourDisplay()},
+        {"an HDR display the product refuses", lowHeadroom},
+        {"an HDR display a test allows", lowHeadroomAllowed},
+    };
+    for (const auto& display : displays) {
+        const auto& capability = display.options.capability;
+        const bool hdrListed = capability.hdr &&
+            (capability.luminanceCode >= minimumHdrLuminanceCode ||
+                display.options.test.allowLowHeadroom);
+        const bool wideListed = hdrListed || (capability.wide && !capability.hdr);
+        const bool pqListed = hdrListed && capability.transfer != HdrTransfer::hlg;
+        const bool hlgListed = hdrListed && capability.transfer != HdrTransfer::pq;
+        Guest guest;
+        guest.renderer.options = display.options;
+        guest.showResource();
+        guest.flush();
+        FrameDescription inForce = guest.lastFrame();
+        std::size_t refusals = 0;
+        auto refusedLines = [&] {
+            std::size_t count = 0;
+            for (const auto& line : guest.renderer.lines) {
+                if (contains(line, "is not what the display's EDID offers"))
+                    ++count;
+            }
+            return count;
+        };
+        for (std::uint32_t colorimetry = 0; colorimetry <= 15; ++colorimetry) {
+            for (const int eotf : {-1, 0, 1, 2, 3}) {
+                const bool colourListed = colorimetry == 0 ||
+                    (colorimetry == colorimetryDisplayP3 && wideListed) ||
+                    ((colorimetry == colorimetryBt2020Rgb ||
+                         colorimetry == colorimetryBt2020Ycc) &&
+                        hdrListed);
+                const bool eotfListed = eotf <= 0 || (eotf == 2 && pqListed) ||
+                    (eotf == 3 && hlgListed);
+                const bool listed = colourListed && eotfListed;
+                const auto wire = eotf < 0
+                    ? wireDescription(colorimetry)
+                    : withMetadata(colorimetry, static_cast<std::uint8_t>(eotf));
+                const auto answer = guest.describe(wire);
+                guest.flush();
+                const auto& frame = guest.lastFrame();
+                if (listed) {
+                    require(answer == GpuResponse::okNoData,
+                        display.name);
+                    require(frame.colorimetry == colorimetry &&
+                            frame.hasMetadata == (eotf >= 0) &&
+                            (eotf < 0 || frame.eotf == eotf),
+                        display.name);
+                    inForce = frame;
+                } else {
+                    ++refusals;
+                    require(answer == GpuResponse::errorInvalidParameter,
+                        display.name);
+                    require(frame == inForce &&
+                            guest.device.frameDescription() == inForce &&
+                            guest.renderer.held() == inForce,
+                        display.name);
+                }
+                require(refusedLines() == (refusals == 0 ? 0U : 1U),
+                    display.name);
+            }
+        }
+        require(refusals != 0, "the display refused nothing");
+        /* The refusal comes again with the renegotiated features: the log
+         * says it once for each connection. */
+        guest.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
+        const auto before = refusedLines();
+        require(guest.describe(wireDescription(5)) ==
+                GpuResponse::errorInvalidParameter,
+            display.name);
+        require(refusedLines() == before + 1,
+            "a refusal after a renegotiation was not said");
+    }
+}
+
 void theColourEdidGoesToANegotiatingDriverOnly()
 {
     const DisplayColourOptions hdr {
@@ -1019,6 +1143,7 @@ void theColourEdidGoesToANegotiatingDriverOnly()
         "the 10-bit feature alone got colour blocks");
     /* A display with no capability gives every driver the one EDID. */
     Guest sdr;
+    sdr.renderer.options = {};
     require(edidSize(sdr) == 128, "an sRGB display's EDID has blocks");
     /* The driver negotiates again after the connection ended. */
     negotiating.device.featuresNegotiated(0);
@@ -1400,6 +1525,7 @@ void aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse() {
     require(wide.device.offersScanout10Bit(), "a wide run does not offer the 10-bit formats");
     require(!protocol::productOffersScanout10Bit, "the product constant offers the 10-bit formats");
     Guest lab;
+    lab.renderer.options = {};
     lab.renderer.options.capability.wide = true;
     lab.renderer.options.test.offerScanout10Bit = true;
     const auto wideEdid = edidBytes(wide);
@@ -1412,6 +1538,7 @@ void aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse() {
     require(extension.wellFormed && !extension.hasHdrBlock && !extension.pq && !extension.hlg,
         "a wide run's EDID states more than the gamut");
     Guest srgbDisplay;
+    srgbDisplay.renderer.options = {};
     require(!std::equal(wideEdid.begin(), wideEdid.begin() + 128, edidBytes(srgbDisplay).begin()),
         "a wide run's base block is the sRGB display's");
 
@@ -1419,6 +1546,7 @@ void aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse() {
     Guest plain{0};
     plain.renderer.options = wideRunColourOptions();
     Guest srgb{0};
+    srgb.renderer.options = {};
     require(edidBytes(plain) == edidBytes(srgb) && edidBytes(plain).size() == 128,
         "an old driver got colour blocks from a wide run");
     require(std::count_if(plain.renderer.lines.begin(), plain.renderer.lines.end(),
@@ -1429,6 +1557,7 @@ void aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse() {
 
     /* A run without W is the product's display. */
     Guest ordinary;
+    ordinary.renderer.options = {};
     require(!ordinary.device.offersScanout10Bit() && edidBytes(ordinary).size() == 128,
         "a run without wide colour is not the product's display");
     require(!DisplayColourOptions{}.wideRun, "the default display states a wide run");
@@ -1696,6 +1825,7 @@ int main()
         uml::gpu::testing::aHeldGateDoesNotSpoolAPrivateFormatTheDriverLacks();
         uml::gpu::testing::aDirectFrameCarriesItsDescription();
         uml::gpu::testing::aBodyTheDeviceDoesNotKnowIsRefused();
+        uml::gpu::testing::aDescriptionTheDisplayDidNotAdvertiseIsRefused();
         uml::gpu::testing::theColourEdidGoesToANegotiatingDriverOnly();
         uml::gpu::testing::tenBitFormatsAreRefusedUnlessNegotiated();
         uml::gpu::testing::theProductOffersNo10BitUnlessATestSaysSo();

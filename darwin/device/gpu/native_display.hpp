@@ -47,10 +47,11 @@ public:
         std::uint32_t height) noexcept;
 
     /* Whether a run that asks for wide colour is granted it, decided once
-     * before the guest boots: the screen of `nativeView`'s own window scene
-     * (never another scene) has a Display P3 gamut, and the host is not the
-     * iOS Simulator, whose display is drawn by software. A display that cannot
-     * show it keeps the display it has always had, and the caller says so. */
+     * before the guest boots (`wideColourGranted`): the screen of
+     * `nativeView`'s own window scene (never another scene) has a Display P3
+     * gamut, and the host is an iPhone or an iPad, not the iOS Simulator nor
+     * an iPad app on a Mac. A display that cannot show it keeps the display
+     * it has always had, and the caller says so. */
     [[nodiscard]] static bool grantedWideColour(void* nativeView) noexcept;
 
     NativeDisplay(const NativeDisplay&) = delete;

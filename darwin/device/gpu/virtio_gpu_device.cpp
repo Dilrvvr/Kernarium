@@ -930,6 +930,7 @@ void VirtioGpuDevice::featuresNegotiated(std::uint64_t features) noexcept
      * driver that has not described any, the EDID is judged again, and a
      * scanout in a format the driver no longer has is dropped. */
     colourNotOfferedReported_ = false;
+    descriptionNotAdvertisedReported_ = false;
     descriptionReceived_ = false;
     descriptionChangesSeen_ = 0;
     setDescription({}, "features negotiated");
@@ -1109,6 +1110,27 @@ std::vector<std::uint8_t> VirtioGpuDevice::scanoutDescription(
         (metadata &&
          (body.metadataType != protocol::hdrMetadataStaticType1 ||
           body.staticMetadataType != 0 || body.eotf > protocol::maximumHdrEotf))) {
+        return response(header, protocol::GpuResponse::errorInvalidParameter);
+    }
+    /* A colour or transfer the display's EDID did not list is refused like a
+     * body the host does not know, and the description in force stays: the
+     * guest kernel creates the properties that carry it only for a display
+     * that offered them, so only a driver that ignores the EDID asks for one
+     * (a stale mode, a host that offers less than the last run's). Nothing the
+     * display did not advertise reaches the glass, a capture or the VNC
+     * conversion. */
+    const auto offered = UML_GPU_DISPLAY.colourOptions();
+    if (!edid_colour::advertisesDescription(
+            offered.capability, offered.test.allowLowHeadroom, wire.colorimetry,
+            metadata ? body.eotf : edid_colour::drmEotfSdr)) {
+        if (!descriptionNotAdvertisedReported_) {
+            descriptionNotAdvertisedReported_ = true;
+            log("Virtio-GPU: the frame description (colorimetry " +
+                std::to_string(wire.colorimetry) + ", EOTF " +
+                std::to_string(metadata ? body.eotf : 0U) +
+                ") is not what the display's EDID offers: refused, the "
+                "description in force stays");
+        }
         return response(header, protocol::GpuResponse::errorInvalidParameter);
     }
     FrameDescription next {.colorimetry = wire.colorimetry};
@@ -3448,10 +3470,16 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             }
             if (flush->resourceId != scanoutResource_)
                 return response(*header, protocol::GpuResponse::okNoData);
-            const auto damage = intersectRectangles(
+            const auto flushed = intersectRectangles(
                 flush->rectangle, scanoutRectangle_);
-            if (!damage)
+            if (!flushed)
                 return response(*header, protocol::GpuResponse::okNoData);
+            /* A display that converts a frame's colours needs the whole of
+             * it: the part a flush did not touch is converted under this
+             * frame's description (as for a frame read back,
+             * presentReadback). */
+            const auto damage = UML_GPU_DISPLAY.needsFullCpuFallbackFor(description_)
+                ? scanoutRectangle_ : *flushed;
             auto success = response(
                 *header, protocol::GpuResponse::okNoData);
             try {
@@ -3462,12 +3490,12 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     static_cast<std::size_t>(resource.width) *
                         protocol::gpuBytesPerPixel,
                     resource.format,
-                    damage->x,
-                    damage->y,
-                    damage->x - scanoutRectangle_.x,
-                    damage->y - scanoutRectangle_.y,
-                    damage->width,
-                    damage->height,
+                    damage.x,
+                    damage.y,
+                    damage.x - scanoutRectangle_.x,
+                    damage.y - scanoutRectangle_.y,
+                    damage.width,
+                    damage.height,
                     description_);
             } catch (const std::bad_alloc&) {
                 return response(

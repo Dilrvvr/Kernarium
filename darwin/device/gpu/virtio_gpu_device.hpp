@@ -570,6 +570,9 @@ private:
     bool colourNegotiated_ {};
     bool scanout10BitNegotiated_ {};
     mutable bool colourNotOfferedReported_ {};
+    /* Whether a description the display did not advertise has been refused
+     * and said so since the features were negotiated. */
+    bool descriptionNotAdvertisedReported_ {};
     /* Whether a description command has come since the connection was made,
      * reset or resumed. */
     bool descriptionReceived_ {};
