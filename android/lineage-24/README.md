@@ -207,7 +207,11 @@ stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
 the product launchers refuse it
 (`tests/integration/android/run_android_colour_policy.py`), the application
 runtime reserves it so a release command-line file cannot set it, and
-`product-colour-lab-unreachable` checks the product trees.
+`product-colour-lab-unreachable` checks the product trees. An image whose
+composer takes the argument and asks for the 10-bit client target sets
+`ro.kernarium.wide_colour_boot=1` (system_ext), which the publisher records as
+the manifest's boot option `wide_colour`: the application offers wide colour
+only for a release that names it.
 
 ### Display edges
 
