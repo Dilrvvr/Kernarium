@@ -6660,15 +6660,18 @@ class Licences(unittest.TestCase):
             ("GPL-3.0-or-later", self.UNSIGNED + spdx("GPL-3.0-or-later"), "GPL-3.0-or-later"),
             ("MIT", holder, "MIT"),
             ("MIT", holder + spdx("MIT"), "MIT"),
-            ("MIT; ISC", holder + other, "ISC; MIT"),
-            ("ISC; ISC; MIT", holder + other, "ISC; MIT"),
+            # Several licences that each name a holder are read by a person, whatever files there are.
+            ("MIT; ISC", holder + other, ""),
+            ("ISC; ISC; MIT", holder + other, ""),
+            ("ISC; ISC; ISC", holder + other, "ISC"),
             ("MIT; ISC", holder + holder, ""),
             (
                 "GPL-2.0-or-later or MIT",
                 holder + spdx("GPL-2.0-or-later"),
                 "GPL-2.0-or-later OR MIT",
             ),
-            ("(MIT OR ISC) and Zlib", holder + other, "(MIT OR ISC) AND Zlib"),
+            ("(MIT OR ISC) and Zlib", holder + other, ""),
+            ("MIT OR ISC and Zlib", holder + other, "MIT OR ISC AND Zlib"),
             (
                 "GPL-3.0-or-later WITH GCC-exception-3.1",
                 spdx("GPL-3.0-or-later") + exceptions("GCC-exception-3.1"),
@@ -6848,9 +6851,13 @@ class Licences(unittest.TestCase):
             "MIT",
         )
 
-    def test_each_licence_that_needs_a_holder_has_a_licence_file_of_its_own(self) -> None:
+    def test_several_licences_that_each_name_a_holder_are_not_settled_by_counting_files(
+        self,
+    ) -> None:
         # The second fault: one file with a copyright statement settled every such licence of a package, so
-        # libtirpc's SISSL and poppler's MIT stood on a BSD file and the GNU texts.
+        # libtirpc's SISSL and poppler's MIT stood on a BSD file and the GNU texts. Counting distinct files
+        # does not cure it: the same text under two holders is two files, and a file of another text is one
+        # too. Which file is which licence is for a person to read.
         holder = self.HOLDER
         copy = holder.replace("usr/share/licenses/x/COPYING", "usr/share/licenses/x/LICENSE.second")
         second = copy.replace("The Holder", "Another Holder")
@@ -6877,7 +6884,7 @@ class Licences(unittest.TestCase):
                 )
         for declared, rest, expected in (
             ("BSD-3-Clause; SISSL", holder, ""),
-            ("BSD-3-Clause; SISSL", holder + second, "BSD-3-Clause; SISSL"),
+            ("BSD-3-Clause; SISSL", holder + second, ""),
             # The same text under another name, or with other spacing and case, is the one file.
             ("BSD-3-Clause; SISSL", holder + copy, ""),
             ("BSD-3-Clause; SISSL", holder + respaced, ""),
@@ -6905,10 +6912,19 @@ class Licences(unittest.TestCase):
         self.assertEqual(
             missing,
             [
-                "ISC, MIT: 2 licences need a licence file of their own with a copyright statement,"
-                " the package has 1"
+                "ISC, MIT: 2 licences that each name a holder; counting licence files cannot tell"
+                " which is whose, a reading of the notice is needed"
             ],
         )
+        # More files do not settle it, and a single template licence still asks only for a file.
+        for rest in (holder + self.OTHER, ""):
+            self.assertEqual(
+                licences.declared_evidence(f"Declared licence: MIT AND ISC\n{rest}".encode())[1],
+                [
+                    "ISC, MIT: 2 licences that each name a holder; counting licence files cannot"
+                    " tell which is whose, a reading of the notice is needed"
+                ],
+            )
 
     def test_the_exception_of_a_parenthesised_term_is_read_by_name(self) -> None:
         # The third fault: the closing parenthesis was taken for part of the exception's name, so the
@@ -7021,7 +7037,7 @@ class Licences(unittest.TestCase):
             ),
             ("MIT OR ISC AND Zlib", holder, "MIT OR ISC AND Zlib"),
             ("(MIT OR ISC) AND Zlib", holder, ""),
-            ("MIT AND (ISC OR Zlib)", holder + self.OTHER, "MIT AND (ISC OR Zlib)"),
+            ("MIT AND (ISC OR Zlib)", holder + self.OTHER, ""),
             ("MIT AND (ISC OR Zlib)", holder + holder, ""),
             ("CC-BY-SA-3.0 AND LGPL-3.0-only", spdx("LGPL-3.0-only"), ""),
             ("CC-BY-SA-3.0 OR LGPL-3.0-only", "", ""),
