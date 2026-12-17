@@ -5,6 +5,7 @@ the two apart, and the launchers of the desktop folder."""
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import fcntl
 import hashlib
@@ -47,6 +48,39 @@ def load(name: str, path: Path):
 
 
 session = load("desktop_session_switch", LIBEXEC / "kernarium-session")
+
+
+SHELL_STUB = "#!/bin/sh\n"
+_DISPATCHER: list[Path] = []
+
+
+def stub_dispatcher() -> Path:
+    """The one program every shell stub of the tests links to. macOS looks at a script it has not run before,
+    by its text, and holds the first run back for a fifth of a second; a stub whose text carried its case's own
+    paths was new text in every case and cost that in each. The text here never changes: what a stub does is
+    the file `<name>.body` beside its link, which the shell reads (sources), and nothing runs it."""
+    if not _DISPATCHER:
+        directory = tempfile.mkdtemp(prefix="stubs-")
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        program = Path(directory) / "stub"
+        program.write_text(f'{SHELL_STUB}. "$0.body"\n')
+        program.chmod(0o755)
+        _DISPATCHER.append(program)
+    return _DISPATCHER[0]
+
+
+def write_stubs(directory: Path, stubs: dict[str, str]) -> None:
+    """Put the programs of `stubs` (name to text) in `directory`: one that starts `#!/bin/sh` as a link to the
+    dispatcher with its body beside it, any other as the file it is."""
+    for name, text in stubs.items():
+        program = directory / name
+        program.unlink(missing_ok=True)
+        if text.startswith(SHELL_STUB):
+            (directory / f"{name}.body").write_text(text.removeprefix(SHELL_STUB))
+            program.symlink_to(stub_dispatcher())
+        else:
+            program.write_text(text)
+            program.chmod(0o755)
 
 
 def unit_settings(path: Path) -> dict[str, list[str]]:
@@ -732,16 +766,17 @@ class SelectStandIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             bin_directory = Path(directory)
             log = bin_directory / "log"
-            for name in ("logger", "kernarium-desktop-return"):
-                program = bin_directory / name
-                program.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
-                program.chmod(0o755)
-            program = bin_directory / "systemctl"
-            program.write_text(
-                f'#!/bin/sh\necho "systemctl $*" >> "{log}"\n'
-                f'if [ "$1" = is-active ]; then exit {0 if desktop_active else 3}; fi\nexit 0\n'
+            write_stubs(
+                bin_directory,
+                {
+                    **{
+                        name: f'{SHELL_STUB}echo "{name} $*" >> "{log}"\n'
+                        for name in ("logger", "kernarium-desktop-return")
+                    },
+                    "systemctl": f'{SHELL_STUB}echo "systemctl $*" >> "{log}"\n'
+                    f'if [ "$1" = is-active ]; then exit {0 if desktop_active else 3}; fi\nexit 0\n',
+                },
             )
-            program.chmod(0o755)
             result = subprocess.run(
                 ["/bin/sh", str(SELECT), *arguments],
                 capture_output=True,
@@ -901,10 +936,9 @@ class DesktopReturn(unittest.TestCase):
                 "lslocks": f'echo "lslocks $*" >> "{log}"\n'
                 + self.lslocks_body(log, held, installing, pull_after_look, locks_unlistable),
             }
-            for name, body in stubs.items():
-                program = bin_directory / name
-                program.write_text(f"#!/bin/sh\n{body}\n")
-                program.chmod(0o755)
+            write_stubs(
+                bin_directory, {name: f"{SHELL_STUB}{body}\n" for name, body in stubs.items()}
+            )
             if installing == "lock" or lock_held:
                 (runtime / "kernarium-bazaar.lock").touch()
             now = int(time.time())
@@ -1597,7 +1631,9 @@ class DesktopSessionWatch(unittest.TestCase):
         stubs = {
             "dbus-run-session": f"#!/bin/sh\n{session}\n",
             # The session manager is there while MANAGER is.
-            "pgrep": '#!/bin/sh\ncase "$*" in\n*ksmserver*) [ -e "$MANAGER" ] ;;\n*) exit 1 ;;\nesac\n',
+            # Each look for it is a line of POLL_LOG: the tests wait for looks and not for a time.
+            "pgrep": '#!/bin/sh\ncase "$*" in\n*ksmserver*) echo look >> "$POLL_LOG"; [ -e "$MANAGER" ] ;;\n'
+            "*) exit 1 ;;\nesac\n",
             "flatpak": '#!/bin/sh\necho "flatpak $*" >> "$FLATPAK_LOG"\n',
             # The helper that reads the client's language: it answers `LOCALE`, or fails when that is "fail".
             "python3": (
@@ -1625,9 +1661,7 @@ class DesktopSessionWatch(unittest.TestCase):
             ),
             **(programs or {}),
         }
-        for name, body in stubs.items():
-            (bin_directory / name).write_text(body)
-            (bin_directory / name).chmod(0o755)
+        write_stubs(bin_directory, stubs)
         process = subprocess.Popen(
             ["/bin/sh", str(SESSION)],
             stderr=subprocess.PIPE,
@@ -1635,13 +1669,14 @@ class DesktopSessionWatch(unittest.TestCase):
             env={
                 "PATH": f"{bin_directory}:/usr/bin:/bin",
                 "HOME": str(directory),
-                "KERNARIUM_DESKTOP_POLL": "0.05",
+                "KERNARIUM_DESKTOP_POLL": "0.01",
                 "KERNARIUM_APPLICATIONS": str(applications),
                 "XDG_SESSION_ID": "c3",
                 "MANAGER": str(directory / "manager"),
                 "LOCKED": str(directory / "locked"),
                 "STUCK": str(directory / "stuck"),
                 "LOGIN_LOG": str(directory / "login"),
+                "POLL_LOG": str(directory / "polls"),
                 "LOG": str(directory / "log"),
                 "FLATPAK_LOG": str(directory / "flatpak"),
                 "PYTHON_LOG": str(directory / "python"),
@@ -1652,11 +1687,35 @@ class DesktopSessionWatch(unittest.TestCase):
         self.addCleanup(process.stderr.close)
         return process
 
-    # The loop ends with the test's directory, so a session a failing test leaves behind does not run on.
+    # The loop ends with the test's directory, so a session a failing test leaves behind does not run on. The
+    # file `running` says that it is up and takes a stop request.
     RUNNING = (
         "trap 'echo terminated >> \"$LOG\"; exit 143' TERM\n"
+        ': > "$HOME/running"\n'
         'while [ -d "$HOME" ]; do sleep 0.05; done'
     )
+
+    @staticmethod
+    def looks(path: Path) -> int:
+        """How many times the session has looked for its manager."""
+        log = path / "polls"
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def wait_for_looks(self, path: Path, process: subprocess.Popen, more: int) -> None:
+        """Wait until the session has looked `more` times again (or has ended)."""
+        wanted = self.looks(path) + more
+        deadline = time.monotonic() + 20
+        while self.looks(path) < wanted and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+    def wait_until_running(self, path: Path, process: subprocess.Popen) -> None:
+        deadline = time.monotonic() + 20
+        while (
+            not (path / "running").exists()
+            and process.poll() is None
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.005)
 
     def test_a_session_whose_manager_is_gone_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1664,7 +1723,7 @@ class DesktopSessionWatch(unittest.TestCase):
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING)
             try:
-                time.sleep(0.5)
+                self.wait_for_looks(path, process, 6)
                 self.assertIsNone(process.poll(), "a session with its manager stays")
                 (path / "manager").unlink()
                 process.wait(timeout=10)
@@ -1684,7 +1743,7 @@ class DesktopSessionWatch(unittest.TestCase):
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING, env={"XDG_RUNTIME_DIR": str(runtime)})
             try:
-                time.sleep(0.5)
+                self.wait_for_looks(path, process, 2)
                 self.assertFalse((runtime / "kernarium-return-pending").exists())
                 self.assertTrue(
                     (runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own"
@@ -1694,7 +1753,12 @@ class DesktopSessionWatch(unittest.TestCase):
 
     def test_a_session_whose_manager_never_comes_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            process = self.start(Path(directory), self.RUNNING)
+            # No session of its own to ask about: a look is a pause and one command, sixty of them are the wait.
+            process = self.start(
+                Path(directory),
+                self.RUNNING,
+                env={"KERNARIUM_DESKTOP_POLL": "0.001", "XDG_SESSION_ID": ""},
+            )
             try:
                 process.wait(timeout=30)
             finally:
@@ -1722,7 +1786,7 @@ class DesktopSessionWatch(unittest.TestCase):
                 (path / ".local/share/flatpak/overrides/global").write_text(overrides)
             process = self.start(path, self.RUNNING)
             try:
-                time.sleep(0.5)
+                self.wait_for_looks(path, process, 1)
                 process.terminate()
                 process.wait(timeout=10)
             finally:
@@ -1795,7 +1859,7 @@ class DesktopSessionWatch(unittest.TestCase):
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING)
             try:
-                time.sleep(0.5)
+                self.wait_until_running(path, process)
                 process.terminate()
                 process.wait(timeout=10)
             finally:
@@ -2168,7 +2232,7 @@ class DesktopSessionWatch(unittest.TestCase):
                 path = Path(directory)
                 process = self.locked_session(path, env={**env, "KERNARIUM_LOCKED_LIMIT": "1000"})
                 try:
-                    time.sleep(0.6)
+                    self.wait_for_looks(path, process, 6)
                     self.assertIsNone(process.poll())
                     process.terminate()
                     process.wait(timeout=10)
@@ -2180,7 +2244,7 @@ class DesktopSessionWatch(unittest.TestCase):
     def test_unlocking_is_bounded_and_a_screen_that_stays_locked_ends_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            process = self.locked_session(path, stuck=True)
+            process = self.locked_session(path, stuck=True, env={"KERNARIUM_LOCKED_LIMIT": "8"})
             try:
                 process.wait(timeout=20)
             finally:
@@ -2196,11 +2260,11 @@ class DesktopSessionWatch(unittest.TestCase):
             path = Path(directory)
             process = self.locked_session(path, stuck=True, env={"KERNARIUM_LOCKED_LIMIT": "40"})
             try:
-                time.sleep(0.4)
+                self.wait_for_looks(path, process, 4)
                 (path / "locked").unlink()
-                time.sleep(0.4)
+                self.wait_for_looks(path, process, 4)
                 (path / "locked").write_text("")
-                time.sleep(0.4)
+                self.wait_for_looks(path, process, 4)
                 self.assertIsNone(process.poll(), "a new lock starts counting again")
                 process.terminate()
                 process.wait(timeout=10)
@@ -2208,14 +2272,14 @@ class DesktopSessionWatch(unittest.TestCase):
                 process.kill()
 
     def test_the_limit_is_for_one_lock_and_not_for_all_of_them_together(self) -> None:
-        # The screen is found locked by the first eight polls and the eight after two that find it open: each
+        # The screen is found locked by the first four polls and the four after two that find it open: each
         # lock is shorter than the limit, together they are longer.
         stub = (
             '#!/bin/sh\necho "loginctl $*" >> "$LOGIN_LOG"\n'
             'case "$1" in\nshow-session)\n'
             "    n=$(grep -c '^loginctl show-session' \"$LOGIN_LOG\")\n"
             '    echo "User=$(id -u)"\n'
-            '    if [ "$n" -le 8 ] || { [ "$n" -ge 11 ] && [ "$n" -le 18 ]; }; then echo LockedHint=yes;\n'
+            '    if [ "$n" -le 4 ] || { [ "$n" -ge 7 ] && [ "$n" -le 10 ]; }; then echo LockedHint=yes;\n'
             "    else echo LockedHint=no; fi ;;\nesac\n"
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -2225,7 +2289,7 @@ class DesktopSessionWatch(unittest.TestCase):
                 path,
                 self.RUNNING,
                 programs={"loginctl": stub},
-                env={"KERNARIUM_LOCKED_LIMIT": "12", "KERNARIUM_UNLOCK_TRIES": "5"},
+                env={"KERNARIUM_LOCKED_LIMIT": "6", "KERNARIUM_UNLOCK_TRIES": "5"},
             )
             try:
                 deadline = time.monotonic() + 30
@@ -2233,7 +2297,7 @@ class DesktopSessionWatch(unittest.TestCase):
                     len(
                         [c for c in self.login_calls(path) if c.startswith("loginctl show-session")]
                     )
-                    < 24
+                    < 12
                     and process.poll() is None
                     and time.monotonic() < deadline
                 ):
@@ -2300,10 +2364,9 @@ class BazaarIcon(unittest.TestCase):
                 "date": f'cat "{clock}"\n',
                 "df": 'echo "df $*" >> "$LOG"\necho Avail\necho " $FREE_KB"\n',
             }
-            for name, body in scripts.items():
-                program = bin_directory / name
-                program.write_text(f"#!/bin/sh\n{body}")
-                program.chmod(0o755)
+            write_stubs(
+                bin_directory, {name: f"{SHELL_STUB}{body}" for name, body in scripts.items()}
+            )
             # The real thing: flock(2) on the descriptor the script opened, which a stub of exit 0 would never test.
             flock = bin_directory / "flock"
             flock.write_text(
