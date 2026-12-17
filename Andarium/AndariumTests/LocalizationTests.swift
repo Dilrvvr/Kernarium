@@ -11,7 +11,7 @@ import Testing
 /// application ships. `tests/tooling/andarium` checks the catalogs' contents;
 /// these show the build carries them.
 struct LocalizationTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es"]
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
     /// The languages whose words the owner approved cell by cell (`bluetoothWords`, `bluetoothPermissionText`).
     private static let approvedLanguages = ["ja", "zh-Hans", "zh-Hant"]
 
@@ -85,6 +85,18 @@ struct LocalizationTests {
         }
     }
 
+    /// Arabic has a form for each of six counts. The forms for zero, one and two say the number in words and
+    /// have no digit; the others open with the number, so they lead with the right-to-left mark.
+    @Test func aCountHasSixFormsInArabic() {
+        let forms: [(count: Int, said: String)] = [
+            (0, "لا لقطات"), (1, "لقطة واحدة"), (2, "لقطتان"),
+            (3, "\u{200F}3 لقطات"), (11, "\u{200F}11 لقطة"), (100, "\u{200F}100 لقطة"),
+        ]
+        for (count, said) in forms {
+            #expect(text("\(count) snapshots", in: "ar") == said, "\(count)")
+        }
+    }
+
     /// The words for a screen reader that did not start, each naming TalkBack
     /// and the button as the language titles it.
     private static let didNotStartWords = [
@@ -93,6 +105,7 @@ struct LocalizationTests {
         "zh-Hant": "螢幕閱讀器無法啟動。使用「再試一次」會改為開啟TalkBack。",
         "ja": "スクリーンリーダーが起動しませんでした。\u{201C}再試行\u{201D}で、代わりにTalkBackをオンにします。",
         "es": "El lector de pantalla no se inició. Reintentar activa TalkBack en su lugar.",
+        "ar": "لم يبدأ قارئ الشاشة. تؤدي «إعادة المحاولة» إلى تشغيل TalkBack بدلًا منه.",
     ]
 
     @Test(arguments: ["en"] + LocalizationTests.languages)
@@ -117,7 +130,15 @@ struct LocalizationTests {
         ]
         for (on, title) in titles {
             let said = ScreenReaderWords.changeFailure(turningOn: on, reason: reason, in: strings)
-            #expect(said == text(String.LocalizationValue(title), in: language) + space + reason, "\(language)")
+            let sentence = text(String.LocalizationValue(title), in: language)
+            // Arabic isolates each sentence from the other and opens the line with the right-to-left mark. Foundation
+            // isolates each argument of the joining string too, so a sentence stands between two pairs of isolates.
+            let joined =
+                language == "ar"
+                ? "\u{200F}\u{2068}\(sentence)\u{2069} \u{2068}\(reason)\u{2069}" : sentence + space + reason
+            let once = said.replacingOccurrences(of: "\u{2068}\u{2068}", with: "\u{2068}")
+                .replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
+            #expect(once == joined, "\(language)")
         }
     }
 
@@ -190,14 +211,15 @@ struct LocalizationTests {
         }
     }
 
-    /// Spanish has no approved cells yet: each of the words reads in Spanish. The name of the row is the one
-    /// every language but Chinese keeps.
-    @Test func theBluetoothWordsAreSaidInSpanish() {
+    /// Spanish and Arabic have no approved cells yet: each of the words reads in the language. The name of the
+    /// row is the one every language but Chinese keeps.
+    @Test(arguments: ["es", "ar"])
+    func theBluetoothWordsAreSaidInTheLanguagesWithoutApprovedCells(language: String) {
         for (english, _) in Self.bluetoothWords where english != "Bluetooth LE" {
-            let said = text(String.LocalizationValue(english), in: "es")
-            #expect(!said.isEmpty && said != english, "es says it in English: \(english)")
+            let said = text(String.LocalizationValue(english), in: language)
+            #expect(!said.isEmpty && said != english, "\(language) says it in English: \(english)")
         }
-        #expect(text("Bluetooth LE", in: "es") == "Bluetooth LE")
+        #expect(text("Bluetooth LE", in: language) == "Bluetooth LE")
     }
 
     /// What the app says for each state is among the approved texts, so the table is the one that shows.
@@ -247,7 +269,10 @@ struct LocalizationTests {
             let kept = Self.notesEveryLanguageKeeps.contains(note)
                 || (language == "ja" && Self.notesJapaneseKeeps.contains(note))
             if kept {
-                #expect(translated == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
+                // Arabic holds a number and its Latin unit together with a no-break space, which is the English's
+                // note otherwise.
+                let shown = language == "ar" ? translated.replacingOccurrences(of: "\u{00A0}", with: " ") : translated
+                #expect(shown == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
             } else {
                 #expect(translated != note, "\(language) shows \"\(note)\" in English")
             }
@@ -325,10 +350,11 @@ struct LocalizationTests {
         }
     }
 
-    /// The prompt's text in Spanish names the row too, "Bluetooth LE", and reads as Spanish.
-    @MainActor @Test func theBluetoothPromptTextInSpanishNamesTheRow() throws {
+    /// The prompt's text in Spanish and in Arabic names the row too, "Bluetooth LE", and reads in the language.
+    @MainActor @Test(arguments: ["es", "ar"])
+    func theBluetoothPromptTextInTheLanguagesWithoutApprovedCellsNamesTheRow(language: String) throws {
         let path = try #require(Bundle.main.path(
-            forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: "es"))
+                forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: language))
         let strings = try #require(NSDictionary(contentsOfFile: path) as? [String: String])
         let text = try #require(strings[Self.bluetoothKey])
         #expect(text.contains("Bluetooth LE") && text != Self.bluetoothPermissionText["en"], "\(text)")

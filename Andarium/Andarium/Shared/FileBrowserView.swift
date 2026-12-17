@@ -309,7 +309,7 @@ struct FileRow: View {
     private var date: String { file.modified.formatted(FileDate.style) }
 
     private var details: String {
-        file.isFolder ? date : "\(date) \u{00B7} \(Formats.size(bytes: file.size))"
+        file.isFolder ? date : MixedDirectionText.line([date, Formats.size(bytes: file.size)])
     }
 
     @ViewBuilder private var tileControl: some View {

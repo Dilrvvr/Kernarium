@@ -146,7 +146,7 @@ struct AppOpenFailureBanner: View {
                     .foregroundStyle(.white)
                     .frame(width: 20, height: 20)
                     .background(banner.failure == .notInAndroid ? Color.gray : Color.orange, in: .circle)
-                    .offset(x: 5, y: 5)
+                    .offset(trailing: 5, y: 5)
             }
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {

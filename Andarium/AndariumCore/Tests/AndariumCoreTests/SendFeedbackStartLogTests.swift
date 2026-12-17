@@ -327,7 +327,7 @@ struct SendFeedbackStartLogTests {
         let utc = try #require(TimeZone(identifier: "UTC"))
         let name = "start-log-\(SendFeedbackNames.stamp(moment, in: utc)).txt"
         let settings: [(String, differs: Bool)] = [
-            ("en", false), ("zh-Hans", false), ("zh-Hant", false), ("ja", false), ("es", false),
+            ("en", false), ("zh-Hans", false), ("zh-Hant", false), ("ja", false), ("es", false), ("ar", false),
             ("th_TH@calendar=buddhist", true), ("ar@numbers=arab", true),
             ("ar_SA@calendar=islamic-umalqura;numbers=arab", true), ("fa_IR@calendar=persian;numbers=arabext", true),
             ("hi_IN@numbers=deva", true), ("ja_JP@calendar=japanese", true),

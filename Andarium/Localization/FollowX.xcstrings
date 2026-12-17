@@ -4,6 +4,12 @@
     "Follow developer on %@" : {
       "comment" : "The row in Info that opens the developer's profile on X. The placeholder is the service's logo, drawn inline where the language puts the name, with no space between it and Chinese or Japanese text. The same text is the row's VoiceOver label, with the name X in the placeholder's place. Follow is X's own verb in each language.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "متابعة المطور على ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",

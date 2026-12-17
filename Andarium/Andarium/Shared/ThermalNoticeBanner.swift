@@ -37,7 +37,7 @@ struct ThermalNoticeBanner: View {
                     Text(ThermalNotice.text)
                         .noticeTitleText()
                         .fixedSize(horizontal: oneLine, vertical: true)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)

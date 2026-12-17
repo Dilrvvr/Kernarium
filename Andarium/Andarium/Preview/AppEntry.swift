@@ -905,7 +905,7 @@ struct AppEntry {
             // keeps its Cancel, which the alert covers.
             return BusyState(
                 title: String(localized: "Installing app"),
-                detail: "\(file) \u{00B7} \(Formats.size(bytes: PreviewData.sampleApkSizeBytes))",
+                detail: MixedDirectionText.line([file, Formats.size(bytes: PreviewData.sampleApkSizeBytes)]),
                 progress: 0.8, cancel: cancel
             )
         case "install-done":
@@ -932,7 +932,7 @@ struct AppEntry {
         default:
             return BusyState(
                 title: String(localized: "Installing app"),
-                detail: "\(file) \u{00B7} \(Formats.size(bytes: PreviewData.sampleApkSizeBytes))",
+                detail: MixedDirectionText.line([file, Formats.size(bytes: PreviewData.sampleApkSizeBytes)]),
                 progress: 0.45, cancel: cancel
             )
         }

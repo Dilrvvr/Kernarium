@@ -2521,7 +2521,7 @@ final class AppModel {
             busy = ended(title: Self.installFailure, detail: refusal.message, failed: true)
             return
         }
-        let detail = size > 0 ? "\(name) \u{00B7} \(Formats.size(bytes: size))" : name
+        let detail = size > 0 ? MixedDirectionText.line([name, Formats.size(bytes: size)]) : name
         runOperation(
             BusyState(title: String(localized: "Installing app"), detail: detail, progress: 0),
             failure: Self.installFailure,
