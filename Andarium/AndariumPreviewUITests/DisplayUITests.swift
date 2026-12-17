@@ -257,7 +257,7 @@ final class DisplayUITests: XCTestCase {
         add(attachment)
     }
 
-    private static let colourNote = "Richer colors, smoother gradients."
+    private static let colourNote = "Rich colors, smooth gradients."
 
     /// "Wide color" is on to begin with where the release, the screen and the host can show it: its own section
     /// below the resolutions, a note and a switch, Save waiting for a change; the switch turns it off, Save keeps

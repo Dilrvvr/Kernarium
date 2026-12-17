@@ -105,7 +105,7 @@ enum HighRefreshWords {
 enum WideColourWords {
     static let heading = String(localized: "Color")
     static let title = String(localized: "Wide color")
-    static let note = String(localized: "Richer colors, smoother gradients.")
+    static let note = String(localized: "Rich colors, smooth gradients.")
     static let screenReason = String(localized: "This screen only shows standard colors.")
     /// The release that cannot do it says what Whole screen says of the same cause.
     static let releaseReason = ScreenAreaWords.unavailable

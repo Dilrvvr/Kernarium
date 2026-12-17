@@ -1088,7 +1088,7 @@ struct DisplaySheetTests {
 
     // MARK: Wide color
 
-    private static let colourNote = "Richer colors, smoother gradients."
+    private static let colourNote = "Rich colors, smooth gradients."
     private static let colourTitle = "Wide color"
 
     /// A phone on which the switch can be changed: the release names wide colour, the screen shows Display P3 and

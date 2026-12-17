@@ -16214,13 +16214,13 @@
         }
       }
     },
-    "Richer colors, smoother gradients." : {
-      "comment" : "The note under the Wide color switch in the Display sheet, in one short line the length of the 120 Hz row's note: what it gives, richer colors and smoother gradients (no banding). It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
+    "Rich colors, smooth gradients." : {
+      "comment" : "The note under the Wide color switch in the Display sheet, in one short line that fits beside the switch on an iPhone: what it gives, richer colors and smooth gradients (no banding). It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Colores más vivos, degradados más suaves."
+            "value" : "Más color, degradados suaves."
           }
         },
         "ja" : {
