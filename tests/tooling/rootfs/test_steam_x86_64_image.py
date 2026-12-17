@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, local
 from unittest import mock
+from xml.etree import ElementTree
 
 __import__("sys").dont_write_bytecode = True
 
@@ -2549,6 +2550,77 @@ REAL_EXIT_REQUESTABLE = session_launcher.exit_requestable
 REAL_SIGNAL_PROCESS = session_launcher.signal_process
 
 
+class FontRule(unittest.TestCase):
+    """The fontconfig rule that keeps Latin, Greek and Cyrillic out of the Japanese, Korean and Chinese font."""
+
+    RULE = OVERLAY / "etc/fonts/conf.d/55-kernarium-noto-sans-first.conf"
+
+    @staticmethod
+    def applied(root: ElementTree.Element, families: list[str]) -> list[str]:
+        """The family list of a pattern after the rule's matches, read as fontconfig reads them: a test that is
+        `all` holds when every family is the string, `any` when one is; `prepend` puts the string first."""
+        families = list(families)
+        for match in root.findall("match"):
+            assert match.get("target") == "pattern"
+            holds = True
+            for test in match.findall("test"):
+                assert test.get("name") == "family" and test.get("compare", "eq") == "eq"
+                wanted = test.findtext("string")
+                found = [family == wanted for family in families]
+                holds = holds and (all(found) if test.get("qual", "any") == "all" else any(found))
+            if holds:
+                for edit in match.findall("edit"):
+                    assert edit.get("name") == "family"
+                    text = edit.findtext("string")
+                    families = (
+                        [text, *families] if edit.get("mode") == "prepend" else [*families, text]
+                    )
+        return families
+
+    def test_the_rule_ranks_noto_sans_first_for_the_generic_sans_serif_alone(self) -> None:
+        root = ElementTree.parse(self.RULE).getroot()
+        self.assertEqual(root.tag, "fontconfig")
+        self.assertEqual(self.applied(root, ["sans-serif"])[0], "Noto Sans")
+        # A request that names a family, or asks for another generic one, is the font of that name.
+        for families in (
+            ["monospace"],
+            ["serif"],
+            ["Hack", "sans-serif"],
+            ["Source Han Sans", "sans-serif"],
+            ["Foo"],
+        ):
+            with self.subTest(families):
+                self.assertEqual(self.applied(root, families), families)
+
+    def test_the_rule_beats_the_font_that_matches_the_language_and_nothing_else_changes(
+        self,
+    ) -> None:
+        root = ElementTree.parse(self.RULE).getroot()
+        (match,) = root.findall("match")
+        self.assertEqual(match.get("target"), "pattern", "a font rule would not change the order")
+        (edit,) = match.findall("edit")
+        # Strong: a weak family ranks below the font whose language matches, which is how Source Han Sans
+        # came first for Cyrillic under a Japanese locale. The weight and the language are left to the match.
+        self.assertEqual(
+            (edit.get("name"), edit.get("mode"), edit.get("binding")),
+            ("family", "prepend", "strong"),
+        )
+        self.assertFalse(root.findall(".//*[@name='lang']") + root.findall(".//*[@name='weight']"))
+        self.assertFalse(root.findall(".//*[@name='charset']"))
+
+    def test_the_rule_carries_the_mark_by_which_the_launcher_may_replace_it(self) -> None:
+        self.assertIn(session_launcher.FONT_RULE_MARK, self.RULE.read_text())
+        self.assertEqual(session_launcher.FONT_RULE, Path("/etc/fonts/conf.d") / self.RULE.name)
+        self.assertEqual(session_launcher.USER_FONT_RULES, ".config/fontconfig/conf.d")
+
+    def test_the_launcher_copies_the_rule_byte_for_byte(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.assertTrue(session_launcher.install_font_rule(home, self.RULE))
+            copy = home / session_launcher.USER_FONT_RULES / self.RULE.name
+            self.assertEqual(copy.read_bytes(), self.RULE.read_bytes())
+
+
 class SessionLauncher(unittest.TestCase):
     """`main()` of the session launcher against a scripted Steam, a fake clock and a fake log."""
 
@@ -3312,6 +3384,67 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(
             self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-cef-enable-vaapi"]]
         )
+
+    FONT_RULE_TEXT = (OVERLAY / "etc/fonts/conf.d/55-kernarium-noto-sans-first.conf").read_text()
+
+    def font_rule(self) -> Path:
+        rule = self.directory / "image/55-kernarium-noto-sans-first.conf"
+        write(rule, self.FONT_RULE_TEXT)
+        self.enterContext(mock.patch.object(session_launcher, "FONT_RULE", rule))
+        return self.directory / session_launcher.USER_FONT_RULES / rule.name
+
+    def test_each_start_of_the_client_gives_its_runtime_the_font_rule(self) -> None:
+        installed = self.font_rule()
+        self.signed_in()
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 2)
+        self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+
+    def test_a_font_rule_that_cannot_be_placed_does_not_hold_the_client_back(self) -> None:
+        self.font_rule()
+        self.signed_in()
+        write(self.directory / ".config", "a file where the folder should be")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_the_font_rule_is_copied_once_and_kept_up_to_date(self) -> None:
+        installed = self.font_rule()
+        self.assertTrue(session_launcher.install_font_rule(self.directory))
+        self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+        self.assertFalse(session_launcher.install_font_rule(self.directory), "already there")
+        installed.write_text(self.FONT_RULE_TEXT.replace("Noto Sans", "An Earlier Font"))
+        self.assertTrue(
+            session_launcher.install_font_rule(self.directory), "an older copy of the image's own"
+        )
+        self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+
+    def test_a_rule_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
+        installed = self.font_rule()
+        installed.parent.mkdir(parents=True)
+        for name, make in (
+            ("a file of their own", lambda: installed.write_text("<fontconfig/>\n")),
+            ("a link", lambda: installed.symlink_to(self.directory / "theirs.conf")),
+            ("a folder", lambda: installed.mkdir()),
+        ):
+            with self.subTest(name):
+                installed.unlink(missing_ok=True) if not installed.is_dir() else installed.rmdir()
+                make()
+                self.assertFalse(session_launcher.install_font_rule(self.directory))
+                self.assertTrue(installed.is_symlink() or installed.exists())
+                if name == "a file of their own":
+                    self.assertEqual(installed.read_text(), "<fontconfig/>\n")
+                if name == "a link":
+                    self.assertTrue(installed.is_symlink())
+
+    def test_no_rule_or_one_that_is_not_the_images_own_places_nothing(self) -> None:
+        installed = self.font_rule()
+        session_launcher.FONT_RULE.unlink()
+        self.assertFalse(session_launcher.install_font_rule(self.directory))
+        write(session_launcher.FONT_RULE, "<fontconfig/>\n")
+        self.assertFalse(session_launcher.install_font_rule(self.directory))
+        self.assertFalse(installed.parent.exists())
 
     REGISTRY = (
         '"Registry"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n\t\t\t\t"Steam"\n'

@@ -64,6 +64,11 @@ FIRST_START_RECORD = ".local/state/kernarium/first-start"
 # The client writes this when somebody signs in: a disk that has it is past the first start.
 LOGIN_USERS = ".local/share/Steam/config/loginusers.vdf"
 CLIENT_REGISTRY = ".steam/registry.vdf"
+# The font rule of the image, and where Steam's own runtime reads the rules of the person: it keeps the host's
+# fonts but not the host's /etc/fonts.
+FONT_RULE = Path("/etc/fonts/conf.d/55-kernarium-noto-sans-first.conf")
+USER_FONT_RULES = ".config/fontconfig/conf.d"
+FONT_RULE_MARK = "Managed by kernarium-steam"
 # Where the language the person chose is kept for the next boot.
 SYSTEM_STATE = system.STATE
 ZONEINFO = system.ZONEINFO
@@ -665,6 +670,28 @@ def first_start_done(home: Path) -> bool:
     return not marker_absent(home / FIRST_START_RECORD) or not marker_absent(home / LOGIN_USERS)
 
 
+def install_font_rule(home: Path, rule: Path | None = None) -> bool:
+    """Make the image's font rule the one Steam's runtime reads, and say whether it was not already.
+
+    A file under the rule's name that the person made (it lacks the mark) stays. A rule that cannot be
+    read or written is not Steam's start to hold up: the text falls back to the fonts' own order.
+    """
+    rule = FONT_RULE if rule is None else rule
+    try:
+        text = system.read_file(rule.parent, rule.name)
+        if text is None or FONT_RULE_MARK not in text:
+            return False
+        directory = home / USER_FONT_RULES
+        directory.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(directory / rule.name):
+            present = system.read_file(directory, rule.name)
+            if present is None or FONT_RULE_MARK not in present:
+                return False
+        return system.write_state(directory, rule.name, text)
+    except OSError:
+        return False
+
+
 def record_first_start(home: Path) -> None:
     record = home / FIRST_START_RECORD
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -849,6 +876,7 @@ def run_session() -> int:
             # Preserve unresolved repair from before launch, even across retries.
             keep_marker |= not marker_absent(marker)
             options = launch_options(home, vaapi, pages_complete)
+            install_font_rule(home)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None
             try:

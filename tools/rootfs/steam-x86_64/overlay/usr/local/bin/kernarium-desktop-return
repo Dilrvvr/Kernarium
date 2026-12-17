@@ -2,44 +2,65 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # "Return to Gaming Mode" on the desktop: Plasma's own logout. The applications may ask to save, the person may
 # cancel and the desktop then stays; when the logout is done the desktop service ends and its OnSuccess path
-# starts Steam. Nothing here stops the desktop on its own: a desktop that does not answer is ended through the
-# switch unit only when the person says so in a question of ours, or, when that question cannot be shown, when
-# Return is asked a second time.
+# starts Steam. Nothing here stops the desktop or goes back on its own account: a question of ours ends in
+# "Return anyway" only on the person's answer. When a question cannot be shown, the first request stays on the
+# desktop and is remembered, and a second one soon after goes through, because a desktop that can show neither a
+# question nor a logout is hung and the person has asked twice.
 set -u
 # The words, in the language of the person's Steam.
 # shellcheck disable=SC1091
 . "${0%/*}/../libexec/kernarium-messages.sh"
 runtime=${XDG_RUNTIME_DIR:-/tmp}
-# Set when a question of ours could not be shown; the next request, if the logout is still not answered, ends
-# the desktop. Removed by whatever answers: the logout, a choice, and the start of a desktop session.
+# The time of a request whose question could not be shown. Removed by whatever answers: the logout, a choice,
+# and the start of a desktop session.
 pending="$runtime/kernarium-return-pending"
+window=${KERNARIUM_RETURN_WINDOW:-300}
 tries=${KERNARIUM_RETURN_TRIES:-3}
 pause=${KERNARIUM_RETURN_PAUSE:-5}
 look=${KERNARIUM_RETURN_LOOK:-0.3}
 
+# 0: found, 1: not found, 2: could not look.
+running() {
+    pgrep -x "$1" >/dev/null 2>&1
+    found=$?
+    case $found in
+    0 | 1) return "$found" ;;
+    esac
+    return 2
+}
 # Flatpak (the store, or a command) pulls into a child repository under /var/tmp/flatpak-cache-* and the
 # pulling process holds that repository's lock files for the whole pull; an open store that does not pull holds
 # none. The lock files pass from one ref of an install to the next, so when a store or a flatpak command runs,
-# a second look follows a short pause.
+# a second look follows a short pause. 0: pulling, 1: not, 2: the locks could not be listed.
 pulling() {
-    lslocks -n -o PATH 2>/dev/null | grep -q '^/var/tmp/flatpak-cache-'
+    held=$(lslocks -n -o PATH 2>/dev/null) || return 2
+    printf '%s\n' "$held" | grep -q '^/var/tmp/flatpak-cache-'
+    found=$?
+    case $found in
+    0 | 1) return "$found" ;;
+    esac
+    return 2
 }
-# Bazaar's own first install holds a lock of its own for its whole length, and a helper process writes while a
-# transaction runs under a session's authority.
+# Whether the question about an install is asked: 0 when one runs or when whether one runs cannot be told, 1
+# when none does. Bazaar's own first install holds a lock of its own for its whole length (a lock that cannot be
+# tried counts as held), and a helper process writes while a transaction runs under a session's authority.
 installing() {
     lock="$runtime/kernarium-bazaar.lock"
     if [ -e "$lock" ] && ! flock -n "$lock" true; then
         return 0
     fi
-    if pgrep -x revokefs-fuse >/dev/null 2>&1 || pulling; then
-        return 0
-    fi
-    if pgrep -x 'bazaar|flatpak' >/dev/null 2>&1; then
-        sleep "$look"
-        pulling
-        return
-    fi
-    return 1
+    running revokefs-fuse
+    [ $? -ne 1 ] && return 0
+    pulling
+    [ $? -ne 1 ] && return 0
+    running 'bazaar|flatpak'
+    case $? in
+    1) return 1 ;;
+    2) return 0 ;;
+    esac
+    sleep "$look"
+    pulling
+    [ $? -ne 1 ]
 }
 # 0: Return anyway, 1: Stay on the desktop, 2: the question could not be shown.
 ask() {
@@ -51,6 +72,31 @@ ask() {
     esac
     return 2
 }
+# A question could not be shown. 0: an earlier request, within the window, could not either, so this one goes
+# through. 1: this is the first, which is remembered (the window starts here) and stays on the desktop; a
+# request that cannot be remembered stays too.
+repeated() {
+    now=$(date +%s) || return 1
+    before=
+    if [ -r "$pending" ]; then
+        read -r before <"$pending" || before=
+    fi
+    case $before in
+    '' | *[!0-9]* | ?????????????*) ;;
+    *)
+        if [ "$before" -le "$now" ] && [ $((now - before)) -le "$window" ]; then
+            logger -t kernarium-desktop-return -- "a question could not be shown again; going on"
+            return 0
+        fi
+        ;;
+    esac
+    if printf '%s\n' "$now" >"$pending" 2>/dev/null; then
+        logger -t kernarium-desktop-return -- "a question could not be shown; the desktop stays and the next request goes on"
+    else
+        logger -t kernarium-desktop-return -- "a question could not be shown and the request could not be remembered; the desktop stays"
+    fi
+    return 1
+}
 end_the_desktop() {
     rm -f "$pending"
     exec systemctl start --no-block kernarium-session-switch@gaming.service
@@ -58,7 +104,14 @@ end_the_desktop() {
 
 if installing; then
     ask "$MSG_RETURN_INSTALLING"
-    [ $? -eq 1 ] && exit 0
+    case $? in
+    0) rm -f "$pending" ;;
+    1)
+        rm -f "$pending"
+        exit 0
+        ;;
+    *) repeated || exit 0 ;;
+    esac
 fi
 
 attempt=0
@@ -86,9 +139,5 @@ case $? in
     exit 0
     ;;
 esac
-# The question cannot be shown: the first request waits, and the second one ends the desktop. A request that
-# cannot be remembered would wait for ever, so it ends the desktop.
-if [ -e "$pending" ] || ! touch "$pending"; then
-    end_the_desktop
-fi
+repeated && end_the_desktop
 exit 0

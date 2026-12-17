@@ -48,7 +48,7 @@ zh_TW* | zh_HK* | zh_MO*)
 *)
     MSG_RETURN_TITLE="Return to Gaming Mode"
     MSG_RETURN_INSTALLING="An app is still installing. Returning now will stop it, and you'll need to start the install again later."
-    MSG_RETURN_NO_ANSWER="The desktop does not answer. Go back to Gaming Mode anyway? Anything not saved is lost."
+    MSG_RETURN_NO_ANSWER="The desktop isn't responding. Return to Gaming Mode anyway? Anything you haven't saved will be lost."
     MSG_RETURN_ANYWAY="Return anyway"
     MSG_RETURN_STAY="Stay on the desktop"
     MSG_BAZAAR_START_FAIL="Bazaar couldn't start. Click the icon to try again."

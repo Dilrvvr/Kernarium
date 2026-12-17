@@ -429,10 +429,13 @@ to save, the person may cancel and the desktop stays, and when the session ends
 the desktop service's success path starts Steam. A running install (Bazaar's
 own first one, or a pull of Flatpak's, in the store or from a command: its
 client holds the lock files of a child repository under `/var/tmp`; a store
-that is only open does not count) is named first, and the person chooses to
-stay or to return. A desktop that does not answer is ended through the switch
-unit only when the person says so in a question of ours, or, when the question
-cannot be shown, when Return is asked a second time. `kernarium-session`
+that is only open does not count; a look at the locks or processes that fails
+counts as an install) is named first, and the person chooses to stay or to
+return. A desktop that does not answer is ended through the switch unit only
+when the person says so in a question of ours. A question that cannot be shown
+leaves the first request on the desktop, remembered for five minutes (a
+request that cannot be remembered stays too), and a second request in that
+time goes on. `kernarium-session`
 ends the session that has the seat, waits until none of its processes is left
 (twice, before it gives up) and starts the other, under one lock and one bound,
 so the Gamescope and KWin sessions never run together. A switch that ends in
@@ -472,6 +475,12 @@ person changed or deleted is left as it is. Flatpak apps use the GTK 4
 Vulkan renderer (a user override the desktop session sets unless the person
 chose one): through the default renderer their window is transparent. The
 panel is the image's own layout, pinning only programs the image has.
+A fontconfig rule (`overlay/etc/fonts/conf.d/55-kernarium-noto-sans-first.conf`)
+ranks Noto Sans before the font of the interface language for the generic
+sans-serif, so that Latin, Greek and Cyrillic never come from the Japanese,
+Korean or Chinese font's full-width forms while Hangul, kana and Han still do.
+The Steam launcher copies it to `~/.config/fontconfig/conf.d`, the one place
+Steam's own runtime reads, at each start of the client.
 
 ## Video decode
 
