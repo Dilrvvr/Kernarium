@@ -504,6 +504,24 @@ if(TARGET uml_gpu_service)
     )
     set_tests_properties(gpu-venus-pipeline-binary-requests PROPERTIES SKIP_RETURN_CODE 77)
 
+    # A guest app must not be able to end the emulator by sending a command the
+    # host driver lacks. The host runtime forwards a physical-device command of
+    # an extension even when the device has no entry for it, so the table entry
+    # the renderer calls is never NULL, and a query of an extension the device
+    # lacks used to jump to address zero. Each row sends one such command to
+    # the renderer beside a second context that must go on answering, in a
+    # child process under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-absent-command
+        uml_gpu_venus_absent_command_tests
+        venus_absent_command_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-absent-command PROPERTIES SKIP_RETURN_CODE 77)
+
     # A guest chooses the data of a pipeline cache, which the host driver parses
     # as if its own serializer had written it, so the renderer makes every cache
     # empty and answers a read of one with the blob of an empty cache. The
