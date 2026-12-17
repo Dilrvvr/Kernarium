@@ -2,6 +2,7 @@
 
 import AndariumCore
 import AndariumCoreTestSupport
+import Observation
 import SwiftUI
 import Testing
 import UIKit
@@ -51,6 +52,21 @@ struct TurnedViewsTests {
         #expect(model.androidTurn == .left)
     }
 
+    @Test func aFoldingPhonesCoverKeepsItsViewsUprightWhateverTheTurnAndAPlainDisplayDoesNot() {
+        let model = Self.model()
+        model.androidTurned(to: .left)
+        model.fold = FoldReading(
+            window: CGRect(x: 0, y: 0, width: 466, height: 678), safeArea: CGRect(x: 0, y: 0, width: 382, height: 644),
+            hinge: .closed)
+        #expect(model.foldPose == .cover)
+        #expect(model.androidTurn == .upright, "the cover has a plan of its own for the pieces, and they stay upright")
+        model.fold = .plain(
+            window: CGRect(x: 0, y: 0, width: 402, height: 874), safeArea: CGRect(x: 0, y: 62, width: 402, height: 778))
+        #expect(model.androidTurn == .left, "a display that does not fold is a phone")
+        model.fold = nil
+        #expect(model.androidTurn == .left)
+    }
+
     @Test func aFingerOnTheViewsHoldsTheirTurnUntilItIsUp() {
         let model = Self.model()
         model.androidTurned(to: .left)
@@ -58,6 +74,26 @@ struct TurnedViewsTests {
         model.androidTurned(to: .right)
         #expect(model.androidTurn == .left, "a press keeps the frame it began in")
         model.ownTouchEnded()
+        #expect(model.androidTurn == .right)
+    }
+
+    @Test func aFingerOnTheViewsRedrawsNothingWhileTheTurnTheyDrawIsTheSame() {
+        let model = Self.model()
+        model.androidTurned(to: .left)
+        var redrawn = false
+        withObservationTracking {
+            _ = model.androidTurn
+        } onChange: {
+            redrawn = true
+        }
+        model.ownTouchBegan()
+        model.ownTouchBegan()
+        model.ownTouchEnded()
+        #expect(!redrawn, "the views are drawn for the same turn, so nothing that reads it is asked to draw again")
+        model.androidTurned(to: .right)
+        #expect(!redrawn, "Android turned while a finger holds the views: they keep their frame")
+        model.ownTouchEnded()
+        #expect(redrawn, "the finger is up, and the views draw for the turn Android is at")
         #expect(model.androidTurn == .right)
     }
 
@@ -117,10 +153,18 @@ struct TurnedViewsTests {
 
     // MARK: The reading ranks
 
-    /// Two cards in one stack, whose words carry the shared modifiers' ranks, and are not containers of their own.
+    /// Two cards in one stack, each an accessibility container of its own, whose words carry the shared modifiers'
+    /// ranks; the close is in the card's top corner, where the glass's order reads it first.
     private struct Stack: View {
         private func card(_ number: Int) -> some View {
             VStack(alignment: .leading) {
+                HStack {
+                    Spacer()
+                    Button {
+                    } label: {
+                        Text("X\(number)").noticeButtonWords()
+                    }.buttonStyle(.bordered).turnedReadingOrder(TurnedReadingRank.close)
+                }
                 Text("T\(number)").noticeTitleText()
                 Text("L\(number)").noticeBodyText()
                 Button {
@@ -128,6 +172,7 @@ struct TurnedViewsTests {
                     Text("B\(number)").noticeButtonWords()
                 }.buttonStyle(.bordered)
             }
+            .accessibilityElement(children: .contain)
         }
 
         var body: some View {
@@ -139,7 +184,7 @@ struct TurnedViewsTests {
     }
 
     @Test(arguments: turns)
-    func theRanksOfACardsWordsOnlyOrderThemWhileAndroidIsTurned(_ turn: AndroidTurn) async throws {
+    func theRanksOfACardsWordsOrderThemAsThePersonReadsThemInEveryTurn(_ turn: AndroidTurn) async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = UIHostingController(rootView: Stack().environment(\.androidTurn, turn).frame(width: 300))
@@ -147,15 +192,53 @@ struct TurnedViewsTests {
         controller.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(300))
         let order = FoldSessionHostingTests.labelledNodes(in: controller.view).compactMap(\.accessibilityLabel)
-        if turn == .upright {
-            #expect(order == ["T1", "L1", "B1", "T2", "L2", "B2"], "upright keeps the glass's order: \(order)")
-        } else {
-            for number in 1...2 {
-                let title = try #require(order.firstIndex(of: "T\(number)"))
-                let line = try #require(order.firstIndex(of: "L\(number)"))
-                let button = try #require(order.firstIndex(of: "B\(number)"))
-                #expect(title < line && line < button, "\(turn): card \(number) reads \(order)")
+        for number in 1...2 {
+            let title = try #require(order.firstIndex(of: "T\(number)"))
+            let line = try #require(order.firstIndex(of: "L\(number)"))
+            let button = try #require(order.firstIndex(of: "B\(number)"))
+            let close = try #require(order.firstIndex(of: "X\(number)"))
+            #expect(title < line && line < button && button < close, "\(turn): card \(number) reads \(order)")
+        }
+    }
+
+    /// The session's cards as the notices' column draws them, in the layer that turns them, in the person's order from
+    /// the top: the network notice, the graphics memory notice, the heat notice and the camera notice.
+    private struct Cards: View {
+        var body: some View {
+            TurnedLayer {
+                VStack(spacing: StatsPlacement.noticeGap) {
+                    NetworkNoticeBanner(denial: .wifi, openSettings: {}, dismiss: {})
+                    GraphicsNoticeBanner(dismiss: {})
+                    ThermalNoticeBanner(ask: {}, dismiss: {})
+                    CameraNoticeBanner(notice: .cameraOff, dismiss: {})
+                }
             }
+        }
+    }
+
+    @Test(arguments: turns)
+    func voiceOverReadsTheCardsInThePersonsOrderFromTheTopAndEachCardsPartsAsHeReadsThemInEveryTurn(
+        _ turn: AndroidTurn
+    ) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = UIHostingController(rootView: Cards().environment(\.androidTurn, turn))
+        lease.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(400))
+        let order = FoldSessionHostingTests.labelledNodes(in: controller.view).compactMap(\.accessibilityLabel)
+        let landmarks = [
+            NetworkWords.title(for: .wifi), NetworkWords.text(for: .wifi).keepingTogether,
+            NetworkWords.settingsLabel, NetworkWords.dismissLabel, GraphicsNotice.title,
+            GraphicsNotice.detail.keepingTogether, GraphicsNotice.dismissLabel, ThermalNotice.text,
+            ThermalNotice.dismissLabel, CameraWords.noticeTitle(for: .cameraOff),
+            (CameraWords.noticeDetail(for: .cameraOff) ?? "").keepingTogether, NetworkWords.dismissLabel,
+        ]
+        var at = -1
+        for landmark in landmarks {
+            let found = order.enumerated().first { $0.offset > at && $0.element == landmark }
+            let place = try #require(found, "\(turn): \(landmark) is not read after \(at) in \(order)").offset
+            at = place
         }
     }
 
@@ -222,6 +305,11 @@ struct TurnedViewsTests {
     }
 
     // MARK: Where the glyphs go
+
+    @Test func aSymbolSpinsToItsNewPlaceUnlessMotionIsReduced() {
+        #expect(TurnedGlyph.animation(reduceMotion: true) == nil, "under Reduce Motion the symbol changes in place")
+        #expect(TurnedGlyph.animation(reduceMotion: false) != nil)
+    }
 
     /// The mass of a triangle that points up, from its centre, once `turnedGlyph` has turned it for `turn`: a point
     /// that looks up has its mass below the middle.

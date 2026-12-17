@@ -86,19 +86,29 @@ covers, which keep their dimming on the whole glass. They are laid out for the
 person and turned onto the glass inside the glass's safe area (`TurnedLayer`),
 so a card hangs from the person's top whichever edge that is, clears the closed
 side keys where those lie along it, and keeps its place in a right-to-left
-layout, where physical sides stay physical. A turn is a 0.3 s cross-fade and
-waits while a finger is down on one of these views (`AndroidTurnPresenter`);
-a finger on Android's picture holds nothing. VoiceOver reads a turned card's
-title, its line, then its buttons.
+layout, where physical sides stay physical (an edge the layout names is the
+leading or trailing one). A turn fades the views out, moves them and fades
+them in, 0.15 s each way, and waits while a finger is down on one of these
+views (`AndroidTurnPresenter`, which redraws nothing while the turn the views
+draw is the same); a finger on Android's picture holds nothing. VoiceOver
+reads the pieces in the person's order from the top in all four turns: the
+capsule, the opening pill, then the cards from the top of the column
+(`TurnedSlot`), and each card's title, its line, its main button, then the
+rest, the close last (`TurnedReadingRank`). A column taller than its room
+scrolls at the width of the notices and leaves the rest of Android's picture
+touchable.
 
 The side keys keep their place, their order and their hit areas; open keys turn
 their symbols, a turn brings faded closed keys back, and the key bar's faces
 show their symbol alone while Android is sideways (the names stay as
-accessibility labels) and its volume slide goes toward the person's top.
+accessibility labels) and its volume slide goes toward the person's top. Their
+symbols change place without spinning under Reduce Motion.
 Settings, alerts, the share and file windows and the iOS keyboard follow the
 interface and stay upright, and the keys' tip waits for an upright moment. An
 iPad, a folding iPhone's inner display and the Mac, where the host turns the
-interface, are unchanged (`AppModel.androidTurn`).
+interface, are unchanged, and so is a folding iPhone's cover, whose pieces keep
+the plan `FoldSessionOverlay` gives them, their symbols included
+(`AppModel.androidTurn`).
 
 The turn is the display's own rotation, learned over the app's adb link, which
 accepts the host's key with USB debugging off
@@ -113,8 +123,8 @@ closed while the guest is held or asleep and while the app is in the
 background, and the views keep their turn meanwhile. While Android is starting,
 going down or restarting, and in Recovery, the views are upright. A lost stream
 is reopened after 1, 2, 4 and 8 seconds, then at the next lifecycle event; the
-views keep the turn last read, and a run whose adb link never works stays
-upright.
+views keep the turn last read meanwhile and go upright when the last try fails,
+and a run whose adb link never works stays upright.
 
 Tests: `AndroidTurnTests`, `AndroidTurnEventsTests` and `AndroidTurnWatchTests`
 in `AndariumCore`; `AndroidTurnRuntimeTests`, `TurnedLayerTests`,

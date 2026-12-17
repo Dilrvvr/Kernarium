@@ -68,7 +68,7 @@ struct ClipboardOfferBanner: View {
             ClipboardPasteControl(paste: paste, hint: ClipboardWords.offerHint, unavailable: close)
                 .fixedSize()
                 .accessibilityIdentifier("clipboard-offer-paste")
-                .turnedReadingOrder(TurnedReadingRank.control)
+                .turnedReadingOrder(TurnedReadingRank.primary)
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.footnote.weight(.semibold))
@@ -90,5 +90,6 @@ struct ClipboardOfferBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clipboard-offer")
+        .turnedSlot(.paste)
     }
 }

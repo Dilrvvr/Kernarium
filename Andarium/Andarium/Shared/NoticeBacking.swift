@@ -38,6 +38,9 @@ enum NoticeBacking {
     /// that clips (a scroll view) leaves around the cards it holds.
     static var shadowRoom: CGFloat { shadowRadius + shadowOffset }
 
+    /// The widest a notice is drawn.
+    static let cardWidth: CGFloat = 480
+
     /// The line under a title is the text colour at this share, which is the
     /// text message bar's second rank: the system's secondary colour measured
     /// 2.9-3.5:1 on a light card. Increase Contrast raises the share.
@@ -140,9 +143,16 @@ extension View {
     }
 
     /// A prominent button on a notice: the system's, with the notice's fill in
-    /// dark mode.
-    func noticePrimaryButton() -> some View {
-        modifier(NoticePrimaryButtonModifier())
+    /// dark mode. `first` is for a card whose other buttons come after it, as
+    /// the person sees them (the network and location cards): VoiceOver reads
+    /// it before them while Android is turned.
+    @ViewBuilder
+    func noticePrimaryButton(first: Bool = false) -> some View {
+        if first {
+            modifier(NoticePrimaryButtonModifier()).turnedReadingOrder(TurnedReadingRank.primary)
+        } else {
+            modifier(NoticePrimaryButtonModifier())
+        }
     }
 }
 
@@ -169,10 +179,15 @@ private struct NoticeLineColorModifier: ViewModifier {
 /// when it does not. The scroll view clips, so it holds the notices with
 /// `NoticeBacking.shadowRoom` around them and is that much wider than the
 /// notices and taller than the room on each side, which keeps the shadow of
-/// the widest notice and of the first and last in view.
+/// the widest notice and of the first and last in view. It is no wider than
+/// the notices, wherever the room is wider (Android turned on a phone, an
+/// iPad): a scroll view takes every touch inside it, and the guest keeps the
+/// rest of its picture.
 struct NoticeColumn<Content: View>: View {
     /// The side padding every notice draws itself with.
     static var inset: CGFloat { 24 }
+    /// The widest the scroll form is: the notices and the room their shadow needs.
+    static var scrollWidth: CGFloat { NoticeBacking.cardWidth + 2 * NoticeBacking.shadowRoom }
 
     private let content: Content
 
@@ -190,6 +205,7 @@ struct NoticeColumn<Content: View>: View {
                     .padding(room)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: Self.scrollWidth)
             .padding(.horizontal, Self.inset - room)
             .padding(.vertical, -room)
         }

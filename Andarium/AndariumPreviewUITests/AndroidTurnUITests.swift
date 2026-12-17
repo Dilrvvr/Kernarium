@@ -111,6 +111,144 @@ final class AndroidTurnUITests: XCTestCase {
         XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Dismiss left the card up")
     }
 
+    // MARK: Reading order
+
+    /// What VoiceOver reads of the screen, in order: the accessibility tree, depth first, of the elements that have
+    /// words or an identifier of their own.
+    private struct Read {
+        let identifier: String
+        let label: String
+        let type: XCUIElement.ElementType
+    }
+
+    private func readingOrder(of app: XCUIApplication) throws -> [Read] {
+        var found: [Read] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if !node.identifier.isEmpty || !node.label.isEmpty {
+                found.append(Read(identifier: node.identifier, label: node.label, type: node.elementType))
+            }
+            for child in node.children { walk(child) }
+        }
+        walk(try app.snapshot())
+        return found
+    }
+
+    /// The position of the first element of `identifier`, or the first whose label contains `words`.
+    private func place(_ order: [Read], identifier: String? = nil, words: String? = nil, after: Int = 0) -> Int? {
+        order.indices.first { index in
+            index >= after
+                && (identifier.map { order[index].identifier == $0 } ?? false
+                    || words.map { order[index].label.contains($0) } ?? false)
+        }
+    }
+
+    /// Asserts that each of `parts` is found after the one before it.
+    private func assertReadInOrder(
+        _ order: [Read], _ parts: [(String, String?, String?)], turn: String?, card: String? = nil,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        var at = 0
+        var previous = ""
+        for (name, identifier, words) in parts {
+            guard let found = place(order, identifier: identifier, words: words, after: at) else {
+                let reads = order.map { "\($0.identifier)|\($0.label)" }
+                XCTFail(
+                    "\(turn ?? "upright"): \(card.map { "\($0): " } ?? "")\(name) is not read after \(previous.isEmpty ? "the start" : previous): \(reads)",
+                    file: file, line: line)
+                return
+            }
+            at = found + 1
+            previous = name
+        }
+    }
+
+    @MainActor
+    func testTheFailedOpenCardIsAsWideAsTheOtherCardsInEveryTurn() throws {
+        for turn in [nil] + Self.turns.map(Optional.some) {
+            let app = launch("session-notices", turn: turn)
+            let network = element(app, "network-notice")
+            XCTAssertTrue(network.waitForExistence(timeout: 20), "\(turn ?? "upright"): no notices")
+            sleep(2)
+            let failure = element(app, "app-open-banner")
+            XCTAssertTrue(failure.exists, "\(turn ?? "upright"): no failed-open card")
+            // The card's width is its size across the person's line: the glass's height while Android is sideways.
+            let sideways = turn == "left" || turn == "right"
+            let wide = { (frame: CGRect) in sideways ? frame.height : frame.width }
+            XCTAssertEqual(
+                wide(failure.frame), wide(network.frame), accuracy: 1.5,
+                "\(turn ?? "upright"): the failed-open card keeps the others' width")
+            picture("failure-width-\(turn ?? "upright")")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testTheNoticesAreReadInThePersonsOrderFromTheTopInEveryTurn() throws {
+        // The person sees, from the top: the capsule, the opening pill, the failed-open card, then the network,
+        // graphics memory, heat and camera notices. VoiceOver goes through them in that order, and through each
+        // card's parts as the person reads them (the title, the line, the card's main button, Dismiss), whichever way
+        // Android is turned.
+        continueAfterFailure = true
+        for turn in [nil] + Self.turns.map(Optional.some) {
+            let app = launch("session-notices", turn: turn, extra: ["-statsOn", "YES"])
+            XCTAssertTrue(
+                element(app, "network-notice").waitForExistence(timeout: 20), "\(turn ?? "upright"): no notices")
+            sleep(2)
+            let order = try readingOrder(of: app)
+            assertReadInOrder(
+                order,
+                [
+                    ("the capsule", nil, "CPU"), ("the pill", "app-open-pill", nil),
+                    ("the failed-open card", "app-open-banner", nil), ("the network notice", "network-notice", nil),
+                    ("the graphics notice", "graphics-notice", nil), ("the heat notice", "thermal-notice", nil),
+                    ("the camera notice", "camera-off-notice", nil),
+                ], turn: turn)
+            let cards: [(String, [(String, String?, String?)])] = [
+                (
+                    "app-open-banner",
+                    [
+                        ("the title", nil, "didn’t open"), ("the line", nil, "took too long"),
+                        ("Try again", "app-open-try-again", nil), ("Dismiss", "app-open-banner-dismiss", nil),
+                    ]
+                ),
+                (
+                    "network-notice",
+                    [
+                        ("the title", nil, "off for Andarium"), ("the line", nil, "Android is offline"),
+                        ("Open Settings", "network-notice-settings", nil), ("Dismiss", "network-notice-dismiss", nil),
+                    ]
+                ),
+                (
+                    "graphics-notice",
+                    [
+                        ("the title", nil, "ran out of graphics memory"), ("the line", nil, "If an app looks broken"),
+                        ("Dismiss", "graphics-notice-dismiss", nil),
+                    ]
+                ),
+                (
+                    "thermal-notice",
+                    [("the words", "thermal-notice-ask", nil), ("Dismiss", "thermal-notice-dismiss", nil)]
+                ),
+                (
+                    "camera-off-notice",
+                    [
+                        ("the title", nil, "Camera is off"), ("the line", nil, "Shut down the virtual machine"),
+                        ("Dismiss", "camera-off-notice-dismiss", nil),
+                    ]
+                ),
+            ]
+            for (card, parts) in cards {
+                guard let start = place(order, identifier: card) else {
+                    XCTFail("\(turn ?? "upright"): \(card) is not in \(order.map(\.identifier))")
+                    continue
+                }
+                assertReadInOrder(Array(order[start...]), parts, turn: turn, card: card)
+            }
+            picture("order-\(turn ?? "upright")")
+            app.terminate()
+        }
+    }
+
     // MARK: Paste
 
     @MainActor

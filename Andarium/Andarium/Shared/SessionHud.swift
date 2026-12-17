@@ -38,6 +38,7 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift(turn: turn)))
                         .allowsHitTesting(false)
+                        .turnedSlot(.capsule)
                 }
             }
             .overlay(alignment: .top) {

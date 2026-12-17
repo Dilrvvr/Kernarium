@@ -161,6 +161,7 @@ struct FaceIDBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("faceid-banner")
+        .turnedSlot(.faceID)
         .interfaceFeedback(.impact(weight: .light), trigger: request.id)
     }
 
@@ -267,5 +268,6 @@ struct FaceIDNotice: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("faceid-notice")
+        .turnedSlot(.faceID)
     }
 }

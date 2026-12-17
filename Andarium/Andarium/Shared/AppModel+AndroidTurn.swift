@@ -5,13 +5,16 @@ import CoreGraphics
 
 extension AppModel {
     /// The turn the views over Android's picture draw for. Where the interface turns by itself (an iPad, a folding
-    /// iPhone's inner display) the views are as the interface is, and Android's turn does not touch them.
+    /// iPhone's inner display) the views are as the interface is, and Android's turn does not touch them. A folding
+    /// iPhone's cover keeps its own plan for the pieces (`FoldSessionOverlay`), so they stay upright there, the keys'
+    /// symbols with them.
     var androidTurn: AndroidTurn {
-        hostDrivesGuestRotation ? .upright : turnPresenter.shown
+        hostDrivesGuestRotation || foldPose != .plain ? .upright : shownAndroidTurn
     }
 
-    /// The glass edge the side keys are on, closed or open, where they are on an edge: the cards at the person's top
-    /// keep clear of them when the edge is the person's top.
+    /// The glass edge the side keys are on, closed or open, where they are on an edge, as the layout names it (left
+    /// is the leading edge, right the trailing one): the cards at the person's top keep clear of them when the edge
+    /// is the person's top.
     var sideKeysGlassEdge: GlassEdge? {
         guard session.keysOnAnEdge, !keyBarShown else { return nil }
         return switch session.keysSide {
@@ -30,15 +33,34 @@ extension AppModel {
     /// Android's display is turned (`AndroidTurnWatch`).
     func androidTurned(to turn: AndroidTurn) {
         turnPresenter.observe(turn)
+        publishTurn()
     }
 
     /// A finger came down on one of Andarium's own views, or went up. The views keep the turn they were in while
     /// one is down, so that a gesture keeps the frame it began in (`AndroidTurnPresenter`).
-    func ownTouchBegan() { turnPresenter.touchBegan() }
-    func ownTouchEnded() { turnPresenter.touchEnded() }
+    func ownTouchBegan() {
+        turnPresenter.touchBegan()
+        publishTurn()
+    }
+
+    func ownTouchEnded() {
+        turnPresenter.touchEnded()
+        publishTurn()
+    }
+
     /// The application stopped getting touches (it went inactive) before they ended.
-    func ownTouchesLost() { turnPresenter.fingersLost() }
+    func ownTouchesLost() {
+        turnPresenter.fingersLost()
+        publishTurn()
+    }
 
     /// The run ended, or Android can no longer be asked: the views are upright.
-    func androidTurnEnded() { turnPresenter.reset() }
+    func androidTurnEnded() {
+        turnPresenter.reset()
+        publishTurn()
+    }
+
+    private func publishTurn() {
+        if shownAndroidTurn != turnPresenter.shown { shownAndroidTurn = turnPresenter.shown }
+    }
 }

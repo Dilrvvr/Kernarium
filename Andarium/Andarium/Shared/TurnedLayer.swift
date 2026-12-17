@@ -61,8 +61,9 @@ struct TurnedLayer<Content: View>: View {
     /// What Android's turn is (the environment's); the layer draws it in its own time.
     @Environment(\.androidTurn) private var turn
     @Environment(\.layoutDirection) private var layoutDirection
-    /// The glass edge the closed side keys are on, where they are: the cards keep clear of them when it is the
-    /// person's top.
+    /// The edge the closed side keys are on, where they are, as the layout names it (`.left` is the leading side, as
+    /// `SessionState.keysEdge` says it): the cards keep clear of them when it is the person's top, and a column that
+    /// grows down from the top ends above them when it is the person's bottom.
     var keys: GlassEdge?
     var alignment: Alignment = .top
     /// The content takes the person's safe area as padding.
@@ -88,7 +89,11 @@ struct TurnedLayer<Content: View>: View {
             let person = shown.personSize(width: glass.width, height: glass.height)
             let insets =
                 insetted ? shown.personPadding(geo.safeAreaInsets, layoutDirection: layoutDirection) : EdgeInsets()
-            let clearance = keys.map { shown.keysLieAlongPersonTop(on: $0) } == true ? Self.keysClearance : 0
+            // The keys' edge is the layout's; the glass's is physical.
+            let keysOnGlass = keys.map { $0.mirrored(rightToLeft: layoutDirection == .rightToLeft) }
+            let clearance = keysOnGlass.map { shown.keysLieAlongPersonTop(on: $0) } == true ? Self.keysClearance : 0
+            let footClearance =
+                keysOnGlass.map { shown.keysLieAlongPersonBottom(on: $0) } == true ? Self.keysClearance : 0
             // Places are the reader's own: its origin is the safe area's top corner on the leading side, and its
             // horizontal axis runs from there (toward the left in a right-to-left layout).
             content()
@@ -96,13 +101,16 @@ struct TurnedLayer<Content: View>: View {
                 .padding(.top, insets.top + clearance)
                 .padding(.leading, insets.leading)
                 .padding(.trailing, insets.trailing)
-                .padding(.bottom, insets.bottom)
+                .padding(.bottom, insets.bottom + footClearance)
                 .frame(width: person.width, height: person.height, alignment: alignment)
                 .rotationEffect(shown.angle(in: layoutDirection))
                 .position(x: glass.width / 2 - geo.safeAreaInsets.leading, y: glass.height / 2 - geo.safeAreaInsets.top)
         }
         .opacity(visible ? 1 : 0)
-        // VoiceOver reads the layer before the keys, as the notices are before them on an upright phone.
+        // VoiceOver reads the layer before the keys, as the notices are before them on an upright phone. The tree
+        // orders the layer's pieces by their ranks (`TurnedSlot`, `TurnedReadingRank`) only where they are above the
+        // layer's own priority, and a priority on a view that is no element of its own is every element's under it.
+        .accessibilityElement(children: .contain)
         .accessibilitySortPriority(shown == .upright ? 0 : 1)
         .task(id: turn) { await follow(turn) }
     }
@@ -134,29 +142,40 @@ struct TurnedLayer<Content: View>: View {
     }
 }
 
-/// The ranks of a card's parts while Android is turned: the title, the line, the buttons, the close.
+/// The ranks of a card's parts in VoiceOver's order: the title, the line, the card's first button, its other
+/// buttons, the close. The accessibility tree follows glass positions, which a turned card reverses, and a close in a
+/// card's corner reads before its words; the ranks give the order the person reads in, whichever way Android is turned.
+/// The tree orders a container's children by their priorities only where they are above the container's own, so a
+/// card's parts rank above every slot (`TurnedSlot`), as the slots rank above the layer.
 enum TurnedReadingRank {
-    static let title = 4.0
-    static let line = 3.0
-    static let control = 2.0
-    static let button = 1.0
-    static let close = 0.5
+    private static let above = Double(TurnedSlot.allCases.count + 1)
+
+    static let title = above + 4
+    static let line = above + 3
+    /// The button that comes first on the card: its main button, or the Paste control.
+    static let primary = above + 2
+    static let button = above + 1
+    static let close = above + 0.5
 }
 
-/// While Android is turned, VoiceOver reads a card's title, its line, then its buttons: the order the accessibility
-/// tree gives follows glass positions, which a turned card reverses. Upright it keeps today's order.
-struct TurnedReadingOrder: ViewModifier {
-    let rank: Double
-    @Environment(\.androidTurn) private var turn
+/// The places of the pieces over Android's picture, in the order the person sees them from the top: the statistics
+/// capsule, then the notices' column from its top. A piece of a later place is read after.
+enum TurnedSlot: Int, CaseIterable {
+    case capsule, faceID, paste, appOpenPill, appOpenFailure, network, graphics, edges, thermal, camera, location,
+        locationOn, clipboardNotice
 
-    func body(content: Content) -> some View {
-        content.accessibilitySortPriority(turn == .upright ? 0 : rank)
-    }
+    /// Above the layer's own priority and below every rank of `TurnedReadingRank`.
+    var rank: Double { Double(Self.allCases.count - rawValue + 1) }
 }
 
 extension View {
-    /// A button or control of a card, read after its words while Android is turned.
-    func turnedReadingOrder(_ rank: Double) -> some View { modifier(TurnedReadingOrder(rank: rank)) }
+    /// A part of a card, read in the place `TurnedReadingRank` gives it.
+    func turnedReadingOrder(_ rank: Double) -> some View { accessibilitySortPriority(rank) }
+
+    /// A card or the capsule in its place of the column: VoiceOver reads the pieces in the person's order from the
+    /// top while Android is turned, where the glass's positions would put the lower or the further ones first. Put it
+    /// on the card's container, last.
+    func turnedSlot(_ slot: TurnedSlot) -> some View { turnedReadingOrder(slot.rank) }
 }
 
 /// A key's symbol, turned with Android while the key stays where it is: a turn of the person's hand does not move
@@ -164,12 +183,16 @@ extension View {
 struct TurnedGlyph: ViewModifier {
     @Environment(\.androidTurn) private var turn
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .rotationEffect(turn.angle(in: layoutDirection))
-            .animation(.snappy, value: turn)
+            // Under Reduce Motion the symbol changes without spinning.
+            .animation(Self.animation(reduceMotion: reduceMotion), value: turn)
     }
+
+    static func animation(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : .snappy }
 }
 
 extension View {

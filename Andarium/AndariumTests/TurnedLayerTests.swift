@@ -47,13 +47,17 @@ struct TurnedLayerTests {
         /// The labels in the order VoiceOver goes through them.
         var order: [String] = []
         var insets: UIEdgeInsets
+        /// The glass frames of the scroll views in the layer.
+        var scrolls: [CGRect] = []
+        /// For each probed glass point: whether a touch there lands in a scroll view.
+        var hitsScroll: [Bool] = []
     }
 
     /// Hosts `root` on a glass of `Self.glass` whose safe area is the window's and a little more on every edge, with a
     /// different amount on each.
     private func draw<Root: View>(
         _ root: Root, rightToLeft: Bool = false, then later: (root: Root, after: [Duration])? = nil,
-        steps: [(root: Root, wait: Duration)] = []
+        steps: [(root: Root, wait: Duration)] = [], probes: [CGPoint] = []
     ) async throws -> [Drawn] {
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -86,7 +90,22 @@ struct TurnedLayerTests {
                 found[label] = frame
                 order.append(label)
             }
-            return Drawn(frames: found, order: order, insets: host.view.safeAreaInsets)
+            var scrolls: [CGRect] = []
+            func collect(_ view: UIView) {
+                if view is UIScrollView { scrolls.append(view.convert(view.bounds, to: holder)) }
+                for subview in view.subviews { collect(subview) }
+            }
+            collect(host.view)
+            let hits = probes.map { point -> Bool in
+                var view = host.view.hitTest(host.view.convert(point, from: holder), with: nil)
+                while let current = view {
+                    if current is UIScrollView { return true }
+                    view = current.superview
+                }
+                return false
+            }
+            return Drawn(
+                frames: found, order: order, insets: host.view.safeAreaInsets, scrolls: scrolls, hitsScroll: hits)
         }
         var drawn = [look()]
         if let later {
@@ -104,8 +123,10 @@ struct TurnedLayerTests {
         return drawn
     }
 
-    private func draw<Root: View>(_ root: Root, rightToLeft: Bool = false) async throws -> Drawn {
-        try #require(await draw(root, rightToLeft: rightToLeft, then: nil).first)
+    private func draw<Root: View>(_ root: Root, rightToLeft: Bool = false, probes: [CGPoint] = []) async throws
+        -> Drawn
+    {
+        try #require(await draw(root, rightToLeft: rightToLeft, then: nil, probes: probes).first)
     }
 
     private func layer(_ turn: AndroidTurn, instant: Bool = false, halfFade: Double = 0.15) -> some View {
@@ -170,6 +191,95 @@ struct TurnedLayerTests {
         // The keys on the other edge are no hindrance.
         let apart = try await draw(TurnedLayer(keys: .left) { Marks() }.environment(\.androidTurn, .left))
         #expect(abs(try #require(apart.frames["A"]).maxX - a.maxX) < 1.5)
+    }
+
+    /// The keys on the edge the layout names by its trailing side (`.right`, the default) are on the glass's left edge
+    /// where the layout runs right to left, and the cards keep clear of them there.
+    @Test func theKeysEdgeIsTheLayoutsAndTheClearanceFollowsItWhereTheLayoutRunsRightToLeft() async throws {
+        let clear = TurnedLayer<Marks>.keysClearance
+        func layer(keys: GlassEdge?) -> some View {
+            TurnedLayer(keys: keys) { Marks() }.environment(\.androidTurn, .right)
+        }
+        // Turned right, the person's top is the glass's left edge.
+        let free = try #require(try await draw(layer(keys: nil), rightToLeft: true).frames["A"])
+        let trailing = try #require(try await draw(layer(keys: .right), rightToLeft: true).frames["A"])
+        let leading = try #require(try await draw(layer(keys: .left), rightToLeft: true).frames["A"])
+        #expect(abs(trailing.minX - free.minX - clear) < 1.5, "trailing keys: free \(free), keyed \(trailing)")
+        #expect(abs(leading.minX - free.minX) < 1.5, "leading keys are on the glass's right edge: \(leading)")
+        // Left to right, the same names are the physical edges.
+        let right = try #require(try await draw(layer(keys: .right)).frames["A"])
+        let left = try #require(try await draw(layer(keys: .left)).frames["A"])
+        let plain = try #require(try await draw(layer(keys: nil)).frames["A"])
+        #expect(abs(right.minX - plain.minX) < 1.5)
+        #expect(abs(left.minX - plain.minX - clear) < 1.5)
+    }
+
+    /// A column that grows down from the person's top ends above keys that lie along the person's bottom, which
+    /// is the glass's right edge turned right and its left edge turned left.
+    @Test(arguments: [(AndroidTurn.right, GlassEdge.right), (.left, .left)])
+    func aLayerEndsAboveTheClosedKeysWhereTheyLieAlongThePersonsBottom(turn: AndroidTurn, keys: GlassEdge) async throws
+    {
+        let clear = TurnedLayer<Marks>.keysClearance
+        let free = try #require(
+            try await draw(TurnedLayer { Marks() }.environment(\.androidTurn, turn)).frames["B"])
+        let keyed = try #require(
+            try await draw(TurnedLayer(keys: keys) { Marks() }.environment(\.androidTurn, turn)).frames["B"])
+        // B is the person's bottom-right mark.
+        let moved = turn == .right ? free.maxX - keyed.maxX : keyed.minX - free.minX
+        #expect(abs(moved - clear) < 1.5, "\(turn): free \(free), keyed \(keyed), clearance \(clear)")
+        // Keys on the other edge are no hindrance at the bottom.
+        let apart = try #require(
+            try await draw(TurnedLayer(keys: keys.opposite) { Marks() }.environment(\.androidTurn, turn)).frames["B"])
+        #expect(abs(apart.minX - free.minX) < 1.5 && abs(apart.maxX - free.maxX) < 1.5, "\(turn): \(apart)")
+    }
+
+    // MARK: The column's scroll form
+
+    /// Cards too tall together for the person's height when Android is turned, in the notices' column.
+    private struct TallColumn: View {
+        var keys: GlassEdge?
+        var body: some View {
+            TurnedLayer(keys: keys) {
+                NoticeColumn {
+                    VStack(spacing: 8) {
+                        ForEach(0..<8, id: \.self) { number in
+                            Color.blue.frame(height: 90).frame(maxWidth: NoticeBacking.cardWidth).noticeBacking()
+                                .padding(.horizontal, NoticeColumn<EmptyView>.inset)
+                                .accessibilityElement().accessibilityLabel("card \(number)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [AndroidTurn.left, .right])
+    func theScrollFormKeepsTheColumnsWidthAndLeavesTheRestOfAndroidsPictureTouchable(_ turn: AndroidTurn) async throws {
+        // On the glass the person's width runs down the screen: the column is centred along it, and a touch near the
+        // top or the bottom of the screen, beside the column, is Android's.
+        let w = Self.glass.width
+        let h = Self.glass.height
+        let probes = [CGPoint(x: w / 2, y: 60), CGPoint(x: w / 2, y: h - 60), CGPoint(x: w / 2, y: h / 2)]
+        let drawn = try await draw(TallColumn().environment(\.androidTurn, turn), probes: probes)
+        let scroll = try #require(drawn.scrolls.first, "no scroll view: the cards fit in \(drawn.frames)")
+        #expect(drawn.scrolls.count == 1)
+        #expect(
+            scroll.height <= NoticeColumn<EmptyView>.scrollWidth + 1,
+            "\(turn): the scroll view is \(scroll.height) wide for the person, the column \(NoticeColumn<EmptyView>.scrollWidth)"
+        )
+        let middle = (drawn.insets.top + h - drawn.insets.bottom) / 2
+        #expect(abs(scroll.midY - middle) < 1.5, "\(turn): the scroll view is centred in the safe area: \(scroll)")
+        #expect(
+            drawn.hitsScroll == [false, false, true], "\(turn): touches land in the scroll view: \(drawn.hitsScroll)")
+    }
+
+    @Test(arguments: [(AndroidTurn.right, GlassEdge.right), (.left, .left)])
+    func theScrollFormStaysClearOfKeysAlongThePersonsBottom(turn: AndroidTurn, keys: GlassEdge) async throws {
+        let free = try #require(try await draw(TallColumn().environment(\.androidTurn, turn)).scrolls.first)
+        let keyed = try #require(try await draw(TallColumn(keys: keys).environment(\.androidTurn, turn)).scrolls.first)
+        let clear = TurnedLayer<Marks>.keysClearance
+        let moved = turn == .right ? free.maxX - keyed.maxX : keyed.minX - free.minX
+        #expect(abs(moved - clear) < 1.5, "\(turn): free \(free), keyed \(keyed)")
     }
 
     // MARK: The turn in two moves

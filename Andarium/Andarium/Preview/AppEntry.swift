@@ -563,7 +563,8 @@ struct AppEntry {
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
              "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
-            model.session.showStats = screen == "session-stats"
+            // `-statsOn YES` puts the statistics capsule over any of these screens.
+            model.session.showStats = screen == "session-stats" || UserDefaults.standard.bool(forKey: "statsOn")
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
                 volumePanel: screen == "session-volume",
