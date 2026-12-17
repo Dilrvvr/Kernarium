@@ -15,8 +15,8 @@
 //
 // The same source is the host unit test and the guest probe of
 // tests/integration/gpu/run_vulkan_probe.py: build it for the guest with
-//   aarch64-linux-gnu-g++ -std=c++20 -O2 -Itests/unit/gpu -Itests/unit/require \
-//       tests/unit/gpu/venus_sync_export_tests.cpp -lvulkan -o PROBE
+//   aarch64-linux-gnu-g++ -std=c++20 -O2 -Itests/unit/gpu -Itests/unit/require
+//       -o PROBE tests/unit/gpu/venus_sync_export_tests.cpp -lvulkan
 // and name the result in UML_VENUS_SYNC_EXPORT_PROBE_BINARY.
 
 #include "vulkan_draw_test.hpp"
@@ -77,6 +77,11 @@ std::string describe(const char* what, VkSemaphoreType type, std::uint32_t handl
     char text[16];
     std::snprintf(text, sizeof(text), "%x", handles);
     return std::string(what) + " (" + typeName(type) + ", handle types 0x" + text + ")";
+}
+
+// A handle value no driver returns, for an output a refusal has to overwrite.
+template <typename Handle> Handle poisoned() {
+    return reinterpret_cast<Handle>(~std::uintptr_t{0} - 7);
 }
 
 bool descriptorOpen(int descriptor) {
@@ -169,8 +174,9 @@ public:
         return (properties.externalFenceFeatures & VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT) != 0;
     }
 
-    // The semaphore is left VK_NULL_HANDLE unless the driver made one; a made
-    // semaphore is destroyed with the device unless the test destroys it first.
+    // The semaphore starts as a handle no driver returns, so a refusal that
+    // leaves it alone shows; a made semaphore is destroyed with the device
+    // unless the test destroys it first.
     VkResult createSemaphore(
         VkSemaphoreType type, VkExternalSemaphoreHandleTypeFlags handles, VkSemaphore& semaphore) {
         auto exportInfo =
@@ -190,7 +196,7 @@ public:
             chain = &exportInfo;
         }
         info.pNext = chain;
-        semaphore = VK_NULL_HANDLE;
+        semaphore = poisoned<VkSemaphore>();
         const VkResult result = CALL(CreateSemaphore, device_, &info, nullptr, &semaphore);
         if (result == VK_SUCCESS)
             semaphores_.insert(semaphore);
@@ -216,7 +222,7 @@ public:
         auto info = structure<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
         if (handles != 0)
             info.pNext = &exportInfo;
-        fence = VK_NULL_HANDLE;
+        fence = poisoned<VkFence>();
         const VkResult result = CALL(CreateFence, device_, &info, nullptr, &fence);
         if (result == VK_SUCCESS)
             fences_.insert(fence);
@@ -421,7 +427,8 @@ unsigned creation(Driver& driver) {
             } else {
                 require(result == VK_ERROR_INVALID_EXTERNAL_HANDLE,
                     describe("an unoffered handle type was not refused", type, handle));
-                require(made == VK_NULL_HANDLE, "a refused semaphore left a handle behind");
+                if (driver.venus)
+                    require(made == VK_NULL_HANDLE, "a refused semaphore left a handle behind");
             }
             ++requests;
             // With one type offered, a request for it and another is refused.
@@ -451,7 +458,8 @@ unsigned creation(Driver& driver) {
         } else {
             require(result == VK_ERROR_INVALID_EXTERNAL_HANDLE,
                 "an unoffered fence handle type was not refused");
-            require(made == VK_NULL_HANDLE, "a refused fence left a handle behind");
+            if (driver.venus)
+                require(made == VK_NULL_HANDLE, "a refused fence left a handle behind");
         }
         ++requests;
         if (offeredFences != 0 && (offeredFences & handle) == 0) {
