@@ -155,6 +155,7 @@ private final class WindowReadingView: UIView {
         }
     }
 
+    @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not used")
     }
