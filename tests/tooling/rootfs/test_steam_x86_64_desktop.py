@@ -2908,40 +2908,48 @@ class StoragePlace(unittest.TestCase):
         self.assertEqual(tuple(match.group(1).split()), storage.USER_VAR)
 
 
-# The tests of the session wrapper start a process for each look it takes; ctest runs them as a test of
-# their own (`--session`) beside the rest of the module (`--rest`), so that neither is slow under load.
-SESSION_CLASSES = ("DesktopSessionWatch",)
+# Each case starts many processes, so under a loaded host the module is slow in proportion; ctest runs it as
+# three tests: the session wrapper (`--session`), the words of the Bazaar icon and of the scripts (`--words`)
+# and the rest (`--rest`), which takes every class that is not named here.
+GROUPS = {"session": ("DesktopSessionWatch",), "words": ("BazaarIcon", "DesktopWords")}
 
 
-def classes(session: bool) -> list[str]:
+def suite_classes() -> list[str]:
     return sorted(
         name
         for name, value in globals().items()
-        if isinstance(value, type)
-        and issubclass(value, unittest.TestCase)
-        and (name in SESSION_CLASSES) == session
+        if isinstance(value, type) and issubclass(value, unittest.TestCase)
     )
 
 
-class Registration(unittest.TestCase):
-    """The two groups are the whole module, and ctest runs both."""
+def classes(group: str) -> list[str]:
+    named = {name for names in GROUPS.values() for name in names}
+    return [
+        name
+        for name in suite_classes()
+        if (name not in named if group == "rest" else name in GROUPS[group])
+    ]
 
-    def test_each_class_is_in_one_group_and_both_groups_are_registered(self) -> None:
-        self.assertEqual(classes(True), sorted(SESSION_CLASSES))
-        self.assertTrue(classes(False))
-        self.assertEqual(
-            len(classes(True)) + len(classes(False)), len(set(classes(True) + classes(False)))
-        )
+
+class Registration(unittest.TestCase):
+    """The groups are the whole module, and ctest runs each."""
+
+    def test_each_class_is_in_one_group_and_every_group_is_registered(self) -> None:
+        every = [name for group in (*GROUPS, "rest") for name in classes(group)]
+        self.assertEqual(sorted(every), suite_classes(), "each class once, none left out")
+        for group, names in GROUPS.items():
+            self.assertEqual(sorted(classes(group)), sorted(names), "a name that is no class")
+        self.assertTrue(classes("rest"))
         registry = (Path(__file__).parent / "ToolingTests.cmake").read_text()
-        for flag in ("--session", "--rest"):
-            self.assertRegex(registry, rf"test_steam_x86_64_desktop\.py\s+{flag}\n")
+        for group in (*GROUPS, "rest"):
+            self.assertRegex(registry, rf"test_steam_x86_64_desktop\.py\s+--{group}\n")
 
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     arguments = sys.argv[1:]
-    for flag, wanted in (("--session", True), ("--rest", False)):
-        if flag in arguments:
-            arguments.remove(flag)
-            arguments += classes(wanted)
+    for group in (*GROUPS, "rest"):
+        if f"--{group}" in arguments:
+            arguments.remove(f"--{group}")
+            arguments += classes(group)
     unittest.main(argv=[sys.argv[0], *arguments])

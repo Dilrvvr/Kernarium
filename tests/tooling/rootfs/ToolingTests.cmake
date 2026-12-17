@@ -85,12 +85,22 @@ uml_add_tooling_test(
 )
 
 # The desktop's session wrapper, which polls its session manager and the lock screen: a process for each
-# look, so under load it is the slow half of the module.
+# look.
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-desktop-session
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
         --session
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Bazaar icon and what the desktop's scripts say in each language.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-words
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --words
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 120
 )
