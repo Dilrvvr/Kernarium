@@ -87,6 +87,7 @@ constexpr auto defaultIdleTrim = std::chrono::milliseconds(1000);
 std::atomic_bool missingGlEntryPoint;
 std::atomic_bool rendererInstanceActive;
 std::atomic<std::uint64_t> deviceMemoryLimit;
+std::atomic_bool rayTracingAllowed;
 // The pool the renderer and the host GPU driver charge the guest's device
 // memory to. virgl_renderer_init() keeps its address until cleanup, and a
 // renderer replaces it only once the one before has been cleaned up.
@@ -301,6 +302,11 @@ void VirglRenderer::setDeviceMemoryLimit(std::uint64_t bytes) noexcept
     deviceMemoryLimit.store(bytes, std::memory_order_release);
 }
 
+void VirglRenderer::setRayTracingAllowed(bool allowed) noexcept
+{
+    rayTracingAllowed.store(allowed, std::memory_order_release);
+}
+
 VirglRenderer::VirglRenderer()
     : provider_(std::make_unique<HostGlProvider>())
     , idleContexts_(idleTrimInterval().value_or(defaultIdleTrim))
@@ -364,6 +370,12 @@ VirglRenderer::VirglRenderer()
          */
         virgl_renderer_set_host_visible_aperture_size(
             protocol::hostVisibleSharedMemoryRegionSize);
+        /*
+         * The driver decides once for each device it creates whether to
+         * advertise ray tracing, so its host states the answer first.
+         */
+        virgl_renderer_set_ray_tracing_allowed(
+            rayTracingAllowed.load(std::memory_order_acquire));
         /*
          * GPU memory is charged to this process like the guest's own RAM.
          * The guest is shown, and may allocate, only the share the host

@@ -602,7 +602,8 @@ if(TARGET uml_gpu_service)
     # device-local type and a host-visible type; a host with one type shows
     # two. The memory type bits of buffers and images follow the layout, and a
     # host copy image names the device-local type alone. The second run asks
-    # for ray tracing, which a host without the hardware skips.
+    # for ray tracing in the environment and the third as a host that allows
+    # it, which a host without the hardware skips.
     uml_add_gpu_unit_test(
         gpu-venus-memory-types
         uml_gpu_venus_memory_types_tests
@@ -624,6 +625,18 @@ if(TARGET uml_gpu_service)
         PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
     )
     set_tests_properties(gpu-venus-memory-types-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
+    # The host that allows ray tracing, instead of the environment asking for it.
+    uml_add_unit_test(NAME gpu-venus-memory-types-ray-tracing-allowed
+        COMMAND uml_gpu_venus_memory_types_tests
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-memory-types-ray-tracing-allowed
+        APPEND
+        PROPERTY ENVIRONMENT UML_TEST_RAY_TRACING_ALLOWED=1
+    )
+    set_tests_properties(gpu-venus-memory-types-ray-tracing-allowed PROPERTIES SKIP_RETURN_CODE 77)
 
     # A blob larger than the shared memory behind it is refused where it is
     # created, for Venus memory (POSIX shared memory and the unlinked files iOS

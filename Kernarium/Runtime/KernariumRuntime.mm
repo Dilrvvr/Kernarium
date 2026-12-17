@@ -3073,6 +3073,8 @@ int runtimeRun(
                     .refreshRate = grantedRefreshRate,
                     .sharedMemoryRegions = sharedMemoryRegions,
                     .deviceMemoryLimit = deviceMemoryLimit,
+                    /* Only the x86-64 product serves ray tracing to its guest. */
+                    .allowRayTracing = DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
                 });
             /* Discovery of the hardware encoder takes test encodes, so it starts
              * now and the capability check at each boot finds it done or nearly. */

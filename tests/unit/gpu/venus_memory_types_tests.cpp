@@ -21,8 +21,11 @@
 // The test reads the layout as a guest does, through the memory properties and
 // the memory requirements the renderer answers, and runs against the real host
 // Vulkan driver in-process. With MESA_KK_EXPERIMENTAL=ray_tracing in the
-// environment it expects the three-type layout, and is skipped (status 77) on
-// a host without hardware ray tracing, which keeps the unified type alone.
+// environment, or with UML_TEST_RAY_TRACING_ALLOWED=1, which makes the test
+// say what a host that allows ray tracing says, it expects the three-type
+// layout, and is skipped (status 77) on a host without hardware ray tracing,
+// which keeps the unified type alone. With neither it expects the unified type
+// alone on every host.
 
 #include "require.hpp"
 #include "venus_row_runner.hpp"
@@ -48,10 +51,14 @@ constexpr std::uint32_t extent = 16;
 constexpr VkMemoryPropertyFlags hostVisible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
     | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
-// Whether the host is asked for hardware ray tracing, which gives it a
-// device-only memory type where the GPU has it.
+// Whether the host is asked for hardware ray tracing, by its environment or
+// by the host's own word (the row runner states it before the renderer starts),
+// which gives it a device-only memory type where the GPU has it.
 bool rayTracingAsked()
 {
+    const char* allowed = std::getenv("UML_TEST_RAY_TRACING_ALLOWED");
+    if (allowed != nullptr && std::strcmp(allowed, "1") == 0)
+        return true;
     const char* experimental = std::getenv("MESA_KK_EXPERIMENTAL");
     return experimental != nullptr && std::strstr(experimental, "ray_tracing") != nullptr;
 }

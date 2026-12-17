@@ -30,6 +30,8 @@ struct vkr_renderer_callbacks {
 };
 bool vkr_renderer_init(std::uint32_t flags, const vkr_renderer_callbacks* cbs);
 void vkr_renderer_fini();
+// What a host that allows ray tracing says before it starts the renderer.
+void vkr_renderer_set_ray_tracing_allowed(bool allowed);
 bool vkr_renderer_create_context(
     std::uint32_t ctxId, std::uint32_t ctxFlags, std::uint32_t nlen, const char* name);
 void vkr_renderer_destroy_context(std::uint32_t ctxId);

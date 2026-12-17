@@ -303,8 +303,10 @@ Run-time guarantees of the patched host KosmicKrisp driver
   encoder rather than between draws; where the command buffer may already have
   written what they read, only a long pass is split for it.
 - Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
-  family 9 or newer and `MESA_KK_EXPERIMENTAL=ray_tracing`, which is off by
-  default. With the gate closed the driver advertises neither
+  family 9 or newer, and either the host process allowing it
+  (`virgl_renderer_set_ray_tracing_allowed`, which the x86-64 products make
+  and no other product does) or `MESA_KK_EXPERIMENTAL=ray_tracing`, which host
+  tests set. It is off by default. With the gate closed the driver advertises neither
   `VK_KHR_acceleration_structure` nor `VK_KHR_ray_query` and keeps its single
   memory type, and holds nothing for either. With it open the device has a
   device-only memory type in front of the unified one: Metal private storage

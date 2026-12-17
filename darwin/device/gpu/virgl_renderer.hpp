@@ -95,6 +95,11 @@ public:
     static void setDeviceMemoryLimit(std::uint64_t bytes) noexcept;
     static constexpr std::uint64_t deviceMemoryReserveBytes = 16ULL << 20;
 
+    /* Whether the host's Vulkan driver may advertise ray tracing to the
+     * guests of the next renderer constructed, on a GPU that has the
+     * hardware. Without a call it may not. */
+    static void setRayTracingAllowed(bool allowed) noexcept;
+
     /* Called, from the render server's threads, for each allocation of a
      * Venus guest that failed for want of device memory, after the pool had
      * freed what it could. Cleared when the renderer goes. */

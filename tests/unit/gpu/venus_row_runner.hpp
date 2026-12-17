@@ -265,6 +265,11 @@ inline int runRow(const Suite& suite, const char* name)
             .retire_fence = retireFence,
             .context_fatal = contextFatal,
         };
+        // A test that stands for a host which allows ray tracing says so, as
+        // that host does, before the renderer starts.
+        if (const char* allowed = std::getenv("UML_TEST_RAY_TRACING_ALLOWED");
+            allowed != nullptr && std::strcmp(allowed, "1") == 0)
+            vkr_renderer_set_ray_tracing_allowed(true);
         uml::testing::require(
             vkr_renderer_init(vkrRendererThreadSync | vkrRendererAsyncFenceCb, &callbacks),
             "the Venus renderer could not be initialised");

@@ -1529,6 +1529,10 @@ public:
 								shared_memory_regions_,
 							.deviceMemoryLimit =
 								device_memory_limit_,
+							/* Only the x86-64 product serves ray
+							 * tracing to its guest. */
+							.allowRayTracing =
+								DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
 							.colour = prepared_.gpu.colour,
 						});
 			} catch (const std::exception &error) {
