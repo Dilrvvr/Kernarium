@@ -7121,9 +7121,10 @@ class Licences(unittest.TestCase):
             with self.subTest(name=name):
                 notice = self.DEP5 + f"\nLicense: {name}\n"
                 self.assertEqual(licences.licence_names(notice.encode()), "")
-        for exception in sorted(licences.CANONICAL_EXCEPTIONS - licences.DEBIAN_EXCEPTIONS):
-            with self.subTest(exception=exception):
-                notice = self.DEP5 + f"\nLicense: GPL-2.0-only WITH {exception}\n"
+        for name, exception in sorted(licences.EXCEPTION_PAIRS - licences.DEBIAN_EXCEPTION_PAIRS):
+            with self.subTest(name=name, exception=exception):
+                self.assertNotIn(exception, licences.DEBIAN_EXCEPTIONS)
+                notice = self.DEP5 + f"\nLicense: {name} WITH {exception}\n"
                 self.assertEqual(licences.licence_names(notice.encode()), "")
         for name in sorted(licences.DEBIAN_NAMES):
             with self.subTest(name=name):
