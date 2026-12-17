@@ -800,8 +800,9 @@ void run_on(Device& d) {
     }
 
     // ---- A structure made before its buffer has memory ------------------
-    // The runtime's address of a structure follows its buffer, so a structure
-    // made first is placed when its memory is bound and a command needs it.
+    // A structure's buffer has its memory when the structure is made, as the
+    // specification requires, so one made before is refused, and the same
+    // buffer takes one once it is bound.
     for (const Placement placement : {Placement::Device, Placement::Host}) {
         const auto sizes = build_sizes(d, quad);
         auto late = std::make_shared<Buffer>(create_buffer(d, sizes.accelerationStructureSize,
@@ -815,10 +816,14 @@ void run_on(Device& d) {
         info.buffer = late->buffer;
         info.size = early.size;
         info.type = early.type;
-        check(d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &early.handle),
-            "vkCreateAccelerationStructureKHR before binding");
+        require(
+            d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &early.handle) != VK_SUCCESS,
+            "a structure made before its buffer has memory is refused");
+        require(early.handle == VK_NULL_HANDLE, "a refused structure has no handle");
         bind_buffer(d, *late, placement);
         early.address = late->address;
+        check(d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &early.handle),
+            "vkCreateAccelerationStructureKHR once bound");
 
         Buffer late_scratch = make_scratch(d, sizes.buildScratchSize);
         submit(d, [&](VkCommandBuffer cmd) { record_build(d, cmd, quad, early, late_scratch); });
@@ -830,7 +835,7 @@ void run_on(Device& d) {
         Geometry one_top = tlas_geometry(one_late.address, 1, 0);
         As one_as = build_as(d, one_top);
         const auto hits = trace_set(metal.resource_id(d, one_as), {ray_down(0.25f, 0.25f)});
-        expect_hit(hits[0], 0, 9, 0, "a structure made before its memory was bound");
+        expect_hit(hits[0], 0, 9, 0, "a structure made once its memory was bound");
         destroy_as(d, one_as);
         destroy_buffer(d, one_late);
         late.reset();

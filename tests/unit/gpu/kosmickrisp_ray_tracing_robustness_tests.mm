@@ -324,9 +324,11 @@ void check_table_growth_while_in_flight(Device& d) {
     destroy_scene(d, scene);
 }
 
-// Past the room the table has while work is in flight, building a structure
-// waits for that work, and fails only after a bounded time, with the error for
-// memory. Nothing is lost: what failed works once the work has run.
+// Past the room the table in use has, while the table that replaces it waits
+// for the work in flight, building a structure waits for that work, without
+// holding up anything else, and fails only after a bounded time, with the
+// error for memory. Nothing is lost: what failed works once the work has run.
+// It needs the table a device starts with, which is why it is the first case.
 void check_table_limit_while_in_flight(Device& d) {
     Scene scene = make_scene(d);
     Tracer tracer(d);
@@ -955,6 +957,9 @@ struct Case {
 };
 
 constexpr Case kCases[] = {
+    // First, while the table is the size a device starts with: what the limit
+    // case needs is a table with no more room than that.
+    {"table_limit_while_in_flight", check_table_limit_while_in_flight},
     {"memory_types", check_memory_types},
     {"identical_memory_types", [](Device& d) { check_identical_memory_types(d, false); }},
     {"entry_points", check_entry_points},
@@ -967,7 +972,6 @@ constexpr Case kCases[] = {
     {"destroyed_before_submission", check_destroyed_before_submission},
     {"destroyed_while_running", check_destroyed_while_running},
     {"table_growth_while_in_flight", check_table_growth_while_in_flight},
-    {"table_limit_while_in_flight", check_table_limit_while_in_flight},
 };
 
 // All the cases, or the one that is named.

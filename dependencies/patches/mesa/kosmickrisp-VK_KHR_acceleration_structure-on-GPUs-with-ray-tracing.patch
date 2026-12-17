@@ -11,9 +11,9 @@ capture and replay and indirect builds stay off, and their entry points
 return an error instead of a null pointer; a descriptor holding a
 structure may be written after it is bound.
 
-A structure is made in the application's memory when a command first
-needs it, since the application may bind its buffer's memory after it
-creates the structure. When the buffer is bound to the device-only type,
+A structure is made in the application's memory, which its buffer has
+when it is made, as the specification requires; one made in a buffer
+without memory is refused. When the buffer is bound to the device-only type,
 Metal places the structure in that memory's heap, at the alignment the
 device reports (read from Metal, never assumed) from where the
 application put it. Sizes reported by the size queries carry room for
@@ -50,17 +50,21 @@ A table that is replaced is not what work already submitted reads: the
 new table is filled and made resident first, takes every change the old
 one takes, and is named by the control block only once the work
 submitted before it has reported. The old one is freed when the last
-submission that could read it has. A table that fills before then makes
-the creating call wait for that work, and fail with an out of device
-memory error if it does not report.
+submission that could read it has. The new table is sized for every
+structure the table in use can still take, so a call waits for that work,
+without holding any lock, and fails with an out of device memory error
+if it does not report, only once the table in use is nearly full.
 
 What an application hands in is checked where the object it names is
 known, before Metal is called: counts against the device's limits,
 strides and offsets against the buffer, query ranges against the pool,
 and every size a count or a stride multiplies with checked arithmetic.
 A structure that is built, copied or queried is kept alive by the
-command until it has run, and a query's result is read only after the
-work that wrote it has retired.
+command until it has run, with the heap and buffer of its own it may be
+placed in, which are freed only after the work submitted so far has
+retired. A serialized blob is read only for as much as its memory holds
+and only when its header names this device and kind of structure; a
+query's result is read only after the work that wrote it has retired.
 
 A serialized structure holds the structure's bytes after a header with
 the driver and compatibility identifiers, which are valid in the
@@ -73,8 +77,8 @@ acceleration structure stage as well.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        | 1528 +++++++++++++++++
- .../vulkan/kk_acceleration_structure.h        |   75 +
+ .../vulkan/kk_acceleration_structure.c        | 1613 +++++++++++++++++
+ .../vulkan/kk_acceleration_structure.h        |   74 +
  src/kosmickrisp/vulkan/kk_as_limits.h         |   63 +
  src/kosmickrisp/vulkan/kk_buffer_view.c       |    4 +
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   45 +-
@@ -85,12 +89,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_query_pool.c        |   30 +-
  src/kosmickrisp/vulkan/kk_query_pool.h        |    9 +
  src/kosmickrisp/vulkan/kk_query_retire.h      |   42 +
- src/kosmickrisp/vulkan/kk_rt_state.c          |  784 +++++++++
- src/kosmickrisp/vulkan/kk_rt_state.h          |   63 +
+ src/kosmickrisp/vulkan/kk_rt_state.c          |  857 +++++++++
+ src/kosmickrisp/vulkan/kk_rt_state.h          |   69 +
  src/kosmickrisp/vulkan/meson.build            |   14 +
  src/kosmickrisp/vulkan/tests/test_as_checks.c |  140 ++
- src/vulkan/runtime/vk_cmd_enqueue.c           |   36 +-
- 17 files changed, 2861 insertions(+), 22 deletions(-)
+ src/vulkan/runtime/vk_cmd_enqueue.c           |   51 +-
+ 17 files changed, 3037 insertions(+), 24 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.c
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.h
  create mode 100644 src/kosmickrisp/vulkan/kk_as_limits.h
@@ -101,10 +105,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8cf908b864
+index 0000000000000000000000000000000000000000..757f9e2c765a7778cdf2296b49968ebb340a3dce
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-@@ -0,0 +1,1528 @@
+@@ -0,0 +1,1613 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -200,6 +204,8 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   mtl_heap *heap;
 +   uint64_t bo_gpu;
 +   uint64_t bo_size_B;
++   /* The first address after the memory allocation the range is in. */
++   uint64_t memory_end;
 +   bool is_private;
 +   bool found;
 +};
@@ -219,6 +225,7 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +      placement.heap = mem->bo->mtl_handle;
 +      placement.bo_gpu = mem->bo->gpu;
 +      placement.bo_size_B = mem->bo->size_B;
++      placement.memory_end = mem->bo->gpu + mem->vk.size;
 +      placement.is_private = mem->bo->is_private;
 +      placement.found = true;
 +      break;
@@ -266,8 +273,11 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   if (as->registered)
 +      kk_device_remove_texture_for_validation(dev, as->mtl);
 +   mtl_release(as->mtl);
++   /* The heap goes when the work submitted so far has retired, since it may
++    * be reading or writing the structure; destroying the structure while it
++    * does is the application's mistake, and not one that reaches the host. */
 +   if (as->backing != NULL)
-+      kk_destroy_bo(dev, as->backing);
++      kk_rt_retire_bo(dev, kk_rt_state_get(dev), as->backing);
 +
 +   simple_mtx_destroy(&as->place_lock);
 +   vk_object_free(&dev->vk, alloc, as);
@@ -299,6 +309,8 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   struct kk_rt_state *rt = kk_rt_state_get(dev);
 +   if (rt == NULL)
 +      return kk_as_fail("the ray tracing state could not be created");
++   /* What structures that are gone held may be free by now. */
++   kk_rt_settle(dev, rt);
 +
 +   const uint64_t metal_size_B = kk_as_size_for_metal(pdev, size_B);
 +
@@ -360,29 +372,30 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   return VK_SUCCESS;
 +}
 +
-+/* The application may bind the buffer's memory after it creates the
-+ * structure, which the runtime's address of the structure follows, so the
-+ * structure is placed when a command first needs it. */
++/* Places the structure once, whichever thread first needs it. */
 +static VkResult
 +kk_as_ensure_placed(struct kk_device *dev, struct kk_acceleration_structure *as)
 +{
-+   if (p_atomic_read(&as->placed))
++   /* Acquire pairs with the release below: whoever sees the flag sees the
++    * Metal structure it says is there. */
++   if (__atomic_load_n(&as->placed, __ATOMIC_ACQUIRE))
 +      return VK_SUCCESS;
 +
 +   simple_mtx_lock(&as->place_lock);
-+   if (as->place_result == VK_SUCCESS && !p_atomic_read(&as->placed)) {
++   if (as->place_result == VK_SUCCESS &&
++       !__atomic_load_n(&as->placed, __ATOMIC_RELAXED)) {
 +      as->place_result = kk_as_place(dev, as);
 +      if (as->place_result == VK_SUCCESS)
-+         p_atomic_set(&as->placed, 1);
++         __atomic_store_n(&as->placed, 1, __ATOMIC_RELEASE);
 +   }
 +   const VkResult result = as->place_result;
 +   simple_mtx_unlock(&as->place_lock);
 +   return result;
 +}
 +
-+/* Places the structure a command uses, and has the recording keep it until
-+ * the recording is reset or freed, so that destroying the structure cannot
-+ * free what the command names. A command with no structure is the
++/* Places the structure a command uses, and has the recording keep what the
++ * command reaches it through until the recording is reset or freed, so that
++ * destroying the structure cannot free it under the command. A command with no structure is the
 + * application's mistake and fails the recording. */
 +static bool
 +kk_as_cmd_place(struct kk_cmd_buffer *cmd, struct kk_acceleration_structure *as)
@@ -398,6 +411,12 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +      return false;
 +   }
 +   kk_cmd_retain_acceleration_structure(cmd, as->mtl);
++   /* A structure kept in a heap of the device's own is read and written
++    * through that heap and its buffer, which are held with it. */
++   if (as->backing != NULL) {
++      kk_cmd_retain_acceleration_structure(cmd, as->backing->mtl_handle);
++      kk_cmd_retain_acceleration_structure(cmd, as->backing->map);
++   }
 +   return true;
 +}
 +
@@ -417,7 +436,12 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   if (requested_va != 0 && requested_va != va)
 +      return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
 +
-+   return va == 0 ? VK_SUCCESS : kk_as_ensure_placed(dev, as);
++   /* The buffer has its memory when the structure is made, as the
++    * specification requires, so the structure holds the address from here on
++    * and never the buffer, which its application may destroy first. */
++   if (va == 0)
++      return kk_as_fail("an acceleration structure's buffer has no memory");
++   return kk_as_ensure_placed(dev, as);
 +}
 +
 +VKAPI_ATTR VkResult VKAPI_CALL
@@ -684,6 +708,18 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   uint32_t count;
 +};
 +
++/* base + offset + index * stride, which an application's numbers can carry
++ * past the end of the address space. */
++static bool
++kk_as_data_address(uint64_t base, uint64_t offset, uint64_t index,
++                   uint64_t stride, uint64_t *out)
++{
++   uint64_t span;
++   return kk_checked_mul_u64(index, stride, &span) &&
++          kk_checked_add_u64(base, offset, out) &&
++          kk_checked_add_u64(*out, span, out);
++}
++
 +/* The room one geometry's boxes take in the scratch. */
 +static inline uint64_t
 +kk_as_box_region_B(uint64_t count)
@@ -786,24 +822,38 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +         } else {
 +            const VkAccelerationStructureBuildRangeInfoKHR *range = &ranges[i];
 +            if (indexed) {
-+               g->vertex_addr = t->vertexData.deviceAddress +
-+                                (uint64_t)range->firstVertex * t->vertexStride;
-+               g->index_addr = t->indexData.deviceAddress + range->primitiveOffset;
++               if (!kk_as_data_address(t->vertexData.deviceAddress, 0,
++                                       range->firstVertex, t->vertexStride,
++                                       &g->vertex_addr) ||
++                   !kk_as_data_address(t->indexData.deviceAddress,
++                                       range->primitiveOffset, 0, 0,
++                                       &g->index_addr)) {
++                  *error = VK_ERROR_UNKNOWN;
++                  return false;
++               }
 +               /* What the build reads of the indices is known; which
 +                * vertices they name is the application's, to the highest it
 +                * says or beyond. */
 +               if (count > 0)
 +                  g->index_len = (uint64_t)count * 3u * index_B;
 +            } else {
-+               g->vertex_addr = t->vertexData.deviceAddress +
-+                                range->primitiveOffset +
-+                                (uint64_t)range->firstVertex * t->vertexStride;
++               if (!kk_as_data_address(t->vertexData.deviceAddress,
++                                       range->primitiveOffset,
++                                       range->firstVertex, t->vertexStride,
++                                       &g->vertex_addr)) {
++                  *error = VK_ERROR_UNKNOWN;
++                  return false;
++               }
 +               if (count > 0)
 +                  g->vertex_len = (uint64_t)count * 3u * t->vertexStride;
 +            }
-+            if (t->transformData.deviceAddress != 0)
-+               g->transform_addr =
-+                  t->transformData.deviceAddress + range->transformOffset;
++            if (t->transformData.deviceAddress != 0 &&
++                !kk_as_data_address(t->transformData.deviceAddress,
++                                    range->transformOffset, 0, 0,
++                                    &g->transform_addr)) {
++               *error = VK_ERROR_UNKNOWN;
++               return false;
++            }
 +         }
 +      } else if (geometry->geometryType == VK_GEOMETRY_TYPE_AABBS_KHR) {
 +         const VkAccelerationStructureGeometryAabbsDataKHR *a =
@@ -821,9 +871,16 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +         } else {
 +            g->box_addr = scratch + box_B;
 +            if (count > 0) {
++               uint64_t source;
++               if (!kk_as_data_address(a->data.deviceAddress,
++                                       ranges[i].primitiveOffset, 0, 0,
++                                       &source)) {
++                  *error = VK_ERROR_UNKNOWN;
++                  return false;
++               }
 +               g->box_len = (uint64_t)count * KK_AS_BOX_SIZE_B;
 +               passes[passes_made++] = (struct kk_box_pass){
-+                  .source = a->data.deviceAddress + ranges[i].primitiveOffset,
++                  .source = source,
 +                  .destination = scratch + box_B,
 +                  .stride = (uint32_t)a->stride,
 +                  .count = count,
@@ -1029,6 +1086,8 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   VK_FROM_HANDLE(kk_device, dev, device);
 +   struct kk_physical_device *pdev = kk_as_physical(dev);
 +
++   if (pCompatibility == NULL)
++      return;
 +   if (pVersionInfo == NULL || pVersionInfo->pVersionData == NULL) {
 +      *pCompatibility = VK_ACCELERATION_STRUCTURE_COMPATIBILITY_INCOMPATIBLE_KHR;
 +      return;
@@ -1230,8 +1289,14 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   if (instances > 0) {
 +      const VkAccelerationStructureGeometryInstancesDataKHR *data =
 +         &kk_as_geometry(info, 0)->geometry.instances;
++      uint64_t source;
++      if (!kk_as_data_address(data->data.deviceAddress,
++                              ranges[0].primitiveOffset, 0, 0, &source)) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
++         return;
++      }
 +      const struct kk_convert_args args = {
-+         .source = data->data.deviceAddress + ranges[0].primitiveOffset,
++         .source = source,
 +         .destination = scratch,
 +         .control = kk_rt_control_address(rt),
 +         .count = instances,
@@ -1423,6 +1488,10 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   uint64_t blob;
 +   uint64_t destination;
 +   uint64_t capacity;
++   /* The bytes after the header that the memory the blob is in holds. */
++   uint64_t limit;
++   /* The two UUIDs the header of a blob this device takes begins with. */
++   uint8_t uuids[2 * VK_UUID_SIZE];
 +};
 +
 +VKAPI_ATTR void VKAPI_CALL
@@ -1467,11 +1536,31 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +   const uint64_t capacity_B = kk_as_raw_size_B(pdev, dst);
 +   const uint64_t destination =
 +      dst->mtl_va;
-+   const struct kk_copy_args args = {
++   /* The blob is the application's memory, and its header says how much
++    * there is of it, so what is read is held to the allocation it starts in. */
++   uint64_t blob_end = 0;
++   simple_mtx_lock(&dev->address_space.mutex);
++   const struct kk_as_placement blob = kk_as_find_placement(
++      dev, pInfo->src.deviceAddress, KK_AS_SERIALIZE_HEADER_B);
++   if (blob.found)
++      blob_end = blob.memory_end;
++   simple_mtx_unlock(&dev->address_space.mutex);
++   if (!blob.found || (pInfo->src.deviceAddress & 7u) != 0) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++
++   struct kk_copy_args args = {
 +      .blob = pInfo->src.deviceAddress,
 +      .destination = destination,
 +      .capacity = capacity_B,
++      .limit = blob_end - pInfo->src.deviceAddress - KK_AS_SERIALIZE_HEADER_B,
 +   };
++   /* What a structure of the destination's kind serialized to, which a
++    * structure of the generic type is not allowed to be restored from when it
++    * was a top-level one. */
++   memcpy(args.uuids, pdev->vk.properties.driverUUID, VK_UUID_SIZE);
++   kk_as_compatibility_uuid(pdev, args.uuids + VK_UUID_SIZE, false);
 +   const uint64_t threads = DIV_ROUND_UP(capacity_B, 16u);
 +   if (threads > UINT32_MAX) {
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
@@ -1635,10 +1724,10 @@ index 0000000000000000000000000000000000000000..a1e972f5687b9bc9de1ec0cb94df4f8c
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.h b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..e767efc7ff483def34edbf4981d1ea489a26f70a
+index 0000000000000000000000000000000000000000..75e303dc34fca92f6561e7d90da53aba17ab9ce9
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,74 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -1695,8 +1784,7 @@ index 0000000000000000000000000000000000000000..e767efc7ff483def34edbf4981d1ea48
 +   /* The structure is registered with the device for Metal's validation. */
 +   bool registered;
 +
-+   /* The application may bind the buffer's memory after it creates the
-+    * structure, so Metal's structure is made when a command first needs it.
++   /* Metal's structure is made when the structure is, and again by no one.
 +    * placed is set, with release order, once that has succeeded. */
 +   simple_mtx_t place_lock;
 +   uint32_t placed;
@@ -1707,7 +1795,7 @@ index 0000000000000000000000000000000000000000..e767efc7ff483def34edbf4981d1ea48
 +                               VkAccelerationStructureKHR,
 +                               VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR)
 +
-+/* The address of the structure, or zero while its buffer has no memory. */
++/* The address of the structure, or zero for one whose buffer has no memory. */
 +uint64_t kk_as_device_address(struct kk_acceleration_structure *as);
 +
 +/* A vertex format a triangle build reads. */
@@ -2232,10 +2320,10 @@ index 0000000000000000000000000000000000000000..a399ad264254f5d4e5dc571e976ac9c8
 +#endif /* KK_QUERY_RETIRE_H */
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e403501e7
+index 0000000000000000000000000000000000000000..3b4ac398cee0790efcfff58c892ab4c20d32ee7c
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.c
-@@ -0,0 +1,784 @@
+@@ -0,0 +1,857 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -2278,8 +2366,9 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 + * the control block only once everything submitted before it was resident has
 + * reported. The table it replaces is freed once everything that could have
 + * read the control block while it named that table has reported. Creating a
-+ * structure never waits for the GPU, except for as long as it takes the work
-+ * submitted before a table to retire when the table in use is almost full.
++ * structure waits for the GPU only when the table in use is almost full and
++ * the one that replaces it still waits, and then for a bounded time and
++ * without holding the device's lock.
 + *
 + * The second word of the control block is the identifier of the structure that
 + * holds no instance, which stands in for a null structure. */
@@ -2290,11 +2379,12 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +#define KK_RT_HASH_MULTIPLIER    0x9E3779B97F4A7C15ull
 +
 +/* A table is replaced when a quarter of its slots are in use, by one that is
-+ * an eighth in use, and no insertion goes in a table that is three quarters in
-+ * use. The room between the two is how many structures can be made while the
-+ * work submitted before the new table retires. */
++ * an eighth in use, and no insertion goes in a table that is fifteen sixteenths
++ * in use. The room between the two is how many structures can be made while
++ * the work submitted before the new table retires, and the new table is made
++ * large enough to take all of them besides what is live. */
 +#define KK_RT_GROW_LOAD(cap)    ((cap) / 4u)
-+#define KK_RT_STALL_LOAD(cap)   (((cap) / 4u) * 3u)
++#define KK_RT_FULL_LOAD(cap)    (((cap) / 16u) * 15u)
 +#define KK_RT_FRESH_LOAD(cap)   ((cap) / 8u)
 +
 +/* How long an insertion waits for the work submitted before a table to
@@ -2541,9 +2631,22 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +      /* The new table is whole and resident for every submission that can
 +       * still be running or is yet to come. */
 +      control_publish(rt, table_header(rt->next.bo, 0, rt->next.log2));
++      __atomic_thread_fence(__ATOMIC_SEQ_CST);
++      /* The submissions that can have read the old table are those the queue
++       * has been given up to now, which includes any that began between the
++       * first reading of its progress and the publication. */
++      rt_progress(dev, &reported, &submitted);
 +      if (rt->current.bo != NULL) {
-+         const struct kk_rt_retired old = {rt->current.bo, submitted};
-+         util_dynarray_append(&rt->retired, old);
++         struct kk_rt_retired *old =
++            util_dynarray_grow(&rt->retired, struct kk_rt_retired, 1);
++         if (old != NULL) {
++            *old = (struct kk_rt_retired){rt->current.bo, submitted};
++         } else {
++            /* Never free what a submission may be reading: a table that
++             * cannot be listed is kept until the device goes. */
++            mesa_loge("kosmickrisp: an old acceleration structure table "
++                      "could not be listed for release");
++         }
 +      }
 +      rt->current = rt->next;
 +      rt->next = (struct kk_rt_table){0};
@@ -2579,8 +2682,18 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +static VkResult
 +rt_prepare_next(struct kk_device *dev, struct kk_rt_state *rt)
 +{
++   /* Every structure made until the table is published goes in both tables,
++    * up to what the table in use takes, so the new one has room for all of
++    * them and what is live, and is still no more than a quarter full. */
++   const uint64_t in_use_cap = 1ull << rt->current.log2;
++   const uint64_t absorb =
++      KK_RT_FULL_LOAD(in_use_cap) > rt->current.used
++         ? KK_RT_FULL_LOAD(in_use_cap) - rt->current.used
++         : 0;
 +   uint32_t log2 = KK_RT_INITIAL_LOG2;
-+   while ((uint64_t)(rt->current.live + 1u) > KK_RT_FRESH_LOAD(1ull << log2))
++   while ((uint64_t)rt->current.live + absorb + 1u >
++              KK_RT_GROW_LOAD(1ull << log2) ||
++          (uint64_t)(rt->current.live + 1u) > KK_RT_FRESH_LOAD(1ull << log2))
 +      log2++;
 +   if (log2 > 31u)
 +      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -2626,24 +2739,6 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +   return VK_SUCCESS;
 +}
 +
-+/* Waits for the table that waits to be published. The lock is held. */
-+static VkResult
-+rt_wait_for_publish_locked(struct kk_device *dev, struct kk_rt_state *rt)
-+{
-+   const uint64_t deadline = os_time_get_nano() + KK_RT_PUBLISH_WAIT_NS;
-+   for (;;) {
-+      rt_settle_locked(dev, rt);
-+      if (rt->next.slots == NULL)
-+         return VK_SUCCESS;
-+      if (os_time_get_nano() >= deadline) {
-+         mesa_loge("kosmickrisp: no room for another acceleration structure "
-+                   "until work submitted earlier finishes");
-+         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+      }
-+      os_time_sleep(200);
-+   }
-+}
-+
 +static void
 +rt_put(struct kk_rt_table *table, uint64_t address, uint64_t identifier)
 +{
@@ -2681,29 +2776,50 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +                   uint64_t address, uint64_t resource_id)
 +{
 +   VkResult result = VK_SUCCESS;
++   const uint64_t deadline = os_time_get_nano() + KK_RT_PUBLISH_WAIT_NS;
 +   simple_mtx_lock(&dev->rt_lock);
-+   rt_settle_locked(dev, rt);
 +
-+   const uint64_t capacity = 1ull << rt->current.log2;
-+   if (rt->next.slots == NULL &&
-+       (uint64_t)rt->current.used + 1u > KK_RT_GROW_LOAD(capacity)) {
-+      /* Failing to make the next table matters only once this one is too
-+       * full to go on. */
-+      result = rt_prepare_next(dev, rt);
-+      if (result == VK_SUCCESS ||
-+          (uint64_t)rt->current.used + 1u <= KK_RT_STALL_LOAD(capacity))
-+         result = VK_SUCCESS;
-+      else
-+         goto out;
-+      /* With nothing in flight it takes its place at once. */
++   for (;;) {
 +      rt_settle_locked(dev, rt);
++
++      const uint64_t capacity = 1ull << rt->current.log2;
++      if (rt->next.slots == NULL &&
++          (uint64_t)rt->current.used + 1u > KK_RT_GROW_LOAD(capacity)) {
++         /* Failing to make the next table matters only once this one is too
++          * full to go on. */
++         result = rt_prepare_next(dev, rt);
++         if (result != VK_SUCCESS &&
++             (uint64_t)rt->current.used + 1u > KK_RT_FULL_LOAD(capacity))
++            goto out;
++         result = VK_SUCCESS;
++         /* With nothing in flight it takes its place at once. */
++         rt_settle_locked(dev, rt);
++         continue;
++      }
++
++      if ((uint64_t)rt->current.used + 1u <= KK_RT_FULL_LOAD(capacity))
++         break;
++
++      /* No room until the table that waits is published, which takes the
++       * work submitted before it. The lock is not held while this waits. */
++      if (os_time_get_nano() >= deadline) {
++         mesa_loge("kosmickrisp: no room for another acceleration structure "
++                   "until work submitted earlier finishes");
++         result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         goto out;
++      }
++      simple_mtx_unlock(&dev->rt_lock);
++      os_time_sleep(200);
++      simple_mtx_lock(&dev->rt_lock);
 +   }
 +
 +   if (rt->next.slots != NULL &&
-+       (uint64_t)rt->current.used + 1u > KK_RT_STALL_LOAD(capacity)) {
-+      result = rt_wait_for_publish_locked(dev, rt);
-+      if (result != VK_SUCCESS)
-+         goto out;
++       (uint64_t)rt->next.used + 1u >
++          KK_RT_FULL_LOAD(1ull << rt->next.log2)) {
++      /* Made for room to take everything the table in use can, so not
++       * reached; refused rather than written over what is live. */
++      result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      goto out;
 +   }
 +
 +   rt_put(&rt->current, address, resource_id);
@@ -2713,6 +2829,35 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +out:
 +   simple_mtx_unlock(&dev->rt_lock);
 +   return result;
++}
++
++void
++kk_rt_retire_bo(struct kk_device *dev, struct kk_rt_state *rt, struct kk_bo *bo)
++{
++   if (rt == NULL) {
++      kk_destroy_bo(dev, bo);
++      return;
++   }
++
++   simple_mtx_lock(&dev->rt_lock);
++   uint64_t reported, submitted;
++   rt_progress(dev, &reported, &submitted);
++   if (reported >= submitted) {
++      kk_destroy_bo(dev, bo);
++   } else {
++      struct kk_rt_retired *old =
++         util_dynarray_grow(&rt->retired, struct kk_rt_retired, 1);
++      if (old != NULL) {
++         *old = (struct kk_rt_retired){bo, submitted};
++         p_atomic_set(&rt->unsettled, 1);
++      } else {
++         /* Kept until the device goes rather than freed under work that may
++          * be using it. */
++         mesa_loge("kosmickrisp: storage could not be listed for release");
++      }
++   }
++   rt_settle_locked(dev, rt);
++   simple_mtx_unlock(&dev->rt_lock);
 +}
 +
 +void
@@ -2795,9 +2940,15 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +   "      source = ((device const ulong *)args->source)[gid];\n"
 +   "   else\n"
 +   "      source += (ulong)gid * 64ul;\n"
-+   "   device const uint *s = (device const uint *)source;\n"
 +   "   device uint *d = (device uint *)(args->destination + (ulong)gid * "
 +   "72ul);\n"
++   /* An instance at no address is one that is not there. */
++   "   if (args->source == 0ul || source == 0ul) {\n"
++   "      for (uint i = 0; i < 18u; i++)\n"
++   "         d[i] = 0u;\n"
++   "      return;\n"
++   "   }\n"
++   "   device const uint *s = (device const uint *)source;\n"
 +   "   for (uint i = 0; i < 12u; i++)\n"
 +   "      d[i] = s[i];\n"
 +   "   uint custom_and_mask = s[12];\n"
@@ -2917,16 +3068,26 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +   "   ulong blob;\n"
 +   "   ulong destination;\n"
 +   "   ulong capacity;\n"
++   "   ulong limit;\n"
++   "   ulong uuids[4];\n"
 +   "};\n"
 +   "\n"
-+   /* The blob's header says how many bytes follow it. */
++   /* The blob's header says whose it is and how many bytes follow it. It is
++    * the application's, which is read only for as much as the memory it is
++    * in holds, and only when it is what this device and this kind of
++    * structure serialize to. */
 +   "kernel void kk_rt_copy_bytes(device const CopyArgs *args [[buffer(0)]],\n"
 +   "                             uint gid [[thread_position_in_grid]])\n"
 +   "{\n"
-+   "   ulong serialized = *(device const ulong *)(args->blob + 32ul);\n"
++   "   device const ulong *header = (device const ulong *)args->blob;\n"
++   "   for (uint i = 0; i < 4u; i++) {\n"
++   "      if (header[i] != args->uuids[i])\n"
++   "         return;\n"
++   "   }\n"
++   "   ulong serialized = header[4];\n"
 +   "   if (serialized < 56ul)\n"
 +   "      return;\n"
-+   "   ulong size = min(serialized - 56ul, args->capacity);\n"
++   "   ulong size = min(min(serialized - 56ul, args->capacity), args->limit);\n"
 +   "   ulong offset = (ulong)gid * 16ul;\n"
 +   "   if (offset >= size)\n"
 +   "      return;\n"
@@ -3022,10 +3183,10 @@ index 0000000000000000000000000000000000000000..b8d30ab213ca347df05ab7f86da5dc7e
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.h b/src/kosmickrisp/vulkan/kk_rt_state.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f24970e49f4f0ccc8b7748fdc771b50347fdd524
+index 0000000000000000000000000000000000000000..041101d04149acbd6f6c448a5e656e630251aa7b
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,69 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -3038,6 +3199,7 @@ index 0000000000000000000000000000000000000000..f24970e49f4f0ccc8b7748fdc771b503
 +
 +#include "kosmickrisp/bridge/mtl_types.h"
 +
++struct kk_bo;
 +struct kk_device;
 +struct kk_rt_state;
 +
@@ -3072,6 +3234,11 @@ index 0000000000000000000000000000000000000000..f24970e49f4f0ccc8b7748fdc771b503
 + * to retire, and frees the ones that work was reading. Cheap when nothing
 + * waits, so commands that read the table call it as they record. */
 +void kk_rt_settle(struct kk_device *dev, struct kk_rt_state *rt);
++
++/* Frees the storage of a structure that is gone once the work submitted so
++ * far has retired, which may be at once. */
++void kk_rt_retire_bo(struct kk_device *dev, struct kk_rt_state *rt,
++                     struct kk_bo *bo);
 +
 +/* The address of the block that points at the current table, which stays
 + * where it is while the table grows. */
@@ -3275,15 +3442,33 @@ index 0000000000000000000000000000000000000000..ff1c92a0d521f660fdf27fda187994ee
 +   return 0;
 +}
 diff --git a/src/vulkan/runtime/vk_cmd_enqueue.c b/src/vulkan/runtime/vk_cmd_enqueue.c
-index bd933512ddd3554336b584f30d7e5089e3986a94..71be4ef3c7407496f3a7fa92397324c9cf84b129 100644
+index bd933512ddd3554336b584f30d7e5089e3986a94..e3aef791a14c3960341eaf8b3556906c842f1d61 100644
 --- a/src/vulkan/runtime/vk_cmd_enqueue.c
 +++ b/src/vulkan/runtime/vk_cmd_enqueue.c
-@@ -194,16 +194,22 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
+@@ -169,6 +169,17 @@ finish:
+ }
+ #endif
+ 
++/* linear_alloc_child takes a 32-bit size, so a size that a caller's counts
++ * make larger would wrap, and the copy that follows would run past what was
++ * allocated. A size that does not fit is refused. */
++static void *
++vk_cmd_linear_alloc_checked(linear_ctx *ctx, size_t size)
++{
++   if (size > UINT32_MAX)
++      return NULL;
++   return linear_alloc_child(ctx, (unsigned)size);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
+    VkCommandBuffer commandBuffer, uint32_t infoCount,
+@@ -194,33 +205,43 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
  
     build->info_count = infoCount;
     if (pInfos) {
 -      build->infos = linear_alloc_child(queue->ctx, sizeof(*build->infos) * infoCount);
-+      build->infos = linear_alloc_child(queue->ctx, (size_t)infoCount * sizeof(*build->infos));
++      build->infos = vk_cmd_linear_alloc_checked(queue->ctx, (size_t)infoCount * sizeof(*build->infos));
        if (!build->infos)
           goto err;
  
@@ -3294,6 +3479,7 @@ index bd933512ddd3554336b584f30d7e5089e3986a94..71be4ef3c7407496f3a7fa92397324c9
        for (uint32_t i = 0; i < infoCount; i++) {
 -         uint32_t geometries_size =
 -            build->infos[i].geometryCount * sizeof(VkAccelerationStructureGeometryKHR);
+-         VkAccelerationStructureGeometryKHR *geometries = linear_alloc_child(queue->ctx, geometries_size);
 +         /* The counts are the caller's, which can be any 32-bit number, and
 +          * the geometries they say are only there if the caller gave them. */
 +         const size_t geometries_size =
@@ -3302,10 +3488,10 @@ index bd933512ddd3554336b584f30d7e5089e3986a94..71be4ef3c7407496f3a7fa92397324c9
 +             !pInfos[i].ppGeometries)
 +            goto err_invalid;
 +
-          VkAccelerationStructureGeometryKHR *geometries = linear_alloc_child(queue->ctx, geometries_size);
++         VkAccelerationStructureGeometryKHR *geometries = vk_cmd_linear_alloc_checked(queue->ctx, geometries_size);
           if (!geometries)
              goto err;
-@@ -211,16 +217,20 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
+ 
           if (pInfos[i].pGeometries) {
              memcpy(geometries, pInfos[i].pGeometries, geometries_size);
           } else {
@@ -3324,11 +3510,11 @@ index bd933512ddd3554336b584f30d7e5089e3986a94..71be4ef3c7407496f3a7fa92397324c9
     if (ppBuildRangeInfos) {
        build->pp_build_range_infos =
 -         linear_alloc_child(queue->ctx, sizeof(*build->pp_build_range_infos) * infoCount);
-+         linear_alloc_child(queue->ctx, (size_t)infoCount * sizeof(*build->pp_build_range_infos));
++         vk_cmd_linear_alloc_checked(queue->ctx, (size_t)infoCount * sizeof(*build->pp_build_range_infos));
        if (!build->pp_build_range_infos)
           goto err;
  
-@@ -228,14 +238,17 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
+@@ -228,14 +249,17 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
           (void *)build->pp_build_range_infos;
  
        for (uint32_t i = 0; i < infoCount; i++) {
@@ -3339,7 +3525,8 @@ index bd933512ddd3554336b584f30d7e5089e3986a94..71be4ef3c7407496f3a7fa92397324c9
 +         if (build_range_size > 0 && !ppBuildRangeInfos[i])
 +            goto err_invalid;
           VkAccelerationStructureBuildRangeInfoKHR *p_build_range_infos =
-             linear_alloc_child(queue->ctx, build_range_size);
+-            linear_alloc_child(queue->ctx, build_range_size);
++            vk_cmd_linear_alloc_checked(queue->ctx, build_range_size);
           if (!p_build_range_infos)
              goto err;
  
@@ -3349,7 +3536,7 @@ index bd933512ddd3554336b584f30d7e5089e3986a94..71be4ef3c7407496f3a7fa92397324c9
  
           pp_build_range_infos[i] = p_build_range_infos;
        }
-@@ -246,4 +259,9 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
+@@ -246,4 +270,9 @@ vk_cmd_enqueue_CmdBuildAccelerationStructuresKHR(
  
  err:
     vk_command_buffer_set_error(cmd_buffer, VK_ERROR_OUT_OF_HOST_MEMORY);

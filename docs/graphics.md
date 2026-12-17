@@ -194,8 +194,9 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
-- **Acceleration structures:** A structure may be made before its buffer has
-  memory; it is placed when a command first uses it. It lives in the guest's
+- **Acceleration structures:** A structure is made in a buffer that has its
+  memory, and is placed there at once; one made in a buffer without memory is
+  refused. It lives in the guest's
   own buffer memory at the buffer's address, so it costs nothing beyond that
   buffer and the padding below; one bound to host-visible memory gets a private
   heap of its own, which the pool counts. Metal places a structure at the
@@ -217,16 +218,18 @@ shrinks advertised heaps and budgets to its headroom.
   larger (by a few parts in a million of its largest coordinate) and Metal
   builds from the copy. A ray that only touches a face, an edge or a corner is
   a candidate, and so may be one that passes just outside; the shader decides
-  what hits. A box Vulkan takes as inactive stays inactive.
+  what hits. A box Vulkan takes as inactive stays inactive, and a box with an
+  infinite bound is passed on as given, which Metal does not trace reliably.
 - **Address table:** Work that is already submitted reads the table through a
   control block and sees only the memory its submission made resident, so a
   larger table is filled and made resident first, takes every change the old
   one takes, and is named by the control block only once everything submitted
   before it has reported; the table it replaces is freed once nothing that
-  could have read it is running. Making a structure never waits for the GPU
-  except while the table in use is three quarters full and a replacement
-  waits for work: it then waits for that work for two seconds and returns
-  `VK_ERROR_OUT_OF_DEVICE_MEMORY` if it has not run.
+  could have read it is running. A replacement is made large enough for every
+  structure the table in use can still take, so making a structure waits for
+  the GPU only once that table is fifteen sixteenths full and the replacement
+  still waits for work: it then waits for that work, holding no lock, for two
+  seconds and returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` if it has not run.
 - **Serialization:** A bottom-level structure over triangles or boxes
   serializes completely, in both kinds of memory. A top-level structure bakes
   the identifiers of its instances' structures into Metal's data, which cannot
@@ -251,14 +254,18 @@ shrinks advertised heaps and budgets to its headroom.
   generates a hit, which must lie inside the ray's range and in front of the
   committed one. A triangle is front facing when it is clockwise, as in
   Vulkan. A ray query variable that is copied, as a by-value argument is,
-  names the same Metal query as the original. The instance shader-binding-table
+  names the query it was last copied from, as long as the original is not used
+  after the copy; a copy into an element of an array is refused. A ray that
+  starts and ends at one distance still tests its start. The instance
+  shader-binding-table
   record offset reads 0, since Metal's ray query cannot report it, and
   triangle vertex positions (position fetch) are not advertised. A ray that
   meets two triangles at their shared edge may be reported for neither, where
-  Vulkan's watertight test reports exactly one. Metal gives each thread
-  storage for every query of its shader, so a shader with many queries, such
-  as an array of 48, makes the GPU hold gigabytes of private memory while it
-  runs, which the budget counts and a smaller budget refuses.
+  Vulkan's watertight test reports exactly one. Metal gives every query of a
+  function private memory of its own when the pipeline is made, which the
+  device memory budget does not count, so queries that are not live together
+  share one and a function with more than 64 is refused with
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
 - **Idle release:** a Venus context quiet for two idle intervals has the host's
   Vulkan devices release the command storage they keep for reuse; critical
   memory pressure and a pool refusal release it too, beside the OpenGL
