@@ -126,11 +126,13 @@ enum {
     /* The application asks for wide colour (runtime API 69): the run's display
      * states the Display P3 gamut and offers the 10-bit scanout, and the
      * guest then composes in Display P3 at ten bits. The runtime decides once
-     * at boot, against the boot view's own screen (a Display P3 gamut) and
-     * the host (never the iOS Simulator), and never for a recovery boot;
-     * refused, or without the bit, the display and the guest are what they
-     * have always been, and the run's log says why. The bit is the run's:
-     * every boot of it states it alike. */
+     * at the start, against the boot view's own screen (a Display P3 gamut)
+     * and the host (never the iOS Simulator); refused, or without the bit,
+     * the display and the guest are what they have always been, and the run's
+     * log says why. The bit is the run's, and each boot's mark says whether
+     * that boot has it: every boot but a recovery one states it (Android's
+     * recovery draws none), as for the fingerprint sensor, so a run that
+     * starts in recovery has it once it reboots to Android. */
     KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR = 1u << 7,
 };
 

@@ -291,14 +291,16 @@ in `Info.plist` permits >60 Hz on iPhone. Guest behavior is in
 
 With `KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR` (API 69) the runtime decides
 once at boot whether to grant wide colour (`NativeDisplay::grantedWideColour`):
-the boot view's own screen must have a Display P3 gamut, the run's first boot
-must not be recovery's, and it is never the iOS Simulator or macOS. When
-granted, Android receives `androidboot.kernarium.wide_colour=1` and its display
-states the P3 gamut and offers the 10-bit formats together
+the boot view's own screen must have a Display P3 gamut, and it is never the
+iOS Simulator, macOS or an iPad app on a Mac or a Vision Pro. When granted, the
+run's display states the P3 gamut and offers the 10-bit formats together
 (`InProcessGpuOptions::wideColour`,
-[`darwin/device/gpu`](../darwin/device/gpu/README.md#colour-description)); when refused, the
-bit is dropped with a log line and the run's display is the sRGB display it has
-always been, byte for byte. The decision is the run's: the glass shows Display
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#colour-description)), and
+each Android boot receives `androidboot.kernarium.wide_colour=1`; a Recovery
+boot never does (`hostfeatures::forBoot` takes the bit away like the
+biometric one), so a run that starts in Recovery has wide colour once it goes
+on to Android. When refused, the bit is dropped with a log line and the run's
+display is the sRGB display it has always been, byte for byte. The decision is the run's: the glass shows Display
 P3 frames on any screen (the system maps the gamut for one that cannot show
 it), so a window that moves to a standard screen while Android runs keeps its
 10-bit pictures and needs no restart.

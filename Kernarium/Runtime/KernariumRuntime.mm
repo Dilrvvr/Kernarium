@@ -2809,26 +2809,25 @@ int runtimeRun(
                         ~KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH;
                 }
             }
-            /* Wide colour is granted here, once: to a run whose first boot is
-             * not recovery's (recovery draws no wide colour), on a boot view
-             * whose own screen has a Display P3 gamut, and not in the iOS
-             * Simulator. The answer is the host-feature bit and the guest's
-             * boot property, and the display's gamut and 10-bit offer
-             * (InProcessGpuOptions::wideColour). A request on any other
-             * keeps the display it has always had, and the log says why. */
+            /* Wide colour is granted here, once: to a run on a boot view whose
+             * own screen has a Display P3 gamut, and not in the iOS Simulator,
+             * whatever its first boot is. The run has the display's gamut
+             * and 10-bit offer (InProcessGpuOptions::wideColour); each boot's
+             * mark, the guest's boot property, says whether that boot has it:
+             * a recovery boot never does (`hostfeatures::forBoot`), the normal
+             * boot after it does. A request on any other keeps the display it
+             * has always had, and the log says why. */
             if ((request.hostFeatures & KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) != 0) {
-                const bool recovery =
-                    static_cast<uml::android::BootMode>(boot->android_boot_mode) ==
-                    uml::android::BootMode::recovery;
                 grantedWideColour =
-                    !recovery && uml::gpu::NativeDisplay::grantedWideColour((__bridge void*)view);
+                    uml::gpu::NativeDisplay::grantedWideColour((__bridge void*)view);
+                request.hostFeatures = kernarium::hostfeatures::afterWideColourGrant(
+                    request.hostFeatures, grantedWideColour);
                 if (!grantedWideColour) {
-                    std::fputs(recovery ? "Kernarium: wide colour is not asked of a "
-                                          "recovery boot: keeping the sRGB display\n"
-                                        : "Kernarium: this display shows no Display P3 "
-                                          "gamut: keeping the sRGB display\n",
+                    std::fputs(
+                        "Kernarium: wide colour is not granted here (no Display "
+                        "P3 gamut, the iOS Simulator or a Mac): keeping the sRGB "
+                        "display\n",
                         stderr);
-                    request.hostFeatures &= ~KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR;
                 }
             }
         }

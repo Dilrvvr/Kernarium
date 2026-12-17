@@ -394,15 +394,19 @@ class ProductColourLabTests(unittest.TestCase):
         self.assertEqual(runtime.count("NativeDisplay::grantedWideColour("), 1)
         self.assertRegex(
             runtime,
-            r"grantedWideColour\s*=\s*!recovery\s*&&\s*uml::gpu::NativeDisplay::grantedWideColour\(\s*\(__bridge void\*\)view\)",
+            r"grantedWideColour\s*=\s*uml::gpu::NativeDisplay::grantedWideColour\(\s*\(__bridge void\*\)view\)",
         )
+        # The grant does not look at the boot mode: the run asks once and each
+        # boot's mark says what that boot has (hostfeatures::forBoot).
+        grant = runtime[runtime.index("grantedWideColour =") :][:600]
+        self.assertNotIn("recovery", grant.lower())
         self.assertEqual(len(re.findall(r"\.wideColour\s*=", runtime)), 1)
         self.assertRegex(runtime, r"\.wideColour\s*=\s*grantedWideColour\b")
         # A refusal drops the bit, so that the argument is never composed for a
         # run the display did not grant.
         self.assertRegex(
             runtime,
-            r"(?s)if\s*\(!grantedWideColour\)\s*\{.*?request\.hostFeatures\s*&=\s*~KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR",
+            r"request\.hostFeatures\s*=\s*kernarium::hostfeatures::afterWideColourGrant\(\s*request\.hostFeatures,\s*grantedWideColour\s*\)",
         )
         for path in product_files():
             if path.as_posix() == "Kernarium/Runtime/KernariumRuntime.mm":
