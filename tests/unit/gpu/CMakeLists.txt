@@ -1497,6 +1497,7 @@ if(TARGET uml_gpu_display)
             "-framework CoreFoundation"
             "-framework CoreGraphics"
             "-framework ImageIO"
+            compression
         UNIT_DIRECTORY
     )
 
@@ -1548,9 +1549,10 @@ if(TARGET uml_gpu_display)
         set_tests_properties(gpu-native-metal-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
         # A frame of ten bits a channel reaches the glass with its ten bits
-        # on every path, an 8-bit frame is unchanged, and what stays at 8
-        # bits is rounded once. Draws into a view and a layer; skips on a
-        # host with no Metal device or no drawables.
+        # on every path, a capture of it keeps them (as words and as a 16-bit
+        # PNG read from the file's own bytes), an 8-bit frame is unchanged,
+        # and what stays at 8 bits is rounded once. Draws into a view and a
+        # layer; skips on a host with no Metal device or no drawables.
         uml_add_gpu_unit_test(
             gpu-native-ten-bit-presentation
             uml_gpu_ten_bit_presentation_tests
@@ -1565,6 +1567,7 @@ if(TARGET uml_gpu_display)
                 "-framework Metal"
                 "-framework MetalKit"
                 "-framework QuartzCore"
+                compression
             INCLUDES ${_uml_gpu_device_directory}
             UNIT_DIRECTORY
             TIMEOUT 120
