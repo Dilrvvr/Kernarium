@@ -34,7 +34,8 @@ enum class CaptureTransfer : std::uint8_t {
 struct CaptureEncoding {
     CapturePrimaries primaries{CapturePrimaries::srgb};
     CaptureTransfer transfer{CaptureTransfer::srgb};
-    /* The bits of each colour code in the frame: 8 or 10. */
+    /* The bits of each colour code in the frame: 8 or 10 (only a scanout
+     * capture of a frame of ten bits is 10). */
     std::uint8_t bitDepth{8};
 
     [[nodiscard]] friend constexpr bool operator==(
@@ -43,9 +44,10 @@ struct CaptureEncoding {
 
 /* The picture a capture makes of the guest's newest frame. `scanout` is the
  * frame as the guest drew it, at its own size and the way up the guest sees
- * it. `presented` is the frame as the display view shows it: the
+ * it, with the codes of the frame as they are (ten bits when the frame has
+ * them). `presented` is the frame as the display view shows it: the
  * presentation's own sampling, rotation and aspect-fit placement, at the size
- * of the view's drawable, with the codes of the frame as they are. */
+ * of the view's drawable, at 8 bits. */
 enum class CaptureGeometry : std::uint8_t {
     scanout,
     presented,
@@ -104,6 +106,15 @@ struct CaptureImage {
     std::uint32_t height{};
     protocol::GpuFormat format{protocol::GpuFormat::b8g8r8a8Unorm};
 };
+
+/* Up to `count` bytes, from byte `position` on, of the rows of the 16-bit
+ * file of `image` (a frame of ten-bit words): RGB, big-endian, each code
+ * scaled by tenbit::toSixteen, a row of width * 6 bytes whatever the frame's
+ * stride. Any position and count are answered, in any order; fewer bytes come
+ * back at the end of the rows and none past it. The writer's own source for
+ * the encoder, public so that a test can read the rows in pieces. */
+[[nodiscard]] std::size_t sixteenBitRows(
+    const CaptureImage& image, std::size_t position, std::uint8_t* out, std::size_t count) noexcept;
 
 /* A frame the capture owns, as a presentation hands it over once the GPU is
  * done with it. `encoding` is what the display's frame description says the

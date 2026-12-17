@@ -728,6 +728,90 @@ void checkTenBitRefusals() {
         "a ten-bit frame with too few rows was written");
 }
 
+/* A depth that is neither 8 nor 10, of any value a byte holds, is refused for
+ * an image of either kind and writes nothing; 8 and 10 are the only two (10
+ * only of an image of words). */
+void checkOnlyEightAndTenAreDepths() {
+    const auto eight = frame(GpuFormat::b8g8r8a8Unorm);
+    const auto eightImage = imageOf(eight, GpuFormat::b8g8r8a8Unorm);
+    const auto ten = tenFrame(8, 2, formatA2, rampCode);
+    for (unsigned depth = 0; depth < 256; ++depth) {
+        const CaptureEncoding encoding{
+            CapturePrimaries::srgb, CaptureTransfer::srgb, static_cast<std::uint8_t>(depth)};
+        const auto fromEight = encodeCapture(eightImage, encoding, CaptureGeometry::scanout);
+        const auto fromTen = encodeCapture(ten.image(), encoding, CaptureGeometry::scanout);
+        if (depth == 8) {
+            require(fromEight.status == CaptureStatus::captured &&
+                    fromTen.status == CaptureStatus::captured,
+                "an 8-bit encoding was refused");
+        } else if (depth == 10) {
+            require(fromEight.status == CaptureStatus::unsupportedEncoding && fromEight.png.empty(),
+                "an 8-bit image was written at ten bits");
+            require(fromTen.status == CaptureStatus::captured, "a 10-bit encoding was refused");
+        } else {
+            if (fromEight.status != CaptureStatus::unsupportedEncoding ||
+                fromTen.status != CaptureStatus::unsupportedEncoding || !fromEight.png.empty() ||
+                !fromTen.png.empty()) {
+                std::fprintf(stderr, "capture-writer: a depth of %u was not refused\n", depth);
+                require(false, "a depth that is not 8 or 10 was written");
+            }
+        }
+    }
+}
+
+/* The rows of the 16-bit file read in pieces of every size, from every
+ * position, equal the whole read, and the whole read is the frame's codes
+ * scaled and written big-endian (stated here from the frame, not from the
+ * writer's code). The encoder may read the rows in any pieces, so a piece
+ * that starts or ends inside a pixel's six bytes, or crosses a row, or runs
+ * past the end, is as good as the rest. */
+void checkSixteenBitRowsInPieces() {
+    const auto frame = tenFrame(5, 3, formatA2, [](std::uint32_t x, std::uint32_t y) -> Ten {
+        return {(x * 211U + y * 5U) % 1024U, (x * 97U + y * 331U + 1U) % 1024U,
+            1023U - (x * 257U + y * 61U) % 1024U};
+    });
+    const std::size_t line = 5U * 6U;
+    const std::size_t total = line * 3U;
+    std::vector<std::uint8_t> expected(total);
+    for (std::uint32_t y = 0; y < 3; ++y) {
+        for (std::uint32_t x = 0; x < 5; ++x) {
+            std::uint32_t word = 0;
+            std::memcpy(&word, &frame.pixels[y * frame.rowBytes + x * 4U], sizeof(word));
+            const std::uint32_t codes[3] = {
+                word & 0x3ffU, (word >> 10U) & 0x3ffU, (word >> 20U) & 0x3ffU};
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                const std::uint32_t sample = sixteenOf(codes[channel]);
+                expected[y * line + x * 6U + channel * 2U] =
+                    static_cast<std::uint8_t>(sample >> 8U);
+                expected[y * line + x * 6U + channel * 2U + 1U] = static_cast<std::uint8_t>(sample);
+            }
+        }
+    }
+    std::vector<std::uint8_t> whole(total + 8U, 0xEE);
+    require(uml::gpu::sixteenBitRows(frame.image(), 0, whole.data(), whole.size()) == total,
+        "the whole rows were not read");
+    require(std::equal(expected.begin(), expected.end(), whole.begin()),
+        "the rows are not the codes scaled to 16 bits, big-endian");
+    require(whole[total] == 0xEE, "a read wrote past the rows");
+    for (std::size_t position = 0; position <= total + 2U; ++position) {
+        for (std::size_t count = 0; count <= total + 3U; ++count) {
+            std::vector<std::uint8_t> piece(count + 1U, 0xEE);
+            const std::size_t got =
+                uml::gpu::sixteenBitRows(frame.image(), position, piece.data(), count);
+            const std::size_t want = position >= total ? 0 : std::min(count, total - position);
+            if (got != want ||
+                (want != 0 &&
+                    !std::equal(piece.begin(), piece.begin() + static_cast<long>(want),
+                        expected.begin() + static_cast<long>(position))) ||
+                piece[want] != 0xEE) {
+                std::fprintf(stderr, "capture-writer: rows read at %zu for %zu gave %zu\n",
+                    position, count, got);
+                require(false, "a read of the 16-bit rows in pieces differs from the whole");
+            }
+        }
+    }
+}
+
 /* The bytes the process holds in its malloc zones. */
 [[nodiscard]] std::size_t heapInUse() {
     malloc_statistics_t statistics{};
@@ -791,6 +875,8 @@ int main() {
         checkEightBitEncodingRoundsOnce();
         checkConcurrentWritesAgree();
         checkTenBitRefusals();
+        checkOnlyEightAndTenAreDepths();
+        checkSixteenBitRowsInPieces();
         checkFrameFreedBeforeTheFileIsGiven();
     }
     return 0;

@@ -133,14 +133,14 @@ format code of a CPU frame. `ten_bit.hpp` holds the one rule that reduces a
 widening that is its inverse, `toSixteen` (`(65535 * c + 511) / 1023`, also
 without ties, exact under `fromSixteen`) that scales a code to a 16-bit
 sample, and `gamut_map.hpp` maps a 10-bit Display P3 code to sRGB with one
-rounding. Only the glass and the capture keep ten bits; every other path
-rounds once, by the 8-bit rule, where it reads the frame.
+rounding. Only the glass and the `scanout` capture keep ten bits; every other
+path rounds once, by the 8-bit rule, where it reads the frame.
 
 | Path | A ten-bit frame |
 | --- | --- |
 | Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable's pixel format changes only when a frame's depth differs from the last drawn frame's, before the drawable is acquired, and is restored to `BGRA8Unorm` when the presentation stops, so an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A texture of 10-bit pixels is shown at ten bits only behind a scanout the guest declared in a 10-bit format (`MetalScanout::tenBitAllowed`); behind any other it is drawn at 8 bits. A layer that refuses the format stays at 8 bits, which rounds on the store. |
 | VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written or, for a CPU frame at another size than the guest's mode, when its 10-bit staging texture is read (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). |
-| Capture | Keeps ten bits wherever the glass shows them: a CPU frame of a 10-bit format, and a 10-bit texture behind a scanout declared in a 10-bit format. The `scanout` source reads the words as they are; a `presented` capture is drawn by the glass's own pass into a `BGR10A2Unorm` target and returned as the same private words. The PNG is 16 bits ([Capture](#capture)). A frame the glass shows at 8 bits (a 10-bit texture behind an 8-bit scanout, or a host that cannot build the 10-bit pass for a `presented` capture) is rounded once, by the rule, to an 8-bit PNG. |
+| Capture | A `scanout` capture keeps ten bits wherever the glass shows them: a CPU frame of a 10-bit format, and a 10-bit texture behind a scanout declared in a 10-bit format; it reads the words as they are, and the PNG is 16 bits ([Capture](#capture)). A `presented` capture is drawn by the glass's pass into an 8-bit target, whose store is the rule, so its PNG is 8 bits, as is a frame the glass shows at 8 bits (a 10-bit texture behind an 8-bit scanout), rounded once. |
 | Picture in Picture | The mirror's buffers stay `BGRA8Unorm`; a 10-bit texture or CPU frame is drawn into them at ten bits and rounded by the store. |
 
 `DisplayStatistics::tenBitFrames`, `drawableFormatWrites`, `scanoutPasses` and
@@ -173,7 +173,8 @@ call. The runtime offers it to an application as
   main thread). The GPU work runs on the presentation's own queue and command
   queue, and the picture is copied and encoded off the draw path.
 - **Memory:** a capture's readback buffer and draw target are released when it
-  ends, whichever way it ends.
+  ends, whichever way it ends. The rows of a 16-bit file are made as the
+  encoder reads them.
 - **Stop:** `MetalPresentation::shutdown` ends the capture in flight as `failed`
   and waits for the capture thread, so no capture of that display allocates,
   encodes or commits anything once it returns. A stop made from the capture
@@ -192,13 +193,13 @@ call. The runtime offers it to an application as
   frame of BT.2020 primaries with an SDR transfer is shown by any display
   class yet, so none is captured either.
 - **Depth:** `CaptureEncoding::bitDepth` is the depth of the frame's own
-  words. An 8-bit frame is an 8-bit PNG, byte for byte as before. A frame of
-  ten bits is a 16-bit PNG whose samples are the codes scaled by 65535 / 1023
-  (`tenbit::toSixteen`), alpha dropped; the geometry decides only where the
-  words come from, so the host screenshot and the feedback picture hold the
-  same codes for the same pixels. The writer states 10 bits only for an image
-  of 10-bit words, and rounds such an image once to 8 bits when the encoding
-  says 8.
+  words, and only a `scanout` capture of a frame the glass shows at ten bits
+  is 10. An 8-bit frame, and every `presented` capture, is an 8-bit PNG, byte
+  for byte as before; a frame of ten bits that a `presented` capture shows is
+  rounded once. A `scanout` frame of ten bits is a 16-bit PNG whose samples
+  are the codes scaled by 65535 / 1023 (`tenbit::toSixteen`), alpha dropped.
+  The writer states 10 bits only for an image of 10-bit words, and rounds
+  such an image once to 8 bits when the encoding says 8.
 - **Refusals:** `noGuest` (no display), `noFrame` (nothing drawn yet, or a
   cleared CPU display for `scanout`; a cleared CPU display is black for
   `presented`), `notOnScreen` (`presented` while the view is in no window,

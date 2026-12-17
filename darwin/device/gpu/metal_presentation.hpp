@@ -126,13 +126,14 @@ public:
     [[nodiscard]] std::optional<PresentedGeometry> presentedGeometry(
         DisplaySize drawable) const noexcept;
     /* Reads the newest frame, as the guest's own pixels (`scanout`: its own
-     * size, top row first, with the texture's codes; none of the user's turn)
-     * or as the view shows them (`presented`: the same pass and viewport as
-     * draw() into a BGRA8 target of `drawable`'s size, so the codes are the
-     * ones on the glass). It changes nothing the presentation shows. One
-     * capture runs at a time; the next is refused with `busy`. This call only
-     * books the capture and returns: the frame is read, copied and drawn on
-     * the capture's own thread and queue, never the caller's and never the
+     * size, top row first, with the texture's codes, ten bits when the glass
+     * shows ten; none of the user's turn) or as the view shows them
+     * (`presented`: the same pass and viewport as draw() into a BGRA8 target
+     * of `drawable`'s size, so at 8 bits, the one rounding the glass makes of
+     * a frame of ten). It changes nothing the presentation shows. One capture
+     * runs at a time; the next is refused with `busy`. This call only books
+     * the capture and returns: the frame is read, copied and drawn on the
+     * capture's own thread and queue, never the caller's and never the
      * view's. The completion runs exactly once, on a host thread (a refusal
      * may run it before this returns), and a capture the GPU never finishes
      * completes as `failed` after ten seconds, as does one whose command

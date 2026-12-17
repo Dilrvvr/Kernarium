@@ -53,13 +53,6 @@ inline constexpr std::uint32_t opaqueAlphaBits = 3U << 30U;
     return redCode | greenCode << 10U | blueCode << 20U | alphaBits;
 }
 
-/* The words of Metal's BGR10A2Unorm (red in bits 20-29, blue in 0-9) as the
- * private formats' words (red in 0-9, blue in 20-29), and back: red and blue
- * exchanged, green and alpha where they are. */
-[[nodiscard]] constexpr std::uint32_t swapRedAndBlue(std::uint32_t word) noexcept {
-    return (word & 0xc00ffc00U) | ((word >> 20U) & 0x3ffU) | ((word & 0x3ffU) << 20U);
-}
-
 /* The one rule that takes a 10-bit code to 8 bits, wherever the host has to:
  * the 8-bit code nearest to code/1023, which is (255 code + 511) / 1023.
  * 1023 is odd, so no code lies halfway between two 8-bit codes and the rule
