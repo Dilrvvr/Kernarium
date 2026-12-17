@@ -13,9 +13,12 @@ frameworks that run tests, a linked test-support library, and the name of a
 setting that only the Simulator's runtimes read, and Bluetooth, which no archive
 carries (no usage text, no background mode, no required capability and no load
 command for the system's CoreBluetooth in any slice of the application's
-executable, a dylib beside it or an embedded framework). The libraries link
-CoreBluetooth only where a case says so, and a bundle with no compiled
-executable has a minimal one that loads nothing. A malformed executable is a
+executable, a dylib beside it or an embedded framework), and Face ID in
+Android (the usage text the project states, and the load command for the
+system's LocalAuthentication in the application's code). The libraries link
+CoreBluetooth only where a case says so and LocalAuthentication unless it does,
+and a bundle with no compiled executable has a minimal one that loads only
+libSystem and LocalAuthentication. A malformed executable is a
 valid one with a single field changed, so that it fails for that reason
 alone.
 """
@@ -36,9 +39,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 import application_executable as minimal  # noqa: E402
 
-SCRIPT = Path(__file__).resolve().parents[3] / "Andarium" / "scripts" / "check-release-archive.py"
+REPOSITORY = Path(__file__).resolve().parents[3]
+SCRIPT = REPOSITORY / "Andarium" / "scripts" / "check-release-archive.py"
 HANDLE_KEY = "AndariumFollowXHandle"
 FEEDBACK_KEY = "AndariumFeedbackAddress"
+FACE_ID_KEY = minimal.FACE_ID_KEY
+FACE_ID_TEXT = minimal.FACE_ID_TEXT
 USAGE_KEY = "NSBluetoothAlwaysUsageDescription"
 USAGE_TEXT = "Fixture text of the Bluetooth prompt."
 
@@ -72,6 +78,7 @@ class Fixtures(unittest.TestCase):
         keys = {
             "CFBundleIdentifier": "org.example.Fixture",
             "CFBundleExecutable": "Andarium",
+            FACE_ID_KEY: FACE_ID_TEXT,
             **info,
         }
         (app / "Info.plist").write_bytes(
@@ -357,6 +364,8 @@ SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"
 DEBUG_SETTING = 'const char *fixture(void) { return "ANDARIUM_SPEECH_CHECK"; }\n'
 SDK = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"]
 LINK_BLUETOOTH = ["-framework", "CoreBluetooth"]
+# The application's code loads this for Face ID: every library the cases link has it unless a case says not.
+LINK_LOCAL_AUTHENTICATION = ["-framework", "LocalAuthentication"]
 SDK_ARM64E = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64e-apple-ios27.0"]
 
 
@@ -384,8 +393,11 @@ class Libraries(Fixtures):
         cls.addClassCleanup(shutil.rmtree, cls.libraries, True)
 
     @classmethod
-    def build(cls, name: str, source: str, *extra: str, bluetooth: bool = False) -> Path:
-        """A library of `source`; it links CoreBluetooth only if `bluetooth` is True."""
+    def build(
+        cls, name: str, source: str, *extra: str, bluetooth: bool = False, face_id: bool = True
+    ) -> Path:
+        """A library of `source`; it links CoreBluetooth only if `bluetooth` is True, and LocalAuthentication,
+        which the application's code loads for Face ID, unless `face_id` is False."""
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
             (cls.libraries / f"{name}.c").write_text(source, encoding="utf-8")
@@ -397,6 +409,7 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *(LINK_LOCAL_AUTHENTICATION if face_id else []),
                     *extra,
                     *(LINK_BLUETOOTH if bluetooth else []),
                 ]
@@ -427,6 +440,7 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *LINK_LOCAL_AUTHENTICATION,
                     *(LINK_BLUETOOTH if bluetooth else []),
                 ]
             )
@@ -472,6 +486,7 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *LINK_LOCAL_AUTHENTICATION,
                 ]
             )
             assert f"/{work_name}/".encode() in output.read_bytes(), (
@@ -497,6 +512,7 @@ class Libraries(Fixtures):
         info = {
             "CFBundleIdentifier": "org.example.Fixture",
             "CFBundleExecutable": "Andarium",
+            FACE_ID_KEY: FACE_ID_TEXT,
         }
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         if framework is not None:
@@ -856,6 +872,7 @@ class BluetoothArchive(Libraries):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *LINK_LOCAL_AUTHENTICATION,
                 ]
             )
         return output
@@ -918,7 +935,7 @@ class BluetoothArchive(Libraries):
             f"Andarium: {self.HAS_BLUETOOTH}",
         )
         self.refuses_alone(
-            self.app_with(minimal.executable((self.CORE_BLUETOOTH,))),
+            self.app_with(minimal.executable((self.CORE_BLUETOOTH, minimal.LOCAL_AUTHENTICATION))),
             f"Andarium: {self.HAS_BLUETOOTH}",
         )
 
@@ -988,6 +1005,103 @@ class BluetoothArchive(Libraries):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("CoreBluetooth", done.stderr)
         self.assertIn(USAGE_KEY, done.stderr)
+
+
+class FaceIdArchive(Libraries):
+    """An archive carries what Face ID in Android needs: the usage text the application states in its Info.plist,
+    and code that loads the system's LocalAuthentication."""
+
+    NO_TEXT = f"has no {FACE_ID_KEY}"
+    OTHER_TEXT = f"{FACE_ID_KEY} is not the text the application states for Face ID"
+    NO_FRAMEWORK = "the application's code does not load LocalAuthentication.framework"
+
+    def test_the_text_in_the_project_is_the_text_the_check_requires(self) -> None:
+        project = (REPOSITORY / "Andarium/Andarium.xcodeproj/project.xcproj").read_text(
+            encoding="utf-8"
+        )
+        prefix = f'"INFOPLIST_KEY_{FACE_ID_KEY}": "'
+        texts = [
+            line.strip().removeprefix(prefix).removesuffix('",')
+            for line in project.splitlines()
+            if line.strip().startswith(prefix)
+        ]
+        self.assertEqual(texts, [FACE_ID_TEXT] * 2, "the Debug and the Release configuration")
+        self.passes(self.app())
+
+    def test_a_usage_text_that_is_missing_is_refused(self) -> None:
+        self.refuses_alone(self.app(**{FACE_ID_KEY: None}), self.NO_TEXT)
+
+    def test_a_usage_text_that_is_not_the_one_the_application_states_is_refused(self) -> None:
+        for text in (
+            "",
+            " ",
+            "Fixture text of the Face ID prompt.",
+            FACE_ID_TEXT + " ",
+            FACE_ID_TEXT.rstrip("."),
+            7,
+            True,
+            [FACE_ID_TEXT],
+        ):
+            with self.subTest(text=text):
+                self.refuses_alone(self.app(**{FACE_ID_KEY: text}), self.OTHER_TEXT)
+
+    def test_an_executable_that_does_not_load_local_authentication_is_refused(self) -> None:
+        self.refuses_alone(
+            self.app_with(minimal.executable((minimal.LIBSYSTEM,))), self.NO_FRAMEWORK
+        )
+        self.refuses_alone(
+            self.bundle(self.build("no-face-id", CLEAN, face_id=False)), self.NO_FRAMEWORK
+        )
+        self.refuses_alone(
+            self.bundle(
+                self.build("no-face-id", CLEAN, face_id=False),
+                framework=self.build("clean", CLEAN),
+            ),
+            self.NO_FRAMEWORK,
+        )
+
+    def test_only_the_systems_local_authentication_by_its_install_name_counts(self) -> None:
+        for name in (
+            "/usr/local/lib/LocalAuthentication.framework/LocalAuthentication",
+            "@rpath/LocalAuthentication.framework/LocalAuthentication",
+            "/System/Library/Frameworks/LocalAuthenticationEmbeddedUI.framework/LocalAuthenticationEmbeddedUI",
+        ):
+            with self.subTest(name=name):
+                self.refuses_alone(
+                    self.app_with(minimal.executable((minimal.LIBSYSTEM, name))), self.NO_FRAMEWORK
+                )
+
+    def test_a_framework_loaded_by_either_install_name_or_weakly_counts(self) -> None:
+        plain = minimal.LOCAL_AUTHENTICATION
+        versioned = plain.replace(
+            "LocalAuthentication.framework/", "LocalAuthentication.framework/Versions/A/"
+        )
+        for name in (plain, versioned):
+            with self.subTest(name=name):
+                self.passes(self.app_with(minimal.executable((minimal.LIBSYSTEM, name))))
+        weak = self.build(
+            "weak-local-authentication",
+            CLEAN,
+            "-weak_framework",
+            "LocalAuthentication",
+            face_id=False,
+        )
+        self.passes(self.bundle(weak))
+
+    def test_a_dylib_beside_the_executable_may_load_it(self) -> None:
+        # A debug build of the application keeps its code in Andarium.debug.dylib, which its executable loads.
+        loader = self.build("no-face-id", CLEAN, face_id=False)
+        app = self.bundle(loader)
+        shutil.copyfile(self.build("clean", CLEAN), app / "Andarium.debug.dylib")
+        self.passes(app)
+        app = self.bundle(loader)
+        shutil.copyfile(loader, app / "Andarium.debug.dylib")
+        self.refuses_alone(app, self.NO_FRAMEWORK)
+
+    def test_a_file_this_check_cannot_read_is_left_to_the_other_checks(self) -> None:
+        for name, code in (("a script", b"#!/bin/sh\nexit 0\n"), ("empty", b"")):
+            with self.subTest(name):
+                self.refuses_alone(self.app_with(code), "Andarium: is no Mach-O executable")
 
 
 class MalformedApplications(Fixtures):
@@ -1082,12 +1196,12 @@ class MalformedApplications(Fixtures):
         self.refuses_alone(self.app_with(bytes(code)), "bytes of load commands run past its slice")
 
     def test_a_command_the_header_counts_but_the_commands_do_not_hold_is_refused(self) -> None:
-        # Two commands are counted and one is there: the walk reaches the end of the commands.
+        # Three commands are counted and two are there: the walk reaches the end of the commands.
         code = self.valid()
-        struct.pack_into("<I", code, 16, 2)
+        struct.pack_into("<I", code, 16, 3)
         self.refuses_alone(
             self.app_with(bytes(code)),
-            "Andarium: is a Mach-O whose load command 1 lies past its load commands",
+            "Andarium: is a Mach-O whose load command 2 lies past its load commands",
         )
 
     def test_a_library_name_that_lies_outside_its_command_is_refused(self) -> None:
@@ -1099,8 +1213,10 @@ class MalformedApplications(Fixtures):
                     self.app_with(bytes(code)),
                     "Andarium: is a Mach-O with a load command that names a library outside itself",
                 )
+        # The last command is made too small; the one before it keeps its place.
         code = self.valid()
-        struct.pack_into("<I", code, self.HEADER + 4, 16)
+        last = self.HEADER + len(minimal.library_command(minimal.LIBSYSTEM))
+        struct.pack_into("<I", code, last + 4, 16)
         self.refuses_alone(
             self.app_with(bytes(code)),
             "Andarium: is a Mach-O with a library load command too small to name a library",
@@ -1236,10 +1352,11 @@ class UniversalBinaries(Libraries):
         guest: bool = False,
         marked: bool = False,
         bluetooth: bool = False,
+        face_id: bool = True,
     ) -> Path:
         """A library for `arch` that names the setting in its host code (`marked`), or only in the guest
         section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth only if
-        `bluetooth` is True."""
+        `bluetooth` is True and LocalAuthentication unless `face_id` is False."""
         output = cls.libraries / f"lib{name}-{arch}.dylib"
         if not output.exists():
             source = cls.libraries / f"{name}-{arch}.c"
@@ -1257,6 +1374,7 @@ class UniversalBinaries(Libraries):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *(LINK_LOCAL_AUTHENTICATION if face_id else []),
                     *extra,
                     *(LINK_BLUETOOTH if bluetooth else []),
                 ]
@@ -1369,6 +1487,24 @@ class UniversalBinaries(Libraries):
                 both = self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide))
                 self.refuses(both, "Andarium: loads CoreBluetooth.framework in its arm64 slice")
                 self.refuses(both, "Andarium: loads CoreBluetooth.framework in its arm64e slice")
+
+    def test_local_authentication_is_required_in_every_slice_of_the_executable(self) -> None:
+        bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")
+        plain = self.thin("no-face-id", "arm64", face_id=False)
+        plain_e = self.thin("no-face-id", "arm64e", face_id=False)
+        no_framework = "the application's code does not load LocalAuthentication.framework"
+        for wide in (False, True):
+            with self.subTest(wide=wide):
+                self.passes(self.bundle(self.universal(f"face-id-both-{wide}", bare, bare_e, wide)))
+                for name, first, second in (
+                    ("first", plain, bare_e),
+                    ("last", bare, plain_e),
+                    ("neither", plain, plain_e),
+                ):
+                    self.refuses_alone(
+                        self.bundle(self.universal(f"face-id-{name}-{wide}", first, second, wide)),
+                        no_framework,
+                    )
 
     def test_core_bluetooth_is_refused_in_any_slice_of_the_debug_dylib(self) -> None:
         bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")

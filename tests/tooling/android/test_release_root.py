@@ -1099,13 +1099,16 @@ class ProducerTests(unittest.TestCase):
             {
                 "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
                 "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
+                "biometric": "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
             },
         )
         # "edges" is code of the framework with no file of its own: the product property marks it.
         self.assertEqual(
             release_common.BOOT_OPTION_PROPERTIES, {"edges": "ro.kernarium.display_edges_boot"}
         )
-        self.assertEqual(release_common.BOOT_OPTIONS, ("safe_mode", "clipboard", "edges"))
+        self.assertEqual(
+            release_common.BOOT_OPTIONS, ("safe_mode", "clipboard", "biometric", "edges")
+        )
         # A release that names the retired option still verifies, and nothing derives the name.
         self.assertEqual(release_common.RETIRED_BOOT_OPTIONS, ("bluetooth",))
         self.assertNotIn("bluetooth", release_common.BOOT_OPTIONS)
@@ -1132,6 +1135,24 @@ class ProducerTests(unittest.TestCase):
             rc + "/",
         ):
             self.assertEqual(release_common.boot_options_of([entry]), [])
+
+    def test_biometric_option_is_derived_from_the_fingerprint_hal_binary(self) -> None:
+        hal = "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium"
+        self.assertEqual(release_common.boot_options_of([hal]), ["biometric"])
+        self.assertEqual(
+            release_common.boot_options_of([hal, "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"]),
+            ["clipboard", "biometric"],
+        )
+        # The sensor's init script, its manifest and an image without any of them name nothing.
+        for entry in (
+            "VENDOR/etc/init/android.hardware.biometrics.fingerprint-service.andarium.rc",
+            "ODM/etc/vintf/manifest_biometric.xml",
+            "SYSTEM/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
+            hal + "/",
+            "SYSTEM/build.prop",
+        ):
+            self.assertEqual(release_common.boot_options_of([entry]), [], entry)
+        self.assertEqual(release_common.boot_options_of([]), [])
 
     def test_the_publisher_needs_root_files_or_an_explicit_choice_not_to(self) -> None:
         base = [

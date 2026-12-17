@@ -37,6 +37,23 @@ final class StubDriver: RuntimeDriver {
     }
     private(set) var erased = 0
     var eraseFails = false
+    /// The consent step of an erase: how many times it ran, and whether it cannot (the settings cannot be read or
+    /// written).
+    private(set) var consentWithdrawals = 0
+    var withdrawalFails = false
+    func withdrawFaceIDConsent() async throws {
+        if withdrawalFails { throw InstanceError.refused("The settings cannot be read.") }
+        consentWithdrawals += 1
+    }
+    /// What the settings on disk say, as the read-back of a start finds them; nil where there are none.
+    var settingsOnDisk: Guest?
+    var readBackFails = false
+    private(set) var readBacks = 0
+    func readGuestBack() throws -> Guest? {
+        readBacks += 1
+        if readBackFails { throw InstanceError.refused("The settings cannot be read.") }
+        return settingsOnDisk
+    }
     /// The erase, once the files are gone, goes on only when this is false:
     /// the time a real erase takes to delete the rest, in which a save would
     /// write the guest back. Held at most ten seconds.
