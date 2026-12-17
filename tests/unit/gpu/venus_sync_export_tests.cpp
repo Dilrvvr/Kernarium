@@ -35,6 +35,7 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -1148,8 +1149,20 @@ unsigned counterCommands(Driver& driver) {
 
 }  // namespace
 
-int main() {
+// The sections that follow the offer check, by the names a command line
+// argument selects them with. With none named, all run; named ones run alone,
+// which tells the sections apart when a driver fails more than one.
+int main(int argc, char** argv) {
     try {
+        const std::vector<std::string_view> chosen(argv + 1, argv + argc);
+        const std::set<std::string_view> known{
+            "creation", "forms", "edges", "counters", "semaphore", "fence"};
+        for (const auto name : chosen)
+            require(known.contains(name), "an unknown section: " + std::string(name));
+        const auto wanted = [&](std::string_view name) {
+            return chosen.empty() || std::ranges::find(chosen, name) != chosen.end();
+        };
+
         Driver driver;
         if (driver.requireVenus) {
             // A guest that stops offering the sync file for both would pass
@@ -1161,24 +1174,33 @@ int main() {
             require(!driver.semaphoreExportable(VK_SEMAPHORE_TYPE_TIMELINE, syncFileSemaphore),
                 "a Venus guest offers a sync file for a timeline semaphore");
         }
-        unsigned requests = creation(driver);
-        requests += validForms(driver);
-        if (driver.venus)
+        unsigned requests = 0;
+        unsigned commands = 0;
+        unsigned descriptorCommands = 0;
+        if (wanted("creation"))
+            requests += creation(driver);
+        if (wanted("forms"))
+            requests += validForms(driver);
+        if (wanted("edges") && driver.venus)
             requests += creationEdges(driver);
-        unsigned commands = counterCommands(driver);
-        if (driver.semaphoreFd) {
-            commands += semaphoreCommands(driver);
+        if (wanted("counters"))
+            commands += counterCommands(driver);
+        if (wanted("semaphore") && driver.semaphoreFd) {
+            descriptorCommands += semaphoreCommands(driver);
             if (driver.semaphoreExportable(VK_SEMAPHORE_TYPE_BINARY, syncFileSemaphore))
-                commands += acquireLikeImport(driver);
+                descriptorCommands += acquireLikeImport(driver);
         }
-        if (driver.fenceFd)
-            commands += fenceCommands(driver);
-        std::printf("PASS venus sync export: %u creation requests, %u commands%s\n", requests,
-            commands, driver.semaphoreFd || driver.fenceFd ? "" : " (no descriptor extensions)");
+        if (wanted("fence") && driver.fenceFd)
+            descriptorCommands += fenceCommands(driver);
+        std::printf("PASS venus sync export: %u creation requests, %u counter commands, "
+                    "%u descriptor commands%s\n",
+            requests, commands, descriptorCommands,
+            driver.semaphoreFd || driver.fenceFd ? "" : " (no descriptor extensions)");
         if (driver.requireVenus) {
             require(driver.semaphoreFd && driver.fenceFd,
                 "a Venus guest has the descriptor extensions");
-            require(commands != 0, "a Venus guest has the descriptor extensions");
+            require(!chosen.empty() || descriptorCommands != 0,
+                "a Venus guest runs the descriptor commands");
         }
         return 0;
     } catch (const std::exception& error) {

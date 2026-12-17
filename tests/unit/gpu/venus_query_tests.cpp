@@ -23,11 +23,13 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -218,80 +220,118 @@ struct ExtensionQueries {
 
 // The physical device commands of an extension are found by name from the
 // instance. One the device does not expose has no properties to give, and
-// asking for them does not reach the renderer. The Venus driver is asked only:
-// what a driver does with an extension it does not expose is its own.
-ExtensionQueries extensionQueries(Device& device) {
-    ExtensionQueries result;
-    const auto find = [&](const char* name) {
-        return vkGetInstanceProcAddr(device.instance(), name);
-    };
+// asking for them does not reach the renderer, where a command for an
+// extension its device lacks has no function behind it. Each returns whether
+// the loader routes the command. The Venus driver is asked only: what a
+// driver does with an extension it does not expose is its own.
+PFN_vkVoidFunction find(Device& device, const char* name) {
+    return vkGetInstanceProcAddr(device.instance(), name);
+}
 
-    if (const auto cooperative =
-            reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
-                find("vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"))) {
-        std::uint32_t count = 99;
-        const VkResult answer = cooperative(device.physical(), &count, nullptr);
-        require(answer == VK_SUCCESS, "cooperative matrix properties");
-        if (!device.lists(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
-            require(count == 0, "properties of an extension the device does not expose");
-        ++result.made;
-    } else {
-        ++result.unrouted;
-    }
+bool cooperativeMatrix(Device& device) {
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+        find(device, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+    if (query == nullptr)
+        return false;
+    std::uint32_t count = 99;
+    require(
+        query(device.physical(), &count, nullptr) == VK_SUCCESS, "cooperative matrix properties");
+    std::printf("venus query: cooperative matrix is %s\n",
+        device.lists(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) ? "exposed" : "not exposed");
+    if (!device.lists(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
+        require(count == 0, "properties of an extension the device does not expose");
+    return true;
+}
 
-    if (const auto rates = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
-            find("vkGetPhysicalDeviceFragmentShadingRatesKHR"))) {
-        std::uint32_t count = 99;
-        const VkResult answer = rates(device.physical(), &count, nullptr);
-        require(answer == VK_SUCCESS, "fragment shading rates");
-        if (!device.lists(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME))
-            require(count == 0, "shading rates of an extension the device does not expose");
-        ++result.made;
-    } else {
-        ++result.unrouted;
-    }
+bool fragmentShadingRates(Device& device) {
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
+        find(device, "vkGetPhysicalDeviceFragmentShadingRatesKHR"));
+    if (query == nullptr)
+        return false;
+    std::uint32_t count = 99;
+    require(query(device.physical(), &count, nullptr) == VK_SUCCESS, "fragment shading rates");
+    std::printf("venus query: fragment shading rate is %s\n",
+        device.lists(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) ? "exposed" : "not exposed");
+    if (!device.lists(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME))
+        require(count == 0, "shading rates of an extension the device does not expose");
+    return true;
+}
 
-    if (const auto multisample = reinterpret_cast<PFN_vkGetPhysicalDeviceMultisamplePropertiesEXT>(
-            find("vkGetPhysicalDeviceMultisamplePropertiesEXT"))) {
-        auto properties =
-            structure<VkMultisamplePropertiesEXT>(VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT);
-        properties.maxSampleLocationGridSize = {99, 99};
-        multisample(device.physical(), VK_SAMPLE_COUNT_4_BIT, &properties);
-        if (!device.lists(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME))
-            require(properties.maxSampleLocationGridSize.width == 0 &&
-                    properties.maxSampleLocationGridSize.height == 0,
-                "a sample location grid of an extension the device does not expose");
-        ++result.made;
-    } else {
-        ++result.unrouted;
-    }
+bool multisampleProperties(Device& device) {
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceMultisamplePropertiesEXT>(
+        find(device, "vkGetPhysicalDeviceMultisamplePropertiesEXT"));
+    if (query == nullptr)
+        return false;
+    auto properties =
+        structure<VkMultisamplePropertiesEXT>(VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT);
+    properties.maxSampleLocationGridSize = {99, 99};
+    query(device.physical(), VK_SAMPLE_COUNT_4_BIT, &properties);
+    std::printf("venus query: sample locations is %s\n",
+        device.lists(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME) ? "exposed" : "not exposed");
+    if (!device.lists(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME))
+        require(properties.maxSampleLocationGridSize.width == 0 &&
+                properties.maxSampleLocationGridSize.height == 0,
+            "a sample location grid of an extension the device does not expose");
+    return true;
+}
 
-    if (const auto size = reinterpret_cast<PFN_vkGetPhysicalDeviceDescriptorSizeEXT>(
-            find("vkGetPhysicalDeviceDescriptorSizeEXT"))) {
-        const VkDeviceSize bytes = size(device.physical(), VK_DESCRIPTOR_TYPE_SAMPLER);
-        if (!device.lists(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME))
-            require(bytes == 0, "a descriptor size of an extension the device does not expose");
-        ++result.made;
-    } else {
-        ++result.unrouted;
-    }
-    return result;
+bool descriptorSize(Device& device) {
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceDescriptorSizeEXT>(
+        find(device, "vkGetPhysicalDeviceDescriptorSizeEXT"));
+    if (query == nullptr)
+        return false;
+    const VkDeviceSize bytes = query(device.physical(), VK_DESCRIPTOR_TYPE_SAMPLER);
+    std::printf("venus query: descriptor heap is %s\n",
+        device.lists(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) ? "exposed" : "not exposed");
+    if (!device.lists(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME))
+        require(bytes == 0, "a descriptor size of an extension the device does not expose");
+    return true;
 }
 
 }  // namespace
 
-int main() {
+// A section named on the command line runs alone, which tells the sections
+// apart when a driver fails more than one: image, queue, or extension, which is
+// the four commands cooperative, shading, multisample and descriptor. A driver
+// that sends one of them to the renderer ends the host process, so a run that
+// names them separately finds which.
+int main(int argc, char** argv) {
     try {
+        const std::vector<std::string_view> chosen(argv + 1, argv + argc);
+        const std::set<std::string_view> known{
+            "image", "queue", "extension", "cooperative", "shading", "multisample", "descriptor"};
+        for (const auto name : chosen)
+            require(known.contains(name), "an unknown section: " + std::string(name));
+        const auto wanted = [&](std::string_view name) {
+            return chosen.empty() || std::ranges::find(chosen, name) != chosen.end();
+        };
+
         Device device;
-        const unsigned formats = imageFormat(device);
-        const unsigned families = queueFamilies(device);
+        unsigned formats = 0;
+        unsigned families = 0;
         ExtensionQueries extensions;
-        if (device.venus)
-            extensions = extensionQueries(device);
+        if (wanted("image"))
+            formats = imageFormat(device);
+        if (wanted("queue"))
+            families = queueFamilies(device);
+        if (device.venus) {
+            const auto ask = [&](std::string_view name, bool (*query)(Device&)) {
+                if (!wanted(name) && !wanted("extension"))
+                    return;
+                if (query(device))
+                    ++extensions.made;
+                else
+                    ++extensions.unrouted;
+            };
+            ask("cooperative", cooperativeMatrix);
+            ask("shading", fragmentShadingRates);
+            ask("multisample", multisampleProperties);
+            ask("descriptor", descriptorSize);
+        }
         std::printf("PASS venus query: %u image format queries, %u queue families, "
                     "%u extension queries (%u not routed by the loader)\n",
             formats, families, extensions.made, extensions.unrouted);
-        if (device.requireVenus)
+        if (device.requireVenus && chosen.empty())
             require(extensions.made != 0, "the loader routes none of the extension queries");
         return 0;
     } catch (const std::exception& error) {
