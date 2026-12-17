@@ -3159,7 +3159,7 @@ def N1():
         (candidate / "release-manifest.json").write_text(
             json.dumps(
                 {
-                    "schema_version": 8,
+                    "schema_version": 9,
                     "acceptance": "accepted",
                     "release_id": ID,
                     "android": {"build_number": 74},
