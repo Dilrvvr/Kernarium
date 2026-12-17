@@ -75,10 +75,17 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   description, which the requests kept across the suspend were made under.
   The log names each change with the flush it applies from (after
   thirty-two, only every power of two), and the first description after a
-  connection, reset or resume even when it changes nothing.
+  connection, reset or resume even when it changes nothing. A description
+  states a colorimetry and an EOTF only from what the display's EDID lists
+  (`edid_colour::advertisesDescription`): Display P3 for a wide display,
+  BT.2020 RGB and YCC and the transfers its HDR block names for an HDR one,
+  and `DEFAULT` and the SDR EOTF always. Any other is refused with
+  `ERR_INVALID_PARAMETER`, says so once in the log, and leaves the description
+  in force, so no colour or transfer the run did not advertise reaches the
+  glass, a capture or VNC.
 - **EDID:** `edid_colour.cpp` builds the base block and the CTA-861 extension.
   A capability of `{wide colour, extended range, headroom, transfer}` (all off
-  in the product) adds the P3 chromaticities, the colorimetry block, and for
+  unless a run states wide colour, below) adds the P3 chromaticities, the colorimetry block, and for
   extended range the HDR static metadata block; the result goes only to a
   driver that negotiated the feature and is otherwise the sRGB EDID, byte for
   byte. The headroom code is `floor(32 * log2(H * 203 / 50))` and HDR is
@@ -92,16 +99,28 @@ it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
   offers the 10-bit feature; every other byte of every capset is the
   renderer's.
 
-Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
-capability or offers the 10-bit feature (`colour_test_options.hpp`). A lab host
-and an Android image that asks for a 10-bit client target
+Two things set a capability or offer the 10-bit feature. A test launcher
+(`UML_APP_COLOUR_TEST`, never part of a product) sets any capability and the
+offer on its own (`colour_test_options.hpp`). A product states **wide colour**
+as one option of the run, `InProcessGpuOptions::wideColour`, which the
+application runtime sets once at the start from its grant
+([Kernarium](../../../Kernarium/README.md#display-wide-colour)): the run's
+display states the P3 gamut and offers the 10-bit formats together, never one
+without the other, and nothing else of a capability (no extended range). Its
+EDID is the lab's P3 display with the 10-bit offer, byte for byte. A run
+without the option, which is every run that was not granted it, differs from
+the product before it by no byte. A lab host and an Android image that asks
+for a 10-bit client target
 ([`android/lineage-24`](../../../android/lineage-24/README.md)) come from the
 same revision: an earlier colour test launcher offers the feature but refuses
-that client target's scanout. The guest's `androidboot.kernarium.wide_colour=`
-argument is the same lab switch: `uml::android::wideColourPrefix`
-(`android_boot.hpp`) is reserved by every product launcher and by the
-application runtime, and `product-colour-lab-unreachable` fails a product tree
-that names the switch.
+that client target's scanout. A guest that asks for the gamut without having
+negotiated the extension gets the sRGB EDID and a log line. The guest's
+`androidboot.kernarium.wide_colour=` argument is reserved for the host-feature
+table's row and the colour test launcher's switch
+(`uml::android::wideColourPrefix` in `android_boot.hpp`): every product
+launcher and the application runtime reserve it, so no command-line file sets
+it, and `product-colour-lab-unreachable` fails a product tree that names the
+lab's switches or any other use of the word.
 
 ## Colour paths
 
@@ -121,7 +140,7 @@ colour attachments of the mirror's buffer.
 | Path | A Display P3 frame |
 | --- | --- |
 | Glass | The view's layer takes the Display P3 colour space before the drawable is acquired, because a drawable keeps the space the layer had at that moment; the frame that turns the layer is therefore drawn into a drawable of its own colour with no synchronous present. A frame that is not P3 gives the layer back the space it had, a blank frame (the first after a resize) keeps the layer as it is, and a presentation that stops restores a layer it turned, on the main thread, and a draw that began before the stop either tagged first or finds the presentation stopped and writes nothing. The system converts for a screen that cannot show P3, so a window on a second screen needs no pass of ours. A CPU frame's pixels and colour are read together, in the claim that draws it. |
-| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`), so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
+| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`) at every flush of a CPU or readback frame, the flush of a 2D resource included, so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
 | Capture | A P3 PNG with the Display P3 profile and the frame's own codes, at the frame's own depth, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
 | Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. A mirrored CPU frame is uploaded to a private texture of the mirror, so the glass's draw and the mirror never share one; the mirror gives those textures back when a native frame replaces the CPU image, when the mode changes and when it stops. The application remakes its sample format description when the attachment values change ([`KernariumRuntime.h`](../../../Kernarium/Runtime/KernariumRuntime.h)). |
 
@@ -138,7 +157,7 @@ path rounds once, by the 8-bit rule, where it reads the frame.
 
 | Path | A ten-bit frame |
 | --- | --- |
-| Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable's pixel format changes only when a frame's depth differs from the last drawn frame's, before the drawable is acquired, and is restored to `BGRA8Unorm` when the presentation stops, so an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A texture of 10-bit pixels is shown at ten bits only behind a scanout the guest declared in a 10-bit format (`MetalScanout::tenBitAllowed`); behind any other it is drawn at 8 bits. A layer that refuses the format stays at 8 bits, which rounds on the store. |
+| Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable takes `BGR10A2Unorm` once, with the first ten-bit frame and before the drawable is acquired, and keeps it until the presentation stops, when it is restored to `BGRA8Unorm`: an 8-bit frame is drawn on it as it is (every 8-bit code is held and comes back by one rounding), so a screen that scans out frames of ten and of eight bits in turn, as a wide-colour run's does, never reallocates the drawable pool; an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A texture of 10-bit pixels is shown at ten bits only behind a scanout the guest declared in a 10-bit format (`MetalScanout::tenBitAllowed`); behind any other it is drawn at 8 bits. A layer that refuses the format stays at 8 bits, which rounds on the store. |
 | VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written or, for a CPU frame at another size than the guest's mode, when its 10-bit staging texture is read (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). |
 | Capture | A `scanout` capture keeps ten bits wherever the glass shows them: a CPU frame of a 10-bit format, and a 10-bit texture behind a scanout declared in a 10-bit format; it reads the words as they are, and the PNG is 16 bits ([Capture](#capture)). A `presented` capture is drawn by the glass's pass into an 8-bit target, whose store is the rule, so its PNG is 8 bits, as is a frame the glass shows at 8 bits (a 10-bit texture behind an 8-bit scanout), rounded once. |
 | Picture in Picture | The mirror's buffers stay `BGRA8Unorm`; a 10-bit texture or CPU frame is drawn into them at ten bits and rounded by the store. |
@@ -148,8 +167,10 @@ path rounds once, by the 8-bit rule, where it reads the frame.
 drawable's format, the glass's passes (one per frame at either depth) and the
 builds of the pass that draws into a 10-bit drawable (the first ten-bit frame,
 texture or CPU, makes it); a presentation prints them as `Native display
-depth:` under `UML_GPU_FRAME_STATS`, and an 8-bit-only run reports zero
-ten-bit frames, format writes and pass builds.
+depth:` under `UML_GPU_FRAME_STATS`. A run that never has a ten-bit frame reports
+zero ten-bit frames, format writes and pass builds; a wide-colour run, whose
+composer asks for a ten-bit client target, builds the pass and writes the format
+once, then counts its ten-bit frames.
 
 `gamut_map.hpp` is the one conversion of a P3 code to sRGB: sRGB decode, the
 P3-to-sRGB matrix, clamp to the sRGB gamut, nearest-code encode. Its

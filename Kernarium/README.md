@@ -191,8 +191,9 @@ AOT disable (`android_aot_disabled`), root/safe-mode boot selection
 the language a new Android's Setup Wizard starts in (`android_language`, API 68,
 validated via `uml::android::validLanguageTag`, an invalid tag dropped with a
 log line; [Android](../android/lineage-24/README.md#language) owns what the
-guest does with it). The colour test launcher's `androidboot.kernarium.wide_colour=` is reserved too, so
-no command-line file turns wide colour on.
+guest does with it). The `androidboot.kernarium.wide_colour=` argument is the
+host-feature table's alone and the colour test launcher's, and is reserved
+too, so no command-line file turns wide colour on.
 See `Kernarium/Runtime/KernariumRuntime.h` for request fields and defaults;
 Kernarium sends none of the Andarium-only options.
 
@@ -285,6 +286,24 @@ under screen/EDID/Low Power Mode ceilings and bounded drawable waits
 (`darwin/device/gpu/present_pacer.hpp`). `CADisableMinimumFrameDurationOnPhone`
 in `Info.plist` permits >60 Hz on iPhone. Guest behavior is in
 [`android/lineage-24/README.md`](../android/lineage-24/README.md).
+
+### Display wide colour
+
+With `KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR` (API 69) the runtime decides
+once at boot whether to grant wide colour (`NativeDisplay::grantedWideColour`):
+the boot view's own screen must have a Display P3 gamut, and it is never the
+iOS Simulator, macOS or an iPad app on a Mac or a Vision Pro. When granted, the
+run's display states the P3 gamut and offers the 10-bit formats together
+(`InProcessGpuOptions::wideColour`,
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#colour-description)), and
+each Android boot receives `androidboot.kernarium.wide_colour=1`; a Recovery
+boot never does (`hostfeatures::forBoot` takes the bit away like the
+biometric one), so a run that starts in Recovery has wide colour once it goes
+on to Android. When refused, the bit is dropped with a log line and the run's
+display is the sRGB display it has always been, byte for byte. The decision is the run's: the glass shows Display
+P3 frames on any screen (the system maps the gamut for one that cannot show
+it), so a window that moves to a standard screen while Android runs keeps its
+10-bit pictures and needs no restart.
 
 ### Microphone
 

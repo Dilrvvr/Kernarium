@@ -543,6 +543,19 @@ show the end screen and require reopening the app.
   screens, at the resolution ticked, where the boot size fits EDID
   ([Display refresh rate](../Kernarium/README.md#display-refresh-rate)),
   throttling to 60 Hz (`MODERATE`) in Low Power Mode or on `< 100 Hz` displays.
+- **Wide color.** The Display sheet's "Wide color" switch
+  (`WideColourPreference`, `ANDARIUM_WIDE_COLOUR`) is on until the person turns
+  it off and applies at the next start. The start asks for it
+  (`AppModel.asksForWideColour`) when the installed release names the
+  `wide_colour` boot option, the window's screen shows Display P3 and the host is
+  neither the iOS Simulator nor a Mac or Vision Pro running the iPad app (which
+  offers no row); a start asks the same in Recovery, whose boot the runtime
+  keeps without it. Where any of these fails the switch is dimmed with its
+  reason and the stored choice stays. The runtime
+  grants it once against the boot view's own screen
+  ([Display wide colour](../Kernarium/README.md#display-wide-colour)); a window
+  that later moves to a standard screen needs nothing of the application,
+  because the system maps the Display P3 frames for the screen they are on.
 - **Game controllers.** Foreground-only HID relay over vsock 5558
   (`GamepadProtocol`) exposing connected controllers (DualSense, DualShock 4,
   Xbox, generic HID) with rumble/light/player LEDs; button presses wake a

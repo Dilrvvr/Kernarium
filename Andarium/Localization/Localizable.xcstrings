@@ -6553,6 +6553,35 @@
         }
       }
     },
+    "Color" : {
+      "comment" : "Heading over the Wide color switch in the Display sheet, below the resolutions and the 120 Hz row. The sheet opens only while Android is stopped and its footer says a change takes effect at the next start. The whole section is the one switch.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カラー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        }
+      }
+    },
     "Copied" : {
       "localizations" : {
         "es" : {
@@ -11885,7 +11914,7 @@
       }
     },
     "Needs a newer Android version." : {
-      "comment" : "The line under the Whole screen choice of Screen area while the installed Android release cannot be told where the camera is; the choice is dimmed.",
+      "comment" : "The line under a choice or a switch of the Display sheet that the installed Android release cannot do: the Whole screen choice of Screen area while the release cannot be told where the camera is, and the Wide color switch while the release does not support wide color. The choice or the switch is dimmed.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -12587,6 +12616,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未套用。此連接埠轉送保留先前的設定。"
+          }
+        }
+      }
+    },
+    "Not available in the iOS Simulator." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet when the application runs in the iOS Simulator, which offers no wide color. Only developers see it.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No disponible en el simulador de iOS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOSシミュレータでは使用できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS模拟器中不可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS模擬器中無法使用。"
           }
         }
       }
@@ -16152,6 +16210,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在繼續…"
+          }
+        }
+      }
+    },
+    "Rich colors, smooth gradients." : {
+      "comment" : "The note under the Wide color switch in the Display sheet, in one short line that fits beside the switch on an iPhone: what it gives, richer colors and smooth gradients (no banding). It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más color, degradados suaves."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "より豊かな色彩と滑らかな階調。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩更丰富，渐变更顺滑。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩更豐富，漸層更平滑。"
           }
         }
       }
@@ -22112,6 +22199,35 @@
         }
       }
     },
+    "This screen only shows standard colors." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet while the screen the window is on has no wide color range (a standard screen). The switch shows the choice that is kept and cannot be changed.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta pantalla solo muestra colores estándar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この画面は標準の色しか表示できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此屏幕只能显示标准色彩。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此螢幕只能顯示標準色彩。"
+          }
+        }
+      }
+    },
     "This snapshot is not there any more." : {
       "localizations" : {
         "es" : {
@@ -24177,6 +24293,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全螢幕"
+          }
+        }
+      }
+    },
+    "Wide color" : {
+      "comment" : "The title of the switch in the Display sheet that asks for the wide (Display P3) color range at the next start. It is on unless the person turned it off, and dimmed, in the choice that is kept, where the screen, the Android version or the Simulator cannot show it. Voice Control matches this name.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gama cromática amplia"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "広色域"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "广色域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "廣色域"
           }
         }
       }

@@ -749,6 +749,7 @@ struct AppEntry {
         if let jitStart { model.playJitStart(jitStart) }
         if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         HeatLimitPreview.apply(screen: screen, to: model)
+        WideColourPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
@@ -1082,6 +1083,8 @@ struct AppEntry {
             await model.refreshCameraReserve().value
             model.sheet = .system
         case "display-sheet", "display-sheet-120", "display-sheet-120-on":
+            model.sheet = .display
+        case let name where WideColourPreview.sheetScreens.contains(name):
             model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)

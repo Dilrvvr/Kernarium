@@ -334,14 +334,20 @@ final class AppModel {
     var statedNativeScale: Double?
     var statedDisplayPoints: CGSize?
     var statedMaximumFramesPerSecond: Int?
+    var statedDisplayGamutIsP3: Bool?
     /// What the scene reads of the screen the window is on. A caller that
-    /// does not read the frame rate leaves it as it was.
-    func screenDidChange(nativeScale: Double, maximumFramesPerSecond: Int? = nil) {
+    /// does not read the frame rate or the gamut leaves it as it was.
+    func screenDidChange(
+        nativeScale: Double, maximumFramesPerSecond: Int? = nil, displayGamutIsP3: Bool? = nil
+    ) {
         let scale = statedNativeScale ?? nativeScale
         if screenNativeScale != scale { screenNativeScale = scale }
         if let rate = statedMaximumFramesPerSecond ?? maximumFramesPerSecond,
            screenMaximumFramesPerSecond != rate {
             screenMaximumFramesPerSecond = rate
+        }
+        if let gamut = statedDisplayGamutIsP3 ?? displayGamutIsP3, screenShowsDisplayP3 != gamut {
+            screenShowsDisplayP3 = gamut
         }
     }
     /// What Home reads of the window: the display's size as the guest will
@@ -1593,11 +1599,18 @@ final class AppModel {
     /// the scene says (`screenDidChange`, on connection and on every move
     /// between screens), and then 120 on a ProMotion iPhone or iPad.
     private(set) var screenMaximumFramesPerSecond = 60
+    /// Whether the screen the window is on has a Display P3 gamut: standard
+    /// until the scene says (`screenDidChange`, on connection and on every move
+    /// between screens).
+    private(set) var screenShowsDisplayP3 = false
     /// The host can show the 120 Hz display: an iPhone or an iPad. An iPad app
     /// on a Mac or on a Vision Pro has none that the display link can pace, so
     /// nothing of the setting is offered or asked there (the gate the list of
     /// Android's apps uses).
-    var hostOffersHighRefresh: Bool {
+    var hostOffersHighRefresh: Bool { hostIsPhoneOrPad }
+    /// The host is an iPhone or an iPad and not an iPad app on a Mac or a Vision Pro: the question 120 Hz and
+    /// wide colour both ask of it.
+    private var hostIsPhoneOrPad: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
     /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
@@ -1656,6 +1669,68 @@ final class AppModel {
         runHasHighRefresh = granted
         // The runtime runs the guest now: the root choices the start made stand.
         rootBeforeStart = nil
+    }
+
+    // MARK: Wide colour
+
+    /// The installed Android release names wide colour
+    /// (`ReleaseBootOptions.wideColour`): its composer takes the Display P3
+    /// gamut at ten bits. False for a release made before it, and while no
+    /// release is installed.
+    var releaseOffersWideColour = false
+    /// The host is the iOS Simulator, which has no wide colour to offer. The
+    /// build says so; a test or the preview states another host.
+    var wideColourHostIsSimulator = AppModel.builtForSimulator
+    private static var builtForSimulator: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        false
+        #endif
+    }
+    /// Why the Display sheet's "Wide colour" cannot be changed, nil where it
+    /// can: the release, the screen the window is on and the host decide it.
+    /// The stored choice is never changed by it.
+    var wideColourUnavailable: WideColour.Unavailable? {
+        WideColour.unavailable(
+            releaseNamesIt: releaseOffersWideColour, screenShowsDisplayP3: screenShowsDisplayP3,
+            isSimulator: wideColourHostIsSimulator, isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// Whether the switch can be changed: Home's Display row opens the sheet
+    /// for it, as it does for the 120 Hz switch.
+    var wideColourOffered: Bool { wideColourUnavailable == nil }
+    /// The Display sheet's "Wide colour": whether the next Android start asks
+    /// for the Display P3 gamut at ten bits. On is the default, so a person
+    /// who never opens the sheet has it. Kept for the install
+    /// (`WideColourPreference`).
+    var wideColourOn = true
+    /// The launch decided it (automation): the value belongs to that run and
+    /// is not kept.
+    var wideColourDecidedByLaunch = false
+    /// What is kept of the setting across launches; nil where the launch
+    /// decided it.
+    var wideColourToKeep: Bool? { wideColourDecidedByLaunch ? nil : wideColourOn }
+    /// Whether a start asks for wide colour: the setting is on and the offer
+    /// holds, in whatever the run starts in; each boot's mark says whether that boot has it, and a
+    /// recovery boot never does. The runtime decides at the start against the display's own
+    /// view and the run has what it granted, for as long as it runs: a window
+    /// that moves to another screen needs nothing of the application.
+    func asksForWideColour() -> Bool {
+        WideColour.asksAtBoot(
+            isOn: wideColourOn, releaseNamesIt: releaseOffersWideColour,
+            screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
+            isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// What the installed release names among its boot options is what the Display sheet offers
+    /// (`ReleaseBootOptions.wideColour`).
+    func adoptReleaseBootOptions(_ options: ReleaseBootOptions?) {
+        releaseOffersWideColour = options?.wideColour == true
+    }
+    /// The Display sheet's "Wide colour". It applies at the next start (the
+    /// sheet opens from Home, which shows only while no guest runs).
+    func setWideColour(_ on: Bool) {
+        guard on != wideColourOn else { return }
+        wideColourOn = on
     }
 
     /// The thermal policy holds the device hot (iOS's critical state, the
