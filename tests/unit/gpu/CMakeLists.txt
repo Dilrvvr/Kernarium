@@ -366,6 +366,45 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         COMMAND uml_gpu_kosmickrisp_acceleration_structure_tests off
         LABELS gpu vulkan
     )
+    # Ray queries: a compute shader traces a scene of bottom- and top-level
+    # structures through two queries at once, and the host compares every
+    # point with what the scene holds, again with Metal's validation layer
+    # on. Without the switch the device advertises no ray query.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-query
+        uml_gpu_kosmickrisp_ray_query_tests
+        kosmickrisp_ray_query_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-query PROPERTIES SKIP_RETURN_CODE 77)
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-off
+        COMMAND uml_gpu_kosmickrisp_ray_query_tests off
+        LABELS gpu vulkan
+    )
+    # What ray tracing does when it is used in an order nobody planned or with
+    # numbers nobody checked: a table of structures that is replaced while
+    # work that reads it runs, a structure that outlives its buffer, calls with
+    # null handles and ranges that leave their buffer. Freed memory is
+    # scribbled, so that a read of it is not a read of what it held.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-tracing-robustness
+        uml_gpu_kosmickrisp_ray_tracing_robustness_tests
+        kosmickrisp_ray_tracing_robustness_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-tracing-robustness PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(
+        TEST gpu-kosmickrisp-ray-tracing-robustness
+        APPEND
+        PROPERTY ENVIRONMENT MallocScribble=1
+    )
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-tracing-robustness-off
+        COMMAND uml_gpu_kosmickrisp_ray_tracing_robustness_tests off
+        LABELS gpu vulkan
+    )
     # The transform feedback pass guard counts the Metal command buffers and
     # encoders a chain of render passes costs, which is Objective-C++ as well.
     uml_add_gpu_unit_test(

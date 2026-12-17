@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/bridge/meson.build            |   2 +
  .../bridge/mtl_acceleration_structure.h       | 122 +++++++
- .../bridge/mtl_acceleration_structure.m       | 305 ++++++++++++++++++
+ .../bridge/mtl_acceleration_structure.m       | 326 ++++++++++++++++++
  src/kosmickrisp/bridge/mtl_bridge.h           |   1 +
  src/kosmickrisp/bridge/mtl_device.h           |  11 +
  src/kosmickrisp/bridge/mtl_device.m           |  45 ++-
@@ -39,7 +39,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/bridge/stubs/mtl_device.c     |  20 ++
  src/kosmickrisp/bridge/stubs/mtl_heap.c       |   6 +
  src/kosmickrisp/vulkan/kk_private.h           |   7 +
- 13 files changed, 630 insertions(+), 10 deletions(-)
+ 13 files changed, 651 insertions(+), 10 deletions(-)
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.h
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.m
  create mode 100644 src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
@@ -194,10 +194,10 @@ index 0000000000000000000000000000000000000000..ca56459813dc88fd9a6be9e0fd95682d
 +#endif /* MTL_ACCELERATION_STRUCTURE_H */
 diff --git a/src/kosmickrisp/bridge/mtl_acceleration_structure.m b/src/kosmickrisp/bridge/mtl_acceleration_structure.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..e1ef516737989e684fd4006613c5069ed962f3bd
+index 0000000000000000000000000000000000000000..b519f77d58acdff2e13dd1eedaeca55d52d82a79
 --- /dev/null
 +++ b/src/kosmickrisp/bridge/mtl_acceleration_structure.m
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,326 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -428,7 +428,7 @@ index 0000000000000000000000000000000000000000..e1ef516737989e684fd4006613c5069e
 +         (id<MTL4ComputeCommandEncoder>)encoder;
 +      [enc writeCompactedAccelerationStructureSize:
 +              (id<MTLAccelerationStructure>)as
-+                                          toBuffer:MTL4BufferRangeMake(addr, 4)];
++                                          toBuffer:MTL4BufferRangeMake(addr, 8)];
 +   }
 +}
 +
@@ -450,7 +450,12 @@ index 0000000000000000000000000000000000000000..e1ef516737989e684fd4006613c5069e
 +      id<MTLResidencySet> set = [dev newResidencySetWithDescriptor:set_descriptor
 +                                                             error:&error];
 +      [set_descriptor release];
++      id<MTL4CommandBuffer> cb = nil;
 +      bool ok = queue != nil && allocator != nil && buffer != nil && set != nil;
++      /* Whether the GPU may still be using what was committed, which then
++       * stays allocated: a build that has not reported by the time we give up
++       * is not ours to release under. */
++      bool in_flight = false;
 +      if (ok) {
 +         [set addAllocation:(id<MTLHeap>)heap];
 +         [set addAllocation:buffer];
@@ -467,39 +472,55 @@ index 0000000000000000000000000000000000000000..e1ef516737989e684fd4006613c5069e
 +            MTLAccelerationStructureInstanceDescriptorTypeIndirect;
 +         descriptor.instanceTransformationMatrixLayout = MTLMatrixLayoutRowMajor;
 +
-+         id<MTL4CommandBuffer> cb = [dev newCommandBuffer];
-+         [cb beginCommandBufferWithAllocator:allocator];
-+         id<MTL4ComputeCommandEncoder> enc = [cb computeCommandEncoder];
-+         [enc buildAccelerationStructure:(id<MTLAccelerationStructure>)as
-+                              descriptor:descriptor
-+                           scratchBuffer:MTL4BufferRangeMake(
-+                                            buffer.gpuAddress + 1024, 3072)];
-+         [enc endEncoding];
-+         [cb endCommandBuffer];
++         cb = [dev newCommandBuffer];
++         id<MTL4ComputeCommandEncoder> enc = nil;
++         if (cb != nil) {
++            [cb beginCommandBufferWithAllocator:allocator];
++            enc = [cb computeCommandEncoder];
++         }
++         ok = cb != nil && enc != nil;
++         if (ok) {
++            [enc buildAccelerationStructure:(id<MTLAccelerationStructure>)as
++                                 descriptor:descriptor
++                              scratchBuffer:MTL4BufferRangeMake(
++                                               buffer.gpuAddress + 1024, 3072)];
++            [enc endEncoding];
++            [cb endCommandBuffer];
++         }
 +         [descriptor release];
 +
-+         MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
-+         dispatch_semaphore_t done = dispatch_semaphore_create(0);
-+         __block bool failed = false;
-+         [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
-+            failed = feedback.error != nil;
-+            dispatch_semaphore_signal(done);
-+         }];
-+         id<MTL4CommandBuffer> buffers[1] = {cb};
-+         [queue commit:buffers count:1 options:options];
-+         [options release];
-+         /* The build is a few hundred bytes of work. */
-+         ok = dispatch_semaphore_wait(
-+                 done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) ==
-+                 0 &&
-+              !failed;
++         if (ok) {
++            MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
++            /* The block owns the semaphore from here on, so it outlives this
++             * call if the build reports after we stopped waiting. */
++            dispatch_semaphore_t done = dispatch_semaphore_create(0);
++            __block bool failed = false;
++            [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
++               failed = feedback.error != nil;
++               dispatch_semaphore_signal(done);
++            }];
++            id<MTL4CommandBuffer> buffers[1] = {cb};
++            in_flight = true;
++            [queue commit:buffers count:1 options:options];
++            [options release];
++            /* The build is a few hundred bytes of work. */
++            const bool reported =
++               dispatch_semaphore_wait(
++                  done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) ==
++               0;
++            in_flight = !reported;
++            ok = reported && !failed;
++            [done release];
++         }
++      }
++      if (!in_flight) {
 +         [cb release];
 +         [queue removeResidencySet:set];
++         [set release];
++         [buffer release];
++         [allocator release];
++         [queue release];
 +      }
-+      [set release];
-+      [buffer release];
-+      [allocator release];
-+      [queue release];
 +      return ok;
 +   }
 +}

@@ -194,17 +194,61 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
-- **Acceleration structures:** A structure lives in the guest's own buffer
-  memory at the buffer's address, so it costs nothing beyond that buffer; one
-  bound to host-visible memory gets storage of its own, which the pool counts
-  and the driver logs. A device that makes its first structure also holds,
-  counted by the pool, a 4 KiB control block, a 16 KiB address table that
-  doubles as structures are made (a replaced table is kept until the device
-  finishes) and an empty top-level structure, and its first top-level build
-  compiles three small Metal programs. A guest that makes no structure, and a
-  device with the gate closed, hold none of it. Build scratch is the guest's
-  memory, and a top-level structure's scratch also holds its converted
-  instances (72 bytes each).
+- **Acceleration structures:** A structure may be made before its buffer has
+  memory; it is placed when a command first uses it. It lives in the guest's
+  own buffer memory at the buffer's address, so it costs nothing beyond that
+  buffer and the padding below; one bound to host-visible memory gets a private
+  heap of its own, which the pool counts and the driver logs. Metal places a
+  structure at the alignment the device reports for heaps, which the driver
+  reads from the device (1 KiB on some GPUs, 16 KiB on others) and Vulkan's 256
+  bytes does not cover, so the size the driver reports for a structure carries
+  that alignment less 256 bytes as padding. A device that makes its first
+  structure also holds, counted by the pool, a 4 KiB control block, an address
+  table of 16 KiB that grows as structures are made, and an empty top-level
+  structure, and its first top-level build compiles three small Metal
+  programs. The first descriptor set layout with an acceleration-structure
+  binding makes the same table and control block. A guest that makes no
+  structure and binds none, and a device with the gate closed, hold none of
+  it. Build scratch is the guest's memory, and a top-level structure's scratch
+  also holds its converted instances (72 bytes each).
+- **Address table:** Work that is already submitted reads the table through a
+  control block and sees only the memory its submission made resident, so a
+  larger table is filled and made resident first, takes every change the old
+  one takes, and is named by the control block only once everything submitted
+  before it has reported; the table it replaces is freed once nothing that
+  could have read it is running. Making a structure never waits for the GPU
+  except while the table in use is three quarters full and a replacement
+  waits for work: it then waits for that work for two seconds and returns
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY` if it has not run.
+- **Serialization:** A bottom-level structure over triangles or boxes
+  serializes completely, in both kinds of memory. A top-level structure bakes
+  the identifiers of its instances' structures into Metal's data, which cannot
+  be remapped, so a blob of one is reported incompatible by
+  `vkGetDeviceAccelerationStructureCompatibilityKHR` and deserializing into a
+  top-level structure ends the command buffer with `VK_ERROR_FEATURE_NOT_PRESENT`;
+  cloning one works.
+- **Misuse:** Calls the driver cannot serve do not reach Metal: sizes of a
+  build the device cannot make are zero, a build into a structure smaller than
+  its sizes, a range outside its buffer or pool, a null or missing array, a
+  count or stride past the limits and a structure of another type than the
+  query's end the command buffer with an error or return an error, and the
+  host-side commands of the extension and indirect builds are present and
+  return `VK_ERROR_FEATURE_NOT_PRESENT`.
+- **Ray queries:** A ray query is a Metal `intersection_query` in the shader's
+  function, and every ray query variable of a shader, whatever its array
+  nesting, is one element of an array of them. An acceleration-structure
+  descriptor is the structure's 8-byte device address; Metal traces against an
+  identifier, which the shader finds from the address in the device's address
+  table, and an address the table does not know (or a null one) traces the
+  empty structure. A procedural primitive stays a candidate until the shader
+  generates a hit, which must lie inside the ray's range and in front of the
+  committed one. A triangle is front facing when it is clockwise, as in
+  Vulkan. A ray query variable that is copied, as a by-value argument is,
+  names the same Metal query as the original. The instance shader-binding-table
+  record offset reads 0, and triangle vertex positions (position fetch) are
+  not advertised. Metal gives each thread storage for every query of its
+  shader, so a shader with many queries, such as an array of 48, makes the GPU
+  hold gigabytes of private memory while it runs, which the budget counts.
 - **Idle release:** a Venus context quiet for two idle intervals has the host's
   Vulkan devices release the command storage they keep for reuse; critical
   memory pressure and a pool refusal release it too, beside the OpenGL
@@ -260,15 +304,17 @@ Run-time guarantees of the patched host KosmicKrisp driver
   written what they read, only a long pass is split for it.
 - Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
   family 9 or newer and `MESA_KK_EXPERIMENTAL=ray_tracing`, which is off by
-  default. With the gate closed the driver advertises no
-  `VK_KHR_acceleration_structure` and keeps its single memory type, and holds
-  nothing for either. With it open the device has a device-only memory type in
-  front of the unified one: Metal private storage in a placement heap, which
-  the CPU never maps, so `vkMapMemory` and host image copies refuse it, and
-  host-transfer and linear images use the unified type. Venus then shows the
-  guest three types, the device-only one, a device-local one and the
-  host-visible one. What the pool counts for it is in the
-  [device memory budget](#device-memory-budget).
+  default. With the gate closed the driver advertises neither
+  `VK_KHR_acceleration_structure` nor `VK_KHR_ray_query` and keeps its single
+  memory type, and holds nothing for either. With it open the device has a
+  device-only memory type in front of the unified one: Metal private storage
+  in a placement heap, which the CPU never maps, so `vkMapMemory` and host
+  image copies refuse it. Host-transfer and linear images, and every buffer
+  and image that may be exported, use the unified type, and the host image
+  copy properties say that memory type requirements differ between images.
+  Venus then shows the guest three types, the device-only one, a
+  device-local one and the host-visible one. What the pool counts for it is in
+  the [device memory budget](#device-memory-budget).
 
 ### Apple8 (A15) device behaviour
 

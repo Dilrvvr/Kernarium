@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// The compute shader of the ray query regressions (shaders/ray_query.comp) and
+// what it takes to run it: the pipeline with its one descriptor set, the
+// binding of a top-level structure and of the buffer that receives each ray's
+// record, and the dispatch of the grid of rays.
+
+#pragma once
+
+#include "kosmickrisp_ray_tracing_support.hpp"
+#include "shaders/ray_query_spirv.hpp"
+
+namespace uml::gpu::test::rt {
+
+constexpr uint32_t kWidth = 64;
+constexpr uint32_t kHeight = 40;
+constexpr float kMinX = -0.2517f;
+constexpr float kMinY = -0.2379f;
+constexpr float kStep = 0.1f;
+constexpr float kBoxHit = 1.5f;
+
+// What the shader writes for each ray (shaders/ray_query.comp).
+struct Hit {
+    float t, u, v;
+    uint32_t type;
+    int32_t instance, custom, geometry, primitive;
+    uint32_t front, candidates, ray_flags;
+    float tmin;
+    uint32_t candidate_type;
+    float candidate_t;
+    int32_t candidate_custom;
+    uint32_t other_type;
+    float world_origin[4];
+    float world_direction[4];
+    float object_origin[4];
+    float object_direction[4];
+    float object_to_world[4][4];
+    float world_to_object[4][4];
+};
+static_assert(sizeof(Hit) == 256);
+
+struct Push {
+    float min_x, min_y, step_x, step_y;
+    uint32_t width, height, ray_flags, cull_mask, mode;
+    float tmin, tmax;
+};
+static_assert(sizeof(Push) == 44);
+
+// The values of VkRayFlags the shader is given.
+constexpr uint32_t kNoOpaque = 0x2;
+constexpr uint32_t kCullBack = 0x10;
+constexpr uint32_t kCullFront = 0x20;
+constexpr uint32_t kSkipTriangles = 0x100;
+constexpr uint32_t kSkipBoxes = 0x200;
+
+enum Mode : uint32_t { kTake = 0, kResolve = 1, kStopAtFirst = 2 };
+
+// The compute pipeline of the shader and the one descriptor set it uses.
+struct Pipeline {
+    VkShaderModule module{};
+    VkDescriptorSetLayout set_layout{};
+    VkPipelineLayout layout{};
+    VkPipeline pipeline{};
+    VkDescriptorPool pool{};
+    VkDescriptorSet set{};
+};
+
+inline Pipeline make_pipeline(Device& d) {
+    Pipeline p;
+    auto module_info =
+        structure<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+    module_info.codeSize = sizeof(ray_query::ray_query_compute);
+    module_info.pCode = ray_query::ray_query_compute.data();
+    check(d.CreateShaderModule(d.device, &module_info, nullptr, &p.module), "vkCreateShaderModule");
+
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    auto set_info = structure<VkDescriptorSetLayoutCreateInfo>(
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+    set_info.bindingCount = 2;
+    set_info.pBindings = bindings;
+    check(d.CreateDescriptorSetLayout(d.device, &set_info, nullptr, &p.set_layout),
+        "vkCreateDescriptorSetLayout");
+
+    VkPushConstantRange push_range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
+    auto layout_info =
+        structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+    layout_info.setLayoutCount = 1;
+    layout_info.pSetLayouts = &p.set_layout;
+    layout_info.pushConstantRangeCount = 1;
+    layout_info.pPushConstantRanges = &push_range;
+    check(d.CreatePipelineLayout(d.device, &layout_info, nullptr, &p.layout),
+        "vkCreatePipelineLayout");
+
+    auto pipeline_info =
+        structure<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+    pipeline_info.stage = structure<VkPipelineShaderStageCreateInfo>(
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+    pipeline_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pipeline_info.stage.module = p.module;
+    pipeline_info.stage.pName = "main";
+    pipeline_info.layout = p.layout;
+    check(
+        d.CreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &p.pipeline),
+        "vkCreateComputePipelines");
+
+    VkDescriptorPoolSize sizes[2] = {
+        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+    auto pool_info =
+        structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    pool_info.maxSets = 1;
+    pool_info.poolSizeCount = 2;
+    pool_info.pPoolSizes = sizes;
+    check(d.CreateDescriptorPool(d.device, &pool_info, nullptr, &p.pool), "vkCreateDescriptorPool");
+    auto allocate =
+        structure<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+    allocate.descriptorPool = p.pool;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &p.set_layout;
+    check(d.AllocateDescriptorSets(d.device, &allocate, &p.set), "vkAllocateDescriptorSets");
+    return p;
+}
+
+inline void destroy_pipeline(Device& d, Pipeline& p) {
+    d.DestroyDescriptorPool(d.device, p.pool, nullptr);
+    d.DestroyPipeline(d.device, p.pipeline, nullptr);
+    d.DestroyPipelineLayout(d.device, p.layout, nullptr);
+    d.DestroyDescriptorSetLayout(d.device, p.set_layout, nullptr);
+    d.DestroyShaderModule(d.device, p.module, nullptr);
+    p = {};
+}
+
+inline void bind_scene(Device& d, const Pipeline& p, const As& top, const Buffer& hits) {
+    auto as_write = structure<VkWriteDescriptorSetAccelerationStructureKHR>(
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR);
+    as_write.accelerationStructureCount = 1;
+    as_write.pAccelerationStructures = &top.handle;
+    VkDescriptorBufferInfo buffer_info{hits.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].pNext = &as_write;
+    writes[0].dstSet = p.set;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = p.set;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &buffer_info;
+    d.UpdateDescriptorSets(d.device, 2, writes, 0, nullptr);
+}
+
+// Records the dispatch that shoots the grid.
+inline void record_trace(Device& d, VkCommandBuffer cmd, const Pipeline& p, Push push) {
+    push.min_x = kMinX;
+    push.min_y = kMinY;
+    push.step_x = kStep;
+    push.step_y = kStep;
+    push.width = kWidth;
+    push.height = kHeight;
+    d.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+    d.CmdBindDescriptorSets(
+        cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &p.set, 0, nullptr);
+    d.CmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+    d.CmdDispatch(cmd, (kWidth + 7) / 8, (kHeight + 7) / 8, 1);
+}
+
+// What each thread of a dispatch wrote.
+inline std::vector<Hit> read_hits(const Buffer& hits) {
+    std::vector<Hit> list(kWidth * kHeight);
+    std::memcpy(list.data(), hits.mapped, list.size() * sizeof(Hit));
+    for (const Hit& hit : list)
+        require(hit.candidates != 0xAAAAAAAAu, "a thread did not write its result");
+    return list;
+}
+
+// Shoots the grid and returns what each thread wrote.
+inline std::vector<Hit> trace(Device& d, const Pipeline& p, Buffer& hits, Push push) {
+    std::memset(hits.mapped, 0xAA, hits.size);
+    submit(d, [&](VkCommandBuffer cmd) { record_trace(d, cmd, p, push); });
+    return read_hits(hits);
+}
+
+} // namespace uml::gpu::test::rt

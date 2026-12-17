@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Ray queries of the host Vulkan driver, through the Vulkan interface alone,
+// with Metal's validation layer on.
+//
+// "on", which is also what no argument means, sets the switch that is off by
+// default and traces a scene of bottom- and top-level structures from a
+// compute shader that holds two ray queries at once: each thread shoots one
+// ray along +z at a grid of points, takes the traversal's decisions the way
+// the shader's mode says, and writes every value a query can report. The host
+// compares each point of the grid with what the scene holds, for several
+// ray flags, cull masks and ranges. When UML_RAY_QUERY_PICTURE names a file,
+// the first scene is also written to it as a PPM picture.
+//
+// "off" is the same device without the switch: it must not advertise ray
+// queries.
+//
+// The process exits with 77 when the GPU has no ray tracing hardware.
+
+#include "kosmickrisp_ray_query_pipeline.hpp"
+
+#import <Foundation/Foundation.h>
+
+#include <cmath>
+#include <initializer_list>
+
+namespace {
+
+using namespace uml::gpu::test::rt;
+
+// ---- What the scene holds ---------------------------------------------------
+
+// Instances, with the masks and custom indices the scene gives them: a quad of
+// two triangles at x in 0..1, the same quad at x in 2..3, the quad mirrored
+// onto x in 4..5, and a box that fills 0..1 in x and z at y in 2..3.
+struct Site {
+    uint32_t custom;
+    uint32_t mask;
+    bool box;
+    float x0, x1, y0, y1;
+};
+constexpr Site kScene[4] = {
+    {10, 0x1, false, 0.0f, 1.0f, 0.0f, 1.0f},
+    {11, 0x2, false, 2.0f, 3.0f, 0.0f, 1.0f},
+    {12, 0x1, false, 4.0f, 5.0f, 0.0f, 1.0f},
+    {13, 0x1, true, 0.0f, 1.0f, 2.0f, 3.0f},
+};
+
+struct Ray {
+    uint32_t flags = 0;
+    uint32_t mask = 0xff;
+    Mode mode = kTake;
+    float tmin = 0.0f;
+    float tmax = 100.0f;
+};
+
+float point_x(uint32_t column) {
+    return kMinX + (static_cast<float>(column) + 0.5f) * kStep;
+}
+float point_y(uint32_t row) {
+    return kMinY + (static_cast<float>(row) + 0.5f) * kStep;
+}
+
+bool near(float a, float b, float tolerance = 2e-3f) {
+    return std::fabs(a - b) <= tolerance;
+}
+
+std::string where(uint32_t column, uint32_t row, const char* what) {
+    return std::string(what) + " at column " + std::to_string(column) + ", row " +
+        std::to_string(row);
+}
+
+void require_vector(const float (&actual)[4], float x, float y, float z, const std::string& what) {
+    require(near(actual[0], x) && near(actual[1], y) && near(actual[2], z), what);
+}
+
+// The columns of an instance's matrices: object to world is a translation
+// (or a mirror in x with a translation), and world to object undoes it.
+void check_matrices(const Hit& hit, int index, const std::string& what) {
+    const bool mirror = index == 2;
+    const float shift_x[4] = {0.0f, 2.0f, 5.0f, 0.0f};
+    const float shift_y[4] = {0.0f, 0.0f, 0.0f, 2.0f};
+    const float x_scale = mirror ? -1.0f : 1.0f;
+    require_vector(hit.object_to_world[0], x_scale, 0, 0, what + ": object to world column 0");
+    require_vector(hit.object_to_world[1], 0, 1, 0, what + ": object to world column 1");
+    require_vector(hit.object_to_world[2], 0, 0, 1, what + ": object to world column 2");
+    require_vector(hit.object_to_world[3], shift_x[index], shift_y[index], 0,
+        what + ": object to world column 3");
+    require_vector(hit.world_to_object[0], x_scale, 0, 0, what + ": world to object column 0");
+    require_vector(hit.world_to_object[1], 0, 1, 0, what + ": world to object column 1");
+    require_vector(hit.world_to_object[2], 0, 0, 1, what + ": world to object column 2");
+    require_vector(hit.world_to_object[3], mirror ? shift_x[index] : -shift_x[index],
+        -shift_y[index], 0, what + ": world to object column 3");
+}
+
+// Compares one thread's record with what the scene and the ray say.
+void check_point(const Hit& hit, uint32_t column, uint32_t row, const Ray& ray) {
+    const float x = point_x(column);
+    const float y = point_y(row);
+    const auto label = [&](const char* what) { return where(column, row, what); };
+
+    require(hit.ray_flags == ray.flags, label("ray flags"));
+    require(near(hit.tmin, ray.tmin), label("minimum distance"));
+    require_vector(hit.world_origin, x, y, -1.0f, label("world ray origin"));
+    require_vector(hit.world_direction, 0, 0, 1, label("world ray direction"));
+
+    int covering = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (x >= kScene[i].x0 && x <= kScene[i].x1 && y >= kScene[i].y0 && y <= kScene[i].y1)
+            covering = i;
+    }
+    const bool visible = covering >= 0 && (kScene[covering].mask & ray.mask) != 0;
+    const bool in_range = ray.tmin <= 1.0f && 1.0f <= ray.tmax; // the quads, at z = 0
+    const bool box_reached = ray.tmin <= 2.0f && ray.tmax >= 1.0f; // the box, from z = 0 to 1
+    const bool opaque_triangles = (ray.flags & kNoOpaque) == 0;
+    const bool culled = (ray.flags & (kCullBack | kSkipTriangles)) != 0;
+    const bool skipped_boxes = (ray.flags & kSkipBoxes) != 0;
+
+    // The second query sees every instance with no flags.
+    const bool other_hits = covering >= 0 && !kScene[covering].box && in_range;
+    require(hit.other_type == (other_hits ? 1u : 0u), label("what the second query found"));
+
+    if (!visible || !(covering >= 0 && kScene[covering].box ? box_reached : in_range)) {
+        require(hit.type == 0, label("a miss"));
+        require(hit.candidates == 0, label("no candidates"));
+        return;
+    }
+
+    const Site& placement = kScene[covering];
+    if (placement.box && skipped_boxes) {
+        require(hit.type == 0 && hit.candidates == 0, label("skipped boxes"));
+        return;
+    }
+    if (placement.box) {
+        // A box is always a candidate; it only counts once the shader says so.
+        require(hit.candidates == 1, label("one candidate of a box"));
+        require(hit.candidate_type == 1, label("the candidate is a box"));
+        require(hit.candidate_custom == static_cast<int32_t>(placement.custom),
+            label("the box's custom index"));
+        if (ray.mode == kResolve) {
+            require(hit.type == 2, label("a generated hit"));
+            require(near(hit.t, kBoxHit), label("the generated distance"));
+            require(
+                hit.instance == covering && hit.custom == static_cast<int32_t>(placement.custom),
+                label("the box's instance"));
+            require(
+                hit.geometry == 0 && hit.primitive == 0, label("the box's geometry and primitive"));
+            require_vector(hit.object_origin, x, y - 2.0f, -1.0f, label("object ray origin"));
+            require_vector(hit.object_direction, 0, 0, 1, label("object ray direction"));
+            check_matrices(hit, covering, label("box"));
+        } else {
+            require(hit.type == 0, label("a box nobody committed"));
+        }
+        return;
+    }
+
+    const float xo = covering == 2 ? 5.0f - x : x - placement.x0;
+    const float yo = y - placement.y0;
+    const uint32_t primitive = xo + yo < 1.0f ? 0 : 1;
+    const float u = primitive == 0 ? xo : 1.0f - yo;
+    const float v = primitive == 0 ? yo : xo + yo - 1.0f;
+
+    if (culled) {
+        // Every triangle turns its back to the ray, so the flag that culls
+        // back faces takes all of them, as does the one that skips triangles,
+        // and the one that culls front faces takes none.
+        require(hit.type == 0 && hit.candidates == 0, label("culled triangles"));
+        return;
+    }
+
+    if (opaque_triangles) {
+        // An opaque triangle commits itself and is never a candidate.
+        require(hit.candidates == 0, label("an opaque triangle is no candidate"));
+        require(hit.type == 1, label("a committed triangle"));
+    } else {
+        require(hit.candidates == 1, label("one candidate"));
+        require(hit.candidate_type == 0, label("the candidate is a triangle"));
+        require(near(hit.candidate_t, 1.0f), label("the candidate's distance"));
+        require(hit.candidate_custom == static_cast<int32_t>(placement.custom),
+            label("the candidate's custom index"));
+        if (ray.mode == kStopAtFirst) {
+            require(hit.type == 0, label("nothing committed once the query stopped"));
+            return;
+        }
+        require(hit.type == (ray.mode == kResolve ? 1u : 0u), label("a confirmed triangle"));
+        if (ray.mode != kResolve)
+            return;
+    }
+    require(near(hit.t, 1.0f), label("distance"));
+    require(hit.instance == covering && hit.custom == static_cast<int32_t>(placement.custom),
+        label("instance"));
+    require(hit.geometry == 0, label("geometry index"));
+    require(hit.primitive == static_cast<int32_t>(primitive), label("primitive index"));
+    require(near(hit.u, u) && near(hit.v, v), label("barycentrics"));
+    // The quad's triangles go counter-clockwise in the xy plane and the ray
+    // travels along +z, so the determinant of the watertight test is negative:
+    // a back face, mirrored or not, because facing is decided in object space.
+    require(hit.front == 0, label("back face"));
+    require_vector(hit.object_origin, xo, yo, -1.0f, label("object ray origin"));
+    require_vector(hit.object_direction, 0, 0, 1, label("object ray direction"));
+    check_matrices(hit, covering, label("quad"));
+}
+
+void check_all(const std::vector<Hit>& hits, const Ray& ray) {
+    for (uint32_t row = 0; row < kHeight; ++row) {
+        for (uint32_t column = 0; column < kWidth; ++column)
+            check_point(hits[row * kWidth + column], column, row, ray);
+    }
+}
+
+// The scene as a picture: the colour of what each point of the grid hits.
+void write_picture(const std::vector<Hit>& hits, const char* path) {
+    std::FILE* file = std::fopen(path, "wb");
+    require(file != nullptr, "the picture cannot be opened");
+    constexpr uint32_t scale = 8;
+    std::fprintf(file, "P6\n%u %u\n255\n", kWidth * scale, kHeight * scale);
+    for (uint32_t row = kHeight; row-- > 0;) {
+        for (uint32_t repeat = 0; repeat < scale; ++repeat) {
+            for (uint32_t column = 0; column < kWidth; ++column) {
+                const Hit& hit = hits[row * kWidth + column];
+                float colour[3] = {0.05f, 0.07f + 0.1f * static_cast<float>(row) / kHeight, 0.2f};
+                if (hit.type == 1) {
+                    const float w = 1.0f - hit.u - hit.v;
+                    const float base[3] = {hit.custom == 10 ? 0.9f : 0.2f,
+                        hit.custom == 11 ? 0.9f : 0.3f, hit.custom == 12 ? 0.9f : 0.3f};
+                    for (int c = 0; c < 3; ++c)
+                        colour[c] = base[c] *
+                            (0.55f +
+                                0.45f *
+                                    (c == 0 ? w
+                                            : c == 1 ? hit.u
+                                                     : hit.v));
+                } else if (hit.type == 2) {
+                    colour[0] = 1.0f;
+                    colour[1] = 0.7f;
+                    colour[2] = 0.1f;
+                }
+                uint8_t pixel[3];
+                for (int c = 0; c < 3; ++c)
+                    pixel[c] = static_cast<uint8_t>(
+                        std::lround(std::fmin(std::fmax(colour[c], 0.0f), 1.0f) * 255.0f));
+                for (uint32_t i = 0; i < scale; ++i)
+                    std::fwrite(pixel, 1, 3, file);
+            }
+        }
+    }
+    std::fclose(file);
+}
+
+// ---- The scenarios ------------------------------------------------------------
+
+void check_off(Device& d) {
+    const auto available = device_extensions(d);
+    require(!has_extension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME),
+        "ray queries are advertised without the switch");
+    auto features2 =
+        structure<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+    auto ray_query = structure<VkPhysicalDeviceRayQueryFeaturesKHR>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR);
+    features2.pNext = &ray_query;
+    instance_function<PFN_vkGetPhysicalDeviceFeatures2>(d.instance, "vkGetPhysicalDeviceFeatures2")(
+        d.physical, &features2);
+    require(ray_query.rayQuery == VK_FALSE, "the ray query feature is set without the switch");
+}
+
+void check_on(Device& d, const char* picture) {
+    const auto available = device_extensions(d);
+    require(has_extension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME),
+        "the extension is not advertised");
+    auto features2 =
+        structure<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+    auto ray_query = structure<VkPhysicalDeviceRayQueryFeaturesKHR>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR);
+    features2.pNext = &ray_query;
+    instance_function<PFN_vkGetPhysicalDeviceFeatures2>(d.instance, "vkGetPhysicalDeviceFeatures2")(
+        d.physical, &features2);
+    require(ray_query.rayQuery == VK_TRUE, "the ray query feature is not set");
+
+    open_device(d, true, true);
+
+    // The quad of two triangles from the acceleration structure test, and the
+    // unit box.
+    const float square[4][4] = {{0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {1, 1, 0, 0}};
+    const uint32_t indices[6] = {0, 1, 2, 2, 1, 3};
+    const float box[6] = {0, 0, 0, 1, 1, 1};
+    constexpr VkBufferUsageFlags input =
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    Buffer vertices = make_host_buffer(d, square, sizeof square, input);
+    Buffer index_buffer = make_host_buffer(d, indices, sizeof indices, input);
+    Buffer box_buffer = make_host_buffer(d, box, sizeof box, input);
+
+    Geometry quad;
+    quad.add(triangles(VK_FORMAT_R32G32B32_SFLOAT, vertices.address, 16, 3, VK_INDEX_TYPE_UINT32,
+                 index_buffer.address),
+        range(2));
+    Geometry boxes;
+    boxes.add(aabbs(box_buffer.address, 24), range(1));
+    As quad_as = build_as(d, quad);
+    As box_as = build_as(d, boxes);
+
+    Buffer instance_buffer =
+        make_buffer(d, 4 * sizeof(VkAccelerationStructureInstanceKHR), input, Placement::Host);
+    const Instance list[4] = {
+        {translation(0), 10, 0x1, 0, 0, quad_as.address},
+        {translation(2), 11, 0x2, 0, 0, quad_as.address},
+        {{{{-1, 0, 0, 5}, {0, 1, 0, 0}, {0, 0, 1, 0}}}, 12, 0x1, 0, 0, quad_as.address},
+        {translation(0, 2), 13, 0x1, 0, 0, box_as.address},
+    };
+    write_instances(instance_buffer, list);
+    Geometry top = tlas_geometry(
+        instance_buffer.address, 4, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
+    As top_as = build_as(d, top);
+
+    Buffer hits = make_buffer(
+        d, kWidth * kHeight * sizeof(Hit), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Placement::Host);
+    Pipeline pipeline = make_pipeline(d);
+    bind_scene(d, pipeline, top_as, hits);
+
+    const auto run = [&](const Ray& ray) {
+        Push push{};
+        push.ray_flags = ray.flags;
+        push.cull_mask = ray.mask;
+        push.mode = ray.mode;
+        push.tmin = ray.tmin;
+        push.tmax = ray.tmax;
+        const auto result = trace(d, pipeline, hits, push);
+        check_all(result, ray);
+        return result;
+    };
+
+    // The scene as it is: opaque triangles commit, boxes are only candidates.
+    run({});
+    const auto resolved = run({.mode = kResolve}); // boxes become hits
+    if (picture != nullptr)
+        write_picture(resolved, picture);
+    run({.flags = kNoOpaque, .mode = kTake});    // triangles are candidates nobody takes
+    run({.flags = kNoOpaque, .mode = kResolve}); // ... and taken
+    run({.flags = kNoOpaque, .mode = kStopAtFirst});
+    run({.mask = 0x1, .mode = kResolve});        // the instance with mask 2 is invisible
+    run({.mask = 0x2, .mode = kResolve});        // only that one
+    run({.mask = 0x4, .mode = kResolve});        // none
+    run({.flags = kCullBack, .mode = kResolve}); // every triangle shows its back
+    run({.flags = kCullFront, .mode = kResolve});
+    run({.flags = kSkipTriangles, .mode = kResolve}); // only the boxes
+    run({.flags = kSkipBoxes, .mode = kResolve});     // only the triangles
+    run({.mode = kResolve, .tmax = 0.5f});       // nothing within reach
+    run({.mode = kResolve, .tmin = 1.2f});       // everything is nearer
+
+    destroy_pipeline(d, pipeline);
+    destroy_buffer(d, hits);
+    destroy_as(d, top_as);
+    destroy_buffer(d, instance_buffer);
+    destroy_as(d, quad_as);
+    destroy_as(d, box_as);
+    destroy_buffer(d, box_buffer);
+    destroy_buffer(d, index_buffer);
+    destroy_buffer(d, vertices);
+    check(d.DeviceWaitIdle(d.device), "vkDeviceWaitIdle");
+    d.DestroyDevice(d.device, nullptr);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    @autoreleasepool {
+        const bool on = argc < 2 || std::strcmp(argv[1], "off") != 0;
+        setenv("MTL_DEBUG_LAYER", "1", 1);
+        setenv("MTL_DEBUG_LAYER_ERROR_MODE", "assert", 1);
+        if (on)
+            setenv("MESA_KK_EXPERIMENTAL", "ray_tracing", 1);
+        else
+            unsetenv("MESA_KK_EXPERIMENTAL");
+        Device d = open_instance();
+        if (!on) {
+            check_off(d);
+            std::puts("PASS off");
+            return 0;
+        }
+        const auto available = device_extensions(d);
+        if (!has_extension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+            std::puts("SKIP: this GPU has no ray tracing hardware");
+            return kSkip;
+        }
+        check_on(d, std::getenv("UML_RAY_QUERY_PICTURE"));
+        std::puts("PASS on");
+    }
+    return 0;
+}
