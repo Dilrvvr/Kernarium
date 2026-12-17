@@ -617,11 +617,26 @@ if(TARGET uml_gpu_service)
     # A context starts with ten batches and forty buffer lists and takes one
     # more of either, up to 24 and 56, only when the next is still with its
     # driver thread: one that never waits keeps the small rings, and one
-    # behind a compile fills them without losing or reordering a round.
+    # behind a compile fills them without losing or reordering a round. A
+    # flush with nothing queued since the last one is skipped.
     uml_add_gpu_unit_test(
         gpu-context-batch-ring
         uml_gpu_host_gl_context_batch_ring_tests
         host_gl_context_batch_ring_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 400
+    )
+
+    # An image uploaded into a texture that another context's queued work writes
+    # goes through a staging buffer: a texture rendered into keeps its pixels,
+    # the buffer holds the rows the upload reads whatever the layer stride, and
+    # a context holds no more than 32 MiB of them for its driver thread.
+    uml_add_gpu_unit_test(
+        gpu-context-staged-uploads
+        uml_gpu_host_gl_context_staged_upload_tests
+        host_gl_context_staged_upload_tests.cpp
         LIBRARIES ${_uml_host_gl_libraries}
         INCLUDES ${_uml_gpu_device_directory}
         UNIT_DIRECTORY

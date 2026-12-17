@@ -526,13 +526,27 @@ public:
         metalLooks_.fetch_add(1, std::memory_order_acq_rel);
         if (metalBusy_.load(std::memory_order_acquire))
             return EAGAIN;
-        texture = {
-            .texture = reinterpret_cast<void*>(std::uintptr_t {0x1000}),
-            .format = 1,
-            .width = width,
-            .height = metalHeight_.load(std::memory_order_acquire),
-        };
+        texture = offeredMetalTexture(width);
         return 0;
+    }
+    /* The export that waits for the work on the texture: the texture is there
+     * when it returns, busy or not. */
+    [[nodiscard]] int resourceMetalTextureWaiting(
+        std::uint32_t, VirglRenderer::NativeTexture& texture) noexcept override
+    {
+        touch();
+        texture = {};
+        const auto width = metalWidth_.load(std::memory_order_acquire);
+        if (width == 0)
+            return EINVAL;
+        metalWaits_.fetch_add(1, std::memory_order_acq_rel);
+        texture = offeredMetalTexture(width);
+        return 0;
+    }
+    /* How many times the device asked for the texture and would wait for it. */
+    [[nodiscard]] unsigned metalTextureWaits() const
+    {
+        return metalWaits_.load(std::memory_order_acquire);
     }
     [[nodiscard]] PresentOutcome presentMetal(const MetalScanout& scanout) noexcept override
     {
@@ -718,6 +732,16 @@ public:
     }
 
 private:
+    [[nodiscard]] VirglRenderer::NativeTexture offeredMetalTexture(
+        std::uint32_t width) const
+    {
+        return {
+            .texture = reinterpret_cast<void*>(std::uintptr_t {0x1000}),
+            .format = 1,
+            .width = width,
+            .height = metalHeight_.load(std::memory_order_acquire),
+        };
+    }
     void touch() const noexcept { calls_.fetch_add(1, std::memory_order_acq_rel); }
     void record(std::string event) const noexcept
     {
@@ -750,6 +774,7 @@ private:
     std::atomic<std::uint32_t> metalHeight_ {};
     std::atomic_bool metalBusy_ {};
     std::atomic_uint metalLooks_ {};
+    std::atomic_uint metalWaits_ {};
     std::atomic_uint readbacks_ {};
     std::vector<MetalScanout> presentations_;
     std::atomic_uint destroyed_ {};

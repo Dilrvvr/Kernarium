@@ -21,9 +21,19 @@
 //    another context's copy of the buffer waits for; and
 //  - a host-pointer image over the caller's own pages does not make the
 //    contexts of its share group hand their work to the GPU synchronously: a
-//    fence and a switch of context stay asynchronous.
+//    fence and a switch of context stay asynchronous; and
+//  - a texture whose draw has left its driver thread but has not been
+//    submitted by the driver's submit thread is busy for an export that may
+//    not wait, and an export that may wait does not answer before the draw is
+//    on the GPU;
+//  - a texture the GPU is still writing is busy for an export that may not
+//    wait; and
+//  - what another context's queued draw or copy writes is what a shader image,
+//    a uniform block, a storage block and a texture clear of the second
+//    context see, which are data and not time.
 
 #include "host_gl_context_rig.hpp"
+#include "host_gl_submit_hold.hpp"
 #include "host_gl_test_support.hpp"
 #include "require.hpp"
 #include "watchdog.hpp"
@@ -424,6 +434,295 @@ void anExportThatMayNotWaitSaysBusy(Rig& rig)
     glFinish();
 }
 
+/* The first context's draw has left its driver thread: the batch is queued
+ * for the driver's submit thread, and that thread is held, so it is not on
+ * the GPU. An export that may not wait says busy, because the work is not on
+ * the GPU, and one that may wait does not answer until it is. */
+void anExportWaitsForAFlushStillInTheSubmitQueue(Rig& rig)
+{
+    rig.useFirst();
+    auto* const display = static_cast<EGLDisplay>(rig.display());
+    const char* const extensions = eglQueryString(display, EGL_EXTENSIONS);
+    if (extensions == nullptr ||
+        std::strstr(extensions, "EGL_MESA_gl_interop") == nullptr) {
+        std::fputs("the Metal texture export is not offered on this host\n", stderr);
+        return;
+    }
+    SlowDraw draw;
+    draw.queueWarm();
+    glFinish();
+
+    uml::gpu::testing::SubmitQueueHold hold;
+    if (!hold.acquire()) {
+        std::fputs("the driver has no submit thread to hold\n", stderr);
+        return;
+    }
+    // The driver thread flushes the batch to the held thread at once.
+    draw.queueWarm();
+    glFlush();
+    std::this_thread::sleep_for(500ms);
+    rig.useSecond();
+
+    const auto first = exportMetalTexture(
+        rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    if (!first.offered) {
+        std::fputs("the driver offers no Metal texture export\n", stderr);
+        return;
+    }
+    require(first.busy && first.texture == nullptr,
+        "an export that may not wait named a texture whose draw had not been "
+        "submitted to the GPU");
+
+    // The same state, asked for with no flag: it waits until the thread runs.
+    std::thread resumer {[&hold] {
+        std::this_thread::sleep_for(800ms);
+        hold.release();
+    }};
+    const auto begin = Clock::now();
+    const auto blocking = exportMetalTexture(rig, draw.texture(), 0);
+    const auto waited = Clock::now() - begin;
+    resumer.join();
+    std::fprintf(stderr, "a blocking export waited %.0f ms for the submit thread\n",
+        milliseconds(waited));
+    require(!blocking.busy && blocking.texture != nullptr,
+        "an export with no flag did not name the texture");
+    require(waited >= 500ms,
+        "an export with no flag returned before the draw reached the GPU");
+
+    // Released, the draw reaches the GPU and the texture is named.
+    auto exported = exportMetalTexture(
+        rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    const auto limit = Clock::now() + 30s;
+    while (exported.busy && Clock::now() < limit) {
+        std::this_thread::sleep_for(2ms);
+        exported = exportMetalTexture(
+            rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    }
+    require(!exported.busy && exported.texture != nullptr,
+        "the texture stayed busy after the submit thread ran");
+
+    rig.useFirst();
+    glFinish();
+}
+
+/* The draw has reached the GPU, the driver's submit queue is empty and the
+ * work is on the GPU for most of a second: an export that may not wait still
+ * says busy, as it will not hand a texture to a consumer while it is being
+ * written, and names the texture once the GPU is done.
+ * Mutant: the completion of the last write is not checked. */
+void anExportSaysBusyWhileTheGpuIsStillWriting(Rig& rig)
+{
+    rig.useFirst();
+    auto* const display = static_cast<EGLDisplay>(rig.display());
+    const char* const extensions = eglQueryString(display, EGL_EXTENSIONS);
+    if (extensions == nullptr ||
+        std::strstr(extensions, "EGL_MESA_gl_interop") == nullptr) {
+        std::fputs("the Metal texture export is not offered on this host\n", stderr);
+        return;
+    }
+    constexpr GLsizei extent = 2048;
+    SlowDraw draw {extent};
+    draw.queueHeavy(1);
+    glFinish();
+
+    // The GPU's time for the draw, grown until it is long enough to be sure of.
+    int rounds = 256;
+    Clock::duration gpu {};
+    for (;;) {
+        draw.queueHeavy(rounds);
+        const auto begin = Clock::now();
+        glFinish();
+        gpu = Clock::now() - begin;
+        if (gpu >= 600ms || rounds >= (1 << 22))
+            break;
+        rounds *= 2;
+    }
+    std::fprintf(stderr, "a heavy draw of %d rounds takes the GPU %.0f ms\n", rounds,
+        milliseconds(gpu));
+    if (gpu < 600ms) {
+        std::fputs("the GPU finishes the heaviest draw too soon to order anything\n", stderr);
+        return;
+    }
+
+    draw.queueHeavy(rounds);
+    const auto flushed = Clock::now();
+    glFlush();
+    // The driver thread and the submit thread are done with it within this.
+    std::this_thread::sleep_for(150ms);
+    rig.useSecond();
+    const auto first = exportMetalTexture(
+        rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    if (!first.offered) {
+        std::fputs("the driver offers no Metal texture export\n", stderr);
+        return;
+    }
+    require(first.busy && first.texture == nullptr,
+        "an export that may not wait named a texture the GPU was still writing");
+
+    auto exported = first;
+    const auto limit = Clock::now() + 30s;
+    while (exported.busy && Clock::now() < limit) {
+        std::this_thread::sleep_for(5ms);
+        exported = exportMetalTexture(
+            rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING);
+    }
+    require(!exported.busy && exported.texture != nullptr,
+        "the texture stayed busy after the GPU was done");
+    const auto took = Clock::now() - flushed;
+    std::fprintf(stderr, "the texture was named %.0f ms after the flush\n", milliseconds(took));
+    require(took >= gpu / 2, "the texture was named long before the GPU was done with it");
+
+    rig.useFirst();
+    glFinish();
+}
+
+// What a second context reads of an object the first context's queued work
+// writes, through each binding that has its own epoch. The first context's
+// write sits behind a compile; the second context's driver thread would run
+// ahead of it and read what was there before.
+
+/* A compute program of the second context that stores `body`'s value in the
+ * one float of its result buffer, bound at 1. */
+[[nodiscard]] GLuint probeProgram(const char* declarations, const char* body)
+{
+    const std::string source = std::string("#version 460 core\n"
+                                           "layout(local_size_x = 1) in;\n"
+                                           "layout(std430, binding = 1) buffer Result { float result; };\n") +
+        declarations + "void main(void) {\n   result = " + body + ";\n}\n";
+    return uml::gpu::testing::linkProgram(
+        {uml::gpu::testing::compileShader(GL_COMPUTE_SHADER, source.c_str())});
+}
+
+[[nodiscard]] GLuint resultBuffer()
+{
+    constexpr float unset = -1.0F;
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(unset), &unset, GL_DYNAMIC_COPY);
+    return buffer;
+}
+
+[[nodiscard]] float runProbe(GLuint program, GLuint result)
+{
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, result);
+    glUseProgram(program);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+    float value = -2.0F;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, result);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(value), &value);
+    require(glGetError() == GL_NO_ERROR, "the probe raised a GL error");
+    return value;
+}
+
+/* The texture the writer's draw renders into reads as transparent, and the
+ * draw is then queued behind a compile and its context left. */
+void holdTexturesDraw(Rig& rig, SlowDraw& draw)
+{
+    rig.useFirst();
+    (void)warmedCompile(draw);
+    glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+    draw.queue();
+    glFlush();
+    rig.useSecond();
+}
+
+/* Mutant: a shader image's texture is not touched. */
+void aShaderImageWaitsForTheWritersDraw(Rig& rig)
+{
+    rig.useSecond();
+    const GLuint program = probeProgram(
+        "layout(rgba8, binding = 0) readonly uniform image2D source;\n",
+        "imageLoad(source, ivec2(3, 3)).a");
+    const GLuint result = resultBuffer();
+    glFinish();
+    SlowDraw draw;
+    holdTexturesDraw(rig, draw);
+    glBindImageTexture(0, draw.texture(), 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+    require(runProbe(program, result) == 1.0F,
+        "a shader image read what the texture held before the other context's draw");
+    rig.useFirst();
+    glFinish();
+}
+
+/* A buffer the writer filled behind a compile, read through a binding. */
+void aBufferBindingWaitsForTheWritersCopy(
+    Rig& rig, GLenum target, GLuint binding, const char* declarations, const char* what)
+{
+    rig.useSecond();
+    const GLuint program = probeProgram(declarations, "value");
+    const GLuint result = resultBuffer();
+    glFinish();
+
+    rig.useFirst();
+    SlowDraw draw;
+    (void)warmedCompile(draw);
+    constexpr float before = 0.0F;
+    constexpr float after = 7.0F;
+    GLuint source = 0;
+    GLuint block = 0;
+    glGenBuffers(1, &source);
+    glGenBuffers(1, &block);
+    glBindBuffer(GL_COPY_READ_BUFFER, source);
+    glBufferData(GL_COPY_READ_BUFFER, sizeof(after), &after, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, block);
+    glBufferData(GL_COPY_WRITE_BUFFER, 16, nullptr, GL_DYNAMIC_COPY);
+    glBufferSubData(GL_COPY_WRITE_BUFFER, 0, sizeof(before), &before);
+    glFinish();
+    draw.queue();
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(after));
+    glFlush();
+
+    rig.useSecond();
+    glBindBufferBase(target, binding, block);
+    require(runProbe(program, result) == after, what);
+    rig.useFirst();
+    glFinish();
+}
+
+/* Mutants: a uniform block's buffer is not touched; a storage block's buffer
+ * is not touched. */
+void aUniformBlockWaitsForTheWritersCopy(Rig& rig)
+{
+    aBufferBindingWaitsForTheWritersCopy(rig, GL_UNIFORM_BUFFER, 0,
+        "layout(std140, binding = 0) uniform Block { float value; };\n",
+        "a uniform block read what the buffer held before the other context's copy");
+}
+
+void aStorageBlockWaitsForTheWritersCopy(Rig& rig)
+{
+    aBufferBindingWaitsForTheWritersCopy(rig, GL_SHADER_STORAGE_BUFFER, 2,
+        "layout(std430, binding = 2) readonly buffer Block { float value; };\n",
+        "a storage block read what the buffer held before the other context's copy");
+}
+
+/* The second context clears the texture after the first's draw: the clear is
+ * the later write, and the draw, which the first context runs a compile
+ * later, must not come after it.
+ * Mutant: a clear of a texture is not touched. */
+void aTextureClearWaitsForTheWritersDraw(Rig& rig)
+{
+    SlowDraw draw;
+    holdTexturesDraw(rig, draw);
+    const std::array<std::uint8_t, 4> colour {0, 0, 255, 128};
+    glClearTexImage(draw.texture(), 0, GL_RGBA, GL_UNSIGNED_BYTE, colour.data());
+    GLuint framebuffer = 0;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, draw.texture(), 0);
+    std::array<std::uint8_t, 4> pixel {};
+    glReadPixels(5, 5, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+    require(glGetError() == GL_NO_ERROR, "the clear raised a GL error");
+    require(pixel == colour,
+        "the other context's draw was run after a clear that came after it");
+    glDeleteFramebuffers(1, &framebuffer);
+    rig.useFirst();
+    glFinish();
+}
+
 struct Case {
     const char* name;
     void (*run)(Rig&);
@@ -446,6 +745,18 @@ int main()
         {"a host-pointer image keeps the hand-over asynchronous",
             aHostPointerImageKeepsTheHandOverAsynchronous},
         {"an export that may not wait says busy", anExportThatMayNotWaitSaysBusy},
+        {"an export waits for a flush that is still in the submit queue",
+            anExportWaitsForAFlushStillInTheSubmitQueue},
+        {"an export says busy while the GPU is still writing",
+            anExportSaysBusyWhileTheGpuIsStillWriting},
+        {"a shader image waits for another context's draw",
+            aShaderImageWaitsForTheWritersDraw},
+        {"a uniform block waits for another context's copy",
+            aUniformBlockWaitsForTheWritersCopy},
+        {"a storage block waits for another context's copy",
+            aStorageBlockWaitsForTheWritersCopy},
+        {"a texture clear waits for another context's draw",
+            aTextureClearWaitsForTheWritersDraw},
     };
     for (const auto& test : cases) {
         uml::testing::Watchdog watchdog {test.name, caseLimit};

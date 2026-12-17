@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -40,6 +41,9 @@ public:
     DisplayColourOptions options;
     /* The renderer hands a Metal texture to a Virgl resource's flush. */
     bool directPresentation {};
+    /* The texture is not ready yet: the renderer says so at once and the
+     * display keeps its picture. */
+    bool textureBusy {};
     /* The format (the renderer's numbering) of the texture it hands over. */
     std::uint32_t nativeFormat {
         static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm)};
@@ -216,6 +220,8 @@ public:
                                                          blobTextureSize;
         if (!directPresentation || found.first == 0)
             return -1;
+        if (textureBusy)
+            return EAGAIN;
         texture = {.texture = &textureStorage_,
             .format = nativeFormat,
             .width = found.first,

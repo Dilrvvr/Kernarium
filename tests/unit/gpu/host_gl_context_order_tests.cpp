@@ -34,6 +34,7 @@
 #include "watchdog.hpp"
 
 #include <libproc.h>
+#include <mach/vm_region.h>
 #include <sys/mman.h>
 #include <sys/proc_info.h>
 #include <sys/stat.h>
@@ -635,35 +636,30 @@ void aTextureTheWriterHasNotSubmittedIsNotReady(Env& env)
         "the texture was not named after the writer's fence retired");
 }
 
-/* The host segments of `bytes` bytes that this process holds open: shared
- * memory objects with no name, of exactly that size. A segment the renderer
- * made for a coherent buffer or an exported texture is one for as long as the
- * renderer keeps its pages mapped, which is until the last reference to it is
- * dropped; the case that counts them picks a size that nothing else in the
- * process uses. */
+/* The host segments of `bytes` bytes that this process holds mapped: untagged
+ * regions of exactly that size that are shared memory. A segment the renderer made for
+ * a coherent buffer or an exported texture is one for as long as the renderer
+ * keeps its pages mapped, which is until the last reference to it is dropped
+ * (its descriptor is closed with its resource, long before that); the case
+ * that counts them picks a size that nothing else in the process uses. */
 [[nodiscard]] unsigned segmentsOfSize(std::uint64_t bytes)
 {
-    const int needed = ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, nullptr, 0);
-    require(needed > 0, "the open descriptors cannot be listed");
-    std::vector<proc_fdinfo> descriptors(
-        static_cast<std::size_t>(needed) / sizeof(proc_fdinfo) + 32U);
-    const int listed = ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0,
-        descriptors.data(),
-        static_cast<int>(descriptors.size() * sizeof(proc_fdinfo)));
-    require(listed >= 0, "the open descriptors cannot be listed");
     unsigned count = 0;
-    for (std::size_t index = 0;
-         index < static_cast<std::size_t>(listed) / sizeof(proc_fdinfo);
-         ++index) {
-        if (descriptors[index].proc_fdtype != PROX_FDTYPE_PSHM)
-            continue;
-        struct stat info {};
-        if (::fstat(descriptors[index].proc_fd, &info) != 0)
-            continue;
-        if (static_cast<std::uint64_t>(info.st_size) == bytes)
+    std::uint64_t address = 0;
+    for (;;) {
+        proc_regioninfo region {};
+        const int got = ::proc_pidinfo(::getpid(), PROC_PIDREGIONINFO, address,
+            &region, static_cast<int>(sizeof(region)));
+        if (got != static_cast<int>(sizeof(region)))
+            return count;
+        /* A mapping of a segment carries no memory tag; the drivers' own
+         * allocations of the same size do. */
+        if (region.pri_size == bytes && region.pri_user_tag == 0 &&
+            (region.pri_share_mode == SM_SHARED ||
+                region.pri_share_mode == SM_TRUESHARED))
             ++count;
+        address = region.pri_address + region.pri_size;
     }
-    return count;
 }
 
 /* Gives back what the host drivers hold for finished work until the process
@@ -848,12 +844,16 @@ void quiesceEndsAtItsTime(Env& env)
 }
 
 /* While one context compiles for a long time and another keeps creating and
- * releasing buffers the guest maps, every buffer is pinned and no creation
+ * releasing buffers the guest maps, buffers are pinned and no creation
  * waits for the compile: the host memory the compiling context may still
- * read is kept by the driver's own count, with no bound to reach and no
- * refusal at one. Once the work is done the memory is all released.
- * Mutants: a creation waits for the GPU (glFinish), the number or the bytes
- * of the pinned buffers are bounded, or the memory is not released. */
+ * read is kept by the driver's own count. The pages that released buffers
+ * leave behind are bounded: past 128 MiB of them no more buffers are pinned
+ * (the same creations are copied instead) and none waits for the compile
+ * either; once the work is done the memory is all released and buffers are
+ * pinned again.
+ * Mutants: a creation waits for the GPU (glFinish), the number of the pinned
+ * buffers is bounded below the ceiling, the retired bytes have no ceiling, or
+ * the memory is not released. */
 void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
 {
     using Clock = std::chrono::steady_clock;
@@ -910,7 +910,15 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
         large.pinned, static_cast<long long>(milliseconds(large.longest)));
     require(large.longest < std::chrono::milliseconds {250},
         "a large buffer's creation waited for the other context's work");
-    require(large.pinned == 40, "a large buffer was not pinned while another context compiled");
+    /* 128 MiB of retired pages are 32 buffers of 4 MiB; the rest are not
+     * pinned. */
+    require(large.pinned >= 32,
+        "a large buffer was not pinned while another context compiled and the "
+        "retired memory was below its ceiling");
+    require(large.pinned < 40,
+        "the memory of released buffers was pinned without a ceiling");
+    require(pinnedBufferRoundTrip(env, readerContext, next++, 4U << 20U),
+        "a buffer was not pinned again once the memory had come back");
 }
 
 struct Case {

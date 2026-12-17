@@ -107,7 +107,14 @@ void aBusyTextureIsShownOnceItIsReady()
         require(renderer.readbacks() == 0,
             "a texture that was not ready was read back");
 
-        /* It is looked at again by the transport, not in a spin. */
+        /* A flush that comes meanwhile is answered too, and adds its damage. */
+        post(resourceFlush(
+            scanoutResource, {.x = 8, .y = 8, .width = 8, .height = 8}));
+        require(renderer.presentations().empty());
+        require(renderer.readbacks() == 0);
+
+        /* It is looked at again by the transport, not in a spin, and never
+         * waited for: the transport serves every guest. */
         const auto looksBefore = renderer.metalTextureLooks();
         std::this_thread::sleep_for(std::chrono::milliseconds {200});
         const auto looks = renderer.metalTextureLooks() - looksBefore;
@@ -115,12 +122,8 @@ void aBusyTextureIsShownOnceItIsReady()
             "the transport did not look at the busy texture again");
         require(looks <= 600,
             "the transport looked at the busy texture in a spin");
-
-        /* A flush that comes meanwhile is answered too, and adds its damage. */
-        post(resourceFlush(
-            scanoutResource, {.x = 8, .y = 8, .width = 8, .height = 8}));
-        require(renderer.presentations().empty());
-        require(renderer.readbacks() == 0);
+        require(renderer.metalTextureWaits() == 0 && renderer.presentations().empty(),
+            "the transport's own look waited for a texture that was not ready");
 
         /* The texture is ready: one picture, with both damages. */
         renderer.setMetalTextureBusy(false);
@@ -142,6 +145,54 @@ void aBusyTextureIsShownOnceItIsReady()
         require(renderer.metalTextureLooks() == settled,
             "the transport went on looking at a texture that was shown");
         require(renderer.presentations().size() == 1);
+    });
+}
+
+/* A guest that draws into the scanout it shows and flushes it again before the
+ * last picture was ready is never found idle by the transport's look. A flush
+ * that finds the same picture held for 100 ms asks for the texture in a way
+ * that waits for the work on it, and shows it at once; the answer to that flush
+ * is success, with nothing read back, and the transport has nothing left to
+ * look at.
+ * Mutants: the first flush asks for a texture that waits; the transport's look
+ * waits; a flush that finds the picture held for long enough holds it again. */
+void aPictureHeldForLongIsWaitedFor()
+{
+    withBusyScanout([](FenceHoldingRenderer& renderer, GpuGuest& guest,
+                        std::uint16_t& answered) {
+        const auto post = [&](const std::vector<std::uint8_t>& command) {
+            const auto number = guest.post(command);
+            guest.kickControl();
+            ++answered;
+            awaitCondition([&] { return guest.controlUsed() == answered; });
+            require(guest.responseType(number) == GpuResponse::okNoData,
+                "a flush of a picture that was held was not answered");
+        };
+        post(resourceFlush(
+            scanoutResource, {.x = 0, .y = 0, .width = 8, .height = 8}));
+        require(renderer.metalTextureWaits() == 0 && renderer.presentations().empty());
+
+        std::this_thread::sleep_for(std::chrono::milliseconds {250});
+        require(renderer.metalTextureWaits() == 0 && renderer.presentations().empty(),
+            "the transport waited for a picture it was only looking at");
+
+        post(resourceFlush(
+            scanoutResource, {.x = 8, .y = 8, .width = 8, .height = 8}));
+        require(renderer.metalTextureWaits() == 1,
+            "a flush of a picture held for long did not wait for the texture");
+        const auto shown = renderer.presentations();
+        require(shown.size() == 1 && shown.front().damageWidth == resourceExtent &&
+                shown.front().damageHeight == resourceExtent,
+            "the picture that was waited for was not shown with the damage held");
+        require(renderer.readbacks() == 0,
+            "a picture that was waited for was read back");
+
+        /* Nothing is left to look at. */
+        std::this_thread::sleep_for(std::chrono::milliseconds {50});
+        const auto settled = renderer.metalTextureLooks();
+        std::this_thread::sleep_for(std::chrono::milliseconds {100});
+        require(renderer.metalTextureLooks() == settled,
+            "the transport went on looking at a picture that was shown");
     });
 }
 
@@ -228,6 +279,7 @@ int main(int argc, char** argv)
     };
     const std::vector<Case> cases {
         {"busy-texture-shown-once-ready", aBusyTextureIsShownOnceItIsReady},
+        {"picture-held-for-long-is-waited-for", aPictureHeldForLongIsWaitedFor},
         {"changed-scanout-drops-held-flush", aChangedScanoutDropsTheHeldFlush},
         {"removed-resource-drops-held-flush", aRemovedResourceDropsTheHeldFlush},
     };

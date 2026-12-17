@@ -40,6 +40,9 @@ namespace {
  * before it releases their resources: a driver that does not finish in that
  * time is stuck, not slow. */
 constexpr std::chrono::milliseconds resetQuiesceTimeout {10'000};
+/* How long a picture may be held back, while flushes of it keep arriving,
+ * before a flush waits for it. */
+[[maybe_unused]] constexpr std::chrono::milliseconds pendingScanoutPatience {100};
 
 [[nodiscard]] constexpr std::uint64_t alignHostVisibleSize(
     std::uint64_t size) noexcept
@@ -893,6 +896,7 @@ void VirtioGpuDevice::holdPendingScanout(
             .resourceId = resourceId,
             .damage = damage,
             .description = description,
+            .firstHeldAt = std::chrono::steady_clock::now(),
         };
     }
 }
@@ -900,9 +904,11 @@ void VirtioGpuDevice::holdPendingScanout(
 protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
     std::uint32_t resourceId,
     const VirglScanoutSource& source,
-    const protocol::GpuRectangle& damage,
-    const FrameDescription& description)
+    const protocol::GpuRectangle& flushed,
+    const FrameDescription& description,
+    [[maybe_unused]] bool fromPoll)
 {
+    protocol::GpuRectangle damage = flushed;
     /* The guest flushes a scanout only once the fence of the rendering it
      * shows has retired, and a Virgl context fence retires only when the
      * host GPU has finished that work. A context's driver thread may still
@@ -913,6 +919,19 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
     VirglRenderer::NativeTexture nativeTexture;
     int textureResult = UML_GPU_RENDERER.resourceMetalTexture(
         resourceId, nativeTexture);
+    /* A guest that draws into the scanout it shows, and flushes it again
+     * before the last picture was ready, is never found idle by a poll: the
+     * flush that finds the same picture overdue waits for it. */
+    if (textureResult == EAGAIN && !fromPoll && pendingScanout_ &&
+        pendingScanout_->resourceId == resourceId &&
+        std::chrono::steady_clock::now() - pendingScanout_->firstHeldAt >=
+            pendingScanoutPatience) {
+        textureResult = UML_GPU_RENDERER.resourceMetalTextureWaiting(
+            resourceId, nativeTexture);
+        /* The picture that was waited for is shown with what the flushes it
+         * held back changed, as the poll that finds it ready would show it. */
+        damage = unionRectangles(pendingScanout_->damage, flushed);
+    }
     if (textureResult == EAGAIN) {
         holdPendingScanout(resourceId, damage, description);
         return protocol::GpuResponse::okNoData;
@@ -988,7 +1007,11 @@ void VirtioGpuDevice::pollPendingScanout() noexcept
      * other outcome ends it, and a failure is the next flush's to answer. */
     try {
         (void)presentVirglScanout(
-            pending.resourceId, source, pending.damage, pending.description);
+            pending.resourceId,
+            source,
+            pending.damage,
+            pending.description,
+            true);
     } catch (...) {
         pendingScanout_.reset();
     }

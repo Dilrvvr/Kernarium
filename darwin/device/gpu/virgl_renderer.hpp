@@ -225,6 +225,11 @@ public:
     [[nodiscard]] int resourceMetalTexture(
         std::uint32_t resourceId,
         NativeTexture& texture) noexcept;
+    /* The same, but waits for the work another context has queued on the
+     * texture to be submitted instead of answering EAGAIN. */
+    [[nodiscard]] int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        NativeTexture& texture) noexcept;
     [[nodiscard]] int createFenceAndWait(
         std::uint32_t contextId,
         std::uint32_t ringIndex,
@@ -290,6 +295,10 @@ public:
     [[nodiscard]] int quiesce(std::chrono::milliseconds timeout) noexcept;
 
 private:
+    [[nodiscard]] int metalTexture(
+        std::uint32_t resourceId,
+        NativeTexture& texture,
+        bool wait) noexcept;
     static void* createGlContext(
         void* cookie,
         int scanoutIndex,

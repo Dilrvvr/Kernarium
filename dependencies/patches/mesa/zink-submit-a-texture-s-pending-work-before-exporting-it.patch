@@ -17,12 +17,58 @@ texture while that flush is still queued or the last write is still
 running on the GPU, and the caller asks again later. A caller that sets
 no flag waits as before.
 
+A flush the driver thread has made is not submitted until the screen's
+flush queue has handed its batch to the driver, and a consumer that orders
+itself after what the driver has committed would show what the batch was to
+replace. A write whose batch is still in that queue counts as unfinished: the
+export that may not wait answers busy, and the other waits for the queue.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../drivers/zink/zink_interop_public.h        | 12 ++++++++-
- src/gallium/drivers/zink/zink_resource.c      | 26 ++++++++++++++++++-
- 2 files changed, 36 insertions(+), 2 deletions(-)
+ src/gallium/drivers/zink/zink_batch.h         | 27 ++++++++++++++++-
+ .../drivers/zink/zink_interop_public.h        | 12 +++++++-
+ src/gallium/drivers/zink/zink_resource.c      | 29 ++++++++++++++++++-
+ src/gallium/drivers/zink/zink_resource.h      | 21 ++++++++++++++
+ 4 files changed, 86 insertions(+), 3 deletions(-)
 
+diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
+index 286dd055ccbf075d97ba5b431e1c8e431edf717d..5fad0a3526df027e83777de1b978d26f94f7d0b0 100644
+--- a/src/gallium/drivers/zink/zink_batch.h
++++ b/src/gallium/drivers/zink/zink_batch.h
+@@ -93,7 +93,32 @@ debug_describe_zink_batch_state(char *buf, const struct zink_batch_state *ptr);
+ static ALWAYS_INLINE bool
+ zink_batch_usage_is_unflushed(const struct zink_batch_usage *u)
+ {
+-   return u && u->unflushed;
++   return u && p_atomic_read(&u->unflushed);
++}
++
++/* The batch behind a usage has ended, but its submission has not finished:
++ * it waits in the screen's flush queue or the queue's thread is handing it to
++ * the driver. Until then a consumer outside the driver, which orders itself
++ * only after the work the driver has committed, would sample what the batch
++ * was to replace.
++ */
++static ALWAYS_INLINE struct util_queue_fence *
++zink_batch_usage_flush_fence(const struct zink_batch_usage *u)
++{
++   return &container_of(u, struct zink_batch_state, usage)->flush_completed;
++}
++
++static ALWAYS_INLINE bool
++zink_batch_usage_is_queued(const struct zink_batch_usage *u)
++{
++   return u && !util_queue_fence_is_signalled(zink_batch_usage_flush_fence(u));
++}
++
++static ALWAYS_INLINE void
++zink_batch_usage_wait_queued(const struct zink_batch_usage *u)
++{
++   if (u)
++      util_queue_fence_wait(zink_batch_usage_flush_fence(u));
+ }
+ 
+ static ALWAYS_INLINE void
 diff --git a/src/gallium/drivers/zink/zink_interop_public.h b/src/gallium/drivers/zink/zink_interop_public.h
 index 6eb378dd54a748d0a773b193641072ecc4de3272..895381407f86b06b763cca0d55d819b31187f546 100644
 --- a/src/gallium/drivers/zink/zink_interop_public.h
@@ -50,17 +96,18 @@ index 6eb378dd54a748d0a773b193641072ecc4de3272..895381407f86b06b763cca0d55d819b3
  };
  
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..2cd62c024e8548dda10a577de78545bf7bf35233 100644
+index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..bff01b070a0f44a264af3f78ae2e2760bad5a7d9 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -4047,6 +4047,30 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+@@ -4047,6 +4047,33 @@ zink_interop_export_object(struct pipe_screen *pscreen,
         !res->obj->image || util_format_get_num_planes(pres->format) != 1)
        return 0;
  
 +   /* The consumer samples the image outside this driver: the work another
 +    * context queued on it must have been submitted first, as the flush on
 +    * every context switch used to guarantee, and the last write must have
-+    * finished.
++    * finished. A flush the driver thread has made is not submitted until the
++    * screen's flush queue has handed its batch to the driver.
 +    */
 +   if (info->flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING) {
 +      /* A caller that cannot wait is told so instead: a context compiling a
@@ -68,6 +115,7 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..2cd62c024e8548dda10a577de78545bf
 +       * behind the compile for as long as that takes.
 +       */
 +      if (!threaded_context_resource_is_submitted(pres) ||
++          zink_resource_usage_is_queued_write(res) ||
 +          (!zink_resource_usage_is_unflushed_write(res) &&
 +           !zink_resource_usage_check_completion_fast(screen, res, ZINK_RESOURCE_ACCESS_WRITE) &&
 +           !zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))) {
@@ -79,12 +127,13 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..2cd62c024e8548dda10a577de78545bf
 +      }
 +   } else {
 +      threaded_context_resource_wait_submitted(pres);
++      zink_resource_usage_wait_queued_write(res);
 +   }
 +
     VkExportMetalTextureInfoEXT texture = {
        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
        .image = res->obj->image,
-@@ -4061,7 +4085,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+@@ -4061,7 +4088,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
        return 0;
  
     info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;
@@ -93,3 +142,35 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..2cd62c024e8548dda10a577de78545bf
     info->texture = (void *)texture.mtlTexture;
     *need_export_dmabuf = false;
     return sizeof(*info);
+diff --git a/src/gallium/drivers/zink/zink_resource.h b/src/gallium/drivers/zink/zink_resource.h
+index e3ac6d8dbf23d3e56edc74ee2340db223bb09897..24f4f7ca6b319a4505ac014e17b426d9c3bbf2ec 100644
+--- a/src/gallium/drivers/zink/zink_resource.h
++++ b/src/gallium/drivers/zink/zink_resource.h
+@@ -126,6 +126,27 @@ zink_resource_usage_is_unflushed_write(const struct zink_resource *res)
+    return zink_batch_usage_is_unflushed(res->obj->bo->writes.u);
+ }
+ 
++/* The usage of the last write, if it is still the usage of the batch it
++ * names: the batch state is reused once its submission has completed. */
++static ALWAYS_INLINE const struct zink_batch_usage *
++zink_resource_last_write_usage(const struct zink_resource *res)
++{
++   const struct zink_bo *bo = res->obj->bo;
++   const struct zink_batch_usage *u = p_atomic_read(&bo->writes.u);
++   return u && zink_batch_submit_count_diff(u->submit_count, bo->writes.submit_count) == 0 ? u : NULL;
++}
++
++static ALWAYS_INLINE bool
++zink_resource_usage_is_queued_write(const struct zink_resource *res)
++{
++   return zink_batch_usage_is_queued(zink_resource_last_write_usage(res));
++}
++
++static ALWAYS_INLINE void
++zink_resource_usage_wait_queued_write(const struct zink_resource *res)
++{
++   zink_batch_usage_wait_queued(zink_resource_last_write_usage(res));
++}
+ 
+ static ALWAYS_INLINE bool
+ zink_resource_usage_matches(const struct zink_resource *res, const struct zink_batch_state *bs)

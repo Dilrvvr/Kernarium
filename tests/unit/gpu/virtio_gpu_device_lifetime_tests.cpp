@@ -27,6 +27,7 @@
 #include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -488,6 +489,19 @@ public:
         return 0;
     }
 
+    /* The export that waits for the work on the texture: the texture is
+     * there when it returns, whatever the context's driver thread was doing. */
+    int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        VirglRenderer::NativeTexture& texture) noexcept override
+    {
+        ++waitingTextureCount;
+        const bool wasBusy = std::exchange(nativeTextureBusy, false);
+        const int result = resourceMetalTexture(resourceId, texture);
+        nativeTextureBusy = wasBusy;
+        return result;
+    }
+
     PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept override
     {
@@ -731,6 +745,7 @@ public:
     unsigned resourceMetalTextureCount {};
     bool nativeTextureBusy {};
     unsigned nativeTextureBusyCount {};
+    unsigned waitingTextureCount {};
     unsigned directPresentationCount {};
     unsigned directPresentationDropCount {};
     unsigned cpuFallbackFrameCount {};
@@ -2616,6 +2631,75 @@ void aTextureNotYetReadyKeepsThePictureUntilItIs()
     require(!readbackDevice.hasPendingScanout());
 }
 
+/* A guest that draws into the scanout it shows and flushes it again before
+ * the last picture was ready is never found idle by the poll, and would show
+ * nothing. Once the same picture has been held for 100 ms, the flush that
+ * finds it busy waits for the texture, once, and shows it. The poll never
+ * waits: it runs on the thread that serves every guest. The clock starts at
+ * the first flush that held the picture, not at the latest, and a picture that
+ * was shown starts it over.
+ * The picture that was waited for shows what the held flushes changed too.
+ * Mutants: the first flush waits; the wait comes from the poll; every flush
+ * that finds the picture held restarts the clock; a shown picture leaves the
+ * clock running for the next; the shown damage is the last flush's alone. */
+void aPictureHeldForTooLongIsWaitedFor()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+    const auto patience = std::chrono::milliseconds {150};
+
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 2 &&
+        dependencies.waitingTextureCount == 0,
+        "a flush waited for a picture that had only just been held");
+    require(device.hasPendingScanout());
+
+    std::this_thread::sleep_for(patience);
+    device.pollPendingScanout();
+    require(dependencies.waitingTextureCount == 0 &&
+        dependencies.directPresentationCount == 0,
+        "the poll waited for a picture, on the thread that serves every guest");
+    require(device.hasPendingScanout());
+    /* The poll holding it again did not restart the clock. The flush that
+     * waits changed another corner. */
+    flush.rectangle = {.x = 8, .y = 8, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1,
+        "a flush that found the picture held for too long did not wait for it");
+    require(dependencies.directPresentationCount == 1 &&
+        !device.hasPendingScanout(),
+        "the picture that was waited for was not shown");
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the picture that was waited for left out what the held flushes changed");
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+
+    /* Shown: the next picture that is held starts a clock of its own. */
+    requireOk(device, requestBytes(flush));
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1 &&
+        dependencies.directPresentationCount == 1,
+        "a flush waited for a picture that had only just been held");
+    require(device.hasPendingScanout());
+}
+
 void softwareScanoutProgressesWhileRendererFenceIsPending()
 {
     const std::array<std::uint8_t, 4> pixel {11, 22, 33, 255};
@@ -4213,31 +4297,36 @@ void aDestroyedContextsHeldFencesComplete()
     }
     require(connectionKept);
 
-    /* Both of the destroyed context's commands complete, in order, with the
-     * fenced responses the guest is waiting for. */
+    /* The destroyed context's first command completes with the fenced
+     * response the guest is waiting for. Its second one is behind the
+     * surviving context's on the device's timeline, which answers in order,
+     * so it is answered after it. */
     DeferredFences::Completion completion;
-    for (const std::uint64_t requestId : {41U, 43U}) {
-        require(fences.takeCompletion(completion));
-        require(completion.requestId == requestId);
+    require(fences.takeCompletion(completion));
+    require(completion.requestId == 41);
+    {
         const auto reply = responseHeader(completion.response);
         require(reply.contextId == exiting.header.contextId);
-        require(reply.fenceId == requestId);
+        require(reply.fenceId == 41);
         require((reply.flags & protocol::gpuFlagFence) != 0);
     }
-    require(!fences.takeCompletion(completion));
+    require(!fences.takeCompletion(completion),
+        "a command of the destroyed context was answered ahead of an older one");
 
-    /* The surviving context's fence is still the renderer's to retire. The
-     * fence that released the queue's order left with its context, and the
-     * surviving one had not spent a window of its own behind it: the
-     * commands behind it are ordered again. */
+    /* The surviving context's fence is still the renderer's to retire, and
+     * the destroyed context's second command waits behind it. */
     require(!fences.empty());
-    require(!fences.orderingRelaxed());
     dependencies.retireContextFence(surviving.header.contextId, 0, 42);
     fences.retire(now, status);
     require(fences.empty());
     require(!fences.orderingRelaxed());
-    require(fences.takeCompletion(completion));
-    require(completion.requestId == 42);
+    for (const std::uint64_t requestId : {42U, 43U}) {
+        require(fences.takeCompletion(completion));
+        require(completion.requestId == requestId);
+        const auto reply = responseHeader(completion.response);
+        require(reply.fenceId == requestId);
+        require((reply.flags & protocol::gpuFlagFence) != 0);
+    }
     require(!fences.takeCompletion(completion));
 
     /* A destroy the device refuses reports no context. */
@@ -4881,6 +4970,7 @@ int main()
     blobMapRefusesAFileThatCoversOnlyTheRequestedBytes();
     rendererExecutionFailuresPreserveDeviceState();
     aTextureNotYetReadyKeepsThePictureUntilItIs();
+    aPictureHeldForTooLongIsWaitedFor();
     softwareScanoutProgressesWhileRendererFenceIsPending();
     deferredFencesUseHostTimelineAndMergedRetirement();
     ringFlaggedVirglFencesRetireByContext();

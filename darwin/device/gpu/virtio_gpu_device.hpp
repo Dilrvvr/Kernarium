@@ -528,14 +528,19 @@ private:
         std::uint32_t resourceId,
         const protocol::GpuRectangle& damage,
         const FrameDescription& description);
-    /* Shows `damage` of the resource. A texture that is not ready leaves the
+    /* Shows the resource, with the damage of the flush and of the flushes of it
+     * that were held back. A texture that is not ready leaves the
      * display as it is and records the flush as pending; the answer is then
-     * success, as for any frame that is shown later. */
+     * success, as for any frame that is shown later. A flush that arrives
+     * after the same resource has been held back for pendingScanoutPatience
+     * waits for the texture instead: a picture that a context keeps drawing
+     * into is never found idle by a poll. */
     [[nodiscard]] protocol::GpuResponse presentVirglScanout(
         std::uint32_t resourceId,
         const VirglScanoutSource& source,
-        const protocol::GpuRectangle& damage,
-        const FrameDescription& description);
+        const protocol::GpuRectangle& flushed,
+        const FrameDescription& description,
+        bool fromPoll = false);
     [[nodiscard]] std::span<std::uint32_t> blobMappingPages(
         std::uint64_t offset, std::uint64_t size) noexcept;
 
@@ -632,6 +637,8 @@ private:
         std::uint32_t resourceId {};
         protocol::GpuRectangle damage {};
         FrameDescription description {};
+        /* When the resource was first held back without being shown. */
+        std::chrono::steady_clock::time_point firstHeldAt {};
     };
     std::optional<PendingScanout> pendingScanout_;
     void* scanoutMapping_ {};

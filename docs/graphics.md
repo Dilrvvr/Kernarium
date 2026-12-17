@@ -37,7 +37,10 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   Host pages a driver reads in place (a coherent buffer, an image over an
   exporter's segment) are counted: the driver drops its reference when it
   destroys what it made over them (`EGL_MESA_host_memory_release`), so
-  releasing a resource waits for no context. A query result the caller only
+  releasing a resource waits for no context. The pages of released
+  resources that a driver still reads are bounded at 128 MiB (64 MiB on iOS):
+  past that the renderer pins no more and copies them as it does for a
+  driver that cannot say when it is done. A query result the caller only
   polls is answered "not yet" without waiting for the driver thread, and a
   context queues up to 24 batches, so one that fences and flushes while it
   compiles keeps going. A context starts with ten batches and forty buffer
@@ -46,12 +49,19 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   rings; `GALLIUM_TC_STATS=true` prints what each context used when it is
   destroyed. An
   image uploaded to a busy texture, in a render pass or not, goes through a
-  staging buffer and is ordered on the driver thread, so no upload waits for
-  another context's compile, and naming a texture for display answers "busy"
-  while the work that writes it has not reached the GPU. A query result or
-  readback the caller waits for, and a
-  bindless residency change, still order only through the context's whole
-  queue. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
+  staging buffer of the size it reads and is ordered on the driver thread, so
+  no upload waits for another context's compile; a context holds at most
+  32 MiB of staging buffers for its driver thread, and an upload past that
+  waits as it would without the topic. Naming a texture for display answers
+  "busy" while the work that writes it has not reached the GPU, including a
+  flush that still sits in the driver's submit queue. The blitter's own GL
+  context joins what every other context takes part in: a guest context's
+  next fence signals after the blits drawn for it, and the background hold,
+  a reset and a reclaim visit it. A query result or
+  readback the caller waits for orders only through the context's whole
+  queue. A bindless handle is not stamped: a context that reads through one
+  sees another context's work only once the application orders it with a
+  fence, and Virgl offers no bindless textures to a guest. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
   run a context's work as it is submitted.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
@@ -61,7 +71,8 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   textures directly when shapes match and using CPU readback otherwise (Venus
   scanouts stay native Metal textures). A scanout whose texture is still busy
   keeps the previous picture and is presented, with no readback, once the
-  texture is ready. iOS presents on guest flush at 60 Hz,
+  texture is ready; a picture held back for 100 ms while flushes of it keep
+  arriving makes the next flush wait for the texture. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;

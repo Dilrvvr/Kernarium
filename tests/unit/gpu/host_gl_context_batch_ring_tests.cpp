@@ -20,6 +20,11 @@
 // still happen, each after the one before: a buffer takes a different value
 // in each round and is copied out in it, and the copies must hold the values
 // in turn.
+//
+// The same statistics say how many flushes a context skipped for having nothing
+// to submit: one that fences, waits for its driver thread to run the fence and
+// flushes again, many times over, skips those flushes, and the driver thread
+// running a batch does not make the next flush look as if work had been queued.
 
 #include "host_gl_context_rig.hpp"
 #include "host_gl_test_support.hpp"
@@ -59,6 +64,7 @@ constexpr const char* childArgument = "--child";
 constexpr const char* quietMode = "quiet";
 constexpr const char* heldMode = "held";
 constexpr const char* bulkMode = "bulk";
+constexpr const char* flushMode = "flushes";
 constexpr unsigned initialBatches = 10;
 constexpr unsigned maximumBatches = 24;
 constexpr unsigned initialLists = 40;
@@ -161,6 +167,23 @@ void bulkRounds()
     glDeleteBuffers(1, &buffer);
 }
 
+// Rounds of a fence and two flushes with nothing queued in between, each after
+// the driver thread has had the time to run the fence.
+constexpr unsigned emptyRounds = 200;
+
+void emptyFlushes()
+{
+    for (unsigned round = 0; round < emptyRounds; ++round) {
+        const GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        glFlush();
+        std::this_thread::sleep_for(std::chrono::milliseconds {2});
+        glFlush();
+        glDeleteSync(fence);
+        glFlush();
+    }
+    glFinish();
+}
+
 // The body of a child: runs in the child, whose standard error the parent reads.
 int runChild(const char* mode)
 {
@@ -183,6 +206,8 @@ int runChild(const char* mode)
         orderedRounds(true);
     } else if (std::strcmp(mode, bulkMode) == 0) {
         bulkRounds();
+    } else if (std::strcmp(mode, flushMode) == 0) {
+        emptyFlushes();
     } else {
         orderedRounds(true);
         rig.useSecond();
@@ -207,6 +232,8 @@ struct Use {
 struct Result {
     int code {};
     std::vector<Use> contexts;
+    // The most empty flushes any one context skipped.
+    unsigned skippedFlushes {};
 };
 
 // Runs this binary as a child in `mode` with the statistics on, and returns
@@ -274,6 +301,9 @@ struct Result {
 
     std::size_t at = 0;
     while ((at = text.find("tc: ", at)) != std::string::npos) {
+        unsigned skipped = 0;
+        if (std::sscanf(text.c_str() + at, "tc: %u empty flushes skipped", &skipped) == 1)
+            result.skippedFlushes = std::max(result.skippedFlushes, skipped);
         Use use;
         unsigned batchLimit = 0;
         unsigned listLimit = 0;
@@ -339,6 +369,15 @@ int main(int argc, char** argv)
             require(use.lists == initialLists,
                 "the context that stayed with ten batches took more buffer lists");
     }
+
+    // A fence, the time for the driver thread to run it, and a flush of
+    // nothing: the flush is skipped, whatever the driver thread has run.
+    const Result flushes = runIn(flushMode);
+    require(flushes.code == 0, "the child that flushes nothing failed");
+    std::fprintf(stderr, "%s: %u empty flushes skipped of %u rounds\n", flushMode,
+        flushes.skippedFlushes, emptyRounds);
+    require(flushes.skippedFlushes >= emptyRounds,
+        "the flushes that had nothing to submit were not skipped");
 
     // Writes that fill batch after batch: the rings take what they need, no
     // more than they may have, and every write lands.

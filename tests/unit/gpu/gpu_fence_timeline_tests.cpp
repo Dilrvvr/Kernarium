@@ -578,6 +578,54 @@ void thePollVisitsOnlyTheContextsThatWaitForTheRenderer()
             "the contexts that wait for the renderer were not each visited once, alone");
 }
 
+/* A context that is destroyed while a fence of another context is held ahead
+ * of its fences on the device's timeline: the wire answers that timeline in
+ * order, so the answers of the destroyed context's fences leave after the
+ * older fence, and not with the destruction. A fence on a ring of its own has
+ * nothing before it on the device's timeline and leaves at once.
+ * Mutant: forgetContext completes every fence of the context at once. */
+void aDestroyedContextsAnswersStayBehindTheOlderFences()
+{
+    DeferredFences fences;
+    auto now = DeferredFences::Clock::now();
+    protocol::GpuControlHeader header {};
+    header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    const DeferredFence older {.contextId = 3, .ringIndex = 0, .cookie = 1};
+    const DeferredFence first {.contextId = 4, .ringIndex = 0, .cookie = 2};
+    const DeferredFence ring {
+        .contextId = 4, .ringIndex = 1, .cookie = 3, .ownTimeline = true};
+    const DeferredFence second {.contextId = 4, .ringIndex = 0, .cookie = 4};
+    fences.defer(1, header, {}, older, now);
+    fences.defer(2, header, {}, first, now);
+    fences.defer(3, header, {}, ring, now);
+    fences.defer(4, header, {}, second, now);
+
+    fences.forgetContext(4);
+    DeferredFences::Completion completion;
+    require(fences.takeCompletion(completion) && completion.requestId == 3,
+            "the fence on a ring of its own did not leave with its context");
+    require(!fences.takeCompletion(completion),
+            "an answer of the destroyed context left ahead of the older fence");
+
+    std::vector<std::uint64_t> asked;
+    bool olderBusy = true;
+    const auto status = [&](const DeferredFence& fence) {
+        asked.push_back(fence.cookie);
+        require(fence.cookie == 1, "the renderer was asked about a destroyed context's fence");
+        return olderBusy ? EBUSY : 0;
+    };
+    fences.retire(now, status);
+    require(!fences.takeCompletion(completion),
+            "an answer of the destroyed context left while the older fence was held");
+    olderBusy = false;
+    fences.retire(now, status);
+    require(fences.takeCompletion(completion) && completion.requestId == 1 &&
+                fences.takeCompletion(completion) && completion.requestId == 2 &&
+                fences.takeCompletion(completion) && completion.requestId == 4,
+            "the answers did not leave behind the older fence, in order");
+    require(fences.empty() && !fences.gatesQueue() && !fences.holdsDeviceTimeline());
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -601,6 +649,7 @@ int main(int argc, char** argv)
         {"answered-leaves-with-fences-before", anAnsweredCommandLeavesWithTheFencesBeforeIt},
         {"queue-ordered-again", theQueueIsOrderedAgainOnceTheOverdueFenceHasLeft},
         {"poll-visits-waiting-contexts", thePollVisitsOnlyTheContextsThatWaitForTheRenderer},
+        {"destroyed-context-answers-stay-behind", aDestroyedContextsAnswersStayBehindTheOlderFences},
     };
     try {
         for (const auto& test : cases) {

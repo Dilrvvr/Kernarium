@@ -175,6 +175,14 @@ public:
     [[nodiscard]] virtual int resourceMetalTexture(
         std::uint32_t resourceId,
         VirglRenderer::NativeTexture& texture) noexcept = 0;
+    /* The same, but waits for the work another context has queued on the
+     * texture to be submitted. */
+    [[nodiscard]] virtual int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        VirglRenderer::NativeTexture& texture) noexcept
+    {
+        return resourceMetalTexture(resourceId, texture);
+    }
     [[nodiscard]] virtual PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept = 0;
     [[nodiscard]] virtual bool needsFullCpuFallback() const noexcept = 0;

@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:22:17 +0900
+Subject: [PATCH] vrend: let a presenter ask for a Metal texture that waits
+
+A presenter that cannot wait asks for the Metal texture of a resource and
+is told when the work on it has not been submitted or has not finished.
+A picture that a context keeps drawing into is never found idle, and the
+presenter has to show it sooner or later. VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT
+in the flags of the resource information asks for the texture once the
+work on it has been submitted, as the export does for a caller that sets
+no flag.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/virglrenderer.c          |  5 +++--
+ src/virglrenderer.h          | 10 +++++++++-
+ src/vrend/vrend_renderer.c   |  6 ++++--
+ src/vrend/vrend_renderer.h   |  6 ++++--
+ src/vrend/vrend_winsys_egl.c | 12 +++++++-----
+ src/vrend/vrend_winsys_egl.h |  1 +
+ 6 files changed, 28 insertions(+), 12 deletions(-)
+
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 24bc1f8f93d2665fa6ceb84e536d707a77815fc2..2e17688b76c9f5faf3273c5456a5aabd01e601e3 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -644,8 +644,9 @@ int virgl_renderer_resource_get_info_ext(int res_handle,
+    void *metal_texture = NULL;
+    if (res && res->pipe_resource) {
+       const int metal_result =
+-         vrend_renderer_resource_metal_texture(res->pipe_resource,
+-                                               &metal_texture);
++         vrend_renderer_resource_metal_texture(
++            res->pipe_resource, &metal_texture,
++            (info_ext->flags & VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT) != 0);
+       if (metal_result == 0) {
+          info_ext->native_handle = metal_texture;
+          info_ext->native_type = VIRGL_NATIVE_HANDLE_METAL_TEXTURE;
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 8c36ac3c7e16c6bff3574657f47bc8ef00f7041e..9e85dce752b9477339f4510a6218622e2cb32122 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -408,15 +408,23 @@ struct virgl_renderer_resource_info_ext {
+       virgl_renderer_native_handle native_handle;
+    };
+    enum virgl_renderer_native_handle_type native_type;
++   /* Set by the caller, VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_*. */
++   uint32_t flags;
+ };
+ 
++/* Wait for the work another context still has queued on the texture,
++ * instead of answering EAGAIN. */
++#define VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT (1u << 0)
++
+ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+                                                   struct virgl_renderer_resource_info *info);
+ 
+ /*
+  * Returns EAGAIN, with the base fields filled and no native handle, when the
+  * resource's native texture cannot be handed out yet because work on it is
+- * still queued or running. The call never waits for that work: ask again.
++ * still queued or running. The call does not wait for that work: ask again,
++ * or set VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT in flags to be given the
++ * texture once the work has been submitted.
+  */
+ VIRGL_EXPORT int virgl_renderer_resource_get_info_ext(int res_handle,
+                                                       struct virgl_renderer_resource_info_ext *info);
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 47afd7f094c0c6d079d05f7953ff4e93c20cea2c..f5068e4fc4a6829d6b2ab0dc2f18e80ac18b9c55 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -15751,7 +15751,8 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
+ }
+ 
+ int
+-vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture)
++vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture,
++                                      bool wait)
+ {
+ #ifdef ENABLE_METAL
+    struct vrend_resource *res = (struct vrend_resource *)pres;
+@@ -15786,7 +15787,7 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+    }
+ 
+    const int ret = virgl_egl_texture_metal_object(egl, res->target, res->gl_id,
+-                                                  texture);
++                                                  wait, texture);
+ 
+    /* A presenter keeps the texture after the resource is gone, and a texture
+     * over an exporter's pages reads them until it is released: it holds the
+@@ -15799,6 +15800,7 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+    return ret;
+ #else
+    (void)pres;
++   (void)wait;
+    *texture = NULL;
+    return ENOTSUP;
+ #endif
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index 0b98a18a8f23f89b0299d3eebe84ddc0db0e3bef..e997c1e329b31900db01afab43ca7d526c60cd51 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -768,9 +768,11 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *res, void **handle
+ /* The MTLTexture that stores a texture resource, borrowed for as long as the
+  * resource keeps its storage, or ENOTSUP/EINVAL where there is none. EAGAIN
+  * means the texture is not ready to be sampled: another context has work on
+- * it that is still queued or running. The call never waits for that work. */
++ * it that is still queued or running. The call does not wait for that work
++ * unless `wait` is set, which waits for it to be submitted. */
+ int
+-vrend_renderer_resource_metal_texture(struct pipe_resource *res, void **texture);
++vrend_renderer_resource_metal_texture(struct pipe_resource *res, void **texture,
++                                      bool wait);
+ 
+ int
+ vrend_renderer_pipe_resource_get_layout(struct vrend_context *ctx,
+diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
+index bedc40241ff16101544ec539c6c0f701f3600742..e9df396be605a6e5f02789e1cacfeb8f7f0bd1c3 100644
+--- a/src/vrend/vrend_winsys_egl.c
++++ b/src/vrend/vrend_winsys_egl.c
+@@ -1057,13 +1057,15 @@ void virgl_egl_host_pointer_image_destroy(struct virgl_egl *egl, void *image)
+ /* The Metal texture that stores a GL texture, in *object: NULL where the
+  * driver has none to give (ENOTSUP). It is borrowed: it lives as long as the
+  * GL texture keeps its current storage. The texture is looked up in the
+- * current context's share group. The export never waits for work that
+- * another context still has queued on the texture; while that work is not
+- * submitted, or is still running, it returns EAGAIN and the caller asks
+- * again later. */
++ * current context's share group. Unless `wait` is set the export does not
++ * wait for work that another context still has queued on the texture; while
++ * that work is not submitted, or is still running, it returns EAGAIN and the
++ * caller asks again later. With `wait` it waits for that work to be
++ * submitted. */
+ int virgl_egl_texture_metal_object(struct virgl_egl *egl,
+                                    uint32_t target,
+                                    uint32_t texture,
++                                   bool wait,
+                                    void **object)
+ {
+    static PFNMESAGLINTEROPEGLEXPORTOBJECTPROC export_object;
+@@ -1083,7 +1085,7 @@ int virgl_egl_texture_metal_object(struct virgl_egl *egl,
+       return ENOTSUP;
+ 
+    struct zink_interop_metal_texture metal = {
+-      .flags = ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING,
++      .flags = wait ? 0 : ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING,
+    };
+    struct mesa_glinterop_export_in in = {
+       .version = 2,
+diff --git a/src/vrend/vrend_winsys_egl.h b/src/vrend/vrend_winsys_egl.h
+index 23267ce51acb4ad683193660b4540ca45732aaec..00f0f261774b74ac34d6faf7cd81ffe9d1ba6778 100644
+--- a/src/vrend/vrend_winsys_egl.h
++++ b/src/vrend/vrend_winsys_egl.h
+@@ -113,6 +113,7 @@ void virgl_egl_host_pointer_image_destroy(struct virgl_egl *egl, void *image);
+ int virgl_egl_texture_metal_object(struct virgl_egl *egl,
+                                    uint32_t target,
+                                    uint32_t texture,
++                                   bool wait,
+                                    void **object);
+ #endif
+ 

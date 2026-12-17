@@ -995,9 +995,26 @@ int VirglRenderer::resourceMetalTexture(
     std::uint32_t resourceId,
     NativeTexture& texture) noexcept
 {
+    return metalTexture(resourceId, texture, false);
+}
+
+int VirglRenderer::resourceMetalTextureWaiting(
+    std::uint32_t resourceId,
+    NativeTexture& texture) noexcept
+{
+    return metalTexture(resourceId, texture, true);
+}
+
+int VirglRenderer::metalTexture(
+    std::uint32_t resourceId,
+    NativeTexture& texture,
+    bool wait) noexcept
+{
     texture = {};
     virgl_renderer_resource_info_ext information {};
     information.version = VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION;
+    if (wait)
+        information.flags = VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT;
     const int result = virgl_renderer_resource_get_info_ext(
         static_cast<int>(resourceId), &information);
     const int checkedResult = checkGlDispatchResult(result);

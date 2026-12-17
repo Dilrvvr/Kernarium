@@ -150,8 +150,24 @@ void DeferredFences::deferAnswered(
 void DeferredFences::forgetContext(std::uint32_t contextId)
 {
     std::size_t completed = 0;
+    /* A fence on the device's timeline that stays held ahead of the next one
+     * of this context's. */
+    bool deviceTimelineAhead = false;
     for (std::size_t index = 0; index < pending_.size();) {
-        if (pending_[index].fence.contextId != contextId) {
+        auto& entry = pending_[index];
+        if (entry.fence.contextId != contextId) {
+            deviceTimelineAhead = deviceTimelineAhead || !entry.fence.ownTimeline;
+            ++index;
+            continue;
+        }
+        if (!entry.fence.ownTimeline && deviceTimelineAhead) {
+            /* The wire answers the device's timeline in order: the context
+             * is gone, so nothing is left to ask the renderer, but its answer
+             * still goes after the older ones. */
+            entry.answered = true;
+            entry.relaxing = false;
+            entry.fence.cookie = 0;
+            entry.fence.venus = false;
             ++index;
             continue;
         }

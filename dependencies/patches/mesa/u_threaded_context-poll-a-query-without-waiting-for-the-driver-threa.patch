@@ -14,18 +14,21 @@ A flushed flag alone also cannot tell whether the flush that set it
 covered the latest end_query of a reused query, so the query remembers
 the flush it needs and the driver thread reports the last flush it ran.
 ---
- .../auxiliary/util/u_threaded_context.c       | 34 ++++++++++++++++++-
+ .../auxiliary/util/u_threaded_context.c       | 38 +++++++++++++++++--
  .../auxiliary/util/u_threaded_context.h       | 13 +++++++
- 2 files changed, 46 insertions(+), 1 deletion(-)
+ src/gallium/drivers/zink/zink_query.c         |  4 +-
+ 3 files changed, 50 insertions(+), 5 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index db4055d3a360f0867636176c84befc94b8677e19..93acfdb235888820c11721db6640e2f23592f20d 100644
+index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937ef2a7df4 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -1794,11 +1794,16 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
+@@ -1813,12 +1813,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
+    call->tc = tc;
     call->query = query;
  
-    tq->flushed = false;
+-   tq->flushed = false;
++   p_atomic_set(&tq->flushed, false);
 +   tq->end_flush_seq = tc->flush_seq + 1;
     tc->query_ended = true;
  
@@ -39,7 +42,7 @@ index db4055d3a360f0867636176c84befc94b8677e19..93acfdb235888820c11721db6640e2f2
  static bool
  tc_get_query_result(struct pipe_context *_pipe,
                      struct pipe_query *query, bool wait,
-@@ -1807,7 +1812,26 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1827,7 +1832,26 @@ tc_get_query_result(struct pipe_context *_pipe,
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_query *tq = threaded_query(query);
     struct pipe_context *pipe = tc->pipe;
@@ -67,16 +70,18 @@ index db4055d3a360f0867636176c84befc94b8677e19..93acfdb235888820c11721db6640e2f2
  
     if (!flushed) {
        tc_sync_msg(tc, wait ? "wait" : "nowait");
-@@ -1820,6 +1844,8 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1840,7 +1864,9 @@ tc_get_query_result(struct pipe_context *_pipe,
        tc_clear_driver_thread(tc);
  
     if (success) {
+-      tq->flushed = true;
 +      /* the query is settled: later polls need no flush */
 +      tq->end_flush_seq = 0;
-       tq->flushed = true;
++      p_atomic_set(&tq->flushed, true);
        if (list_is_linked(&tq->head_unflushed)) {
           /* This is safe because it can only happen after we sync'd. */
-@@ -4607,6 +4633,8 @@ struct tc_flush_call {
+          list_del(&tq->head_unflushed);
+@@ -4627,6 +4653,8 @@ struct tc_flush_call {
     unsigned flags;
     struct pipe_fence_handle *fence;
     struct threaded_context *tc;
@@ -85,7 +90,7 @@ index db4055d3a360f0867636176c84befc94b8677e19..93acfdb235888820c11721db6640e2f2
  };
  
  static void
-@@ -4646,6 +4674,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
+@@ -4666,6 +4694,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
     screen->fence_reference(screen, &p->fence, NULL);
  
     tc_flush_queries(p->tc);
@@ -94,7 +99,7 @@ index db4055d3a360f0867636176c84befc94b8677e19..93acfdb235888820c11721db6640e2f2
  
     return call_size(tc_flush_call);
  }
-@@ -4702,6 +4732,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4722,6 +4752,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
        } else {
           p = tc_add_call(tc, TC_CALL_flush, tc_flush_call);
           p->tc = tc;
@@ -102,7 +107,7 @@ index db4055d3a360f0867636176c84befc94b8677e19..93acfdb235888820c11721db6640e2f2
        }
        p->fence = fence ? *fence : NULL;
        p->flags = flags | TC_FLUSH_ASYNC;
-@@ -4726,6 +4757,7 @@ out_of_memory:
+@@ -4746,6 +4777,7 @@ out_of_memory:
  
     if (!deferred) {
        tc_flush_queries(tc);
@@ -141,3 +146,22 @@ index 857f566e6879604cd3f3d4c4b8d57a3d75c3418f..ebb17b0b9d76799d9ef5a6f26da51321
  
     /* Counters for the HUD. */
     unsigned num_offloaded_slots;
+diff --git a/src/gallium/drivers/zink/zink_query.c b/src/gallium/drivers/zink/zink_query.c
+index 5469eed32a2b0a54b8745d010508cd4bc8458b48..1f3b0a70da02f7603885f95fd3c79b25c109f860 100644
+--- a/src/gallium/drivers/zink/zink_query.c
++++ b/src/gallium/drivers/zink/zink_query.c
+@@ -1167,12 +1167,12 @@ zink_get_query_result(struct pipe_context *pctx,
+    }
+ 
+    if (query->needs_update) {
+-      assert(!ctx->tc || !threaded_query(q)->flushed);
++      assert(!ctx->tc || !p_atomic_read(&threaded_query(q)->flushed));
+       update_qbo(ctx, query);
+    }
+ 
+    if (zink_batch_usage_is_unflushed(query->batch_uses)) {
+-      if (!threaded_query(q)->flushed)
++      if (!p_atomic_read(&threaded_query(q)->flushed))
+          pctx->flush(pctx, NULL, 0);
+       if (!wait)
+          return false;

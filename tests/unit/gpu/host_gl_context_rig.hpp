@@ -38,13 +38,13 @@ constexpr auto caseLimit = 90s;
  * draws. */
 class SlowDraw final {
 public:
-    SlowDraw()
+    explicit SlowDraw(GLsizei extent = side)
     {
-        target_ = colourTarget(side, side, TextureStorage::immutable);
+        target_ = colourTarget(extent, extent, TextureStorage::immutable);
         require(target_.complete, "the target is not complete");
         glGenVertexArrays(1, &array_);
         glBindVertexArray(array_);
-        glViewport(0, 0, side, side);
+        glViewport(0, 0, extent, extent);
     }
 
     SlowDraw(const SlowDraw&) = delete;
@@ -86,6 +86,69 @@ public:
         glDeleteProgram(program);
     }
 
+    /* Queues a draw with a program that has run before, so that the driver
+     * thread has nothing to compile. The first call compiles the program: end
+     * it with a glFinish. */
+    void queueWarm()
+    {
+        if (warm_ == 0) {
+            warm_ = linkProgram({
+                compileShader(
+                    GL_VERTEX_SHADER,
+                    "#version 460 core\n"
+                    "void main(void) {\n"
+                    "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+                    "   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                    "}\n"),
+                compileShader(
+                    GL_FRAGMENT_SHADER,
+                    "#version 460 core\n"
+                    "out vec4 colour;\n"
+                    "void main(void) {\n"
+                    "   colour = vec4(gl_FragCoord.x / 64.0, 0.25, 0.5, 1.0);\n"
+                    "}\n")});
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, target_.framebuffer);
+        glUseProgram(warm_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        require(glGetError() == GL_NO_ERROR, "the warm draw failed");
+    }
+
+    /* Queues a draw whose every fragment runs `rounds` rounds of arithmetic:
+     * the program is compiled once, and the GPU takes the time, in proportion
+     * to `rounds`, not the driver's compiler. The first call compiles the
+     * program: end it with a glFinish. */
+    void queueHeavy(int rounds)
+    {
+        if (heavy_ == 0) {
+            heavy_ = linkProgram({
+                compileShader(
+                    GL_VERTEX_SHADER,
+                    "#version 460 core\n"
+                    "void main(void) {\n"
+                    "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+                    "   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                    "}\n"),
+                compileShader(
+                    GL_FRAGMENT_SHADER,
+                    "#version 460 core\n"
+                    "uniform int rounds;\n"
+                    "out vec4 colour;\n"
+                    "void main(void) {\n"
+                    "   float v = gl_FragCoord.x * 0.001;\n"
+                    "   for (int round = 0; round < rounds; ++round)\n"
+                    "      v = fract(sin(v * 12.9898 + 0.37) * 43758.5453) + 0.0001;\n"
+                    "   colour = vec4(v, 0.70, 0.15, 1.0);\n"
+                    "}\n")});
+            rounds_ = glGetUniformLocation(heavy_, "rounds");
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, target_.framebuffer);
+        glUseProgram(heavy_);
+        glUniform1i(rounds_, rounds);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        require(glGetError() == GL_NO_ERROR, "the heavy draw failed");
+    }
+
     /* The texture the draws render into. */
     [[nodiscard]] GLuint texture() const noexcept { return target_.texture; }
 
@@ -102,6 +165,9 @@ private:
     static inline unsigned variant_ {};
     uml::gpu::testing::ColourTarget target_;
     GLuint array_ {};
+    GLuint warm_ {};
+    GLuint heavy_ {};
+    GLint rounds_ {};
 };
 
 /* Two contexts of one share group, driven by this thread one at a time. */
