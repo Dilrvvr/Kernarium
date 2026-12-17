@@ -21,21 +21,27 @@ neither mode is translated exactly as before.
 
 The device reports denormBehaviorIndependence 32_BIT_ONLY and both
 float32 denormal properties. A new test runs every operation in both
-modes on the GPU against a reference, bit for bit. In flush mode a
-result that rounds up to the smallest normal number still comes back as
-zero from the hardware's arithmetic.
+modes on the GPU against a reference, bit for bit; pow, exp2 and log2
+are held to the error bounds Vulkan gives them. In flush mode a result
+that rounds up to the smallest normal number still comes back as zero
+from the hardware's arithmetic.
+
+The exp2 helper computes every result under 2^-125 from the exp2 of
+the argument plus 24. M1 returns a few ulps under an exact power of two
+and flushes a result under the smallest normal number, so exp2(-126)
+and the pow that needs it came back as zero.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/compiler/meson.build          |   29 +-
  src/kosmickrisp/compiler/msl_fp32_denorm.c    |  189 +++
- src/kosmickrisp/compiler/msl_fp32_denorm.msl  |  518 ++++++++
+ src/kosmickrisp/compiler/msl_fp32_denorm.msl  |  520 ++++++++
  .../compiler/msl_fp32_denorm_gen.py           |   43 +
  src/kosmickrisp/compiler/msl_private.h        |   72 ++
  src/kosmickrisp/compiler/nir_to_msl.c         |   47 +-
- .../compiler/tests/test_fp32_denorms.m        | 1045 +++++++++++++++++
+ .../compiler/tests/test_fp32_denorms.m        | 1065 +++++++++++++++++
  src/kosmickrisp/vulkan/kk_physical_device.c   |    7 +-
- 8 files changed, 1944 insertions(+), 6 deletions(-)
+ 8 files changed, 1966 insertions(+), 6 deletions(-)
  create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm.c
  create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm.msl
  create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm_gen.py
@@ -291,10 +297,10 @@ index 0000000000000000000000000000000000000000..950d05b1f595f15b36dd0bc7b34f538e
 +}
 diff --git a/src/kosmickrisp/compiler/msl_fp32_denorm.msl b/src/kosmickrisp/compiler/msl_fp32_denorm.msl
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7fab0fafab96387083036a3c92165e28ac81567
+index 0000000000000000000000000000000000000000..ee7888d5a02ab66375b692896ed27a97752474e0
 --- /dev/null
 +++ b/src/kosmickrisp/compiler/msl_fp32_denorm.msl
-@@ -0,0 +1,518 @@
+@@ -0,0 +1,520 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* Float32 helpers for shaders that declare a denormal execution mode, in
@@ -769,11 +775,13 @@ index 0000000000000000000000000000000000000000..f7fab0fafab96387083036a3c92165e2
 +}
 +
 +//@ EXP2 COMMON ROUND
-+/* Results below 2^-126 come from exp2 of the argument plus 24, scaled down
-+ * and rounded into the denormal range. */
++/* Results below 2^-125 come from exp2 of the argument plus 24, scaled down
++ * and rounded into the normal or denormal range.  Some parts return a few ulps
++ * under an exact power of two and then flush a result under 2^-126, so
++ * exp2(-126) would come back as zero. */
 +static inline float kk_fexp2_32(float x)
 +{
-+   if (!(x < -126.0f))
++   if (!(x < -125.0f))
 +      return exp2(x);
 +   uint t = as_type<uint>(exp2(x + 24.0f));
 +   if ((t & 0x7f800000u) == 0u)
@@ -1051,10 +1059,10 @@ index b925874688d36bc353b8f955ce53963792380884..b0b2598ddce2b9fb87d589b767fe9392
        emit_coherent_access_helpers(&ctx);
 diff --git a/src/kosmickrisp/compiler/tests/test_fp32_denorms.m b/src/kosmickrisp/compiler/tests/test_fp32_denorms.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..69ec4fa61a0b285569420b0c2233bca79c5219a0
+index 0000000000000000000000000000000000000000..6c782eb190073dd61d8e5c8347760cbd14927f89
 --- /dev/null
 +++ b/src/kosmickrisp/compiler/tests/test_fp32_denorms.m
-@@ -0,0 +1,1045 @@
+@@ -0,0 +1,1065 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* Float32 denormal controls, end to end: a NIR kernel that declares a mode is
@@ -1599,9 +1607,17 @@ index 0000000000000000000000000000000000000000..69ec4fa61a0b285569420b0c2233bca7
 +         }
 +      }
 +   }
-+   if (op->compare == EXP2)
++   if (op->compare == EXP2) {
 +      r->x[0] =
 +         as_bits((float)((double)(random32() % 400000) / 1000.0 - 200.0));
++      if (random32() % 4 == 0) {
++         /* Arguments at and around the bottom of the normal range of the
++          * result, where a part may flush its own result. */
++         static const float edges[] = {-126.0f, -125.0f, -127.0f, -125.5f,
++                                       -126.5f, -150.0f, -149.0f};
++         r->x[0] = as_bits(edges[random32() % 7]) + random32() % 9 - 4;
++      }
++   }
 +   if (op->compare == LOG2 && (random32() & 1))
 +      r->x[0] &= 0x7fffffffu;
 +   if (op->compare == POW) {
@@ -1610,6 +1626,18 @@ index 0000000000000000000000000000000000000000..69ec4fa61a0b285569420b0c2233bca7
 +                                 (random32() & 1) ? 0 : 60 + random32() % 140);
 +      r->x[1] =
 +         as_bits((float)((double)(int)(random32() % 20000) / 100.0 - 100.0));
++      if (random32() % 4 == 0) {
++         /* A power of two raised to a power that gives the smallest normal
++          * number, or a few steps off it. */
++         static const unsigned roots[] = {1,  2,  3,  6,  7,  9,
++                                          14, 18, 21, 42, 63, 126};
++         const int k = (int)roots[random32() % 12];
++         const bool up = random32() & 1;
++         r->x[0] = as_bits(ldexpf(1.0f, up ? k : -k));
++         r->x[1] = as_bits((float)(up ? -126 / k : 126 / k));
++         if (random32() & 1)
++            r->x[random32() & 1] += random32() % 7 - 3;
++      }
 +   }
 +}
 +

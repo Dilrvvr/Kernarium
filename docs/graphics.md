@@ -253,7 +253,8 @@ Run-time guarantees of the patched host KosmicKrisp driver
   as before. Only float32 modes are advertised (`denormBehaviorIndependence`
   is 32-bit only). Two corners differ from IEEE: a flush result that rounds up
   from the subnormal range to the smallest normal number comes out zero, and
-  a preserved `ldexp` with a subnormal result can round twice.
+  a preserved `ldexp` with a subnormal result can round twice. A preserved
+  `pow`, `exp2` or `log2` is accurate to Vulkan's bounds for them, not exact.
 
 ### Apple8 (A15) device behaviour
 
