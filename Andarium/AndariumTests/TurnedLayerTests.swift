@@ -238,12 +238,14 @@ struct TurnedLayerTests {
     /// Cards too tall together for the person's height when Android is turned, in the notices' column.
     private struct TallColumn: View {
         var keys: GlassEdge?
+        /// How wide a card may grow: the notices' width, or more where a card sets none of its own.
+        var cardMaxWidth = NoticeBacking.cardWidth
         var body: some View {
             TurnedLayer(keys: keys) {
                 NoticeColumn {
                     VStack(spacing: 8) {
                         ForEach(0..<8, id: \.self) { number in
-                            Color.blue.frame(height: 90).frame(maxWidth: NoticeBacking.cardWidth).noticeBacking()
+                            Color.blue.frame(height: 90).frame(maxWidth: cardMaxWidth).noticeBacking()
                                 .padding(.horizontal, NoticeColumn<EmptyView>.inset)
                                 .accessibilityElement().accessibilityLabel("card \(number)")
                         }
@@ -271,6 +273,16 @@ struct TurnedLayerTests {
         #expect(abs(scroll.midY - middle) < 1.5, "\(turn): the scroll view is centred in the safe area: \(scroll)")
         #expect(
             drawn.hitsScroll == [false, false, true], "\(turn): touches land in the scroll view: \(drawn.hitsScroll)")
+    }
+
+    @Test(arguments: [AndroidTurn.left, .right])
+    func theScrollFormIsNoWiderThanTheColumnWhateverWidthTheCardsAsk(_ turn: AndroidTurn) async throws {
+        let drawn = try await draw(TallColumn(cardMaxWidth: .infinity).environment(\.androidTurn, turn))
+        let scroll = try #require(drawn.scrolls.first, "no scroll view: the cards fit in \(drawn.frames)")
+        #expect(
+            scroll.height <= NoticeColumn<EmptyView>.scrollWidth + 1,
+            "\(turn): the scroll view is \(scroll.height) wide for the person, the column \(NoticeColumn<EmptyView>.scrollWidth)"
+        )
     }
 
     @Test(arguments: [(AndroidTurn.right, GlassEdge.right), (.left, .left)])
