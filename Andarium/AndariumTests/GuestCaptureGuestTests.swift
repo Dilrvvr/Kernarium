@@ -26,9 +26,14 @@ import UIKit
 /// Send feedback made before the runtime made the picture) and, where the
 /// view and the guest are the same size, the guest's own codes. The guest
 /// keeps moving between captures, so the codes are compared outside the pixels
-/// that changed in any of the run's pictures. The main thread keeps running
-/// while a capture is made: a 2 ms timer on the main queue is read over each
-/// capture's wait, and its longest gap is printed beside an idle one.
+/// that changed in any of the run's pictures. On a screen whose scale is not
+/// the drawable's (an iPhone draws the guest at two pixels a point on a screen
+/// of three) UIKit resamples the render it makes at the drawable's scale: the
+/// edges of every glyph move by a few codes, and the render is then compared
+/// within a tolerance, where the guest's own codes are still compared exactly.
+/// The main thread keeps running while a capture is made: a 2 ms timer on the
+/// main queue is read over each capture's wait, and its longest gap is printed
+/// beside an idle one.
 @MainActor
 struct GuestCaptureGuestTests {
     /// The longest time the main queue goes without running a 2 ms timer, over a stretch of awaits.
@@ -111,14 +116,12 @@ struct GuestCaptureGuestTests {
             return (width * height, differing, largest)
         }
 
-        /// Which pixels have other codes than `other`'s.
-        func differs(from other: Pixels) -> [Bool] {
+        /// Which pixels have other codes than `other`'s, by more than `tolerance` in a channel.
+        func differs(from other: Pixels, tolerance: Int = 0) -> [Bool] {
             var flags = [Bool](repeating: false, count: width * height)
             for pixel in 0..<(width * height) {
                 let at = pixel * 4
-                flags[pixel] =
-                    bytes[at] != other.bytes[at] || bytes[at + 1] != other.bytes[at + 1]
-                    || bytes[at + 2] != other.bytes[at + 2]
+                flags[pixel] = (0..<3).contains { abs(Int(bytes[at + $0]) - Int(other.bytes[at + $0])) > tolerance }
             }
             return flags
         }
@@ -186,6 +189,10 @@ struct GuestCaptureGuestTests {
             // The home screen has drawn and settled.
             try await Task.sleep(for: .seconds(20))
             let drawable = view.drawableSize
+            // The render is made at the drawable's scale; on a screen of another scale UIKit resamples it.
+            let drawableScale = drawable.width / view.bounds.width
+            let resampled = abs(view.traitCollection.displayScale - drawableScale) > 0.01
+            let renderTolerance = resampled ? 48 : 0
             let heartbeat = MainQueueHeartbeat()
             defer { heartbeat.stop() }
             let (_, idle) = await heartbeat.during { try? await Task.sleep(for: .seconds(2)) }
@@ -234,7 +241,7 @@ struct GuestCaptureGuestTests {
                 }
                 if let rendered, let hierarchy = Pixels(rendered), hierarchy.width == presented.width,
                     hierarchy.height == presented.height {
-                    againstView.append(presented.differs(from: hierarchy))
+                    againstView.append(presented.differs(from: hierarchy, tolerance: renderTolerance))
                     if firstRender == nil {
                         firstRender = hierarchy
                         firstRenderImage = rendered
@@ -243,6 +250,9 @@ struct GuestCaptureGuestTests {
                 }
             }
             let movingPixels = moving.reduce(0) { $0 + ($1 ? 1 : 0) }
+            // A resampled render moves the edges of glyphs by a few codes and nothing by more than the tolerance
+            // but a hair of them; a wrong flip, offset or scale would differ by more in many more pixels.
+            let renderBound = resampled ? moving.count / 1000 : 0
             func outside(_ flags: [Bool]) -> Int {
                 var count = 0
                 for pixel in flags.indices where flags[pixel] && !moving[pixel] { count += 1 }
@@ -251,7 +261,9 @@ struct GuestCaptureGuestTests {
             let scanouts = againstScanout.map(outside)
             let views = againstView.map(outside)
             print("CAPTURE: \(movingPixels) of \(moving.count) pixels moved; outside them, per round, differ from the scanout \(scanouts) and from the view's render \(views)")
-            if let flags = againstView.first, let render = firstRender, let base = first, views.min() != 0 {
+            if let flags = againstView.first, let render = firstRender, let base = first,
+                (views.min() ?? .max) > renderBound
+            {
                 print(
                     "CAPTURE: the view's render differs from the picture at \(whereDiffer(flags, moving: moving, picture: base, view: render))"
                 )
@@ -268,9 +280,15 @@ struct GuestCaptureGuestTests {
             }
             print("CAPTURE: main queue's longest gap while a capture awaited \(Self.milliseconds(longestGap)) ms, idle \(Self.milliseconds(idle)) ms (a 2 ms timer on the main queue)")
             #expect(longestGap < .milliseconds(500), "a capture held the main thread")
-            #expect(movingPixels < moving.count / 100, "the guest's screen moved too much to compare")
+            // The Welcome screen's logo moves, and on a phone it is a larger share of the screen than on an iPad.
+            #expect(movingPixels < moving.count / 50, "the guest's screen moved too much to compare")
             #expect(scanouts.min() == 0, "the picture never held the guest's own codes outside the moving pixels")
-            #expect(views.min() == 0, "the picture never held the view's codes outside the moving pixels")
+            print(
+                "CAPTURE: the view's render, made at scale \(drawableScale) on a screen of scale \(view.traitCollection.displayScale), is compared within \(renderTolerance) codes, at most \(renderBound) pixels differing"
+            )
+            #expect(
+                (views.min() ?? .max) <= renderBound,
+                "the picture never held the view's codes outside the moving pixels")
         }
     }
 }
