@@ -800,9 +800,8 @@ void run_on(Device& d) {
     }
 
     // ---- A structure made before its buffer has memory ------------------
-    // A structure's buffer has its memory when the structure is made, as the
-    // specification requires, so one made before is refused, and the same
-    // buffer takes one once it is bound.
+    // The runtime's address of a structure follows its buffer, so a structure
+    // made first is placed when its memory is bound and a command needs it.
     for (const Placement placement : {Placement::Device, Placement::Host}) {
         const auto sizes = build_sizes(d, quad);
         auto late = std::make_shared<Buffer>(create_buffer(d, sizes.accelerationStructureSize,
@@ -816,14 +815,10 @@ void run_on(Device& d) {
         info.buffer = late->buffer;
         info.size = early.size;
         info.type = early.type;
-        require(
-            d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &early.handle) != VK_SUCCESS,
-            "a structure made before its buffer has memory is refused");
-        require(early.handle == VK_NULL_HANDLE, "a refused structure has no handle");
+        check(d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &early.handle),
+            "vkCreateAccelerationStructureKHR before binding");
         bind_buffer(d, *late, placement);
         early.address = late->address;
-        check(d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &early.handle),
-            "vkCreateAccelerationStructureKHR once bound");
 
         Buffer late_scratch = make_scratch(d, sizes.buildScratchSize);
         submit(d, [&](VkCommandBuffer cmd) { record_build(d, cmd, quad, early, late_scratch); });
@@ -835,11 +830,36 @@ void run_on(Device& d) {
         Geometry one_top = tlas_geometry(one_late.address, 1, 0);
         As one_as = build_as(d, one_top);
         const auto hits = trace_set(metal.resource_id(d, one_as), {ray_down(0.25f, 0.25f)});
-        expect_hit(hits[0], 0, 9, 0, "a structure made once its memory was bound");
+        expect_hit(hits[0], 0, 9, 0, "a structure made before its memory was bound");
         destroy_as(d, one_as);
         destroy_buffer(d, one_late);
         late.reset();
         destroy_as(d, early);
+    }
+
+    // ---- A buffer destroyed before it has memory ----------------------------
+    // A structure made over a buffer with no memory names the buffer until it
+    // has an address; destroying the buffer first leaves the structure with
+    // none, and nothing that reads the buffer afterwards.
+    {
+        const auto sizes = build_sizes(d, quad);
+        Buffer gone = create_buffer(d, sizes.accelerationStructureSize,
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR);
+        auto info = structure<VkAccelerationStructureCreateInfoKHR>(
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR);
+        info.buffer = gone.buffer;
+        info.size = sizes.accelerationStructureSize;
+        info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        VkAccelerationStructureKHR orphan = VK_NULL_HANDLE;
+        check(d.CreateAccelerationStructureKHR(d.device, &info, nullptr, &orphan),
+            "vkCreateAccelerationStructureKHR before binding");
+        destroy_buffer(d, gone);
+        auto address = structure<VkAccelerationStructureDeviceAddressInfoKHR>(
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR);
+        address.accelerationStructure = orphan;
+        require(d.GetAccelerationStructureDeviceAddressKHR(d.device, &address) == 0,
+            "a structure whose buffer died before it had memory has no address");
+        d.DestroyAccelerationStructureKHR(d.device, orphan, nullptr);
     }
 
     // ---- Everything goes away -------------------------------------------

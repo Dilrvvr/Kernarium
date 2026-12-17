@@ -54,10 +54,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index fdf29e266050d8e48a706ffe503c35abbbdce34c..8863e78a3ebb774c1c516bdab23c40c9632b44bd 100644
+index 395f96b609c7dc8d7245b42911439a65e8fc8c87..e44a12ced7c7084d833ab62e4b4d8fdaf049542f 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
-@@ -28,7 +28,7 @@ kk_get_buffer_alignment(const struct kk_physical_device *pdev, uint64_t size,
+@@ -29,7 +29,7 @@ kk_get_buffer_alignment(const struct kk_physical_device *pdev, uint64_t size,
     mtl_heap_buffer_size_and_align_with_length(pdev->mtl_dev_handle, &size,
                                                &alignment);
  

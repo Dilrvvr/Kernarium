@@ -196,9 +196,10 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
-- **Acceleration structures:** A structure is made in a buffer that has its
-  memory, and is placed there at once; one made in a buffer without memory is
-  refused. It lives in the guest's
+- **Acceleration structures:** A structure made in a buffer that has its
+  memory is placed there at once; one made before its buffer has memory is
+  placed when it is first used, and has no address if the buffer is destroyed
+  first. It lives in the guest's
   own buffer memory at the buffer's address, so it costs nothing beyond that
   buffer and the padding below; one bound to host-visible memory gets a private
   heap of its own, which the pool counts. Metal places a structure at the

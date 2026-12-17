@@ -11,9 +11,10 @@ capture and replay and indirect builds stay off, and their entry points
 return an error instead of a null pointer; a descriptor holding a
 structure may be written after it is bound.
 
-A structure is made in the application's memory, which its buffer has
-when it is made, as the specification requires; one made in a buffer
-without memory is refused. When the buffer is bound to the device-only type,
+A structure is made in the application's memory. One made before its
+buffer has memory is placed when it is first used and names the buffer
+until then; destroying the buffer first leaves it with no address. When
+the buffer is bound to the device-only type,
 Metal places the structure in that memory's heap, at the alignment the
 device reports (read from Metal, never assumed) from where the
 application put it. Sizes reported by the size queries carry room for
@@ -77,9 +78,10 @@ acceleration structure stage as well.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        | 1613 +++++++++++++++++
- .../vulkan/kk_acceleration_structure.h        |   74 +
+ .../vulkan/kk_acceleration_structure.c        | 1652 +++++++++++++++++
+ .../vulkan/kk_acceleration_structure.h        |   86 +
  src/kosmickrisp/vulkan/kk_as_limits.h         |   63 +
+ src/kosmickrisp/vulkan/kk_buffer.c            |    3 +
  src/kosmickrisp/vulkan/kk_buffer_view.c       |    4 +
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   45 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   16 +
@@ -94,7 +96,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/meson.build            |   14 +
  src/kosmickrisp/vulkan/tests/test_as_checks.c |  140 ++
  src/vulkan/runtime/vk_cmd_enqueue.c           |   51 +-
- 17 files changed, 3037 insertions(+), 24 deletions(-)
+ 18 files changed, 3091 insertions(+), 24 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.c
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.h
  create mode 100644 src/kosmickrisp/vulkan/kk_as_limits.h
@@ -105,10 +107,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..757f9e2c765a7778cdf2296b49968ebb340a3dce
+index 0000000000000000000000000000000000000000..a905a73379f0c2f099a3bee7399ad87605284f36
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-@@ -0,0 +1,1613 @@
+@@ -0,0 +1,1652 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -250,6 +252,33 @@ index 0000000000000000000000000000000000000000..757f9e2c765a7778cdf2296b49968ebb
 +   return as->vk.addr;
 +}
 +
++/* The structures made over a buffer with no memory yet, which name the buffer
++ * until they hold an address. An application may destroy the buffer first, so
++ * each destruction looks here; the list is empty in the ordinary case, and is
++ * pruned of the structures that no longer name a buffer as it is walked. The
++ * list lock is taken before a structure's place lock, never after. */
++static simple_mtx_t kk_as_pending_lock = SIMPLE_MTX_INITIALIZER;
++static struct list_head kk_as_pending = {&kk_as_pending, &kk_as_pending};
++
++void
++kk_as_buffer_destroyed(const struct vk_buffer *buffer)
++{
++   simple_mtx_lock(&kk_as_pending_lock);
++   list_for_each_entry_safe(struct kk_acceleration_structure, as,
++                            &kk_as_pending, pending_link) {
++      simple_mtx_lock(&as->place_lock);
++      if (as->vk.buffer == buffer)
++         as->vk.buffer = NULL;
++      const bool named = as->vk.buffer != NULL;
++      simple_mtx_unlock(&as->place_lock);
++      if (!named) {
++         list_del(&as->pending_link);
++         as->pending = false;
++      }
++   }
++   simple_mtx_unlock(&kk_as_pending_lock);
++}
++
 +uint64_t
 +kk_as_device_address(struct kk_acceleration_structure *as)
 +{
@@ -263,6 +292,11 @@ index 0000000000000000000000000000000000000000..757f9e2c765a7778cdf2296b49968ebb
 +kk_as_free(struct kk_device *dev, struct kk_acceleration_structure *as,
 +           const VkAllocationCallbacks *alloc)
 +{
++   simple_mtx_lock(&kk_as_pending_lock);
++   if (as->pending)
++      list_del(&as->pending_link);
++   simple_mtx_unlock(&kk_as_pending_lock);
++
 +   if (as->in_table) {
 +      struct kk_rt_state *rt = kk_rt_state_get(dev);
 +      if (rt != NULL)
@@ -436,11 +470,18 @@ index 0000000000000000000000000000000000000000..757f9e2c765a7778cdf2296b49968ebb
 +   if (requested_va != 0 && requested_va != va)
 +      return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
 +
-+   /* The buffer has its memory when the structure is made, as the
-+    * specification requires, so the structure holds the address from here on
-+    * and never the buffer, which its application may destroy first. */
-+   if (va == 0)
-+      return kk_as_fail("an acceleration structure's buffer has no memory");
++   /* A structure made before its buffer has memory is placed when it is first
++    * used, and until then it names the buffer, which is on the list that
++    * destroying a buffer looks at. */
++   if (va == 0) {
++      if (as->vk.buffer != NULL) {
++         simple_mtx_lock(&kk_as_pending_lock);
++         list_addtail(&as->pending_link, &kk_as_pending);
++         as->pending = true;
++         simple_mtx_unlock(&kk_as_pending_lock);
++      }
++      return VK_SUCCESS;
++   }
 +   return kk_as_ensure_placed(dev, as);
 +}
 +
@@ -1724,10 +1765,10 @@ index 0000000000000000000000000000000000000000..757f9e2c765a7778cdf2296b49968ebb
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.h b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..75e303dc34fca92f6561e7d90da53aba17ab9ce9
+index 0000000000000000000000000000000000000000..4292ec99a33522080a3d579bc9a10050a1b64a06
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,86 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -1742,12 +1783,14 @@ index 0000000000000000000000000000000000000000..75e303dc34fca92f6561e7d90da53aba
 +
 +#include "kosmickrisp/bridge/mtl_types.h"
 +
++#include "util/list.h"
 +#include "util/simple_mtx.h"
 +
 +#include "vk_acceleration_structure.h"
 +
 +struct kk_device;
 +struct kk_cmd_buffer;
++struct vk_buffer;
 +struct kk_physical_device;
 +
 +/* The alignment the Vulkan interface asks of every scratch offset, and the
@@ -1784,6 +1827,12 @@ index 0000000000000000000000000000000000000000..75e303dc34fca92f6561e7d90da53aba
 +   /* The structure is registered with the device for Metal's validation. */
 +   bool registered;
 +
++   /* A structure made over a buffer that has no memory yet names the buffer
++    * until it has some, and is on the list of those meanwhile (see
++    * kk_as_buffer_destroyed). */
++   struct list_head pending_link;
++   bool pending;
++
 +   /* Metal's structure is made when the structure is, and again by no one.
 +    * placed is set, with release order, once that has succeeded. */
 +   simple_mtx_t place_lock;
@@ -1797,6 +1846,10 @@ index 0000000000000000000000000000000000000000..75e303dc34fca92f6561e7d90da53aba
 +
 +/* The address of the structure, or zero for one whose buffer has no memory. */
 +uint64_t kk_as_device_address(struct kk_acceleration_structure *as);
++
++/* A buffer is destroyed: a structure that still names it, because it was made
++ * before the buffer had memory, stops doing so and has no address. */
++void kk_as_buffer_destroyed(const struct vk_buffer *buffer);
 +
 +/* A vertex format a triangle build reads. */
 +bool kk_as_vertex_format_supported(VkFormat format);
@@ -1871,6 +1924,27 @@ index 0000000000000000000000000000000000000000..560bcfacbf780a2d333ad67e0edc13a9
 +}
 +
 +#endif /* KK_AS_LIMITS_H */
+diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
+index fdf29e266050d8e48a706ffe503c35abbbdce34c..395f96b609c7dc8d7245b42911439a65e8fc8c87 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_buffer.c
+@@ -7,6 +7,7 @@
+ 
+ #include "kk_buffer.h"
+ 
++#include "kk_acceleration_structure.h"
+ #include "kk_as_alignment.h"
+ #include "kk_checked_math.h"
+ #include "kk_device.h"
+@@ -93,6 +94,8 @@ kk_DestroyBuffer(VkDevice device, VkBuffer _buffer,
+                                 buffer->vk.device_address, buffer->vk.size,
+                                 VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
+ 
++   kk_as_buffer_destroyed(&buffer->vk);
++
+    if (buffer->metal.handle)
+       mtl_release(buffer->metal.handle);
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
 index 39de59a2595d8906c5513572ea843325dc36eec7..9b8bd563c6161b229926a08b15920e6a39070eea 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
