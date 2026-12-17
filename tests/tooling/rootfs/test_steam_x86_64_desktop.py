@@ -843,8 +843,9 @@ class DesktopReturn(unittest.TestCase):
         marker_is_a_folder: bool = False,
     ) -> tuple[int, list[str], bool]:
         """`logout`: ok, unknown (no Plasma on the bus) or timeout (no reply); `installing`: no, lock, helper or
-        pull (a lock on a child repository of Flatpak's); `dialog`: continue, cancel, none (not there) or
-        crash (it ends on a signal): the last two cannot be shown; `store_open`: a store or a flatpak command
+        pull (a lock on a child repository of Flatpak's); `dialog`: continue, once (continue to the first
+        question and none to the next), cancel, none (not there) or crash (it ends on a signal): the last two
+        cannot be shown; `store_open`: a store or a flatpak command
         runs; `pull_after_look`: the lock files are free at the first look and held at the second;
         `locks_unlistable` and `processes_unlistable`: lslocks and pgrep fail (True), pgrep only for the helper
         (`revokefs`) or the store (`store`), lslocks only at the second look (`second`); `pending_before`: a request
@@ -866,6 +867,8 @@ class DesktopReturn(unittest.TestCase):
             }
             dialogs = {
                 "continue": "exit 0",
+                # The first question is answered, the next cannot be shown.
+                "once": f'[ "$(grep -c "^kdialog" "{log}")" -le 1 ] && exit 0\nexit 127',
                 "cancel": "exit 1",
                 "none": "exit 127",
                 "crash": "exit 139",
@@ -933,6 +936,7 @@ class DesktopReturn(unittest.TestCase):
             )
             lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
             self.marker = marker.read_text().strip() if marker.is_file() else None
+            self.stderr = result.stderr
             return result.returncode, lines, marker.exists()
 
     @staticmethod
@@ -1088,6 +1092,7 @@ class DesktopReturn(unittest.TestCase):
                 self.assertTrue(pending)
                 self.assertTrue(self.marker.isdigit(), "the window starts again")
                 self.assertGreater(int(self.marker), int(time.time()) - 60)
+                self.assertEqual(self.stderr, "", "a marker that is no time is not a shell error")
 
     def test_a_second_request_in_the_window_ends_a_desktop_that_can_neither_ask_nor_log_out(
         self,
@@ -1150,6 +1155,17 @@ class DesktopReturn(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(bool(self.commands(lines, "dbus-send")), dialog == "continue")
                 self.assertFalse(pending)
+
+    def test_the_answer_to_the_install_question_forgets_an_earlier_request(self) -> None:
+        # "Return anyway" decides; a desktop that then cannot be asked is a first request again, not a second.
+        code, lines, pending = self.run_return(
+            installing="pull", dialog="once", logout="unknown", pending_before="fresh"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.commands(lines, "kdialog")), 2, lines)
+        self.assertFalse(self.commands(lines, "systemctl"))
+        self.assertTrue(pending)
+        self.assertTrue(self.marker.isdigit())
 
     def test_a_desktop_that_does_not_answer_is_asked_a_bounded_number_of_times_and_then_the_person_is_asked(
         self,
