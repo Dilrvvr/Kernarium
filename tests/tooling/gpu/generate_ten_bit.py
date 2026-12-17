@@ -11,6 +11,9 @@ gamut_map.hpp) or to a GPU. The sections are:
       8-bit codes and the rule has no tie.
   widen <code8> <code10>
       The 10-bit code nearest to code8 / 255, for all 256 codes.
+  sixteen <code10> <code16>
+      The 16-bit code nearest to code10 * 65535 / 1023, for all 1024 codes:
+      the code a capture's PNG holds. 1023 is odd, so there is no tie.
   word <r> <g> <b> <alpha bits> <word>
       The 32-bit word of DRM's ABGR2101010 (alpha 31:30, blue 29:20, green
       19:10, red 9:0), in hexadecimal.
@@ -48,6 +51,12 @@ def round_to_eight(code10):
 
 def widen_to_ten(code8):
     value = Fraction(1023 * code8, 255) + Fraction(1, 2)
+    return value.numerator // value.denominator
+
+
+def scale_to_sixteen(code10):
+    """floor(65535 * code10 / 1023 + 1/2), exactly."""
+    value = Fraction(65535 * code10, 1023) + Fraction(1, 2)
     return value.numerator // value.denominator
 
 
@@ -118,6 +127,9 @@ def table():
     lines += ["#", "# `widen <code8> <code10>`"]
     for code in range(256):
         lines.append(f"widen {code} {widen_to_ten(code)}")
+    lines += ["#", "# `sixteen <code10> <code16>`"]
+    for code in range(1024):
+        lines.append(f"sixteen {code} {scale_to_sixteen(code)}")
     lines += ["#", "# `word <r> <g> <b> <alpha bits> <word>`"]
     for r, g, b, a in [
         (0, 0, 0, 0),

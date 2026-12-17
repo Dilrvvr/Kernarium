@@ -792,10 +792,25 @@ struct MetalPresentationState final :
             }
             /* The file says what the frame's codes mean, from the description
              * that came with the frame; a frame it cannot say anything true
-             * about is refused by name, before any GPU work. */
-            const auto encoding = captureEncodingOf(colour);
+             * about is refused by name, before any GPU work. The file keeps
+             * the frame's ten bits when the glass shows them (a CPU frame's
+             * depth is its own; a texture's is shown only when the guest
+             * declared a 10-bit scanout, MetalScanout::tenBitAllowed), and
+             * rounds a frame the glass shows at 8 bits once, as it always
+             * did. A picture drawn as the view shows it needs the pass of ten
+             * bits, which stays at 8 bits where Metal cannot build it. */
+            auto encoding = captureEncodingOf(colour);
             if (refused == CaptureStatus::captured && !encoding)
                 refused = CaptureStatus::unsupportedEncoding;
+            bool keepTenBits = cpu ? frameDepthOf(cpuFrame.format) == FrameDepth::ten
+                                   : texture != nil && scanout.tenBitAllowed &&
+                    isTenBitPixelFormat(texture.pixelFormat);
+            if (refused == CaptureStatus::captured && keepTenBits &&
+                geometry == CaptureGeometry::presented && !tenBitPipelines()) {
+                keepTenBits = false;
+            }
+            if (encoding && keepTenBits)
+                encoding->bitDepth = 10;
             if (refused != CaptureStatus::captured) {
                 finishCapture(serial, refused, {});
                 return;
@@ -823,14 +838,8 @@ struct MetalPresentationState final :
                 readScanout(serial, scanout, texture);
                 return;
             }
-            capturePresented(
-                serial,
-                drawable,
-                rotation,
-                *sampling,
-                texture,
-                std::move(cpuFrame),
-                cpu);
+            capturePresented(serial, drawable, rotation, *sampling, texture, std::move(cpuFrame),
+                cpu, keepTenBits);
         }
     }
 
@@ -913,17 +922,13 @@ struct MetalPresentationState final :
     }
 
     /* The frame as draw() puts it into a drawable: the same pass, rotation
-     * and viewport, into a shared BGRA8 target of the drawable's size cleared
-     * to the view's black. */
-    void capturePresented(
-        std::uint32_t serial,
-        DisplaySize drawable,
-        DisplayRotation rotation,
-        const ScanoutSampling& sampling,
-        id<MTLTexture> texture,
-        CaptureFrame cpuFrame,
-        bool cpu)
-    {
+     * and viewport, into a shared target of the drawable's size cleared to
+     * the view's black: BGRA8 for a frame at 8 bits, BGR10A2 (the glass's
+     * own drawable format and pass) for one that keeps ten bits, whose words
+     * the capture gives in the private format's order. */
+    void capturePresented(std::uint32_t serial, DisplaySize drawable, DisplayRotation rotation,
+        const ScanoutSampling& sampling, id<MTLTexture> texture, CaptureFrame cpuFrame, bool cpu,
+        bool tenBit) {
 #if UML_GPU_VNC_STARTUP_TESTING
         testing::captureStep(testing::CaptureStep::beginning);
 #endif
@@ -965,11 +970,13 @@ struct MetalPresentationState final :
             finishCapture(serial, CaptureStatus::failed, {});
             return;
         }
-        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:drawable.width
-            height:drawable.height
-            mipmapped:NO];
+        const MTLPixelFormat targetFormat =
+            tenBit ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+        MTLTextureDescriptor* descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:targetFormat
+                                                               width:drawable.width
+                                                              height:drawable.height
+                                                           mipmapped:NO];
         descriptor.storageMode = MTLStorageModeShared;
         descriptor.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> target = [device newTextureWithDescriptor:descriptor];
@@ -989,13 +996,9 @@ struct MetalPresentationState final :
             return;
         }
         if (!blank) {
-            encodeScanoutPass(
-                encoder,
-                pipelines.forTexture(source),
-                source,
-                sampling,
-                rotation,
-                MTLViewport {
+            encodeScanoutPass(encoder, pipelineSetFor(targetFormat).forTexture(source), source,
+                sampling, rotation,
+                MTLViewport{
                     .originX = placed->viewport.x,
                     .originY = placed->viewport.y,
                     .width = placed->viewport.width,
@@ -1032,13 +1035,24 @@ struct MetalPresentationState final :
                         protocol::gpuBytesPerPixel;
                     frame.width = static_cast<std::uint32_t>(target.width);
                     frame.height = static_cast<std::uint32_t>(target.height);
-                    frame.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                    frame.format = tenBit
+                        ? static_cast<protocol::GpuFormat>(protocol::gpuFormatUmlR10G10B10A2)
+                        : protocol::GpuFormat::b8g8r8a8Unorm;
                     frame.pixels.resize(frame.rowBytes * frame.height);
                     [target getBytes:frame.pixels.data()
                          bytesPerRow:frame.rowBytes
                           fromRegion:MTLRegionMake2D(
                               0, 0, frame.width, frame.height)
                          mipmapLevel:0];
+                    if (tenBit) {
+                        for (std::size_t at = 0; at + sizeof(std::uint32_t) <= frame.pixels.size();
+                            at += sizeof(std::uint32_t)) {
+                            std::uint32_t word = 0;
+                            std::memcpy(&word, &frame.pixels[at], sizeof(word));
+                            word = tenbit::swapRedAndBlue(word);
+                            std::memcpy(&frame.pixels[at], &word, sizeof(word));
+                        }
+                    }
                 } catch (...) {
                     state->finishCapture(serial, CaptureStatus::failed, {});
                     return;

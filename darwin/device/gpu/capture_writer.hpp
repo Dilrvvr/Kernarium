@@ -95,7 +95,8 @@ enum class CaptureStatus : std::uint8_t {
  * guest, borrowed for the call that takes it. Only the orders the readback
  * produces are frames: BGRA and RGBA, four bytes a pixel, the fourth byte
  * ignored, and the 10-bit words of the private A2 and X2 formats (ten_bit.hpp),
- * which the writer rounds to 8 bits, once, as the file is 8-bit. */
+ * which the writer keeps (a 16-bit file) when the encoding says 10 bits and
+ * rounds to 8 bits, once, when it says 8. */
 struct CaptureImage {
     std::span<const std::uint8_t> pixels;
     std::size_t rowBytes{};
@@ -131,12 +132,15 @@ struct CaptureResult {
     std::uint32_t height{};
 };
 
-/* Writes `image` as a lossless PNG tagged with `encoding`: 8-bit sRGB as an
- * 8-bit RGB PNG that ImageIO reads back as sRGB, 8-bit Display P3 as an 8-bit
- * RGB PNG with the Display P3 profile. The decoded file holds the image's
- * codes exactly, the ignored fourth byte aside. Any other encoding is refused,
- * and so is an image whose rows or size do not fit its pixels. The result
- * carries the geometry it is given and the image's size. Any thread. */
+/* Writes `image` as a lossless PNG tagged with `encoding`: sRGB as an RGB PNG
+ * that ImageIO reads back as sRGB, Display P3 as an RGB PNG with the Display P3
+ * profile. At 8 bits the decoded file holds the image's codes exactly, the
+ * ignored fourth byte aside; an image of 10-bit words under an encoding of 8
+ * bits is rounded once (tenbit::toEight). At 10 bits the image must be 10-bit
+ * words and the file is 16 bits a channel, each code scaled by
+ * tenbit::toSixteen, with no alpha. Any other encoding is refused, and so is
+ * an image whose rows or size do not fit its pixels. The result carries the
+ * geometry it is given and the image's size. Any thread. */
 [[nodiscard]] CaptureResult encodeCapture(
     const CaptureImage& image, const CaptureEncoding& encoding, CaptureGeometry geometry) noexcept;
 

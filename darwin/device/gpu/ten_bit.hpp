@@ -53,6 +53,13 @@ inline constexpr std::uint32_t opaqueAlphaBits = 3U << 30U;
     return redCode | greenCode << 10U | blueCode << 20U | alphaBits;
 }
 
+/* The words of Metal's BGR10A2Unorm (red in bits 20-29, blue in 0-9) as the
+ * private formats' words (red in 0-9, blue in 20-29), and back: red and blue
+ * exchanged, green and alpha where they are. */
+[[nodiscard]] constexpr std::uint32_t swapRedAndBlue(std::uint32_t word) noexcept {
+    return (word & 0xc00ffc00U) | ((word >> 20U) & 0x3ffU) | ((word & 0x3ffU) << 20U);
+}
+
 /* The one rule that takes a 10-bit code to 8 bits, wherever the host has to:
  * the 8-bit code nearest to code/1023, which is (255 code + 511) / 1023.
  * 1023 is odd, so no code lies halfway between two 8-bit codes and the rule
@@ -69,6 +76,20 @@ inline constexpr std::uint32_t opaqueAlphaBits = 3U << 30U;
 [[nodiscard]] constexpr std::uint32_t fromEight(std::uint8_t code) noexcept
 {
     return (1023U * code + 127U) / 255U;
+}
+
+/* The 16-bit code a capture's PNG holds for a 10-bit code: the one nearest to
+ * code * 65535 / 1023, which is (65535 code + 511) / 1023. It maps 0 and 1023
+ * to 0 and 65535, and, as 1023 is odd, has no tie to break. fromSixteen is its
+ * inverse on the codes it forms, so a reader that scales a file's 16-bit codes
+ * back by 1023 / 65535 finds the frame's codes exactly. */
+[[nodiscard]] constexpr std::uint32_t toSixteen(std::uint32_t code) noexcept {
+    return (65535U * code + 511U) / 1023U;
+}
+
+/* The 10-bit code nearest to a 16-bit one, (1023 code + 32767) / 65535. */
+[[nodiscard]] constexpr std::uint32_t fromSixteen(std::uint32_t code) noexcept {
+    return (1023U * code + 32767U) / 65535U;
 }
 
 /* The same as toEight for a code of 0 to 1023, with the division by 1023
