@@ -71,6 +71,9 @@ enum NoticeMockScreen {
 /// draws them (the same views, in its order), with the words of the Wi-Fi
 /// denial, the camera that is off and an app that took too long to open.
 struct NoticeStudyColumn: View {
+    @Environment(AppModel.self) private var model
+    /// The turn the layer draws, as the notices' column below the capsule takes it.
+    @Environment(\.androidTurn) private var turn
     private static let app = AddToHomePreview.app
 
     /// A request to open the app, made as the model makes one, for the pill.
@@ -106,7 +109,7 @@ struct NoticeStudyColumn: View {
             }
         }
         .frame(height: Self.room)
-        .padding(.top, StatsPlacement.noticeTopAlone)
+        .padding(.top, TurnedHudPlacement.noticeTop(turn: turn, statsShowing: model.session.showStats))
         .task { await NoticeReport.write(after: .seconds(1.5)) }
     }
 }

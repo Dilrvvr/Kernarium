@@ -1402,6 +1402,36 @@ struct FoldSessionHostingTests {
         #expect(statistics < power, "\(pose): the statistics come after Power in \(labels)")
     }
 
+    /// With the statistics and a notice up, VoiceOver reads the statistics capsule, then the notice (its title, then
+    /// its button), then the keys, in each form the keys take: on the display's edge (flat and upright) and on the
+    /// deck under the fold. The cover's column has no capsule: its notices come first and its strip's statistics
+    /// before the keys. The statistics and the notices are one container in each form, so that their reading ranks
+    /// order them among themselves (`TurnedSlot`) and the keys come after the container.
+    @Test(arguments: [Pose.uprightFlat, .cover, .turnedBook])
+    func theStatisticsThenTheNoticeThenTheKeysAreReadInEachFormOfTheKeys(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, test: self)
+        defer { rig.end() }
+        rig.model.session.showStats = true
+        rig.model.session.sideKeysOpen = true
+        rig.model.previewGraphicsNotice()
+        try await Task.sleep(for: .milliseconds(900))
+        rig.controller.view.layoutIfNeeded()
+        let memoryMiB = rig.model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
+        let spoken = rig.model.session.readout.spoken(memoryMiB: memoryMiB, recovery: false)
+        let labels = rig.labelled().map(\.label)
+        let statistics = try #require(labels.firstIndex(of: spoken), "\(pose): no statistics among \(labels)")
+        let title = try #require(
+            labels.firstIndex { $0.contains(GraphicsNotice.title) }, "\(pose): no notice among \(labels)")
+        let button = try #require(
+            labels.firstIndex(of: GraphicsNotice.dismissLabel), "\(pose): no button among \(labels)")
+        let power = try #require(labels.firstIndex(of: "Power"), "\(pose): no Power among \(labels)")
+        // The cover's statistics are the strip's, a column beside the keys and not a capsule over the notices: they
+        // come after the notices there, before the keys.
+        let capsuleFirst = pose != .cover
+        #expect(!capsuleFirst || statistics < title, "\(pose): the statistics come after the notice in \(labels)")
+        #expect(statistics < power && title < button && button < power, "\(pose): the order is \(labels)")
+    }
+
     // MARK: The other screens
 
     /// Welcome as `pose` lays it out, or as a display with no hinge does in

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Move the one seat between Steam's gaming session and the Plasma desktop session.
+
+The seat has one display server at a time: the session of `steam-gaming.service` (Gamescope) or the one
+of `kernarium-desktop.service` (KWin), never both. `switch` is one bounded transaction under one lock: it
+ends the session that has the seat, waits until none of its processes is left, and starts the other. Whatever
+ends it in the middle (a failed start, a timeout, the worker itself killed), `recover` is the one failure
+handler: it runs under the same lock. A switch records which session it is for before Steam is asked to
+exit, so a worker that dies in the middle leaves that record, and the handler finishes the switch whatever
+state the sessions are in (Steam may still be saving, with its unit active, and would then exit on its own
+into a black screen). With no record it starts a session when neither runs or is starting, so the screen is
+not left black. `clear-seat` is the wait for the seat alone, run before either session starts, so a session
+another one left behind never holds the display.
+"""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+
+GAMING = "steam-gaming.service"
+DESKTOP = "kernarium-desktop.service"
+USER_ID = 1000
+SEAT = "seat0"
+LOCK = "/run/kernarium-session.lock"
+# The session a switch in progress is for, written before Steam is asked to exit and removed when the switch
+# ends. /run is per boot, so a record is never an earlier boot's; an older one than a switch and its recovery
+# can last is nobody's.
+PHASE = "/run/kernarium-session.phase"
+PHASE_SECONDS = 600
+CONSOLE = "/dev/tty1"
+LEAVE_SECONDS = 45
+KILLED_SECONDS = 5
+# A seat that is not clear after one round is tried once more before a compositor is started on it.
+CLEAR_ROUNDS = 2
+# Steam is asked to exit before its session is stopped (steam-shutdown allows itself 55 seconds).
+ASK_SECONDS = 60
+STOP_SECONDS = 60
+START_SECONDS = 120
+# The whole of a switch (its wait for the lock, the request to Steam, the stop and the start) and the whole of
+# its recovery each have a bound of their own; the unit's timeout covers both.
+LOCK_SECONDS = 60
+TRANSACTION_SECONDS = 330
+RECOVERY_SECONDS = 200
+QUERY_SECONDS = 15
+SESSIONS = ("desktop", "gaming")
+SHUTDOWN_TARGETS = frozenset(
+    {"shutdown.target", "poweroff.target", "reboot.target", "halt.target", "kexec.target", "soft-reboot.target"}
+)
+RUNNING_STATES = frozenset({"active", "activating", "reloading"})
+NOTHING_STARTS = "Couldn't start Steam or the desktop. Restart to try again."
+
+
+def say(message: str) -> None:
+    print(f"kernarium-session: {message}", flush=True)
+
+
+def run(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=seconds)
+    except (OSError, subprocess.SubprocessError) as error:
+        return subprocess.CompletedProcess(command, 124, "", str(error))
+
+
+class Budget:
+    """What is left of a bound: a step gets the smaller of its own bound and what remains, at least a second."""
+
+    def __init__(self, seconds: float, clock=time.monotonic) -> None:
+        self.clock = clock
+        self.end = clock() + seconds
+
+    def left(self, cap: float) -> float:
+        return max(1.0, min(cap, self.end - self.clock()))
+
+    def expired(self) -> bool:
+        return self.clock() >= self.end
+
+
+def seat_sessions(runner=run) -> list[str]:
+    """The login sessions of the session user that have the seat, whatever their state."""
+    answer = runner(["loginctl", "list-sessions", "--json=short"], QUERY_SECONDS)
+    if answer.returncode != 0:
+        raise RuntimeError(f"loginctl list-sessions failed: {answer.stderr.strip()}")
+    try:
+        rows = json.loads(answer.stdout or "[]")
+    except ValueError as error:
+        raise RuntimeError(f"loginctl list-sessions answered no JSON: {error}") from error
+    return [str(row["session"]) for row in rows if row.get("seat") == SEAT and row.get("uid") == USER_ID]
+
+
+def clear_round(runner, sleep, clock) -> bool:
+    """End the sessions that have the seat and wait until none is left; False when one is."""
+    deadline = clock() + LEAVE_SECONDS
+    remaining = seat_sessions(runner)
+    if not remaining:
+        return True
+    say(f"the seat is held by session {' '.join(remaining)}; ending it")
+    for session in remaining:
+        # terminate-session ends a session that is still live. One whose leader has gone is only waiting for
+        # its other processes (dbus-run-session leaves its bus behind), and logind no longer acts on it, so
+        # its scope is stopped as well.
+        runner(["loginctl", "terminate-session", session], QUERY_SECONDS)
+        runner(["systemctl", "stop", "--no-block", f"session-{session}.scope"], QUERY_SECONDS)
+    killed = False
+    while True:
+        remaining = seat_sessions(runner)
+        if not remaining:
+            return True
+        if clock() >= deadline:
+            if killed:
+                say(f"session {' '.join(remaining)} did not leave the seat")
+                return False
+            say(f"session {' '.join(remaining)} did not leave in {LEAVE_SECONDS} s; killing it")
+            for session in remaining:
+                runner(
+                    ["systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", f"session-{session}.scope"],
+                    QUERY_SECONDS,
+                )
+            killed = True
+            deadline = clock() + KILLED_SECONDS
+        sleep(0.5)
+
+
+def clear_seat(runner=run, sleep=time.sleep, clock=time.monotonic) -> bool:
+    """`clear_round`, once more when the seat is still held; False when it still is."""
+    for attempt in range(CLEAR_ROUNDS):
+        if clear_round(runner, sleep, clock):
+            return True
+        if attempt + 1 < CLEAR_ROUNDS:
+            say("trying once more to clear the seat")
+    return False
+
+
+def ask_steam_to_exit(runner=run, budget: Budget | None = None) -> None:
+    """Ask the client to exit and wait, as a power-off does; it never fails the switch."""
+    seconds = ASK_SECONDS + 10 if budget is None else budget.left(ASK_SECONDS + 10)
+    runner(["/usr/local/libexec/steam-shutdown"], seconds)
+
+
+def jobs(runner=run) -> list[tuple[str, str]]:
+    """The jobs systemd has queued, as (unit, type)."""
+    answer = runner(["systemctl", "list-jobs", "--no-legend", "--no-pager", "--plain"], QUERY_SECONDS)
+    found = []
+    for line in answer.stdout.splitlines() if answer.returncode == 0 else []:
+        fields = line.split()
+        if len(fields) >= 3:
+            found.append((fields[1], fields[2]))
+    return found
+
+
+def shutting_down(runner=run) -> bool:
+    """The system is going down: a session started now would only be stopped again."""
+    if any(unit in SHUTDOWN_TARGETS and kind in ("start", "restart") for unit, kind in jobs(runner)):
+        return True
+    return runner(["systemctl", "is-system-running"], QUERY_SECONDS).stdout.strip() == "stopping"
+
+
+def session_up(runner=run) -> str | None:
+    """The session unit that runs or is being started, or None when neither is."""
+    queued = jobs(runner)
+    for unit in (GAMING, DESKTOP):
+        answer = runner(["systemctl", "show", "--property=ActiveState", unit], QUERY_SECONDS)
+        state = answer.stdout.strip().partition("=")[2]
+        if state in RUNNING_STATES or (unit, "start") in queued or (unit, "restart") in queued:
+            return unit
+    return None
+
+
+def tell_the_person(message: str) -> None:
+    """With no session there is no screen but the console: say why there is nothing else on it."""
+    say(message)
+    try:
+        with open(CONSOLE, "w") as console:
+            console.write(f"\n{message}\n")
+    except OSError:
+        pass
+
+
+def restore(runner=run, budget: Budget | None = None) -> bool:
+    """The failure handler: when neither session runs or is starting, start one; True when one does.
+
+    Steam is the session to restore, the desktop its fallback. A start is a deliberate one, so the unit's
+    start limit (which counts crashes) is reset first. Nothing is started while the system shuts down.
+    """
+    budget = budget or Budget(RECOVERY_SECONDS)
+    if shutting_down(runner):
+        say("the system is shutting down; no session is started")
+        return True
+    running = session_up(runner)
+    if running:
+        say(f"{running} runs or is starting; nothing to restore")
+        return True
+    for unit in (GAMING, DESKTOP):
+        if budget.expired():
+            break
+        say(f"restoring {unit}")
+        runner(["systemctl", "reset-failed", unit], QUERY_SECONDS)
+        answer = runner(["systemctl", "start", unit], budget.left(START_SECONDS))
+        if answer.returncode == 0:
+            return True
+        say(f"starting {unit} ended with {answer.returncode}: {answer.stderr.strip()}")
+        # A start that outlasted its bound is still a start in flight, which must not be started again.
+        if session_up(runner):
+            return True
+    tell_the_person(NOTHING_STARTS)
+    return False
+
+
+def write_phase(target: str, clock=time.monotonic, path: str | None = None) -> None:
+    """Record that a switch to `target` is in progress; a record that cannot be written does not stop the switch."""
+    path = path or PHASE
+    try:
+        temporary = f"{path}.{os.getpid()}"
+        with open(temporary, "w") as record:
+            record.write(f"{target} {clock():.3f}\n")
+        os.replace(temporary, path)
+    except OSError as error:
+        say(f"the switch to {target} is not recorded: {error}")
+
+
+def clear_phase(path: str | None = None) -> None:
+    try:
+        os.unlink(path or PHASE)
+    except OSError:
+        pass
+
+
+def read_phase(clock=time.monotonic, path: str | None = None) -> str | None:
+    """The session an interrupted switch was for, or None when there is no (current) record."""
+    path = path or PHASE
+    try:
+        with open(path) as record:
+            fields = record.read().split()
+    except OSError:
+        return None
+    try:
+        target, written = fields[0], float(fields[1])
+        current = target in SESSIONS and 0 <= clock() - written <= PHASE_SECONDS
+    except (IndexError, ValueError):
+        current = False
+    if not current:
+        clear_phase(path)
+        return None
+    return target
+
+
+def switch(target: str, runner=run, clock=time.monotonic, seconds: float = TRANSACTION_SECONDS) -> int:
+    """Stop the session that has the seat and start the other, within `seconds`.
+
+    A start that fails, and anything else that goes wrong in the middle, ends in `restore`. 0 when the
+    session asked for runs or is starting at the end (or the system shuts down), 1 otherwise, however
+    `restore` ended; so a session is never left to the failed unit alone. The record of the switch is
+    removed when it ends here; a worker that is killed leaves it for `recover`.
+    """
+    result = _switch(target, runner, clock, seconds)
+    clear_phase()
+    return result
+
+
+def _switch(target: str, runner, clock, seconds: float) -> int:
+    budget = Budget(seconds, clock)
+    if target == "desktop":
+        leaving, arriving = GAMING, DESKTOP
+    else:
+        leaving, arriving = DESKTOP, GAMING
+    try:
+        if shutting_down(runner):
+            say(f"the system is shutting down; not switching to {target}")
+            return 0
+        write_phase(target, clock)
+        if target == "desktop":
+            ask_steam_to_exit(runner, budget)
+        say(f"stopping {leaving}")
+        answer = runner(["systemctl", "stop", leaving], budget.left(STOP_SECONDS))
+        if answer.returncode != 0:
+            say(f"stopping {leaving} ended with {answer.returncode}: {answer.stderr.strip()}")
+        # A deliberate start never counts towards the limit on crashes.
+        runner(["systemctl", "reset-failed", arriving], QUERY_SECONDS)
+        say(f"starting {arriving}")
+        answer = runner(["systemctl", "start", arriving], budget.left(START_SECONDS))
+        if answer.returncode == 0:
+            return 0
+        say(f"starting {arriving} ended with {answer.returncode}: {answer.stderr.strip()}")
+        # A start that outlasted its bound is still a start in flight: it is the session, not a failure.
+        if session_up(runner) == arriving:
+            return 0
+    except Exception as error:  # noqa: BLE001 - whatever ends the switch, a session must run at the end
+        say(f"the switch to {target} failed: {error}")
+    restore(runner, Budget(RECOVERY_SECONDS, clock))
+    return 1
+
+
+def recover(runner=run, clock=time.monotonic) -> bool:
+    """The failure handler, under the lock: finish the switch a worker left, else make sure a session runs.
+
+    A worker that died after Steam was asked to exit leaves the record of its switch, and Steam may still be
+    saving: its unit is active now and ends cleanly a little later, which nothing restarts. So the switch is
+    finished as the worker would have, whatever the units say. True when a session runs or is starting.
+    """
+    target = read_phase(clock)
+    if target is None:
+        return restore(runner, Budget(RECOVERY_SECONDS, clock))
+    say(f"a switch to {target} was interrupted; finishing it")
+    switch(target, runner, clock, RECOVERY_SECONDS)
+    return session_up(runner) is not None
+
+
+def take_lock(seconds: float, clock=time.monotonic, sleep=time.sleep, path: str | None = None) -> int | None:
+    """The descriptor of the lock that serializes switches, waited for at most `seconds`; None when it is not free."""
+    path = path or LOCK
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    deadline = clock() + seconds
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return descriptor
+        except BlockingIOError:
+            if clock() >= deadline:
+                os.close(descriptor)
+                return None
+            sleep(0.25)
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["clear-seat"]:
+        # A seat that stays held fails the start, and the unit's failure handler answers it. Anything else that
+        # goes wrong here (no logind to ask) does not: the start must not depend on this step.
+        try:
+            return 0 if clear_seat() else 1
+        except Exception as error:  # noqa: BLE001
+            say(f"the seat was not cleared: {error}")
+            return 0
+    if (len(argv) == 2 and argv[0] == "switch" and argv[1] in SESSIONS) or argv == ["recover"]:
+        # One switch at a time: a second request waits (a bounded time) for the first and then finds the seat as
+        # it left it.
+        descriptor = take_lock(LOCK_SECONDS)
+        if descriptor is None:
+            say("another switch has held the seat too long")
+            return 1
+        return switch(argv[1]) if argv[0] == "switch" else (0 if recover() else 1)
+    print("usage: kernarium-session clear-seat | switch desktop|gaming | recover", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

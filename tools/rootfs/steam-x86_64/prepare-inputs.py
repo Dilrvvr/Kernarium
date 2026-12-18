@@ -249,7 +249,7 @@ def fetch_lists(root: Path, lock: dict, *, fetch: bool = True) -> arch_repo.Repo
 
 def resolve_closures(repository: arch_repo.Repository) -> tuple[list[arch_repo.Selection], set[str]]:
     """The packages both roots need, and the names the shipped base root holds."""
-    base = lockfile.package_list("base")
+    base = lockfile.image_packages()
     base_names = {item.package.name for item in arch_repo.resolve(repository, base)}
     selection = arch_repo.resolve(repository, base + lockfile.package_list("builder"))
     lockfile.require_gamescope_series((item.package.name, item.package.version) for item in selection)
