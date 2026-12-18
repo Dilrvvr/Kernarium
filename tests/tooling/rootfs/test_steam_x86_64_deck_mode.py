@@ -450,10 +450,83 @@ class SystemSettings(unittest.TestCase):
         self.assertEqual([zone for zone, _ in made], ["UTC", "Europe/Berlin", "UTC"])
 
     def test_the_watcher_is_the_program_the_service_runs(self) -> None:
-        with mock.patch.object(system, "watch") as watching, mock.patch("builtins.print"):
+        events = object()
+        with (
+            mock.patch.object(system, "watch") as watching,
+            mock.patch.object(system.StateEvents, "open", return_value=events) as opening,
+            mock.patch("builtins.print"),
+        ):
             self.assertEqual(system.main(["--watch"]), 0)
-            watching.assert_called_once_with()
+            opening.assert_called_once_with(system.STATE)
+            watching.assert_called_once_with(events=events)
             self.assertEqual(system.main(["--other"]), 2)
+
+    def test_with_reports_the_watcher_sleeps_for_them_and_looks_at_each_one(self) -> None:
+        """No poll at all: a look follows a report, and only the safety wait comes between."""
+        waits: list[float] = []
+
+        class Reports:
+            def wait(reports, seconds: float) -> bool:
+                waits.append(seconds)
+                if len(waits) == 2:
+                    system.store_zone("Europe/Berlin", self.state, self.zones)
+                return True
+
+        made: list[tuple[str, str]] = []
+        real = system.apply
+
+        def apply(*arguments):
+            made.append(real(*arguments))
+            return made[-1]
+
+        def never_sleep(_: float) -> None:
+            raise AssertionError("a watcher that is told of changes does not poll")
+
+        with mock.patch.object(system, "apply", apply), mock.patch("builtins.print"):
+            system.watch(
+                self.state, self.run_directory, self.zones, 0, never_sleep, 4, events=Reports()
+            )
+        self.assertEqual(waits, [system.SAFETY_SECONDS] * 4)
+        self.assertEqual([zone for zone, _ in made], ["UTC", "Europe/Berlin"])
+
+    def test_the_watcher_without_reports_polls_every_second(self) -> None:
+        slept: list[float] = []
+        with mock.patch("builtins.print"):
+            system.watch(
+                self.state, self.run_directory, self.zones, system.POLL_SECONDS, slept.append, 3
+            )
+        self.assertEqual(slept, [1.0, 1.0, 1.0])
+
+    def test_there_is_no_report_source_where_the_kernel_has_no_inotify(self) -> None:
+        class Libc:
+            """A C library without the call: macOS."""
+
+        with mock.patch.object(system.ctypes, "CDLL", return_value=Libc()):
+            self.assertIsNone(system.StateEvents.open(self.state))
+        with mock.patch.object(system.ctypes, "CDLL", side_effect=OSError("no libc")):
+            self.assertIsNone(system.StateEvents.open(self.state))
+
+        class Refusing:
+            def inotify_init1(self, flags: int) -> int:
+                return -1
+
+        with mock.patch.object(system.ctypes, "CDLL", return_value=Refusing()):
+            self.assertIsNone(system.StateEvents.open(self.state))
+
+    @unittest.skipUnless(sys.platform == "linux", "inotify is Linux's")
+    def test_the_kernel_reports_a_choice_written_in_place_or_by_rename_and_not_a_quiet_directory(
+        self,
+    ) -> None:
+        events = system.StateEvents.open(self.state)
+        self.assertIsNotNone(events)
+        self.addCleanup(events.close)
+        self.assertFalse(events.wait(0.05), "nothing happened")
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        self.assertTrue(events.wait(2), "a file put in place by rename")
+        self.assertFalse(events.wait(0.05), "the report was taken")
+        (self.state / "locale.conf").write_text("LANG=de_DE.UTF-8\n")
+        self.assertTrue(events.wait(2), "a file written in place")
+        self.assertTrue(system.StateEvents.open(self.state / "absent") is None, "no such directory")
 
     def test_the_languages_steam_offers_have_one_utf8_locale_each(self) -> None:
         self.assertEqual(len(system.LANGUAGES), 30)

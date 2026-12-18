@@ -324,8 +324,10 @@ Flathub's address and key, and each font file has the glyphs of its script
   writes it to Plasma's own locale file, which Plasma prefers to the
   environment. The language is Steam's choice: one set in Plasma's settings
   does not stay.
-  `kernarium-system.service` polls the two files and switches the running
-  system when either changes, and the storage stage does so on every boot,
+  `kernarium-system.service` sleeps until the kernel reports a change in that
+  directory (it polls every second only where there is no inotify) and
+  switches the running system when either file changed, and the storage stage
+  does so on every boot,
   through `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which
   `/etc/localtime` and `/etc/locale.conf` link. `kernarium_system.py` reads
   both files back as untrusted: a zone must be a plain zone name inside the
