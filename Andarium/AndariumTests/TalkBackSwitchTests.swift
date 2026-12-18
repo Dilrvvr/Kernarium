@@ -1071,6 +1071,38 @@ struct TalkBackSwitchTests {
         #expect(model.session.reader.focusReturn.asking)
     }
 
+    /// Settings' row for Android's accessibility page dismisses the sheet and opens the page in one action.
+    /// VoiceOver's focus is for the page, which the display takes: the bar does not ask for the Settings key,
+    /// whether the sheet's going comes before the call or after it, and the next close asks as before.
+    @Test(arguments: [false, true])
+    func theRowThatOpensAndroidsPageAsksForNoSettingsKeyInEitherOrder(_ pageFirst: Bool) async throws {
+        let (model, driver) = try await withTheBar(talkBackOn: true)
+        let clock = askClock(of: model)
+        let elements = Elements()
+        let watcher = await openSettings(model, from: elements)
+        if pageFirst {
+            model.openAccessibilitySettings()
+            model.sessionSettingsOpen = false
+        } else {
+            model.sessionSettingsOpen = false
+            model.openAccessibilitySettings()
+        }
+        #expect(!model.session.reader.focusKeptOnKeyBar, "the display takes the focus where the page opened")
+        watcher.cancel()
+        await watcher.value
+        model.settingsDismissed()
+        await letRun()
+        try await settle { driver.accessibilitySettingsCalls == 1 }
+        #expect(!model.session.reader.focusReturn.asking, "page first: \(pageFirst)")
+        #expect(model.displayMayTakeFocus, "page first: \(pageFirst)")
+        #expect(model.session.keyBarAskTimer == nil)
+        #expect(clock.limits.isEmpty, "no request was made")
+        // The next close, which opens no page, asks as before.
+        await openAndCloseSettings(model, elements)
+        #expect(model.session.reader.focusReturn.asking, "page first: \(pageFirst)")
+        #expect(clock.limits == [KeyBarFocusReturn.bound])
+    }
+
     /// The system posts a notice with no element as VoiceOver lets go of the one it had, a few milliseconds
     /// before the notice of the next landing (the phone's log shows one before every landing). It is no landing:
     /// it ends neither the wait for the sheet nor the request, and the key's landing after it ends the request.
