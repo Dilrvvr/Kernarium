@@ -32,6 +32,10 @@ struct Hit {
     float candidate_t;
     int32_t candidate_custom;
     uint32_t other_type;
+    // What the shader is told of the first candidate that is a box: 1 for
+    // opaque, 0 for not, 2 when no candidate was a box.
+    uint32_t candidate_opaque;
+    uint32_t reserved[3];
     float world_origin[4];
     float world_direction[4];
     float object_origin[4];
@@ -39,7 +43,7 @@ struct Hit {
     float object_to_world[4][4];
     float world_to_object[4][4];
 };
-static_assert(sizeof(Hit) == 256);
+static_assert(sizeof(Hit) == 272);
 
 struct Push {
     float min_x, min_y, step_x, step_y;
@@ -70,19 +74,59 @@ struct Pipeline {
     VkPipeline pipeline{};
     VkDescriptorPool pool{};
     VkDescriptorSet set{};
+    // What creating the pipeline returned, which is a failure only for a
+    // pipeline that was asked for with `may_fail`.
+    VkResult result{};
 };
 
-inline Pipeline make_pipeline(Device& d, bool push_descriptors = false) {
+// What makes one pipeline of the tests differ from another: the shader, which
+// has to use the same two bindings and push constants, and what the binding of
+// the structure is.
+struct PipelineKind {
+    // The words of a compute shader; ray_query.comp's when there are none.
+    const uint32_t* code = nullptr;
+    size_t code_bytes = 0;
+    // The binding of the structure is a mutable one that may hold a structure
+    // or a storage buffer (VK_EXT_mutable_descriptor_type).
+    bool mutable_structure = false;
+    // The binding of the structure may be written after the set is bound.
+    bool update_after_bind = false;
+    // The shader may be one the device refuses: creating the pipeline is then
+    // allowed to fail, and says what it returned in `result`.
+    bool may_fail = false;
+};
+
+inline Pipeline make_pipeline(
+    Device& d, bool push_descriptors = false, const PipelineKind& kind = {}) {
     Pipeline p;
     auto module_info =
         structure<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
-    module_info.codeSize = sizeof(ray_query::ray_query_compute);
-    module_info.pCode = ray_query::ray_query_compute.data();
+    module_info.codeSize = kind.code != nullptr ? kind.code_bytes : sizeof(ray_query::ray_query_compute);
+    module_info.pCode = kind.code != nullptr ? kind.code : ray_query::ray_query_compute.data();
     check(d.CreateShaderModule(d.device, &module_info, nullptr, &p.module), "vkCreateShaderModule");
+
+    // The types the binding of a mutable structure may hold.
+    const VkDescriptorType mutable_types[2] = {
+        VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    const VkMutableDescriptorTypeListEXT mutable_lists[2] = {{2, mutable_types}, {0, nullptr}};
+    auto mutable_info = structure<VkMutableDescriptorTypeCreateInfoEXT>(
+        VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT);
+    mutable_info.mutableDescriptorTypeListCount = 2;
+    mutable_info.pMutableDescriptorTypeLists = mutable_lists;
+    const VkDescriptorBindingFlags binding_flags[2] = {
+        VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT, 0};
+    auto binding_flags_info = structure<VkDescriptorSetLayoutBindingFlagsCreateInfo>(
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
+    binding_flags_info.bindingCount = 2;
+    binding_flags_info.pBindingFlags = binding_flags;
+    if (kind.mutable_structure)
+        binding_flags_info.pNext = &mutable_info;
 
     VkDescriptorSetLayoutBinding bindings[2]{};
     bindings[0].binding = 0;
-    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    bindings[0].descriptorType = kind.mutable_structure
+        ? VK_DESCRIPTOR_TYPE_MUTABLE_EXT
+        : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     bindings[0].descriptorCount = 1;
     bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     bindings[1].binding = 1;
@@ -93,8 +137,14 @@ inline Pipeline make_pipeline(Device& d, bool push_descriptors = false) {
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
     set_info.bindingCount = 2;
     set_info.pBindings = bindings;
+    if (kind.update_after_bind) {
+        set_info.pNext = &binding_flags_info;
+        set_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    } else if (kind.mutable_structure) {
+        set_info.pNext = &mutable_info;
+    }
     if (push_descriptors)
-        set_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        set_info.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     check(d.CreateDescriptorSetLayout(d.device, &set_info, nullptr, &p.set_layout),
         "vkCreateDescriptorSetLayout");
 
@@ -116,16 +166,26 @@ inline Pipeline make_pipeline(Device& d, bool push_descriptors = false) {
     pipeline_info.stage.module = p.module;
     pipeline_info.stage.pName = "main";
     pipeline_info.layout = p.layout;
-    check(
-        d.CreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &p.pipeline),
-        "vkCreateComputePipelines");
+    p.result =
+        d.CreateComputePipelines(d.device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &p.pipeline);
+    if (!kind.may_fail)
+        check(p.result, "vkCreateComputePipelines");
+    if (p.result != VK_SUCCESS)
+        p.pipeline = VK_NULL_HANDLE;
 
-    if (push_descriptors)
+    if (push_descriptors || p.result != VK_SUCCESS)
         return p;
-    VkDescriptorPoolSize sizes[2] = {
-        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+    VkDescriptorPoolSize sizes[2] = {{kind.mutable_structure
+                                             ? VK_DESCRIPTOR_TYPE_MUTABLE_EXT
+                                             : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                                         1},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
     auto pool_info =
         structure<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    if (kind.mutable_structure)
+        pool_info.pNext = &mutable_info;
+    if (kind.update_after_bind)
+        pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     pool_info.maxSets = 1;
     pool_info.poolSizeCount = 2;
     pool_info.pPoolSizes = sizes;
@@ -142,18 +202,22 @@ inline Pipeline make_pipeline(Device& d, bool push_descriptors = false) {
 inline void destroy_pipeline(Device& d, Pipeline& p) {
     if (p.pool != VK_NULL_HANDLE)
         d.DestroyDescriptorPool(d.device, p.pool, nullptr);
-    d.DestroyPipeline(d.device, p.pipeline, nullptr);
+    if (p.pipeline != VK_NULL_HANDLE)
+        d.DestroyPipeline(d.device, p.pipeline, nullptr);
     d.DestroyPipelineLayout(d.device, p.layout, nullptr);
     d.DestroyDescriptorSetLayout(d.device, p.set_layout, nullptr);
     d.DestroyShaderModule(d.device, p.module, nullptr);
     p = {};
 }
 
-inline void bind_scene(Device& d, const Pipeline& p, const As& top, const Buffer& hits) {
+// Writes the structure `top`, which may be VK_NULL_HANDLE where the device
+// takes a descriptor that names nothing, and the buffer of the records.
+inline void bind_structure(
+    Device& d, const Pipeline& p, VkAccelerationStructureKHR top, const Buffer& hits) {
     auto as_write = structure<VkWriteDescriptorSetAccelerationStructureKHR>(
         VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR);
     as_write.accelerationStructureCount = 1;
-    as_write.pAccelerationStructures = &top.handle;
+    as_write.pAccelerationStructures = &top;
     VkDescriptorBufferInfo buffer_info{hits.buffer, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet writes[2]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -169,6 +233,10 @@ inline void bind_scene(Device& d, const Pipeline& p, const As& top, const Buffer
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[1].pBufferInfo = &buffer_info;
     d.UpdateDescriptorSets(d.device, 2, writes, 0, nullptr);
+}
+
+inline void bind_scene(Device& d, const Pipeline& p, const As& top, const Buffer& hits) {
+    bind_structure(d, p, top.handle, hits);
 }
 
 // The two descriptors of the scene as a descriptor update template reads them.

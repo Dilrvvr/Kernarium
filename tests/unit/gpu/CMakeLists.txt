@@ -382,6 +382,31 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         COMMAND uml_gpu_kosmickrisp_ray_query_tests off
         LABELS gpu vulkan
     )
+    # Ray queries in the shapes the grid test does not reach: descriptors that
+    # name no structure or sit in a binding of a mutable type, structures
+    # written after a command buffer is recorded, queries that functions take
+    # and pass on, a shader of more queries than the driver makes room for,
+    # and queries in the vertex and fragment stages, in discarded and helper
+    # invocations too. Without the switch the bindings that may hold a
+    # structure are written and cost nothing.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-query-stages
+        uml_gpu_kosmickrisp_ray_query_stages_tests
+        kosmickrisp_ray_query_stages_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-query-stages PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(
+        TEST gpu-kosmickrisp-ray-query-stages
+        APPEND
+        PROPERTY ENVIRONMENT MallocScribble=1
+    )
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-stages-off
+        COMMAND uml_gpu_kosmickrisp_ray_query_stages_tests off
+        LABELS gpu vulkan
+    )
     # What ray tracing does when it is used in an order nobody planned or with
     # numbers nobody checked: a table of structures that is replaced while
     # work that reads it runs, a structure that outlives its buffer, calls with
@@ -605,6 +630,19 @@ if(TARGET uml_gpu_service)
         LABELS gpu vulkan
         TIMEOUT 300
     )
+    # The commands of structures that send no info are refused by the decoder.
+    uml_add_unit_test(NAME gpu-venus-required-handles-structure-info
+        COMMAND uml_gpu_venus_required_handles_tests --only
+            acceleration-structure-commands-with-no-info
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-required-handles-structure-info
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-required-handles-structure-info PROPERTIES SKIP_RETURN_CODE 77)
     set_property(
         TEST gpu-venus-required-handles-ray-tracing
         APPEND

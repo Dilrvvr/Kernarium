@@ -15,6 +15,9 @@
 // "off" is the same device without the switch: it must not advertise ray
 // queries.
 //
+// A second argument names one scenario to run alone: touching_boxes,
+// extreme_boxes, box_strides or aabb_opaque.
+//
 // The process exits with 77 when the GPU has no ray tracing hardware.
 
 #include "kosmickrisp_ray_query_pipeline.hpp"
@@ -23,6 +26,7 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <limits>
 
 namespace {
 
@@ -393,6 +397,205 @@ void check_touching_boxes(Device& d) {
     destroy_buffer(d, data);
 }
 
+// ---- Boxes at the ends of the float range, and boxes any stride apart -------------
+
+// A bottom-level structure of boxes read from `data` at `stride`, one instance
+// of it, and the grid of rays at half steps (the first row at `first_y`)
+// through it. Returns what each thread wrote.
+std::vector<Hit> trace_boxes(Device& d, const void* data, size_t size, VkDeviceSize stride,
+    uint32_t count, float first_y = -0.25f) {
+    constexpr VkBufferUsageFlags input =
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    Buffer buffer = make_host_buffer(d, data, size, input);
+    Geometry bottom;
+    bottom.add(aabbs(buffer.address, stride), range(count));
+    As bottom_as = build_as(d, bottom);
+    Buffer instance_buffer =
+        make_buffer(d, sizeof(VkAccelerationStructureInstanceKHR), input, Placement::Host);
+    const Instance list[1] = {{translation(0), 7, 0xff, 0, 0, bottom_as.address}};
+    write_instances(instance_buffer, list);
+    As top_as = build_as(d, tlas_geometry(instance_buffer.address, 1, 0));
+    Buffer hits = make_buffer(
+        d, kWidth * kHeight * sizeof(Hit), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Placement::Host);
+    Pipeline pipeline = make_pipeline(d);
+    bind_scene(d, pipeline, top_as, hits);
+
+    Push push{};
+    push.min_x = -0.25f;
+    push.min_y = first_y;
+    push.step_x = push.step_y = 0.5f;
+    push.cull_mask = 0xff;
+    push.mode = kTake;
+    push.tmax = 100.0f;
+    auto result = trace(d, pipeline, hits, push);
+
+    destroy_pipeline(d, pipeline);
+    destroy_buffer(d, hits);
+    destroy_as(d, top_as);
+    destroy_buffer(d, instance_buffer);
+    destroy_as(d, bottom_as);
+    destroy_buffer(d, buffer);
+    return result;
+}
+
+// Whether the closed box meets the ray along +z from z = -1 at (x, y), for a
+// ray that reaches z = 99: a box that is inactive, with a NaN or a minimum
+// above its maximum, meets none.
+bool meets(const float (&box)[6], float x, float y) {
+    for (const float value : box) {
+        if (std::isnan(value))
+            return false;
+    }
+    if (box[0] > box[3] || box[1] > box[4] || box[2] > box[5])
+        return false;
+    return x >= box[0] && x <= box[3] && y >= box[1] && y <= box[4] && box[5] >= -1.0f &&
+        box[2] <= 99.0f;
+}
+
+// Compares each thread's candidates with the boxes the data holds `stride`
+// apart, read as Vulkan reads them.
+void check_candidates(const std::vector<Hit>& result, const unsigned char* data, size_t stride,
+    uint32_t count, float first_y, const std::string& what) {
+    for (uint32_t row = 0; row < kHeight; ++row) {
+        for (uint32_t column = 0; column < kWidth; ++column) {
+            const float x = 0.5f * static_cast<float>(column);
+            const float y = first_y + 0.25f + 0.5f * static_cast<float>(row);
+            uint32_t expected = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                float box[6];
+                std::memcpy(box, data + stride * i, sizeof box);
+                expected += meets(box, x, y) ? 1u : 0u;
+            }
+            const Hit& hit = result[row * kWidth + column];
+            require(hit.candidates == expected,
+                what + ": " + where(column, row, "ray") + " has " + std::to_string(hit.candidates) +
+                    " candidates, not " + std::to_string(expected));
+            require(hit.type == 0, what + ": boxes commit nothing");
+        }
+    }
+}
+
+// A box with a bound at the end of the float range is made larger without
+// the bound overflowing, which Metal traces unreliably, and without a box that
+// is long in one axis growing in the others.
+void check_extreme_boxes(Device& d) {
+    constexpr float kMax = std::numeric_limits<float>::max();
+    struct Case {
+        const char* what;
+        float bounds[6];
+        float first_y;
+    };
+    const Case cases[] = {
+        {"a box as wide as the float range", {-kMax, 0.0f, 0.0f, kMax, 1.0f, 1.0f}, -0.25f},
+        {"a box as large as the float range in x and y",
+            {-kMax, -kMax, 0.0f, kMax, kMax, 1.0f}, -0.25f},
+        {"a box as large as the float range in every axis",
+            {-kMax, -kMax, -kMax, kMax, kMax, kMax}, -0.25f},
+        {"a box a million long and a thousandth wide, missed",
+            {0.0f, 0.0f, 0.0f, 1.0e6f, 1.0e-3f, 1.0f}, -0.25f},
+        {"a box a million long and a thousandth wide, met",
+            {0.0f, 0.0f, 0.0f, 1.0e6f, 1.0e-3f, 1.0f}, -0.2495f},
+    };
+    for (const Case& c : cases) {
+        const auto result = trace_boxes(d, c.bounds, sizeof c.bounds, 24, 1, c.first_y);
+        check_candidates(
+            result, reinterpret_cast<const unsigned char*>(c.bounds), 24, 1, c.first_y, c.what);
+    }
+}
+
+// Vulkan reads the boxes of a geometry `stride` bytes apart, which may be
+// any multiple of 8: 0 reads one box for every primitive, and less than 24
+// reads boxes that overlap.
+void check_box_strides(Device& d) {
+    const float data[24] = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7};
+    for (const size_t stride : {0, 8, 16, 24}) {
+        const auto result = trace_boxes(d, data, sizeof data, stride, 3);
+        check_candidates(result, reinterpret_cast<const unsigned char*>(data), stride, 3, -0.25f,
+            "boxes " + std::to_string(stride) + " bytes apart");
+    }
+}
+
+// A box that is a candidate is told whether it is opaque: what its geometry
+// says, unless the instance forces the answer, and unless the ray's own flags
+// do over both.
+bool box_is_opaque(uint32_t ray_flags, uint32_t instance_flags, bool geometry_opaque) {
+    if ((ray_flags & kOpaque) != 0)
+        return true;
+    if ((ray_flags & kNoOpaque) != 0)
+        return false;
+    if ((instance_flags & VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) != 0)
+        return true;
+    if ((instance_flags & VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR) != 0)
+        return false;
+    return geometry_opaque;
+}
+
+// Four boxes side by side, alternately opaque and not, in three instances
+// that leave that to the geometry, force it opaque and force it not.
+void check_aabb_opaque(Device& d) {
+    constexpr VkBufferUsageFlags input =
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    const float boxes[4][6] = {{0, 0, 0, 1, 1, 1}, {1, 0, 0, 2, 1, 1}, {2, 0, 0, 3, 1, 1},
+        {3, 0, 0, 4, 1, 1}};
+    Buffer data = make_host_buffer(d, boxes, sizeof boxes, input);
+    Geometry bottom;
+    for (uint32_t g = 0; g < 4; ++g) {
+        auto geometry = aabbs(data.address + g * 24, 24);
+        geometry.flags = (g & 1) != 0 ? 0 : VK_GEOMETRY_OPAQUE_BIT_KHR;
+        bottom.add(geometry, range(1));
+    }
+    As bottom_as = build_as(d, bottom);
+
+    constexpr uint32_t instance_flags[3] = {0, VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR,
+        VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR};
+    Buffer instance_buffer =
+        make_buffer(d, 3 * sizeof(VkAccelerationStructureInstanceKHR), input, Placement::Host);
+    const Instance list[3] = {
+        {translation(0, 0), 0, 0xff, 0, instance_flags[0], bottom_as.address},
+        {translation(0, 2), 1, 0xff, 0, instance_flags[1], bottom_as.address},
+        {translation(0, 4), 2, 0xff, 0, instance_flags[2], bottom_as.address}};
+    write_instances(instance_buffer, list);
+    As top_as = build_as(d, tlas_geometry(instance_buffer.address, 3, 0));
+
+    Buffer hits = make_buffer(
+        d, kWidth * kHeight * sizeof(Hit), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Placement::Host);
+    Pipeline pipeline = make_pipeline(d);
+    bind_scene(d, pipeline, top_as, hits);
+
+    for (const uint32_t ray_flags : {0u, kOpaque, kNoOpaque}) {
+        Push push{};
+        push.min_x = -0.25f;
+        push.min_y = 0.0f;
+        push.step_x = 0.5f;
+        push.step_y = 1.0f;
+        push.cull_mask = 0xff;
+        push.mode = kTake;
+        push.tmax = 100.0f;
+        push.ray_flags = ray_flags;
+        const auto result = trace(d, pipeline, hits, push);
+        for (uint32_t instance = 0; instance < 3; ++instance) {
+            for (uint32_t box = 0; box < 4; ++box) {
+                const Hit& hit = result[2 * instance * kWidth + 2 * box + 1];
+                const std::string label = "ray flags " + std::to_string(ray_flags) +
+                    ", instance " + std::to_string(instance) + ", box " + std::to_string(box);
+                require(hit.candidates == 1 && hit.candidate_type == 1 &&
+                        hit.candidate_custom == static_cast<int32_t>(instance),
+                    label + " finds the box");
+                const bool expected = box_is_opaque(ray_flags, instance_flags[instance], box % 2 == 0);
+                require(hit.candidate_opaque == (expected ? 1u : 0u),
+                    label + " is told the box is " + (expected ? "opaque" : "not opaque"));
+            }
+        }
+    }
+
+    destroy_pipeline(d, pipeline);
+    destroy_buffer(d, hits);
+    destroy_as(d, top_as);
+    destroy_buffer(d, instance_buffer);
+    destroy_as(d, bottom_as);
+    destroy_buffer(d, data);
+}
+
 // ---- The scenarios ------------------------------------------------------------
 
 void check_off(Device& d) {
@@ -409,7 +612,7 @@ void check_off(Device& d) {
     require(ray_query.rayQuery == VK_FALSE, "the ray query feature is set without the switch");
 }
 
-void check_on(Device& d, const char* picture) {
+void check_on(Device& d, const char* picture, const char* only) {
     const auto available = device_extensions(d);
     require(has_extension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME),
         "the extension is not advertised");
@@ -423,6 +626,23 @@ void check_on(Device& d, const char* picture) {
     require(ray_query.rayQuery == VK_TRUE, "the ray query feature is not set");
 
     open_device(d, true, true);
+
+    // One of the scenarios by itself, to run it alone.
+    if (only != nullptr) {
+        if (std::strcmp(only, "touching_boxes") == 0)
+            check_touching_boxes(d);
+        else if (std::strcmp(only, "extreme_boxes") == 0)
+            check_extreme_boxes(d);
+        else if (std::strcmp(only, "box_strides") == 0)
+            check_box_strides(d);
+        else if (std::strcmp(only, "aabb_opaque") == 0)
+            check_aabb_opaque(d);
+        else
+            uml::testing::fail(std::string("no scenario named ") + only);
+        check(d.DeviceWaitIdle(d.device), "vkDeviceWaitIdle");
+        d.DestroyDevice(d.device, nullptr);
+        return;
+    }
 
     // The quad of two triangles from the acceleration structure test, and the
     // unit box.
@@ -573,6 +793,9 @@ void check_on(Device& d, const char* picture) {
     destroy_buffer(d, index_buffer);
     destroy_buffer(d, vertices);
     check_touching_boxes(d);
+    check_extreme_boxes(d);
+    check_box_strides(d);
+    check_aabb_opaque(d);
 
     check(d.DeviceWaitIdle(d.device), "vkDeviceWaitIdle");
     d.DestroyDevice(d.device, nullptr);
@@ -600,7 +823,7 @@ int main(int argc, char** argv) {
             std::puts("SKIP: this GPU has no ray tracing hardware");
             return kSkip;
         }
-        check_on(d, std::getenv("UML_RAY_QUERY_PICTURE"));
+        check_on(d, std::getenv("UML_RAY_QUERY_PICTURE"), argc > 2 ? argv[2] : nullptr);
         std::puts("PASS on");
     }
     return 0;

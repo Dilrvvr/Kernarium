@@ -98,7 +98,16 @@ constexpr uint32_t kMaxInstanceCount = (1u << 24) - 1u;
     X(CmdBindPipeline) \
     X(CmdBindDescriptorSets) \
     X(CmdPushConstants) \
-    X(CmdDispatch)
+    X(CmdDispatch) \
+    X(CreateGraphicsPipelines) \
+    X(CmdBeginRendering) \
+    X(CmdEndRendering) \
+    X(CmdDraw) \
+    X(CreateSemaphore) \
+    X(DestroySemaphore) \
+    X(SignalSemaphore) \
+    X(GetSemaphoreCounterValue) \
+    X(WaitSemaphores)
 
 struct Device {
     VkInstance instance{};
@@ -117,6 +126,21 @@ struct Device {
     DEVICE_FUNCTIONS(MEMBER)
 #undef MEMBER
     PFN_vkCreateAccelerationStructure2KHR CreateAccelerationStructure2KHR{};
+};
+
+// What a device is asked for beyond the ray tracing extensions.
+struct DeviceExtras {
+    // VK_EXT_mutable_descriptor_type, which layouts of mutable bindings need.
+    bool mutable_descriptors = false;
+    // Timeline semaphores, which a submission can wait on until the host
+    // signals them.
+    bool timeline_semaphores = false;
+    // Dynamic rendering and the stores a vertex and a fragment shader make.
+    bool graphics = false;
+    // Descriptors that name nothing (VK_EXT_robustness2).
+    bool null_descriptors = false;
+    // Structures in descriptors that are written after the set is bound.
+    bool update_after_bind = false;
 };
 
 struct Buffer {
@@ -170,7 +194,8 @@ inline Device open_instance() {
     return d;
 }
 
-inline void open_device(Device& d, bool ray_tracing, bool ray_query = false) {
+inline void open_device(
+    Device& d, bool ray_tracing, bool ray_query = false, const DeviceExtras& extras = {}) {
     auto properties = instance_function<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
         d.instance, "vkGetPhysicalDeviceQueueFamilyProperties");
     uint32_t family_count = 0;
@@ -198,18 +223,42 @@ inline void open_device(Device& d, bool ray_tracing, bool ray_query = false) {
             extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
     }
 
+    if (extras.mutable_descriptors)
+        extensions.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+    if (extras.null_descriptors)
+        extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+
     auto vulkan12 = structure<VkPhysicalDeviceVulkan12Features>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
     vulkan12.bufferDeviceAddress = VK_TRUE;
+    vulkan12.timelineSemaphore = extras.timeline_semaphores ? VK_TRUE : VK_FALSE;
     auto vulkan13 = structure<VkPhysicalDeviceVulkan13Features>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
     vulkan13.synchronization2 = VK_TRUE;
+    vulkan13.dynamicRendering = extras.graphics ? VK_TRUE : VK_FALSE;
     vulkan12.pNext = &vulkan13;
+    auto mutable_features = structure<VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT);
+    mutable_features.mutableDescriptorType = VK_TRUE;
+    if (extras.mutable_descriptors)
+        vulkan13.pNext = &mutable_features;
     auto as_features = structure<VkPhysicalDeviceAccelerationStructureFeaturesKHR>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR);
     as_features.accelerationStructure = VK_TRUE;
-    if (ray_tracing)
-        vulkan13.pNext = &as_features;
+    as_features.descriptorBindingAccelerationStructureUpdateAfterBind =
+        extras.update_after_bind ? VK_TRUE : VK_FALSE;
+    if (extras.update_after_bind)
+        vulkan12.descriptorIndexing = VK_TRUE;
+    auto robustness = structure<VkPhysicalDeviceRobustness2FeaturesEXT>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT);
+    robustness.nullDescriptor = VK_TRUE;
+    if (ray_tracing) {
+        as_features.pNext = nullptr;
+        if (extras.mutable_descriptors)
+            mutable_features.pNext = &as_features;
+        else
+            vulkan13.pNext = &as_features;
+    }
     auto address_commands = structure<VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR);
     address_commands.deviceAddressCommands = VK_TRUE;
@@ -223,6 +272,11 @@ inline void open_device(Device& d, bool ray_tracing, bool ray_query = false) {
         as_features.pNext = &ray_query_features;
     }
 
+    if (extras.null_descriptors) {
+        robustness.pNext = vulkan12.pNext;
+        vulkan12.pNext = &robustness;
+    }
+
     const float priority = 1.0f;
     auto queue_info =
         structure<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
@@ -231,6 +285,11 @@ inline void open_device(Device& d, bool ray_tracing, bool ray_query = false) {
     queue_info.pQueuePriorities = &priority;
     auto device_info = structure<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
     device_info.pNext = &vulkan12;
+    VkPhysicalDeviceFeatures base_features{};
+    base_features.vertexPipelineStoresAndAtomics = VK_TRUE;
+    base_features.fragmentStoresAndAtomics = VK_TRUE;
+    if (extras.graphics)
+        device_info.pEnabledFeatures = &base_features;
     device_info.queueCreateInfoCount = 1;
     device_info.pQueueCreateInfos = &queue_info;
     device_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());

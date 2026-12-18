@@ -56,6 +56,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -770,6 +771,69 @@ Row indirectBuildRow()
     return row;
 }
 
+// A command of acceleration structures that sends no create info, no info or
+// no build info is not dispatched: the decoder ends the context, so no handler
+// reads the missing structure. Each command is sent to a context of its own,
+// which is lost, and one more is served after each.
+Row noStructureInfoRow()
+{
+    struct Command {
+        const char* what;
+        std::function<void(Session&)> fixture;
+        std::function<void(Stream&)> encode;
+    };
+    // The first argument and then the rest of the arguments of a command.
+    const auto sends = [](Cmd command, std::uint64_t first, std::function<void(Stream&)> rest) {
+        return [=](Stream& s) {
+            s.command(command);
+            s.u64(first);
+            rest(s);
+        };
+    };
+    const auto noInfo = [](Stream& s) { s.ptr(false); };
+    const auto create = [](Stream& s) {
+        s.ptr(false);                           // pCreateInfo
+        s.ptr(false);                           // pAllocator
+        s.ptr(true); s.u64(0x2f00);             // pAccelerationStructure
+    };
+    auto commands = std::make_shared<std::vector<Command>>(std::vector<Command> {
+        {"create", nullptr, sends(createAccelerationStructure, deviceId, create)},
+        {"create-2", nullptr, sends(createAccelerationStructure2, deviceId, create)},
+        {"device address", nullptr,
+            sends(getAccelerationStructureDeviceAddress, deviceId, noInfo)},
+        {"compatibility", nullptr,
+            sends(getDeviceAccelerationStructureCompatibility, deviceId,
+                [](Stream& s) { s.ptr(false); s.ptr(false); })},
+        {"build sizes", nullptr,
+            sends(getAccelerationStructureBuildSizes, deviceId, [](Stream& s) {
+                s.u32(VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR);
+                s.ptr(false);                   // pBuildInfo
+                s.arraySize(0);                 // pMaxPrimitiveCounts
+                s.ptr(false);                   // pSizeInfo
+            })},
+        {"copy", recordingCommandBuffer(),
+            sends(cmdCopyAccelerationStructure, commandBufferId, noInfo)},
+        {"copy to memory", recordingCommandBuffer(),
+            sends(cmdCopyAccelerationStructureToMemory, commandBufferId, noInfo)},
+        {"copy from memory", recordingCommandBuffer(),
+            sends(cmdCopyMemoryToAccelerationStructure, commandBufferId, noInfo)},
+    });
+    Row row {"acceleration-structure-commands-with-no-info", [=](Session&) {
+        for (const Command& command : *commands) {
+            Session lost(2, setupOf(accelerationStructureDevice()), replyResourceId + 1);
+            if (command.fixture)
+                command.fixture(lost);
+            Stream s;
+            command.encode(s);
+            require(!lost.send(s),
+                std::string("a command of structures with no info was served: ") + command.what);
+        }
+        requireFreshContextServed(accelerationStructureDevice());
+    }, false, setupOf(accelerationStructureDevice())};
+    row.skippedIfDeviceRefused = true;
+    return row;
+}
+
 // A command that sends no info, where the registry lets it, is served: the
 // driver ignores it, so the renderer must not read it.
 Row noInfoServedRow(const char* name, Cmd command)
@@ -1202,8 +1266,10 @@ const std::vector<Row>& rows()
         std::vector<Row> table = declaredRows();
         // The device with acceleration structures exists where the host is
         // asked for ray tracing; its test names this row alone.
-        if (rayTracingAsked())
+        if (rayTracingAsked()) {
             table.push_back(indirectBuildRow());
+            table.push_back(noStructureInfoRow());
+        }
         for (Row& row : table) {
             row.run = [run = std::move(row.run)](Session& session) {
                 learnMemoryType(session);

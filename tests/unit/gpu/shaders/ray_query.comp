@@ -27,6 +27,10 @@ struct Hit {
     float candidate_t;
     int candidate_custom;
     uint other_type;
+    uint candidate_opaque;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
     vec4 world_origin;
     vec4 world_direction;
     vec4 object_origin;
@@ -83,6 +87,10 @@ void main()
     hit.candidate_type = 0xFFFFu;
     hit.candidate_t = 0.0;
     hit.candidate_custom = -1;
+    hit.candidate_opaque = 2u;
+    hit.reserved0 = 0u;
+    hit.reserved1 = 0u;
+    hit.reserved2 = 0u;
     while (rayQueryProceedEXT(queries[first])) {
         const uint kind = rayQueryGetIntersectionTypeEXT(queries[first], false);
         if (hit.candidates == 0u) {
@@ -90,6 +98,9 @@ void main()
             hit.candidate_custom = rayQueryGetIntersectionInstanceCustomIndexEXT(queries[first], false);
             if (kind == gl_RayQueryCandidateIntersectionTriangleEXT)
                 hit.candidate_t = rayQueryGetIntersectionTEXT(queries[first], false);
+            else
+                hit.candidate_opaque =
+                    rayQueryGetIntersectionCandidateAABBOpaqueEXT(queries[first]) ? 1u : 0u;
         }
         ++hit.candidates;
         if (push.mode == 2u) {

@@ -77,7 +77,11 @@ enum Cmd : std::uint32_t {
     copyImageToMemory = 297, copyMemoryToImage = 298,
     cmdCopyMemoryToImage = 356, cmdCopyImageToMemory = 357,
     cmdCopyQueryPoolResultsToMemory = 360,
-    cmdBuildAccelerationStructuresIndirect = 307,
+    createAccelerationStructure = 304, cmdBuildAccelerationStructuresIndirect = 307,
+    cmdCopyAccelerationStructure = 313, cmdCopyAccelerationStructureToMemory = 314,
+    cmdCopyMemoryToAccelerationStructure = 315, getAccelerationStructureDeviceAddress = 316,
+    getDeviceAccelerationStructureCompatibility = 318, getAccelerationStructureBuildSizes = 319,
+    createAccelerationStructure2 = 370,
     createPipelineBinaries = 371, destroyPipelineBinary = 372, getPipelineKey = 373,
     getPipelineBinaryData = 374, releaseCapturedPipelineData = 375,
 };
