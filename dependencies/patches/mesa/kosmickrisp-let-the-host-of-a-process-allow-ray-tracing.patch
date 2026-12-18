@@ -41,7 +41,7 @@ index 6cdca4e89089dc4576be0479a70a1b495da51752..44b2ae4e15ee0ba15547ea2374bd6d91
  }
  #endif
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 5f050dee127bd09020741ed5d303718edf5e8a94..4539ff548c57ab4ce8dea9200ad8e5f911f850f3 100644
+index afb9389319b202c62b79f33c455f6325fde7abc7..916ea1df4c963ddced8ba6da0ec46e85864d2f1e 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -10,6 +10,7 @@

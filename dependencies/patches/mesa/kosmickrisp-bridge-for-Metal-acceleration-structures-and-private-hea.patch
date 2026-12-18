@@ -9,8 +9,8 @@ placement heaps and traces against them from compute. The bridge gains
 what the Vulkan layer needs for that, and nothing that runs unless it
 is called:
 
-  - whether the device supports ray tracing, and whether a heap is
-    private;
+  - whether the device supports ray tracing and function pointers, and
+    whether a heap is private;
   - heap buffer and texture size queries for the options a private
     heap is made with, the existing functions keeping their options;
   - descriptors for triangle, box and instance builds, the size
@@ -30,8 +30,8 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../bridge/mtl_acceleration_structure.h       | 122 +++++++
  .../bridge/mtl_acceleration_structure.m       | 326 ++++++++++++++++++
  src/kosmickrisp/bridge/mtl_bridge.h           |   1 +
- src/kosmickrisp/bridge/mtl_device.h           |  11 +
- src/kosmickrisp/bridge/mtl_device.m           |  48 ++-
+ src/kosmickrisp/bridge/mtl_device.h           |  14 +
+ src/kosmickrisp/bridge/mtl_device.m           |  57 ++-
  src/kosmickrisp/bridge/mtl_heap.h             |   2 +
  src/kosmickrisp/bridge/mtl_heap.m             |  16 +-
  src/kosmickrisp/bridge/mtl_types.h            |   2 +
@@ -39,7 +39,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/bridge/stubs/mtl_device.c     |  20 ++
  src/kosmickrisp/bridge/stubs/mtl_heap.c       |   6 +
  src/kosmickrisp/vulkan/kk_private.h           |   7 +
- 13 files changed, 654 insertions(+), 10 deletions(-)
+ 13 files changed, 666 insertions(+), 10 deletions(-)
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.h
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.m
  create mode 100644 src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
@@ -537,20 +537,23 @@ index 2e5f83e2d636cf5bd6f9a2cc8089426aef9ad3ef..657347c2e7fdb3aa486ec087efac716c
  #include "mtl_buffer.h"
  #include "mtl_command_buffer.h"
 diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
-index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..0c236477fa0240d3ffda51d9b5c0ad7c6d9e18f3 100644
+index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..60836dba4db8e030cd4b97e177c3a36bb9c0886d 100644
 --- a/src/kosmickrisp/bridge/mtl_device.h
 +++ b/src/kosmickrisp/bridge/mtl_device.h
-@@ -42,6 +42,9 @@ bool mtl_device_supports_bc_texture_compression(mtl_device *dev);
+@@ -42,6 +42,12 @@ bool mtl_device_supports_bc_texture_compression(mtl_device *dev);
  /* Whether the device filters 32-bit float textures. An Apple GPU on iOS
   * samples them but ignores the filter. */
  bool mtl_device_supports_32bit_float_filtering(mtl_device *dev);
 +/* Whether the device builds acceleration structures and traces rays against
 + * them in compute and in render passes. */
 +bool mtl_device_supports_raytracing(mtl_device *dev);
++/* Whether compute and render pipelines of the device may call through
++ * function pointers, which pipelines of ray tracing shaders do. */
++bool mtl_device_supports_function_pointers(mtl_device *dev);
  struct mtl_size mtl_device_max_threads_per_threadgroup(mtl_device *dev);
  uint32_t mtl_device_max_threadgroup_memory_length(mtl_device *dev);
  uint64_t mtl_device_max_buffer_length(mtl_device *dev);
-@@ -62,6 +65,11 @@ mtl_counter_heap *mtl_new_timestamp_counter_heap(mtl_device *dev,
+@@ -62,6 +68,11 @@ mtl_counter_heap *mtl_new_timestamp_counter_heap(mtl_device *dev,
  void mtl_heap_buffer_size_and_align_with_length(mtl_device *device,
                                                  uint64_t *size_B,
                                                  uint64_t *align_B);
@@ -562,7 +565,7 @@ index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..0c236477fa0240d3ffda51d9b5c0ad7c
  uint64_t mtl_minimum_linear_texture_alignment_for_pixel_format(
     mtl_device *device, enum mtl_pixel_format format);
  uint64_t mtl_minimum_texture_buffer_alignment_for_pixel_format(
-@@ -69,6 +77,9 @@ uint64_t mtl_minimum_texture_buffer_alignment_for_pixel_format(
+@@ -69,6 +80,9 @@ uint64_t mtl_minimum_texture_buffer_alignment_for_pixel_format(
  void mtl_heap_texture_size_and_align_with_descriptor(
     mtl_device *device, struct kk_image_layout *layout, uint64_t *size_B,
     uint64_t *align_B);
@@ -573,10 +576,10 @@ index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..0c236477fa0240d3ffda51d9b5c0ad7c
  uint32_t mtl_sparse_tile_size_in_bytes(mtl_device *device);
  struct mtl_size mtl_sparse_tile_size(mtl_device *device,
 diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
-index a3680c86f840352b44824b37c76684254661407f..187df2e9fc9bd4bf92a31448eebfd183c1fd0076 100644
+index a3680c86f840352b44824b37c76684254661407f..4eb6d3e65e383a209d805c7462709faac768508e 100644
 --- a/src/kosmickrisp/bridge/mtl_device.m
 +++ b/src/kosmickrisp/bridge/mtl_device.m
-@@ -162,6 +162,18 @@
+@@ -162,6 +162,27 @@
     }
  }
  
@@ -592,10 +595,19 @@ index a3680c86f840352b44824b37c76684254661407f..187df2e9fc9bd4bf92a31448eebfd183
 +   }
 +}
 +
++bool
++mtl_device_supports_function_pointers(mtl_device *dev)
++{
++   @autoreleasepool {
++      id<MTLDevice> device = (id<MTLDevice>)dev;
++      return [device supportsFunctionPointers];
++   }
++}
++
  struct mtl_size
  mtl_device_max_threads_per_threadgroup(mtl_device *dev)
  {
-@@ -267,19 +279,28 @@
+@@ -267,19 +288,28 @@
  }
  
  /* Resource queries */
@@ -628,7 +640,7 @@ index a3680c86f840352b44824b37c76684254661407f..187df2e9fc9bd4bf92a31448eebfd183
  /* TODO_KOSMICKRISP Remove */
  static MTLTextureDescriptor *
  mtl_new_texture_descriptor(const struct kk_image_layout *layout)
-@@ -323,15 +344,14 @@
+@@ -323,15 +353,14 @@
  }
  
  void
@@ -648,7 +660,7 @@ index a3680c86f840352b44824b37c76684254661407f..187df2e9fc9bd4bf92a31448eebfd183
  
        MTLSizeAndAlign size_align = [dev heapTextureSizeAndAlignWithDescriptor:descriptor];
        if (size_B)
-@@ -341,6 +361,16 @@
+@@ -341,6 +370,16 @@
     }
  }
  

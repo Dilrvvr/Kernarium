@@ -202,24 +202,28 @@ shrinks advertised heaps and budgets to its headroom.
   first. It lives in the guest's
   own buffer memory at the buffer's address, so it costs nothing beyond that
   buffer and the padding below; one bound to host-visible memory gets a private
-  heap of its own, which the pool counts. Metal places a structure at the
+  heap of its own, which the pool counts and which stays resident until the
+  last submission that uses the structure has finished. Metal places a structure at the
   alignment the device reports for heaps, which the driver reads from the
   device (1 KiB on some GPUs, 16 KiB on others) and Vulkan's 256 bytes does not
   cover, so the size the driver reports for a structure carries
   that alignment less 256 bytes as padding. A device that makes its first
   structure also holds, counted by the pool, a 4 KiB control block, an address
-  table of 16 KiB that grows as structures are made, and an empty top-level
+  table of 128 KiB (8192 slots) that grows as structures are made, and an empty top-level
   structure, and the first command that needs one, such as a top-level
   build or a build over boxes, compiles four small Metal programs. The first descriptor set layout with an acceleration-structure
-  binding makes the same table and control block. A guest that makes no
-  structure and binds none, and a device with the gate closed, hold none of
-  it. Build scratch is the guest's memory, and a top-level structure's scratch
+  binding, or a mutable binding that may hold one, makes the same table and
+  control block. A guest that makes no structure and binds none, and a device
+  with the gate closed or a GPU without ray tracing, hold none of it and
+  create every descriptor set layout as without the extension. Build scratch is the guest's memory, and a top-level structure's scratch
   also holds its converted instances (72 bytes each), as a bottom-level
   structure's holds its boxes (24 bytes each), in updates as well as builds.
 - **Boxes:** Metal tests a ray against a box as one with open faces, where a
   Vulkan box is closed, so a build copies each box to its scratch a little
-  larger (by a few parts in a million of its largest coordinate) and Metal
-  builds from the copy. A ray that only touches a face, an edge or a corner is
+  larger (on each axis, by a few parts in a million of that axis's largest
+  coordinate, up to 1e38, since Metal finds nothing in a box with a bound near
+  2^127) and Metal builds from the copy. A box stride of 0, 8 or 16 bytes is
+  valid, as is any multiple of 8. A ray that only touches a face, an edge or a corner is
   a candidate, and so may be one that passes just outside; the shader decides
   what hits. A box Vulkan takes as inactive stays inactive, and a box with an
   infinite bound is passed on as given, which Metal does not trace reliably.

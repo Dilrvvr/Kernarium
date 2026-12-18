@@ -27,11 +27,13 @@ tracing, and a device without it uploads the table without the field.
 
 A binding of a mutable type that may hold a structure makes the table as
 well, and so does any shader that holds a ray query, whichever
-descriptors it reads the structure's address from. Before a shader is
-compiled its queries that nothing reads are dropped and those that are
-not live together share one, unless it copies a query, which those
-passes do not see as a use; a function with more than 64 queries, or
-with a copy that is not translated, is refused.
+descriptors it reads the structure's address from; a device or a process
+without ray tracing keeps every layout as it is and makes nothing.
+Before a shader is compiled its queries that nothing reads are dropped
+and those that are not live together share one, unless it copies a
+query, which those passes do not see as a use; a function with more than
+64 queries, or with a copy that is not translated, is refused, and the
+shader's input is released.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
@@ -40,21 +42,21 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  21 ++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  15 +++
  src/kosmickrisp/vulkan/kk_descriptor_set.c    |  56 ++++++++
- .../vulkan/kk_descriptor_set_layout.c         |  47 ++++++-
+ .../vulkan/kk_descriptor_set_layout.c         |  70 +++++++++-
  .../vulkan/kk_nir_lower_descriptors.c         |  14 +-
- .../vulkan/kk_nir_lower_ray_query.c           | 121 ++++++++++++++++++
+ .../vulkan/kk_nir_lower_ray_query.c           | 123 ++++++++++++++++++
  src/kosmickrisp/vulkan/kk_physical_device.c   |  30 +++--
- src/kosmickrisp/vulkan/kk_physical_device.h   |  16 ++-
+ src/kosmickrisp/vulkan/kk_physical_device.h   |  24 +++-
  src/kosmickrisp/vulkan/kk_rt_state.c          |   1 -
  src/kosmickrisp/vulkan/kk_rt_state.h          |   5 +
- src/kosmickrisp/vulkan/kk_shader.c            |  79 ++++++++++++
+ src/kosmickrisp/vulkan/kk_shader.c            |  84 ++++++++++++
  src/kosmickrisp/vulkan/kk_shader.h            |   4 +
  src/kosmickrisp/vulkan/meson.build            |   1 +
- 15 files changed, 392 insertions(+), 26 deletions(-)
+ 15 files changed, 430 insertions(+), 26 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index 395f96b609c7dc8d7245b42911439a65e8fc8c87..e44a12ced7c7084d833ab62e4b4d8fdaf049542f 100644
+index 683310ea9986cfbfaccb4719b7bda5242d9a384f..81375e10ad2ce64c3a40c2d45320478f8b079b58 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
 @@ -29,7 +29,7 @@ kk_get_buffer_alignment(const struct kk_physical_device *pdev, uint64_t size,
@@ -84,10 +86,10 @@ index 9b8bd563c6161b229926a08b15920e6a39070eea..67fde1eddb28b269cb471961ee94fad0
     return features;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index f9ca6f325b71bd2d9609c22939046e5b3ca235a5..4bac2bf37fe4e5471ed91c7f21d2dbb7a812761d 100644
+index 73ca856ac4c35670561d017ea9e82fa05bef87a3..723da62a701d5773d8853f5eb64c6797a9ab2545 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -17,6 +17,7 @@
+@@ -18,6 +18,7 @@
  #include "kk_image_view.h"
  #include "kk_physical_device.h"
  #include "kk_queue.h"
@@ -95,7 +97,7 @@ index f9ca6f325b71bd2d9609c22939046e5b3ca235a5..4bac2bf37fe4e5471ed91c7f21d2dbb7
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
  #include "kosmickrisp/bridge/mtl_command_buffer.h"
-@@ -1062,7 +1063,8 @@ static enum mtl_stages
+@@ -1085,7 +1086,8 @@ static enum mtl_stages
  kk_compute_barrier_stages(struct kk_cmd_buffer *cmd)
  {
     enum mtl_stages stages = MTL_STAGE_DISPATCH | MTL_STAGE_BLIT;
@@ -105,7 +107,7 @@ index f9ca6f325b71bd2d9609c22939046e5b3ca235a5..4bac2bf37fe4e5471ed91c7f21d2dbb7
        stages |= MTL_STAGE_ACCELERATION_STRUCTURE;
     return stages;
  }
-@@ -1382,13 +1384,26 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
+@@ -1405,13 +1407,26 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
  {
     struct kk_descriptor_state *desc = kk_get_descriptors_state(cmd, bind_point);
     struct kk_root_descriptor_table *root = &desc->root;
@@ -135,7 +137,7 @@ index f9ca6f325b71bd2d9609c22939046e5b3ca235a5..4bac2bf37fe4e5471ed91c7f21d2dbb7
  
     return root_ptr.gpu;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 6f580d52d66efd67b2ad689425d79d5bcf3b9926..82a57fbf01602d1b0033f229f5bad01d5b54d62d 100644
+index 843e1a379aa2e299578366eb98bc7b481275d58e..9bd5dbe4391280db9707550c94be5f4f9057212c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -24,6 +24,7 @@
@@ -272,7 +274,7 @@ index af8ac77c6aba2fda99c8847d86e10e7b2b2b3006..3769fba5bb4bc04404b9aab4c98ccfb6
           write_desc(set, entry->binding, entry->array_element,
                      data + entry->offset, entry->array_count);
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
-index 8990ea54c71f091c28269a25653e195f3d8d7c57..793865ca9e263ce12e88ce5d2f1454bfacd318f2 100644
+index 8990ea54c71f091c28269a25653e195f3d8d7c57..ecb6e00b716e77dfb99cd294d94603f5792f63c2 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 @@ -11,6 +11,7 @@
@@ -295,7 +297,7 @@ index 8990ea54c71f091c28269a25653e195f3d8d7c57..793865ca9e263ce12e88ce5d2f1454bf
     case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
     case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
        *stride = *alignment = 0; /* These don't take up buffer space */
-@@ -116,6 +122,30 @@ kk_descriptor_set_layout_destroy(struct vk_device *vk_dev,
+@@ -116,6 +122,49 @@ kk_descriptor_set_layout_destroy(struct vk_device *vk_dev,
     vk_object_free(&dev->vk, NULL, layout);
  }
  
@@ -323,10 +325,29 @@ index 8990ea54c71f091c28269a25653e195f3d8d7c57..793865ca9e263ce12e88ce5d2f1454bf
 +   return false;
 +}
 +
++/* The lists of types a mutable binding may hold are the application's, or a
++ * guest's, to name: an array that is not there, with entries counted, is not
++ * one this driver reads. */
++static bool
++kk_mutable_lists_valid(const VkMutableDescriptorTypeCreateInfoEXT *info)
++{
++   if (info == NULL || info->mutableDescriptorTypeListCount == 0u)
++      return true;
++   if (info->pMutableDescriptorTypeLists == NULL)
++      return false;
++   for (uint32_t i = 0; i < info->mutableDescriptorTypeListCount; i++) {
++      const VkMutableDescriptorTypeListEXT *list =
++         &info->pMutableDescriptorTypeLists[i];
++      if (list->descriptorTypeCount != 0u && list->pDescriptorTypes == NULL)
++         return false;
++   }
++   return true;
++}
++
  VKAPI_ATTR VkResult VKAPI_CALL
  kk_CreateDescriptorSetLayout(VkDevice device,
                               const VkDescriptorSetLayoutCreateInfo *pCreateInfo,
-@@ -126,9 +156,18 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+@@ -126,9 +175,20 @@ kk_CreateDescriptorSetLayout(VkDevice device,
  
     uint32_t num_bindings = 0;
     uint32_t immutable_sampler_count = 0;
@@ -334,6 +355,8 @@ index 8990ea54c71f091c28269a25653e195f3d8d7c57..793865ca9e263ce12e88ce5d2f1454bf
 +   const VkMutableDescriptorTypeCreateInfoEXT *mutable_info =
 +      vk_find_struct_const(pCreateInfo->pNext,
 +                           MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT);
++   if (!kk_mutable_lists_valid(mutable_info))
++      return vk_error(dev, VK_ERROR_UNKNOWN);
     for (uint32_t j = 0; j < pCreateInfo->bindingCount; j++) {
        const VkDescriptorSetLayoutBinding *binding = &pCreateInfo->pBindings[j];
        num_bindings = MAX2(num_bindings, binding->binding + 1);
@@ -345,19 +368,21 @@ index 8990ea54c71f091c28269a25653e195f3d8d7c57..793865ca9e263ce12e88ce5d2f1454bf
  
        /* From the Vulkan 1.1.97 spec for VkDescriptorSetLayoutBinding:
         *
-@@ -145,6 +184,11 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+@@ -145,6 +205,13 @@ kk_CreateDescriptorSetLayout(VkDevice device,
           immutable_sampler_count += binding->descriptorCount;
     }
  
 +   /* A shader that reads a structure through a descriptor finds it by the
 +    * table the device keeps, which must exist before the shader runs. */
-+   if (has_acceleration_structure && kk_rt_state_get(dev) == NULL)
++   if (has_acceleration_structure &&
++       kk_physical_device_supports_ray_tracing(kk_device_physical(dev)) &&
++       kk_rt_state_get(dev) == NULL)
 +      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +
     VK_MULTIALLOC(ma);
     VK_MULTIALLOC_DECL(&ma, struct kk_descriptor_set_layout, layout, 1);
     VK_MULTIALLOC_DECL(&ma, struct kk_descriptor_set_binding_layout, bindings,
-@@ -172,9 +216,6 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+@@ -172,9 +239,6 @@ kk_CreateDescriptorSetLayout(VkDevice device,
     const VkDescriptorSetLayoutBindingFlagsCreateInfo *binding_flags_info =
        vk_find_struct_const(pCreateInfo->pNext,
                             DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
@@ -414,10 +439,10 @@ index aff8c4873559c5a369fedbe0f847e5e6955242d1..a71c0b7503ad3579d161b0456d9bdacd
  
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c b/src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..b935f3d7292e8f13f00b15abb4a6256a643b4cc5
+index 0000000000000000000000000000000000000000..0fd5d7690296d4505888665bee84440c64cbb271
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,123 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -480,9 +505,11 @@ index 0000000000000000000000000000000000000000..b935f3d7292e8f13f00b15abb4a6256a
 +         {
 +            nir_def *index = nir_load_reg(b, slot_index);
 +            nir_def *slot = nir_iadd(
-+               b, table, nir_imul_imm(b, nir_u2u64(b, index), 16));
++               b, table, nir_imul_imm(b, nir_u2u64(b, index),
++                                              KK_RT_SLOT_SIZE_B));
 +            nir_def *slot_address =
-+               nir_load_global(b, 1, 64, slot, .align_mul = 16);
++               nir_load_global(b, 1, 64, slot,
++                               .align_mul = KK_RT_SLOT_SIZE_B);
 +
 +            nir_push_if(b, nir_ieq(b, slot_address, address));
 +            {
@@ -540,7 +567,7 @@ index 0000000000000000000000000000000000000000..b935f3d7292e8f13f00b15abb4a6256a
 +                                     NULL);
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 0a33f9def02799ac53c1e61be165ee74e8f2d443..5f050dee127bd09020741ed5d303718edf5e8a94 100644
+index aac3b6809154b56b513bb67361b809b4d68f3e30..afb9389319b202c62b79f33c455f6325fde7abc7 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -51,6 +51,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
@@ -622,17 +649,17 @@ index 0a33f9def02799ac53c1e61be165ee74e8f2d443..5f050dee127bd09020741ed5d303718e
   * process that has not asked for the experimental switch, advertises exactly
   * what it did before. */
  static bool
-@@ -1379,7 +1391,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+@@ -1381,7 +1393,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
     /* Acceleration structures live in private heaps, which have no CPU
      * address, so a device with ray tracing has a device-only type first and
      * the type every other device has second. Both are in the one heap. */
 -   if (pdev->info.ray_tracing) {
-+   if (kk_physical_device_supports_ray_tracing(pdev)) {
++   if (kk_physical_device_has_private_memory_type(pdev)) {
        pdev->private_mem_types |= BITFIELD_BIT(pdev->mem_type_count);
        pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
           .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.h b/src/kosmickrisp/vulkan/kk_physical_device.h
-index 490e6addf78ed2f2502974f213558dd378ffa00f..b51c88a5960c99a1bf7bed0ea55ad99089b4df7f 100644
+index da4e4ae802cd502d5f898d1b17adc4dab21b6876..ba48859fec8333bf92782051c3043e9b1f7e5ce9 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.h
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.h
 @@ -45,9 +45,10 @@ struct kk_device_info {
@@ -647,9 +674,9 @@ index 490e6addf78ed2f2502974f213558dd378ffa00f..b51c88a5960c99a1bf7bed0ea55ad990
 +    * kk_physical_device_supports_ray_tracing(). When set, memory type 0 is
 +    * device-only private storage and type 1 is the shared type. */
     bool ray_tracing;
-    /* Offset alignment Metal asks of an acceleration structure in a heap. */
-    uint32_t as_heap_alignment;
-@@ -105,6 +106,15 @@ kk_min_cbuf_alignment()
+    /* Pipelines of this device may call through function pointers. */
+    bool function_pointers;
+@@ -107,6 +108,23 @@ kk_min_cbuf_alignment()
  VK_DEFINE_HANDLE_CASTS(kk_physical_device, vk.base, VkPhysicalDevice,
                         VK_OBJECT_TYPE_PHYSICAL_DEVICE)
  
@@ -662,23 +689,31 @@ index 490e6addf78ed2f2502974f213558dd378ffa00f..b51c88a5960c99a1bf7bed0ea55ad990
 +   return pdev->info.ray_tracing;
 +}
 +
++/* Whether the device has a memory type with no CPU address in front of the
++ * shared one, which acceleration structures live in. */
++static inline bool
++kk_physical_device_has_private_memory_type(const struct kk_physical_device *pdev)
++{
++   return kk_physical_device_supports_ray_tracing(pdev);
++}
++
  static inline struct kk_instance *
  kk_physical_device_instance(struct kk_physical_device *pdev)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
-index 3b4ac398cee0790efcfff58c892ab4c20d32ee7c..a22f681ccf1818fc7fc3043cfd1fca40d5fd65fc 100644
+index ad782f3054f1c0cc219b2bb4711654e6cce4c55c..894742b2a544c01f337e8f255be3128cd4d0f5ce 100644
 --- a/src/kosmickrisp/vulkan/kk_rt_state.c
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.c
-@@ -50,7 +50,6 @@
+@@ -53,7 +53,6 @@
  #define KK_RT_TABLE_ALIGN_B      4096u
- #define KK_RT_INITIAL_LOG2       10u
+ #define KK_RT_INITIAL_LOG2       13u
  #define KK_RT_TOMBSTONE          UINT64_MAX
 -#define KK_RT_HASH_MULTIPLIER    0x9E3779B97F4A7C15ull
  
  /* A table is replaced when a quarter of its slots are in use, by one that is
   * an eighth in use, and no insertion goes in a table that is fifteen sixteenths
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.h b/src/kosmickrisp/vulkan/kk_rt_state.h
-index 041101d04149acbd6f6c448a5e656e630251aa7b..61cfb855ff3f611b12b8cb2126776ab08e0a7775 100644
+index 4806f332711330d19830e9df1d0419e746380ccf..ba4c185556f9b75bb7c9612a3e6ddce0903a209f 100644
 --- a/src/kosmickrisp/vulkan/kk_rt_state.h
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.h
 @@ -14,6 +14,11 @@ struct kk_bo;
@@ -690,11 +725,11 @@ index 041101d04149acbd6f6c448a5e656e630251aa7b..61cfb855ff3f611b12b8cb2126776ab0
 + * shifted right by eight, times this, and the high bits of the product. */
 +#define KK_RT_HASH_MULTIPLIER 0x9E3779B97F4A7C15ull
 +
- /* The programs the commands of a ray tracing device run on the GPU. */
- struct kk_rt_programs {
-    /* Vulkan instances to the layout Metal builds a top-level structure from. */
+ /* The size of a slot of the table, an address and an identifier. */
+ #define KK_RT_SLOT_SIZE_B 16u
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 595b943098de0b2ca53008c848040571c91e1316..e42223346cc7114e42ff0bedd3cadae40285bbf6 100644
+index 595b943098de0b2ca53008c848040571c91e1316..96dad293812d7427085f36d2293699603e452dbd 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -21,6 +21,7 @@
@@ -791,12 +826,17 @@ index 595b943098de0b2ca53008c848040571c91e1316..e42223346cc7114e42ff0bedd3cadae4
     /* KK_WORKAROUND_16 - must be called after kk_nir_lower_descriptors(), which
      * lowers all image intrinsics to be bindless */
     if (rs->images ==
-@@ -5090,6 +5163,12 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -5090,6 +5163,17 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        if (info->nir->info.stage == MESA_SHADER_TESS_EVAL)
           tess_eval_shader = i;
  
 +      result = kk_prepare_ray_queries(dev, info->nir);
 +      if (result != VK_SUCCESS) {
++         /* The compile consumes every input NIR whether it succeeds or not. */
++         for (uint32_t j = 0u; j < shader_count; ++j) {
++            ralloc_free(infos[j].nir);
++            infos[j].nir = NULL;
++         }
 +         memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
 +         return result;
 +      }

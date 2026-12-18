@@ -7,14 +7,16 @@ Subject: [PATCH] kosmickrisp: a device-only memory type for devices with ray
 Metal places an acceleration structure in a heap, and a heap that can
 hold one has private storage, which has no CPU address. A device with
 hardware ray tracing therefore gets a second memory type, first in the
-list: device-local, not host-visible, in the same heap as the type
-every device has, which stays second and unchanged.
+list: device-local, not host-visible, in the same heap as the type every
+device has, which stays second and unchanged.
 
 One function, kk_get_ray_tracing_support, decides whether a device has
 it: the GPU family is at least 9, Metal reports ray tracing, and
 MESA_KK_EXPERIMENTAL has ray_tracing in it. Everything else reads the
-result. Any other device or process keeps the one memory type it has
-today, and no allocation, alignment or size changes for it.
+result, and the device also records whether Metal supports function
+pointers, which a pipeline that calls through them needs. Any other
+device or process keeps the one memory type it has today, and no
+allocation, alignment or size changes for it.
 
 On a device with the second type:
 
@@ -45,11 +47,11 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_debug.h             |   3 +
  src/kosmickrisp/vulkan/kk_device_memory.c     |  33 +++--
  src/kosmickrisp/vulkan/kk_image.c             |  39 +++++-
- src/kosmickrisp/vulkan/kk_physical_device.c   |  44 ++++++-
- src/kosmickrisp/vulkan/kk_physical_device.h   |  15 +++
+ src/kosmickrisp/vulkan/kk_physical_device.c   |  46 ++++++-
+ src/kosmickrisp/vulkan/kk_physical_device.h   |  17 +++
  src/kosmickrisp/vulkan/meson.build            |  10 ++
  .../vulkan/tests/test_as_alignment.c          | 116 ++++++++++++++++++
- 14 files changed, 538 insertions(+), 35 deletions(-)
+ 14 files changed, 542 insertions(+), 35 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_as_alignment.h
  create mode 100644 src/kosmickrisp/vulkan/kk_checked_math.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_as_alignment.c
@@ -705,7 +707,7 @@ index fa4c0eb364844ed24ab6ae0f0fec69f4863d4ef7..d15b03f321b8cee734a214ace36d1215
        const VkMemoryToImageCopy *region = &pCopyMemoryToImageInfo->pRegions[r];
  
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index ce9613b453b243e4d35778f6fc685ffd2299eb31..1f2d8134db9299498f6a91bec44307b292a5b8d2 100644
+index ce9613b453b243e4d35778f6fc685ffd2299eb31..8c4040775202462ddb7e288c653908968a2c7581 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -7,6 +7,7 @@
@@ -758,18 +760,20 @@ index ce9613b453b243e4d35778f6fc685ffd2299eb31..1f2d8134db9299498f6a91bec44307b2
  static void
  get_metal_limits(struct kk_physical_device *pdev)
  {
-@@ -1190,6 +1215,10 @@ get_metal_limits(struct kk_physical_device *pdev)
+@@ -1190,6 +1215,12 @@ get_metal_limits(struct kk_physical_device *pdev)
        mtl_device_supports_bc_texture_compression(pdev->mtl_dev_handle);
     pdev->info.supports_32bit_float_filtering =
        mtl_device_supports_32bit_float_filtering(pdev->mtl_dev_handle);
 +   pdev->info.ray_tracing = kk_get_ray_tracing_support(pdev);
++   pdev->info.function_pointers =
++      mtl_device_supports_function_pointers(pdev->mtl_dev_handle);
 +   if (pdev->info.ray_tracing)
 +      pdev->info.as_heap_alignment =
 +         kk_get_as_heap_alignment(pdev->mtl_dev_handle);
  
     /* Determine the supported MSL version based on the OS. The version used to
      * compile determines what features are available. */
-@@ -1327,6 +1356,17 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+@@ -1327,6 +1358,17 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
        .used = kk_get_sysmem_heap_used,
     };
  
@@ -788,10 +792,10 @@ index ce9613b453b243e4d35778f6fc685ffd2299eb31..1f2d8134db9299498f6a91bec44307b2
        .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.h b/src/kosmickrisp/vulkan/kk_physical_device.h
-index 2caa06b33bfce4b91e54f38d41c5633e5cd69af1..490e6addf78ed2f2502974f213558dd378ffa00f 100644
+index 2caa06b33bfce4b91e54f38d41c5633e5cd69af1..da4e4ae802cd502d5f898d1b17adc4dab21b6876 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.h
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.h
-@@ -45,6 +45,12 @@ struct kk_device_info {
+@@ -45,6 +45,14 @@ struct kk_device_info {
     bool supports_bc_compression;
     bool supports_32bit_float_filtering;
     uint64_t max_buffer_size;
@@ -799,12 +803,14 @@ index 2caa06b33bfce4b91e54f38d41c5633e5cd69af1..490e6addf78ed2f2502974f213558dd3
 +    * place that decides, and everything else reads this. When set, memory
 +    * type 0 is device-only private storage and type 1 is the shared type. */
 +   bool ray_tracing;
++   /* Pipelines of this device may call through function pointers. */
++   bool function_pointers;
 +   /* Offset alignment Metal asks of an acceleration structure in a heap. */
 +   uint32_t as_heap_alignment;
     uint32_t max_sampler_count;
     uint32_t rendering_tile_width;
     uint32_t rendering_tile_height;
-@@ -73,6 +79,8 @@ struct kk_physical_device {
+@@ -73,6 +81,8 @@ struct kk_physical_device {
     VkMemoryType mem_types[3];
     uint8_t mem_heap_count;
     uint8_t mem_type_count;
@@ -813,7 +819,7 @@ index 2caa06b33bfce4b91e54f38d41c5633e5cd69af1..490e6addf78ed2f2502974f213558dd3
  
     // Emulated binary sync type
     struct vk_sync_binary_type sync_binary_type;
-@@ -103,6 +111,13 @@ kk_physical_device_instance(struct kk_physical_device *pdev)
+@@ -103,6 +113,13 @@ kk_physical_device_instance(struct kk_physical_device *pdev)
     return (struct kk_instance *)pdev->vk.instance;
  }
  
