@@ -2048,6 +2048,18 @@ exit 0""",
         self.assertEqual(notes.count(line), 2)
         self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
 
+    def test_a_system_alert_is_a_reason_only_a_person_can_act_on(self):
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        control.system_alert()  # none is up: nothing is raised
+        self.write("tree", hosts.render(hosts.TRUST))
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            control.system_alert()
+        self.assertTrue(caught.exception.fatal)
+        self.assertTrue(caught.exception.reason.startswith("a system alert is up: trust prompt"))
+        asked = self.automation_calls()
+        self.assertEqual(len(asked), 2)
+        self.assertTrue(all(line.endswith(" tree") for line in asked))
+
     def test_a_device_that_is_not_on_this_macs_cable_is_not_run_before_the_install(self):
         self.write("transport", "localNetwork")
         campaign = self.run_campaign(camera_module(), camera_module("Other"))
