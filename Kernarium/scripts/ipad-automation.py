@@ -46,9 +46,11 @@ suspended) instead, and the host's query resumes a suspended process of the
 application it names: it is no way to check that an application is not running.
 
 A caller that holds the device under a lease names the command that renews it
-in KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND: it runs before every devicectl
-command a one-shot command makes, and one that does not end with status 0 ends
-that command with status 11, which makes no further device command.
+in KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND: it runs before every device
+command a one-shot command makes (every command but build, start and watch),
+and one that does not end with status 0, or whose words cannot be split, ends
+that command with status 11, which makes no further device command. Build,
+start and watch ignore the variable and do not pass it on.
 
 A coordinate tap or drag names points as offsets from the origin of that
 application's frame, which `tree` prints; springboard's frame is the whole
@@ -617,16 +619,36 @@ def log(message):
 
 # A caller that holds the device under a lease it must keep renewing names, in
 # this variable, the command that renews it (the words a shell would split).
-# It runs before every devicectl command of a one-shot command and must end
-# with status 0: otherwise the command in hand fails with EXIT_COMMAND_REFUSED
-# and makes no further device command. Unset, nothing runs.
+# It runs before every device command of a one-shot command (the devicectl
+# commands of the client, the process listing of `state`, the report count and
+# its mover of `launch` and `activate`) and must end with status 0: otherwise
+# the command in hand fails with EXIT_COMMAND_REFUSED and makes no further
+# device command, as it does for words that cannot be split. Unset, nothing
+# runs. The commands that live on their own (LONG_RUNNING_COMMANDS) neither run
+# it nor hand it to what they start.
 BEFORE_COMMAND_VARIABLE = "KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"
 BEFORE_COMMAND_SECONDS = 120
+LONG_RUNNING_COMMANDS = ("build", "start", "watch", "_supervise")
+# What main() took from the variable for a one-shot command.
+armed_before_command = ""
+
+
+def take_before_command(command):
+    """Takes the variable out of the environment, whatever the command, so that
+    nothing this process starts inherits it, and arms it for a one-shot
+    command only."""
+    global armed_before_command
+    named = os.environ.pop(BEFORE_COMMAND_VARIABLE, "")
+    armed_before_command = "" if command in LONG_RUNNING_COMMANDS else named
 
 
 def require_before_command():
-    """Runs the caller's BEFORE_COMMAND_VARIABLE command, if it named one."""
-    words = shlex.split(os.environ.get(BEFORE_COMMAND_VARIABLE, ""))
+    """Runs the command the caller named for this one-shot command, if it
+    named one."""
+    try:
+        words = shlex.split(armed_before_command)
+    except ValueError:
+        raise CommandRefused("the command to run before a device command cannot be read") from None
     if not words:
         return
     try:
@@ -2158,7 +2180,13 @@ def check_report_slots(options, processes):
     anything, when a kind is short of free slots and nothing was asked to make
     room (--move-device-reports): what ends with that is the caller's to say."""
     try:
-        ios_device_reports.preflight(options, [], extra_processes=processes, emit=log)
+        ios_device_reports.preflight(
+            options,
+            [],
+            extra_processes=processes,
+            emit=log,
+            before_command=require_before_command,
+        )
     except ios_device_reports.ReportsShort:
         raise
     except ios_device_reports.DeviceError as error:
@@ -5498,7 +5526,9 @@ def process_state(options):
     place, or a list it does not give, is no answer: `ok` is false, and never
     `running` false."""
     try:
-        pids = ios_jit_debugger.bundle_pids(options.device, options.bundle)
+        pids = ios_jit_debugger.bundle_pids(
+            options.device, options.bundle, before_command=require_before_command
+        )
     except (ios_jit_debugger.DebuggerError, OSError, subprocess.SubprocessError) as error:
         return {"ok": False, "error": f"cannot tell whether {options.bundle} is running: {error}"}
     return {"ok": True, "running": bool(pids), "bundle": options.bundle, "pids": sorted(pids)}
@@ -5886,6 +5916,7 @@ def parse(argv):
 
 def main(argv):
     options = parse(argv)
+    take_before_command(options.command)
     handlers = {
         "build": command_build,
         "start": command_start,

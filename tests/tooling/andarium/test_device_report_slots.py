@@ -1236,6 +1236,47 @@ class DeviceStoreTests(Scratch):
                 self.assertNotIn("idevicecrashreport", tools.steps())
                 self.assertEqual(len(tools.held()), 23)
 
+    def test_a_read_of_the_cable_that_fails_after_the_copy_stops_the_mover(self) -> None:
+        # The tool answered no: that is a transport that could not be read, as
+        # an answer that names none is.
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        with (
+            tools.environment(FAKE_DETAILS_AFTER_COPY="fail"),
+            self.assertRaises(ios_device.NotOnCable) as caught,
+        ):
+            reports.ensure_report_slots(
+                reports.DeviceStore(DEVICE),
+                PROCESSES,
+                self.root / "moved",
+                emit=self.lines.append,
+                move=True,
+            )
+        self.assertIn("the device's transport could not be read", str(caught.exception))
+        self.assertEqual(tools.steps().count("devicectl device info details"), 2)
+        self.assertNotIn("idevicecrashreport", tools.steps())
+        self.assertEqual(len(tools.held()), 23)
+
+    def test_a_read_of_the_cable_that_does_not_end_stops_the_mover_the_same_way(self) -> None:
+        # A tool that timed out or could not be started has said nothing of the
+        # cable: the refusal is the one for a transport that is not read.
+        for failure in (subprocess.TimeoutExpired("devicectl", 1), OSError("no devicectl")):
+            with self.subTest(failure=type(failure).__name__):
+                with (
+                    mock.patch.object(reports.subprocess, "run", side_effect=failure),
+                    self.assertRaises(ios_device.NotOnCable) as caught,
+                ):
+                    reports.DeviceStore(DEVICE).require_cable(UDID)
+                self.assertIn("the device's transport could not be read", str(caught.exception))
+                self.assertIn("idevicecrashreport was not started", str(caught.exception))
+                self.assertNotIn(DEVICE, str(caught.exception))
+
+    def test_a_tool_that_does_not_end_is_a_failure_of_its_own_kind(self) -> None:
+        with mock.patch.object(reports.subprocess, "run", side_effect=OSError("no tool")):
+            with self.assertRaises(reports.ToolFailed) as caught:
+                reports.run_tool(["devicectl"], 1, "resolving the device")
+        self.assertIsInstance(caught.exception, ios_device.DeviceError)
+        self.assertNotIsInstance(caught.exception, ios_device.NotOnCable)
+
     def test_the_cable_is_read_again_for_the_udid_the_mover_is_given(self) -> None:
         tools = FakeTools(self.root, invent("JetsamEvent", 23))
         self.move(tools)

@@ -56,6 +56,12 @@ THERMAL_STATES = ("nominal", "fair", "serious", "critical")
 LSOF = shutil.which("lsof") or "/usr/sbin/lsof"
 # How often an erase of a test guest is tried before it is left for the next run.
 ERASE_ATTEMPTS = 3
+# How long the erase of a campaign told to stop waits for the answer to its
+# question about a system alert. A stopping worker gives every step of its end
+# `cts_guest.HURRY_SECONDS` (the guest's own end twice that), because what
+# ended the campaign may kill the runner a minute later: the question gets the
+# longest of those steps, and an unanswered one refuses the erase.
+HURRY_ASK_SECONDS = 2 * cts_guest.HURRY_SECONDS
 # How long the device must read thermal nominal without a break after a guest
 # ended before the next guest boots, and the least a run may set: the state
 # lags a guest's heat, so one nominal reading right after the end proves nothing.
@@ -418,20 +424,25 @@ class DeviceControl:
     def lock_state(self) -> str:
         return ios_device.device_lock_state(self.spec.device)
 
-    def system_alert(self) -> None:
+    def system_alert(self, seconds: float | None = None) -> None:
         """A system alert covers the application until a person answers it: a
         device that shows one takes no job, and the worker runs nothing more. A
         host that cannot be asked is noted and the worker goes on. The client
         makes several device commands for the one question, so it renews the
-        lease before each of them, and a renewal that fails ends it there."""
+        lease before each of them, and a renewal that fails ends it there.
+        With `seconds` (a worker that is stopping) the host has that long to
+        answer, and no answer in time is a refusal too."""
         try:
             ios_device_alert.require_no_system_alert(
                 self.spec.device,
                 host=self.spec.automation or None,
                 before=self.lease.renewal(),
                 note=self.note,
+                **({} if seconds is None else {"seconds": seconds, "refuse_on_timeout": True}),
             )
         except ios_device_alert.SystemAlertUp as error:
+            raise DeviceUnavailable(str(error), fatal=True) from None
+        except ios_device_alert.QuestionTimedOut as error:
             raise DeviceUnavailable(str(error), fatal=True) from None
         except ios_device_alert.CommandRefused:
             self.note("the device lease could not be renewed during the system alert check")
@@ -455,9 +466,11 @@ class DeviceControl:
         state = found.pop() if result.returncode == 0 and len(found) == 1 else ""
         return state if state in THERMAL_STATES else "unknown"
 
-    def report_slots(self) -> None:
+    def report_slots(self) -> bool:
         """Counts the device's diagnostic reports against the slots a run needs
-        and moves none: a store that is short is a person's to deal with."""
+        and moves none unless the run was asked to (a store that is short is a
+        person's to deal with). True when it moved the store, which takes
+        minutes."""
         chosen = self.spec.reports
         options = types.SimpleNamespace(
             device=self.spec.device,
@@ -466,12 +479,13 @@ class DeviceControl:
             move_device_reports=getattr(chosen, "move_device_reports", False),
         )
         try:
-            ios_device_reports.preflight(
+            slots = ios_device_reports.preflight(
                 options,
                 [andarium.APPLICATION],
                 emit=self.note,
                 before_command=self.lease.check,
             )
+            return slots.moved
         except ios_device_reports.ReportsShort as error:
             raise DeviceUnavailable(
                 ios_device_reports.refusal_line(error),
@@ -600,11 +614,12 @@ class DeviceControl:
             90,
         )
 
-    def erase(self, instance: str, log: Path) -> bool:
+    def erase(self, instance: str, log: Path, ask_seconds: float | None = None) -> bool:
         """Erases a test guest: the application started with the erase setting
         and no start removes its data and its choices, and is ended. The
-        launch is a start like any other, so a system alert refuses it."""
-        self.command(self.system_alert)
+        launch is a start like any other, so a system alert refuses it, and so
+        does the want of an answer within `ask_seconds`, when given."""
+        self.command(self.system_alert, ask_seconds)
         settings = {
             andarium.INSTANCE_SETTING: instance,
             andarium.ERASE_SETTING: "1",
@@ -673,6 +688,10 @@ class DeviceGuest(cts_guest.Guest):
         self.erased = False
         # While the guest starts, heat and a start that failed end every command.
         self.starting = False
+        # Whether the count of the reports moved the store, as the guest starts.
+        self.moved = False
+        # What kept the erase of this guest from being made, for the worker.
+        self.refusal: DeviceUnavailable | None = None
 
     # -- before the guest -------------------------------------------------
 
@@ -734,7 +753,7 @@ class DeviceGuest(cts_guest.Guest):
     def wait_unlocked(self, stop: threading.Event) -> None:
         wait_unlocked(self.control, self.spec, stop)
 
-    def wait_cool(self, stop: threading.Event, *, final: bool = False) -> None:
+    def wait_cool(self, stop: threading.Event, *, final: bool = False) -> bool:
         """At most one boot in `boot_gap_seconds`, and none unless the device is
         at nominal. After a guest ended it must have read nominal without a
         break for `nominal_hold_seconds`: a reading above nominal starts the
@@ -742,11 +761,15 @@ class DeviceGuest(cts_guest.Guest):
         The `final` check, made as the launch is prepared, keeps a hold that
         completed before the preparation only while the device still reads
         nominal: a first reading of anything else (the device warmed while the
-        guest was prepared) starts the hold again, within a bound of its own."""
+        guest was prepared) starts the hold again, within a bound of its own.
+        True when it waited, for the boot gap or for another reading."""
         control, spec = self.control, self.spec
         last = control.last_boot
+        waited = False
         if last is not None:
-            self.wait(stop, max(0.0, last + spec.boot_gap_seconds - spec.clock()))
+            gap = max(0.0, last + spec.boot_gap_seconds - spec.clock())
+            waited = gap > 0
+            self.wait(stop, gap)
         kept = final and control.hold_completed
         control.hold_completed = False
         hold = spec.nominal_hold_seconds if control.cooling else 0.0
@@ -765,7 +788,7 @@ class DeviceGuest(cts_guest.Guest):
                 if now - since >= hold:
                     control.cooling = False
                     control.hold_completed = hold > 0 and not final
-                    return
+                    return waited
             else:
                 since = None
             if now >= deadline:
@@ -781,6 +804,7 @@ class DeviceGuest(cts_guest.Guest):
                 )
             self.check_lease()
             self.wait(stop, spec.cool_poll_seconds)
+            waited = True
 
     # -- the console ------------------------------------------------------
 
@@ -919,7 +943,8 @@ class DeviceGuest(cts_guest.Guest):
             self.wait_unlocked(stop)
             self.wait_cool(stop)
             self.command(self.control.system_alert)
-            self.command(self.control.report_slots)
+            # A count that moved the store took minutes, as a hold does.
+            self.moved = bool(self.command(self.control.report_slots))
             self.starting = True
             try:
                 self.bring_up(stop)
@@ -948,9 +973,11 @@ class DeviceGuest(cts_guest.Guest):
         # All that takes time before the launch is done: the device is asked
         # once more that it is at nominal, and a hold made before it is void
         # unless it still reads nominal.
-        self.wait_cool(stop, final=True)
-        # That wait may have lasted minutes: an alert may have come up in it.
-        self.command(control.system_alert)
+        held = self.wait_cool(stop, final=True)
+        # A wait or a move of the store may have lasted minutes: an alert may
+        # have come up in it. With neither, the question of `start` stands.
+        if held or self.moved:
+            self.command(control.system_alert)
         control.last_boot = spec.clock()
         self.command(console.__enter__)
         self.console = console
@@ -1116,13 +1143,26 @@ class DeviceGuest(cts_guest.Guest):
         """Erases the test guest and forgets its name once the device no longer
         lists it; a failure leaves the name, which keeps the campaign from
         passing until a later worker's sweep erased the guest."""
-        attempts = 1 if self.hurried() else ERASE_ATTEMPTS
+        hurried = self.hurried()
         log = self.directory / "erase.log"
         try:
-            erased = erase_guest(self.control, self.spec, self.name, log, self.note, attempts)
-        except DeviceUnavailable:
+            erased = erase_guest(
+                self.control,
+                self.spec,
+                self.name,
+                log,
+                self.note,
+                1 if hurried else ERASE_ATTEMPTS,
+                hurried=hurried,
+            )
+        except DeviceUnavailable as error:
             # The device refused the launch (erase_guest said why): the name
             # stays, and the next worker's sweep or a person erases the guest.
+            # The worker takes the reason as its own, so that no later row
+            # waits out a hold to be refused for it again, and the campaign's
+            # folder keeps it for the report of a run that has no later row.
+            self.refusal = error
+            refuse(self.guests_file, error.reason)
             return
         if erased:
             forget(self.guests_file, self.name)
@@ -1136,15 +1176,19 @@ def erase_guest(
     log: Path,
     note: Callable[[str], None],
     attempts: int,
+    *,
+    hurried: bool = False,
 ) -> bool:
     """Erases a test guest while the lease is held, trying `attempts` times:
     True once the device no longer lists it. A device that refuses the launch
-    (the lease is lost, a system alert is up) is not tried again: the reason
-    is noted and raised, for the caller to stop on or to leave the name."""
+    (the lease is lost, a system alert is up, or, for a `hurried` worker, no
+    answer about an alert within HURRY_ASK_SECONDS) is not tried again: the
+    reason is noted and raised, for the caller to stop on or to leave the
+    name."""
     for attempt in range(1, attempts + 1):
         try:
             control.lease.check()
-            gone = control.erase(name, log)
+            gone = control.erase(name, log, HURRY_ASK_SECONDS if hurried else None)
             # What was listed while the lease went is not accepted.
             control.lease.check()
             if gone:
@@ -1170,7 +1214,33 @@ def remember(path: Path, name: str) -> None:
 
 
 def forget(path: Path, name: str) -> None:
-    keep(path, sorted(set(recorded(path)) - {name}))
+    names = sorted(set(recorded(path)) - {name})
+    keep(path, names)
+    if not names:
+        with contextlib.suppress(OSError):
+            why_path(path).unlink()
+
+
+def why_path(path: Path) -> Path:
+    """Where the reason the test guests of `path` were not erased is kept."""
+    return path.with_name(path.name + ".why")
+
+
+def refuse(path: Path, reason: str) -> None:
+    """Keeps why the device would not erase the test guests `path` lists, where
+    the verdict of the folder says it."""
+    with contextlib.suppress(OSError):
+        why_path(path).write_text(reason + "\n")
+
+
+def unerased_why(path: Path) -> list[str]:
+    """The reason the device would not erase the guests `path` lists, when it
+    gave one and some are still listed."""
+    try:
+        text = why_path(path).read_text().strip()
+    except OSError:
+        return []
+    return [text] if text and unerased(path) else []
 
 
 def keep(path: Path, names: list[str]) -> None:
@@ -1232,9 +1302,11 @@ def open_device(
     wait_unlocked(control, spec, stop)
     control.command(control.system_alert)
     control.command(control.require_cable)
-    control.command(control.report_slots)
-    # Counting the reports may have moved a store: an alert may have come up.
-    control.command(control.system_alert)
+    moved = control.command(control.report_slots)
+    # Counting the reports may have moved a store, which takes minutes: an
+    # alert may have come up. A count alone is as quick as the question.
+    if moved:
+        control.command(control.system_alert)
     control.command(control.install)
     for name in recorded(guests_file):
         note(f"{spec.label}: erasing the test guest {name} an earlier run left")

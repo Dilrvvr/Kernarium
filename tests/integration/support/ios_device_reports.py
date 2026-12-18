@@ -416,6 +416,11 @@ def prepare_destination(path: pathlib.Path) -> ReportDirectory:
     return directory
 
 
+class ToolFailed(DeviceError):
+    """A tool did not run to its end (it timed out, or could not be started), as
+    against one that ran and said no."""
+
+
 def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with its output captured and never repeated."""
     try:
@@ -426,9 +431,9 @@ def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.Comp
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise DeviceError(f"{what} timed out after {timeout} seconds") from None
+        raise ToolFailed(f"{what} timed out after {timeout} seconds") from None
     except OSError:
-        raise DeviceError(f"{what} could not be started") from None
+        raise ToolFailed(f"{what} could not be started") from None
 
 
 def folded(path: str) -> str:
@@ -547,12 +552,19 @@ class DeviceStore:
         takes time, in which the cable may have gone, so the transport is read
         again for the UDID the mover is given, through the same lease-aware
         ``_run``."""
-        completed = self.details(udid)
+        try:
+            completed = self.details(udid)
+        except ToolFailed:
+            # A read that did not end says nothing of the cable: the mover is
+            # refused for it as for any transport that is not read.
+            completed = None
         ios_device.require_usb_cable(
             udid,
             MOVE_TOOL,
             transport=lambda _: (
-                ios_device.transport_of(completed.stdout) if completed.returncode == 0 else None
+                ios_device.transport_of(completed.stdout)
+                if completed is not None and completed.returncode == 0
+                else None
             ),
         )
 
@@ -674,6 +686,11 @@ class ReportSlots:
     unparsed: int = 0
     # Two files that would share a path on this Mac, which no move can copy.
     collides: bool = False
+
+    @property
+    def moved(self) -> bool:
+        """Whether the store was moved, which is where the destination is set."""
+        return self.destination is not None
 
     @property
     def short_after(self) -> list[str]:

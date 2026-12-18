@@ -32,6 +32,7 @@ import sys
 import tempfile
 import time  # noqa: E402
 import unittest
+from collections.abc import Callable  # noqa: E402
 from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
@@ -1345,6 +1346,16 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertLess(steps.index("devicectl device install app"), second)
         self.assertLess(second, steps.index("launch"))
 
+    def test_a_run_that_installs_nothing_asks_once(self) -> None:
+        # With no install the count's question is the last one before the
+        # launch: asking again would follow nothing that takes time.
+        outcome = self.run_android("--script", str(self.scratch.script))
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.out.count("system alert check: no system alert is up"), 1)
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        self.assertEqual(len(outcome.tool("launch")), 1)
+        self.assertEqual(len(outcome.tool("automation")), 1)
+
     def test_an_alert_that_comes_up_during_the_install_stops_the_run_before_the_launch(
         self,
     ) -> None:
@@ -1802,9 +1813,16 @@ class FakeToolsEndWithTheirParent(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def end_of_the_parent(self, *arguments: str, started: str, **environment: str) -> bool:
+    def end_of_the_parent(
+        self,
+        *arguments: str,
+        started: str,
+        ready: Callable[[], bool] = lambda: True,
+        **environment: str,
+    ) -> bool:
         """Whether the fake ends within a few seconds of the death of its
-        parent, once it has `started` (a tool name its record shows)."""
+        parent, once it has `started` (a tool name its record shows) and
+        `ready` says it waits."""
         parent = subprocess.Popen(
             [
                 sys.executable,
@@ -1820,39 +1838,94 @@ class FakeToolsEndWithTheirParent(unittest.TestCase):
             env={**os.environ, **environment},
         )
         assert parent.stdout is not None
-        pid = int(parent.stdout.readline())
-
-        def alive() -> bool:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return False
-            return True
-
-        def end() -> None:
-            if alive():
-                os.kill(pid, signal.SIGKILL)
-
-        self.addCleanup(end)
+        # Whatever the test does, neither process outlives it.
         self.addCleanup(parent.stdout.close)
+        self.addCleanup(parent.wait)
+        self.addCleanup(parent.kill)
+        pid = int(parent.stdout.readline())
+        self.addCleanup(self.end_process, pid)
         deadline = time.monotonic() + 10
         record = self.state / "commands.jsonl"
-        while not (record.exists() and started in record.read_text()):
+        while not (record.exists() and started in record.read_text() and ready()):
             self.assertLess(time.monotonic(), deadline, "the fake did not start")
             time.sleep(0.02)
+        # A fake that ended on its own (a port that was taken) proves nothing.
+        self.assertTrue(self.alive(pid), "the fake ended before its parent did")
         # What the system does to a test that is out of time.
         parent.kill()
         parent.wait(timeout=10)
         deadline = time.monotonic() + 10
-        while alive() and time.monotonic() < deadline:
+        while self.alive(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
-        return not alive()
+        return not self.alive(pid)
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    @classmethod
+    def end_process(cls, pid: int) -> None:
+        """Ends the process of a pid this test recorded, once."""
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
     def test_a_tunnel_ends_when_its_parent_does(self) -> None:
         port = free_port()
+
+        def listening() -> bool:
+            # The tunnel records its command before it binds the port.
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            except OSError:
+                return False
+            return True
+
         self.assertTrue(
-            self.end_of_the_parent("iproxy", "-u", DEVICE, f"{port}:{port}", started="iproxy")
+            self.end_of_the_parent(
+                "iproxy", "-u", DEVICE, f"{port}:{port}", started="iproxy", ready=listening
+            )
         )
+
+    def test_a_fake_whose_parent_was_gone_before_it_started_ends_too(self) -> None:
+        # The stand-in parent ends at once; its shell starts the fake half a
+        # second later, so that the fake's parent is init when it reads it.
+        port = free_port()
+        parent = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                "-B",
+                "-c",
+                "import subprocess, sys; "
+                "child = subprocess.Popen(['/bin/sh', '-c', 'sleep 0.5; exec \"$0\" \"$@\"', "
+                "sys.executable, '-S', '-B', *sys.argv[1:]], stdin=subprocess.DEVNULL, "
+                "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(child.pid)",
+                str(HERE / "fake_device_tools.py"),
+                "iproxy",
+                "-u",
+                DEVICE,
+                f"{port}:{port}",
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        pid = int(parent.stdout)
+        self.addCleanup(self.end_process, pid)
+        record = self.state / "commands.jsonl"
+        deadline = time.monotonic() + 10
+        while not (record.exists() and "iproxy" in record.read_text()):
+            self.assertLess(time.monotonic(), deadline, "the fake did not start")
+            time.sleep(0.02)
+        deadline = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(pid))
 
     def test_a_console_ends_when_its_parent_does(self) -> None:
         self.assertTrue(

@@ -17,6 +17,7 @@ is the hardware UDID ``info details`` reports (``none``: no UDID, ``fail``: an
 error) and ``FAKE_TRANSPORT`` its transport (``wired``, the default;
 ``localNetwork``; ``none``: the answer names none). ``FAKE_TRANSPORT_AFTER_COPY``
 is the transport from the first recorded ``device copy from`` on, and
+``FAKE_DETAILS_AFTER_COPY=fail`` makes ``info details`` fail from then on, and
 ``FAKE_TRANSPORT_LAYOUT=properties`` reports it as devicectl's
 ``properties.connection`` only, with no deprecated ``connectionProperties``.
 ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
@@ -96,8 +97,9 @@ def recorded_commands(tool: str, prefix: list[str]) -> list[dict]:
 def orphaned() -> bool:
     """Whether the process that started this fake is gone: a test the system
     ended runs no cleanup, so the console and the tunnel it started would wait
-    for ever."""
-    return os.getppid() != PARENT
+    for ever. A parent that was gone before the fake read its pid left it the
+    child of init (pid 1), which no test is."""
+    return PARENT == 1 or os.getppid() != PARENT
 
 
 def start_after(tool: str, arguments: list[str]) -> None:
@@ -192,6 +194,11 @@ def info_details(arguments: list[str]) -> int:
     later = os.environ.get("FAKE_TRANSPORT_AFTER_COPY")
     if later and recorded_commands("devicectl", ["device", "copy", "from"]):
         transport = later
+    if os.environ.get("FAKE_DETAILS_AFTER_COPY") == "fail" and recorded_commands(
+        "devicectl", ["device", "copy", "from"]
+    ):
+        print("ERROR: the device is not answering", file=sys.stderr)
+        return 1
     result = {
         "identifier": "00000000-0000-0000-0000-000000000000",
         "properties": {"hardware": hardware},

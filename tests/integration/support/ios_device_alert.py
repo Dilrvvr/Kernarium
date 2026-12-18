@@ -25,10 +25,12 @@ new requirement of any runner.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -52,6 +54,9 @@ BEFORE_COMMAND = "KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"
 # How long the host may take to answer, and how long the whole question may take.
 HOST_SECONDS = 60
 ASK_SECONDS = 150
+# The reason given for a host that did not answer within the time the caller
+# allowed it.
+TIMED_OUT = "the automation host did not answer in time"
 
 TRUST_PROMPT = "trust prompt"
 LOCAL_NETWORK_PROMPT = "local network prompt"
@@ -85,6 +90,14 @@ class CommandRefused(DeviceError):
 
     def __init__(self) -> None:
         super().__init__("the command asked before each device command refused it")
+
+
+class QuestionTimedOut(DeviceError):
+    """The host did not answer in the time the caller allowed, and the caller
+    asked that no answer be a refusal."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{TIMED_OUT}, so no alert could be ruled out")
 
 
 class SystemAlertUp(DeviceError):
@@ -145,30 +158,55 @@ def ask_host(
     holds the device under a lease names, as ``before``, the command that
     renews it: the client runs it before each device command and makes none
     once it fails, ending with EXIT_COMMAND_REFUSED, which raises
-    ``CommandRefused``. A client that does not know the variable ignores it."""
+    ``CommandRefused``. A client that does not know the variable ignores it.
+    A question that is not answered within ``seconds`` ends the client and all
+    it started."""
     command = [*host, "--device", device, "--bundle", SPRINGBOARD]
     command += ["--timeout", str(HOST_SECONDS), "tree"]
-    environment = {**os.environ, BEFORE_COMMAND: shlex.join(before)} if before else None
+    # What the client runs before its device commands is what this call names:
+    # a caller's own variable (a lease it holds for something else) is not.
+    environment = {key: value for key, value in os.environ.items() if key != BEFORE_COMMAND}
+    if before:
+        environment[BEFORE_COMMAND] = shlex.join(before)
     try:
-        completed = subprocess.run(
+        # A session of its own: its group is the client and what it starts.
+        client = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=seconds,
             env=environment,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        return "", "the automation host did not answer in time"
     except OSError:
         return "", "the automation host's client could not be started"
-    if completed.returncode == EXIT_COMMAND_REFUSED and before:
+    try:
+        output, _ = client.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        end_client(client)
+        return "", TIMED_OUT
+    except BaseException:
+        end_client(client)
+        raise
+    if client.returncode == EXIT_COMMAND_REFUSED and before:
         raise CommandRefused
-    if completed.returncode == EXIT_NO_HOST:
+    if client.returncode == EXIT_NO_HOST:
         return "", "no automation host is serving the device"
-    if completed.returncode != 0:
+    if client.returncode != 0:
         return "", "the automation host could not read SpringBoard"
-    return completed.stdout.decode("utf-8", errors="replace"), ""
+    return output.decode("utf-8", errors="replace"), ""
+
+
+def end_client(client: subprocess.Popen[bytes]) -> None:
+    """Ends the client and every process it started (a devicectl in flight, the
+    command it runs before it), which would otherwise outlive the question:
+    killing the client alone leaves them. The client leads a group of its own."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(client.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        client.wait(5)
+    if client.stdout is not None:
+        client.stdout.close()
 
 
 def read_alert(
@@ -195,12 +233,18 @@ def require_no_system_alert(
     host: Sequence[str] | None = None,
     seconds: float = ASK_SECONDS,
     before: Sequence[str] = (),
+    refuse_on_timeout: bool = False,
     note: Callable[[str], None] = lambda line: print(line, flush=True),
 ) -> None:
     """Raise ``SystemAlertUp`` when an alert is up, and ``CommandRefused`` when
     the ``before`` command refused (`ask_host`). A host that cannot be asked is
-    said (to ``note``) and the run goes on."""
+    said (to ``note``) and the run goes on, unless it did not answer in
+    ``seconds`` and ``refuse_on_timeout`` is set: a caller that cannot wait
+    longer for the answer cannot go on without it either, and gets
+    ``QuestionTimedOut``."""
     reading = read_alert(device, host=host, seconds=seconds, before=before)
+    if reading.unread == TIMED_OUT and refuse_on_timeout:
+        raise QuestionTimedOut
     if reading.unread:
         note(f"system alert check: not made ({reading.unread}); the run goes on without it")
     elif reading.kind is None:

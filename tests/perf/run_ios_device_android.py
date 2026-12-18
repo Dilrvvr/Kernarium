@@ -906,8 +906,10 @@ class Run:
                 andarium.require_automation_app(app)
             ios_device.install_app(options.device, app, options.install_timeout)
         self.check_unlocked()
-        # The install takes minutes: an alert may have come up since.
-        self.check_no_alert()
+        if options.app is not None:
+            # The install takes minutes: an alert may have come up since. With
+            # none, the question asked after the count stands.
+            self.check_no_alert()
         adb = Adb(self.adb_program, self.host_port)
         log = self.artifact / "console.log"
         self.summary["console"] = log.name

@@ -24,10 +24,12 @@ import json
 import os
 import pathlib
 import shlex
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -91,6 +93,16 @@ class TreeKindTests(unittest.TestCase):
         self.assertIsNone(alert.front_alert_kind(hosts.render(icon)))
         text = "    StaticText, 0x600000a06010, label: 'Trust This Computer?'\n"
         self.assertIsNone(alert.front_alert_kind(hosts.render(text)))
+
+    def test_the_trust_identifier_is_read_with_either_quote_or_none(self) -> None:
+        for quoted in ("'{0}'", '"{0}"', "{0}"):
+            with self.subTest(quoted=quoted):
+                text = (
+                    "    Button, 0x600000a06030, {{1.0, 1.0}, {10.0, 10.0}}, identifier: "
+                    + quoted.format("com.apple.lockdown.ax.trust.invented")
+                    + ", label: 'Invented'\n"
+                )
+                self.assertEqual(alert.front_alert_kind(hosts.render(text)), alert.TRUST_PROMPT)
 
     def test_a_label_that_holds_a_trust_identifier_is_no_alert_either(self) -> None:
         # Only an element's own identifier is the prompt's button.
@@ -242,6 +254,85 @@ class HostTests(unittest.TestCase):
             ],
         )
 
+    def test_a_status_of_1_is_no_refusal_for_a_caller_that_named_a_command(self) -> None:
+        # Only the client's own status for a refused command is one: a client
+        # that failed, as any other, leaves the run going.
+        with mock.patch.dict(os.environ, {"FAKE_ALERT": "fail"}):
+            alert.require_no_system_alert(
+                DEVICE, host=FAKE_HOST, before=("lease", "renew"), note=self.notes.append
+            )
+        self.assertEqual(
+            self.notes,
+            [
+                "system alert check: not made (the automation host could not read "
+                "SpringBoard); the run goes on without it"
+            ],
+        )
+
+    def test_a_command_in_the_callers_environment_is_not_the_checks(self) -> None:
+        # The variable a caller's own environment holds names a command for the
+        # caller's purpose: a check that names none runs none, and one that
+        # names a command runs that one only.
+        ambient = {alert.BEFORE_COMMAND: "/path/of/the/callers/command"}
+        with mock.patch.dict(os.environ, ambient):
+            self.check("none")
+            with mock.patch.dict(os.environ, {"FAKE_ALERT": "none"}):
+                alert.require_no_system_alert(
+                    DEVICE, host=FAKE_HOST, before=("lease", "renew"), note=self.notes.append
+                )
+        first, second = self.entries()
+        self.assertEqual(first["before"], "")
+        self.assertEqual(shlex.split(second["before"]), ["lease", "renew"])
+
+    def test_a_host_that_does_not_answer_is_ended_with_everything_it_started(self) -> None:
+        pidfile = self.state / "started.pid"
+        script = 'sleep 300 & echo "$!" > "$0"; wait'
+        host = ("/bin/sh", "-c", script, str(pidfile))
+        self.check("none", host=host, seconds=1)
+        self.assertIn("did not answer in time", self.notes[0])
+        pid = int(pidfile.read_text())
+        self.addCleanup(self.end_process, pid)
+        deadline = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(pid), "what the client started outlived the question")
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    @staticmethod
+    def end_process(pid: int) -> None:
+        """Ends the process of a pid this test recorded."""
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def test_a_caller_that_cannot_wait_is_refused_for_a_host_that_does_not_answer(self) -> None:
+        with self.assertRaises(alert.QuestionTimedOut) as caught:
+            with mock.patch.dict(os.environ, {"FAKE_ALERT": "slow"}):
+                alert.require_no_system_alert(
+                    DEVICE,
+                    host=FAKE_HOST,
+                    seconds=1,
+                    refuse_on_timeout=True,
+                    note=self.notes.append,
+                )
+        self.assertIsInstance(caught.exception, ios_device.DeviceError)
+        self.assertEqual(self.notes, [])
+        # A host that answers at once, for the same caller, is no refusal; and
+        # neither is one that says it is not serving.
+        for mode in ("none", "nohost"):
+            with mock.patch.dict(os.environ, {"FAKE_ALERT": mode}):
+                alert.require_no_system_alert(
+                    DEVICE, host=FAKE_HOST, seconds=30, refuse_on_timeout=True, note=lambda _: None
+                )
+
     def test_a_client_that_cannot_be_started_is_said_and_the_run_goes_on(self) -> None:
         self.check("none", host=(str(self.state / "no-such-client"),))
         self.assertEqual(len(self.notes), 1)
@@ -296,11 +387,16 @@ class ClientContractTests(unittest.TestCase):
         client = self.load_client()
         seen: list[list[str]] = []
 
-        def completed(command, **_):
-            seen.append(command)
-            return mock.Mock(returncode=client.EXIT_NO_HOST)
+        class Started:
+            returncode = client.EXIT_NO_HOST
 
-        with mock.patch.object(alert.subprocess, "run", completed):
+            def __init__(self, command, **_):
+                seen.append(command)
+
+            def communicate(self, timeout=None):
+                return b"", None
+
+        with mock.patch.object(alert.subprocess, "Popen", Started):
             alert.require_no_system_alert(DEVICE, note=lambda line: None)
         (command,) = seen
         options = client.parse(command[2:])
@@ -332,7 +428,8 @@ class ClientBeforeCommandTests(unittest.TestCase):
         # Each call is one line in `devicectl.calls`: copy from or copy to.
         (self.bin / "xcrun").write_text(
             f"""#!/bin/sh
-printf '%s %s\\n' "$4" "$5" >> {self.root}/devicectl.calls
+printf '%s %s\\n' "$4" "$5" >> "{self.root}/devicectl.calls"
+kind="$3 $4"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --source) source=$2 ;;
@@ -344,6 +441,10 @@ case "$source" in
   */state.json) echo '{{}}' > "$destination" ;;
   */outbox/*) printf '%s' '{{"ok":true,"tree":"Application, 0x1"}}' > "$destination" ;;
 esac
+case "$kind" in
+  "info apps") printf '%s' '{{"result":{{"apps":[{{"bundleIdentifier":"com.imxieyi.andarium","url":"file:///private/var/containers/Bundle/Application/X/Andarium.app/"}}]}}}}' ;;
+  "info processes") printf '%s' '{{"result":{{"runningProcesses":[]}}}}' ;;
+esac
 """
         )
         (self.bin / "xcrun").chmod(0o700)
@@ -352,9 +453,9 @@ esac
         self.before = self.root / "before"
         self.before.write_text(
             f"""#!/bin/sh
-echo run >> {self.root}/before.calls
-[ -f {self.root}/refuse-from ] &&
-  [ "$(wc -l < {self.root}/before.calls)" -ge "$(cat {self.root}/refuse-from)" ] && exit 1
+echo run >> "{self.root}/before.calls"
+[ -f "{self.root}/refuse-from" ] &&
+  [ "$(wc -l < "{self.root}/before.calls")" -ge "$(cat "{self.root}/refuse-from")" ] && exit 1
 exit 0
 """
         )
@@ -368,24 +469,33 @@ exit 0
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # What a caller's own environment names is none of these tests' business.
+        os.environ.pop(alert.BEFORE_COMMAND, None)
 
     def count(self, name: str) -> int:
         path = self.root / name
         return len(path.read_text().splitlines()) if path.exists() else 0
 
-    def client(self, *before: str) -> subprocess.CompletedProcess[str]:
+    def run_client(
+        self, *words: str, bundle: str = alert.SPRINGBOARD, named: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """The client's command `words` for `bundle`, with `named` as the
+        command to run before each device command (the variable as it stands)."""
         environment = dict(os.environ)
-        if before:
-            environment[alert.BEFORE_COMMAND] = shlex.join(before)
+        if named is not None:
+            environment[alert.BEFORE_COMMAND] = named
         return subprocess.run(
-            [*alert.HOST_COMMAND, "--device", DEVICE, "--bundle", alert.SPRINGBOARD]
-            + ["--timeout", "10", "tree"],
+            [*alert.HOST_COMMAND, "--device", DEVICE, "--bundle", bundle]
+            + ["--timeout", "10", *words],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
             env=environment,
             timeout=60,
         )
+
+    def client(self, *before: str) -> subprocess.CompletedProcess[str]:
+        return self.run_client("tree", named=shlex.join(before) if before else None)
 
     def test_a_client_that_is_given_no_command_runs_none(self) -> None:
         done = self.client()
@@ -416,6 +526,79 @@ exit 0
         done = self.client(str(self.root / "no-such-command"))
         self.assertEqual(done.returncode, alert.EXIT_COMMAND_REFUSED)
         self.assertEqual(self.count("devicectl.calls"), 0)
+
+    def test_words_that_cannot_be_split_are_a_refusal_and_no_traceback(self) -> None:
+        for named in ("'an unclosed quote", 'a "b', "a\\"):
+            with self.subTest(named=named):
+                done = self.run_client("tree", named=named)
+                self.assertEqual(done.returncode, alert.EXIT_COMMAND_REFUSED, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertIn("no further device command was made", done.stderr)
+                self.assertEqual(self.count("devicectl.calls"), 0)
+
+    def test_a_command_in_a_directory_with_a_space_runs(self) -> None:
+        # The words are split as a shell would, not at every space.
+        directory = self.root / "a directory"
+        directory.mkdir()
+        spaced = directory / "before"
+        spaced.write_text(self.before.read_text())
+        spaced.chmod(0o700)
+        done = self.run_client("tree", named=shlex.join([str(spaced)]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.count("before.calls"), 3)
+
+    def test_a_command_with_an_argument_that_holds_a_space_gets_it_whole(self) -> None:
+        script = self.root / "argument"
+        script.write_text(
+            f'#!/bin/sh\n[ "$1" = "one argument" ] && echo ok >> "{self.root}/arg.ok"\n'
+        )
+        script.chmod(0o700)
+        done = self.run_client("tree", named=shlex.join([str(script), "one argument"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.count("arg.ok"), 3)
+
+    def test_the_default_state_query_runs_the_command_before_each_listing(self) -> None:
+        bundle = "com.imxieyi.andarium"
+        done = self.run_client("state", bundle=bundle, named=shlex.join([str(self.before)]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The list of applications and the list of processes: two device commands.
+        self.assertEqual((self.count("devicectl.calls"), self.count("before.calls")), (2, 2))
+        # Refused before the first: no device command; before the second: one.
+        for refused, made in ((1, 0), (2, 1)):
+            with self.subTest(refused=refused):
+                for name in ("devicectl.calls", "before.calls"):
+                    (self.root / name).unlink(missing_ok=True)
+                (self.root / "refuse-from").write_text(str(refused))
+                done = self.run_client("state", bundle=bundle, named=shlex.join([str(self.before)]))
+                self.assertEqual(done.returncode, alert.EXIT_COMMAND_REFUSED, done.stderr)
+                self.assertEqual(self.count("devicectl.calls"), made)
+
+    def test_a_launch_and_an_activation_run_the_command_before_the_report_count(self) -> None:
+        for command in ("launch", "activate"):
+            for name in ("devicectl.calls", "before.calls", "refuse-from"):
+                (self.root / name).unlink(missing_ok=True)
+            with self.subTest(command=command):
+                bundle = "com.imxieyi.Kernarium"
+                named = shlex.join([str(self.before)])
+                # Without a refusal the count is made (its device command is
+                # the one the command ran before).
+                done = self.run_client(command, bundle=bundle, named=named)
+                self.assertNotEqual(done.returncode, alert.EXIT_COMMAND_REFUSED, done.stderr)
+                self.assertGreaterEqual(self.count("devicectl.calls"), 1)
+                self.assertEqual(self.count("before.calls"), self.count("devicectl.calls"))
+                for name in ("devicectl.calls", "before.calls"):
+                    (self.root / name).unlink(missing_ok=True)
+                (self.root / "refuse-from").write_text("1")
+                done = self.run_client(command, bundle=bundle, named=named)
+                self.assertEqual(done.returncode, alert.EXIT_COMMAND_REFUSED, done.stderr)
+                self.assertEqual(self.count("devicectl.calls"), 0)
+
+    def test_a_command_in_the_environment_the_check_does_not_name_is_not_run(self) -> None:
+        # The caller's own variable (a lease it holds for something else).
+        with mock.patch.dict(os.environ, {alert.BEFORE_COMMAND: str(self.before)}):
+            alert.require_no_system_alert(DEVICE, note=lambda _: None)
+        self.assertEqual(self.count("devicectl.calls"), 3)
+        self.assertEqual(self.count("before.calls"), 0)
 
     def test_the_status_is_the_clients_own(self) -> None:
         script = REPOSITORY / "Kernarium" / "scripts" / "ipad-automation.py"
