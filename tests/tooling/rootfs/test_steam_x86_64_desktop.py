@@ -1603,7 +1603,9 @@ class Units(unittest.TestCase):
         self.assertEqual(settings["RemainAfterExit"], ["yes"])
         self.assertEqual(settings["ExecStart"], ["/usr/lib/systemd/systemd-user-sessions start"])
         self.assertEqual(settings["ExecStop"], ["/usr/lib/systemd/systemd-user-sessions stop"])
-        self.assertNotIn("network", (UNITS / "systemd-user-sessions.service").read_text().split("[Unit]")[1])
+        self.assertNotIn(
+            "network", (UNITS / "systemd-user-sessions.service").read_text().split("[Unit]")[1]
+        )
         gaming = (UNITS / "steam-gaming.service").read_text()
         self.assertNotIn("network.target", gaming)
         self.assertIn("After=systemd-user-sessions.service\n", gaming)
