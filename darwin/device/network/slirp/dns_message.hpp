@@ -18,11 +18,15 @@
 
 namespace uml::network::dns {
 
+inline constexpr std::uint16_t type_a = 1;
 inline constexpr std::uint16_t type_cname = 5;
+inline constexpr std::uint16_t type_aaaa = 28;
 inline constexpr std::uint16_t type_opt = 41;
 inline constexpr std::uint16_t type_ixfr = 251;
 inline constexpr std::uint16_t type_axfr = 252;
 inline constexpr std::uint16_t type_any = 255;
+
+inline constexpr std::uint16_t class_in = 1;
 
 inline constexpr std::uint8_t rcode_noerror = 0;
 inline constexpr std::uint8_t rcode_formerr = 1;

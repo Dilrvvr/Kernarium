@@ -53,6 +53,17 @@ struct HostResolver::Pending final {
 	/* How the query ends, for the counters: an answer unless a failure
 	 * says otherwise. */
 	DnsOutcome outcome{DnsOutcome::answered};
+	/* The sibling address check (complete_ready): a negative answer to an
+	 * A or AAAA question is told from "no such name" by asking for the other
+	 * address type. While it runs `reference` is its query, the primary's
+	 * having been released, so an entry holds one query at a time. */
+	enum class Sibling : std::uint8_t {
+		none,    /* not asked */
+		out,     /* asked, no verdict yet */
+		exists,  /* a record of the other type, or a CNAME of the name */
+		missing, /* "no such record" again: the name has neither type */
+		unknown, /* the system failed to say, or could not be asked */
+	} sibling{Sibling::none};
 };
 
 namespace {
@@ -79,6 +90,42 @@ void DNSSD_API query_reply(DNSServiceRef, DNSServiceFlags flags,
 		{static_cast<const std::uint8_t *>(data),
 		 data == nullptr ? 0U : length},
 		ttl);
+}
+
+/* The same for the sibling address check's query. */
+void DNSSD_API sibling_reply(DNSServiceRef, DNSServiceFlags flags,
+			     uint32_t, DNSServiceErrorType error,
+			     const char *fullname, uint16_t type,
+			     uint16_t klass, uint16_t length, const void *data,
+			     uint32_t ttl, void *context) noexcept
+{
+	auto *pending = static_cast<HostResolver::Pending *>(context);
+#if UML_SLIRP_TESTING
+	if (pending->owner->answers_held_for_testing() ||
+	    pending->owner->sibling_answers_held_for_testing()) {
+		pending->owner->count_dropped_answer_for_testing();
+		return;
+	}
+#endif
+	pending->owner->record_sibling(
+		*pending, flags, error, fullname, type, klass,
+		{static_cast<const std::uint8_t *>(data),
+		 data == nullptr ? 0U : length},
+		ttl);
+}
+
+/* Whether a negative answer is one the sibling address check applies to: an
+ * address question in class IN that the system answered with "no such record"
+ * after no alias, so that nothing but the name's own existence is in doubt. */
+bool wants_sibling(const HostResolver::Pending &pending) noexcept
+{
+	return pending.sibling == HostResolver::Pending::Sibling::none &&
+		pending.done && pending.negative && pending.aliases == 0 &&
+		pending.rcode == dns::rcode_noerror &&
+		pending.outcome == DnsOutcome::answered &&
+		pending.query.klass == dns::class_in &&
+		(pending.query.type == dns::type_a ||
+		 pending.query.type == dns::type_aaaa);
 }
 
 bool create_pipe(std::array<UniqueDescriptor, 2> &result) noexcept
@@ -354,7 +401,7 @@ void HostResolver::run(std::stop_token stop_token) noexcept
 	}
 	/* Deallocating the shared connection ends every query it carries. */
 	for (auto &pending : pending_)
-		pending->reference = nullptr;
+		release_query(*pending, false);
 	pending_.clear();
 	if (connection_ != nullptr) {
 		DNSServiceRefDeallocate(connection_);
@@ -379,7 +426,7 @@ void HostResolver::drop_connection() noexcept
 	/* The daemon went away (mDNSResponder restarts, for one). Every query
 	 * it held is lost; answer them and connect again on the next query. */
 	for (auto &pending : pending_) {
-		pending->reference = nullptr;
+		release_query(*pending, false);
 		pending->rcode = dns::rcode_servfail;
 		pending->answers.clear();
 		pending->expired = true;
@@ -468,6 +515,7 @@ void HostResolver::handle(std::optional<dns::Endpoints> datagram,
 	if (auto *owner = find_stream(stream); owner != nullptr)
 		++owner->pending;
 #if UML_SLIRP_TESTING
+	live_queries_for_testing_.fetch_add(1, std::memory_order_relaxed);
 	if (const auto injected =
 		    reply_error_for_testing_.exchange(0, std::memory_order_relaxed);
 	    injected != 0) {
@@ -568,26 +616,166 @@ void HostResolver::record(Pending &pending, std::uint32_t flags,
 	}
 }
 
+void HostResolver::record_sibling(Pending &pending, std::uint32_t flags,
+				  std::int32_t error, const char *fullname,
+				  std::uint16_t type, std::uint16_t,
+				  std::span<const std::uint8_t>, std::uint32_t) noexcept
+{
+	using Sibling = Pending::Sibling;
+	if ((flags & kDNSServiceFlagsMoreComing) == 0)
+		batch_ended_ = true;
+	if (pending.sibling != Sibling::out)
+		return;
+	switch (error) {
+	case kDNSServiceErr_NoError:
+		break;
+	case kDNSServiceErr_NoSuchRecord:
+	case kDNSServiceErr_NoSuchName:
+		pending.sibling = Sibling::missing;
+		pending.rcode = dns::rcode_nxdomain;
+		return;
+	default:
+		/* Not a fact about the name: the question is answered as it
+		 * would have been without the check. */
+		pending.sibling = Sibling::unknown;
+		return;
+	}
+	if ((flags & kDNSServiceFlagsAdd) == 0 || fullname == nullptr)
+		return;
+	try {
+		const auto owner = dns::wire_name(fullname);
+		if (!owner || !dns::same_name(*owner, pending.query.name))
+			return;
+		const auto other = pending.query.type == dns::type_a ?
+			dns::type_aaaa : dns::type_a;
+		if (type == other || type == dns::type_cname)
+			pending.sibling = Sibling::exists;
+	} catch (...) {
+		pending.sibling = Sibling::unknown;
+	}
+}
+
+/*
+ * The system resolver reports a name that does not exist exactly as it
+ * reports one that has no record of the asked type (dns_sd has no way to tell
+ * NXDOMAIN from NODATA), and a guest reads "no such name" in the first and
+ * "try the other type" in the second. For a negative answer to an address
+ * question the entry therefore asks for the other address type once, on the
+ * same connection, and keeps its question's deadline: a record or a CNAME says
+ * the name exists, and "no such record" again says it has neither type.
+ *
+ * The check adds no entry to the table, so the table's limit and the
+ * question's deadline bound what a guest flooding missing names costs: each
+ * question holds one entry and, at any moment, one query of the system
+ * resolver. Whatever the check does not settle (a failure, a late answer)
+ * leaves the answer it was.
+ *
+ * Returns true when starting the query showed the connection to be dead.
+ */
+bool HostResolver::start_sibling(Pending &pending) noexcept
+{
+	using Sibling = Pending::Sibling;
+	/* The primary has said what it will; its query is of no more use. */
+	release_query(pending, true);
+	pending.sibling = Sibling::unknown;
+	if (connection_ == nullptr)
+		return false;
+	const auto other = pending.query.type == dns::type_a ?
+		dns::type_aaaa : dns::type_a;
+	std::string name;
+	try {
+		name = dns::presentation_name(pending.query.name);
+	} catch (...) {
+		return false;
+	}
+	DNSServiceErrorType error = kDNSServiceErr_NoError;
+#if UML_SLIRP_TESTING
+	error = sibling_submit_error_for_testing_.exchange(
+		0, std::memory_order_relaxed);
+#endif
+	if (error == kDNSServiceErr_NoError) {
+		pending.reference = connection_;
+		error = DNSServiceQueryRecord(
+			&pending.reference,
+			kDNSServiceFlagsShareConnection |
+				kDNSServiceFlagsReturnIntermediates,
+			interface_index_, name.c_str(), other,
+			pending.query.klass, sibling_reply, &pending);
+	}
+	if (error != kDNSServiceErr_NoError) {
+		pending.reference = nullptr;
+		return error == kDNSServiceErr_ServiceNotRunning ||
+			error == kDNSServiceErr_DefunctConnection;
+	}
+	pending.sibling = Sibling::out;
+#if UML_SLIRP_TESTING
+	live_queries_for_testing_.fetch_add(1, std::memory_order_relaxed);
+	siblings_started_for_testing_.fetch_add(1, std::memory_order_relaxed);
+	const auto injected =
+		sibling_error_for_testing_.exchange(0, std::memory_order_relaxed);
+	const auto injected_type =
+		sibling_type_for_testing_.exchange(0, std::memory_order_relaxed);
+	if (injected != 0 || injected_type != 0) {
+		/* As the daemon's callback would, without a batch end of its
+		 * own: the caller is in the middle of one. */
+		const bool batch_ended = batch_ended_;
+		record_sibling(pending, kDNSServiceFlagsAdd, injected,
+			       injected != 0 ? nullptr : name.c_str(),
+			       injected_type, pending.query.klass, {}, 0);
+		batch_ended_ = batch_ended;
+	}
+#endif
+	return false;
+}
+
 void HostResolver::complete_ready() noexcept
 {
+	using Sibling = Pending::Sibling;
 	const bool batch_ended = std::exchange(batch_ended_, false);
+	bool lost = false;
 	for (auto iterator = pending_.begin(); iterator != pending_.end();) {
-		const auto &pending = **iterator;
-		if (!pending.expired && !(pending.done && batch_ended)) {
-			++iterator;
-			continue;
+		auto &pending = **iterator;
+		if (!pending.expired) {
+			if (!(pending.done && batch_ended)) {
+				++iterator;
+				continue;
+			}
+			if (wants_sibling(pending))
+				lost = start_sibling(pending) || lost;
+			/* The check is out, or its verdict has not come in
+			 * with a batch end yet: the entry stays listed, so
+			 * the guest's retransmissions still find it. */
+			if (pending.sibling == Sibling::out) {
+				++iterator;
+				continue;
+			}
 		}
-		finish(**iterator);
+		finish(pending);
 		iterator = pending_.erase(iterator);
 	}
+	/* Dropping the connection answers what is left, which would run this
+	 * loop again inside itself. */
+	if (lost)
+		drop_connection();
+}
+
+/* Ends a query of the system resolver, or forgets it when its connection is
+ * gone and has taken it along. */
+void HostResolver::release_query(Pending &pending, bool connected) noexcept
+{
+	if (pending.reference == nullptr)
+		return;
+	if (connected)
+		DNSServiceRefDeallocate(pending.reference);
+	pending.reference = nullptr;
+#if UML_SLIRP_TESTING
+	live_queries_for_testing_.fetch_sub(1, std::memory_order_relaxed);
+#endif
 }
 
 void HostResolver::finish(Pending &pending) noexcept
 {
-	if (pending.reference != nullptr) {
-		DNSServiceRefDeallocate(pending.reference);
-		pending.reference = nullptr;
-	}
+	release_query(pending, true);
 	if (auto *stream = find_stream(pending.stream);
 	    stream != nullptr && stream->pending != 0)
 		--stream->pending;
@@ -632,13 +820,18 @@ void HostResolver::expire(Clock::time_point now) noexcept
 	bool any = false;
 	for (auto &pending : pending_)
 		if (pending->deadline <= now) {
+			pending->expired = true;
+			any = true;
+			/* The system resolver answered the question itself: a
+			 * late check does not turn that into a failure, and a
+			 * verdict that is in stands. */
+			if (pending->sibling != Pending::Sibling::none)
+				continue;
 			pending->rcode = dns::rcode_servfail;
 			pending->answers.clear();
-			pending->expired = true;
 			/* A failure that was already in stands. */
 			if (pending->outcome == DnsOutcome::answered)
 				pending->outcome = DnsOutcome::timed_out;
-			any = true;
 		}
 	if (any) {
 		/* Keep a batch end that has not been acted on. */

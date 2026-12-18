@@ -123,8 +123,11 @@ leaves the guest's `eth0` without carrier or a default route.
 - **DNS and path changes:** the provider answers guest DNS via the host system
   resolver with SLiRP's DNS proxy off (avoiding Local Network prompts for
   router queries; negative lookups return `SERVFAIL` while the host has no
-  network path). Guest TCP connections bound to lost host interface addresses
-  are reset after a stability hold (`slirp/address_reset.hpp`).
+  network path; a missing name is `NXDOMAIN` when it has neither an A nor an
+  AAAA record and `NOERROR` with no answer otherwise, because the system
+  resolver reports both as "no such record"). Guest TCP connections bound to
+  lost host interface addresses are reset after a stability hold
+  (`slirp/address_reset.hpp`).
 - **Counters and multicast:** DNS, DHCP and TCP outcomes are counted as numbers
   only—never addresses, ports or names—for the session record
   (`slirp/network_counters.hpp`). Guest IPv4 multicast is dropped; Local
