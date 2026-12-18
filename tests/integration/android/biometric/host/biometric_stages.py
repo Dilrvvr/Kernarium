@@ -1784,30 +1784,50 @@ def stage_off(session: guests.Session, checks: Checks) -> None:
     if present is True and absent_page is False:
         checks.ok(
             "settings-entry",
-            "the security page mentions fingerprint only on a sensor SKU",
+            "the device unlock page lists fingerprint only on a sensor SKU",
             control=True,
         )
     elif present is True and absent_page is True:
-        checks.fail("settings-entry", "the security page mentions fingerprint with no sensor")
+        checks.fail("settings-entry", "the device unlock page lists fingerprint with no sensor")
     else:
         checks.block(
             "settings-entry", f"the page check cannot tell (off: {absent_page}, on: {present})"
         )
 
 
+#: The security page's row that opens the page with the screen lock and the fingerprint entry: the entry is on that
+#: page, one tap from the security page, and not on the security page itself.
+DEVICE_UNLOCK = (r"device unlock",)
+
+
 def fingerprint_in_settings(guest: guests.Guest) -> bool | None:
-    """Whether Settings' security page mentions fingerprints (None when the page did not render)."""
+    """Whether Settings lists fingerprints on its device unlock page, which the security page opens (None when a page
+    did not render)."""
     guest.go_home()
     opened = guest.adb_run("shell", "am start -a android.settings.SECURITY_SETTINGS")
     if parsers.start_refusal(opened.stdout):
         return None
     time.sleep(6)
     try:
+        row = next(
+            (
+                node
+                for node in parsers.find_matching(guest.ui(), DEVICE_UNLOCK, SETTINGS)
+                if node.resource_id.endswith("/title")
+            ),
+            None,
+        )
+        if row is None:
+            guest.go_home()
+            return None
+        guest.tap(*row.center)
+        time.sleep(4)
         nodes = guest.ui()
     except parsers.Failure:
         return None
     guest.go_home()
-    if not any(node.package == SETTINGS for node in nodes):
+    heading = parsers.find_matching(nodes, DEVICE_UNLOCK, SETTINGS)
+    if not any(node.resource_id.endswith("/collapsing_toolbar") for node in heading):
         return None
     return parsers.mentions(nodes, "fingerprint", SETTINGS)
 
@@ -2007,7 +2027,7 @@ def credential_round(session: guests.Session, checks: Checks, name: str, run_pin
     if name == "control":
         shown = fingerprint_in_settings(guest)
         if shown is None:
-            checks.block("control settings-off", "Settings' security page did not render")
+            checks.block("control settings-off", "Settings' device unlock page did not render")
         else:
             checks.expect(
                 "control settings-off",
