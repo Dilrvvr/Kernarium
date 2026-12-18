@@ -12,6 +12,13 @@
 ///   the person went, the display's included (the system's own landing came before, while the sheet went).
 ///   Nothing is asked again, and `bound` is its end if no landing answers it.
 /// - Ending clears the hold on the display: the person's own move is never answered, however late.
+///
+/// A close that opens a page on Android's screen (Settings' row for Android's accessibility page) is
+/// not answered with the key: the person is going to the page, and the display takes the focus as it
+/// does where the bar was not there. The row dismisses the sheet and opens the page in one action, and
+/// the sheet's going (`closing`) may come before or after the page's opening (`openingOnDisplay`), so
+/// each order ends the request: the opening ends one that has begun and keeps one that has not from
+/// beginning.
 public struct KeyBarFocusReturn: Equatable, Sendable {
     /// What VoiceOver's notice of a landing says it landed on.
     public enum Landing: Equatable, Sendable {
@@ -39,6 +46,10 @@ public struct KeyBarFocusReturn: Equatable, Sendable {
 
     public private(set) var state = State.idle
 
+    /// A page is opening on Android's screen as Settings closes, and the close that follows, if it has
+    /// not come yet, asks nothing. It ends with that close (`closed`) and with `ended`.
+    private var pageOpening = false
+
     public init() {}
 
     /// The display stays out of VoiceOver's focus: a request is under way.
@@ -51,11 +62,19 @@ public struct KeyBarFocusReturn: Equatable, Sendable {
     /// alert, a busy screen, another sheet, a pause for space, the run's sentence still being spoken), or the
     /// bar is not there, or VoiceOver is not running.
     public mutating func closing(canAsk: Bool) {
-        state = canAsk ? .closing : .idle
+        state = canAsk && !pageOpening ? .closing : .idle
+    }
+
+    /// Settings opens a page on Android's screen and goes: the person's focus is for the page, and the
+    /// Settings key is not asked for, whether the sheet has started to go or not.
+    public mutating func openingOnDisplay() {
+        pageOpening = true
+        state = .idle
     }
 
     /// The sheet is gone. `canAsk` is asked again, as the sheet's going may have let something take its place.
     public mutating func closed(canAsk: Bool) -> Step? {
+        defer { pageOpening = false }
         guard state == .closing else { return nil }
         guard canAsk else {
             state = .idle
@@ -83,5 +102,6 @@ public struct KeyBarFocusReturn: Equatable, Sendable {
     /// Something covers the display, VoiceOver went off, or the run ended: nothing is asked or held.
     public mutating func ended() {
         state = .idle
+        pageOpening = false
     }
 }

@@ -93,6 +93,14 @@ extension AppModel {
         startKeyBarAskTimer()
     }
 
+    /// Settings' row opens a page on Android's screen and the sheet goes with it, in either order: VoiceOver's
+    /// focus is for the page, which the display takes as it does where Settings had not closed, and the bar
+    /// does not ask for the Settings key (`KeyBarFocusReturn.openingOnDisplay`).
+    func settingsOpensPageOnDisplay() {
+        session.reader.focusReturn.openingOnDisplay()
+        endKeyBarAskTimerIfOver()
+    }
+
     /// Something covers Android's screen, VoiceOver went off, or the run ended: nothing takes VoiceOver's
     /// focus to the Settings key, and the display takes it as it does where Settings had not closed.
     func displayCovered() {

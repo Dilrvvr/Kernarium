@@ -125,6 +125,53 @@ struct KeyBarFocusReturnTests {
         #expect(!asking.asking)
     }
 
+    /// Settings' row for Android's accessibility page dismisses the sheet and opens the page in one action:
+    /// the sheet's going may come before or after the page's opening, and neither asks for the key.
+    @Test func aPageOpeningOnTheDisplayAsksForNoKeyWhicheverComesFirst() {
+        // The sheet starts to go, and then the page opens.
+        var sheetFirst = KeyBarFocusReturn()
+        sheetFirst.closing(canAsk: true)
+        #expect(sheetFirst.keeps)
+        sheetFirst.openingOnDisplay()
+        #expect(!sheetFirst.keeps, "the display takes the focus as the page opens")
+        #expect(sheetFirst.closed(canAsk: true) == nil)
+        #expect(!sheetFirst.asking)
+        // The page opens, and then the sheet starts to go.
+        var pageFirst = KeyBarFocusReturn()
+        pageFirst.openingOnDisplay()
+        pageFirst.closing(canAsk: true)
+        #expect(!pageFirst.keeps)
+        #expect(pageFirst.closed(canAsk: true) == nil)
+        #expect(!pageFirst.asking)
+        // An ask that was made ends with it.
+        var asking = asked()
+        asking.openingOnDisplay()
+        #expect(!asking.keeps && !asking.asking)
+    }
+
+    @Test func aPageOpeningEndsWithItsCloseAndTheNextCloseAsksAsBefore() {
+        for pageFirst in [true, false] {
+            var focus = KeyBarFocusReturn()
+            if pageFirst {
+                focus.openingOnDisplay()
+                focus.closing(canAsk: true)
+            } else {
+                focus.closing(canAsk: true)
+                focus.openingOnDisplay()
+            }
+            #expect(focus.closed(canAsk: true) == nil)
+            focus.closing(canAsk: true)
+            #expect(focus.closed(canAsk: true) == .ask, "page first: \(pageFirst)")
+            #expect(focus.asking)
+        }
+        // Covering the display forgets a page that no close followed.
+        var covered = KeyBarFocusReturn()
+        covered.openingOnDisplay()
+        covered.ended()
+        covered.closing(canAsk: true)
+        #expect(covered.closed(canAsk: true) == .ask)
+    }
+
     @Test func eachCloseStartsAnewWithItsAsk() {
         var focus = asked()
         focus.landed(.elsewhere)
