@@ -141,6 +141,10 @@ struct DeviceExtras {
     bool null_descriptors = false;
     // Structures in descriptors that are written after the set is bound.
     bool update_after_bind = false;
+    // VK_KHR_device_address_commands on a device that has no ray tracing,
+    // whose vkCreateAccelerationStructure2KHR the Vulkan runtime still hands
+    // out. Ignored with ray tracing, which enables it when it is offered.
+    bool address_commands = false;
 };
 
 struct Buffer {
@@ -223,6 +227,12 @@ inline void open_device(
             extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
     }
 
+    if (!ray_tracing && extras.address_commands) {
+        d.address_commands =
+            has_extension(available, VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
+        if (d.address_commands)
+            extensions.push_back(VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
+    }
     if (extras.mutable_descriptors)
         extensions.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
     if (extras.null_descriptors)
@@ -264,6 +274,10 @@ inline void open_device(
     address_commands.deviceAddressCommands = VK_TRUE;
     if (d.address_commands)
         as_features.pNext = &address_commands;
+    if (!ray_tracing && d.address_commands) {
+        address_commands.pNext = vulkan13.pNext;
+        vulkan13.pNext = &address_commands;
+    }
     auto ray_query_features = structure<VkPhysicalDeviceRayQueryFeaturesKHR>(
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR);
     ray_query_features.rayQuery = VK_TRUE;
@@ -311,7 +325,9 @@ inline void open_device(
     if (d.address_commands) {
         d.CreateAccelerationStructure2KHR = reinterpret_cast<PFN_vkCreateAccelerationStructure2KHR>(
             d.get_device_proc_addr(d.device, "vkCreateAccelerationStructure2KHR"));
-        require(d.CreateAccelerationStructure2KHR != nullptr,
+        // Without ray tracing the runtime may or may not hand the entry point
+        // out, and a test that asks for it checks which.
+        require(d.CreateAccelerationStructure2KHR != nullptr || !ray_tracing,
             "missing vkCreateAccelerationStructure2KHR");
     }
 

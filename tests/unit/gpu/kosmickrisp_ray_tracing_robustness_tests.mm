@@ -34,7 +34,9 @@
 //
 // "off" is the same device without the switch: its memory types are alike,
 // and no layout (a mutable one included) makes a table, a control block or
-// any allocation of this work.
+// any allocation of this work. A structure created through
+// VK_KHR_device_address_commands, and a shader that declares the ray query
+// capability, are refused there and make nothing either.
 //
 // A third argument names one case to run alone.
 //
@@ -1302,6 +1304,77 @@ void check_off_layouts(Device& d) {
     d.DestroyDevice(d.device, nullptr);
 }
 
+// What a stream that no application of the interface could send asks of a
+// device that was not offered ray tracing. The Vulkan runtime hands out
+// vkCreateAccelerationStructure2KHR whenever VK_KHR_device_address_commands is
+// enabled, and the shader reader takes the ray query capability whatever the
+// device offers. Each is refused, with a result and with nothing made: no
+// table, no control block, no heap.
+void check_off_hand_made(const Device& base) {
+    {
+        Device d = base;
+        DeviceExtras extras;
+        extras.address_commands = true;
+        open_device(d, false, false, extras);
+        if (d.CreateAccelerationStructure2KHR == nullptr) {
+            std::puts("  vkCreateAccelerationStructure2KHR is not handed out without ray tracing");
+        } else {
+            // The buffer is made before the pool counts, which it would count.
+            Buffer storage =
+                make_buffer(d, 1 << 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Placement::Host);
+            CountedPool counted(d);
+            const uint64_t resident_before = counted.counts.resident();
+            // A range inside a buffer, and one that ends just below the top of
+            // the address space, which no structure has.
+            const VkDeviceAddressRangeKHR ranges[2] = {
+                {storage.address, storage.size}, {1, 0xffffffffffffff01ull}};
+            for (const VkDeviceAddressRangeKHR& range : ranges) {
+                auto info = structure<VkAccelerationStructureCreateInfo2KHR>(
+                    VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_2_KHR);
+                info.addressRange = range;
+                info.type = kBottom;
+                VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+                const VkResult result =
+                    d.CreateAccelerationStructure2KHR(d.device, &info, nullptr, &handle);
+                require(result == VK_ERROR_FEATURE_NOT_PRESENT && handle == VK_NULL_HANDLE,
+                    "a structure is made on a device that was not offered ray tracing");
+            }
+            require(counted.pool.reserved.load() == 0,
+                "refusing a structure on a device without ray tracing asks the pool for nothing");
+            require(counted.counts.resident() == resident_before,
+                "refusing a structure on a device without ray tracing makes nothing resident");
+            destroy_buffer(d, storage);
+        }
+        check(d.DeviceWaitIdle(d.device), "vkDeviceWaitIdle");
+        d.DestroyCommandPool(d.device, d.pool, nullptr);
+        d.DestroyDevice(d.device, nullptr);
+    }
+    {
+        Device d = base;
+        open_device(d, false);
+        CountedPool counted(d);
+        const uint64_t resident_before = counted.counts.resident();
+        PipelineKind kind;
+        kind.may_fail = true;
+        for (uint32_t i = 0; i < 2; ++i) {
+            Pipeline refused = make_pipeline(d, false, kind);
+            require(refused.result != VK_SUCCESS,
+                "a shader of ray queries is compiled on a device that was not offered ray "
+                "tracing");
+            std::printf("  a shader of ray queries was refused with result %d\n",
+                static_cast<int>(refused.result));
+            destroy_pipeline(d, refused);
+        }
+        require(counted.pool.reserved.load() == 0,
+            "refusing a shader of ray queries without ray tracing asks the pool for nothing");
+        require(counted.counts.resident() == resident_before,
+            "refusing a shader of ray queries without ray tracing makes nothing resident");
+        check(d.DeviceWaitIdle(d.device), "vkDeviceWaitIdle");
+        d.DestroyCommandPool(d.device, d.pool, nullptr);
+        d.DestroyDevice(d.device, nullptr);
+    }
+}
+
 // Destroying ordinary buffers, with no structure waiting for memory and with
 // many, by one thread and by four: what it costs is printed, and it is no
 // more than a few seconds, which a lock held across every buffer destroyed
@@ -1543,6 +1616,7 @@ int main(int argc, char** argv) {
         if (!on) {
             check_off(d);
             check_off_layouts(d);
+            check_off_hand_made(d);
             std::puts("PASS off");
             return 0;
         }
