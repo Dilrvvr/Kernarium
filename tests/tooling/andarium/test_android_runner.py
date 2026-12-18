@@ -24,11 +24,13 @@ import plistlib  # noqa: E402
 import random
 import re
 import shlex  # noqa: E402
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1739,6 +1741,115 @@ class AndroidRunnerTests(unittest.TestCase):
             sizes = {name: len((pathlib.Path(directory) / name).read_bytes()) for name in kept}
         self.assertEqual(sizes["launch-4-logcat.txt"], runner.LAUNCH_LOGCAT_TAIL)
         self.assertEqual(sizes["launch-4-logcat-g.txt"], len("buffers\n"))
+
+
+class FakeToolsEndWithTheirParent(unittest.TestCase):
+    """A test the system ends (a timeout's SIGTERM, a SIGKILL) runs no cleanup,
+    and the console or the tunnel its runner started would wait for ever: the
+    fakes end when their parent does."""
+
+    # A stand-in for the runner: it starts the fake as the runner does, says
+    # its pid, and waits.
+    PARENT = (
+        "import subprocess, sys; "
+        "child = subprocess.Popen([sys.executable, '-S', '-B', *sys.argv[1:]], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "print(child.pid, flush=True); child.wait()"
+    )
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = pathlib.Path(directory.name).resolve()
+        patcher = mock.patch.dict(os.environ, {"FAKE_STATE": str(self.state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def end_of_the_parent(self, *arguments: str, started: str, **environment: str) -> bool:
+        """Whether the fake ends within a few seconds of the death of its
+        parent, once it has `started` (a tool name its record shows)."""
+        parent = subprocess.Popen(
+            [
+                sys.executable,
+                "-S",
+                "-B",
+                "-c",
+                self.PARENT,
+                str(HERE / "fake_device_tools.py"),
+                *arguments,
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, **environment},
+        )
+        assert parent.stdout is not None
+        pid = int(parent.stdout.readline())
+
+        def alive() -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            return True
+
+        def end() -> None:
+            if alive():
+                os.kill(pid, signal.SIGKILL)
+
+        self.addCleanup(end)
+        self.addCleanup(parent.stdout.close)
+        deadline = time.monotonic() + 10
+        record = self.state / "commands.jsonl"
+        while not (record.exists() and started in record.read_text()):
+            self.assertLess(time.monotonic(), deadline, "the fake did not start")
+            time.sleep(0.02)
+        # What the system does to a test that is out of time.
+        parent.kill()
+        parent.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not alive()
+
+    def test_a_tunnel_ends_when_its_parent_does(self) -> None:
+        port = free_port()
+        self.assertTrue(
+            self.end_of_the_parent("iproxy", "-u", DEVICE, f"{port}:{port}", started="iproxy")
+        )
+
+    def test_a_console_ends_when_its_parent_does(self) -> None:
+        self.assertTrue(
+            self.end_of_the_parent(
+                "xcrun", "devicectl", "device", "process", "launch", started="launch"
+            )
+        )
+
+    def test_a_console_that_stays_silent_ends_when_its_parent_does(self) -> None:
+        (self.state / "poweroff").write_text("")
+        self.assertTrue(
+            self.end_of_the_parent(
+                "xcrun",
+                "devicectl",
+                "device",
+                "process",
+                "launch",
+                started="launch",
+                FAKE_CONSOLE="silent",
+            )
+        )
+
+    def test_a_console_that_refuses_ends_when_its_parent_does(self) -> None:
+        self.assertTrue(
+            self.end_of_the_parent(
+                "xcrun",
+                "devicectl",
+                "device",
+                "process",
+                "launch",
+                started="launch",
+                FAKE_GUEST_REFUSAL="refused",
+            )
+        )
 
 
 if __name__ == "__main__":

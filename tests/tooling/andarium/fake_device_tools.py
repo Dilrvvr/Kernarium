@@ -24,6 +24,8 @@ failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
 and LOCKED. ``FAKE_START_DELAY`` holds the console's start line back that many
 seconds (``FAKE_START_LINE`` ``missing``: it never comes), and
 ``FAKE_CODESIGN_SECONDS`` makes the signature check that slow.
+A fake that waits (the console, the tunnel) ends when the process that started
+it is gone, so a test killed without cleanup leaves none of them running.
 ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
 in order (COLD when the list ends or names none): HOT prints no
 ``Displayed`` line, as a launch that resumes a running activity does on the
@@ -46,6 +48,7 @@ import sys
 import time
 
 STATE = pathlib.Path(os.environ["FAKE_STATE"])
+PARENT = os.getppid()
 START_AFTER_SECONDS = 20
 CHILD = "DEVICECTL_CHILD_"
 LOGCAT = (
@@ -70,6 +73,13 @@ def recorded() -> list[str]:
         except ValueError:
             pass
     return tools
+
+
+def orphaned() -> bool:
+    """Whether the process that started this fake is gone: a test the system
+    ended runs no cleanup, so the console and the tunnel it started would wait
+    for ever."""
+    return os.getppid() != PARENT
 
 
 def start_after(tool: str, arguments: list[str]) -> None:
@@ -220,8 +230,9 @@ def launch(arguments: list[str]) -> int:
     record("launch", arguments, environment=environment)
     if refusal := os.environ.get("FAKE_GUEST_REFUSAL"):
         print(refusal, flush=True)
-        while True:
+        while not orphaned():
             time.sleep(0.1)
+        return 130
     # An application that is slow to start, or that never says it started.
     time.sleep(float(os.environ.get("FAKE_START_DELAY", "0")))
     if os.environ.get("FAKE_START_LINE") != "missing":
@@ -275,6 +286,8 @@ def launch(arguments: list[str]) -> int:
     restarted = False
     rewrite = None
     while not (STATE / "poweroff").exists():
+        if orphaned():
+            return 130
         if not restarted and (STATE / "workload-ran").exists():
             restarted = True
             rewrite = after_the_work(aot, say, ending)
@@ -289,8 +302,9 @@ def launch(arguments: list[str]) -> int:
             handle.seek(begin)
             handle.write(b"#" * (end - begin - 1) + b"\n")
     if os.environ.get("FAKE_CONSOLE") == "silent":
-        while True:
+        while not orphaned():
             time.sleep(0.1)
+        return 130
     print("Andarium thermal state: phase=finish state=fair uptime=99.0", flush=True)
     print("Andarium: runtime returned 0", flush=True)
     return 0
@@ -384,8 +398,9 @@ def iproxy(arguments: list[str]) -> int:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", port))
         listener.listen(4)
-        while True:
+        while not orphaned():
             time.sleep(0.1)
+    return 130
 
 
 def adb(arguments: list[str]) -> int:
