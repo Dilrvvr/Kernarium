@@ -180,6 +180,10 @@ sudo -n ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
+# Nothing here keeps users in a database of its own: every name is in /etc/passwd and /etc/group. The
+# user database daemon is otherwise started by the first name lookup of nsswitch's `systemd` entry, and
+# then answers every later one through helper processes, a second of an emulated guest's start-up.
+sudo -n systemctl --root="$root" mask systemd-userdbd.socket systemd-userdbd.service
 
 # First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.

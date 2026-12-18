@@ -1059,6 +1059,15 @@ class ProducerFiles(unittest.TestCase):
         self.assertIn("kernarium-system.service", units)
         self.assertIn("networkmanager", self.lines("packages/base.txt"))
 
+    def test_the_user_database_daemon_is_masked_and_so_stays_off_the_start(self) -> None:
+        build = (PRODUCER / "build.sh").read_text()
+        self.assertIn(
+            '\nsudo -n systemctl --root="$root" mask systemd-userdbd.socket systemd-userdbd.service\n',
+            build,
+        )
+        units = self.lines("enabled-units.txt")
+        self.assertFalse([unit for unit in units if unit.startswith("systemd-userdbd")])
+
     def test_the_image_is_no_factory_image_for_the_client(self) -> None:
         # What the build writes is tried against the audit (ImageContract); this is what it must not make.
         self.assertNotIn("steamos-oobe-image", (PRODUCER / "build.sh").read_text())

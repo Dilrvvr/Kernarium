@@ -340,6 +340,9 @@ Flathub's address and key, and each font file has the glyphs of its script
   `/etc/sysctl.d/50-coredump.conf` has the name of the file systemd-coredump
   ships, so it replaces it, and sets the kernel's own `core` pattern instead of
   the pipe to `systemd-coredump`.
+- **User database.** `systemd-userdbd` is masked: every user and group is in
+  `/etc/passwd` and `/etc/group`, and its socket would start it at the first
+  lookup of nsswitch's `systemd` entry.
 - **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3: the
   layout of the partition, which the app passes to the runtime and the host
   checks before growth. What the filesystem holds is versioned by two numbers
