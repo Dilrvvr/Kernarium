@@ -77,6 +77,7 @@ enum Cmd : std::uint32_t {
     copyImageToMemory = 297, copyMemoryToImage = 298,
     cmdCopyMemoryToImage = 356, cmdCopyImageToMemory = 357,
     cmdCopyQueryPoolResultsToMemory = 360,
+    cmdDrawMeshTasksIndirect2EXT = 368, cmdDrawMeshTasksIndirectCount2EXT = 369,
     createPipelineBinaries = 371, destroyPipelineBinary = 372, getPipelineKey = 373,
     getPipelineBinaryData = 374, releaseCapturedPipelineData = 375,
 };

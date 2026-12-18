@@ -145,8 +145,9 @@ unexposed entry points, null required handles, shaderless pipeline stages,
 failed asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
 context lost or fail safely before reaching the driver. A physical-device query
 of an extension the guest was not offered answers an empty result, or marks the
-context lost when it has none, because the host runtime forwards such a command
-to an entry the device lacks. Host image copies
+context lost when it has none, and a mesh draw of a device that did not enable
+`VK_EXT_mesh_shader` marks it lost, because the host runtime forwards such a
+command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver

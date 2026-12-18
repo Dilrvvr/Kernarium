@@ -33,7 +33,14 @@
 //    it was;
 //  - a device command the device did not enable (vkGetCalibratedTimestampsKHR)
 //    and a command buffer command of an extension the device did not enable
-//    (vkCmdSetDepthClampEnableEXT) end the guest's context.
+//    (vkCmdSetDepthClampEnableEXT) end the guest's context;
+//  - vkCmdDrawMeshTasksIndirect2EXT and vkCmdDrawMeshTasksIndirectCount2EXT,
+//    which VK_KHR_device_address_commands defines and which also need
+//    VK_EXT_mesh_shader, end the guest's context on a device that enabled only
+//    the first. The host driver hands out an entry point for either one when
+//    the first is enabled, and the entry forwards to a function the driver
+//    does not have when it lacks the second, so the earlier fill of NULL
+//    entries never saw it and the call jumped to address zero.
 //
 // The renderer offers the guest the extensions the host driver implements, so
 // whether a row finds its extension offered depends on the host; the row reads
@@ -284,34 +291,39 @@ Row deviceCommandRow()
     }};
 }
 
+// A command pool and one primary command buffer from it, begun.
+void recordCommandBuffer(Session& session)
+{
+    Stream record;
+    record.command(createCommandPool);
+    record.u64(deviceId);
+    record.ptr(true);
+    record.u32(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO); record.u64(0);
+    record.u32(0); record.u32(0);
+    record.ptr(false);
+    record.ptr(true); record.u64(poolId);
+
+    record.command(allocateCommandBuffers);
+    record.u64(deviceId);
+    record.ptr(true);
+    record.u32(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO); record.u64(0);
+    record.u64(poolId); record.u32(VK_COMMAND_BUFFER_LEVEL_PRIMARY); record.u32(1);
+    record.arraySize(1); record.u64(cmdBufId);
+
+    record.command(beginCommandBuffer);
+    record.u64(cmdBufId);
+    record.ptr(true);
+    record.u32(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO); record.u64(0);
+    record.u32(0); record.ptr(false);
+    require(session.send(record), "a command buffer could not be recorded");
+}
+
 Row commandBufferCommandRow()
 {
     return {"command-buffer-command-the-device-did-not-enable", [](Session& session) {
         Session other(secondContext, bringUp, secondReplyResource);
         requireAnswers(other, "before the command, the second context");
-
-        Stream record;
-        record.command(createCommandPool);
-        record.u64(deviceId);
-        record.ptr(true);
-        record.u32(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO); record.u64(0);
-        record.u32(0); record.u32(0);
-        record.ptr(false);
-        record.ptr(true); record.u64(poolId);
-
-        record.command(allocateCommandBuffers);
-        record.u64(deviceId);
-        record.ptr(true);
-        record.u32(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO); record.u64(0);
-        record.u64(poolId); record.u32(VK_COMMAND_BUFFER_LEVEL_PRIMARY); record.u32(1);
-        record.arraySize(1); record.u64(cmdBufId);
-
-        record.command(beginCommandBuffer);
-        record.u64(cmdBufId);
-        record.ptr(true);
-        record.u32(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO); record.u64(0);
-        record.u32(0); record.ptr(false);
-        require(session.send(record), "a command buffer could not be recorded");
+        recordCommandBuffer(session);
 
         // vkCmdSetDepthClampEnableEXT, of VK_EXT_extended_dynamic_state3.
         Stream stream;
@@ -324,6 +336,57 @@ Row commandBufferCommandRow()
             "the renderer did not say that it ended the context for a missing entry point");
         requireAnswers(other, "the second context");
     }};
+}
+
+// A device that enables VK_KHR_device_address_commands and its feature, and
+// nothing else.
+void addressCommandsDevice(Stream& s)
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR};
+    encodeInstanceAndDevice(s, VK_API_VERSION_1_3, instanceId, physDevId, deviceId, extras);
+}
+
+// A command that the registry defines under a second extension as well as
+// under the one the device enabled: vkCmdDrawMeshTasksIndirect2EXT and
+// vkCmdDrawMeshTasksIndirectCount2EXT belong to VK_KHR_device_address_commands
+// and need VK_EXT_mesh_shader too. The host driver hands out an entry point for
+// either whenever the device enabled the first, though it has no entry behind
+// it when it lacks the second, so the entry was neither NULL nor callable.
+Row meshTasksRow(const char* name, Cmd command, bool withCount)
+{
+    return {name, [command, withCount](Session& session) {
+        Session other(secondContext, bringUp, secondReplyResource);
+        requireAnswers(other, "before the command, the second context");
+        recordCommandBuffer(session);
+
+        // vkCmdDrawMeshTasksIndirect2EXT sends a VkDrawIndirect2InfoKHR, and the
+        // count command a VkDrawIndirectCount2InfoKHR, which adds the range that
+        // holds the count and the most draws: the type, no chain, the strided
+        // address range, its flags, and the rest.
+        Stream stream;
+        stream.command(command);
+        stream.u64(cmdBufId);
+        stream.ptr(true);
+        stream.u32(withCount ? VK_STRUCTURE_TYPE_DRAW_INDIRECT_COUNT_2_INFO_KHR
+                             : VK_STRUCTURE_TYPE_DRAW_INDIRECT_2_INFO_KHR);
+        stream.u64(0);
+        stream.u64(0x1000); stream.u64(64); stream.u64(16);   // address, size, stride
+        stream.u32(0);                                        // addressFlags
+        if (withCount) {
+            stream.u64(0x2000); stream.u64(4);                // the count's address and size
+            stream.u32(0);                                    // countAddressFlags
+            stream.u32(1);                                    // maxDrawCount
+        } else {
+            stream.u32(1);                                    // drawCount
+        }
+        require(!session.send(stream), "a mesh draw of a device that did not enable "
+            "VK_EXT_mesh_shader did not end the context");
+        require(rendererSaid(missingEntryText),
+            "the renderer did not say that it ended the context for a missing entry point");
+        requireAnswers(other, "the second context");
+    }, false, addressCommandsDevice};
 }
 
 const std::vector<Row>& rows()
@@ -352,6 +415,10 @@ const std::vector<Row>& rows()
         // NULL.
         deviceCommandRow(),
         commandBufferCommandRow(),
+        meshTasksRow("command-buffer-mesh-draw-without-mesh-shaders",
+            cmdDrawMeshTasksIndirect2EXT, false),
+        meshTasksRow("command-buffer-mesh-draw-count-without-mesh-shaders",
+            cmdDrawMeshTasksIndirectCount2EXT, true),
     };
     return all;
 }
