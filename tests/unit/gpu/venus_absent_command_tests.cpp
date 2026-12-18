@@ -40,7 +40,11 @@
 //    the first. The host driver hands out an entry point for either one when
 //    the first is enabled, and the entry forwards to a function the driver
 //    does not have when it lacks the second, so the earlier fill of NULL
-//    entries never saw it and the call jumped to address zero.
+//    entries never saw it and the call jumped to address zero;
+//  - vkCreateAccelerationStructure2KHR, which the same extension defines for
+//    VK_KHR_acceleration_structure, ends the guest's context on a device that
+//    enabled only VK_KHR_device_address_commands, which is every device that
+//    was not offered ray tracing.
 //
 // The renderer offers the guest the extensions the host driver implements, so
 // whether a row finds its extension offered depends on the host; the row reads
@@ -389,6 +393,40 @@ Row meshTasksRow(const char* name, Cmd command, bool withCount)
     }, false, addressCommandsDevice};
 }
 
+// A command of the same kind that is not a draw: vkCreateAccelerationStructure2KHR
+// belongs to VK_KHR_device_address_commands and needs VK_KHR_acceleration_structure
+// too, which a host that does not allow ray tracing does not offer. A guest that
+// enables the first alone and creates a structure with a range no structure
+// can have must end its own context, and the host driver must not be asked.
+Row structureCreateRow()
+{
+    return {"device-structure-create-without-acceleration-structure", [](Session& session) {
+        Session other(secondContext, bringUp, secondReplyResource);
+        requireAnswers(other, "before the command, the second context");
+
+        // An address of one and a size that ends just below the top of the
+        // address space: a range no structure has, which a driver that did not
+        // refuse the command would take for one.
+        Stream stream;
+        stream.command(createAccelerationStructure2);
+        stream.u64(deviceId);
+        stream.ptr(true);
+        stream.u32(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_2_KHR);
+        stream.u64(0);                                        // no chain
+        stream.u32(0);                                        // createFlags
+        stream.u64(1); stream.u64(0xffffffffffffff01ull);     // addressRange
+        stream.u32(0);                                        // addressFlags
+        stream.u32(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
+        stream.ptr(false);                                    // pAllocator
+        stream.ptr(true); stream.u64(0x2f00);                 // pAccelerationStructure
+        require(!session.send(stream), "creating a structure on a device that did not enable "
+            "VK_KHR_acceleration_structure did not end the context");
+        require(rendererSaid(missingEntryText),
+            "the renderer did not say that it ended the context for a missing entry point");
+        requireAnswers(other, "the second context");
+    }, false, addressCommandsDevice};
+}
+
 const std::vector<Row>& rows()
 {
     static const std::vector<Row> all = {
@@ -419,6 +457,7 @@ const std::vector<Row>& rows()
             cmdDrawMeshTasksIndirect2EXT, false),
         meshTasksRow("command-buffer-mesh-draw-count-without-mesh-shaders",
             cmdDrawMeshTasksIndirectCount2EXT, true),
+        structureCreateRow(),
     };
     return all;
 }

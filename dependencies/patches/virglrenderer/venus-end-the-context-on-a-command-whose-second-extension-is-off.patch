@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 43 insertions(+)
 
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
-index 6b552876b488caf8cc9271c63dc17d67fcece15b..ae4c3bd3af2c25ed4753867b7635d51eae4f2520 100644
+index 93579011eae01148d3288bd4b18a9638b74c6014..d0615fcda3c4f87df99e9c82cc725bfa3417e93d 100644
 --- a/src/venus/vkr_device.c
 +++ b/src/venus/vkr_device.c
 @@ -61,6 +61,48 @@ vkr_device_create_queues(struct vkr_context *ctx,

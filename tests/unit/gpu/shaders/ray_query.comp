@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#version 460
+#extension GL_EXT_ray_query : require
+
+// One ray a thread, shot along +z at a grid of points, through two queries
+// that live in the same array: the one a thread uses for the push constants'
+// ray is picked at run time, and the other one traces the same ray with every
+// instance visible. What a thread learns is recorded for the host to compare.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+
+struct Hit {
+    float t;
+    float u;
+    float v;
+    uint type;
+    int instance;
+    int custom;
+    int geometry;
+    int primitive;
+    uint front;
+    uint candidates;
+    uint ray_flags;
+    float tmin;
+    uint candidate_type;
+    float candidate_t;
+    int candidate_custom;
+    uint other_type;
+    uint candidate_opaque;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
+    vec4 world_origin;
+    vec4 world_direction;
+    vec4 object_origin;
+    vec4 object_direction;
+    vec4 object_to_world[4];
+    vec4 world_to_object[4];
+};
+
+layout(std430, set = 0, binding = 1) buffer Hits { Hit hits[]; };
+
+layout(push_constant) uniform Push {
+    float min_x;
+    float min_y;
+    float step_x;
+    float step_y;
+    uint width;
+    uint height;
+    uint ray_flags;
+    uint cull_mask;
+    // 0 takes what the traversal commits, 1 confirms each triangle and
+    // generates a hit at 1.5 for each box, 2 stops at the first candidate.
+    uint mode;
+    float tmin;
+    float tmax;
+} push;
+
+// The second query goes through a function of its own, as a library's code
+// does: it is the argument, not a variable, that the callee advances.
+bool advance(rayQueryEXT query)
+{
+    return rayQueryProceedEXT(query);
+}
+
+void main()
+{
+    const uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x >= push.width || id.y >= push.height)
+        return;
+
+    const vec3 origin = vec3(push.min_x + (float(id.x) + 0.5) * push.step_x,
+                             push.min_y + (float(id.y) + 0.5) * push.step_y, -1.0);
+    const vec3 direction = vec3(0.0, 0.0, 1.0);
+
+    rayQueryEXT queries[2];
+    const uint first = gl_LocalInvocationIndex & 1u;
+    const uint second = first ^ 1u;
+    rayQueryInitializeEXT(queries[first], scene, push.ray_flags, push.cull_mask, origin, push.tmin,
+                          direction, push.tmax);
+    rayQueryInitializeEXT(queries[second], scene, gl_RayFlagsNoneEXT, 0xFFu, origin, push.tmin,
+                          direction, push.tmax);
+
+    Hit hit;
+    hit.candidates = 0u;
+    hit.candidate_type = 0xFFFFu;
+    hit.candidate_t = 0.0;
+    hit.candidate_custom = -1;
+    hit.candidate_opaque = 2u;
+    hit.reserved0 = 0u;
+    hit.reserved1 = 0u;
+    hit.reserved2 = 0u;
+    while (rayQueryProceedEXT(queries[first])) {
+        const uint kind = rayQueryGetIntersectionTypeEXT(queries[first], false);
+        if (hit.candidates == 0u) {
+            hit.candidate_type = kind;
+            hit.candidate_custom = rayQueryGetIntersectionInstanceCustomIndexEXT(queries[first], false);
+            if (kind == gl_RayQueryCandidateIntersectionTriangleEXT)
+                hit.candidate_t = rayQueryGetIntersectionTEXT(queries[first], false);
+            else
+                hit.candidate_opaque =
+                    rayQueryGetIntersectionCandidateAABBOpaqueEXT(queries[first]) ? 1u : 0u;
+        }
+        ++hit.candidates;
+        if (push.mode == 2u) {
+            rayQueryTerminateEXT(queries[first]);
+        } else if (push.mode == 1u) {
+            if (kind == gl_RayQueryCandidateIntersectionTriangleEXT)
+                rayQueryConfirmIntersectionEXT(queries[first]);
+            else
+                rayQueryGenerateIntersectionEXT(queries[first], 1.5);
+        }
+    }
+    while (advance(queries[second])) {
+        // Opaque triangles commit themselves; nothing else is decided here.
+    }
+
+    hit.type = rayQueryGetIntersectionTypeEXT(queries[first], true);
+    hit.other_type = rayQueryGetIntersectionTypeEXT(queries[second], true);
+    hit.ray_flags = rayQueryGetRayFlagsEXT(queries[first]);
+    hit.tmin = rayQueryGetRayTMinEXT(queries[first]);
+    hit.world_origin = vec4(rayQueryGetWorldRayOriginEXT(queries[first]), 0.0);
+    hit.world_direction = vec4(rayQueryGetWorldRayDirectionEXT(queries[first]), 0.0);
+    hit.t = 0.0;
+    hit.u = 0.0;
+    hit.v = 0.0;
+    hit.instance = -1;
+    hit.custom = -1;
+    hit.geometry = -1;
+    hit.primitive = -1;
+    hit.front = 2u;
+    hit.object_origin = vec4(0.0);
+    hit.object_direction = vec4(0.0);
+    for (int i = 0; i < 4; ++i) {
+        hit.object_to_world[i] = vec4(0.0);
+        hit.world_to_object[i] = vec4(0.0);
+    }
+    if (hit.type != gl_RayQueryCommittedIntersectionNoneEXT) {
+        hit.t = rayQueryGetIntersectionTEXT(queries[first], true);
+        hit.instance = rayQueryGetIntersectionInstanceIdEXT(queries[first], true);
+        hit.custom = rayQueryGetIntersectionInstanceCustomIndexEXT(queries[first], true);
+        hit.geometry = rayQueryGetIntersectionGeometryIndexEXT(queries[first], true);
+        hit.primitive = rayQueryGetIntersectionPrimitiveIndexEXT(queries[first], true);
+        hit.object_origin = vec4(rayQueryGetIntersectionObjectRayOriginEXT(queries[first], true), 0.0);
+        hit.object_direction = vec4(rayQueryGetIntersectionObjectRayDirectionEXT(queries[first], true), 0.0);
+        const mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(queries[first], true);
+        const mat4x3 to_object = rayQueryGetIntersectionWorldToObjectEXT(queries[first], true);
+        for (int i = 0; i < 4; ++i) {
+            hit.object_to_world[i] = vec4(to_world[i], 0.0);
+            hit.world_to_object[i] = vec4(to_object[i], 0.0);
+        }
+        if (hit.type == gl_RayQueryCommittedIntersectionTriangleEXT) {
+            const vec2 barycentrics = rayQueryGetIntersectionBarycentricsEXT(queries[first], true);
+            hit.u = barycentrics.x;
+            hit.v = barycentrics.y;
+            hit.front = rayQueryGetIntersectionFrontFaceEXT(queries[first], true) ? 1u : 0u;
+        }
+    }
+    hits[id.y * push.width + id.x] = hit;
+}

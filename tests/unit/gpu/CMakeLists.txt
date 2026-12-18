@@ -347,6 +347,85 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
         VULKAN
     )
+    # Acceleration structures: built, updated, compacted, copied and
+    # serialized through the Vulkan interface with Metal's validation layer on,
+    # then traced from Metal until the driver traces itself. The extension is
+    # behind a switch that is off by default, which the test sets; a GPU
+    # without ray tracing hardware skips it.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-acceleration-structures
+        uml_gpu_kosmickrisp_acceleration_structure_tests
+        kosmickrisp_acceleration_structure_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
+    set_tests_properties(gpu-kosmickrisp-acceleration-structures PROPERTIES SKIP_RETURN_CODE 77)
+    # The same device without the switch advertises and allocates what it did
+    # before: one memory type, no extension.
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-tracing-off
+        COMMAND uml_gpu_kosmickrisp_acceleration_structure_tests off
+        LABELS gpu vulkan
+    )
+    # Ray queries: a compute shader traces a scene of bottom- and top-level
+    # structures through two queries at once, and the host compares every
+    # point with what the scene holds, again with Metal's validation layer
+    # on. Without the switch the device advertises no ray query.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-query
+        uml_gpu_kosmickrisp_ray_query_tests
+        kosmickrisp_ray_query_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-query PROPERTIES SKIP_RETURN_CODE 77)
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-off
+        COMMAND uml_gpu_kosmickrisp_ray_query_tests off
+        LABELS gpu vulkan
+    )
+    # Ray queries in the shapes the grid test does not reach: descriptors that
+    # name no structure or sit in a binding of a mutable type, structures
+    # written after a command buffer is recorded, queries that functions take
+    # and pass on, a shader of more queries than the driver makes room for,
+    # and queries in the vertex and fragment stages, in discarded and helper
+    # invocations too. Without the switch the bindings that may hold a
+    # structure are written and cost nothing.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-query-stages
+        uml_gpu_kosmickrisp_ray_query_stages_tests
+        kosmickrisp_ray_query_stages_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-query-stages PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(TEST gpu-kosmickrisp-ray-query-stages APPEND PROPERTY ENVIRONMENT MallocScribble=1)
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-stages-off
+        COMMAND uml_gpu_kosmickrisp_ray_query_stages_tests off
+        LABELS gpu vulkan
+    )
+    # What ray tracing does when it is used in an order nobody planned or with
+    # numbers nobody checked: a table of structures that is replaced while
+    # work that reads it runs, a structure that outlives its buffer, calls with
+    # null handles and ranges that leave their buffer. Freed memory is
+    # scribbled, so that a read of it is not a read of what it held.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-tracing-robustness
+        uml_gpu_kosmickrisp_ray_tracing_robustness_tests
+        kosmickrisp_ray_tracing_robustness_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-tracing-robustness PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(
+        TEST gpu-kosmickrisp-ray-tracing-robustness
+        APPEND
+        PROPERTY ENVIRONMENT MallocScribble=1
+    )
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-tracing-robustness-off
+        COMMAND uml_gpu_kosmickrisp_ray_tracing_robustness_tests off
+        LABELS gpu vulkan
+    )
     # The transform feedback pass guard counts the Metal command buffers and
     # encoders a chain of render passes costs, which is Objective-C++ as well.
     uml_add_gpu_unit_test(
@@ -556,6 +635,75 @@ if(TARGET uml_gpu_service)
         TIMEOUT 900
     )
     set_tests_properties(gpu-venus-required-handles PROPERTIES SKIP_RETURN_CODE 77)
+    # The row that needs a device with acceleration structures, which a host
+    # offers when it is asked for ray tracing and has the hardware; a host
+    # without it skips.
+    uml_add_unit_test(NAME gpu-venus-required-handles-ray-tracing
+        COMMAND uml_gpu_venus_required_handles_tests --only
+            build-acceleration-structures-indirect-without-the-feature
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    # The commands of structures that send no info are refused by the decoder.
+    uml_add_unit_test(NAME gpu-venus-required-handles-structure-info
+        COMMAND uml_gpu_venus_required_handles_tests --only
+            acceleration-structure-commands-with-no-info
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-required-handles-structure-info
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-required-handles-structure-info PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(
+        TEST gpu-venus-required-handles-ray-tracing
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-required-handles-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A host with a device-only memory type, which a GPU with hardware ray
+    # tracing has behind its unified one, shows the guest that type, a
+    # device-local type and a host-visible type; a host with one type shows
+    # two. The memory type bits of buffers and images follow the layout, and a
+    # host copy image names the device-local type alone. The second run asks
+    # for ray tracing in the environment and the third as a host that allows
+    # it, which a host without the hardware skips.
+    uml_add_gpu_unit_test(
+        gpu-venus-memory-types
+        uml_gpu_venus_memory_types_tests
+        venus_memory_types_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-venus-memory-types PROPERTIES SKIP_RETURN_CODE 77)
+    uml_add_unit_test(NAME gpu-venus-memory-types-ray-tracing
+        COMMAND uml_gpu_venus_memory_types_tests
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-memory-types-ray-tracing
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-memory-types-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
+    # The host that allows ray tracing, instead of the environment asking for it.
+    uml_add_unit_test(NAME gpu-venus-memory-types-ray-tracing-allowed
+        COMMAND uml_gpu_venus_memory_types_tests
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-memory-types-ray-tracing-allowed
+        APPEND
+        PROPERTY ENVIRONMENT UML_TEST_RAY_TRACING_ALLOWED=1
+    )
+    set_tests_properties(gpu-venus-memory-types-ray-tracing-allowed PROPERTIES SKIP_RETURN_CODE 77)
 
     # A blob larger than the shared memory behind it is refused where it is
     # created, for Venus memory (POSIX shared memory and the unlinked files iOS
