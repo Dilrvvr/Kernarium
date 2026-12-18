@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 14:10:08 +0900
+Subject: [PATCH] venus: answer a physical device query of an extension it
+ lacks
+
+A guest that sends vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR or
+vkGetPhysicalDeviceFragmentShadingRatesKHR to a device without the
+extension ended the host application. The earlier fill of a proc table
+points every NULL entry at a function that ends the guest's context, but
+a Vulkan runtime such as Mesa's answers vkGetInstanceProcAddr for a
+physical-device command of an extension with a forwarding entry point
+even when the physical device lacks the extension. The entry forwards to
+the device's own dispatch entry, which is NULL, so the table held a
+pointer that was never NULL, and the call jumped to address zero.
+
+A physical-device entry point of an extension is now kept only when the
+guest was offered one of the extensions that define it, which the table
+decides once, after the offered extensions are known. Otherwise the
+entry stands for a missing one, as a NULL entry does. A count query
+answers an empty list with VK_SUCCESS, and the multisample query an
+empty grid, for the extension it was not offered. The descriptor size
+has no empty answer, so the guest's context ends, as for any command the
+device does not expose. Only that context is affected.
+
+The table's size is asserted, so that a command the protocol adds to the
+physical-device table has to be placed as core or as an extension's.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_context.c         |  7 +++
+ src/venus/vkr_context.h         |  6 +++
+ src/venus/vkr_physical_device.c | 96 +++++++++++++++++++++++++++++++++
+ 3 files changed, 109 insertions(+)
+
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 7058800d9363aca045bba660c643790e46efcd97..50769741eaa0fcc0d347286da7a2dae2c22b4252 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -154,6 +154,13 @@ vkr_proc_is_missing(PFN_vkVoidFunction proc)
+    return proc == (PFN_vkVoidFunction)vkr_missing_proc;
+ }
+ 
++void
++vkr_proc_table_set_missing(void *table, size_t offset)
++{
++   PFN_vkVoidFunction proc = (PFN_vkVoidFunction)vkr_missing_proc;
++   memcpy((uint8_t *)table + offset, &proc, sizeof(proc));
++}
++
+ void
+ vkr_proc_table_fill_missing(void *table, size_t size)
+ {
+diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+index becea074ecf6d2c9f5a7ef62f515bbc28f3abc51..b672ac1faf41bb0e1b4c78f86c7a4c44f13e7a21 100644
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -238,6 +238,12 @@ vkr_proc_table_fill_missing(void *table, size_t size);
+ #define VKR_PROC_TABLE_FILL_MISSING(table)                                               \
+    vkr_proc_table_fill_missing((table), sizeof(*(table)))
+ 
++/* Makes the entry at `offset` bytes into a proc table stand for a missing entry
++ * point, for an entry the driver filled with a pointer that must not be called
++ * (the table's entries are all function pointers). */
++void
++vkr_proc_table_set_missing(void *table, size_t offset);
++
+ /* Whether a proc table entry stands for an entry point the driver does not
+  * expose. A handler that answers a missing entry point itself, instead of
+  * ending the context, tests for it with this. */
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index b99d4c58e6b21f1b0393735379bcbbec79e25cc0..a37a71f975b833f7f1e5ca4be55b0246766a5e84 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -516,6 +516,78 @@ vkr_physical_device_init_proc_table(struct vkr_physical_device *physical_dev,
+    VKR_PROC_TABLE_FILL_MISSING(&physical_dev->proc_table);
+ }
+ 
++/* A Vulkan runtime answers vkGetInstanceProcAddr for a physical-device command
++ * of an extension with an entry point of its own even when the physical device
++ * lacks the extension: it forwards to the device's dispatch entry, which is
++ * NULL, so the entry is never NULL for the fill above to replace and calling
++ * it jumps to address zero and ends the host. Such an entry point is kept only
++ * when the guest was offered one of the extensions that define it; otherwise
++ * it stands for a missing one, as a NULL entry does. */
++struct vkr_physical_device_extension_proc {
++   size_t offset; /* of the entry in the proc table */
++   const char *extensions[2];
++};
++
++#define VKR_EXTENSION_PROC(proc, ...)                                                    \
++   {                                                                                     \
++      offsetof(struct vn_physical_device_proc_table, proc), { __VA_ARGS__ }              \
++   }
++
++static const struct vkr_physical_device_extension_proc
++   vkr_physical_device_extension_procs[] = {
++      VKR_EXTENSION_PROC(GetPhysicalDeviceCalibrateableTimeDomainsKHR,
++                         VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME,
++                         VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME),
++      VKR_EXTENSION_PROC(GetPhysicalDeviceCooperativeMatrixPropertiesKHR,
++                         VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME),
++      VKR_EXTENSION_PROC(GetPhysicalDeviceDescriptorSizeEXT,
++                         VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME),
++      VKR_EXTENSION_PROC(GetPhysicalDeviceFragmentShadingRatesKHR,
++                         VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME),
++      VKR_EXTENSION_PROC(GetPhysicalDeviceMultisamplePropertiesEXT,
++                         VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME),
++};
++
++#undef VKR_EXTENSION_PROC
++
++/* The other entries are core Vulkan, which every device implements:
++ * CreateDevice, EnumerateDeviceExtensionProperties, EnumerateDeviceLayerProperties,
++ * GetDeviceProcAddr and eighteen GetPhysicalDevice* queries. A command the
++ * protocol adds to the table fails this assertion until it is placed above or
++ * counted here. */
++static_assert(sizeof(struct vn_physical_device_proc_table) ==
++                 (4 + 18 + ARRAY_SIZE(vkr_physical_device_extension_procs)) *
++                    sizeof(PFN_vkVoidFunction),
++              "classify the new physical-device command as core or as an extension's");
++
++static bool
++vkr_physical_device_advertises(const struct vkr_physical_device *physical_dev,
++                               const char *name)
++{
++   for (uint32_t i = 0; i < physical_dev->extension_count; i++) {
++      if (!strcmp(physical_dev->extensions[i].extensionName, name))
++         return true;
++   }
++   return false;
++}
++
++/* Runs once the extensions the guest is offered are known. */
++static void
++vkr_physical_device_hide_unoffered_procs(struct vkr_physical_device *physical_dev)
++{
++   for (size_t i = 0; i < ARRAY_SIZE(vkr_physical_device_extension_procs); i++) {
++      const struct vkr_physical_device_extension_proc *proc =
++         &vkr_physical_device_extension_procs[i];
++
++      bool offered = false;
++      for (size_t j = 0; j < ARRAY_SIZE(proc->extensions) && proc->extensions[j]; j++)
++         offered |= vkr_physical_device_advertises(physical_dev, proc->extensions[j]);
++
++      if (!offered)
++         vkr_proc_table_set_missing(&physical_dev->proc_table, proc->offset);
++   }
++}
++
+ static void
+ vkr_physical_device_init_queue_family_properties(struct vkr_physical_device *physical_dev)
+ {
+@@ -596,6 +668,7 @@ vkr_dispatch_vkEnumeratePhysicalDevices(struct vn_dispatch_context *dispatch,
+       physical_dev->api_version =
+          MIN2(physical_dev->properties.apiVersion, instance->api_version);
+       vkr_physical_device_init_extensions(physical_dev);
++      vkr_physical_device_hide_unoffered_procs(physical_dev);
+       vkr_physical_device_init_external_host_properties(physical_dev);
+       vkr_physical_device_init_memory_properties(physical_dev);
+       vkr_physical_device_init_id_properties(physical_dev);
+@@ -1027,6 +1100,12 @@ vkr_dispatch_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
+ 
+    vn_replace_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR_args_handle(args);
++   if (VKR_PROC_IS_MISSING(vk->GetPhysicalDeviceCalibrateableTimeDomainsKHR)) {
++      /* the extension is not offered: no time domain */
++      *args->pTimeDomainCount = 0;
++      args->ret = VK_SUCCESS;
++      return;
++   }
+    args->ret = vk->GetPhysicalDeviceCalibrateableTimeDomainsKHR(
+       args->physicalDevice, args->pTimeDomainCount, args->pTimeDomains);
+ }
+@@ -1041,6 +1120,12 @@ vkr_dispatch_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
+ 
+    vn_replace_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR_args_handle(args);
++   if (VKR_PROC_IS_MISSING(vk->GetPhysicalDeviceCooperativeMatrixPropertiesKHR)) {
++      /* the extension is not offered: no matrix property */
++      *args->pPropertyCount = 0;
++      args->ret = VK_SUCCESS;
++      return;
++   }
+    args->ret = vk->GetPhysicalDeviceCooperativeMatrixPropertiesKHR(
+       args->physicalDevice, args->pPropertyCount, args->pProperties);
+ }
+@@ -1055,6 +1140,12 @@ vkr_dispatch_vkGetPhysicalDeviceFragmentShadingRatesKHR(
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
+ 
+    vn_replace_vkGetPhysicalDeviceFragmentShadingRatesKHR_args_handle(args);
++   if (VKR_PROC_IS_MISSING(vk->GetPhysicalDeviceFragmentShadingRatesKHR)) {
++      /* the extension is not offered: no shading rate */
++      *args->pFragmentShadingRateCount = 0;
++      args->ret = VK_SUCCESS;
++      return;
++   }
+    args->ret = vk->GetPhysicalDeviceFragmentShadingRatesKHR(
+       args->physicalDevice, args->pFragmentShadingRateCount, args->pFragmentShadingRates);
+ }
+@@ -1069,6 +1160,11 @@ vkr_dispatch_vkGetPhysicalDeviceMultisamplePropertiesEXT(
+    struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
+ 
+    vn_replace_vkGetPhysicalDeviceMultisamplePropertiesEXT_args_handle(args);
++   if (VKR_PROC_IS_MISSING(vk->GetPhysicalDeviceMultisamplePropertiesEXT)) {
++      /* the extension is not offered: no sample location grid */
++      args->pMultisampleProperties->maxSampleLocationGridSize = (VkExtent2D){ 0, 0 };
++      return;
++   }
+    vk->GetPhysicalDeviceMultisamplePropertiesEXT(args->physicalDevice, args->samples,
+                                                  args->pMultisampleProperties);
+ }
