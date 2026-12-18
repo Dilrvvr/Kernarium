@@ -1768,6 +1768,16 @@ DrawResult DrawContext::draw(const DrawConfig &config,
     const auto issue_draw = [&] {
         if (feedback.buffer && feedback_per_draw)
             begin_feedback();
+        if (config.viewport_count_commands) {
+            const std::vector<VkViewport> viewports(config.viewport_count_commands,
+                VkViewport{0, 0, float(config.width), float(config.height), 0, 1});
+            VK_CALL(CmdSetViewportWithCount, drawing, viewports.size(), viewports.data());
+        }
+        if (config.scissor_count_commands) {
+            const std::vector<VkRect2D> scissors(config.scissor_count_commands,
+                VkRect2D{{0, 0}, {config.width, config.height}});
+            VK_CALL(CmdSetScissorWithCount, drawing, scissors.size(), scissors.data());
+        }
         if (config.device_address_commands) {
             if (indices.buffer) {
                 auto binding = structure<VkBindIndexBuffer3InfoKHR>(VK_STRUCTURE_TYPE_BIND_INDEX_BUFFER_3_INFO_KHR);
@@ -1871,6 +1881,7 @@ DrawResult DrawContext::draw(const DrawConfig &config,
             binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
             binding.divisor = 1;
             VkVertexInputAttributeDescription2EXT attribute = structure<VkVertexInputAttributeDescription2EXT>(VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT);
+            attribute.binding = input.attribute_binding;
             attribute.format = input.format;
             attribute.offset = input.attribute_offset;
             VK_CALL(CmdSetVertexInputEXT, drawing, 1, &binding, 1, &attribute);

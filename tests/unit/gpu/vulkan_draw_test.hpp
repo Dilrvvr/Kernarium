@@ -87,6 +87,8 @@ struct VertexInputDraw {
     VkDeviceSize binding_offset;
     VkProvokingVertexModeEXT provoking_vertex;
     bool stipple;
+    // The vertex binding the attribute names; the one binding the draw sets.
+    uint32_t attribute_binding = 0;
 };
 
 struct RasterState {
@@ -174,6 +176,10 @@ struct DrawConfig {
     bool device_address_commands = false;
     bool end_rendering2 = false;
     bool query_after_rendering = false;
+    // The number of viewports, and of scissors, that a draw is preceded by the
+    // count form of their command with (each a full-size rectangle); 0 for none.
+    uint32_t viewport_count_commands = 0;
+    uint32_t scissor_count_commands = 0;
 };
 
 // A stream of one-time command buffers, which is what a virtualized GL or
