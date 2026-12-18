@@ -48,6 +48,8 @@ if "--part" in sys.argv:
 ANDROID = ROOT / "tests/integration/android"
 sys.path.insert(0, str(ANDROID / "cts"))
 sys.path.insert(0, str(ANDROID))
+# The fake automation host's trees, which the stand-in automation command prints.
+sys.path.insert(0, str(ROOT / "tests/tooling/andarium"))
 
 import aapt_badging  # noqa: E402
 import cts_device  # noqa: E402
@@ -57,6 +59,7 @@ import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
+import fake_automation_host as hosts  # noqa: E402
 import ios_device  # noqa: E402
 import ios_device_reports  # noqa: E402
 import run_android_cts_campaign as runner  # noqa: E402
@@ -1776,6 +1779,27 @@ n=$(cat {state}/fair-reads 2>/dev/null || echo 0)
 if [ "$n" -gt 0 ]; then echo $((n-1)) > {state}/fair-reads; echo thermal=fair
 else echo thermal=nominal; fi""",
         )
+        # The automation host the check for a system alert asks: it prints the
+        # tree in `tree`, which a test may replace, or ends with `automation-exit`.
+        self.script(
+            "automation",
+            f"""echo "$*" >> {state}/automation.calls
+[ -f {state}/automation-exit ] && exit "$(cat {state}/automation-exit)"
+cat {state}/tree
+exit 0""",
+        )
+        self.write("tree", hosts.render(""))
+        # What devicectl reports of the device's transport: wired unless a test
+        # writes another word (an empty one is a transport that is not read).
+        self.patch(
+            ios_device,
+            "device_transport",
+            lambda device, timeout=30: (
+                ((state / "transport").read_text().strip() or None)
+                if (state / "transport").exists()
+                else "wired"
+            ),
+        )
         self.script(
             "adb",
             f"""echo "$*" >> {state}/adb.calls
@@ -1815,6 +1839,7 @@ exit 0""",
             lease=(str(state / "lease"),),
             lease_wait_seconds=1,
             thermal=(str(state / "thermal"),),
+            automation=(str(state / "automation"),),
             lock_wait_seconds=0.05,
             cooldown_seconds=5,
             boot_gap_seconds=0,
@@ -1949,6 +1974,143 @@ exit 0""",
         self.assertIn(
             f"exit status {ios_device_reports.EXIT_REPORTS_SHORT}", " ".join(result["reasons"])
         )
+
+    def automation_calls(self):
+        path = self.state / "automation.calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def assert_alert_stops_the_worker(self, alert, kind):
+        self.write("tree", hosts.render(alert))
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn(f"a system alert is up: {kind}", final["error"])
+            for word in ("nvented", "Secret"):
+                self.assertNotIn(word, final["error"])
+        # Before the report count and the install; nothing was launched.
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertIn("a system alert is up", result["not_run"][0]["reason"])
+
+    def test_a_trust_prompt_stops_the_worker_before_anything_is_done_to_the_device(self):
+        self.assert_alert_stops_the_worker(hosts.TRUST, "trust prompt")
+
+    def test_a_local_network_prompt_stops_the_worker_before_the_install(self):
+        self.assert_alert_stops_the_worker(hosts.LOCAL_NETWORK, "local network prompt")
+
+    def test_an_unknown_alert_stops_the_worker_before_the_install(self):
+        self.assert_alert_stops_the_worker(hosts.UNKNOWN, "unknown system alert")
+
+    def test_the_host_is_asked_for_springboards_tree_before_the_install_and_each_guest(self):
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        asked = self.automation_calls()
+        # Once for the worker, once for its guest; always a read, never a tap.
+        self.assertEqual(len(asked), 2)
+        for line in asked:
+            self.assertEqual(
+                line.split(),
+                ["--device", "device", "--bundle", "com.apple.springboard"]
+                + ["--timeout", "60", "tree"],
+            )
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+
+    def test_an_alert_that_comes_up_between_two_guests_stops_the_second(self):
+        self.write("alert.tree", hosts.render(hosts.TRUST))
+        self.write("hook", f"cp {self.state}/alert.tree {self.state}/tree\n")
+        for name in ("Cam", "Off"):
+            self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        rows = (camera_module("Cam"), camera_module("Off", "camera-blocked"))
+        campaign = self.run_campaign(*rows)
+        self.assertEqual(self.final(campaign, 0)["status"], "ok")
+        second = self.final(campaign, 1)
+        self.assertEqual(second["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", second["error"])
+        # The first guest ran and was erased; the second was never seeded.
+        self.assertEqual(len(self.device.launches), 1)
+        self.assertEqual(self.device.calls.count("install"), 1)
+        self.assert_given_back()
+
+    def test_a_host_that_cannot_be_asked_is_noted_and_the_worker_goes_on(self):
+        self.write("automation-exit", "3")
+        notes = []
+        self.device = StandInDevice(self.spec, notes.append, self.state)
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        line = (
+            "system alert check: not made (no automation host is serving the device); "
+            "the run goes on without it"
+        )
+        self.assertEqual(notes.count(line), 2)
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+
+    def test_a_system_alert_is_a_reason_only_a_person_can_act_on(self):
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        control.system_alert()  # none is up: nothing is raised
+        self.write("tree", hosts.render(hosts.TRUST))
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            control.system_alert()
+        self.assertTrue(caught.exception.fatal)
+        self.assertTrue(caught.exception.reason.startswith("a system alert is up: trust prompt"))
+        asked = self.automation_calls()
+        self.assertEqual(len(asked), 2)
+        self.assertTrue(all(line.endswith(" tree") for line in asked))
+
+    def test_a_device_that_is_not_on_this_macs_cable_is_not_run_before_the_install(self):
+        self.write("transport", "localNetwork")
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn(
+                "iproxy reaches a device only over this Mac's USB cable, and this device is "
+                "reached over the network; iproxy was not started",
+                final["error"],
+            )
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+
+    def test_a_device_whose_transport_is_not_read_is_not_run_before_the_install(self):
+        self.write("transport", "")
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "not-run")
+        self.assertIn("the device's transport could not be read", final["error"])
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+
+    def test_the_tunnel_is_not_made_for_a_device_that_is_not_on_this_macs_cable(self):
+        made = []
+        self.patch(cts_device, "Tunnel", lambda *arguments: made.append(arguments) or "tunnel")
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        control._redact = ios_device.device_pattern("device")
+        self.assertEqual(control.tunnel(1234, self.state / "iproxy.log"), "tunnel")
+        self.write("transport", "localNetwork")
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            control.tunnel(1234, self.state / "iproxy.log")
+        self.assertTrue(caught.exception.fatal)
+        self.assertIn("iproxy was not started", caught.exception.reason)
+        self.assertEqual(len(made), 1)
+
+    def test_the_automation_command_is_an_option_of_the_device_run(self):
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal"]
+        full += ["--device-app", "A.app", "--device-iproxy", "sh"]
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = types.SimpleNamespace(
+                directory=pathlib.Path(directory), note=lambda text: None
+            )
+            tools = (pathlib.Path(directory), pathlib.Path(directory))
+            built = {}
+            for name, arguments in (("default", []), ("named", ["--device-automation", "a 'b c'"])):
+                options = runner.parse_arguments([*full, *arguments])
+                worker = runner.device_worker(options, campaign, {"release_id": "r"}, "adb", tools)
+                built[name] = worker.spec.automation
+        self.assertEqual(built, {"default": (), "named": ("a", "b c")})
 
     def test_the_report_slots_are_counted_with_the_options_of_the_run(self):
         """The real count (not the stand-in's) is given the run's report
