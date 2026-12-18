@@ -308,6 +308,10 @@ Flathub's address and key, and each font file has the glyphs of its script
   suspend and hibernate keys and `AllowSuspend=no`), and the power key keeps
   logind's clean power-off. The client's "Switch to Desktop" runs
   `steamos-session-select` (see [The desktop](#the-desktop)).
+  Two words of the kernel command line, which the app never passes, are
+  timing hooks: `kernarium.deck=0` starts the client without `-steamos3
+  -steamdeck`, and `kernarium.oobe=1` or `=0` shows or leaves out the first-start
+  pages whatever the data disk says. The bench's `--image-extra` hands them over.
 - **Language and time zone.** The root is read-only, so the choices of the
   first-start pages live on the data disk in `/userdata/system`
   (`timezone`, `locale.conf`), a directory of the session user. The client's

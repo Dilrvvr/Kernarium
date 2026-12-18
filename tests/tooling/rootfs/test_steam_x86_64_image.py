@@ -2708,6 +2708,9 @@ class SessionLauncher(unittest.TestCase):
         self.system_state = self.directory / "system"
         self.system_state.mkdir()
         self.enterContext(mock.patch.object(session_launcher, "SYSTEM_STATE", self.system_state))
+        # The kernel command line of the guest the test runs in is not this test's: none by default.
+        self.cmdline = self.directory / "cmdline"
+        self.enterContext(mock.patch.object(session_launcher, "CMDLINE", self.cmdline))
         self.enterContext(mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}))
         self.enterContext(mock.patch.object(Path, "home", return_value=self.directory))
         self.enterContext(mock.patch.object(session_launcher.subprocess, "Popen", self.popen))
@@ -3015,6 +3018,70 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"]])
         self.assertFalse(self.first_start_record.exists(), "nothing was completed")
+
+    def started_with(self, *words: str, record: bool) -> list[str]:
+        """The options of the one client a start launches, with the kernel command line `words`."""
+        if words:
+            write(self.cmdline, "quiet root=/dev/ubda " + " ".join(words) + " ro\n")
+        if record:
+            write(self.first_start_record, "done\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        (command,) = self.commands
+        self.assertEqual(command[0], session_launcher.STEAM_COMMAND)
+        return command[1:]
+
+    def test_a_kernel_word_starts_the_client_without_the_handhelds_options(self) -> None:
+        self.assertEqual(self.started_with("kernarium.deck=0", record=True), ["-gamepadui"])
+
+    def test_the_handhelds_options_stay_for_every_other_kernel_command_line(self) -> None:
+        for words in (
+            (),
+            ("kernarium.deck=1",),
+            ("kernarium.deck=off",),
+            ("kernarium.deck",),
+            ("deck=0",),
+        ):
+            with self.subTest(words=words):
+                self.commands.clear()
+                self.assertEqual(self.started_with(*words, record=True), self.DECK)
+                self.cmdline.unlink(missing_ok=True)
+
+    def test_kernel_words_force_the_first_start_pages_on_or_off_whatever_the_disk_says(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.started_with("kernarium.oobe=1", record=True), [*self.DECK, "-testoobe"]
+        )
+        self.commands.clear()
+        self.cmdline.unlink()
+        self.first_start_record.unlink()
+        self.assertEqual(self.started_with("kernarium.oobe=0", record=False), self.DECK)
+        self.assertFalse(self.first_start_record.exists(), "a switch writes no record")
+
+    def test_both_kernel_words_work_together_and_the_last_of_one_name_counts(self) -> None:
+        self.assertEqual(
+            self.started_with(
+                "kernarium.deck=1", "kernarium.deck=0", "kernarium.oobe=0", record=False
+            ),
+            ["-gamepadui"],
+        )
+
+    def test_a_kernel_word_with_another_value_is_no_switch(self) -> None:
+        words = ("kernarium.deck=0", "kernarium.deck=maybe", "kernarium.oobe=2")
+        self.assertEqual(self.started_with(*words, record=True), self.DECK)
+
+    def test_the_kernel_switches_read_the_last_word_and_survive_an_unreadable_command_line(
+        self,
+    ) -> None:
+        name = session_launcher.DECK_SWITCH
+        self.assertIsNone(session_launcher.kernel_switch(name), "no command line at all")
+        write(self.cmdline, f"{name}=1 x {name}=0\n")
+        self.assertIs(session_launcher.kernel_switch(name), False)
+        write(self.cmdline, f"{name}=0 {name}=1\n")
+        self.assertIs(session_launcher.kernel_switch(name), True)
+        self.cmdline.write_bytes(b"\xff\xfe " + name.encode() + b"=0\n")
+        self.assertIsNone(session_launcher.kernel_switch(name), "bytes that are no text")
 
     def test_the_pages_are_remembered_when_the_client_says_they_are_complete_and_not_shown_again(
         self,
