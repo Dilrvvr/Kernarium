@@ -334,6 +334,10 @@ Flathub's address and key, and each font file has the glyphs of its script
   (every script but Chinese, Japanese and Korean, and emoji), Adobe's Source Han
   Sans for those three, and DejaVu and Adwaita; `verify-image.py` requires one
   for each script. `timedatectl` does not show or set the zone.
+- **Crashes.** A program that crashes leaves no dump, as on the Debian image:
+  `/etc/sysctl.d/50-coredump.conf` has the name of the file systemd-coredump
+  ships, so it replaces it, and sets the kernel's own `core` pattern instead of
+  the pipe to `systemd-coredump`.
 - **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3: the
   layout of the partition, which the app passes to the runtime and the host
   checks before growth. What the filesystem holds is versioned by two numbers

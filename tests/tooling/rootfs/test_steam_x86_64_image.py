@@ -2211,6 +2211,16 @@ class Overlay(unittest.TestCase):
                         partial = None
         self.assertEqual(found, [b"DECKARIUM stage steam-starting"])
 
+    def test_a_crash_leaves_no_dump_and_is_not_piped_to_systemd_coredump(self) -> None:
+        """The file has the name of the one systemd-coredump ships, so /etc replaces it; the pattern is Debian's."""
+        settings = OVERLAY / "etc/sysctl.d/50-coredump.conf"
+        lines = [
+            line.strip()
+            for line in settings.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        self.assertEqual(lines, ["kernel.core_pattern=core"])
+
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
         self.assertIn('KERNEL=="uinput"', rules)
