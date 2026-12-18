@@ -185,6 +185,24 @@ class Parsers(unittest.TestCase):
             },
         )
 
+    def test_on_demand_programs_are_no_difference_on_either_side(self) -> None:
+        common = {"init", "surfaceflinger", "android.hardware.vibrator-service.andarium"}
+        before = common | {"artd", "dexopt_chroot_setup"}
+        after = common | {"idmap2d"}
+        self.assertEqual(parsers.native_programs(before), common)
+        self.assertEqual(parsers.native_programs(after), common)
+        self.assertEqual(parsers.native_programs(after) - parsers.native_programs(before), set())
+        self.assertEqual(parsers.native_programs(before) - parsers.native_programs(after), set())
+
+    def test_a_program_that_is_not_on_demand_stays_a_difference(self) -> None:
+        sensor = "android.hardware.biometrics.fingerprint-service.andarium"
+        before = {"init", "artd"}
+        after = {"init", "idmap2d", sensor, "artd_helper", "vendor.fingerprint-andarium"}
+        self.assertEqual(
+            parsers.native_programs(after) - parsers.native_programs(before),
+            {sensor, "artd_helper", "vendor.fingerprint-andarium"},
+        )
+
     def test_adbds_echo_of_the_runners_commands_is_not_a_sensor_line(self) -> None:
         echo = "12-16 01:04:00.974   549   549 I adbd    : adbd service requested 'shell,v2,raw:getprop init.svc.vendor.fingerprint-andarium'"
         own = "12-16 01:04:01.000  1234  1250 I andarium.fingerprint: listening on port 706"
