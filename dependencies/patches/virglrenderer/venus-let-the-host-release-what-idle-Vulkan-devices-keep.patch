@@ -20,10 +20,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 24 insertions(+)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index c5446b243f11394b2827ad4dcb1b991295da81e1..cd63538a805a5b115914e47d63d9122666999602 100644
+index 4688497514405d3bef349855665e28fc1dcbc4a3..032880ab9eeae9bdfdcd67fe23ab78ddb9c7a8e0 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1808,6 +1808,17 @@ virgl_renderer_get_resident_heap_memory(void)
+@@ -1813,6 +1813,17 @@ virgl_renderer_get_resident_heap_memory(void)
  #endif
  }
  
@@ -42,10 +42,10 @@ index c5446b243f11394b2827ad4dcb1b991295da81e1..cd63538a805a5b115914e47d63d91226
  virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 03e816a10736826fcc00756be2d95d32ca56224f..f8bf6a4affd519a98a9f4a052b5b3feccb71a5ab 100644
+index 6926bd26f1917fb245d6ae376e7eae608cb78470..7080ec662ce6fb93e777d95add6fc1b17b6c6548 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -686,6 +686,19 @@ virgl_renderer_get_imported_host_memory(void);
+@@ -691,6 +691,19 @@ virgl_renderer_get_imported_host_memory(void);
  VIRGL_EXPORT uint64_t
  virgl_renderer_get_resident_heap_memory(void);
  

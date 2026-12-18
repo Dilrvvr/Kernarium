@@ -534,6 +534,242 @@ void aRequestTheDeviceHoldsIsOwedAndAnswered()
     require(forgotten.outcome == Quiet::idle, "the end of the connection left a request owed");
 }
 
+/* ---- The device's notice of a closing. */
+
+/* The device's answer to the closing numbered `holds`, from the server's
+ * thread: after `delay`, once the gate has closed that many times. */
+std::thread noticeAnswers(
+    RequestGate& gate, std::uint64_t holds, bool settled, std::chrono::milliseconds delay)
+{
+    return std::thread([&gate, holds, settled, delay] {
+        while (gate.holds() < holds)
+            std::this_thread::sleep_for(1ms);
+        std::this_thread::sleep_for(delay);
+        gate.noticeDone(holds, settled);
+    });
+}
+
+/* A gate whose device asked to be told of a closing, on a served connection,
+ * is not done closing until the device has said it settled what it had in
+ * flight, which is not a call of the device that the gate counts: the hold
+ * returns when the device says so, false when it says it could not or does not
+ * say in time, and not on a notice of an earlier closing.
+ * Mutant: hold() returns once no call is running, whatever the notice; or
+ * takes any notice for the one it waits for. */
+void aClosingWaitsForTheDevicesNotice()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    gate.serving(true);
+
+    const auto began = Clock::now();
+    require(!gate.hold(80ms), "a hold was done before the device said it settled");
+    require(since(began) >= 70ms, "the hold gave up before its budget");
+    gate.release();
+
+    auto answers = noticeAnswers(gate, 2, true, 100ms);
+    const auto waited = Clock::now();
+    require(gate.hold(farAway), "the device's notice did not end the hold");
+    require(since(waited) >= 90ms, "the hold ended before the device's notice");
+    answers.join();
+    gate.release();
+
+    auto refuses = noticeAnswers(gate, 3, false, 20ms);
+    require(!gate.hold(farAway), "a device that could not settle was taken for settled");
+    refuses.join();
+    gate.release();
+
+    /* The notice of a closing that is over settles nothing of the next. */
+    require(!gate.hold(60ms));
+    gate.noticeDone(3, true);
+    require(!gate.hold(60ms), "a notice of an earlier closing settled this one");
+    gate.release();
+}
+
+/* The wait for the notice is bounded by the connection and the closing: a
+ * gate that is not served has no one to settle it, the end of the served
+ * connection ends the wait (the device's reset settles what it had), and an
+ * opened gate has nothing to wait for. The device is given until the hold's
+ * own budget.
+ * Mutant: a gate nobody serves waits for a notice that cannot come, or the
+ * connection's end leaves the hold waiting. */
+void theNoticeIsWaitedForOnlyWhileTheConnectionIsServed()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    require(gate.hold(farAway), "a gate nobody serves waited for the device's notice");
+    gate.release();
+
+    gate.serving(true);
+    std::thread ends([&] {
+        while (gate.holds() < 2)
+            std::this_thread::sleep_for(1ms);
+        std::this_thread::sleep_for(60ms);
+        gate.serving(false);
+    });
+    require(gate.hold(farAway), "the end of the connection left the hold waiting");
+    ends.join();
+    gate.release();
+
+    gate.serving(true);
+    const auto began = Clock::now();
+    require(!gate.hold(100ms));
+    const auto deadline = gate.noticeDeadline();
+    require(deadline >= began + 100ms && deadline <= Clock::now() + 100ms,
+            "the device was not given the hold's budget");
+    gate.release();
+}
+
+/* The hold that waited for quiet reports the notice as it does a running
+ * call: not drained when the device did not settle within the drain time.
+ * Mutant: holdWhenQuiet() does not look at the notice. */
+void aHoldWhenQuietReportsTheNotice()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    gate.serving(true);
+
+    auto answers = noticeAnswers(gate, 1, true, 40ms);
+    const auto settled = holdWhenQuiet(gate, 0ms, farAway, 2s);
+    answers.join();
+    require(settled.outcome == Quiet::idle && settled.drained,
+            "the notice did not settle the hold that waited for quiet");
+    gate.release();
+
+    const auto silent = holdWhenQuiet(gate, 0ms, farAway, 80ms);
+    require(silent.outcome == Quiet::idle && !silent.drained,
+            "a closing the device did not settle was reported drained");
+    /* Found closed by another: what that moment shows. */
+    const auto found = holdWhenQuiet(gate, 0ms, farAway, 80ms);
+    require(found.outcome == Quiet::alreadyHeld && !found.drained);
+    gate.release();
+
+    /* A request just ended, so the quiet time cannot be over by the limit. */
+    aRequest(gate);
+    auto refuses = noticeAnswers(gate, 3, false, 20ms);
+    const auto limit = holdWhenQuiet(gate, 50ms, 10ms, 2s);
+    refuses.join();
+    require(limit.outcome == Quiet::limit && !limit.drained,
+            "the limit hold took a device that could not settle for settled");
+    gate.release();
+}
+
+/* The device's own work enters the gate as `Activity::timer`, and so does a
+ * guest picture capture's permission to begin GPU work, which it keeps until
+ * the work is committed. A closing waits for such an entry and for the device's
+ * notice together, whichever ends first: a hold with a capture still past its
+ * permission is not drained by the notice, and one the capture has let go of
+ * is not drained before the notice. A capture that asks after the closing
+ * gets no entry.
+ * Mutant: the notice drains the hold while a timer entry runs, or the end of
+ * the entry drains it before the notice. */
+void aCapturesEntryAndTheNoticeAreBothWaitedFor()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    gate.serving(true);
+
+    /* The capture outlasts the notice. */
+    auto capture = gate.enter(RequestGate::Activity::timer);
+    require(static_cast<bool>(capture), "the open gate refused a capture's entry");
+    auto answers = noticeAnswers(gate, 1, true, 0ms);
+    require(!gate.hold(100ms), "the notice drained a hold that a capture's entry still held");
+    answers.join();
+    require(!static_cast<bool>(gate.enter(RequestGate::Activity::timer)),
+            "a capture was given an entry after the closing");
+    std::atomic<bool> drained {false};
+    std::thread waits([&] { drained = gate.hold(farAway); });
+    std::this_thread::sleep_for(60ms);
+    require(!drained, "the hold was drained with a capture's entry still held");
+    capture = {};
+    waits.join();
+    require(drained, "a hold that the notice had settled waited for a capture that was gone");
+    gate.release();
+
+    /* The notice outlasts the capture. */
+    capture = gate.enter(RequestGate::Activity::timer);
+    require(static_cast<bool>(capture));
+    auto slow = noticeAnswers(gate, 2, true, 120ms);
+    const auto began = Clock::now();
+    std::thread lets([&] {
+        std::this_thread::sleep_for(20ms);
+        capture = {};
+    });
+    require(gate.hold(farAway), "the notice did not drain the hold after the capture's entry left");
+    require(since(began) >= 100ms, "the end of a capture's entry drained the hold before the notice");
+    lets.join();
+    slow.join();
+    gate.release();
+}
+
+/* A closing that finds no connection to tell is answered at once, and the
+ * server that begins serving afterwards is told how many closings there have
+ * been, so that it notices only those that follow: a closing that landed
+ * between the gate's setup and the first connection (or between two
+ * connections) already answered quiet and must not run the device's work
+ * afterwards.
+ * Mutant: serving() reports nothing, so the server counts from where it last
+ * looked. */
+void servingReportsTheClosingsThatFoundNoConnection()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    require(gate.serving(false) == 0);
+    require(gate.hold(farAway), "a gate nobody serves waited for a notice");
+    gate.release();
+    require(gate.hold(farAway), "a gate nobody serves waited for a notice");
+    gate.release();
+    require(gate.serving(true) == 2,
+            "serving() did not count the closings that found no connection");
+    gate.release();
+    require(!gate.hold(60ms), "a closing of a served gate was answered without a notice");
+    require(gate.holds() == 3);
+    gate.serving(false);
+    require(gate.serving(true) == 3);
+    gate.release();
+}
+
+/* What a notice that is still owed does when the gate is discarded or
+ * released: discarding does not settle it (the device's work is what the
+ * guest's requests complete behind, so it is waited for), and releasing ends
+ * it (the gate is open: nothing is held back, so nothing is left to settle).
+ * Mutant: discard() settles the notice, or release() leaves it owed. */
+void aNoticeOwedIsNotSettledByDiscardingButEndsWithTheRelease()
+{
+    RequestGate gate;
+    gate.noticeHolds(true);
+    (void)gate.serving(true);
+
+    std::atomic<bool> done {false};
+    std::atomic<bool> result {false};
+    std::thread waits([&] {
+        result = gate.hold(farAway);
+        done = true;
+    });
+    while (gate.holds() < 1)
+        std::this_thread::sleep_for(1ms);
+    require(gate.discard(), "the held gate did not discard");
+    std::this_thread::sleep_for(80ms);
+    require(!done, "discarding settled a notice that was still owed");
+    gate.noticeDone(1, true);
+    waits.join();
+    require(result, "the device's notice did not settle a discarding gate");
+    gate.release();
+
+    done = false;
+    std::thread released([&] {
+        result = gate.hold(farAway);
+        done = true;
+    });
+    while (gate.holds() < 2)
+        std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(40ms);
+    require(!done);
+    gate.release();
+    released.join();
+    require(result, "a release left the hold waiting for a notice nobody would settle");
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -563,6 +799,12 @@ int main(int argc, char** argv)
         {"waiters-bounded", theSetOfWaitersIsBounded},
         {"waiters-last-as-long-as-closing", theSetOfWaitersLastsAsLongAsTheClosing},
         {"server-owes-answers", aRequestTheDeviceHoldsIsOwedAndAnswered},
+        {"closing-waits-for-notice", aClosingWaitsForTheDevicesNotice},
+        {"notice-only-while-served", theNoticeIsWaitedForOnlyWhileTheConnectionIsServed},
+        {"quiet-hold-reports-notice", aHoldWhenQuietReportsTheNotice},
+        {"capture-entry-and-notice", aCapturesEntryAndTheNoticeAreBothWaitedFor},
+        {"serving-reports-closings", servingReportsTheClosingsThatFoundNoConnection},
+        {"notice-owed-discard-release", aNoticeOwedIsNotSettledByDiscardingButEndsWithTheRelease},
     };
     try {
         for (const auto& test : cases) {
