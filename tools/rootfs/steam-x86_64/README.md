@@ -385,7 +385,9 @@ Flathub's address and key, and each font file has the glyphs of its script
   (`Steam Big Picture Mode` in English; found by its class in any language)
   becomes viewable. A session that fails, such as
   one whose Gamescope crashed, starts again after two seconds, at most three
-  times in five minutes.
+  times in five minutes. The session does not wait for the network: the image's
+  own `systemd-user-sessions.service` leaves `network.target` out of its order,
+  so NetworkManager starts beside the session, not before it.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
   access to that device. It uses the shared

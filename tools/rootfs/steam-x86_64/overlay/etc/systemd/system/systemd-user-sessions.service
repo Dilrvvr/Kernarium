@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Permits logins, as the packaged unit does, without its wait for network.target. The image has no remote home
+# or directory service, and the gaming session's start, which waits for this unit, would otherwise wait for
+# NetworkManager's start of most of a second. (An empty After= does not reset the packaged list.)
+[Unit]
+Description=Permit User Sessions
+After=remote-fs.target nss-user-lookup.target home.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-user-sessions start
+ExecStop=/usr/lib/systemd/systemd-user-sessions stop
