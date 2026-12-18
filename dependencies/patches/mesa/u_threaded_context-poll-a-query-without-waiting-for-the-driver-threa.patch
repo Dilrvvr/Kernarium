@@ -13,17 +13,22 @@ one flush that a query no flush has covered needs to ever be ready.
 A flushed flag alone also cannot tell whether the flush that set it
 covered the latest end_query of a reused query, so the query remembers
 the flush it needs and the driver thread reports the last flush it ran.
+
+Creating a query no longer marks the driver's batch as having work: the
+creating thread is not the one that flushes and replaces the batch, and
+the first begin, end or result of the query marks the batch it records
+into.
 ---
  .../auxiliary/util/u_threaded_context.c       | 38 +++++++++++++++++--
  .../auxiliary/util/u_threaded_context.h       | 13 +++++++
- src/gallium/drivers/zink/zink_query.c         |  4 +-
- 3 files changed, 50 insertions(+), 5 deletions(-)
+ src/gallium/drivers/zink/zink_query.c         | 11 ++++--
+ 3 files changed, 55 insertions(+), 7 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937ef2a7df4 100644
+index 955712d1fa1d38a4f1144137d9b5801f45aaa1a7..eff11f9f92ae839042bd4d6b9d4231d530bc3230 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -1813,12 +1813,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
+@@ -1839,12 +1839,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
     call->tc = tc;
     call->query = query;
  
@@ -42,7 +47,7 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
  static bool
  tc_get_query_result(struct pipe_context *_pipe,
                      struct pipe_query *query, bool wait,
-@@ -1827,7 +1832,26 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1853,7 +1858,26 @@ tc_get_query_result(struct pipe_context *_pipe,
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_query *tq = threaded_query(query);
     struct pipe_context *pipe = tc->pipe;
@@ -70,7 +75,7 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
  
     if (!flushed) {
        tc_sync_msg(tc, wait ? "wait" : "nowait");
-@@ -1840,7 +1864,9 @@ tc_get_query_result(struct pipe_context *_pipe,
+@@ -1866,7 +1890,9 @@ tc_get_query_result(struct pipe_context *_pipe,
        tc_clear_driver_thread(tc);
  
     if (success) {
@@ -81,7 +86,7 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
        if (list_is_linked(&tq->head_unflushed)) {
           /* This is safe because it can only happen after we sync'd. */
           list_del(&tq->head_unflushed);
-@@ -4627,6 +4653,8 @@ struct tc_flush_call {
+@@ -4653,6 +4679,8 @@ struct tc_flush_call {
     unsigned flags;
     struct pipe_fence_handle *fence;
     struct threaded_context *tc;
@@ -90,7 +95,7 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
  };
  
  static void
-@@ -4666,6 +4694,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
+@@ -4692,6 +4720,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
     screen->fence_reference(screen, &p->fence, NULL);
  
     tc_flush_queries(p->tc);
@@ -99,7 +104,7 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
  
     return call_size(tc_flush_call);
  }
-@@ -4722,6 +4752,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4748,6 +4778,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
        } else {
           p = tc_add_call(tc, TC_CALL_flush, tc_flush_call);
           p->tc = tc;
@@ -107,7 +112,7 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
        }
        p->fence = fence ? *fence : NULL;
        p->flags = flags | TC_FLUSH_ASYNC;
-@@ -4746,6 +4777,7 @@ out_of_memory:
+@@ -4772,6 +4803,7 @@ out_of_memory:
  
     if (!deferred) {
        tc_flush_queries(tc);
@@ -116,10 +121,10 @@ index a9f60e76d3da7b32b7c6298c41781c8939a6c8af..f10095a2cd1bb338f323e0255524a937
        tc->query_ended = false;
     }
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
-index 857f566e6879604cd3f3d4c4b8d57a3d75c3418f..ebb17b0b9d76799d9ef5a6f26da51321c2277e52 100644
+index 22e8340407674aec665edca30a38d8691b1842d3..3769f51898b92c138aad33014aa63dbc2884839f 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.h
 +++ b/src/gallium/auxiliary/util/u_threaded_context.h
-@@ -451,6 +451,14 @@ struct threaded_query {
+@@ -458,6 +458,14 @@ struct threaded_query {
  
     /* Whether pipe->flush has been called in non-deferred mode after end_query. */
     bool flushed;
@@ -134,7 +139,7 @@ index 857f566e6879604cd3f3d4c4b8d57a3d75c3418f..ebb17b0b9d76799d9ef5a6f26da51321
  };
  
  struct tc_call_base {
-@@ -658,6 +666,11 @@ struct threaded_context {
+@@ -665,6 +673,11 @@ struct threaded_context {
     unsigned ubo_alignment;
  
     struct list_head unflushed_queries;
@@ -147,10 +152,31 @@ index 857f566e6879604cd3f3d4c4b8d57a3d75c3418f..ebb17b0b9d76799d9ef5a6f26da51321
     /* Counters for the HUD. */
     unsigned num_offloaded_slots;
 diff --git a/src/gallium/drivers/zink/zink_query.c b/src/gallium/drivers/zink/zink_query.c
-index 5469eed32a2b0a54b8745d010508cd4bc8458b48..1f3b0a70da02f7603885f95fd3c79b25c109f860 100644
+index 5469eed32a2b0a54b8745d010508cd4bc8458b48..39d42dcb22d265d1bd651b70aeae138aadeb2b38 100644
 --- a/src/gallium/drivers/zink/zink_query.c
 +++ b/src/gallium/drivers/zink/zink_query.c
-@@ -1167,12 +1167,12 @@ zink_get_query_result(struct pipe_context *pctx,
+@@ -528,7 +528,6 @@ static struct pipe_query *
+ zink_create_query(struct pipe_context *pctx,
+                   unsigned query_type, unsigned index)
+ {
+-   struct zink_context *ctx = zink_context(pctx);
+    struct zink_screen *screen = zink_screen(pctx->screen);
+    struct zink_query *query = CALLOC_STRUCT(zink_query);
+ 
+@@ -565,7 +564,11 @@ zink_create_query(struct pipe_context *pctx,
+ 
+    if (!qbo_append(pctx->screen, query))
+       goto fail;
+-   ctx->bs->has_work = true;
++   /* Nothing is recorded yet, and the batch is not this thread's to touch:
++    * a threaded context creates queries on the calling thread while its
++    * driver thread flushes and replaces the batch. The first begin, end or
++    * result of the query marks the batch it records into.
++    */
+    query->needs_reset = true;
+    query->predicate_dirty = true;
+    if (query->type == PIPE_QUERY_TIMESTAMP) {
+@@ -1167,12 +1170,12 @@ zink_get_query_result(struct pipe_context *pctx,
     }
  
     if (query->needs_update) {

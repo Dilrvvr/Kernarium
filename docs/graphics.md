@@ -40,19 +40,27 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   releasing a resource waits for no context. The pages of released
   resources that a driver still reads are bounded at 128 MiB (64 MiB on iOS):
   past that the renderer pins no more and copies them as it does for a
-  driver that cannot say when it is done. A query result the caller only
+  driver that cannot say when it is done, except for a coherent buffer the
+  guest maps, which has no copy to fall back to. Such buffers pass that
+  ceiling up to a bound of their own, 256 MiB (128 MiB on iOS) of released
+  pages, after the context's finished batches have been given back, and a
+  map fails only past that. A query result the caller only
   polls is answered "not yet" without waiting for the driver thread, and a
   context queues up to 24 batches, so one that fences and flushes while it
   compiles keeps going. A context starts with ten batches and forty buffer
   lists and takes one more of either only when the next is still with its
-  driver thread, so one that never waits keeps the memory of the small
-  rings; `GALLIUM_TC_STATS=true` prints what each context used when it is
-  destroyed. An
+  driver thread, so one that never waits costs about 18 KiB more than the
+  small rings and one that does about 230 KiB more; a ring does not shrink
+  again while the context lives. `GALLIUM_TC_STATS=true` prints what each
+  context used when it is destroyed, and how many uploads waited for the
+  driver thread. An
   image uploaded to a busy texture, in a render pass or not, goes through a
   staging buffer of the size it reads and is ordered on the driver thread, so
   no upload waits for another context's compile; a context holds at most
   32 MiB of staging buffers for its driver thread, and an upload past that
-  waits as it would without the topic. Naming a texture for display answers
+  waits as it would without the topic. An upload to a texture that more
+  than one context uses is never written unsynchronized: it is staged or
+  waits. Naming a texture for display answers
   "busy" while the work that writes it has not reached the GPU, including a
   flush that still sits in the driver's submit queue. The blitter's own GL
   context joins what every other context takes part in: a guest context's
@@ -72,7 +80,9 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   scanouts stay native Metal textures). A scanout whose texture is still busy
   keeps the previous picture and is presented, with no readback, once the
   texture is ready; a picture held back for 100 ms while flushes of it keep
-  arriving makes the next flush wait for the texture. iOS presents on guest flush at 60 Hz,
+  arriving makes the next flush wait for the GPU to finish it, for a frame
+  (about 16 ms) at most and never for work still on a driver thread: a
+  picture not done by then stays held, and the next wait is 100 ms away. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;

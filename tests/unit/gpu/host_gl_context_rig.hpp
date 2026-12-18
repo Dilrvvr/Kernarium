@@ -149,6 +149,45 @@ public:
         require(glGetError() == GL_NO_ERROR, "the heavy draw failed");
     }
 
+    /* Queues a draw that stores `shade` in the red channel of every pixel, after
+     * `rounds` rounds of arithmetic that change it by less than a quantum of
+     * eight bits: a picture that holds one shade is whole, and the shade
+     * names the draw it came from. The first call compiles the program: end it
+     * with a glFinish. */
+    void queueShaded(int rounds, float shade)
+    {
+        if (shaded_ == 0) {
+            shaded_ = linkProgram({
+                compileShader(
+                    GL_VERTEX_SHADER,
+                    "#version 460 core\n"
+                    "void main(void) {\n"
+                    "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+                    "   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                    "}\n"),
+                compileShader(
+                    GL_FRAGMENT_SHADER,
+                    "#version 460 core\n"
+                    "uniform int rounds;\n"
+                    "uniform float shade;\n"
+                    "out vec4 colour;\n"
+                    "void main(void) {\n"
+                    "   float v = gl_FragCoord.x * 0.001;\n"
+                    "   for (int round = 0; round < rounds; ++round)\n"
+                    "      v = fract(sin(v * 12.9898 + 0.37) * 43758.5453) + 0.0001;\n"
+                    "   colour = vec4(shade + v * 1.0e-6, 0.25, 0.5, 1.0);\n"
+                    "}\n")});
+            shadedRounds_ = glGetUniformLocation(shaded_, "rounds");
+            shadedShade_ = glGetUniformLocation(shaded_, "shade");
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, target_.framebuffer);
+        glUseProgram(shaded_);
+        glUniform1i(shadedRounds_, rounds);
+        glUniform1f(shadedShade_, shade);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        require(glGetError() == GL_NO_ERROR, "the shaded draw failed");
+    }
+
     /* The texture the draws render into. */
     [[nodiscard]] GLuint texture() const noexcept { return target_.texture; }
 
@@ -168,6 +207,9 @@ private:
     GLuint warm_ {};
     GLuint heavy_ {};
     GLint rounds_ {};
+    GLuint shaded_ {};
+    GLint shadedRounds_ {};
+    GLint shadedShade_ {};
 };
 
 /* Two contexts of one share group, driven by this thread one at a time. */
@@ -220,6 +262,26 @@ private:
     require(best >= compileAtLeast,
         "a fresh draw was too quick for the case to order anything");
     return best;
+}
+
+/* The number of rounds of arithmetic per fragment of a draw of `draw` that
+ * takes the GPU at least `atLeast`, found by doubling, and the time it takes.
+ * The draw is the first context's, which is current. */
+[[nodiscard]] inline bool heavyRoundsFor(
+    SlowDraw& draw, Clock::duration atLeast, int& rounds, Clock::duration& gpu)
+{
+    draw.queueHeavy(1);
+    glFinish();
+    for (rounds = 1;; rounds *= 2) {
+        draw.queueHeavy(rounds);
+        const auto begin = Clock::now();
+        glFinish();
+        gpu = Clock::now() - begin;
+        if (gpu >= atLeast)
+            return true;
+        if (rounds >= (1 << 22))
+            return false;
+    }
 }
 
 } // namespace uml::gpu::testing::rig

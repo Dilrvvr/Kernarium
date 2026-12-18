@@ -23,13 +23,21 @@ itself after what the driver has committed would show what the batch was to
 replace. A write whose batch is still in that queue counts as unfinished: the
 export that may not wait answers busy, and the other waits for the queue.
 
+A caller that can wait for about one frame sets
+ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED. The export then waits for the
+screen's flush queue and for the GPU to finish the last write, which a
+consumer that samples the image on a queue of its own has to see, and
+answers busy when that takes longer. It never waits for work that has
+not left a driver thread, which a shader compile can hold for as long as
+it takes. A caller that sets no flag waits for the GPU write too.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/gallium/drivers/zink/zink_batch.h         | 27 ++++++++++++++++-
- .../drivers/zink/zink_interop_public.h        | 12 +++++++-
- src/gallium/drivers/zink/zink_resource.c      | 29 ++++++++++++++++++-
- src/gallium/drivers/zink/zink_resource.h      | 21 ++++++++++++++
- 4 files changed, 86 insertions(+), 3 deletions(-)
+ src/gallium/drivers/zink/zink_batch.h         | 27 ++++++-
+ .../drivers/zink/zink_interop_public.h        | 17 +++-
+ src/gallium/drivers/zink/zink_resource.c      | 78 ++++++++++++++++++-
+ src/gallium/drivers/zink/zink_resource.h      | 21 +++++
+ 4 files changed, 140 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
 index 286dd055ccbf075d97ba5b431e1c8e431edf717d..5fad0a3526df027e83777de1b978d26f94f7d0b0 100644
@@ -70,23 +78,28 @@ index 286dd055ccbf075d97ba5b431e1c8e431edf717d..5fad0a3526df027e83777de1b978d26f
  
  static ALWAYS_INLINE void
 diff --git a/src/gallium/drivers/zink/zink_interop_public.h b/src/gallium/drivers/zink/zink_interop_public.h
-index 6eb378dd54a748d0a773b193641072ecc4de3272..895381407f86b06b763cca0d55d819b31187f546 100644
+index 6eb378dd54a748d0a773b193641072ecc4de3272..0b2baf822b444aafd36dee1fe54bcd6d357dfb62 100644
 --- a/src/gallium/drivers/zink/zink_interop_public.h
 +++ b/src/gallium/drivers/zink/zink_interop_public.h
-@@ -24,10 +24,20 @@ extern "C" {
+@@ -24,10 +24,25 @@ extern "C" {
   * not retained for the caller: it stays valid while the GL object keeps its
   * current storage, so a caller that holds it longer retains it itself and
   * asks again after anything that may have given the object new storage.
 + *
 + * flags is zero when the caller offers the structure, and the export then
 + * waits until the work other contexts queued on the object has been
-+ * submitted. With ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING it never waits:
-+ * while that work is still queued, or the last write is still running on the
-+ * GPU, the export returns the structure with ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY
-+ * set and no texture, and the caller asks again later.
++ * submitted and the last write to it has finished on the GPU. With
++ * ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING it never waits: while that work
++ * is still queued, or the last write is still running on the GPU, the export
++ * returns the structure with ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY set and no
++ * texture, and the caller asks again later. With
++ * ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED it waits for the GPU as the plain
++ * export does, for about one frame at most, and never for work that has not
++ * left a driver thread: either way the answer is BUSY when it is not done.
   */
 +#define ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING (1u << 0)
 +#define ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY (1u << 1)
++#define ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED (1u << 2)
 +
  struct zink_interop_metal_texture {
     uint32_t version;
@@ -96,10 +109,69 @@ index 6eb378dd54a748d0a773b193641072ecc4de3272..895381407f86b06b763cca0d55d819b3
  };
  
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..bff01b070a0f44a264af3f78ae2e2760bad5a7d9 100644
+index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..2d8b034eef3b6d12da8f76fbc373a888e83ea93b 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -4047,6 +4047,33 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+@@ -49,6 +49,7 @@
+ #include "util/u_memory.h"
+ #include "util/u_upload_mgr.h"
+ #include "util/os_file.h"
++#include "util/os_time.h"
+ #include "frontend/winsys_handle.h"
+ 
+ #if !defined(__APPLE__)
+@@ -4022,6 +4023,50 @@ static const struct u_transfer_vtbl transfer_vtbl = {
+ };
+ 
+ #ifdef VK_EXT_metal_objects
++/* How long a bounded export waits for the GPU to finish the last write of an
++ * image: about one frame.
++ */
++#define ZINK_INTEROP_BOUNDED_WAIT_NS 16000000ull
++
++/* Waits until `until` (os_time_get_nano() time, or OS_TIMEOUT_INFINITE) for
++ * the screen's flush queue to have handed the image's last write to the
++ * driver, and for the GPU to have finished it, which a consumer that samples
++ * the image on a queue of its own has to see. False when the time ran out
++ * first. A write that is not flushed yet has no batch on the queue, and the
++ * image still holds the whole picture before it.
++ */
++static bool
++zink_interop_wait_write(struct zink_screen *screen, struct zink_resource *res,
++                        int64_t until)
++{
++   const struct zink_batch_usage *u = zink_resource_last_write_usage(res);
++
++   if (zink_batch_usage_is_queued(u) &&
++       !util_queue_fence_wait_timeout(zink_batch_usage_flush_fence(u), until))
++      return false;
++   if (zink_resource_usage_is_unflushed_write(res) ||
++       zink_resource_usage_check_completion_fast(screen, res, ZINK_RESOURCE_ACCESS_WRITE) ||
++       zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))
++      return true;
++
++   /* The batch state is reused once its submission has completed, which is
++    * two submissions on from the write; one is the write's own.
++    */
++   const struct zink_bo *bo = res->obj->bo;
++   u = p_atomic_read(&bo->writes.u);
++   if (!u || zink_batch_submit_count_diff(u->submit_count, bo->writes.submit_count) > 1)
++      return true;
++   const uint64_t id = p_atomic_read(&u->usage);
++   if (!id)
++      return true;
++   uint64_t timeout = OS_TIMEOUT_INFINITE;
++   if (until != (int64_t)OS_TIMEOUT_INFINITE) {
++      const int64_t now = (int64_t)os_time_get_nano();
++      timeout = until > now ? (uint64_t)(until - now) : 0;
++   }
++   return zink_screen_timeline_wait(screen, id, timeout);
++}
++
+ /* A GL texture's storage on an Apple host is a Metal texture, and a process
+  * that presents it with Metal needs that object rather than a copy of its
+  * pixels. MESA_GLINTEROP carries it as driver data (the d3d12 driver hands
+@@ -4047,6 +4092,37 @@ zink_interop_export_object(struct pipe_screen *pscreen,
         !res->obj->image || util_format_get_num_planes(pres->format) != 1)
        return 0;
  
@@ -107,18 +179,22 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..bff01b070a0f44a264af3f78ae2e2760
 +    * context queued on it must have been submitted first, as the flush on
 +    * every context switch used to guarantee, and the last write must have
 +    * finished. A flush the driver thread has made is not submitted until the
-+    * screen's flush queue has handed its batch to the driver.
++    * screen's flush queue has handed its batch to the driver, and a batch the
++    * driver has been handed is not finished until the GPU has run it.
 +    */
-+   if (info->flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING) {
-+      /* A caller that cannot wait is told so instead: a context compiling a
-+       * shader holds its queue, and the work that writes this image can be
-+       * behind the compile for as long as that takes.
++   if (info->flags & (ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING |
++                      ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED)) {
++      /* A caller that cannot wait for ever is told so instead: a context
++       * compiling a shader holds its queue, and the work that writes this
++       * image can be behind the compile for as long as that takes. Work that
++       * has not left a driver thread is never waited for. A bounded caller
++       * waits for the screen's flush queue and the GPU, for about one frame.
 +       */
++      const int64_t until = (info->flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING) ?
++         (int64_t)os_time_get_nano() :
++         os_time_get_absolute_timeout(ZINK_INTEROP_BOUNDED_WAIT_NS);
 +      if (!threaded_context_resource_is_submitted(pres) ||
-+          zink_resource_usage_is_queued_write(res) ||
-+          (!zink_resource_usage_is_unflushed_write(res) &&
-+           !zink_resource_usage_check_completion_fast(screen, res, ZINK_RESOURCE_ACCESS_WRITE) &&
-+           !zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))) {
++          !zink_interop_wait_write(screen, res, until)) {
 +         info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;
 +         info->flags = ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY;
 +         info->texture = NULL;
@@ -127,13 +203,13 @@ index 766af4981e1ced78ada568a5bb5b9a4cc9aa447d..bff01b070a0f44a264af3f78ae2e2760
 +      }
 +   } else {
 +      threaded_context_resource_wait_submitted(pres);
-+      zink_resource_usage_wait_queued_write(res);
++      (void)zink_interop_wait_write(screen, res, OS_TIMEOUT_INFINITE);
 +   }
 +
     VkExportMetalTextureInfoEXT texture = {
        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
        .image = res->obj->image,
-@@ -4061,7 +4088,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
+@@ -4061,7 +4137,7 @@ zink_interop_export_object(struct pipe_screen *pscreen,
        return 0;
  
     info->version = ZINK_INTEROP_METAL_TEXTURE_VERSION;

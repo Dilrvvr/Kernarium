@@ -533,8 +533,9 @@ private:
      * display as it is and records the flush as pending; the answer is then
      * success, as for any frame that is shown later. A flush that arrives
      * after the same resource has been held back for pendingScanoutPatience
-     * waits for the texture instead: a picture that a context keeps drawing
-     * into is never found idle by a poll. */
+     * waits for the texture instead, for the GPU to finish it and for about a
+     * frame at most: a picture that a context keeps drawing into is never
+     * found idle by a poll. A picture still busy after that stays held. */
     [[nodiscard]] protocol::GpuResponse presentVirglScanout(
         std::uint32_t resourceId,
         const VirglScanoutSource& source,

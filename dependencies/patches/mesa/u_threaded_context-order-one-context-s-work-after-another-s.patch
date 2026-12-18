@@ -25,18 +25,81 @@ A caller that must not wait can ask whether that wait would return at
 once: threaded_context_resource_is_submitted looks at the same two
 fences without waiting for either.
 
+A context whose driver thread waits for another context's epoch marks
+the epoch that holds the wait, and the mark moves to the epoch that
+takes the resource's wait over, so that the caller of that context,
+which works on a resource itself, waits for the other context's flush
+even after a later epoch of its own has stamped the resource. A resource
+that another context's epoch has had is always busy for an
+unsynchronized upload: the generation it holds is the one of whichever
+context wrote it last, and neither context can tell by it that its own
+queued work has run.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../auxiliary/util/u_threaded_context.c       | 570 ++++++++++++++++++
- .../auxiliary/util/u_threaded_context.h       |  45 ++
+ .../auxiliary/util/u_threaded_context.c       | 614 +++++++++++++++++-
+ .../auxiliary/util/u_threaded_context.h       |  52 ++
  .../auxiliary/util/u_threaded_context_calls.h |   3 +
- 3 files changed, 618 insertions(+)
+ 3 files changed, 660 insertions(+), 9 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c8939a6c8af 100644
+index a512a1ded4371c1aae0d502dd97191ce00e2c837..955712d1fa1d38a4f1144137d9b5801f45aaa1a7 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -1164,6 +1164,428 @@ tc_is_buffer_busy(struct threaded_context *tc, struct threaded_resource *tbuf,
+@@ -429,8 +429,8 @@ ALWAYS_INLINE static void
+ tc_set_resource_batch_usage(struct threaded_context *tc, struct pipe_resource *pres)
+ {
+    /* ignore batch usage when persistent */
+-   if (threaded_resource(pres)->last_batch_usage != INT8_MAX)
+-      threaded_resource(pres)->last_batch_usage = tc->batch_generation;
++   if (p_atomic_read_relaxed(&threaded_resource(pres)->last_batch_usage) != INT8_MAX)
++      p_atomic_set(&threaded_resource(pres)->last_batch_usage, tc->batch_generation);
+ }
+ 
+ ALWAYS_INLINE static void
+@@ -439,7 +439,7 @@ tc_set_resource_batch_usage_persistent(struct threaded_context *tc, struct pipe_
+    if (!pres)
+       return;
+    /* mark with special value to block any unsynchronized access */
+-   threaded_resource(pres)->last_batch_usage = enable ? INT8_MAX : tc->batch_generation;
++   p_atomic_set(&threaded_resource(pres)->last_batch_usage, enable ? INT8_MAX : tc->batch_generation);
+ }
+ 
+ /* this can ONLY be used to check against the currently recording batch */
+@@ -451,12 +451,14 @@ tc_resource_batch_usage_test_busy(const struct threaded_context *tc, const struc
+    if (!tc->options.unsynchronized_texture_subdata)
+       return true;
+ 
+-   /* resource has persistent access: assume always busy */
+-   if (tbuf->last_batch_usage == INT8_MAX)
++   /* resource has persistent access, or another context's work on it: its
++    * usage is not this context's generation, so assume always busy */
++   const int8_t usage = p_atomic_read_relaxed(&tbuf->last_batch_usage);
++   if (p_atomic_read_relaxed(&tbuf->multi_context) || usage == INT8_MAX)
+       return true;
+ 
+    /* resource has never been seen */
+-   if (tbuf->last_batch_usage == -1)
++   if (usage == -1)
+       return false;
+ 
+    /* resource has been seen but no batches have executed */
+@@ -464,11 +466,11 @@ tc_resource_batch_usage_test_busy(const struct threaded_context *tc, const struc
+       return true;
+ 
+    int diff;
+-   if (tbuf->last_batch_usage < tc->last_completed)
++   if (usage < tc->last_completed)
+       /* account for wrapping: un-wrap the resource's usage */
+-      diff = (tbuf->last_batch_usage + INT8_MAX) - tc->last_completed;
++      diff = (usage + INT8_MAX) - tc->last_completed;
+    else
+-      diff = tbuf->last_batch_usage - tc->last_completed;
++      diff = usage - tc->last_completed;
+ 
+    /* if diff is positive, then batch usage has not completed: resource is busy */
+    return diff > 0;
+@@ -1164,6 +1166,451 @@ tc_is_buffer_busy(struct threaded_context *tc, struct threaded_resource *tbuf,
     return true;
  }
  
@@ -68,6 +131,12 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
 +   bool closed;
 +   /* Whether any resource was stamped with it; used by the owner only. */
 +   bool touched;
++   /* Whether the owner's driver thread waits, in this epoch or before it, for
++    * an epoch of another context. A caller of the owner that works on a
++    * resource itself must wait for such an epoch's flush too: it is not the
++    * owner's own order. Written and read by the owner, under the epoch lock.
++    */
++   bool waited_foreign;
 +   /* Signalled when the flush that ended the epoch was handed to the driver. */
 +   struct util_queue_fence submitted;
 +};
@@ -229,12 +298,23 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
 +    * driver thread runs its calls in order. A later context waits for it.
 +    */
 +   const bool foreign_pending = pending && pending->owner != cur->owner;
++   /* A caller that works on the resource itself is not ordered by that
++    * thread, so it waits for an epoch of its own context only when the epoch
++    * stands behind a wait for another context's flush, which the caller has
++    * to see happen too; one that does not is the context's own compile.
++    */
++   const bool pending_waits = pending &&
++      (foreign_pending || pending->waited_foreign);
++
++   /* Another context's work has been on it from here on. */
++   if (old && old->owner != cur->owner)
++      p_atomic_set(&tres->multi_context, true);
 +
 +   if (old == cur) {
 +      /* queued already; a caller that works on the resource itself is not
 +       * ordered by the call
 +       */
-+      if (wait_here && foreign_pending) {
++      if (wait_here && pending_waits) {
 +         p_atomic_inc(&pending->ref);
 +         also = pending;
 +      }
@@ -271,17 +351,23 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
 +       * that touches the resource later must still wait for it: it stays in
 +       * wait_epoch, where it implies what it waited for.
 +       */
-+      if (wait_here && foreign_pending) {
++      if (wait_here && pending_waits) {
 +         p_atomic_inc(&pending->ref);
 +         also = pending;
 +      }
++      /* the epoch that stays implies the wait it replaces */
++      if (pending_waits)
++         old->waited_foreign = true;
 +      p_atomic_set(&tres->wait_epoch, old);
 +      old = NULL;
 +      drop2 = pending;
-+   } else if (wait_here && foreign_pending) {
++   } else if (wait_here && pending_waits) {
 +      p_atomic_inc(&pending->ref);
 +      also = pending;
 +   }
++   /* this context's driver thread waits, in this epoch, for another's */
++   if (wait && !wait_here)
++      cur->waited_foreign = true;
 +   p_atomic_inc(&cur->ref);
 +   p_atomic_set(&tres->last_epoch, cur);
 +   cur->touched = true;
@@ -465,16 +551,17 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
  /**
   * allow_cpu_storage should be false for user memory and imported buffers.
   */
-@@ -1174,6 +1596,8 @@ threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage)
+@@ -1174,6 +1621,9 @@ threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage)
  
     tres->latest = &tres->b;
     tres->cpu_storage = NULL;
 +   tres->last_epoch = NULL;
 +   tres->wait_epoch = NULL;
++   tres->multi_context = false;
     util_range_init(&tres->valid_buffer_range);
     tres->is_shared = false;
     tres->is_user_ptr = false;
-@@ -1207,6 +1631,10 @@ threaded_resource_deinit(struct pipe_resource *res)
+@@ -1207,6 +1657,10 @@ threaded_resource_deinit(struct pipe_resource *res)
  
     if (tres->latest != &tres->b)
             pipe_resource_reference(&tres->latest, NULL);
@@ -485,7 +572,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     util_range_destroy(&tres->valid_buffer_range);
     util_range_destroy(&tres->pending_staging_uploads_range);
  
-@@ -1450,6 +1878,7 @@ tc_get_query_result_resource(struct pipe_context *_pipe,
+@@ -1450,6 +1904,7 @@ tc_get_query_result_resource(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -493,7 +580,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     tc_buffer_disable_cpu_storage(resource);
  
     struct tc_query_result_resource *p =
-@@ -1718,6 +2147,7 @@ tc_set_framebuffer_state(struct pipe_context *_pipe,
+@@ -1718,6 +2173,7 @@ tc_set_framebuffer_state(struct pipe_context *_pipe,
     tc_set_resource_batch_usage_persistent(tc, tc->fb_resources[PIPE_MAX_COLOR_BUFS], true);
     tc_set_resource_batch_usage_persistent(tc, tc->fb_resolve, true);
     tc->in_renderpass = false;
@@ -501,7 +588,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
  }
  
  struct tc_sample_coverage {
-@@ -1834,6 +2264,7 @@ tc_set_constant_buffer(struct pipe_context *_pipe,
+@@ -1834,6 +2290,7 @@ tc_set_constant_buffer(struct pipe_context *_pipe,
        p->index = index;
        p->is_null = true;
        tc_unbind_buffer(&tc->const_buffers[shader][index]);
@@ -509,7 +596,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
        return;
     }
  
-@@ -1863,6 +2294,8 @@ tc_set_constant_buffer(struct pipe_context *_pipe,
+@@ -1863,6 +2320,8 @@ tc_set_constant_buffer(struct pipe_context *_pipe,
     } else {
        tc_unbind_buffer(&tc->const_buffers[shader][index]);
     }
@@ -518,7 +605,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
  }
  
  struct tc_inlinable_constants {
-@@ -2065,10 +2498,15 @@ tc_set_sampler_views(struct pipe_context *_pipe,
+@@ -2065,10 +2524,15 @@ tc_set_sampler_views(struct pipe_context *_pipe,
           } else {
              tc_unbind_buffer(&tc->sampler_buffers[shader][start + i]);
           }
@@ -534,7 +621,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
        tc->seen_sampler_buffers[shader] = true;
     } else {
        p->count = 0;
-@@ -2076,6 +2514,8 @@ tc_set_sampler_views(struct pipe_context *_pipe,
+@@ -2076,6 +2540,8 @@ tc_set_sampler_views(struct pipe_context *_pipe,
  
        tc_unbind_buffers(&tc->sampler_buffers[shader][start],
                          count + unbind_num_trailing_slots);
@@ -543,7 +630,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     }
  }
  
-@@ -2210,11 +2650,15 @@ tc_set_shader_images(struct pipe_context *_pipe,
+@@ -2210,11 +2676,15 @@ tc_set_shader_images(struct pipe_context *_pipe,
           } else {
              tc_unbind_buffer(&tc->image_buffers[shader][start + i]);
           }
@@ -559,7 +646,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
        tc->seen_image_buffers[shader] = true;
     } else {
        p->count = 0;
-@@ -2222,6 +2666,8 @@ tc_set_shader_images(struct pipe_context *_pipe,
+@@ -2222,6 +2692,8 @@ tc_set_shader_images(struct pipe_context *_pipe,
  
        tc_unbind_buffers(&tc->image_buffers[shader][start],
                          count + unbind_num_trailing_slots);
@@ -568,7 +655,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     }
  
     tc->image_buffers_writeable_mask[shader] &= ~BITFIELD64_RANGE(start, count);
-@@ -2296,10 +2742,13 @@ tc_set_shader_buffers(struct pipe_context *_pipe,
+@@ -2296,10 +2768,13 @@ tc_set_shader_buffers(struct pipe_context *_pipe,
           } else {
              tc_unbind_buffer(&tc->shader_buffers[shader][start + i]);
           }
@@ -582,7 +669,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     }
  
     tc->shader_buffers_writeable_mask[shader] &= ~BITFIELD_RANGE(start, count);
-@@ -2347,6 +2796,7 @@ tc_set_vertex_buffers(struct pipe_context *_pipe, unsigned count,
+@@ -2347,6 +2822,7 @@ tc_set_vertex_buffers(struct pipe_context *_pipe, unsigned count,
           } else {
              tc_unbind_buffer(&tc->vertex_buffers[i]);
           }
@@ -590,7 +677,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
        }
     }
     tc_update_pending_vbs(tc, p);
-@@ -2354,6 +2804,9 @@ tc_set_vertex_buffers(struct pipe_context *_pipe, unsigned count,
+@@ -2354,6 +2830,9 @@ tc_set_vertex_buffers(struct pipe_context *_pipe, unsigned count,
     /* We don't need to unbind trailing buffers because we never touch bindings
      * after num_vertex_buffers.
      */
@@ -600,7 +687,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     tc->num_vertex_buffers = count;
  }
  
-@@ -2365,6 +2818,9 @@ tc_add_set_vertex_buffers_call(struct pipe_context *_pipe, unsigned count)
+@@ -2365,6 +2844,9 @@ tc_add_set_vertex_buffers_call(struct pipe_context *_pipe, unsigned count)
     /* We don't need to unbind trailing buffers because we never touch bindings
      * after num_vertex_buffers.
      */
@@ -610,7 +697,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     tc->num_vertex_buffers = count;
  
  
-@@ -2421,6 +2877,9 @@ tc_add_set_vertex_elements_and_buffers_call(struct pipe_context *_pipe,
+@@ -2421,6 +2903,9 @@ tc_add_set_vertex_elements_and_buffers_call(struct pipe_context *_pipe,
     /* We don't need to unbind trailing buffers because we never touch bindings
      * after num_vertex_buffers.
      */
@@ -620,7 +707,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     tc->num_vertex_buffers = count;
  
     if (account_for_unmaps) {
-@@ -2491,7 +2950,10 @@ tc_set_stream_output_targets(struct pipe_context *_pipe,
+@@ -2491,7 +2976,10 @@ tc_set_stream_output_targets(struct pipe_context *_pipe,
        } else {
           tc_unbind_buffer(&tc->streamout_buffers[i]);
        }
@@ -631,7 +718,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     p->count = count;
     p->output_prim = output_prim;
     memcpy(p->offsets, offsets, count * sizeof(unsigned));
-@@ -2509,6 +2971,10 @@ tc_set_global_binding(struct pipe_context *_pipe, unsigned first,
+@@ -2509,6 +2997,10 @@ tc_set_global_binding(struct pipe_context *_pipe, unsigned first,
     struct threaded_context *tc = threaded_context(_pipe);
     struct pipe_context *pipe = tc->pipe;
  
@@ -642,7 +729,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     tc_sync(tc);
     pipe->set_global_binding(pipe, first, count, resources, handles);
  }
-@@ -2892,6 +3358,12 @@ tc_buffer_map(struct pipe_context *_pipe,
+@@ -2892,6 +3384,12 @@ tc_buffer_map(struct pipe_context *_pipe,
     struct tc_clientptr_heap *clientptr_heap = (struct tc_clientptr_heap *)tres->b.clientptr_heap;
     struct pipe_context *pipe = tc->pipe;
  
@@ -655,7 +742,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     /* PIPE_MAP_THREAD_SAFE is for glthread, which shouldn't use the CPU storage and
      * this shouldn't normally be necessary because glthread only uses large buffers.
      *
-@@ -3084,6 +3556,8 @@ tc_texture_map(struct pipe_context *_pipe,
+@@ -3084,6 +3582,8 @@ tc_texture_map(struct pipe_context *_pipe,
     bool is_internal_unsynchronized = usage & PIPE_MAP_UNSYNCHRONIZED &&
                                       resource->flags & PIPE_RESOURCE_FLAG_MAP_UNSYNCHRONIZED;
  
@@ -664,7 +751,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     /* an unsynchronized map enqueues no call that could be the end_call */
     if (tc->options.parse_renderpass_info && !is_internal_unsynchronized &&
         TC_RENDERPASS_INFO_HAS_WORK(tc->renderpass_info_recording->data32[0]))
-@@ -3200,6 +3674,9 @@ tc_transfer_flush_region(struct pipe_context *_pipe,
+@@ -3200,6 +3700,9 @@ tc_transfer_flush_region(struct pipe_context *_pipe,
           return;
     }
  
@@ -674,7 +761,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_transfer_flush_region *p =
        tc_add_call(tc, TC_CALL_transfer_flush_region, tc_transfer_flush_region);
     p->transfer = transfer;
-@@ -3233,6 +3710,13 @@ tc_buffer_unmap(struct pipe_context *_pipe, struct pipe_transfer *transfer)
+@@ -3233,6 +3736,13 @@ tc_buffer_unmap(struct pipe_context *_pipe, struct pipe_transfer *transfer)
     struct threaded_transfer *ttrans = threaded_transfer(transfer);
     struct threaded_resource *tres = threaded_resource(transfer->resource);
  
@@ -688,7 +775,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     if (ttrans->cpu_storage_mapped &&
         tres->b.clientptr_heap &&
         !(ttrans->b.usage & PIPE_MAP_CLIENT_POINTER)) { /* subdata path */
-@@ -3342,6 +3826,9 @@ tc_texture_unmap(struct pipe_context *_pipe, struct pipe_transfer *transfer)
+@@ -3342,6 +3852,9 @@ tc_texture_unmap(struct pipe_context *_pipe, struct pipe_transfer *transfer)
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_transfer *ttrans = threaded_transfer(transfer);
  
@@ -698,7 +785,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     /* enable subdata again once resource is no longer mapped */
     tc_set_resource_batch_usage_persistent(tc, transfer->resource, false);
  
-@@ -3645,6 +4132,11 @@ tc_buffer_subdata(struct pipe_context *_pipe,
+@@ -3645,6 +4158,11 @@ tc_buffer_subdata(struct pipe_context *_pipe,
     if (!size)
        return;
  
@@ -710,7 +797,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     usage |= PIPE_MAP_WRITE | PIPE_MAP_SHORT_LIVED;
  
     /* PIPE_MAP_DIRECTLY supresses implicit DISCARD_RANGE. */
-@@ -3769,6 +4261,11 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -3769,6 +4287,11 @@ tc_texture_subdata(struct pipe_context *_pipe,
     uint64_t size;
     uint32_t last_row_stride;
  
@@ -722,7 +809,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     assert(box->height >= 1);
     assert(box->depth >= 1);
  
-@@ -4230,6 +4727,8 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+@@ -4230,6 +4753,8 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
        p->flags = flags | TC_FLUSH_ASYNC;
  
        if (!deferred) {
@@ -731,7 +818,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
           /* non-deferred async flushes indicate completion of existing renderpass info */
           tc_signal_renderpass_info_ready(tc);
           tc_batch_flush(tc, false);
-@@ -4254,6 +4753,8 @@ out_of_memory:
+@@ -4254,6 +4779,8 @@ out_of_memory:
     pipe->flush(pipe, fence, flags);
     tc_clear_driver_thread(tc);
     tc->flushing = false;
@@ -740,7 +827,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
  }
  
  ALWAYS_INLINE static void
-@@ -4784,6 +5285,9 @@ tc_draw_vbo(struct pipe_context *_pipe, const struct pipe_draw_info *info,
+@@ -4784,6 +5311,9 @@ tc_draw_vbo(struct pipe_context *_pipe, const struct pipe_draw_info *info,
                   sizeof(intptr_t) == offsetof(struct pipe_draw_info, min_index));
  
     struct threaded_context *tc = threaded_context(_pipe);
@@ -750,7 +837,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     if (tc->options.parse_renderpass_info)
        tc_parse_draw(tc);
     
-@@ -4806,6 +5310,8 @@ tc_add_draw_single_call(struct pipe_context *_pipe,
+@@ -4806,6 +5336,8 @@ tc_add_draw_single_call(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -759,7 +846,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     if (tc->options.parse_renderpass_info)
        tc_parse_draw(tc);
  
-@@ -4916,6 +5422,10 @@ tc_draw_vertex_state(struct pipe_context *_pipe,
+@@ -4916,6 +5448,10 @@ tc_draw_vertex_state(struct pipe_context *_pipe,
                       unsigned num_draws)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -770,7 +857,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     if (tc->options.parse_renderpass_info)
        tc_parse_draw(tc);
  
-@@ -5009,6 +5519,9 @@ tc_launch_grid(struct pipe_context *_pipe,
+@@ -5009,6 +5545,9 @@ tc_launch_grid(struct pipe_context *_pipe,
                 const struct pipe_grid_info *info)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -780,7 +867,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_launch_grid_call *p = tc_add_call(tc, TC_CALL_launch_grid,
                                                 tc_launch_grid_call);
  
-@@ -5056,6 +5569,9 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
+@@ -5056,6 +5595,9 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
                       const struct pipe_box *box)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -790,7 +877,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct threaded_resource *tbuf = dst->target == PIPE_BUFFER ? threaded_resource(dst) : threaded_resource(src);
     struct threaded_resource *timg = dst->target == PIPE_BUFFER ? threaded_resource(src) : threaded_resource(dst);
     struct tc_image_copy_buffer *p =
-@@ -5110,6 +5626,9 @@ tc_resource_copy_region(struct pipe_context *_pipe,
+@@ -5110,6 +5652,9 @@ tc_resource_copy_region(struct pipe_context *_pipe,
  {
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_resource *tdst = threaded_resource(dst);
@@ -800,7 +887,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_resource_copy_region *p =
        tc_add_call(tc, TC_CALL_resource_copy_region,
                    tc_resource_copy_region);
-@@ -5184,6 +5703,9 @@ tc_blit(struct pipe_context *_pipe, const struct pipe_blit_info *info)
+@@ -5184,6 +5729,9 @@ tc_blit(struct pipe_context *_pipe, const struct pipe_blit_info *info)
  {
     struct threaded_context *tc = threaded_context(_pipe);
  
@@ -810,7 +897,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     /* filter out untracked non-resolves */
     if (!tc->options.parse_renderpass_info ||
         info->src.resource->nr_samples <= 1 ||
-@@ -5313,6 +5835,8 @@ tc_generate_mipmap(struct pipe_context *_pipe,
+@@ -5313,6 +5861,8 @@ tc_generate_mipmap(struct pipe_context *_pipe,
     struct pipe_screen *screen = pipe->screen;
     unsigned bind = PIPE_BIND_SAMPLER_VIEW;
  
@@ -819,7 +906,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     if (util_format_is_depth_or_stencil(format))
        bind = PIPE_BIND_DEPTH_STENCIL;
     else
-@@ -5355,6 +5879,8 @@ static void
+@@ -5355,6 +5905,8 @@ static void
  tc_flush_resource(struct pipe_context *_pipe, struct pipe_resource *resource)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -828,7 +915,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_resource_call *call = tc_add_call(tc, TC_CALL_flush_resource,
                                                 tc_resource_call);
  
-@@ -5379,10 +5905,13 @@ tc_invalidate_resource(struct pipe_context *_pipe,
+@@ -5379,10 +5931,13 @@ tc_invalidate_resource(struct pipe_context *_pipe,
     struct threaded_context *tc = threaded_context(_pipe);
  
     if (resource->target == PIPE_BUFFER) {
@@ -842,7 +929,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_resource_call *call = tc_add_call(tc, TC_CALL_invalidate_resource,
                                                 tc_resource_call);
     tc_set_resource_batch_usage(tc, resource);
-@@ -5433,6 +5962,8 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
+@@ -5433,6 +5988,8 @@ tc_clear(struct pipe_context *_pipe, unsigned buffers,
           unsigned stencil)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -851,7 +938,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_clear *p = tc_add_call(tc, TC_CALL_clear, tc_clear);
  
     p->buffers = buffers;
-@@ -5506,6 +6037,8 @@ tc_clear_render_target(struct pipe_context *_pipe,
+@@ -5506,6 +6063,8 @@ tc_clear_render_target(struct pipe_context *_pipe,
                         bool render_condition_enabled)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -860,7 +947,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_clear_render_target *p = tc_add_call(tc, TC_CALL_clear_render_target, tc_clear_render_target);
     p->dst.texture = NULL;
     pipe_resource_reference(&p->dst.texture, dst->texture);
-@@ -5553,6 +6086,8 @@ tc_clear_depth_stencil(struct pipe_context *_pipe,
+@@ -5553,6 +6112,8 @@ tc_clear_depth_stencil(struct pipe_context *_pipe,
                         bool render_condition_enabled)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -869,7 +956,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_clear_depth_stencil *p = tc_add_call(tc, TC_CALL_clear_depth_stencil, tc_clear_depth_stencil);
     p->dst.texture = NULL;
     pipe_resource_reference(&p->dst.texture, dst->texture);
-@@ -5593,6 +6128,8 @@ tc_clear_buffer(struct pipe_context *_pipe, struct pipe_resource *res,
+@@ -5593,6 +6154,8 @@ tc_clear_buffer(struct pipe_context *_pipe, struct pipe_resource *res,
  {
     struct threaded_context *tc = threaded_context(_pipe);
     struct threaded_resource *tres = threaded_resource(res);
@@ -878,7 +965,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_clear_buffer *p =
        tc_add_call(tc, TC_CALL_clear_buffer, tc_clear_buffer);
  
-@@ -5631,6 +6168,8 @@ tc_clear_texture(struct pipe_context *_pipe, struct pipe_resource *res,
+@@ -5631,6 +6194,8 @@ tc_clear_texture(struct pipe_context *_pipe, struct pipe_resource *res,
                   unsigned level, const struct pipe_box *box, const void *data)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -887,7 +974,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_clear_texture *p =
        tc_add_call(tc, TC_CALL_clear_texture, tc_clear_texture);
  
-@@ -5665,6 +6204,8 @@ tc_resource_commit(struct pipe_context *_pipe, struct pipe_resource *res,
+@@ -5665,6 +6230,8 @@ tc_resource_commit(struct pipe_context *_pipe, struct pipe_resource *res,
                     unsigned level, struct pipe_box *box, bool commit)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -896,7 +983,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     struct tc_resource_commit *p =
        tc_add_call(tc, TC_CALL_resource_commit, tc_resource_commit);
  
-@@ -5825,6 +6366,10 @@ tc_draw_mesh_tasks(struct pipe_context *_pipe,
+@@ -5825,6 +6392,10 @@ tc_draw_mesh_tasks(struct pipe_context *_pipe,
                     const struct pipe_grid_info *info)
  {
     struct threaded_context *tc = threaded_context(_pipe);
@@ -907,7 +994,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     if (tc->options.parse_renderpass_info)
        tc_parse_draw(tc);
  
-@@ -6057,6 +6602,29 @@ tc_destroy(struct pipe_context *_pipe)
+@@ -6057,6 +6628,29 @@ tc_destroy(struct pipe_context *_pipe)
        pipe_resource_reference(&tc->fb_resources[i], NULL);
     pipe_resource_reference(&tc->fb_resolve, NULL);
  
@@ -937,7 +1024,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     FREE_CL(tc);
  }
  
-@@ -6148,6 +6716,8 @@ threaded_context_create(struct pipe_context *pipe,
+@@ -6148,6 +6742,8 @@ threaded_context_create(struct pipe_context *pipe,
     tc->base.screen = pipe->screen;
     tc->base.destroy = tc_destroy;
     tc->base.callback = tc_callback;
@@ -947,7 +1034,7 @@ index a512a1ded4371c1aae0d502dd97191ce00e2c837..a9f60e76d3da7b32b7c6298c41781c89
     tc->base.stream_uploader = u_upload_clone(&tc->base, pipe->stream_uploader);
     if (pipe->stream_uploader == pipe->const_uploader)
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
-index 8490851ce0db6ce673fa33af3f10a7007effe4c3..857f566e6879604cd3f3d4c4b8d57a3d75c3418f 100644
+index 8490851ce0db6ce673fa33af3f10a7007effe4c3..22e8340407674aec665edca30a38d8691b1842d3 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.h
 +++ b/src/gallium/auxiliary/util/u_threaded_context.h
 @@ -215,6 +215,7 @@ extern "C" {
@@ -958,7 +1045,7 @@ index 8490851ce0db6ce673fa33af3f10a7007effe4c3..857f566e6879604cd3f3d4c4b8d57a3d
  
  /* 0 = disabled, 1 = assertions, 2 = printfs, 3 = logging */
  #define TC_DEBUG 0
-@@ -408,6 +409,18 @@ struct threaded_resource {
+@@ -408,6 +409,25 @@ struct threaded_resource {
  
     /* Entry for cpu_storage_resources */
     struct list_head clientptr_heap_link;
@@ -974,10 +1061,17 @@ index 8490851ce0db6ce673fa33af3f10a7007effe4c3..857f566e6879604cd3f3d4c4b8d57a3d
 +    * until it has been submitted, for callers that cannot rely on that wait.
 +    */
 +   struct tc_epoch *wait_epoch;
++
++   /* Another context's epoch has had this resource. Its last_batch_usage is
++    * then a generation of whichever context wrote it last, and no context
++    * can tell by it that its own queued work has run: it is treated as busy
++    * for good. The same lock guards it.
++    */
++   bool multi_context;
  };
  
  struct threaded_transfer {
-@@ -750,6 +763,27 @@ struct threaded_context {
+@@ -750,6 +770,27 @@ struct threaded_context {
     /* the current framebuffer attachments; [PIPE_MAX_COLOR_BUFS] is the zsbuf */
     struct pipe_resource *fb_resources[PIPE_MAX_COLOR_BUFS + 1];
     struct pipe_resource *fb_resolve;
@@ -1005,7 +1099,7 @@ index 8490851ce0db6ce673fa33af3f10a7007effe4c3..857f566e6879604cd3f3d4c4b8d57a3d
     /* accessed by main thread; preserves info across batches */
     struct tc_renderpass_info *renderpass_info_recording;
     /* internal-only: if dsa/fs are bound between render passes */
-@@ -763,6 +797,15 @@ struct threaded_context {
+@@ -763,6 +804,15 @@ struct threaded_context {
  
  void threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage);
  void threaded_resource_deinit(struct pipe_resource *res);
@@ -1021,7 +1115,7 @@ index 8490851ce0db6ce673fa33af3f10a7007effe4c3..857f566e6879604cd3f3d4c4b8d57a3d
  struct pipe_context *threaded_context_unwrap_sync(struct pipe_context *pipe);
  
  /* Like threaded_context_unwrap_sync, without draining the queue: for a caller
-@@ -956,6 +999,8 @@ tc_track_vertex_buffer(struct pipe_context *_pipe, unsigned index,
+@@ -956,6 +1006,8 @@ tc_track_vertex_buffer(struct pipe_context *_pipe, unsigned index,
     } else {
        tc_unbind_buffer(&tc->vertex_buffers[index]);
     }

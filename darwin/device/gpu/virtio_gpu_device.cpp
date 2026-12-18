@@ -909,6 +909,12 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
     [[maybe_unused]] bool fromPoll)
 {
     protocol::GpuRectangle damage = flushed;
+    /* What earlier flushes of this scanout changed and were held back is shown
+     * with this one, whichever way it ends: the picture that is presented
+     * holds all of it, and a held flush is dropped once one is shown. */
+    if (!fromPoll && pendingScanout_ &&
+        pendingScanout_->resourceId == resourceId)
+        damage = unionRectangles(pendingScanout_->damage, flushed);
     /* The guest flushes a scanout only once the fence of the rendering it
      * shows has retired, and a Virgl context fence retires only when the
      * host GPU has finished that work. A context's driver thread may still
@@ -928,9 +934,12 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
             pendingScanoutPatience) {
         textureResult = UML_GPU_RENDERER.resourceMetalTextureWaiting(
             resourceId, nativeTexture);
-        /* The picture that was waited for is shown with what the flushes it
-         * held back changed, as the poll that finds it ready would show it. */
-        damage = unionRectangles(pendingScanout_->damage, flushed);
+        /* The wait is bounded to about a frame, and a picture it did not find
+         * done stays held. Another is a patience away, so a writer that keeps
+         * its picture busy costs this thread a frame in a hundred
+         * milliseconds, not every flush. */
+        if (textureResult == EAGAIN)
+            pendingScanout_->firstHeldAt = std::chrono::steady_clock::now();
     }
     if (textureResult == EAGAIN) {
         holdPendingScanout(resourceId, damage, description);

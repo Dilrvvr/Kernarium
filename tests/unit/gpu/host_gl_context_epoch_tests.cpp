@@ -27,12 +27,15 @@
 //    not wait, and an export that may wait does not answer before the draw is
 //    on the GPU;
 //  - a texture the GPU is still writing is busy for an export that may not
-//    wait; and
+//    wait, an export that may wait for a frame waits for the GPU for a frame
+//    and never for a driver thread, and one that may wait waits for the write
+//    to finish; and
 //  - what another context's queued draw or copy writes is what a shader image,
 //    a uniform block, a storage block and a texture clear of the second
 //    context see, which are data and not time.
 
 #include "host_gl_context_rig.hpp"
+#include "host_gl_metal_export.hpp"
 #include "host_gl_submit_hold.hpp"
 #include "host_gl_test_support.hpp"
 #include "require.hpp"
@@ -115,15 +118,20 @@ void requireSame(GLuint buffer, const std::uint8_t* expected, const char* what)
  * context is left; the second context queues a copy of the buffer, which
  * stamps the buffer with its own work, and then maps the buffer itself
  * without synchronizing. The map is the caller's own work on the buffer, so it
- * has to wait for what the first context handed to the GPU. */
-void aMapWaitsForWhatTheSecondContextWaitsFor(Rig& rig)
+ * has to wait for what the first context handed to the GPU. The second
+ * context may have flushed, and copied the buffer again, any number of times
+ * before it: each flushed epoch of its own is still behind the first
+ * context's work, and a later one stands in for it. */
+void mapWaitsForWhatTheSecondContextWaitsFor(Rig& rig, unsigned copies)
 {
     rig.useFirst();
     SlowDraw draw;
     const auto compile = warmedCompile(draw);
     const GLuint source = pattern(GL_COPY_READ_BUFFER, 3);
     const GLuint data = emptyBuffer();
-    const GLuint copy = emptyBuffer();
+    std::vector<GLuint> destinations;
+    for (unsigned copy = 0; copy < copies; ++copy)
+        destinations.push_back(emptyBuffer());
     glFinish();
 
     draw.queue();
@@ -133,26 +141,49 @@ void aMapWaitsForWhatTheSecondContextWaitsFor(Rig& rig)
     glFlush();
 
     rig.useSecond();
-    glBindBuffer(GL_COPY_READ_BUFFER, data);
-    glBindBuffer(GL_COPY_WRITE_BUFFER, copy);
-    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+    for (unsigned copy = 0; copy < copies; ++copy) {
+        glBindBuffer(GL_COPY_READ_BUFFER, data);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, destinations[copy]);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+        if (copy + 1 < copies)
+            glFlush();
+    }
     const auto begin = Clock::now();
     void* const mapped = glMapBufferRange(
         GL_COPY_READ_BUFFER, 0, bufferBytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
     const auto waited = Clock::now() - begin;
     require(mapped != nullptr, "the map failed");
-    std::fprintf(stderr, "an unsynchronized map waited %.0f ms of %.0f ms\n",
-        milliseconds(waited), milliseconds(compile));
+    std::fprintf(stderr, "an unsynchronized map after %u copies waited %.0f ms of %.0f ms\n",
+        copies, milliseconds(waited), milliseconds(compile));
     require(waited >= compile / 3,
         "a map of a buffer the second context had copied did not wait for the "
         "first context's work on it");
     (void)glUnmapBuffer(GL_COPY_READ_BUFFER);
     glFinish();
     const auto expected = contents(3);
-    requireSame(copy, expected.data(), "the copy did not read what the first context wrote");
+    for (const GLuint copy : destinations)
+        requireSame(copy, expected.data(), "the copy did not read what the first context wrote");
 
-    const GLuint names[] = {source, data, copy};
-    glDeleteBuffers(3, names);
+    glDeleteBuffers(1, &source);
+    glDeleteBuffers(1, &data);
+    glDeleteBuffers(static_cast<GLsizei>(destinations.size()), destinations.data());
+}
+
+void aMapWaitsForWhatTheSecondContextWaitsFor(Rig& rig)
+{
+    mapWaitsForWhatTheSecondContextWaitsFor(rig, 1);
+}
+
+/* The second context has flushed its copies of the buffer, each in an epoch of
+ * its own and each held behind the first context's work: a map of the buffer
+ * from the epoch after them waits for that work as well. The epoch that holds
+ * the wait is replaced by the second context's own, once and twice over.
+ * Mutants: the wait is not remembered when the second context's own epoch
+ * takes the buffer's wait over; it is remembered once but not on the next
+ * epoch that takes it over. */
+void aMapWaitsAfterTheSecondContextFlushedItsCopies(Rig& rig)
+{
+    mapWaitsForWhatTheSecondContextWaitsFor(rig, 3);
 }
 
 /* The first context fills a buffer through a mapping that stays mapped, flushes
@@ -322,48 +353,6 @@ void aHostPointerImageKeepsTheHandOverAsynchronous(Rig& rig)
     glFinish();
     glDeleteTextures(1, &texture);
     (void)eglDestroyImageKHR(display, image);
-}
-
-struct Exported {
-    bool offered {};
-    bool busy {};
-    void* texture {};
-};
-
-/* What the current context's export of `texture` to Metal answers: whether
- * the driver offers the export at all, whether it says the texture is busy,
- * and the Metal texture. */
-[[nodiscard]] Exported exportMetalTexture(Rig& rig, GLuint texture, std::uint32_t flags)
-{
-    using ExportObject = PFNMESAGLINTEROPEGLEXPORTOBJECTPROC;
-    const auto exportObject = reinterpret_cast<ExportObject>(
-        eglGetProcAddress("eglGLInteropExportObjectMESA"));
-    if (exportObject == nullptr)
-        return {};
-    zink_interop_metal_texture metal {.flags = flags};
-    mesa_glinterop_export_in in {};
-    in.version = 2;
-    in.target = GL_TEXTURE_2D;
-    in.obj = texture;
-    in.access = MESA_GLINTEROP_ACCESS_READ_ONLY;
-    in.out_driver_data_size = sizeof(metal);
-    in.out_driver_data = &metal;
-    mesa_glinterop_export_out out {};
-    out.version = 1;
-    out.dmabuf_fd = -1;
-    const int result = exportObject(
-        static_cast<EGLDisplay>(rig.display()), eglGetCurrentContext(), &in, &out);
-    if (out.dmabuf_fd >= 0)
-        ::close(out.dmabuf_fd);
-    if (result != MESA_GLINTEROP_SUCCESS ||
-        out.out_driver_data_written < sizeof(metal) || metal.version < 1) {
-        return {};
-    }
-    return {
-        .offered = true,
-        .busy = (metal.flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY) != 0,
-        .texture = metal.texture,
-    };
 }
 
 /* The first context's draw into a texture is queued behind a compile and its
@@ -576,6 +565,185 @@ void anExportSaysBusyWhileTheGpuIsStillWriting(Rig& rig)
     glFinish();
 }
 
+/* The first context's draw is behind a compile on its driver thread, and the
+ * second context asks for a texture it writes with the flag a presenter that
+ * can wait for about a frame sets. The draw has not left the driver thread,
+ * and there is no telling how long that takes: the answer is busy at once,
+ * not after the compile. When the draw has been handed to the GPU the
+ * texture is named, and no call has waited for more than a frame.
+ * Mutant: the export waits for the draw to be submitted, as one with no flag
+ * does. */
+void aBoundedExportDoesNotWaitForTheDriverThread(Rig& rig)
+{
+    rig.useFirst();
+    if (!exportOffered(rig))
+        return;
+    SlowDraw draw;
+    const auto compile = warmedCompile(draw);
+    glFinish();
+
+    draw.queue();
+    glFlush();
+    rig.useSecond();
+    const auto begin = Clock::now();
+    auto exported = exportMetalTexture(rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED);
+    const auto asked = Clock::now() - begin;
+    if (!exported.offered) {
+        std::fputs("the driver offers no Metal texture export\n", stderr);
+        return;
+    }
+    std::fprintf(stderr, "a bounded export answered in %.0f ms of %.0f ms\n",
+        milliseconds(asked), milliseconds(compile));
+    require(exported.busy && exported.texture == nullptr,
+        "a bounded export did not say the texture was busy while the first "
+        "context's draw was behind a compile");
+    require(asked < compile / 3,
+        "a bounded export waited for work that had not left a driver thread");
+
+    // Every look until the draw is on the GPU is as quick, and the ones after
+    // it wait for the GPU, a frame at most.
+    Clock::duration longest {};
+    const auto limit = Clock::now() + 30s;
+    while (exported.busy && Clock::now() < limit) {
+        std::this_thread::sleep_for(1ms);
+        const auto lookBegin = Clock::now();
+        exported = exportMetalTexture(
+            rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED);
+        longest = std::max(longest, Clock::now() - lookBegin);
+    }
+    require(!exported.busy && exported.texture != nullptr,
+        "the texture stayed busy after the first context's work was done");
+    std::fprintf(stderr, "the longest look took %.0f ms\n", milliseconds(longest));
+    require(longest < 60ms, "a bounded export waited for more than a frame");
+
+    rig.useFirst();
+    glFinish();
+}
+
+/* The GPU is writing the texture for most of a second, which is more than a
+ * frame: an export with the flag waits for about a frame and says busy, and
+ * names the texture once the GPU is done; an export with no flag waits for the
+ * GPU to finish the write, which it did not before: it hands a consumer that
+ * samples the texture on a queue of its own what the draw has stored.
+ * A draw of a few milliseconds is within the frame: the export waits for it and
+ * names the texture, though the draw had only just reached the GPU.
+ * Mutants: a bounded export does not wait for the GPU, or does not stop
+ * waiting; an export with no flag returns when the draw is submitted. */
+void aBoundedExportWaitsForTheGpuForAFrameAtMost(Rig& rig)
+{
+    rig.useFirst();
+    if (!exportOffered(rig))
+        return;
+    constexpr GLsizei extent = 2048;
+    SlowDraw draw {extent};
+
+    int longRounds = 0;
+    Clock::duration gpu {};
+    require(heavyRoundsFor(draw, 600ms, longRounds, gpu),
+        "the GPU finished the heaviest draw too soon to order anything");
+    std::fprintf(stderr, "a heavy draw of %d rounds takes the GPU %.0f ms\n",
+        longRounds, milliseconds(gpu));
+
+    // Bounded: busy after about a frame, not after the draw.
+    draw.queueHeavy(longRounds);
+    const auto flushed = Clock::now();
+    glFlush();
+    std::this_thread::sleep_for(150ms);
+    rig.useSecond();
+    const auto begin = Clock::now();
+    auto exported = exportMetalTexture(
+        rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED);
+    const auto asked = Clock::now() - begin;
+    if (!exported.offered) {
+        std::fputs("the driver offers no Metal texture export\n", stderr);
+        return;
+    }
+    std::fprintf(stderr, "a bounded export of a texture the GPU was writing took %.0f ms\n",
+        milliseconds(asked));
+    require(exported.busy && exported.texture == nullptr,
+        "a bounded export named a texture the GPU was still writing");
+    require(asked >= 8ms,
+        "a bounded export did not wait for the GPU, though a frame was allowed");
+    require(asked < 150ms,
+        "a bounded export waited for the GPU for far more than a frame");
+    const auto limit = Clock::now() + 30s;
+    while (exported.busy && Clock::now() < limit) {
+        std::this_thread::sleep_for(5ms);
+        exported = exportMetalTexture(
+            rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED);
+    }
+    require(!exported.busy && exported.texture != nullptr,
+        "the texture stayed busy after the GPU was done");
+    require(Clock::now() - flushed >= gpu / 2,
+        "the texture was named long before the GPU was done with it");
+
+    // No flag: it waits for the GPU's write, however long it is.
+    rig.useFirst();
+    glFinish();
+    draw.queueHeavy(longRounds);
+    const auto secondFlush = Clock::now();
+    glFlush();
+    std::this_thread::sleep_for(150ms);
+    rig.useSecond();
+    const auto blocking = exportMetalTexture(rig, draw.texture(), 0);
+    const auto took = Clock::now() - secondFlush;
+    std::fprintf(stderr, "an export with no flag answered %.0f ms after the flush of %.0f ms\n",
+        milliseconds(took), milliseconds(gpu));
+    require(!blocking.busy && blocking.texture != nullptr,
+        "an export with no flag did not name the texture");
+    require(took >= gpu / 2,
+        "an export with no flag named a texture the GPU was still writing");
+
+    // A draw within the frame: a look that finds it on the GPU waits for it.
+    rig.useFirst();
+    glFinish();
+    int shortRounds = 0;
+    Clock::duration shortGpu {};
+    require(heavyRoundsFor(draw, 5ms, shortRounds, shortGpu),
+        "the GPU finished a heavy draw too soon to order anything");
+    // The doubling may have overshot: a draw of about 7 ms is well within a frame.
+    if (shortGpu > 9ms) {
+        shortRounds = std::max(
+            1, static_cast<int>(shortRounds * (7.0 / milliseconds(shortGpu))));
+    }
+    std::fprintf(stderr, "a draw of %d rounds takes the GPU %.1f ms\n", shortRounds,
+        milliseconds(shortGpu));
+    unsigned waited = 0;
+    constexpr unsigned trials = 8;
+    for (unsigned trial = 0; trial < trials; ++trial) {
+        rig.useFirst();
+        draw.queueHeavy(shortRounds);
+        glFlush();
+        rig.useSecond();
+        Exported look {};
+        Clock::duration longest {};
+        const auto trialLimit = Clock::now() + 5s;
+        do {
+            std::this_thread::sleep_for(200us);
+            const auto lookBegin = Clock::now();
+            look = exportMetalTexture(
+                rig, draw.texture(), ZINK_INTEROP_METAL_TEXTURE_FLAG_BOUNDED);
+            const auto lookTook = Clock::now() - lookBegin;
+            longest = std::max(longest, lookTook);
+            if (!look.busy && lookTook >= 1500us)
+                ++waited;
+        } while (look.busy && Clock::now() < trialLimit);
+        require(!look.busy && look.texture != nullptr,
+            "a bounded export did not name a texture whose draw is within a frame");
+        require(longest < 60ms, "a bounded export waited for more than a frame");
+        rig.useFirst();
+        glFinish();
+    }
+    std::fprintf(stderr, "%u of %u looks named the texture after waiting for the GPU\n",
+        waited, trials);
+    require(waited >= 1,
+        "no bounded export waited for a draw that was on the GPU for a few "
+        "milliseconds");
+
+    rig.useFirst();
+    glFinish();
+}
+
 // What a second context reads of an object the first context's queued work
 // writes, through each binding that has its own epoch. The first context's
 // write sits behind a compile; the second context's driver thread would run
@@ -738,6 +906,8 @@ int main()
     const Case cases[] = {
         {"a map waits for the work its copy waited for",
             aMapWaitsForWhatTheSecondContextWaitsFor},
+        {"a map waits after the second context flushed its copies",
+            aMapWaitsAfterTheSecondContextFlushedItsCopies},
         {"a copy waits for an explicitly flushed range",
             aCopyWaitsForAnExplicitlyFlushedRange},
         {"a copy waits for an unsynchronized unmap",
@@ -749,6 +919,10 @@ int main()
             anExportWaitsForAFlushStillInTheSubmitQueue},
         {"an export says busy while the GPU is still writing",
             anExportSaysBusyWhileTheGpuIsStillWriting},
+        {"a bounded export does not wait for the driver thread",
+            aBoundedExportDoesNotWaitForTheDriverThread},
+        {"a bounded export waits for the GPU for a frame at most",
+            aBoundedExportWaitsForTheGpuForAFrameAtMost},
         {"a shader image waits for another context's draw",
             aShaderImageWaitsForTheWritersDraw},
         {"a uniform block waits for another context's copy",

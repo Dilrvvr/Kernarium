@@ -599,6 +599,20 @@ if(TARGET uml_gpu_service)
         TIMEOUT 180
     )
 
+    # The Metal texture a presenter that waits for about a frame is given is
+    # one the GPU has finished writing: a picture that a context always draws
+    # into is never shown torn, and the thread that asks is not held for a
+    # compile nor for more than a frame.
+    uml_add_gpu_unit_test(
+        gpu-context-torn-picture
+        uml_gpu_host_gl_context_torn_picture_tests
+        host_gl_context_torn_picture_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
     # What a caller can have from a context that is compiling without waiting
     # for it: a query that is not ready says so, and one that nothing flushes
     # becomes ready; a run of switches between contexts, each ending in a fence

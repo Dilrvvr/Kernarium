@@ -846,14 +846,14 @@ void quiesceEndsAtItsTime(Env& env)
 /* While one context compiles for a long time and another keeps creating and
  * releasing buffers the guest maps, buffers are pinned and no creation
  * waits for the compile: the host memory the compiling context may still
- * read is kept by the driver's own count. The pages that released buffers
- * leave behind are bounded: past 128 MiB of them no more buffers are pinned
- * (the same creations are copied instead) and none waits for the compile
- * either; once the work is done the memory is all released and buffers are
- * pinned again.
- * Mutants: a creation waits for the GPU (glFinish), the number of the pinned
- * buffers is bounded below the ceiling, the retired bytes have no ceiling, or
- * the memory is not released. */
+ * read is kept by the driver's own count, and what the reader's own finished
+ * batches hold is given back before a buffer that the guest maps is refused
+ * a pin. A buffer the guest maps cannot be copied, so none of 160 MiB of them
+ * (past the ceiling of 128 MiB that the other pages stop at) loses its map;
+ * once the work is done the memory is all released and buffers are pinned
+ * again.
+ * Mutants: a creation waits for the GPU (glFinish), a buffer is bound by the
+ * ceiling of the other pages, or the memory is not released. */
 void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
 {
     using Clock = std::chrono::steady_clock;
@@ -874,8 +874,9 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
         awaitReleased(bytes);
         std::uint64_t last = 0;
         for (unsigned draw = 0; draw < 6; ++draw)
-            last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(bytes >> 10U));
+            last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
         Churn result;
+        const auto started = Clock::now();
         for (unsigned round = 0; round < rounds; ++round) {
             const auto began = Clock::now();
             if (pinnedBufferRoundTrip(env, readerContext, next++, bytes))
@@ -886,7 +887,12 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
             if (round != 0)
                 result.longest = std::max(result.longest, Clock::now() - began);
         }
-        require(fenceBusy(env, writerContext, last),
+        const bool held = fenceBusy(env, writerContext, last);
+        std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now() - started).count()),
+            held ? "was still behind its compile" : "was done");
+        require(held,
             "the writer's draws were done before the churn was, so the case "
             "orders nothing");
         scene.finish(last);
@@ -904,19 +910,17 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
     require(small.longest < std::chrono::milliseconds {250},
         "a buffer's creation waited for the other context's work");
     require(small.pinned == 120, "a buffer was not pinned while another context compiled");
-    /* Four MiB at a time. */
+    /* Four MiB at a time: 160 MiB, which is past the ceiling of the others and
+     * within this kind's own. Every one of them is mapped by the guest, and
+     * every map has a buffer to be made over. */
     const auto large = churn(40, 4U << 20U);
     std::fprintf(stderr, "pinned memory: %u of 40 buffers of 4 MiB pinned, longest creation %lld ms\n",
         large.pinned, static_cast<long long>(milliseconds(large.longest)));
     require(large.longest < std::chrono::milliseconds {250},
         "a large buffer's creation waited for the other context's work");
-    /* 128 MiB of retired pages are 32 buffers of 4 MiB; the rest are not
-     * pinned. */
-    require(large.pinned >= 32,
+    require(large.pinned == 40,
         "a large buffer was not pinned while another context compiled and the "
-        "retired memory was below its ceiling");
-    require(large.pinned < 40,
-        "the memory of released buffers was pinned without a ceiling");
+        "retired memory was below the ceiling of its own kind");
     require(pinnedBufferRoundTrip(env, readerContext, next++, 4U << 20U),
         "a buffer was not pinned again once the memory had come back");
 }
