@@ -1154,12 +1154,18 @@ final class LiveRuntime: RuntimeDriver {
         // debugger prepared its memory, which `extras.jit` says), and whether
         // another application hosts the process, beside the runtime's record of
         // the session, for a bug report to say.
+        // An uncaught exception that ends the process adds its name and reason
+        // to the record: the crash report says only "abort() called".
         if let sessionRecord {
+            let startRecord = sessionRecord.deletingLastPathComponent()
+                .appendingPathComponent(BugReportAttachments.startRecord)
             StartRecord(
                 translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
                 processID: Int(getpid()), at: Date(), hosted: HostedRun.current,
-                jit: extras.jitRecord, jitChoice: extras.jitChoice)
-                .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
+                jit: extras.jitRecord, jitChoice: extras.jitChoice
+            )
+            .write(to: startRecord)
+            UncaughtExceptionNote.install(startRecord: startRecord)
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
         // Settings' Stats rows and the capsule say the engine this run is on.
