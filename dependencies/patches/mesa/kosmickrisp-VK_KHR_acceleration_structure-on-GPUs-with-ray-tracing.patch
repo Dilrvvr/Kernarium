@@ -24,7 +24,9 @@ host-visible memory gets a private heap of the device's own, where Metal
 places the structure at the start, and the bytes serialization copies
 are read from. Both vkCreateAccelerationStructureKHR and
 vkCreateAccelerationStructure2KHR work, and a structure's device address
-is its buffer's address plus its offset.
+is its buffer's address plus its offset. A device without ray tracing
+refuses both, the second of which its Vulkan runtime hands out with
+VK_KHR_device_address_commands alone.
 
 Commands translate to Metal's encoders: builds of triangles in every
 vertex format Metal reads, with indices, transforms and boxes; updates
@@ -84,7 +86,7 @@ acceleration structure stage as well.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        | 1699 +++++++++++++++++
+ .../vulkan/kk_acceleration_structure.c        | 1705 +++++++++++++++++
  .../vulkan/kk_acceleration_structure.h        |  104 +
  src/kosmickrisp/vulkan/kk_as_limits.h         |   65 +
  src/kosmickrisp/vulkan/kk_buffer.c            |    3 +
@@ -103,7 +105,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/meson.build            |   14 +
  src/kosmickrisp/vulkan/tests/test_as_checks.c |  142 ++
  src/vulkan/runtime/vk_cmd_enqueue.c           |   51 +-
- 19 files changed, 3236 insertions(+), 24 deletions(-)
+ 19 files changed, 3242 insertions(+), 24 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.c
  create mode 100644 src/kosmickrisp/vulkan/kk_acceleration_structure.h
  create mode 100644 src/kosmickrisp/vulkan/kk_as_limits.h
@@ -114,10 +116,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4ebbacc913c38e853b13f16090e7e5d49e7b790
+index 0000000000000000000000000000000000000000..d9e74dee44a540befd71178792afbe7f5bd94599
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-@@ -0,0 +1,1699 @@
+@@ -0,0 +1,1705 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -490,6 +492,12 @@ index 0000000000000000000000000000000000000000..e4ebbacc913c38e853b13f16090e7e5d
 +             VkDeviceAddress requested_va)
 +{
 +   simple_mtx_init(&as->place_lock, mtx_plain);
++
++   /* The Vulkan runtime hands out vkCreateAccelerationStructure2KHR whenever
++    * VK_KHR_device_address_commands is enabled, which a device without ray
++    * tracing offers, and such a device has no heap alignment to pad by. */
++   if (!kk_physical_device_supports_ray_tracing(kk_as_physical(dev)))
++      return VK_ERROR_FEATURE_NOT_PRESENT;
 +
 +   if (as->vk.size <= kk_as_pad(kk_as_physical(dev)))
 +      return kk_as_fail("an acceleration structure is smaller than the least "

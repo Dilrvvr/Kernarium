@@ -33,7 +33,9 @@ Before a shader is compiled its queries that nothing reads are dropped
 and those that are not live together share one, unless it copies a
 query, which those passes do not see as a use; a function with more than
 64 queries, or with a copy that is not translated, is refused, and the
-shader's input is released.
+shader's input is released. A shader that holds a query is refused on a
+device without ray tracing, since the SPIR-V reader takes the capability
+whatever a device offers.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
@@ -49,10 +51,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_physical_device.h   |  24 +++-
  src/kosmickrisp/vulkan/kk_rt_state.c          |   1 -
  src/kosmickrisp/vulkan/kk_rt_state.h          |   5 +
- src/kosmickrisp/vulkan/kk_shader.c            |  84 ++++++++++++
+ src/kosmickrisp/vulkan/kk_shader.c            |  93 +++++++++++++
  src/kosmickrisp/vulkan/kk_shader.h            |   4 +
  src/kosmickrisp/vulkan/meson.build            |   1 +
- 15 files changed, 430 insertions(+), 26 deletions(-)
+ 15 files changed, 439 insertions(+), 26 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_nir_lower_ray_query.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
@@ -729,7 +731,7 @@ index 4806f332711330d19830e9df1d0419e746380ccf..ba4c185556f9b75bb7c9612a3e6ddce0
  #define KK_RT_SLOT_SIZE_B 16u
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 595b943098de0b2ca53008c848040571c91e1316..96dad293812d7427085f36d2293699603e452dbd 100644
+index 595b943098de0b2ca53008c848040571c91e1316..0315b124357ff733c98a5bc6a7ce6232287e4eb4 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -21,6 +21,7 @@
@@ -740,7 +742,7 @@ index 595b943098de0b2ca53008c848040571c91e1316..96dad293812d7427085f36d229369960
  #include "kk_physical_device.h"
  #include "kk_sampler.h"
  #include "kk_shader_info.h"
-@@ -1091,6 +1092,73 @@ kk_image_atomic_needs_bounds(const nir_intrinsic_instr *intr,
+@@ -1091,6 +1092,82 @@ kk_image_atomic_needs_bounds(const nir_intrinsic_instr *intr,
     }
  }
  
@@ -785,6 +787,15 @@ index 595b943098de0b2ca53008c848040571c91e1316..96dad293812d7427085f36d229369960
 +   if (nir->info.ray_queries == 0)
 +      return VK_SUCCESS;
 +
++   /* The SPIR-V reader accepts the capability whatever the device offers, so
++    * a shader no application may send, since the extension is not offered
++    * either, is refused here, before the device makes anything for it. */
++   if (!kk_physical_device_supports_ray_tracing(kk_device_physical(dev))) {
++      mesa_loge("kosmickrisp: a shader holds ray queries on a device without "
++                "ray tracing");
++      return vk_error(dev, VK_ERROR_FEATURE_NOT_PRESENT);
++   }
++
 +   /* A query finds the structure it traces by the table the device keeps,
 +    * which must exist before the shader runs, whatever descriptors it reads
 +    * the structure's address from. */
@@ -814,7 +825,7 @@ index 595b943098de0b2ca53008c848040571c91e1316..96dad293812d7427085f36d229369960
  static void
  kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
               bool pipeline_statistics,
-@@ -1230,6 +1298,11 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+@@ -1230,6 +1307,11 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
     NIR_PASS(_, nir, kk_nir_lower_descriptors, rs, set_layout_count,
              set_layouts, features & KK_FEAT_NON_SEAMLESS_CUBE);
  
@@ -826,7 +837,7 @@ index 595b943098de0b2ca53008c848040571c91e1316..96dad293812d7427085f36d229369960
     /* KK_WORKAROUND_16 - must be called after kk_nir_lower_descriptors(), which
      * lowers all image intrinsics to be bindless */
     if (rs->images ==
-@@ -5090,6 +5163,17 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -5090,6 +5172,17 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        if (info->nir->info.stage == MESA_SHADER_TESS_EVAL)
           tess_eval_shader = i;
  

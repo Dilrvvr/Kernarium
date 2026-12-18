@@ -36,10 +36,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/bridge/mtl_heap.m             |  16 +-
  src/kosmickrisp/bridge/mtl_types.h            |   2 +
  .../bridge/stubs/mtl_acceleration_structure.c | 101 ++++++
- src/kosmickrisp/bridge/stubs/mtl_device.c     |  20 ++
+ src/kosmickrisp/bridge/stubs/mtl_device.c     |  26 ++
  src/kosmickrisp/bridge/stubs/mtl_heap.c       |   6 +
  src/kosmickrisp/vulkan/kk_private.h           |   7 +
- 13 files changed, 666 insertions(+), 10 deletions(-)
+ 13 files changed, 672 insertions(+), 10 deletions(-)
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.h
  create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.m
  create mode 100644 src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
@@ -845,10 +845,10 @@ index 0000000000000000000000000000000000000000..9b52152fb5207c7c24200a0dc99b0d8d
 +   return false;
 +}
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_device.c b/src/kosmickrisp/bridge/stubs/mtl_device.c
-index b616e1f69eb13a5ee212c9a650ca84a3a0aa6781..2e5e9b418d4ef7dbd5f4cd4005946cbff0afc46e 100644
+index b616e1f69eb13a5ee212c9a650ca84a3a0aa6781..dbad3916588aaf0a9c0a7fe2f852bf02733a47d3 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_device.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_device.c
-@@ -77,6 +77,12 @@ mtl_device_max_threadgroup_memory_length(mtl_device *dev)
+@@ -77,6 +77,18 @@ mtl_device_max_threadgroup_memory_length(mtl_device *dev)
     return 0u;
  }
  
@@ -858,10 +858,16 @@ index b616e1f69eb13a5ee212c9a650ca84a3a0aa6781..2e5e9b418d4ef7dbd5f4cd4005946cbf
 +   return false;
 +}
 +
++bool
++mtl_device_supports_function_pointers(mtl_device *dev)
++{
++   return false;
++}
++
  uint64_t
  mtl_device_max_buffer_length(mtl_device *dev)
  {
-@@ -127,6 +133,13 @@ mtl_heap_buffer_size_and_align_with_length(mtl_device *device, uint64_t *size_B,
+@@ -127,6 +139,13 @@ mtl_heap_buffer_size_and_align_with_length(mtl_device *device, uint64_t *size_B,
  {
  }
  
@@ -875,7 +881,7 @@ index b616e1f69eb13a5ee212c9a650ca84a3a0aa6781..2e5e9b418d4ef7dbd5f4cd4005946cbf
  uint64_t
  mtl_minimum_linear_texture_alignment_for_pixel_format(
     mtl_device *device, enum mtl_pixel_format format)
-@@ -149,6 +162,13 @@ mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
+@@ -149,6 +168,13 @@ mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
  {
  }
  
