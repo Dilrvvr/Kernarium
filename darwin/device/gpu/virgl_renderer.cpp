@@ -1026,9 +1026,26 @@ int VirglRenderer::resourceMetalTexture(
     std::uint32_t resourceId,
     NativeTexture& texture) noexcept
 {
+    return metalTexture(resourceId, texture, false);
+}
+
+int VirglRenderer::resourceMetalTextureWaiting(
+    std::uint32_t resourceId,
+    NativeTexture& texture) noexcept
+{
+    return metalTexture(resourceId, texture, true);
+}
+
+int VirglRenderer::metalTexture(
+    std::uint32_t resourceId,
+    NativeTexture& texture,
+    bool wait) noexcept
+{
     texture = {};
     virgl_renderer_resource_info_ext information {};
     information.version = VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION;
+    if (wait)
+        information.flags = VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT;
     const int result = virgl_renderer_resource_get_info_ext(
         static_cast<int>(resourceId), &information);
     const int checkedResult = checkGlDispatchResult(result);
@@ -1434,6 +1451,18 @@ void VirglRenderer::noteFencesAnswered() noexcept
         idleContexts_.fencesAnswered(ContextIdleTracker::Clock::now());
     } catch (...) {
     }
+}
+
+int VirglRenderer::quiesce(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0)
+        return EIO;
+    return result;
 }
 
 void VirglRenderer::noteResourceReleased() noexcept

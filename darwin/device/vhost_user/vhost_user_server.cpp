@@ -494,8 +494,9 @@ void VhostUserServer::noticeHold() {
     if (holds == holdsNoticed_ || !requestGate_->held())
         return;
     holdsNoticed_ = holds;
-    device_->holdBegun();
+    const bool settled = device_->holdBegun(requestGate_->noticeDeadline());
     drainQueueCompletions();
+    requestGate_->noticeDone(holds, settled);
 }
 
 void VhostUserServer::setStopShutsDownConnection() noexcept {
@@ -2649,6 +2650,10 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     const std::size_t gateWakeIndex = queues_.size() + 2U;
     const std::size_t callIndex = queues_.size() + 3U;
     frontendDescriptor_ = ownedConnection.get();
+    /* Closings before this moment found no connection to notice and were
+     * answered; the one after it are noticed. */
+    if (requestGate_)
+        holdsNoticed_ = requestGate_->serving(true);
     try {
         while (!stopRequested.load(std::memory_order_acquire)) {
             /* The renderer drives Metal from this thread, and Metal
@@ -2853,6 +2858,11 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
     (void)::shutdown(ownedConnection.get(), SHUT_RDWR);
     ownedConnection.reset();
     resetConnection();
+    /* Nobody reads the gate any more, and the device's reset has settled what
+     * it had: a closing that waited for the notice during the teardown is
+     * answered now, not before. */
+    if (requestGate_)
+        (void)requestGate_->serving(false);
 }
 
 void VhostUserServer::runConnected(

@@ -102,10 +102,11 @@ public:
     // CREATE_OBJECT of a shader from TGSI text, which is sent whole with its
     // terminator and padded to a word.
     void addShader(
-        std::uint32_t handle, std::uint32_t type, std::string_view text)
+        std::uint32_t handle, std::uint32_t type, std::string_view text,
+        std::uint32_t tokens = 300)
     {
         std::vector<std::uint32_t> payload {
-            handle, type, static_cast<std::uint32_t>(text.size() + 1), 300, 0};
+            handle, type, static_cast<std::uint32_t>(text.size() + 1), tokens, 0};
         std::string padded(text);
         padded.resize(alignUp(static_cast<std::uint32_t>(text.size() + 1), 4U));
         for (std::size_t offset = 0; offset < padded.size(); offset += 4) {
@@ -146,9 +147,11 @@ public:
         std::uint32_t width,
         std::uint32_t height,
         std::uint32_t flags,
-        std::size_t bytes)
+        std::size_t bytes,
+        std::uint32_t context = contextId)
         : renderer_ {renderer}
         , resourceId_ {resourceId}
+        , context_ {context}
         , storage_(bytes)
     {
         require(create(renderer, resourceId, target, format, bind, width,
@@ -157,13 +160,13 @@ public:
         vectors_[0] = {.iov_base = storage_.data(), .iov_len = storage_.size()};
         require(renderer_.attachBacking(resourceId_, vectors_) == 0,
             "the image's guest storage could not be attached");
-        require(renderer_.attachResource(contextId, resourceId_) == 0,
+        require(renderer_.attachResource(context_, resourceId_) == 0,
             "the image could not be attached to the context");
     }
 
     ~Image()
     {
-        (void)renderer_.detachResource(contextId, resourceId_);
+        (void)renderer_.detachResource(context_, resourceId_);
         renderer_.detachBacking(resourceId_);
         renderer_.unrefResource(resourceId_);
     }
@@ -251,13 +254,14 @@ private:
             .depth = 1,
         };
         return renderer_.transferResource(
-            toHost, resourceId_, contextId, 0, name ? stride : 0, 0, box,
+            toHost, resourceId_, context_, 0, name ? stride : 0, 0, box,
             static_cast<std::uint64_t>(y) * stride + x);
     }
 
 
     VirglRenderer& renderer_;
     std::uint32_t resourceId_;
+    std::uint32_t context_;
     std::vector<std::uint8_t> storage_;
     std::array<iovec, 1> vectors_ {};
 };
@@ -277,13 +281,20 @@ inline constexpr std::string_view copyFragmentShader =
 // own size: a viewport-filling strip that samples with nearest filtering.
 class Pipeline final {
 public:
+    // The pipeline of `context`, whose vertices are the buffer `vertexBuffer`:
+    // a second context has pipeline objects of its own, and a buffer of its
+    // own to draw from.
     explicit Pipeline(
         VirglRenderer& renderer,
-        std::string_view fragment = copyFragmentShader)
+        std::string_view fragment = copyFragmentShader,
+        std::uint32_t context = contextId,
+        std::uint32_t vertexBuffer = vertexBufferId)
         : renderer_ {renderer}
+        , context_ {context}
         , vertices_(
-              renderer, vertexBufferId, pipeBuffer, virglFormatR8Unorm,
-              virglBindVertexBuffer, 4U * vertexStride, 1, 0, 4U * vertexStride)
+              renderer, vertexBuffer, pipeBuffer, virglFormatR8Unorm,
+              virglBindVertexBuffer, 4U * vertexStride, 1, 0, 4U * vertexStride,
+              context)
     {
         // Positions in clip space with the texture coordinate at the same
         // corner of the unit square.
@@ -300,7 +311,7 @@ public:
             .depth = 1,
         };
         require(renderer_.transferResource(
-                    true, vertexBufferId, contextId, 0, 0, 0, box, 0) == 0,
+                    true, vertexBuffer, context_, 0, 0, 0, box, 0) == 0,
             "the vertices could not be written");
 
         Commands commands;
@@ -334,14 +345,14 @@ public:
                 4U * sizeof(float), 0, 0, virglFormatR32g32b32a32Float});
         commands.add(commandBindObject, objectVertexElements, {elementsHandle});
         commands.add(commandSetVertexBuffers, 0,
-            {vertexStride, 0, vertexBufferId});
+            {vertexStride, 0, vertexBuffer});
         // Clamp to the edge, nearest filtering, no mip levels.
         commands.add(commandCreateObject, objectSamplerState,
             {samplerStateHandle, 2U | (2U << 3U) | (2U << 6U) | (2U << 11U),
                 0, 0, 0, 0, 0, 0, 0});
         commands.add(commandBindSamplerStates, 0,
             {shaderFragment, 0, samplerStateHandle});
-        require(commands.submit(renderer_) == 0,
+        require(commands.submit(renderer_, context_) == 0,
             "the pipeline could not be created");
     }
 
@@ -358,7 +369,7 @@ public:
         commands.add(commandCreateObject, objectSamplerView,
             {handle, resourceId, format | (pipeTexture2d << 24U), plane, 0,
                 0U | (1U << 3U) | (2U << 6U) | (3U << 9U)});
-        require(commands.submit(renderer_) == 0,
+        require(commands.submit(renderer_, context_) == 0,
             "the sampler view could not be created");
         return handle;
     }
@@ -375,7 +386,7 @@ public:
         Image target(renderer_, targetId, pipeTexture2d,
             virglFormatR8g8b8a8Unorm,
             virglBindRenderTarget | virglBindSamplerView, width, height, 0,
-            static_cast<std::size_t>(width) * height * 4U);
+            static_cast<std::size_t>(width) * height * 4U, context_);
         Commands commands;
         commands.add(commandCreateObject, objectSurface,
             {surfaceHandle, targetId, virglFormatR8g8b8a8Unorm, 0, 0});
@@ -388,8 +399,8 @@ public:
         commands.add(commandSetSamplerViews, 0, {shaderFragment, 0, viewHandle});
         commands.add(commandDrawVbo, 0,
             {0, 4, primitiveTriangleStrip, 0, 1, 0, 0, 0, 0, 0, 3, 0});
-        require(commands.submit(renderer_) == 0, "the draw failed");
-        require(renderer_.createFenceAndWait(contextId, 0, ++fence_, nullptr) ==
+        require(commands.submit(renderer_, context_) == 0, "the draw failed");
+        require(renderer_.createFenceAndWait(context_, 0, ++fence_, nullptr) ==
                 0,
             "the draw did not complete");
 
@@ -406,6 +417,7 @@ public:
 
 private:
     VirglRenderer& renderer_;
+    std::uint32_t context_;
     Image vertices_;
     std::uint64_t fence_ {};
     std::uint32_t nextHandle_ = firstTransientHandle;

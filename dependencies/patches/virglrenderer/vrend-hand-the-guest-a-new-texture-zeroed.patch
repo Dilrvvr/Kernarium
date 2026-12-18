@@ -72,10 +72,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 205 insertions(+)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index daef37018d3e4092a8ce14698c43150acd391d37..4362b457638ec5b7d8744a65e69828fe7d89a4bf 100644
+index 5d2a1d208ccddefe324636170e538191fdef20e5..8885e8c0758de78d7ccdaaa30aa5a687c063d8aa 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -9470,6 +9470,202 @@ vrend_resource_create(const struct vrend_renderer_resource_create_args *args)
+@@ -9500,6 +9500,202 @@ vrend_resource_create(const struct vrend_renderer_resource_create_args *args)
     return gr;
  }
  
@@ -278,7 +278,7 @@ index daef37018d3e4092a8ce14698c43150acd391d37..4362b457638ec5b7d8744a65e69828fe
  struct pipe_resource *
  vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args *args,
                                 void *image_oes)
-@@ -9486,6 +9682,15 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
+@@ -9516,6 +9712,15 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
     } else {
        const enum virgl_formats format = gr->base.format;
        ret = vrend_resource_alloc_texture(gr, format, image_oes);

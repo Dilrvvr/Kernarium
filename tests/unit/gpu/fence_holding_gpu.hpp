@@ -117,6 +117,19 @@ public:
         return arms_;
     }
 
+    /* Whether the renderer owns work that only a poll of its own completes:
+     * a query that a guest thread spins on. Until the test says there is
+     * none, and the times the device polled the renderer itself. */
+    void setRendererWork(bool queries)
+    {
+        rendererQueries_.store(queries, std::memory_order_release);
+    }
+    [[nodiscard]] std::vector<Clock::time_point> rendererPolls() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return rendererPolls_;
+    }
+
     /* When the device ran each submission, and when each one returned. */
     [[nodiscard]] std::vector<Clock::time_point> submitTimes() const
     {
@@ -163,11 +176,24 @@ public:
     {
         return calls_.load(std::memory_order_acquire);
     }
+    /* What the renderer answers when asked to settle the work of its contexts
+     * (a hold, or a reset): 0, or ETIMEDOUT, after `delay`. */
+    void setQuiesce(int result, std::chrono::milliseconds delay = {})
+    {
+        quiesceResult_.store(result, std::memory_order_release);
+        quiesceDelay_.store(delay.count(), std::memory_order_release);
+    }
+    /* The time each of those calls was given. */
+    [[nodiscard]] std::vector<std::chrono::milliseconds> quiesceTimeouts() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return quiesceTimeouts_;
+    }
     /* What the device did on the renderer, in order, one entry for each of the
      * creations, submissions, releases and attachments: "createContext 3",
      * "submit 3", "createResource3d 11", "unref 11", "attachResource 3 11",
      * "detachResource 3 11", "attachBacking 11", "detachBacking 11",
-     * "destroyContext 3", "transfer 11", "fence 3". */
+     * "destroyContext 3", "transfer 11", "fence 3", "quiesce". */
     [[nodiscard]] std::vector<std::string> events() const
     {
         const std::lock_guard lock {logMutex_};
@@ -456,18 +482,80 @@ public:
         std::uint32_t) override
     {
         touch();
+        readbacks_.fetch_add(1, std::memory_order_acq_rel);
         return EINVAL;
+    }
+    /* The renderer offers a Metal texture of `width` x `height` for every
+     * resource, as the host's GL driver does once its commands are through,
+     * and the display presents it. None by default. */
+    void offerMetalTexture(std::uint32_t width, std::uint32_t height)
+    {
+        metalHeight_.store(height, std::memory_order_release);
+        metalWidth_.store(width, std::memory_order_release);
+    }
+    /* The texture is still being produced by a driver thread that has not
+     * come to it: the renderer says so (EAGAIN) in place of waiting. */
+    void setMetalTextureBusy(bool busy)
+    {
+        metalBusy_.store(busy, std::memory_order_release);
+    }
+    /* How many times the device asked for the texture, how many frames the
+     * display was handed (what it was told to show), and how many times a
+     * resource was read back instead. */
+    [[nodiscard]] unsigned metalTextureLooks() const
+    {
+        return metalLooks_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] std::vector<MetalScanout> presentations() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return presentations_;
+    }
+    [[nodiscard]] unsigned readbacks() const
+    {
+        return readbacks_.load(std::memory_order_acquire);
     }
     [[nodiscard]] int resourceMetalTexture(
-        std::uint32_t, VirglRenderer::NativeTexture&) noexcept override
+        std::uint32_t, VirglRenderer::NativeTexture& texture) noexcept override
     {
         touch();
-        return EINVAL;
+        texture = {};
+        const auto width = metalWidth_.load(std::memory_order_acquire);
+        if (width == 0)
+            return EINVAL;
+        metalLooks_.fetch_add(1, std::memory_order_acq_rel);
+        if (metalBusy_.load(std::memory_order_acquire))
+            return EAGAIN;
+        texture = offeredMetalTexture(width);
+        return 0;
     }
-    [[nodiscard]] PresentOutcome presentMetal(const MetalScanout&) noexcept override
+    /* The export that waits for the work on the texture: the texture is there
+     * when it returns, busy or not. */
+    [[nodiscard]] int resourceMetalTextureWaiting(
+        std::uint32_t, VirglRenderer::NativeTexture& texture) noexcept override
     {
         touch();
-        return PresentOutcome::unsupported;
+        texture = {};
+        const auto width = metalWidth_.load(std::memory_order_acquire);
+        if (width == 0)
+            return EINVAL;
+        metalWaits_.fetch_add(1, std::memory_order_acq_rel);
+        texture = offeredMetalTexture(width);
+        return 0;
+    }
+    /* How many times the device asked for the texture and would wait for it. */
+    [[nodiscard]] unsigned metalTextureWaits() const
+    {
+        return metalWaits_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] PresentOutcome presentMetal(const MetalScanout& scanout) noexcept override
+    {
+        touch();
+        if (metalWidth_.load(std::memory_order_acquire) == 0)
+            return PresentOutcome::unsupported;
+        const std::lock_guard lock {logMutex_};
+        presentations_.push_back(scanout);
+        return PresentOutcome::presented;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override { return false; }
     void recordCpuFallbackFrame() noexcept override {}
@@ -502,10 +590,18 @@ public:
         polls_.push_back({contextId, Clock::now(), arms_.size()});
         return 0;
     }
-    [[nodiscard]] int pollRenderer() noexcept override {
-        touch(); return 0; }
-    [[nodiscard]] bool hasPendingWork() noexcept override {
-        touch(); return false; }
+    [[nodiscard]] int pollRenderer() noexcept override
+    {
+        touch();
+        const std::lock_guard lock {logMutex_};
+        rendererPolls_.push_back(Clock::now());
+        return 0;
+    }
+    [[nodiscard]] bool hasPendingWork() noexcept override
+    {
+        touch();
+        return rendererQueries_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept override
     {
@@ -566,6 +662,20 @@ public:
         touch();
         record("unref " + std::to_string(resourceId));
     }
+    [[nodiscard]] int quiesce(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        touch();
+        record("quiesce");
+        {
+            const std::lock_guard lock {logMutex_};
+            quiesceTimeouts_.push_back(timeout);
+        }
+        const auto delay = quiesceDelay_.load(std::memory_order_acquire);
+        if (delay != 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds {delay});
+        return quiesceResult_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] int attachBacking(
         std::uint32_t resourceId, std::span<iovec> vectors) noexcept override
     {
@@ -622,6 +732,16 @@ public:
     }
 
 private:
+    [[nodiscard]] VirglRenderer::NativeTexture offeredMetalTexture(
+        std::uint32_t width) const
+    {
+        return {
+            .texture = reinterpret_cast<void*>(std::uintptr_t {0x1000}),
+            .format = 1,
+            .width = width,
+            .height = metalHeight_.load(std::memory_order_acquire),
+        };
+    }
     void touch() const noexcept { calls_.fetch_add(1, std::memory_order_acq_rel); }
     void record(std::string event) const noexcept
     {
@@ -650,11 +770,23 @@ private:
     std::atomic_uint trims_ {};
     std::atomic<std::int64_t> idleTrimDelayMicroseconds_ {-1};
     std::atomic_bool retired_ {};
+    std::atomic<std::uint32_t> metalWidth_ {};
+    std::atomic<std::uint32_t> metalHeight_ {};
+    std::atomic_bool metalBusy_ {};
+    std::atomic_uint metalLooks_ {};
+    std::atomic_uint metalWaits_ {};
+    std::atomic_uint readbacks_ {};
+    std::vector<MetalScanout> presentations_;
     std::atomic_uint destroyed_ {};
     std::atomic_uint fenceResets_ {};
     std::atomic_uint submissions_ {};
     std::atomic_uint retirementsRead_ {};
     std::atomic<std::int64_t> submitDelay_ {};
+    std::atomic_bool rendererQueries_ {};
+    std::vector<Clock::time_point> rendererPolls_;
+    std::atomic<int> quiesceResult_ {};
+    std::atomic<std::int64_t> quiesceDelay_ {};
+    std::vector<std::chrono::milliseconds> quiesceTimeouts_;
     mutable std::mutex logMutex_;
     std::size_t fencesCreated_ {};
     Clock::time_point lastFenceCreated_;
@@ -1045,6 +1177,27 @@ private:
     submit.header.flags = protocol::gpuFlagFence;
     submit.header.fenceId = fenceId;
     submit.header.contextId = contextId;
+    submit.size = sizeof(std::uint32_t);
+    std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);
+    std::memcpy(bytes.data(), &submit, sizeof(submit));
+    return bytes;
+}
+
+/* A submission of one command word whose fence is on the context's own
+ * timeline, as a guest kernel with VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE sends
+ * it: the ring-index flag, and ring zero, the one a Virgl context has. */
+[[nodiscard]] inline std::vector<std::uint8_t> ownTimelineSubmit(
+    std::uint32_t contextId,
+    std::uint64_t fenceId,
+    std::uint8_t ringIndex = 0)
+{
+    protocol::GpuSubmit3d submit {};
+    submit.header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    submit.header.flags =
+        protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
+    submit.header.fenceId = fenceId;
+    submit.header.contextId = contextId;
+    submit.header.ringIndex = ringIndex;
     submit.size = sizeof(std::uint32_t);
     std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);
     std::memcpy(bytes.data(), &submit, sizeof(submit));

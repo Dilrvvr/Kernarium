@@ -802,6 +802,23 @@ struct MetalReadbackState final :
         };
     }
 
+    void awaitScheduled(std::chrono::milliseconds limit) noexcept
+    {
+        /* The buffer is taken under the lock that its completion takes, and
+         * waited for outside it. One that has finished was scheduled. */
+        id<MTLCommandBuffer> commands;
+        {
+            std::lock_guard lock(mutex);
+            commands = activeCommands;
+        }
+        if (commands != nil)
+            uml::gpu::awaitScheduled(commands, limit);
+#if UML_GPU_VNC_STARTUP_TESTING
+        if (commands == nil || commands.status >= MTLCommandBufferStatusScheduled)
+            testing::captureStep(testing::CaptureStep::scheduled);
+#endif
+    }
+
     void shutdown() noexcept
     {
         id<MTLCommandBuffer> commands;
@@ -898,6 +915,11 @@ void MetalReadback::refresh(std::uint32_t generation) noexcept
 void MetalReadback::forget() noexcept
 {
     state_->forget();
+}
+
+void MetalReadback::awaitScheduled(std::chrono::milliseconds limit) noexcept
+{
+    state_->awaitScheduled(limit);
 }
 
 std::optional<MetalScanout> MetalReadback::stage(

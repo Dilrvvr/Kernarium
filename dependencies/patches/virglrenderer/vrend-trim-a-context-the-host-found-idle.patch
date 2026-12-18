@@ -51,7 +51,7 @@ index 25bc10603f0a6bc80db759af8911cba2186e74a3..822917cc32d88d6b02c0c9d88d2495f3
     int (*get_device_fd)(struct virgl_context *ctx);
  
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 4a4b28791803a38f358d88f499f6caba779e7ef2..168cd8a1755ded1861f0e4a3042d4e2f3f5799d2 100644
+index 28cc4e2e23e3ffd38c811c23e96b85b79a21085b..0533d8eb1aa24cab7409eff347773c589b2f0d1c 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -491,6 +491,23 @@ void virgl_renderer_context_poll(uint32_t ctx_id)
@@ -79,10 +79,10 @@ index 4a4b28791803a38f358d88f499f6caba779e7ef2..168cd8a1755ded1861f0e4a3042d4e2f
  {
     struct virgl_context *ctx = virgl_context_lookup(ctx_id);
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 6efe02e378a2e0ed257cb13895279032c76f750c..7ba357cacc684d0e1374542c56fe3454fe372eef 100644
+index 3a0b2e50448df5802984d6e150fe17f1dc95f241..c127bd2d61c5a04338264020029de61648310269 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -487,6 +487,17 @@ VIRGL_EXPORT int virgl_renderer_context_create_fence(uint32_t ctx_id,
+@@ -492,6 +492,17 @@ VIRGL_EXPORT int virgl_renderer_context_create_fence(uint32_t ctx_id,
  VIRGL_EXPORT void virgl_renderer_context_poll(uint32_t ctx_id); /* force fences */
  VIRGL_EXPORT int virgl_renderer_context_get_poll_fd(uint32_t ctx_id);
  
@@ -125,10 +125,10 @@ index 68ffdc6cbf51ba88da4a9c7410a5c8a85624ec54..4a45f64140cb16c3c1f14a71b98ef56c
 +   ctx->trim = vrend_decode_ctx_trim;
  }
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 257f1986718c13bd46bfe08fef0b6fd848d83bb0..981e775cbcd414b85b522624f50bb7da623d8f11 100644
+index 28236d4c59034fb377059428d8efa56948bd4a41..0891115d2ea1ddae9ff683da7b1a053b3ec28edc 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -13417,6 +13417,38 @@ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
+@@ -13455,6 +13455,38 @@ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
     return true;
  }
  
@@ -168,10 +168,10 @@ index 257f1986718c13bd46bfe08fef0b6fd848d83bb0..981e775cbcd414b85b522624f50bb7da
  {
     if (ctx->ctx_switch_pending == false)
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 73c0b43737f92501aa7090f7b6805addbc5bf12a..07d80e63002b023266dbaa358c5076c057313eea 100644
+index 727aca1c6fa75df54bf9438cac2df7f6d321aef9..f11905673e90056c1d5a70fa06d0540f41fae9bd 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -593,6 +593,9 @@ void vrend_renderer_get_rect(struct pipe_resource *pres,
+@@ -595,6 +595,9 @@ void vrend_renderer_get_rect(struct pipe_resource *pres,
                               uint32_t offset,
                               int x, int y, int width, int height);
  
@@ -182,7 +182,7 @@ index 73c0b43737f92501aa7090f7b6805addbc5bf12a..07d80e63002b023266dbaa358c5076c0
                                     struct virgl_resource *res);
  void vrend_renderer_detach_res_ctx(struct vrend_context *ctx,
 diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
-index 7efb9592d04f2213f50868ed828af67c9a54798b..eaaba2840b343f4a6624a2003f290f24aa585ff1 100644
+index 3560cde3afd29a3725cce82274acbc97cadda4a2..e453e47a6af0fa022c202e6d4ab9a70f83ebba1a 100644
 --- a/src/vrend/vrend_winsys_egl.c
 +++ b/src/vrend/vrend_winsys_egl.c
 @@ -75,6 +75,7 @@
@@ -224,7 +224,7 @@ index 7efb9592d04f2213f50868ed828af67c9a54798b..eaaba2840b343f4a6624a2003f290f24
  {
     return has_bit(egl->extension_bits, EGL_MESA_IMAGE_HOST_POINTER);
 diff --git a/src/vrend/vrend_winsys_egl.h b/src/vrend/vrend_winsys_egl.h
-index e51745c46fc874e9b02aeb6cd34670c9ee1826db..1d5ef95f99008216aadc31b8686ce4314798cf2e 100644
+index 7bd689cdd4e7470e5ad604f688d088c41237b995..ecda57e0b4ace4ad17ca90942a0634e59cda7373 100644
 --- a/src/vrend/vrend_winsys_egl.h
 +++ b/src/vrend/vrend_winsys_egl.h
 @@ -86,6 +86,7 @@ void *virgl_egl_image_from_gbm_bo(struct virgl_egl *egl, struct gbm_bo *bo);

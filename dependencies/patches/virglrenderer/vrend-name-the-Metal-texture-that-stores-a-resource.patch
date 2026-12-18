@@ -29,23 +29,29 @@ is completed before the texture is handed out.
 
 The lookup runs in context 0, as host-initiated transfers do.
 
+The lookup never waits for another context to submit its work on the
+texture: while that work is still queued, or the last write is still
+running, it returns EAGAIN, from virgl_renderer_resource_get_info_ext()
+as well, and the presenter asks again later.
+
 The export's layouts come from GL/mesa_glinterop.h and
 GL/zink_interop_public.h, which the host Mesa installs.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/virglrenderer.c          | 13 +++++++++
- src/vrend/vrend_renderer.c   | 36 ++++++++++++++++++++++++
- src/vrend/vrend_renderer.h   |  5 ++++
- src/vrend/vrend_winsys_egl.c | 53 ++++++++++++++++++++++++++++++++++++
- src/vrend/vrend_winsys_egl.h |  6 ++++
- 5 files changed, 113 insertions(+)
+ src/virglrenderer.c          | 18 +++++++++++
+ src/virglrenderer.h          |  5 +++
+ src/vrend/vrend_renderer.c   | 41 +++++++++++++++++++++++
+ src/vrend/vrend_renderer.h   |  7 ++++
+ src/vrend/vrend_winsys_egl.c | 63 ++++++++++++++++++++++++++++++++++++
+ src/vrend/vrend_winsys_egl.h |  7 ++++
+ 6 files changed, 141 insertions(+)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index f6b570dbcccfaba5bc963e4b43c94aeaedae6e43..4a4b28791803a38f358d88f499f6caba779e7ef2 100644
+index f6b570dbcccfaba5bc963e4b43c94aeaedae6e43..28cc4e2e23e3ffd38c811c23e96b85b79a21085b 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -598,6 +598,19 @@ int virgl_renderer_resource_get_info_ext(int res_handle,
+@@ -598,6 +598,24 @@ int virgl_renderer_resource_get_info_ext(int res_handle,
     info_ext->version = VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION;
  
  #ifdef ENABLE_VREND
@@ -54,22 +60,43 @@ index f6b570dbcccfaba5bc963e4b43c94aeaedae6e43..4a4b28791803a38f358d88f499f6caba
 +    * presenter can sample instead of reading the resource back. */
 +   struct virgl_resource *res = virgl_resource_lookup(res_handle);
 +   void *metal_texture = NULL;
-+   if (res && res->pipe_resource &&
-+       vrend_renderer_resource_metal_texture(res->pipe_resource,
-+                                             &metal_texture) == 0) {
-+      info_ext->native_handle = metal_texture;
-+      info_ext->native_type = VIRGL_NATIVE_HANDLE_METAL_TEXTURE;
++   if (res && res->pipe_resource) {
++      const int metal_result =
++         vrend_renderer_resource_metal_texture(res->pipe_resource,
++                                               &metal_texture);
++      if (metal_result == 0) {
++         info_ext->native_handle = metal_texture;
++         info_ext->native_type = VIRGL_NATIVE_HANDLE_METAL_TEXTURE;
++      } else if (metal_result == EAGAIN) {
++         return EAGAIN;
++      }
 +   }
 +#endif
 +
     if (state.winsys_initialized) {
        return vrend_winsys_get_attrs_for_texture(info_ext->base.tex_id,
                                                  info_ext->base.virgl_format,
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 6efe02e378a2e0ed257cb13895279032c76f750c..3a0b2e50448df5802984d6e150fe17f1dc95f241 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -404,6 +404,11 @@ struct virgl_renderer_resource_info_ext {
+ VIRGL_EXPORT int virgl_renderer_resource_get_info(int res_handle,
+                                                   struct virgl_renderer_resource_info *info);
+ 
++/*
++ * Returns EAGAIN, with the base fields filled and no native handle, when the
++ * resource's native texture cannot be handed out yet because work on it is
++ * still queued or running. The call never waits for that work: ask again.
++ */
+ VIRGL_EXPORT int virgl_renderer_resource_get_info_ext(int res_handle,
+                                                       struct virgl_renderer_resource_info_ext *info);
+ 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037c054b42c 100644
+index 9f60714495f7f976abcf46c7e3e96b98d9f6932d..9371eb48863d9be5e5f1c8b76ddc15482a765f46 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -14050,6 +14050,42 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
+@@ -14088,6 +14088,47 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
  #endif
  }
  
@@ -89,6 +116,11 @@ index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037
 +   if (!vrend_hw_switch_context(vrend_state.ctx0, true))
 +      return EINVAL;
 +
++   /* What this context has queued on the texture and not flushed is work the
++    * export has to wait for, and a wait only sees work that was flushed:
++    * leaving the context in the middle of its own work does not flush it. */
++   glFlush();
++
 +   /* A texture that shadows a shared-memory segment is refreshed from the
 +    * segment before every GL read, because another context may have written
 +    * the segment since (see vrend_resource_sync_shm_import()); a presenter
@@ -100,8 +132,8 @@ index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037
 +      glFinish();
 +   }
 +
-+   *texture = virgl_egl_texture_metal_object(egl, res->target, res->gl_id);
-+   return *texture ? 0 : ENOTSUP;
++   return virgl_egl_texture_metal_object(egl, res->target, res->gl_id,
++                                         texture);
 +#else
 +   (void)pres;
 +   *texture = NULL;
@@ -113,15 +145,17 @@ index 9a85f89045bacc231c50a8c74fa6c7c583f28fc1..370e3954bc198c36d1af44c738117037
                                  uint32_t *max_size)
  {
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 15aaf56d386b91e1ea6faf38a9128d3007237d55..47da2cd648c81f0bdf7d91fa62f0366ed2711451 100644
+index 1acc4031e570be71bd63c60998d549d1073aeffd..86a862f1216360cfa0fbee4e77a5085b8386dffb 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -688,6 +688,11 @@ struct vrend_video_context *vrend_context_get_video_ctx(struct vrend_context *ct
+@@ -690,6 +690,13 @@ struct vrend_video_context *vrend_context_get_video_ctx(struct vrend_context *ct
  int
  vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *res, void **handle);
  
 +/* The MTLTexture that stores a texture resource, borrowed for as long as the
-+ * resource keeps its storage, or ENOTSUP/EINVAL where there is none. */
++ * resource keeps its storage, or ENOTSUP/EINVAL where there is none. EAGAIN
++ * means the texture is not ready to be sampled: another context has work on
++ * it that is still queued or running. The call never waits for that work. */
 +int
 +vrend_renderer_resource_metal_texture(struct pipe_resource *res, void **texture);
 +
@@ -129,7 +163,7 @@ index 15aaf56d386b91e1ea6faf38a9128d3007237d55..47da2cd648c81f0bdf7d91fa62f0366e
  vrend_renderer_pipe_resource_get_layout(struct vrend_context *ctx,
                                          uint32_t out_res_id, uint32_t res_id);
 diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
-index 06ecba50f1b24f40c30513b7cc283de60c8b647b..7efb9592d04f2213f50868ed828af67c9a54798b 100644
+index 06ecba50f1b24f40c30513b7cc283de60c8b647b..3560cde3afd29a3725cce82274acbc97cadda4a2 100644
 --- a/src/vrend/vrend_winsys_egl.c
 +++ b/src/vrend/vrend_winsys_egl.c
 @@ -55,6 +55,10 @@
@@ -159,35 +193,42 @@ index 06ecba50f1b24f40c30513b7cc283de60c8b647b..7efb9592d04f2213f50868ed828af67c
  };
  
  struct egl_funcs {
-@@ -973,6 +979,53 @@ void virgl_egl_host_pointer_image_destroy(struct virgl_egl *egl, void *image)
+@@ -973,6 +979,63 @@ void virgl_egl_host_pointer_image_destroy(struct virgl_egl *egl, void *image)
     eglDestroyImageKHR(egl->egl_display, image);
  }
  
 +#ifdef ENABLE_METAL
-+/* The Metal texture that stores a GL texture, or NULL where the driver has
-+ * none to give. It is borrowed: it lives as long as the GL texture keeps its
-+ * current storage. The texture is looked up in the current context's share
-+ * group. */
-+void *virgl_egl_texture_metal_object(struct virgl_egl *egl,
-+                                     uint32_t target,
-+                                     uint32_t texture)
++/* The Metal texture that stores a GL texture, in *object: NULL where the
++ * driver has none to give (ENOTSUP). It is borrowed: it lives as long as the
++ * GL texture keeps its current storage. The texture is looked up in the
++ * current context's share group. The export never waits for work that
++ * another context still has queued on the texture; while that work is not
++ * submitted, or is still running, it returns EAGAIN and the caller asks
++ * again later. */
++int virgl_egl_texture_metal_object(struct virgl_egl *egl,
++                                   uint32_t target,
++                                   uint32_t texture,
++                                   void **object)
 +{
 +   static PFNMESAGLINTEROPEGLEXPORTOBJECTPROC export_object;
 +
++   *object = NULL;
 +   if (!egl || !has_bit(egl->extension_bits, EGL_MESA_GL_INTEROP))
-+      return NULL;
++      return ENOTSUP;
 +   if (!export_object) {
 +      export_object = (PFNMESAGLINTEROPEGLEXPORTOBJECTPROC)
 +         eglGetProcAddress("eglGLInteropExportObjectMESA");
 +      if (!export_object)
-+         return NULL;
++         return ENOTSUP;
 +   }
 +
 +   EGLContext context = eglGetCurrentContext();
 +   if (context == EGL_NO_CONTEXT)
-+      return NULL;
++      return ENOTSUP;
 +
-+   struct zink_interop_metal_texture metal = { 0 };
++   struct zink_interop_metal_texture metal = {
++      .flags = ZINK_INTEROP_METAL_TEXTURE_FLAG_NONBLOCKING,
++   };
 +   struct mesa_glinterop_export_in in = {
 +      .version = 2,
 +      .target = target,
@@ -205,8 +246,11 @@ index 06ecba50f1b24f40c30513b7cc283de60c8b647b..7efb9592d04f2213f50868ed828af67c
 +   if (result != MESA_GLINTEROP_SUCCESS ||
 +       out.out_driver_data_written < sizeof(metal) ||
 +       metal.version < 1)
-+      return NULL;
-+   return metal.texture;
++      return ENOTSUP;
++   if (metal.flags & ZINK_INTEROP_METAL_TEXTURE_FLAG_BUSY)
++      return EAGAIN;
++   *object = metal.texture;
++   return metal.texture ? 0 : ENOTSUP;
 +}
 +#endif
 +
@@ -214,17 +258,18 @@ index 06ecba50f1b24f40c30513b7cc283de60c8b647b..7efb9592d04f2213f50868ed828af67c
  {
     return (egl && has_bit(egl->extension_bits, EGL_KHR_FENCE_SYNC_ANDROID));
 diff --git a/src/vrend/vrend_winsys_egl.h b/src/vrend/vrend_winsys_egl.h
-index 907ccee87bd5c156346c534e555712d83dd70def..e51745c46fc874e9b02aeb6cd34670c9ee1826db 100644
+index 907ccee87bd5c156346c534e555712d83dd70def..7bd689cdd4e7470e5ad604f688d088c41237b995 100644
 --- a/src/vrend/vrend_winsys_egl.h
 +++ b/src/vrend/vrend_winsys_egl.h
-@@ -97,6 +97,12 @@ void *virgl_egl_image_from_host_pointer(struct virgl_egl *egl,
+@@ -97,6 +97,13 @@ void *virgl_egl_image_from_host_pointer(struct virgl_egl *egl,
                                          uint32_t offset);
  void virgl_egl_host_pointer_image_destroy(struct virgl_egl *egl, void *image);
  
 +#ifdef ENABLE_METAL
-+void *virgl_egl_texture_metal_object(struct virgl_egl *egl,
-+                                     uint32_t target,
-+                                     uint32_t texture);
++int virgl_egl_texture_metal_object(struct virgl_egl *egl,
++                                   uint32_t target,
++                                   uint32_t texture,
++                                   void **object);
 +#endif
 +
  bool virgl_egl_supports_fences(struct virgl_egl *egl);

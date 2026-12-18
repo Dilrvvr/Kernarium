@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:07:26 +0900
+Subject: [PATCH] u_threaded_context: skip a flush that has nothing to submit
+
+An asynchronous flush with no fence queued a call and ended a batch even
+when nothing had been queued since the last flush. A context that
+released, fenced and was flushed again used three of its batch slots
+for one piece of work, and a driver thread busy compiling left the
+caller waiting for a free slot.
+
+Track whether a call was queued, or the driver was used directly, since
+the last flush, and return at once from a plain asynchronous flush when
+neither happened and the open epoch stamped nothing. A flush with a
+fence, a deferred one and a synchronous one are never skipped. Only the
+thread that calls the context sets the flag: a driver thread that set it as
+it started a batch would set it again after the flush that cleared it.
+---
+ .../auxiliary/util/u_threaded_context.c       | 47 +++++++++++++++----
+ .../auxiliary/util/u_threaded_context.h       |  7 +++
+ 2 files changed, 45 insertions(+), 9 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index a9ca2def64ce4f29b6a22f482123efc0066a50f8..6ff63eabadf12812b1ec02d6337e8bc6980e229f 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -124,6 +124,18 @@ tc_set_driver_thread(struct threaded_context *tc)
+ #endif
+ }
+ 
++/* The thread that calls the context uses the driver itself, without a queued
++ * call, and the driver may be left with work to submit. The driver thread
++ * never writes the flag: it would set it again after the flush that cleared
++ * it, as the first call of that flush's own batch.
++ */
++static void
++tc_use_driver_directly(struct threaded_context *tc)
++{
++   tc->unflushed_work = true;
++   tc_set_driver_thread(tc);
++}
++
+ static void
+ tc_clear_driver_thread(struct threaded_context *tc)
+ {
+@@ -675,6 +687,7 @@ tc_add_sized_call(struct threaded_context *tc, enum tc_call_id id,
+ 
+    struct tc_call_base *call = (struct tc_call_base*)&next->slots[next->num_total_slots];
+    next->num_total_slots += num_slots;
++   tc->unflushed_work = true;
+ 
+ #if !defined(NDEBUG) && TC_DEBUG >= 1
+    call->sentinel = TC_SENTINEL;
+@@ -1721,6 +1734,7 @@ threaded_context_unwrap_sync(struct pipe_context *pipe)
+       return pipe;
+ 
+    tc_sync(threaded_context(pipe));
++   threaded_context(pipe)->unflushed_work = true;
+    return (struct pipe_context*)pipe->priv;
+ }
+ 
+@@ -1924,7 +1938,7 @@ tc_get_query_result(struct pipe_context *_pipe,
+ 
+    if (!flushed) {
+       tc_sync_msg(tc, wait ? "wait" : "nowait");
+-      tc_set_driver_thread(tc);
++      tc_use_driver_directly(tc);
+    }
+ 
+    bool success = pipe->get_query_result(pipe, query, wait, result);
+@@ -3493,7 +3507,7 @@ tc_buffer_map(struct pipe_context *_pipe,
+             u_box_1d(tres->valid_buffer_range.start, valid_range_len, &box2);
+ 
+             tc_sync_msg(tc, "cpu storage GPU -> CPU copy");
+-            tc_set_driver_thread(tc);
++            tc_use_driver_directly(tc);
+ 
+             void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
+                                          0, PIPE_MAP_READ, &box2, &transfer2);
+@@ -3621,7 +3635,7 @@ tc_buffer_map(struct pipe_context *_pipe,
+    if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC)) {
+       tc_sync_msg(tc, usage & PIPE_MAP_DISCARD_RANGE ? "  discard_range" :
+                       usage & PIPE_MAP_READ ? "  read" : "  staging conflict");
+-      tc_set_driver_thread(tc);
++      tc_use_driver_directly(tc);
+    }
+ 
+    tc->bytes_mapped_estimate += box->width;
+@@ -3663,7 +3677,7 @@ tc_texture_map(struct pipe_context *_pipe,
+       usage |= TC_TRANSFER_MAP_THREADED_UNSYNC;
+    } else {
+       tc_sync_msg(tc, "texture");
+-      tc_set_driver_thread(tc);
++      tc_use_driver_directly(tc);
+       /* block all unsync texture subdata during map */
+       tc_set_resource_batch_usage_persistent(tc, resource, true);
+    }
+@@ -4418,7 +4432,7 @@ tc_texture_subdata(struct pipe_context *_pipe,
+             usage |= unsync_usage;
+          } else {
+             tc_sync(tc);
+-            tc_set_driver_thread(tc);
++            tc_use_driver_directly(tc);
+          }
+          pipe->texture_subdata(pipe, resource, level, usage, box, data,
+                               stride, layer_stride);
+@@ -4510,7 +4524,7 @@ tc_emit_string_marker(struct pipe_context *_pipe,
+       struct pipe_context *pipe = tc->pipe;
+ 
+       tc_sync(tc);
+-      tc_set_driver_thread(tc);
++      tc_use_driver_directly(tc);
+       pipe->emit_string_marker(pipe, string, len);
+       tc_clear_driver_thread(tc);
+    }
+@@ -4610,7 +4624,7 @@ tc_fence_server_signal(struct pipe_context *_pipe,
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct pipe_context *pipe = tc->pipe;
+    tc_sync(tc);
+-   tc_set_driver_thread(tc);
++   tc_use_driver_directly(tc);
+    pipe->fence_server_signal(pipe, fence, value);
+    tc_clear_driver_thread(tc);
+ }
+@@ -4779,6 +4793,17 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+    bool async = flags & (PIPE_FLUSH_DEFERRED | PIPE_FLUSH_ASYNC);
+    bool deferred = (flags & PIPE_FLUSH_DEFERRED) > 0;
+ 
++   /* Nothing was queued since the last flush, and the open epoch stamped
++    * nothing: the flush would only fill a batch with a call that submits
++    * nothing, and a context that leaves, or fences, after a flush of its own
++    * would use up a batch slot of its driver thread's queue for it.
++    */
++   if (!fence && flags == PIPE_FLUSH_ASYNC && !tc->unflushed_work &&
++       !(tc->epoch && tc->epoch->touched)) {
++      tc->num_skipped_flushes++;
++      return;
++   }
++
+    /* Drivers that don't report their flushes are asked again after every flush request. */
+    if (!tc->options.driver_calls_flush_notify)
+       p_atomic_set(&tc->num_busy_replies, 0);
+@@ -4829,6 +4854,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+       if (!deferred) {
+          /* the epoch ends with this flush, in the same batch */
+          tc_epoch_close(tc, true);
++         tc->unflushed_work = false;
+          /* non-deferred async flushes indicate completion of existing renderpass info */
+          tc_signal_renderpass_info_ready(tc);
+          tc_batch_flush(tc, false);
+@@ -4850,12 +4876,15 @@ out_of_memory:
+       tc->seen_fb_state = false;
+       tc->query_ended = false;
+    }
+-   tc_set_driver_thread(tc);
++   tc_use_driver_directly(tc);
+    pipe->flush(pipe, fence, flags);
+    tc_clear_driver_thread(tc);
+    tc->flushing = false;
+-   if (!deferred)
++   if (!deferred) {
+       tc_epoch_close(tc, false);
++      /* the driver was flushed directly, after its last use */
++      tc->unflushed_work = false;
++   }
+ }
+ 
+ ALWAYS_INLINE static void
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 6b6774eb565f9290acec1cda023a5056b99e95ea..e9ee2109159f8cba06a46c519a42146b6eb59585 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -742,6 +742,13 @@ struct threaded_context {
+    bool query_ended;
+    /* whether pipe_context::flush has been called */
+    bool flushing;
++   /* whether a call was queued, or the driver was used directly, after the
++    * last flush that was queued; only the thread that calls the context
++    * writes it
++    */
++   bool unflushed_work;
++   /* flushes skipped because nothing had been queued since the last one */
++   unsigned num_skipped_flushes;
+ 
+    bool seen_streamout_buffers;
+    bool seen_shader_buffers[MESA_SHADER_MESH_STAGES];

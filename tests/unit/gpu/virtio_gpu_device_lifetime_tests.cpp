@@ -27,6 +27,7 @@
 #include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -470,6 +471,11 @@ public:
         texture = {};
         if (!nativeResourceAvailable)
             return ENOTSUP;
+        /* A driver thread that has not come to the resource's commands. */
+        if (nativeTextureBusy) {
+            ++nativeTextureBusyCount;
+            return EAGAIN;
+        }
         /* A blob reports the GL texture its Virgl context created, which
          * the test describes; a classic resource reports its own. */
         const auto native = nativeTextures.find(resourceId);
@@ -481,6 +487,23 @@ public:
         lastTextureResource = resourceId;
         ++resourceMetalTextureCount;
         return 0;
+    }
+
+    /* The export that waits for the work on the texture: the texture is
+     * there when it returns, whatever the context's driver thread was doing. */
+    int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        VirglRenderer::NativeTexture& texture) noexcept override
+    {
+        ++waitingTextureCount;
+        if (waitStaysBusy) {
+            texture = {};
+            return EAGAIN;
+        }
+        const bool wasBusy = std::exchange(nativeTextureBusy, false);
+        const int result = resourceMetalTexture(resourceId, texture);
+        nativeTextureBusy = wasBusy;
+        return result;
     }
 
     PresentOutcome presentMetal(
@@ -584,6 +607,16 @@ public:
     {
         resources.erase(resourceId);
         ++unrefResourceCount;
+    }
+
+    [[nodiscard]] int quiesce(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++quiesceCount;
+        quiesceTimeouts.push_back(timeout);
+        unrefsAtQuiesce = unrefResourceCount;
+        destroysAtQuiesce = destroyContextCount;
+        return quiesceResult;
     }
 
     [[nodiscard]] std::uint64_t resourceStorageBytes(
@@ -694,6 +727,13 @@ public:
     unsigned createContextCount {};
     std::uint32_t lastContextFlags {};
     unsigned destroyContextCount {};
+    /* The renderer's settling of the contexts' work: how often it was asked,
+     * for how long, what had been released by then, and its answer. */
+    unsigned quiesceCount {};
+    std::vector<std::chrono::milliseconds> quiesceTimeouts;
+    unsigned unrefsAtQuiesce {};
+    unsigned destroysAtQuiesce {};
+    int quiesceResult {};
     unsigned submitCount {};
     unsigned createResourceCount {};
     unsigned transferCount {};
@@ -707,6 +747,11 @@ public:
     const std::uint8_t* lastReadDestination {};
     std::uint8_t readResourceTag {0x5aU};
     unsigned resourceMetalTextureCount {};
+    bool nativeTextureBusy {};
+    unsigned nativeTextureBusyCount {};
+    unsigned waitingTextureCount {};
+    /* The wait gives up after its bound with the work still on the GPU. */
+    bool waitStaysBusy {};
     unsigned directPresentationCount {};
     unsigned directPresentationDropCount {};
     unsigned cpuFallbackFrameCount {};
@@ -2460,6 +2505,291 @@ void rendererExecutionFailuresPreserveDeviceState()
     require(dependencies.clearCount == clearsBeforeUnref + 1);
 }
 
+/* A flush of a Virgl scanout whose texture a context's driver thread has not
+ * finished (the renderer answers EAGAIN) neither waits nor reads the
+ * resource back: the display keeps the picture it has, the answer is
+ * success, and the device holds the flush as pending work that its poll
+ * shows once the texture is ready. Flushes that come meanwhile add their
+ * damage to it; a flush that finds the texture ready shows itself and ends
+ * it; a change of the scanout, a reset and the resource's removal drop it.
+ * The last picture is the newest one flushed, never an older one.
+ * Mutants: EAGAIN falls to the readback; the poll does not retry; the
+ * damage of a second flush replaces the first; a ready flush leaves the old
+ * flush pending, which a later poll then shows over it; a ready flush shows
+ * its own damage alone; a scanout change leaves it pending. */
+void aTextureNotYetReadyKeepsThePictureUntilItIs()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+
+    require(!device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(dependencies.resourceMetalTextureCount == 0 &&
+        dependencies.nativeTextureBusyCount == 0,
+        "a poll with nothing pending asked the renderer");
+
+    /* Busy: success for the guest, and nothing for the display. */
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 1);
+    require(dependencies.directPresentationCount == 0);
+    require(dependencies.readResourceCount == 0 &&
+        dependencies.displayUpdateCount == 0 &&
+        dependencies.cpuFallbackFrameCount == 0,
+        "a texture that was not ready was read back");
+    require(device.hasPendingScanout());
+    require(device.rendererHasPendingWork());
+
+    /* Still busy at the poll: still held, and still nothing shown. */
+    device.pollPendingScanout();
+    require(dependencies.nativeTextureBusyCount == 2);
+    require(device.hasPendingScanout());
+    require(dependencies.directPresentationCount == 0);
+
+    /* Another flush meanwhile adds its damage. */
+    flush.rectangle = {.x = 8, .y = 8, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 3);
+    require(dependencies.directPresentationCount == 0);
+
+    /* Ready: the poll shows the picture, with both flushes' damage. */
+    dependencies.nativeTextureBusy = false;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1);
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the pending flush lost the damage of a flush that came meanwhile");
+    require(dependencies.readResourceCount == 0);
+    require(!device.hasPendingScanout());
+    require(!device.rendererHasPendingWork());
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1,
+        "a flush that was shown was shown again");
+
+    /* A flush that finds the texture ready shows itself at once, with the
+     * damage of the flush that was held, and ends what was pending: the older
+     * flush is not shown over it later, and what it changed is not lost. */
+    flush.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    dependencies.nativeTextureBusy = false;
+    flush.rectangle = {.x = 4, .y = 4, .width = 4, .height = 4};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.directPresentationCount == 2);
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 8 &&
+        dependencies.lastMetalScanout.damageHeight == 8,
+        "the flush that found the texture ready lost the damage of the flush "
+        "that was held");
+
+    require(!device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 2,
+        "an older flush was shown over a newer one");
+
+    /* A new scanout, a cleared one and a reset each drop what is pending. */
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    requireOk(device, requestBytes(scanout));
+    require(!device.hasPendingScanout(),
+        "a scanout change left the old flush pending");
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    auto disable = scanout;
+    disable.resourceId = protocol::invalidResourceId;
+    requireOk(device, requestBytes(disable));
+    require(!device.hasPendingScanout());
+    requireOk(device, requestBytes(scanout));
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    device.reset();
+    require(!device.hasPendingScanout());
+    dependencies.nativeTextureBusy = false;
+    const auto presentsBeforeEnd = dependencies.directPresentationCount;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == presentsBeforeEnd,
+        "a dropped flush was shown");
+
+    /* A resource that cannot be shown as a texture is read back when it is
+     * not busy: the busy answer does not change that path. */
+    FakeGpuDependencies readbackDependencies;
+    VirtioGpuDevice readbackDevice {
+        readbackDependencies, noGuestReads, noGuestMappings};
+    requireOk(readbackDevice, requestBytes(resource));
+    requireOk(readbackDevice, requestBytes(scanout));
+    flush.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    requireOk(readbackDevice, requestBytes(flush));
+    require(readbackDependencies.readResourceCount == 1);
+    require(!readbackDevice.hasPendingScanout());
+}
+
+/* A guest that draws into the scanout it shows and flushes it again before
+ * the last picture was ready is never found idle by the poll, and would show
+ * nothing. Once the same picture has been held for 100 ms, the flush that
+ * finds it busy waits for the texture, once, and shows it. The poll never
+ * waits: it runs on the thread that serves every guest. The clock starts at
+ * the first flush that held the picture, not at the latest, and a picture that
+ * was shown starts it over.
+ * The picture that was waited for shows what the held flushes changed too.
+ * Mutants: the first flush waits; the wait comes from the poll; every flush
+ * that finds the picture held restarts the clock; a shown picture leaves the
+ * clock running for the next; the shown damage is the last flush's alone. */
+void aPictureHeldForTooLongIsWaitedFor()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+    const auto patience = std::chrono::milliseconds {150};
+
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 2 &&
+        dependencies.waitingTextureCount == 0,
+        "a flush waited for a picture that had only just been held");
+    require(device.hasPendingScanout());
+
+    std::this_thread::sleep_for(patience);
+    device.pollPendingScanout();
+    require(dependencies.waitingTextureCount == 0 &&
+        dependencies.directPresentationCount == 0,
+        "the poll waited for a picture, on the thread that serves every guest");
+    require(device.hasPendingScanout());
+    /* The poll holding it again did not restart the clock. The flush that
+     * waits changed another corner. */
+    flush.rectangle = {.x = 8, .y = 8, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1,
+        "a flush that found the picture held for too long did not wait for it");
+    require(dependencies.directPresentationCount == 1 &&
+        !device.hasPendingScanout(),
+        "the picture that was waited for was not shown");
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the picture that was waited for left out what the held flushes changed");
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+
+    /* Shown: the next picture that is held starts a clock of its own. */
+    requireOk(device, requestBytes(flush));
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1 &&
+        dependencies.directPresentationCount == 1,
+        "a flush waited for a picture that had only just been held");
+    require(device.hasPendingScanout());
+}
+
+/* The wait for a picture that is held too long is bounded, and a picture that
+ * the GPU has not finished by then stays held, as it was: nothing is shown,
+ * nothing is read back, and the damage of every flush is kept for the picture
+ * that is shown in the end. The next wait is a patience away, not the next
+ * flush: a guest that keeps its only picture busy and flushes all the time
+ * costs the thread that serves every guest one bounded wait in a patience,
+ * not one in each flush.
+ * Mutants: a wait that finds the picture busy is read back or shown; it drops
+ * the held damage or the flush; the clock is not started over, so the next
+ * flush waits again. */
+void aWaitThatFindsThePictureBusyLeavesItHeld()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    const auto patience = std::chrono::milliseconds {150};
+
+    dependencies.nativeTextureBusy = true;
+    dependencies.waitStaysBusy = true;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    std::this_thread::sleep_for(patience);
+
+    /* The wait is made, finds the work still on the GPU, and the picture stays
+     * held with what this flush changed too. */
+    flush.rectangle = {.x = 8, .y = 0, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1,
+        "a flush that found the picture held for too long did not wait");
+    require(device.hasPendingScanout() &&
+        dependencies.directPresentationCount == 0 &&
+        dependencies.readResourceCount == 0 &&
+        dependencies.displayUpdateCount == 0 &&
+        dependencies.cpuFallbackFrameCount == 0,
+        "a wait that found the picture busy showed it or read it back");
+
+    /* The flushes that follow do not wait again for a patience. */
+    for (unsigned flushes = 0; flushes < 5; ++flushes) {
+        flush.rectangle = {.x = 0, .y = 8, .width = 8, .height = 8};
+        requireOk(device, requestBytes(flush));
+    }
+    require(dependencies.waitingTextureCount == 1,
+        "a guest that keeps its picture busy made every flush wait");
+    require(device.hasPendingScanout() && dependencies.directPresentationCount == 0);
+
+    /* A patience later it waits once more, and gives up the same way. */
+    std::this_thread::sleep_for(patience);
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 2,
+        "a picture held for another patience was not waited for again");
+    require(device.hasPendingScanout() && dependencies.directPresentationCount == 0);
+
+    /* The GPU is done: the poll shows the picture, with the damage of all of
+     * the flushes that were held, not only of the last one. */
+    dependencies.nativeTextureBusy = false;
+    dependencies.waitStaysBusy = false;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1 &&
+        !device.hasPendingScanout(),
+        "the picture was not shown once the GPU was done with it");
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the picture lost the damage of a flush that was held through the waits");
+    require(dependencies.readResourceCount == 0);
+}
+
 void softwareScanoutProgressesWhileRendererFenceIsPending()
 {
     const std::array<std::uint8_t, 4> pixel {11, 22, 33, 255};
@@ -2747,6 +3077,47 @@ void resetRetiresEachExternalOwnerExactlyOnce()
 
     requireOk(device, requestBytes(context));
     requireOk(device, requestBytes(first));
+}
+
+/* The renderer's contexts may still be reading what a resource keeps on the
+ * host (their driver threads run behind the guest's calls), and the reset
+ * releases the resources and then the contexts: it waits for that work first,
+ * for a bounded time, and goes on when the work does not finish.
+ * Mutant: the reset settles after the releases, or not at all, or waits
+ * without a bound. */
+void resetLetsTheContextsWorkFinishBeforeReleasingResources()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    const auto context = createContext(811);
+    const auto first = create3d(812);
+    requireOk(device, requestBytes(context));
+    requireOk(device, requestBytes(first));
+
+    device.reset();
+    require(dependencies.quiesceCount == 1);
+    require(dependencies.unrefsAtQuiesce == 0 && dependencies.destroysAtQuiesce == 0,
+            "the reset released the contexts' resources before their work "
+            "was settled");
+    require(dependencies.unrefResourceCount == 1 &&
+                dependencies.destroyContextCount == 1);
+    require(dependencies.quiesceTimeouts.front() > std::chrono::seconds {1} &&
+                dependencies.quiesceTimeouts.front() <= std::chrono::seconds {60},
+            "the wait for the contexts' work has no sensible bound");
+
+    /* Work that does not finish does not keep the guest's resources: the
+     * reset goes on and says so. */
+    dependencies.quiesceResult = ETIMEDOUT;
+    requireOk(device, requestBytes(context));
+    requireOk(device, requestBytes(first));
+    device.reset();
+    require(dependencies.quiesceCount == 2);
+    require(dependencies.unrefResourceCount == 2 &&
+                dependencies.destroyContextCount == 2 &&
+                dependencies.resources.empty() && dependencies.contexts.empty(),
+            "a renderer that did not settle kept the reset from releasing");
 }
 
 void resetIsPristineAndAllocationRetryIsAtomic()
@@ -4016,28 +4387,36 @@ void aDestroyedContextsHeldFencesComplete()
     }
     require(connectionKept);
 
-    /* Both of the destroyed context's commands complete, in order, with the
-     * fenced responses the guest is waiting for. */
+    /* The destroyed context's first command completes with the fenced
+     * response the guest is waiting for. Its second one is behind the
+     * surviving context's on the device's timeline, which answers in order,
+     * so it is answered after it. */
     DeferredFences::Completion completion;
-    for (const std::uint64_t requestId : {41U, 43U}) {
-        require(fences.takeCompletion(completion));
-        require(completion.requestId == requestId);
+    require(fences.takeCompletion(completion));
+    require(completion.requestId == 41);
+    {
         const auto reply = responseHeader(completion.response);
         require(reply.contextId == exiting.header.contextId);
-        require(reply.fenceId == requestId);
+        require(reply.fenceId == 41);
         require((reply.flags & protocol::gpuFlagFence) != 0);
     }
-    require(!fences.takeCompletion(completion));
+    require(!fences.takeCompletion(completion),
+        "a command of the destroyed context was answered ahead of an older one");
 
-    /* The surviving context's fence is still the renderer's to retire. */
+    /* The surviving context's fence is still the renderer's to retire, and
+     * the destroyed context's second command waits behind it. */
     require(!fences.empty());
-    require(fences.orderingRelaxed());
     dependencies.retireContextFence(surviving.header.contextId, 0, 42);
     fences.retire(now, status);
     require(fences.empty());
     require(!fences.orderingRelaxed());
-    require(fences.takeCompletion(completion));
-    require(completion.requestId == 42);
+    for (const std::uint64_t requestId : {42U, 43U}) {
+        require(fences.takeCompletion(completion));
+        require(completion.requestId == requestId);
+        const auto reply = responseHeader(completion.response);
+        require(reply.fenceId == requestId);
+        require((reply.flags & protocol::gpuFlagFence) != 0);
+    }
     require(!fences.takeCompletion(completion));
 
     /* A destroy the device refuses reports no context. */
@@ -4680,6 +5059,9 @@ int main()
     blobMapRefusesAFileShorterThanItsCharge();
     blobMapRefusesAFileThatCoversOnlyTheRequestedBytes();
     rendererExecutionFailuresPreserveDeviceState();
+    aTextureNotYetReadyKeepsThePictureUntilItIs();
+    aPictureHeldForTooLongIsWaitedFor();
+    aWaitThatFindsThePictureBusyLeavesItHeld();
     softwareScanoutProgressesWhileRendererFenceIsPending();
     deferredFencesUseHostTimelineAndMergedRetirement();
     ringFlaggedVirglFencesRetireByContext();
@@ -4695,6 +5077,7 @@ int main()
     deferredCommandsAllocateBeforeTheDeviceCommits();
     theFenceTimerKeepsItsKnote();
     resetRetiresEachExternalOwnerExactlyOnce();
+    resetLetsTheContextsWorkFinishBeforeReleasingResources();
     resetIsPristineAndAllocationRetryIsAtomic();
     rendererBackingAttachIsRetryableAfterAllocationFailure();
     backingRangesAndAttachStateAreValidated();

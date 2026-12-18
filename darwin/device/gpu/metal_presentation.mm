@@ -76,6 +76,9 @@ namespace {
  * display and keeps the target's allocation bounded. */
 constexpr std::uint32_t maximumCaptureDimension = 16384;
 constexpr std::int64_t captureDeadlineSeconds = 10;
+/* How long a capture holds the request gate's entry for the system to
+ * schedule what it committed. */
+constexpr std::chrono::milliseconds captureScheduleLimit {1000};
 
 [[nodiscard]] double frameStatisticsInterval() noexcept
 {
@@ -917,8 +920,12 @@ struct MetalPresentationState final :
                 .placement = {.width = scanout.width, .height = scanout.height},
                 .epoch = serial},
             serial);
-        if (!presentAccepted(outcome))
+        if (!presentAccepted(outcome)) {
             finishCapture(serial, CaptureStatus::failed, {});
+            return;
+        }
+        /* The permission ends with this call: see capturePresented(). */
+        readback->awaitScheduled(captureScheduleLimit);
     }
 
     /* The readback's frame, on a GPU completion thread: its pixels are the
@@ -1072,6 +1079,15 @@ struct MetalPresentationState final :
         testing::captureStep(testing::CaptureStep::committing);
 #endif
         [buffer commit];
+        /* The permission ends with this call, and what iOS takes from an app
+         * that leaves the screen is the work it has scheduled: until then the
+         * GPU work is still the capture's. The wait is on the capture's own
+         * queue, which nothing else runs on. */
+        awaitScheduled(buffer, captureScheduleLimit);
+#if UML_GPU_VNC_STARTUP_TESTING
+        if (buffer.status >= MTLCommandBufferStatusScheduled)
+            testing::captureStep(testing::CaptureStep::scheduled);
+#endif
     }
 
     /* Ends the capture a shutdown finds in flight, and keeps every capture of

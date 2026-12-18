@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:17:52 +0900
+Subject: [PATCH] zink: poll a fence without draining the caller's queue
+
+Every fence wait first waited for the caller's queued commands to run,
+whatever the timeout. A zero-timeout poll of a fence the caller did not
+defer reads only the fence's own state, but it still stood behind
+whatever the caller had queued, such as a pipeline build, and returned
+only when that was done. It now waits for nothing but the fence.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../auxiliary/util/u_threaded_context.c       | 16 +++++++++
+ .../auxiliary/util/u_threaded_context.h       |  5 +++
+ src/gallium/drivers/zink/zink_batch.c         |  2 +-
+ src/gallium/drivers/zink/zink_context.c       |  2 +-
+ src/gallium/drivers/zink/zink_fence.c         | 34 +++++++++++++++----
+ 5 files changed, 50 insertions(+), 9 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index 6ed8e27abea4c697034c22682bd019f120d88c86..a512a1ded4371c1aae0d502dd97191ce00e2c837 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -1228,6 +1228,22 @@ threaded_context_unwrap_sync(struct pipe_context *pipe)
+ }
+ 
+ 
++static void tc_destroy(struct pipe_context *_pipe);
++
++/* The driver's own context behind a threaded one, without draining the queue.
++ * Only the caller knows the driver context does not care about queued calls.
++ * A context that is not a threaded one is returned as it is.
++ */
++struct pipe_context *
++threaded_context_unwrap_nosync(struct pipe_context *pipe)
++{
++   if (!pipe || !pipe->priv || pipe->destroy != tc_destroy)
++      return pipe;
++
++   return (struct pipe_context*)pipe->priv;
++}
++
++
+ /********************************************************************
+  * simple functions
+  */
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 5dac461cb79291fef86da77587e886d82f053ce2..8490851ce0db6ce673fa33af3f10a7007effe4c3 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -764,6 +764,11 @@ struct threaded_context {
+ void threaded_resource_init(struct pipe_resource *res, bool allow_cpu_storage);
+ void threaded_resource_deinit(struct pipe_resource *res);
+ struct pipe_context *threaded_context_unwrap_sync(struct pipe_context *pipe);
++
++/* Like threaded_context_unwrap_sync, without draining the queue: for a caller
++ * that reads only state the driver keeps on its own context.
++ */
++struct pipe_context *threaded_context_unwrap_nosync(struct pipe_context *pipe);
+ void tc_driver_internal_flush_notify(struct threaded_context *tc);
+ 
+ struct tc_clientptr_heap
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index 313a61955fc795551f7ef28e72959e5b1103b755..6c6fafd9818d88cf79eee625300f875a14c7734d 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -1076,7 +1076,7 @@ zink_end_batch(struct zink_context *ctx)
+    }
+ 
+    util_dynarray_foreach(&bs->fences, struct zink_tc_fence*, mfence)
+-      (*mfence)->deferred_ctx = NULL;
++      p_atomic_set(&(*mfence)->deferred_ctx, NULL);
+ 
+    ctx->queued_batches++;
+    if (screen->threaded_submit) {
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index bdd79f1e5673ec17ba85ecca7c64e2a53b51829f..8f60ebb42c1884ec8ad3e63255d877ef71a1e882 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -4762,7 +4762,7 @@ zink_flush(struct pipe_context *pctx,
+ 
+       if (deferred_fence) {
+          assert(bs);
+-         mfence->deferred_ctx = pctx;
++         p_atomic_set(&mfence->deferred_ctx, pctx);
+          assert(!ctx->deferred_fence || ctx->deferred_fence == &bs->fence);
+          ctx->deferred_fence = &bs->fence;
+       }
+diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
+index 0d16b64822b14eaf606ceb52eaddb04dc01351e8..24ff46a2d6df78710b4bdf95eeadabfdbfdd9c6c 100644
+--- a/src/gallium/drivers/zink/zink_fence.c
++++ b/src/gallium/drivers/zink/zink_fence.c
+@@ -97,7 +97,7 @@ fence_reference(struct pipe_screen *pscreen,
+ }
+ 
+ static bool
+-tc_fence_finish(struct zink_context *ctx, struct zink_tc_fence *mfence, uint64_t *timeout_ns)
++tc_fence_finish(struct pipe_context *flush_ctx, struct zink_tc_fence *mfence, uint64_t *timeout_ns)
+ {
+    if (!util_queue_fence_is_signalled(&mfence->ready)) {
+       int64_t abs_timeout = os_time_get_absolute_timeout(*timeout_ns);
+@@ -110,7 +110,7 @@ tc_fence_finish(struct zink_context *ctx, struct zink_tc_fence *mfence, uint64_t
+           * be in flight in the driver thread, so the mfence
+           * may not be ready yet when this call returns.
+           */
+-         threaded_context_flush(&ctx->base, mfence->tc_token, *timeout_ns == 0);
++         threaded_context_flush(flush_ctx, mfence->tc_token, *timeout_ns == 0);
+       }
+ 
+       /* this is a tc mfence, so we're just waiting on the queue mfence to complete
+@@ -156,13 +156,33 @@ static bool
+ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct zink_tc_fence *mfence,
+                   uint64_t timeout_ns)
+ {
+-   pctx = threaded_context_unwrap_sync(pctx);
++   /* A poll of a fence this context did not defer reads only the fence's own
++    * state: whether it has been submitted and whether the GPU has finished with
++    * it. Draining the caller's queue first would make the poll wait for every
++    * command the caller has queued, such as a shader compile, and a poll of
++    * another context's fence is then held up by work that is none of its
++    * business.
++    */
++   struct pipe_context *tc_pctx = NULL;
++   /* The driver thread sets the fence's deferred context when it runs the
++    * flush, so the poll reads it once, and acts on it only after the queue
++    * has been drained.
++    */
++   struct pipe_context *deferred_ctx = p_atomic_read(&mfence->deferred_ctx);
++   if (!timeout_ns && pctx && threaded_context_unwrap_nosync(pctx) != pctx &&
++       deferred_ctx != pctx->priv) {
++      tc_pctx = pctx;
++      pctx = threaded_context_unwrap_nosync(pctx);
++   } else {
++      pctx = threaded_context_unwrap_sync(pctx);
++      deferred_ctx = p_atomic_read(&mfence->deferred_ctx);
++   }
+    struct zink_context *ctx = zink_context(pctx);
+ 
+    if (screen->device_lost)
+       return true;
+ 
+-   if (pctx && mfence->deferred_ctx == pctx) {
++   if (pctx && !tc_pctx && deferred_ctx == pctx) {
+       if (mfence->fence == ctx->deferred_fence &&
+           zink_batch_state(mfence->fence)->usage.submit_count == mfence->submit_count) {
+          zink_context(pctx)->bs->has_work = true;
+@@ -174,7 +194,7 @@ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct
+    }
+ 
+    /* need to ensure the tc mfence has been flushed before we wait */
+-   bool tc_finish = tc_fence_finish(ctx, mfence, &timeout_ns);
++   bool tc_finish = tc_fence_finish(tc_pctx ? tc_pctx : &ctx->base, mfence, &timeout_ns);
+    /* the submit thread hasn't finished yet */
+    if (!tc_finish)
+       return false;
+@@ -287,10 +307,10 @@ zink_fence_server_sync(struct pipe_context *pctx, struct pipe_fence_handle *pfen
+    struct zink_context *ctx = zink_context(pctx);
+    struct zink_tc_fence *mfence = (struct zink_tc_fence *)pfence;
+ 
+-   if (mfence->deferred_ctx == pctx || !mfence->sem)
++   if (p_atomic_read(&mfence->deferred_ctx) == pctx || !mfence->sem)
+       return;
+ 
+-   mfence->deferred_ctx = pctx;
++   p_atomic_set(&mfence->deferred_ctx, pctx);
+    /* this will be applied on the next submit */
+    VkPipelineStageFlags flag = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    util_dynarray_append(&ctx->bs->wait_semaphores, mfence->sem);

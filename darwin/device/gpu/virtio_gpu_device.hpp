@@ -282,7 +282,21 @@ public:
     [[nodiscard]] int pollContextFences(
         std::uint32_t contextId) noexcept;
     [[nodiscard]] int pollRenderer() noexcept;
+    /* Work that only a poll completes: a waiting query, which a guest spins
+     * on and wants polled quickly, and a flushed scanout whose texture is
+     * not ready. */
     [[nodiscard]] bool rendererHasPendingWork() noexcept;
+    [[nodiscard]] bool rendererHasWaitingQueries() noexcept;
+    /* A flush of a Virgl scanout whose texture a context's driver thread has
+     * not finished producing does not wait for it: the display keeps the
+     * picture it has, and the flushed one is shown by the first
+     * pollPendingScanout() that finds the texture ready. The flushes that
+     * come meanwhile add to it, and a change of the scanout drops it. */
+    [[nodiscard]] bool hasPendingScanout() const noexcept
+    {
+        return pendingScanout_.has_value();
+    }
+    void pollPendingScanout() noexcept;
     /* Whether the context runs on the Venus render server, whose fences
      * retire per context, and not on the Virgl renderer, whose fences retire
      * together. */
@@ -299,6 +313,10 @@ public:
     /* Every held fence has been answered without the renderer, so the idle
      * trim stops waiting for them (VirglRenderer::noteFencesAnswered). */
     void noteFencesAnswered() noexcept;
+    /* Waits up to `timeout` until nothing the guest's contexts started is
+     * still on its way to the host GPU, or running on it. Whether that
+     * happened. The thread that drives the renderer calls it. */
+    [[nodiscard]] bool quiesceRenderer(std::chrono::milliseconds timeout) noexcept;
     [[nodiscard]] int contextFenceStatus(
         const DeferredFence& fence) noexcept;
     [[nodiscard]] std::optional<SharedMemoryAction>
@@ -495,7 +513,36 @@ private:
     [[nodiscard]] protocol::GpuResponse presentReadback(
         std::uint32_t resourceId,
         protocol::GpuFormat format,
-        const protocol::GpuRectangle& damage);
+        const protocol::GpuRectangle& damage,
+        const FrameDescription& description);
+    /* What a flush of a Virgl scanout shows: the resource's Metal texture, or
+     * a readback of it where the display takes none. */
+    struct VirglScanoutSource {
+        std::uint32_t width {};
+        std::uint32_t height {};
+        protocol::GpuFormat format {};
+        /* A Virgl context's blob, whose texture must also match the
+         * scanout's offset and format. */
+        bool blob {};
+    };
+    void holdPendingScanout(
+        std::uint32_t resourceId,
+        const protocol::GpuRectangle& damage,
+        const FrameDescription& description);
+    /* Shows the resource, with the damage of the flush and of the flushes of it
+     * that were held back. A texture that is not ready leaves the
+     * display as it is and records the flush as pending; the answer is then
+     * success, as for any frame that is shown later. A flush that arrives
+     * after the same resource has been held back for pendingScanoutPatience
+     * waits for the texture instead, for the GPU to finish it and for about a
+     * frame at most: a picture that a context keeps drawing into is never
+     * found idle by a poll. A picture still busy after that stays held. */
+    [[nodiscard]] protocol::GpuResponse presentVirglScanout(
+        std::uint32_t resourceId,
+        const VirglScanoutSource& source,
+        const protocol::GpuRectangle& flushed,
+        const FrameDescription& description,
+        bool fromPoll = false);
     [[nodiscard]] std::span<std::uint32_t> blobMappingPages(
         std::uint64_t offset, std::uint64_t size) noexcept;
 
@@ -591,6 +638,14 @@ private:
     /* The scanout is a Virgl context's blob: each flush looks up the Metal
      * texture that stores it and reads it back only when there is none. */
     bool scanoutVirglBlob_ {};
+    struct PendingScanout {
+        std::uint32_t resourceId {};
+        protocol::GpuRectangle damage {};
+        FrameDescription description {};
+        /* When the resource was first held back without being shown. */
+        std::chrono::steady_clock::time_point firstHeldAt {};
+    };
+    std::optional<PendingScanout> pendingScanout_;
     void* scanoutMapping_ {};
     std::uint64_t scanoutMappingSize_ {};
 };
