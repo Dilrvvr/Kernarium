@@ -62,6 +62,12 @@ enum Id : std::uint64_t {
     cmdBufId = 60,
     setLayoutId = 70,
     layoutId = 71,
+    otherSetLayoutId = 72,
+    bufferId = 73,
+    descriptorPoolId = 74,
+    setId = 75,
+    renderPassId = 76,
+    framebufferId = 77,
     queryPoolId = 80,
 };
 
@@ -86,6 +92,9 @@ struct Plan {
     std::function<void(Stream&)> objects;
     std::function<void(Stream&, const Call&)> command;
     std::vector<Call> calls;
+    // What vkEndCommandBuffer answers: the null buffer of a command fails the
+    // command buffer, as a buffer without memory does.
+    VkResult end = VK_SUCCESS;
 };
 
 // ---------------------------------------------------------------- devices
@@ -208,6 +217,160 @@ void encodeStreamQueryPool(Stream& s) {
     s.ptr(false);
     s.ptr(true);
     s.u64(queryPoolId);
+}
+
+// A descriptor set layout of one binding, number zero, of `count` descriptors
+// of `type`.
+void encodeSetLayout(Stream& s, std::uint64_t id, VkDescriptorType type, std::uint32_t count,
+    VkDescriptorSetLayoutCreateFlags flags = 0) {
+    s.command(createDescriptorSetLayout);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+    s.u64(0);
+    s.u32(flags);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(0);
+    s.u32(type);
+    s.u32(count);
+    s.u32(VK_SHADER_STAGE_ALL_GRAPHICS);
+    s.arraySize(0);                       // no immutable samplers
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(id);
+}
+
+// The pipeline layout layoutId of the given set layouts, where a zero is a set
+// number the layout leaves empty.
+void encodePipelineLayoutOf(Stream& s, const std::vector<std::uint64_t>& setLayouts) {
+    s.command(createPipelineLayout);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u32(static_cast<std::uint32_t>(setLayouts.size()));
+    s.arraySize(setLayouts.size());
+    for (const std::uint64_t layout : setLayouts)
+        s.u64(layout);
+    s.u32(0);
+    s.arraySize(0);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(layoutId);
+}
+
+// A pool of room for one descriptor set of `count` descriptors of `type`, and
+// that set, allocated from the set layout `layout`.
+void encodeDescriptorSet(
+    Stream& s, std::uint64_t layout, VkDescriptorType type, std::uint32_t count) {
+    s.command(createDescriptorPool);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u32(1);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(type);
+    s.u32(count);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(descriptorPoolId);
+
+    s.command(allocateDescriptorSets);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+    s.u64(0);
+    s.u64(descriptorPoolId);
+    s.u32(1);
+    s.arraySize(1);
+    s.u64(layout);
+    s.arraySize(1);
+    s.u64(setId);
+}
+
+// A pool of `count` queries of `type`.
+void encodeQueryPoolOf(Stream& s, VkQueryType type, std::uint32_t count) {
+    s.command(createQueryPool);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u32(type);
+    s.u32(count);
+    s.u32(0);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(queryPoolId);
+}
+
+// A buffer no memory is bound to, which a command only names.
+void encodeUnboundBuffer(Stream& s, bool reply = false) {
+    s.command(createBuffer, reply);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u64(4096);
+    s.u32(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    s.u32(VK_SHARING_MODE_EXCLUSIVE);
+    s.u32(0);
+    s.arraySize(0);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(bufferId);
+}
+
+// A render pass of one subpass that has no attachment, and the framebuffer
+// that has none either.
+void encodeEmptyRenderPass(Stream& s) {
+    s.command(createRenderPass);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u32(0);
+    s.arraySize(0);                       // no attachment
+    s.u32(1);
+    s.arraySize(1);                       // one subpass
+    s.u32(0);
+    s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
+    s.u32(0);
+    s.arraySize(0);                       // input
+    s.u32(0);
+    s.arraySize(0);                       // colour
+    s.arraySize(0);                       // resolve absent
+    s.ptr(false);                         // depth and stencil
+    s.u32(0);
+    s.arraySize(0);                       // preserve
+    s.u32(0);
+    s.arraySize(0);                       // no dependency
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(renderPassId);
+
+    s.command(createFramebuffer);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u64(renderPassId);
+    s.u32(0);
+    s.arraySize(0);                       // no view
+    s.u32(64);
+    s.u32(64);
+    s.u32(1);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(framebufferId);
 }
 
 // ---------------------------------------------------------------- one command
@@ -466,6 +629,283 @@ void encodePushDescriptorSet(Stream& s, const Call& call) {
     s.arraySize(0);
 }
 
+// vkCmdBindDescriptorSets from set zero of `first` descriptor sets, all the one
+// set setId, with `count` dynamic offsets of zero.
+void encodeBindSetsWithOffsets(Stream& s, const Call& call) {
+    s.command(cmdBindDescriptorSets);
+    s.u64(cmdBufId);
+    s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
+    s.u64(layoutId);
+    s.u32(0);
+    s.u32(call.first);
+    s.arraySize(call.first);
+    for (std::uint32_t i = 0; i < call.first; ++i)
+        s.u64(setId);
+    s.u32(call.count);
+    s.arraySize(call.count);
+    words(s, call.count, 0);
+}
+
+// What the one write of a push descriptor update varies.
+enum class PushWrite { binding, element };
+
+// vkCmdPushDescriptorSet of one write of `count` uniform buffer descriptors,
+// each the null buffer, to the binding or from the element that the call's
+// first names (the other is zero), to set `set`.
+void encodePushDescriptorWrite(Stream& s, const Call& call, PushWrite vary, std::uint32_t set) {
+    s.command(cmdPushDescriptorSet);
+    s.u64(cmdBufId);
+    s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
+    s.u64(layoutId);
+    s.u32(set);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    s.u64(0);
+    s.u64(0);                                           // dstSet
+    s.u32(vary == PushWrite::binding ? call.first : 0);
+    s.u32(vary == PushWrite::element ? call.first : 0);
+    s.u32(call.count);
+    s.u32(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+    s.arraySize(0);                                     // no image info
+    s.arraySize(call.count);
+    for (std::uint32_t i = 0; i < call.count; ++i) {
+        s.u64(0);
+        s.u64(0);
+        s.u64(VK_WHOLE_SIZE);
+    }
+    s.arraySize(0);                                     // no texel buffer view
+}
+
+// vkCmdClearAttachments of colour attachment zero over one rectangle of
+// `first` layers, and a second one of `count` layers unless that is zero, in a
+// rendering of one attachment.
+void encodeClearLayers(Stream& s, const Call& call) {
+    const std::uint32_t rects = call.count == 0 ? 1 : 2;
+    encodeBeginRendering(s, 1);
+    s.command(cmdClearAttachments);
+    s.u64(cmdBufId);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_IMAGE_ASPECT_COLOR_BIT);
+    s.u32(0);
+    encodeClearValue(s);
+    s.u32(rects);
+    s.arraySize(rects);
+    for (std::uint32_t r = 0; r < rects; ++r) {
+        s.u32(0);
+        s.u32(0);
+        s.u32(64);
+        s.u32(64);
+        s.u32(0);
+        s.u32(r == 0 ? call.first : call.count);   // baseArrayLayer, layerCount
+    }
+    encodeEndRendering(s);
+}
+
+// A query of the pool queryPoolId begun and ended, with the call's first as the
+// query.
+void encodeBeginEndQuery(Stream& s, const Call& call) {
+    s.command(cmdBeginQuery);
+    s.u64(cmdBufId);
+    s.u64(queryPoolId);
+    s.u32(call.first);
+    s.u32(0);
+    s.command(cmdEndQuery);
+    s.u64(cmdBufId);
+    s.u64(queryPoolId);
+    s.u32(call.first);
+}
+
+void encodeResetQueries(Stream& s, const Call& call) {
+    s.command(cmdResetQueryPool);
+    s.u64(cmdBufId);
+    s.u64(queryPoolId);
+    s.u32(call.first);
+    s.u32(call.count);
+}
+
+// A timestamp written to the call's first query, at no stage of the pipeline a
+// pass owns.
+void encodeWriteTimestamp(Stream& s, const Call& call) {
+    s.command(cmdWriteTimestamp2);
+    s.u64(cmdBufId);
+    s.u64(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+    s.u64(queryPoolId);
+    s.u32(call.first);
+}
+
+// Two timestamps in one rendering, at its vertex and fragment stages, to
+// the one query of a pool of one.
+void encodeWriteStageTimestamps(Stream& s, const Call&) {
+    encodeBeginRendering(s, 0);
+    for (const std::uint64_t stage :
+        {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT}) {
+        s.command(cmdWriteTimestamp2);
+        s.u64(cmdBufId);
+        s.u64(stage);
+        s.u64(queryPoolId);
+        s.u32(0);
+    }
+    encodeEndRendering(s);
+}
+
+// The results of the call's queries copied to a buffer that has no memory.
+void encodeCopyQueryResults(Stream& s, const Call& call) {
+    s.command(cmdCopyQueryPoolResults);
+    s.u64(cmdBufId);
+    s.u64(queryPoolId);
+    s.u32(call.first);
+    s.u32(call.count);
+    s.u64(bufferId);
+    s.u64(0);
+    s.u64(8);
+    s.u32(VK_QUERY_RESULT_64_BIT);
+}
+
+// vkCmdBeginRenderPass2 of the empty render pass, chained with one set of
+// initial sample locations for attachment `call.first` unless the call's count is
+// zero, and the end of that render pass.
+void encodeBeginRenderPassSampleLocations(Stream& s, const Call& call) {
+    s.command(cmdBeginRenderPass2);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT);
+    s.ptr(false);
+    s.u32(call.count);
+    s.arraySize(call.count);
+    for (std::uint32_t i = 0; i < call.count; ++i) {
+        s.u32(call.first);
+        s.u32(VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
+        s.u64(0);
+        s.u32(VK_SAMPLE_COUNT_1_BIT);
+        s.u32(1);
+        s.u32(1);
+        s.u32(1);
+        s.arraySize(1);
+        s.f32(0.5F);
+        s.f32(0.5F);
+    }
+    s.u32(0);
+    s.arraySize(0);                                    // no post subpass locations
+    s.u64(renderPassId);
+    s.u64(framebufferId);
+    s.u32(0);
+    s.u32(0);
+    s.u32(64);
+    s.u32(64);
+    s.u32(0);
+    s.arraySize(0);                                    // no clear value
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO);
+    s.u64(0);
+    s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    s.command(cmdEndRenderPass);
+    s.u64(cmdBufId);
+}
+
+// The empty render pass begun, `call.count` next subpasses, and its end.
+void encodeNextSubpasses(Stream& s, const Call& call) {
+    s.command(cmdBeginRenderPass);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
+    s.u64(0);
+    s.u64(renderPassId);
+    s.u64(framebufferId);
+    s.u32(0);
+    s.u32(0);
+    s.u32(64);
+    s.u32(64);
+    s.u32(0);
+    s.arraySize(0);
+    s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    for (std::uint32_t i = 0; i < call.count; ++i) {
+        s.command(cmdNextSubpass);
+        s.u64(cmdBufId);
+        s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    }
+    s.command(cmdEndRenderPass);
+    s.u64(cmdBufId);
+}
+
+// The next subpass and the end of a render pass nobody began.
+void encodeSubpassesOutsideRenderPass(Stream& s, const Call&) {
+    s.command(cmdNextSubpass);
+    s.u64(cmdBufId);
+    s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    s.command(cmdEndRenderPass);
+    s.u64(cmdBufId);
+}
+
+// ---- the buffer that is the null handle
+
+void encodeNullDrawIndirect(Stream& s, Cmd command) {
+    s.command(command);
+    s.u64(cmdBufId);
+    s.u64(0);
+    s.u64(0);
+    s.u32(1);
+    s.u32(16);
+}
+
+void encodeNullDrawIndirectCount(Stream& s) {
+    s.command(cmdDrawIndirectCount);
+    s.u64(cmdBufId);
+    s.u64(0);
+    s.u64(0);
+    s.u64(0);
+    s.u64(0);
+    s.u32(1);
+    s.u32(16);
+}
+
+void encodeNullDispatchIndirect(Stream& s) {
+    s.command(cmdDispatchIndirect);
+    s.u64(cmdBufId);
+    s.u64(0);
+    s.u64(0);
+}
+
+void encodeNullFillBuffer(Stream& s) {
+    s.command(cmdFillBuffer);
+    s.u64(cmdBufId);
+    s.u64(0);
+    s.u64(0);
+    s.u64(16);
+    s.u32(0);
+}
+
+void encodeNullUpdateBuffer(Stream& s) {
+    s.command(cmdUpdateBuffer);
+    s.u64(cmdBufId);
+    s.u64(0);
+    s.u64(0);
+    s.u64(16);
+    s.arraySize(16);
+    const std::vector<std::uint8_t> bytes(16, 0x5a);
+    s.blob(bytes.data(), bytes.size());
+}
+
+void encodeNullCopyBuffer(Stream& s) {
+    s.command(cmdCopyBuffer2);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2);
+    s.u64(0);
+    s.u64(0);
+    s.u64(0);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_BUFFER_COPY_2);
+    s.u64(0);
+    s.u64(0);
+    s.u64(0);
+    s.u64(16);
+}
+
 // ---------------------------------------------------------------- the rows
 
 // The calls of a command with a first and a count into an array of `limit`
@@ -637,6 +1077,137 @@ const std::vector<Plan>& plans() {
             encodeBindDescriptorSets, rangeCalls(32)});
         p.push_back({"push-descriptor-set", deviceWith({VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME}),
             encodePushDescriptorLayout, encodePushDescriptorSet, indexCalls(32)});
+
+        // The dynamic offsets of the descriptor sets bound, and the dynamic
+        // buffers they come with. A set layout of 32 dynamic uniform buffers
+        // is what the device allows a set; the call's first is the number of
+        // sets bound, and its count the number of offsets.
+        const auto dynamicSet = [](Stream& s) {
+            encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32);
+            encodePipelineLayoutOf(s, {setLayoutId});
+            encodeDescriptorSet(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32);
+        };
+        p.push_back({"bind-descriptor-sets-dynamic-offsets", {}, dynamicSet,
+            encodeBindSetsWithOffsets, {{1, 32}, {1, 0}, {1, 1}, {1, 16}, {1, 33}, {1, 32}}});
+        // A set of a layout that has no dynamic buffer, bound with a pipeline
+        // layout that has 32.
+        p.push_back({"bind-descriptor-sets-of-another-layout", {},
+            [](Stream& s) {
+                encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32);
+                encodeSetLayout(s, otherSetLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1);
+                encodePipelineLayoutOf(s, {setLayoutId});
+                encodeDescriptorSet(s, otherSetLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1);
+            },
+            encodeBindSetsWithOffsets, {{1, 32}, {1, 1}, {1, 32}}});
+        // More dynamic buffers than the 64 the state holds: sets of 32 from the
+        // first, a sum that passes 255 and 64, in pipeline layouts of up to 32
+        // such sets.
+        p.push_back({"bind-descriptor-sets-more-dynamic-buffers-than-the-state-has", {},
+            [](Stream& s) {
+                encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32);
+                encodePipelineLayoutOf(s, std::vector<std::uint64_t>(32, setLayoutId));
+                encodeDescriptorSet(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32);
+            },
+            encodeBindSetsWithOffsets, {{1, 32}, {2, 64}, {3, 96}, {9, 288}, {32, 1024}, {1, 32}}});
+
+        // A push descriptor update that writes: to a binding of a layout that
+        // has one, or a number past it; from an element of the one descriptor
+        // the binding has, or past the set's 2048 bytes; and into a set number
+        // whose set layout the pipeline layout leaves out.
+        const DeviceExtras pushDescriptor = deviceWith({VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME});
+        p.push_back(
+            {"push-descriptor-set-write-binding", pushDescriptor, encodePushDescriptorLayout,
+                [](Stream& s, const Call& call) {
+                    encodePushDescriptorWrite(s, call, PushWrite::binding, 0);
+                },
+                {{0, 1}, {1, 1}, {31, 1}, {farIndex, 1}, {topIndex, 1}, {0, 1}}});
+        p.push_back(
+            {"push-descriptor-set-write-element", pushDescriptor, encodePushDescriptorLayout,
+                [](Stream& s, const Call& call) {
+                    encodePushDescriptorWrite(s, call, PushWrite::element, 0);
+                },
+                {{0, 1}, {0, 128}, {0, 129}, {0, 1 << 16}, {127, 2}, {farIndex, 1}, {topIndex, 2},
+                    {0, 1}}});
+        p.push_back({"push-descriptor-set-write-to-an-empty-set-number", pushDescriptor,
+            [](Stream& s) {
+                encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+                    VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT);
+                encodePipelineLayoutOf(s, {setLayoutId, 0});
+            },
+            [](Stream& s, const Call& call) {
+                encodePushDescriptorWrite(s, call, PushWrite::binding, 1);
+            },
+            {{0, 1}, {0, 1}}});
+
+        // The layers of the rectangles a clear covers: one rectangle of many
+        // layers, and two that add up to a count that wraps to one.
+        p.push_back({"clear-attachments-layers", {}, {}, encodeClearLayers,
+            {{1, 0}, {3, 0}, {topIndex, 0}, {0x80000000, 0x80000001}, {1, 1},
+                {0x7fffffff, 0x7fffffff}, {1, 0}}});
+
+        // The queries of a pool: begun and ended, reset, written a timestamp, and
+        // copied to a buffer.
+        const auto occlusion = [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4); };
+        p.push_back({"query-begin-end", {}, occlusion, encodeBeginEndQuery, indexCalls(4)});
+        p.push_back({"query-reset", {}, occlusion, encodeResetQueries, rangeCalls(4)});
+        DeviceExtras synchronization = {};
+        synchronization.vulkan13Synchronization2 = true;
+        p.push_back({"query-write-timestamp", synchronization,
+            [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_TIMESTAMP, 4); },
+            encodeWriteTimestamp, indexCalls(4)});
+        // A pool of one query has one sample for the stages of a rendering to
+        // share; a second stage waits for the end of the pass.
+        p.push_back({"query-write-timestamp-at-two-stages", synchronization,
+            [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_TIMESTAMP, 1); },
+            encodeWriteStageTimestamps, {{0, 0}, {0, 0}}});
+        p.push_back({"query-copy-results", {},
+            [](Stream& s) {
+                encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4);
+                encodeUnboundBuffer(s);
+            },
+            encodeCopyQueryResults, rangeCalls(4)});
+
+        // The render pass of a subpass that has no attachment: the sample
+        // locations of an attachment it does not have, a next subpass past its
+        // only one, and the next and the end of one that was not begun.
+        p.push_back(
+            {"render-pass-sample-locations", deviceWith({VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME}),
+                encodeEmptyRenderPass, encodeBeginRenderPassSampleLocations,
+                {{0, 0}, {0, 1}, {7, 1}, {8, 1}, {farIndex, 1}, {topIndex, 1}, {0, 0}}});
+        p.push_back({"render-pass-next-subpass", {}, encodeEmptyRenderPass, encodeNextSubpasses,
+            {{0, 0}, {0, 1}, {0, 8}, {0, 0}}});
+        p.push_back({"render-pass-subpasses-outside-a-render-pass", {}, {},
+            encodeSubpassesOutsideRenderPass, {{0, 0}, {0, 0}}});
+
+        // A buffer that is the null handle, which no command allows. The driver
+        // leaves the command out and fails the command buffer.
+        const auto nullBuffer = [&p](const char* name, std::function<void(Stream&)> command) {
+            p.push_back({name, {}, {}, [command](Stream& s, const Call&) { command(s); },
+                {{0, 0}, {0, 0}}, VK_ERROR_VALIDATION_FAILED_EXT});
+        };
+        nullBuffer("null-buffer-draw-indirect",
+            [](Stream& s) { encodeNullDrawIndirect(s, cmdDrawIndirect); });
+        nullBuffer("null-buffer-draw-indexed-indirect",
+            [](Stream& s) { encodeNullDrawIndirect(s, cmdDrawIndexedIndirect); });
+        nullBuffer("null-buffers-draw-indirect-count", encodeNullDrawIndirectCount);
+        nullBuffer("null-buffer-dispatch-indirect", encodeNullDispatchIndirect);
+        nullBuffer("null-buffer-fill", encodeNullFillBuffer);
+        nullBuffer("null-buffer-update", encodeNullUpdateBuffer);
+        nullBuffer("null-buffers-copy", encodeNullCopyBuffer);
+        p.push_back({"null-buffer-copy-query-results", {},
+            [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4); },
+            [](Stream& s, const Call&) {
+                s.command(cmdCopyQueryPoolResults);
+                s.u64(cmdBufId);
+                s.u64(queryPoolId);
+                s.u32(0);
+                s.u32(1);
+                s.u64(0);
+                s.u64(0);
+                s.u64(8);
+                s.u32(VK_QUERY_RESULT_64_BIT);
+            },
+            {{0, 0}, {0, 0}}, VK_ERROR_VALIDATION_FAILED_EXT});
         p.push_back({"push-constants", {}, encodeEmptyPipelineLayout, encodePushConstants,
             {{0, 16}, {248, 16}, {256, 4}, {farIndex, 16}, {topIndex, 16}, {0, 1 << 20}, {0, 16}}});
         return p;
@@ -644,12 +1215,20 @@ const std::vector<Plan>& plans() {
     return all;
 }
 
+// The instance and the device a row, and the second context of a row, bring up.
+void encodeDevice(Stream& s, const DeviceExtras& device) {
+    encodeInstanceAndDevice(s, VK_API_VERSION_1_3, instanceId, physDevId, deviceId, device);
+}
+
+// The id of the context a row checks after its calls; the row's own is 1.
+constexpr std::uint32_t freshContextId = 2;
+
 // A row: the plan's device, a recording command buffer, the objects, the calls,
 // and a command buffer that ends.
 Row rowOf(const Plan& plan) {
     const DeviceExtras device = plan.device;
     return {plan.name,
-        [plan](Session& session) {
+        [plan, device](Session& session) {
             recordCommandBuffer(session);
             if (plan.objects) {
                 Stream objects;
@@ -667,13 +1246,21 @@ Row rowOf(const Plan& plan) {
             Stream end;
             end.command(endCommandBuffer, true);
             end.u64(cmdBufId);
-            requireAnswered(session.ask(end), endCommandBuffer, VK_SUCCESS,
-                "the command buffer did not end after the calls");
+            requireAnswered(session.ask(end), endCommandBuffer, plan.end,
+                "the command buffer did not end as the row expects after the calls");
+
+            // A context of its own, on a device of its own, is served as
+            // before: what the first context sent reached nothing it shares.
+            Session fresh(
+                freshContextId, [device](Stream& s) { encodeDevice(s, device); },
+                replyResourceId + 1);
+            Stream buffer;
+            encodeUnboundBuffer(buffer, true);
+            const std::string lost =
+                std::string(plan.name) + ": a second context was not served after the calls";
+            requireAnswered(fresh.ask(buffer), createBuffer, VK_SUCCESS, lost.c_str());
         },
-        false,
-        [device](Stream& s) {
-            encodeInstanceAndDevice(s, VK_API_VERSION_1_3, instanceId, physDevId, deviceId, device);
-        }};
+        false, [device](Stream& s) { encodeDevice(s, device); }};
 }
 
 const std::vector<Row>& rows() {
