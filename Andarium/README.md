@@ -685,7 +685,10 @@ show the end screen and require reopening the app.
   check and names the host's bundle identifier. AOT
   (`UmlArm64Aot.framework`) is always active when embedded (`ANDARIUM_AOT=0`
   disables for harnesses), with per-start choices and whether the process is
-  hosted recorded in `start.txt` for bug reports.
+  hosted recorded in `start.txt` for bug reports. An uncaught exception adds
+  its name and reason to that record (`UncaughtExceptionNote`), which the
+  crash report's "abort() called" does not say; the bug report copies the
+  record with the container's paths removed.
 - **Motion.** Foreground on-demand accelerometer and gyroscope (plus
   magnetometer with the `compass` host feature; none on Mac/Simulator) over
   vsock 5556 using one process-lifetime `CMMotionManager` (never released

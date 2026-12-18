@@ -295,3 +295,15 @@ uml_add_tooling_test(
     LABELS andarium;gpu
     TIMEOUT 120
 )
+
+# A guest's start installs the uncaught-exception handler for the start record
+# it has just written, so that a crash's name and reason reach the bug report
+# (the recording is AndariumCore's `UncaughtExceptionRecordTests`).
+uml_add_tooling_test(
+    NAME andarium-uncaught-exception-note
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_uncaught_exception_note.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 60
+)
