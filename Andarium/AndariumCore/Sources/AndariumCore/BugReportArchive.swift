@@ -234,7 +234,12 @@ public enum BugReportAttachments {
         ] {
             if let record = StartRecord.read(at: diagnostics.appendingPathComponent(file)) {
                 let matched = session.map(record.belongs(to:)) ?? false
-                entries.append(.init(name: name + (matched ? ".txt" : "-unmatched.txt"), data: Data(record.text.utf8)))
+                // An uncaught exception's reason may quote a path of the
+                // container, as the session record's lines may.
+                entries.append(
+                    .init(
+                        name: name + (matched ? ".txt" : "-unmatched.txt"),
+                        data: Data(DiagnosticRedaction.redact(record.text, containers: containers).utf8)))
             }
         }
         if let report = stalls(previous: previous, current: latest) {

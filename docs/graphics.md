@@ -306,6 +306,18 @@ Run-time guarantees of the patched host KosmicKrisp driver
 - A render pass's direct primitive restart draws are unrolled ahead of its
   encoder rather than between draws; where the command buffer may already have
   written what they read, only a long pass is split for it.
+- A shader that declares a float32 denormal mode gets it, in arithmetic,
+  derivatives, float atomic adds, `frexp`, `ldexp`, `FaceForward`, shadow
+  lookups and group min, max and scans: `DenormPreserve` runs in exact integer
+  arithmetic (the hardware result where operands and result are ordinary) and
+  `DenormFlushToZero` flushes what the GPU passes through. Shaders that declare
+  none compile to the same Metal source as before. Only float32 modes are
+  advertised (`denormBehaviorIndependence` is 32-bit only). One corner differs
+  from IEEE: a flush result that rounds up from the subnormal range to the
+  smallest normal number comes out zero. A preserved `pow`, `exp2` or `log2` is
+  accurate to Vulkan's bounds for them, not exact, and `pow` of a NaN
+  exponent or a NaN with a zero exponent is the library's, which Vulkan leaves
+  undefined.
 
 ### Apple8 (A15) device behaviour
 
