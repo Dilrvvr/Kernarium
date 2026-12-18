@@ -71,6 +71,7 @@ struct DrawCapabilities {
     bool pipeline_statistics;
     bool multiview_geometry_shader;
     VkPhysicalDeviceMaintenance10PropertiesKHR maintenance10;
+    VkSampleCountFlags sample_counts;
 };
 
 struct DrawExtensions {
@@ -152,6 +153,11 @@ struct DrawConfig {
     uint32_t repeat_count = 1;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     std::span<const VkSampleLocationEXT> sample_locations;
+    // Sample locations that the dynamic command gives before the draw, whatever
+    // their number and grid (the pipeline enables them with `samples` of one
+    // pixel); the command is sent as it is, to put the driver's use of it to the test.
+    std::span<const VkSampleLocationEXT> dynamic_sample_locations;
+    VkExtent2D dynamic_sample_grid{1, 1};
     uint16_t stipple_pattern = 0x00ff;
     uint32_t stipple_factor = 1;
     std::span<const uint32_t> indices;

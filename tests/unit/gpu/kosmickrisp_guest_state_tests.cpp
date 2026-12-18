@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -67,6 +68,30 @@ void vertex_input_binding(DrawContext& context) {
         "unexpected framebuffer size");
 }
 
+/* Sample locations of a grid with 0x10000 columns for a pixel of eight
+ * samples: the driver keeps the eight it has room for, and the draw ends. A
+ * device without eight samples has nothing to put to the test. */
+void sample_locations_grid(DrawContext& context) {
+    if (!(context.capabilities().sample_counts & VK_SAMPLE_COUNT_8_BIT)) {
+        std::printf("guest state: eight samples unsupported, nothing to run\n");
+        return;
+    }
+    constexpr uint32_t columns = 0x10000;
+    const std::vector<VkSampleLocationEXT> locations(
+        size_t(columns) * uint32_t(VK_SAMPLE_COUNT_8_BIT), VkSampleLocationEXT{0.5f, 0.5f});
+    DrawConfig config;
+    config.vertex_shader = pp_vertex_split;
+    config.fragment_shader = pp_fragment;
+    config.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    config.vertex_count = 3;
+    config.samples = VK_SAMPLE_COUNT_8_BIT;
+    config.dynamic_sample_locations = locations;
+    config.dynamic_sample_grid = {columns, 1};
+    const DrawResult result = context.draw(config);
+    require(result.pixels.size() == static_cast<size_t>(config.width) * config.height,
+        "unexpected framebuffer size");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -81,6 +106,7 @@ int main(int argc, char** argv) {
         } cases[] = {
             {"viewport-and-scissor-counts", false, viewport_and_scissor_counts},
             {"vertex-input-binding", true, vertex_input_binding},
+            {"sample-locations-grid", false, sample_locations_grid},
         };
         for (const auto& entry : cases) {
             current = entry.name;

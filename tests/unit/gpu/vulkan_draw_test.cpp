@@ -183,7 +183,8 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
                         bool(api.provoking.transformFeedbackPreservesProvokingVertex),
                         bool(api.features.features.pipelineStatisticsQuery),
                         bool(api.vulkan11.multiviewGeometryShader),
-                        maintenance10_properties};
+                        maintenance10_properties,
+                        identity.properties.limits.framebufferColorSampleCounts};
     if (!pipeline_statistics)
         api.features.features.pipelineStatisticsQuery = VK_FALSE;
     require(!conditional_rendering || api.conditional.conditionalRendering,
@@ -1469,6 +1470,19 @@ DrawResult DrawContext::draw(const DrawConfig &config,
         locations.sampleLocationsInfo.pSampleLocations = config.sample_locations.data();
         multisample.pNext = &locations;
     }
+    std::vector<VkSampleLocationEXT> pipeline_locations;
+    if (!config.dynamic_sample_locations.empty()) {
+        require(config.sample_locations.empty(),
+                "static and dynamic sample locations are exclusive");
+        pipeline_locations.assign(uint32_t(config.samples), VkSampleLocationEXT{0.5f, 0.5f});
+        locations.sampleLocationsEnable = VK_TRUE;
+        locations.sampleLocationsInfo = structure<VkSampleLocationsInfoEXT>(VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
+        locations.sampleLocationsInfo.sampleLocationsPerPixel = config.samples;
+        locations.sampleLocationsInfo.sampleLocationGridSize = {1, 1};
+        locations.sampleLocationsInfo.sampleLocationsCount = pipeline_locations.size();
+        locations.sampleLocationsInfo.pSampleLocations = pipeline_locations.data();
+        multisample.pNext = &locations;
+    }
     VkPipelineColorBlendAttachmentState attachment{};
     attachment.colorWriteMask = 0xf;
     VkPipelineColorBlendStateCreateInfo blend = structure<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
@@ -1516,6 +1530,8 @@ DrawResult DrawContext::draw(const DrawConfig &config,
     if (dynamic_input)
         dynamic_states = {VK_DYNAMIC_STATE_VERTEX_INPUT_EXT, VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT,
             VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT, VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    if (!config.dynamic_sample_locations.empty())
+        dynamic_states.push_back(VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT);
     if (config.dynamic_raster) {
         const VkDynamicState raster_states[] = {VK_DYNAMIC_STATE_POLYGON_MODE_EXT,
             VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT, VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT,
@@ -1868,6 +1884,14 @@ DrawResult DrawContext::draw(const DrawConfig &config,
         set_raster(live_raster);
     if (timestamp)
         VK_CALL(CmdWriteTimestamp, drawing, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamp, 0);
+    if (!config.dynamic_sample_locations.empty()) {
+        VkSampleLocationsInfoEXT locations_info = structure<VkSampleLocationsInfoEXT>(VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
+        locations_info.sampleLocationsPerPixel = config.samples;
+        locations_info.sampleLocationGridSize = config.dynamic_sample_grid;
+        locations_info.sampleLocationsCount = config.dynamic_sample_locations.size();
+        locations_info.pSampleLocations = config.dynamic_sample_locations.data();
+        VK_CALL(CmdSetSampleLocationsEXT, drawing, &locations_info);
+    }
     const auto record_start = std::chrono::steady_clock::now();
     if (dynamic_input) {
         const uint32_t band_height = config.height / config.vertex_input_draws.size();
