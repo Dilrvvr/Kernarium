@@ -152,6 +152,11 @@ context lost when it has none, and a mesh draw of a device that did not enable
 did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
 runtime forwards such a command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
+The driver uses only the part of a first, a count or an index that lies inside
+the fixed-size array of command buffer state it names (transform feedback
+buffers and counters, per-attachment blend state, viewports, scissors, vertex
+bindings, colour attachments, descriptor sets, push constants) and ignores the
+rest, because the host builds compile its assertions out.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).

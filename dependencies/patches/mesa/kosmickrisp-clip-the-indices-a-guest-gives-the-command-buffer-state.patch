@@ -1,0 +1,477 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 04:09:00 +0900
+Subject: [PATCH] kosmickrisp: clip the indices a guest gives the command
+ buffer state
+
+A guest chooses the first binding, the count and the index of the
+commands that fill the arrays in a command buffer's state, and the Venus
+renderer passes them to the driver as they were sent. The arrays have a
+fixed size (four transform feedback buffers, eight colour attachments,
+sixteen viewports, thirty-two vertex bindings and descriptor sets, 256
+bytes of push constants). What the runtime checked was an assertion,
+which a release build leaves out, so an index of four or more wrote
+past an array in the host's memory.
+
+vk_clipped_count() counts the elements of [first, first + count) that
+lie inside an array, in a way a sum near the top of 32 bits cannot
+defeat. Every first and count that reaches such an array uses it: the
+transform feedback buffers bound and the counters that begin and end
+it, the blend state of each attachment, the viewports, scissors,
+discard rectangles and sample locations, the vertex buffers and their
+strides, the descriptor sets bound and the push constants. An index
+that lies outside its array is ignored, and so is the part of a range
+that does: the stream of an indexed query, a vertex binding or
+location, a colour attachment to clear or to begin a rendering with,
+and the set of a push descriptor update. A counter buffer that is the
+null handle no longer faults the runtime.
+
+A call whose range lies inside the arrays does what it did before.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c | 28 ++++++++++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c   | 30 ++++++++---
+ src/kosmickrisp/vulkan/kk_query_pool.c |  8 +--
+ src/vulkan/runtime/vk_command_buffer.c |  2 +-
+ src/vulkan/runtime/vk_graphics_state.c | 69 +++++++++++++++++++-------
+ src/vulkan/runtime/vk_limits.h         | 17 +++++++
+ src/vulkan/runtime/vk_meta_clear.c     |  7 ++-
+ 7 files changed, 129 insertions(+), 32 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 723da62a701d5773d8853f5eb64c6797a9ab2545..8ee127c8049b66f4dfd247c300bcbd7fc704fdc5 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -1133,6 +1133,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+ {
+    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
+ 
++   /* The first set and the count come from the application; the sets that lie
++    * outside the sets of the state are left out. */
++   if (info->firstSet >= KK_MAX_SETS)
++      return;
++   const uint32_t set_count = vk_clipped_count(KK_MAX_SETS, info->firstSet,
++                                               info->descriptorSetCount);
++
+    /* From the Vulkan 1.3.275 spec:
+     *
+     *    "When binding a descriptor set (see Descriptor Set Binding) to
+@@ -1151,7 +1158,7 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+       pipeline_layout->dynamic_descriptor_offset[info->firstSet];
+ 
+    uint32_t next_dyn_offset = 0;
+-   for (uint32_t i = 0; i < info->descriptorSetCount; ++i) {
++   for (uint32_t i = 0; i < set_count; ++i) {
+       unsigned s = i + info->firstSet;
+       VK_FROM_HANDLE(kk_descriptor_set, set, info->pDescriptorSets[i]);
+ 
+@@ -1244,6 +1251,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
+ {
+    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
+ 
++   /* A set the state has no slot for, or the layout does not have, is left
++    * out. */
++   if (info->set >= KK_MAX_SETS || !pipeline_layout->set_layouts[info->set])
++      return;
++
+    struct kk_descriptor_set_layout *set_layout =
+       vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[info->set]);
+ 
+@@ -1279,7 +1291,13 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
+                   struct kk_descriptor_state *desc,
+                   const VkPushConstantsInfoKHR *info)
+ {
+-   memcpy(desc->root.push + info->offset, info->pValues, info->size);
++   /* The range of the constants comes from the application; the part of it
++    * that lies outside the push constants of the state is left out. */
++   if (info->offset >= KK_MAX_PUSH_SIZE)
++      return;
++   const uint32_t size = MIN2(info->size, KK_MAX_PUSH_SIZE - info->offset);
++
++   memcpy(desc->root.push + info->offset, info->pValues, size);
+    desc->root_dirty = true;
+ }
+ 
+@@ -1531,6 +1549,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
+    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout,
+                   pPushDescriptorSetWithTemplateInfo->layout);
+ 
++   /* A set the state has no slot for, or the layout does not have, is left
++    * out. */
++   if (pPushDescriptorSetWithTemplateInfo->set >= KK_MAX_SETS ||
++       !pipeline_layout->set_layouts[pPushDescriptorSetWithTemplateInfo->set])
++      return;
++
+    struct kk_descriptor_state *desc =
+       kk_get_descriptors_state(cmd, template->bind_point);
+    struct kk_descriptor_set_layout *set_layout = vk_to_kk_descriptor_set_layout(
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index fb1fa94744c617dcc264eb0bc5e1abd63405150d..1c23692d554d43057ecc3bfb3396eb1cadb4396c 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -426,7 +426,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    render->view_mask = pRenderingInfo->viewMask;
+    render->layer_count = pRenderingInfo->layerCount;
+    render->samples = 0;
+-   render->color_att_count = pRenderingInfo->colorAttachmentCount;
++   /* The count comes from the application; the state holds no more colour
++    * attachments than a device has. */
++   const uint32_t color_att_count =
++      MIN2(pRenderingInfo->colorAttachmentCount, KK_MAX_RTS);
++   render->color_att_count = color_att_count;
+ 
+    const uint32_t layer_count = render->view_mask
+                                    ? util_last_bit(render->view_mask)
+@@ -470,7 +474,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ 
+    const VkRenderingAttachmentLocationInfoKHR ral_info = {
+       .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR,
+-      .colorAttachmentCount = pRenderingInfo->colorAttachmentCount,
++      .colorAttachmentCount = color_att_count,
+    };
+    vk_cmd_set_rendering_attachment_locations(&cmd->vk, &ral_info);
+ 
+@@ -590,7 +594,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ 
+    uint32_t clear_count = 0;
+    VkClearAttachment clear_att[KK_MAX_RTS + 1];
+-   for (uint32_t i = 0; i < pRenderingInfo->colorAttachmentCount; i++) {
++   for (uint32_t i = 0; i < color_att_count; i++) {
+       const VkRenderingAttachmentInfo *att_info =
+          &pRenderingInfo->pColorAttachments[i];
+       if (att_info->imageView == VK_NULL_HANDLE ||
+@@ -848,6 +852,10 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
+    vk_cmd_set_vertex_binding_strides2(&cmd->vk, firstBinding, bindingCount,
+                                       pBindingInfos);
+ 
++   /* The bindings that lie outside the vertex buffers of the state are left
++    * out. */
++   bindingCount = vk_clipped_count(ARRAY_SIZE(cmd->state.gfx.vb.addr_range),
++                                   firstBinding, bindingCount);
+    for (uint32_t i = 0; i < bindingCount; i++) {
+       const VkStridedDeviceAddressRangeKHR range =
+          pBindingInfos[i].addressRange;
+@@ -1013,9 +1021,12 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+          struct vk_sample_locations_state *sample_locations =
+             dyn->ms.sample_locations;
+ 
+-         uint32_t count = sample_locations->per_pixel *
+-                          sample_locations->grid_size.width *
+-                          sample_locations->grid_size.height;
++         /* The pixel's samples and the grid come from the application, and
++          * the state holds KK_MAX_SAMPLES locations. */
++         uint32_t count = MIN2(sample_locations->per_pixel *
++                                  sample_locations->grid_size.width *
++                                  sample_locations->grid_size.height,
++                               KK_MAX_SAMPLES);
+          needs_update |= render->sample_locations_count != count;
+          needs_update |= memcmp(render->sample_locations,
+                                 dyn->ms.sample_locations->locations,
+@@ -4939,6 +4950,9 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+    struct kk_graphics_state *gfx = &cmd->state.gfx;
+ 
++   /* The bindings that lie outside the buffers of the state are left out. */
++   bindingCount = vk_clipped_count(ARRAY_SIZE(gfx->xfb.buffers), firstBinding,
++                                   bindingCount);
+    for (uint32_t i = 0; i < bindingCount; ++i) {
+       const VkDeviceAddressRangeKHR range = pBindingInfos[i].addressRange;
+       gfx->xfb.buffers[firstBinding + i] = (struct kk_addr_range){
+@@ -4959,6 +4973,10 @@ kk_begin_end_transform_feedback(
+    if (!offsets)
+       return;
+ 
++   /* The counters that lie outside the buffers of the state are left out. */
++   counterRangeCount = vk_clipped_count(POLY_MAX_SO_BUFFERS, firstCounterRange,
++                                        counterRangeCount);
++
+    struct libkk_xfb_counter_copy copy = {0};
+    uint32_t copies = 0;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index 9846034b8df016f027ff540cce19e8e165ac34a5..fb54c470e6e7eb453a20f2def24cf087bf59f904 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -689,9 +689,11 @@ kk_cmd_begin_end_query(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
+       break;
+    }
+    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+-      assert(index < ARRAY_SIZE(cmd->state.gfx.xfb.query));
+-      cmd->state.gfx.xfb.query[index] =
+-         end ? 0 : kk_query_report_addr(dev, pool, query);
++      /* A stream the state has no slot for is left out. */
++      if (index < ARRAY_SIZE(cmd->state.gfx.xfb.query)) {
++         cmd->state.gfx.xfb.query[index] =
++            end ? 0 : kk_query_report_addr(dev, pool, query);
++      }
+       break;
+    case VK_QUERY_TYPE_PIPELINE_STATISTICS:
+       assert(index == 0);
+diff --git a/src/vulkan/runtime/vk_command_buffer.c b/src/vulkan/runtime/vk_command_buffer.c
+index 78310761c2026382c0382422fa75fe15bc373d0d..e827249cb280e3ce0f4f217c2cf80ffb7efac3b2 100644
+--- a/src/vulkan/runtime/vk_command_buffer.c
++++ b/src/vulkan/runtime/vk_command_buffer.c
+@@ -678,7 +678,7 @@ vk_common_CmdDrawIndirectByteCountEXT(
+       &(VkBindTransformFeedbackBuffer2InfoEXT) {
+          .addressRange = vk_device_address_range(
+             buffer, counterBufferOffset, VK_WHOLE_SIZE),
+-         .addressFlags = buffer->address_flags,
++         .addressFlags = buffer ? buffer->address_flags : 0,
+       },
+       counterOffset,
+       vertexStride);
+diff --git a/src/vulkan/runtime/vk_graphics_state.c b/src/vulkan/runtime/vk_graphics_state.c
+index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..20b66e8573fa745aa4c505612ea10514393da046 100644
+--- a/src/vulkan/runtime/vk_graphics_state.c
++++ b/src/vulkan/runtime/vk_graphics_state.c
+@@ -2182,10 +2182,15 @@ vk_dynamic_graphics_state_fill(struct vk_dynamic_graphics_state *dyn,
+ #define SET_DYN_BOOL(dst, STATE, state, value) \
+    SET_DYN_VALUE(dst, STATE, state, (bool)value);
+ 
++/* The start and the count of a range come from an application, which a
++ * driver may not trust: the part of the range that lies outside the array is
++ * left out.
++ */
+ #define SET_DYN_ARRAY(dst, STATE, state, start, count, src) do {  \
+-   assert(start + count <= ARRAY_SIZE((dst)->state));             \
++   const uint32_t __count =                                       \
++      vk_clipped_count(ARRAY_SIZE((dst)->state), (start), (count)); \
+    STATIC_ASSERT(sizeof(*(dst)->state) == sizeof(*(src)));        \
+-   const size_t __state_size = sizeof(*(dst)->state) * (count);   \
++   const size_t __state_size = sizeof(*(dst)->state) * __count;   \
+    if (!BITSET_TEST((dst)->set, MESA_VK_DYNAMIC_##STATE) ||       \
+        memcmp((dst)->state + start, src, __state_size)) {         \
+       memcpy((dst)->state + start, src, __state_size);            \
+@@ -2450,7 +2455,10 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+       const VkVertexInputBindingDescription2EXT *desc =
+          &pVertexBindingDescriptions[i];
+ 
+-      assert(desc->binding < MESA_VK_MAX_VERTEX_BINDINGS);
++      /* A binding the state has no slot for is left out. */
++      if (desc->binding >= MESA_VK_MAX_VERTEX_BINDINGS)
++         continue;
++
+       assert(desc->stride <= MESA_VK_MAX_VERTEX_BINDING_STRIDE);
+       assert(desc->inputRate <= UINT8_MAX);
+ 
+@@ -2472,8 +2480,10 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+       const VkVertexInputAttributeDescription2EXT *desc =
+          &pVertexAttributeDescriptions[i];
+ 
+-      assert(desc->location < MESA_VK_MAX_VERTEX_ATTRIBUTES);
+-      assert(desc->binding < MESA_VK_MAX_VERTEX_BINDINGS);
++      if (desc->location >= MESA_VK_MAX_VERTEX_ATTRIBUTES ||
++          desc->binding >= MESA_VK_MAX_VERTEX_BINDINGS)
++         continue;
++
+       assert(bindings_valid & BITFIELD_BIT(desc->binding));
+ 
+       const uint32_t a = desc->location;
+@@ -2498,6 +2508,8 @@ vk_cmd_set_vertex_binding_strides(struct vk_command_buffer *cmd,
+ {
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   binding_count = vk_clipped_count(ARRAY_SIZE(dyn->vi_binding_strides),
++                                    first_binding, binding_count);
+    for (uint32_t i = 0; i < binding_count; i++) {
+       SET_DYN_VALUE(dyn, VI_BINDING_STRIDES,
+                     vi_binding_strides[first_binding + i], strides[i]);
+@@ -2512,6 +2524,8 @@ vk_cmd_set_vertex_binding_strides2(struct vk_command_buffer *cmd,
+ {
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   binding_count = vk_clipped_count(ARRAY_SIZE(dyn->vi_binding_strides),
++                                    first_binding, binding_count);
+    for (uint32_t i = 0; i < binding_count; i++) {
+       if (!bindings[i].setStride)
+          continue;
+@@ -2610,6 +2624,7 @@ vk_common_CmdSetViewportWithCount(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   viewportCount = MIN2(viewportCount, MESA_VK_MAX_VIEWPORTS);
+    SET_DYN_VALUE(dyn, VP_VIEWPORT_COUNT, vp.viewport_count, viewportCount);
+    SET_DYN_ARRAY(dyn, VP_VIEWPORTS, vp.viewports, 0, viewportCount, pViewports);
+ }
+@@ -2635,6 +2650,7 @@ vk_common_CmdSetScissorWithCount(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   scissorCount = MIN2(scissorCount, MESA_VK_MAX_SCISSORS);
+    SET_DYN_VALUE(dyn, VP_SCISSOR_COUNT, vp.scissor_count, scissorCount);
+    SET_DYN_ARRAY(dyn, VP_SCISSORS, vp.scissors, 0, scissorCount, pScissors);
+ }
+@@ -2659,6 +2675,8 @@ vk_common_CmdSetDiscardRectangleEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   discardRectangleCount =
++      MIN2(discardRectangleCount, MESA_VK_MAX_DISCARD_RECTANGLES);
+    SET_DYN_VALUE(dyn, DR_RECTANGLES, dr.rectangle_count, discardRectangleCount);
+    SET_DYN_ARRAY(dyn, DR_RECTANGLES, dr.rectangles, firstDiscardRectangle,
+                  discardRectangleCount, pDiscardRectangles);
+@@ -2947,9 +2965,6 @@ vk_common_CmdSetSampleLocationsEXT(VkCommandBuffer commandBuffer,
+           pSampleLocationsInfo->sampleLocationGridSize.width *
+           pSampleLocationsInfo->sampleLocationGridSize.height);
+ 
+-   assert(pSampleLocationsInfo->sampleLocationsCount <=
+-          MESA_VK_MAX_SAMPLE_LOCATIONS);
+-
+    SET_DYN_ARRAY(dyn, MS_SAMPLE_LOCATIONS,
+                  ms.sample_locations->locations,
+                  0, pSampleLocationsInfo->sampleLocationsCount,
+@@ -3153,7 +3168,7 @@ vk_common_CmdSetColorWriteEnableEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
+-   assert(attachmentCount <= MESA_VK_MAX_COLOR_ATTACHMENTS);
++   attachmentCount = MIN2(attachmentCount, MESA_VK_MAX_COLOR_ATTACHMENTS);
+ 
+    uint8_t color_write_enables = 0;
+    for (uint32_t a = 0; a < attachmentCount; a++) {
+@@ -3174,9 +3189,10 @@ vk_common_CmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   attachmentCount = vk_clipped_count(ARRAY_SIZE(dyn->cb.attachments),
++                                      firstAttachment, attachmentCount);
+    for (uint32_t i = 0; i < attachmentCount; i++) {
+       uint32_t a = firstAttachment + i;
+-      assert(a < ARRAY_SIZE(dyn->cb.attachments));
+ 
+       SET_DYN_BOOL(dyn, CB_BLEND_ENABLES,
+                    cb.attachments[a].blend_enable, pColorBlendEnables[i]);
+@@ -3192,9 +3208,10 @@ vk_common_CmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   attachmentCount = vk_clipped_count(ARRAY_SIZE(dyn->cb.attachments),
++                                      firstAttachment, attachmentCount);
+    for (uint32_t i = 0; i < attachmentCount; i++) {
+       uint32_t a = firstAttachment + i;
+-      assert(a < ARRAY_SIZE(dyn->cb.attachments));
+ 
+       SET_DYN_VALUE(dyn, CB_BLEND_EQUATIONS,
+                     cb.attachments[a].src_color_blend_factor,
+@@ -3231,9 +3248,10 @@ vk_common_CmdSetColorWriteMaskEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   attachmentCount = vk_clipped_count(ARRAY_SIZE(dyn->cb.attachments),
++                                      firstAttachment, attachmentCount);
+    for (uint32_t i = 0; i < attachmentCount; i++) {
+       uint32_t a = firstAttachment + i;
+-      assert(a < ARRAY_SIZE(dyn->cb.attachments));
+ 
+       SET_DYN_VALUE(dyn, CB_WRITE_MASKS,
+                     cb.attachments[a].write_mask, pColorWriteMasks[i]);
+@@ -3260,9 +3278,10 @@ vk_common_CmdSetColorBlendAdvancedEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   attachmentCount = vk_clipped_count(ARRAY_SIZE(dyn->cb.attachments),
++                                      firstAttachment, attachmentCount);
+    for (uint32_t i = 0; i < attachmentCount; i++) {
+       uint32_t a = firstAttachment + i;
+-      assert(a < ARRAY_SIZE(dyn->cb.attachments));
+ 
+       SET_DYN_VALUE(dyn, CB_BLEND_ADVANCED,
+                     cb.attachments[a].color_blend_op,
+@@ -3367,18 +3386,29 @@ vk_common_CmdSetDepthBias2EXT(
+    }
+ }
+ 
++/* The location an application gives a colour attachment is a slot of the
++ * attachment map or VK_ATTACHMENT_UNUSED, and a location past the last slot
++ * names no attachment.
++ */
++static uint8_t
++map_color_attachment_location(uint32_t location)
++{
++   return location < MESA_VK_MAX_COLOR_ATTACHMENTS ?
++          location : MESA_VK_ATTACHMENT_UNUSED;
++}
++
+ void
+ vk_cmd_set_rendering_attachment_locations(struct vk_command_buffer *cmd,
+                                           const VkRenderingAttachmentLocationInfoKHR *info)
+ {
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
+-   assert(info->colorAttachmentCount <= MESA_VK_MAX_COLOR_ATTACHMENTS);
+-   for (uint32_t i = 0; i < info->colorAttachmentCount; i++) {
++   const uint32_t count =
++      MIN2(info->colorAttachmentCount, MESA_VK_MAX_COLOR_ATTACHMENTS);
++   for (uint32_t i = 0; i < count; i++) {
+       const uint8_t val =
+          info->pColorAttachmentLocations == NULL ? i :
+-         info->pColorAttachmentLocations[i] == VK_ATTACHMENT_UNUSED ?
+-         MESA_VK_ATTACHMENT_UNUSED : info->pColorAttachmentLocations[i];
++         map_color_attachment_location(info->pColorAttachmentLocations[i]);
+       SET_DYN_VALUE(dyn, COLOR_ATTACHMENT_MAP, cal.color_map[i], val);
+    }
+ }
+@@ -3401,8 +3431,9 @@ vk_common_CmdSetRenderingInputAttachmentIndicesKHR(
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
+-   assert(pLocationInfo->colorAttachmentCount <= MESA_VK_MAX_COLOR_ATTACHMENTS);
+-   for (uint32_t i = 0; i < pLocationInfo->colorAttachmentCount; i++) {
++   const uint32_t count =
++      MIN2(pLocationInfo->colorAttachmentCount, MESA_VK_MAX_COLOR_ATTACHMENTS);
++   for (uint32_t i = 0; i < count; i++) {
+       uint8_t val;
+ 
+       if (!pLocationInfo->pColorAttachmentInputIndices) {
+diff --git a/src/vulkan/runtime/vk_limits.h b/src/vulkan/runtime/vk_limits.h
+index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..0c0a4e8cb8ac9c85d2f2350b8a88d4e6686f7fc5 100644
+--- a/src/vulkan/runtime/vk_limits.h
++++ b/src/vulkan/runtime/vk_limits.h
+@@ -24,6 +24,8 @@
+ #ifndef VK_LIMITS_H
+ #define VK_LIMITS_H
+ 
++#include <stdint.h>
++
+ /* Maximun number of shader stages in a single graphics pipeline */
+ #define MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES 5
+ 
+@@ -98,4 +100,19 @@
+ 
+ #define MESA_VK_MAX_CUSTOM_BORDER_COLOR ~0
+ 
++/* How many elements of [first, first + count) lie inside an array of `size`
++ * elements.  The first, the count and the indices of a command or a create
++ * info come from an application, and a driver whose application is a guest
++ * must not take them on trust: it uses the elements that are inside the array
++ * and leaves the others alone.  The subtraction cannot wrap, so a first near
++ * UINT32_MAX does not reach the array through a sum that did.
++ */
++static inline uint32_t
++vk_clipped_count(uint32_t size, uint32_t first, uint32_t count)
++{
++   if (first >= size)
++      return 0;
++   return count < size - first ? count : size - first;
++}
++
+ #endif /* VK_LIMITS_H */
+diff --git a/src/vulkan/runtime/vk_meta_clear.c b/src/vulkan/runtime/vk_meta_clear.c
+index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..12b0daaf0360c52678762f9a733175b68088a741 100644
+--- a/src/vulkan/runtime/vk_meta_clear.c
++++ b/src/vulkan/runtime/vk_meta_clear.c
+@@ -222,7 +222,12 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
+          if (a == VK_ATTACHMENT_UNUSED)
+             continue;
+ 
+-         assert(a < MESA_VK_MAX_COLOR_ATTACHMENTS);
++         /* The attachment comes from the application; one the rendering
++          * cannot have is left out.
++          */
++         if (a >= MESA_VK_MAX_COLOR_ATTACHMENTS)
++            continue;
++
+          if (render->color_attachment_formats[a] == VK_FORMAT_UNDEFINED)
+             continue;
+ 

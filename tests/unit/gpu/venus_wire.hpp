@@ -88,6 +88,22 @@ enum Cmd : std::uint32_t {
     cmdDrawMeshTasksIndirect2EXT = 368, cmdDrawMeshTasksIndirectCount2EXT = 369,
     createPipelineBinaries = 371, destroyPipelineBinary = 372, getPipelineKey = 373,
     getPipelineBinaryData = 374, releaseCapturedPipelineData = 375,
+    // The commands of a command buffer that carry an index, a first and a count,
+    // or an attachment or set number, which a guest chooses.
+    createDescriptorSetLayout = 72,
+    cmdSetViewport = 94, cmdSetScissor = 95, cmdBindDescriptorSets = 103,
+    cmdBindVertexBuffers = 105, cmdClearAttachments = 121, cmdPushConstants = 132,
+    cmdBindTransformFeedbackBuffersEXT = 181, cmdBeginTransformFeedbackEXT = 182,
+    cmdBeginQueryIndexedEXT = 184, cmdEndQueryIndexedEXT = 185,
+    cmdDrawIndirectByteCountEXT = 186, cmdBeginRendering = 213, cmdEndRendering = 214,
+    cmdSetViewportWithCount = 218, cmdSetScissorWithCount = 219,
+    cmdPushDescriptorSet = 249, cmdSetVertexInputEXT = 255,
+    cmdSetColorBlendEnableEXT = 264, cmdSetColorBlendEquationEXT = 265,
+    cmdSetColorWriteMaskEXT = 266, cmdSetColorBlendAdvancedEXT = 272,
+    cmdSetSampleLocationsEXT = 283, cmdSetRenderingAttachmentLocations = 287,
+    cmdSetRenderingInputAttachmentIndices = 288, cmdBindVertexBuffers3KHR = 351,
+    cmdBindTransformFeedbackBuffers2EXT = 364, cmdBeginTransformFeedback2EXT = 365,
+    cmdEndTransformFeedback2EXT = 366,
 };
 
 // A little-endian Venus wire encoder in the driver's layout.
