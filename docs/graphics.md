@@ -143,7 +143,11 @@ control-queue reply descriptors, declared Venus reply windows and bound
 transform-feedback ranges. Destroyed render-pass attachment views/images,
 unexposed entry points, null required handles, shaderless pipeline stages,
 failed asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
-context lost or fail safely before reaching the driver. Host image copies
+context lost or fail safely before reaching the driver. A physical-device query
+of an extension the guest was not offered answers an empty result, or marks the
+context lost when it has none, and a mesh draw of a device that did not enable
+`VK_EXT_mesh_shader` marks it lost, because the host runtime forwards such a
+command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
@@ -247,6 +251,18 @@ Run-time guarantees of the patched host KosmicKrisp driver
 - A render pass's direct primitive restart draws are unrolled ahead of its
   encoder rather than between draws; where the command buffer may already have
   written what they read, only a long pass is split for it.
+- A shader that declares a float32 denormal mode gets it, in arithmetic,
+  derivatives, float atomic adds, `frexp`, `ldexp`, `FaceForward`, shadow
+  lookups and group min, max and scans: `DenormPreserve` runs in exact integer
+  arithmetic (the hardware result where operands and result are ordinary) and
+  `DenormFlushToZero` flushes what the GPU passes through. Shaders that declare
+  none compile to the same Metal source as before. Only float32 modes are
+  advertised (`denormBehaviorIndependence` is 32-bit only). One corner differs
+  from IEEE: a flush result that rounds up from the subnormal range to the
+  smallest normal number comes out zero. A preserved `pow`, `exp2` or `log2` is
+  accurate to Vulkan's bounds for them, not exact, and `pow` of a NaN
+  exponent or a NaN with a zero exponent is the library's, which Vulkan leaves
+  undefined.
 
 ### Apple8 (A15) device behaviour
 
