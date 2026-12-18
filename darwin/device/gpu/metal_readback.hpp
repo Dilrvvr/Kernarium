@@ -6,6 +6,7 @@
 #include "frame_colour.hpp"
 #include "protocol.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -122,6 +123,10 @@ public:
      * release it. The request is not a guest frame. */
     void refresh(std::uint32_t generation) noexcept;
     void forget() noexcept;
+    /* Waits, for at most `limit`, until the system has scheduled the command
+     * buffer in flight (or it has finished): for a caller that must not give
+     * up the right to submit GPU work before then. */
+    void awaitScheduled(std::chrono::milliseconds limit) noexcept;
     /* Copy the damaged rectangle of the display's CPU image of the whole
      * guest mode, BGRA with rowBytes per row, into a host texture of that
      * mode, and return the texture as a scanout of the mode damaged by that

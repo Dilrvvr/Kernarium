@@ -1,0 +1,664 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 01:17:17 +0900
+Subject: [PATCH] egl: release imported host memory when the driver is done
+ with it
+
+A caller that hands Mesa memory it owns, as a pinned buffer or as an
+EGL_HOST_POINTER_MESA image, cannot tell from outside when every
+context and the device have stopped reading it: each context queues its
+own work and the device finishes it on its own time. A guess either
+frees the pages too soon or holds them for as long as the slowest
+context takes.
+
+Add EGL_MESA_host_memory_release. eglSetHostMemoryReleaserMESA names a
+function and a cookie for a buffer object of the current context or for
+a host pointer image, and the driver calls it once when it destroys the
+storage over the memory, after the last batch that used it has
+completed. Zink does that when it frees the buffer's memory, unless the
+device was lost, and llvmpipe when the last scene that reads the
+resource lets go of it. The setter holds the buffer's hash table while it
+looks the object up and a reference to the buffer while it names the
+releaser, and the device-lost flag is read and written atomically.
+---
+ docs/gallium/screen.rst                   |  4 ++
+ include/EGL/eglmesaext.h                  |  8 ++++
+ src/egl/drivers/dri2/egl_dri2.c           | 23 ++++++++++-
+ src/egl/generate/eglFunctionList.py       |  3 ++
+ src/egl/generate/egl_other.xml            |  9 ++++
+ src/egl/main/eglapi.c                     | 50 +++++++++++++++++++++++
+ src/egl/main/egldisplay.h                 |  1 +
+ src/egl/main/egldriver.h                  |  7 ++++
+ src/egl/main/eglentrypoint.h              |  1 +
+ src/gallium/drivers/llvmpipe/lp_texture.c | 28 +++++++++++++
+ src/gallium/drivers/llvmpipe/lp_texture.h |  3 ++
+ src/gallium/drivers/zink/zink_batch.c     |  4 +-
+ src/gallium/drivers/zink/zink_bo.c        |  8 ++++
+ src/gallium/drivers/zink/zink_context.c   |  4 +-
+ src/gallium/drivers/zink/zink_fence.c     |  4 +-
+ src/gallium/drivers/zink/zink_resource.c  | 23 +++++++++++
+ src/gallium/drivers/zink/zink_screen.c    |  4 +-
+ src/gallium/drivers/zink/zink_screen.h    |  2 +-
+ src/gallium/drivers/zink/zink_types.h     |  6 +++
+ src/gallium/frontends/dri/dri2.c          | 21 ++++++++++
+ src/gallium/frontends/dri/dri_util.h      | 10 +++++
+ src/gallium/include/pipe/p_screen.h       | 13 ++++++
+ src/mesa/state_tracker/st_context.h       |  4 ++
+ src/mesa/state_tracker/st_manager.c       | 33 +++++++++++++++
+ 24 files changed, 263 insertions(+), 10 deletions(-)
+
+diff --git a/docs/gallium/screen.rst b/docs/gallium/screen.rst
+index 96bb51f28a2f7be8e7fbf40435b4b8297ae1a785..9cdeb841d7dfb8c3eddb02dcdfea1aebc3c0cd5d 100644
+--- a/docs/gallium/screen.rst
++++ b/docs/gallium/screen.rst
+@@ -287,6 +287,10 @@ Capability about the features and limits of the driver/GPU.
+   existing user memory into the device address space for direct device access.
+   The create function is pipe_screen::resource_from_user_memory. The address
+   and size must be page-aligned.
++  A driver may also implement pipe_screen::set_user_memory_releaser: the
++  caller names a function that the driver calls once it has destroyed the
++  storage of such a resource, which is after the device and every context
++  stopped using the memory, so that the caller can free it.
+ * ``pipe_caps.resource_from_user_memory_compute_only``: Same as
+   ``pipe_caps.resource_from_user_memory`` but indicates it is only supported from
+   the compute engines.
+diff --git a/include/EGL/eglmesaext.h b/include/EGL/eglmesaext.h
+index e37276ffb92cb91e7648b597037a903f5b7390ec..29d7e64249f2ff34838e78789a19589c2ff189fc 100644
+--- a/include/EGL/eglmesaext.h
++++ b/include/EGL/eglmesaext.h
+@@ -58,6 +58,14 @@ typedef EGLBoolean (EGLAPIENTRYP PFNEGLTRIMCONTEXTMESAPROC) (void);
+ typedef EGLint (EGLAPIENTRYP PFNEGLRELEASECACHEDMEMORYMESAPROC) (void);
+ #endif /* EGL_MESA_context_trim */
+ 
++#ifndef EGL_MESA_host_memory_release
++#define EGL_MESA_host_memory_release 1
++/* Provisional value, as for EGL_MESA_image_host_pointer. */
++#define EGL_GL_BUFFER_OBJECT_MESA               0x3297
++typedef void (*EGLHOSTMEMORYRELEASEMESA) (void *cookie);
++typedef EGLBoolean (EGLAPIENTRYP PFNEGLSETHOSTMEMORYRELEASERMESAPROC) (EGLenum target, EGLClientBuffer object, EGLHOSTMEMORYRELEASEMESA release, void *cookie);
++#endif /* EGL_MESA_host_memory_release */
++
+ #ifndef EGL_MESA_drm_image_formats
+ #define EGL_MESA_drm_image_formats 1
+ #define EGL_DRM_BUFFER_FORMAT_ARGB2101010_MESA  0x3290
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index c961c124395ab07dc567b247b88ccde80c6e1326..c49920a0ba6d4bbc30bbd54215af3f5d88a142a1 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -740,8 +740,11 @@ dri2_setup_screen(_EGLDisplay *disp)
+    }
+ #endif
+    if (pscreen->caps.resource_from_user_memory &&
+-       !pscreen->caps.resource_from_user_memory_compute_only)
++       !pscreen->caps.resource_from_user_memory_compute_only) {
+       disp->Extensions.MESA_image_host_pointer = EGL_TRUE;
++      if (pscreen->set_user_memory_releaser)
++         disp->Extensions.MESA_host_memory_release = EGL_TRUE;
++   }
+ 
+    disp->Extensions.MESA_x11_native_visual_id = EGL_TRUE;
+    disp->Extensions.EXT_surface_compression = EGL_TRUE;
+@@ -1777,6 +1780,23 @@ dri2_release_cached_memory(void)
+    return released > INT32_MAX ? INT32_MAX : (EGLint)released;
+ }
+ 
++static EGLBoolean
++dri2_set_host_memory_releaser(_EGLDisplay *disp, _EGLContext *ctx,
++                              EGLenum target, void *object,
++                              void (*release)(void *), void *cookie)
++{
++   if (target == EGL_HOST_POINTER_MESA) {
++      struct dri2_egl_image *dri2_img = dri2_egl_image((_EGLImage *)object);
++
++      return dri_set_image_user_memory_releaser(dri2_img->dri_image, release,
++                                                cookie);
++   }
++
++   return dri_set_buffer_user_memory_releaser(
++      dri2_egl_context(ctx)->dri_context, (unsigned)(uintptr_t)object, release,
++      cookie);
++}
++
+ static EGLBoolean
+ dri2_wait_native(EGLint engine)
+ {
+@@ -3246,6 +3266,7 @@ const _EGLDriver _eglDriver = {
+    .DestroySurface = dri2_destroy_surface,
+    .WaitClient = dri2_wait_client,
+    .TrimContextMESA = dri2_trim_context,
++   .SetHostMemoryReleaserMESA = dri2_set_host_memory_releaser,
+    .ReleaseCachedMemoryMESA = dri2_release_cached_memory,
+    .WaitNative = dri2_wait_native,
+    .BindTexImage = dri2_bind_tex_image,
+diff --git a/src/egl/generate/eglFunctionList.py b/src/egl/generate/eglFunctionList.py
+index 26d40e837612e333a72ddbcc1fddfb18b451cec9..5b07c4269bfa23f24863f592d2966f7471667f9f 100644
+--- a/src/egl/generate/eglFunctionList.py
++++ b/src/egl/generate/eglFunctionList.py
+@@ -238,6 +238,9 @@ EGL_FUNCTIONS = (
+     _eglFunc("eglTrimContextMESA",                   "none"),
+     _eglFunc("eglReleaseCachedMemoryMESA",           "none"),
+ 
++    # EGL_MESA_host_memory_release
++    _eglFunc("eglSetHostMemoryReleaserMESA",         "none"),
++
+     # EGL_MESA_gl_interop
+     _eglFunc("eglGLInteropQueryDeviceInfoMESA",      "display"),
+     _eglFunc("eglGLInteropExportObjectMESA",         "display"),
+diff --git a/src/egl/generate/egl_other.xml b/src/egl/generate/egl_other.xml
+index 31d40c1f28c9535050fff90bdcd08873ba2b1cba..7949eb963b0841770cdaf51888e8d80dd8ea45b4 100644
+--- a/src/egl/generate/egl_other.xml
++++ b/src/egl/generate/egl_other.xml
+@@ -92,6 +92,15 @@
+             <proto><ptype>EGLint</ptype> <name>eglReleaseCachedMemoryMESA</name></proto>
+         </command>
+ 
++        <!-- EGL_MESA_host_memory_release -->
++        <command>
++            <proto>EGLBoolean <name>eglSetHostMemoryReleaserMESA</name></proto>
++            <param><ptype>EGLenum</ptype> <name>target</name></param>
++            <param><ptype>EGLClientBuffer</ptype> <name>object</name></param>
++            <param><ptype>EGLHOSTMEMORYRELEASEMESA</ptype> <name>release</name></param>
++            <param>void *<name>cookie</name></param>
++        </command>
++
+         <!-- EGL_MESA_gl_interop -->
+         <command>
+             <proto><ptype>EGLint</ptype> <name>eglGLInteropQueryDeviceInfoMESA</name></proto>
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index e7caae051a8351a59fc40b4bc311807da0df2730..c90a211de5009e5a1dc6d36c63a9140ff21abe7b 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -593,6 +593,7 @@ _eglCreateExtensionsString(_EGLDisplay *disp)
+       _eglAppendExtension(&exts, "EGL_MESA_configless_context");
+    _EGL_CHECK_EXTENSION(MESA_context_trim);
+    _EGL_CHECK_EXTENSION(MESA_gl_interop);
++   _EGL_CHECK_EXTENSION(MESA_host_memory_release);
+    _EGL_CHECK_EXTENSION(MESA_image_dma_buf_export);
+    _EGL_CHECK_EXTENSION(MESA_image_host_pointer);
+    _EGL_CHECK_EXTENSION(MESA_query_driver);
+@@ -1684,6 +1685,55 @@ eglReleaseCachedMemoryMESA(void)
+    RETURN_EGL_SUCCESS(NULL, _eglDriver.ReleaseCachedMemoryMESA());
+ }
+ 
++/**
++ * EGL_MESA_host_memory_release: have release(cookie) called once, when the
++ * driver has destroyed the storage that a buffer object of the context current
++ * to the calling thread (EGL_GL_BUFFER_OBJECT_MESA, object the buffer's name)
++ * or an EGL_HOST_POINTER_MESA image made over memory the caller owns, and
++ * nothing reads that memory any more.  The caller frees the memory there,
++ * from whichever thread that is.  Fails, keeping nothing, for anything else
++ * or when the object has a releaser.
++ */
++static EGLBoolean EGLAPIENTRY
++eglSetHostMemoryReleaserMESA(EGLenum target, EGLClientBuffer object,
++                             EGLHOSTMEMORYRELEASEMESA release, void *cookie)
++{
++   _EGLContext *ctx = _eglGetCurrentContext();
++   _EGLDisplay *disp;
++   void *driver_object = object;
++   EGLBoolean ret = EGL_FALSE;
++
++   _EGL_FUNC_START(NULL, EGL_OBJECT_CONTEXT_KHR, ctx);
++
++   if (!ctx || !release)
++      RETURN_EGL_ERROR(NULL, EGL_BAD_PARAMETER, EGL_FALSE);
++
++   disp = _eglLockDisplay(ctx->Resource.Display);
++
++   /* a valid current context implies an initialized current display */
++   assert(disp->Initialized);
++
++   if (!disp->Extensions.MESA_host_memory_release ||
++       !disp->Driver->SetHostMemoryReleaserMESA)
++      RETURN_EGL_ERROR(disp, EGL_BAD_ACCESS, EGL_FALSE);
++
++   if (target == EGL_HOST_POINTER_MESA) {
++      driver_object = _eglLookupImage((EGLImage)object, disp);
++      if (!driver_object)
++         RETURN_EGL_ERROR(disp, EGL_BAD_PARAMETER, EGL_FALSE);
++   } else if (target != EGL_GL_BUFFER_OBJECT_MESA) {
++      RETURN_EGL_ERROR(disp, EGL_BAD_PARAMETER, EGL_FALSE);
++   }
++
++   egl_relax (disp, &ctx->Resource) {
++      ret = disp->Driver->SetHostMemoryReleaserMESA(disp, ctx, target,
++                                                    driver_object, release,
++                                                    cookie);
++   }
++
++   RETURN_EGL_EVAL(disp, ret);
++}
++
+ PUBLIC EGLBoolean EGLAPIENTRY
+ eglWaitGL(void)
+ {
+diff --git a/src/egl/main/egldisplay.h b/src/egl/main/egldisplay.h
+index db39d2fc9f31039acf912d2a93b6fd2635d10afb..f8ce4382a4d3857641ac30becef2699b8a2c6fc6 100644
+--- a/src/egl/main/egldisplay.h
++++ b/src/egl/main/egldisplay.h
+@@ -146,6 +146,7 @@ struct _egl_extensions {
+ 
+    EGLBoolean MESA_context_trim;
+    EGLBoolean MESA_gl_interop;
++   EGLBoolean MESA_host_memory_release;
+    EGLBoolean MESA_image_dma_buf_export;
+    EGLBoolean MESA_image_host_pointer;
+    EGLBoolean MESA_query_driver;
+diff --git a/src/egl/main/egldriver.h b/src/egl/main/egldriver.h
+index 534fdad5c74347b9178dc803327e932ead6ce9a0..82ce9b714784f1caee16beb58dfd529b78a5a7a7 100644
+--- a/src/egl/main/egldriver.h
++++ b/src/egl/main/egldriver.h
+@@ -212,6 +212,13 @@ struct _egl_driver {
+    EGLBoolean (*TrimContextMESA)(_EGLDisplay *disp, _EGLContext *ctx);
+    EGLint (*ReleaseCachedMemoryMESA)(void);
+ 
++   /* for EGL_MESA_host_memory_release: object is a GL buffer name, or the
++    * _EGLImage of an EGL_HOST_POINTER_MESA image */
++   EGLBoolean (*SetHostMemoryReleaserMESA)(_EGLDisplay *disp, _EGLContext *ctx,
++                                           EGLenum target, void *object,
++                                           void (*release)(void *),
++                                           void *cookie);
++
+    /* for OpenGL-OpenCL interop; see include/GL/mesa_glinterop.h */
+    int (*GLInteropQueryDeviceInfo)(_EGLDisplay *disp, _EGLContext *ctx,
+                                    struct mesa_glinterop_device_info *out);
+diff --git a/src/egl/main/eglentrypoint.h b/src/egl/main/eglentrypoint.h
+index fa1bc62774b6ec30336639075e3bd20e48291017..970de3f50c6259eaf1ba1af956317afaa6c26cd3 100644
+--- a/src/egl/main/eglentrypoint.h
++++ b/src/egl/main/eglentrypoint.h
+@@ -82,6 +82,7 @@ EGL_ENTRYPOINT(eglReleaseTexImage)
+ EGL_ENTRYPOINT(eglReleaseThread)
+ EGL_ENTRYPOINT(eglSetBlobCacheFuncsANDROID)
+ EGL_ENTRYPOINT(eglSetDamageRegionKHR)
++EGL_ENTRYPOINT(eglSetHostMemoryReleaserMESA)
+ EGL_ENTRYPOINT(eglSignalSyncKHR)
+ EGL_ENTRYPOINT(eglSurfaceAttrib)
+ EGL_ENTRYPOINT(eglSwapBuffers)
+diff --git a/src/gallium/drivers/llvmpipe/lp_texture.c b/src/gallium/drivers/llvmpipe/lp_texture.c
+index c8707c0ada77fbeb7e1ede17c711be6902808d0e..b0839f3db078e83da0b835e1561e895296765fe4 100644
+--- a/src/gallium/drivers/llvmpipe/lp_texture.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture.c
+@@ -631,6 +631,10 @@ llvmpipe_resource_destroy(struct pipe_screen *pscreen,
+    simple_mtx_unlock(&resource_list_mutex);
+ #endif
+ 
++   /* The last scene that read the memory has finished with it. */
++   if (lpr->user_ptr_release)
++      lpr->user_ptr_release(lpr->user_ptr_cookie);
++
+    FREE(lpr);
+ }
+ 
+@@ -930,6 +934,29 @@ fail:
+    return NULL;
+ }
+ 
++static bool
++llvmpipe_set_user_memory_releaser(struct pipe_screen *_screen,
++                                  struct pipe_resource *resource,
++                                  void (*release)(void *cookie),
++                                  void *cookie)
++{
++   struct llvmpipe_resource *lpr = llvmpipe_resource(resource);
++   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
++   bool set = false;
++
++   if (!release || !lpr->user_ptr)
++      return false;
++
++   simple_mtx_lock(&lock);
++   if (!lpr->user_ptr_release) {
++      lpr->user_ptr_cookie = cookie;
++      lpr->user_ptr_release = release;
++      set = true;
++   }
++   simple_mtx_unlock(&lock);
++   return set;
++}
++
+ 
+ void *
+ llvmpipe_transfer_map_ms(struct pipe_context *pipe,
+@@ -1910,6 +1937,7 @@ llvmpipe_init_screen_resource_funcs(struct pipe_screen *screen)
+ 
+    screen->resource_get_param = llvmpipe_resource_get_param;
+    screen->resource_from_user_memory = llvmpipe_resource_from_user_memory;
++   screen->set_user_memory_releaser = llvmpipe_set_user_memory_releaser;
+    screen->allocate_memory = llvmpipe_allocate_memory;
+    screen->free_memory = llvmpipe_free_memory;
+ #ifdef PIPE_MEMORY_FD
+diff --git a/src/gallium/drivers/llvmpipe/lp_texture.h b/src/gallium/drivers/llvmpipe/lp_texture.h
+index ec8ce27d24f7e7091401b83b574f1c5ffcf1adb3..931f750304e0b11db0257f1cae2683a625bdf1f3 100644
+--- a/src/gallium/drivers/llvmpipe/lp_texture.h
++++ b/src/gallium/drivers/llvmpipe/lp_texture.h
+@@ -103,6 +103,9 @@ struct llvmpipe_resource
+    void *data;
+ 
+    bool user_ptr;  /** Is this a user-space buffer? */
++   /** Called with its cookie once the user memory is no longer read. */
++   void (*user_ptr_release)(void *cookie);
++   void *user_ptr_cookie;
+    unsigned timestamp;
+ 
+    unsigned id;  /**< temporary, for debugging */
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index e739abecd8660dd46bafa5d3d5cf27c335e64e99..15b6927d56b0da3a1d4dd080d185f5ad5b032be5 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -714,7 +714,7 @@ post_submit(struct zink_batch_state *bs, struct zink_screen *screen)
+       else if (screen->abort_on_hang && !p_atomic_read_relaxed(&screen->robust_ctx_count))
+          /* if nothing can save us, abort */
+          abort();
+-      screen->device_lost = true;
++      p_atomic_set(&screen->device_lost, true);
+    } else if (bs->ctx->batch_states_count > 5000) {
+       /* throttle in case something crazy is happening */
+       zink_screen_timeline_wait(screen, bs->fence.batch_id - 2500, OS_TIMEOUT_INFINITE);
+@@ -997,7 +997,7 @@ zink_end_batch(struct zink_context *ctx)
+       zink_resource_reference(&ctx->swapchain, NULL);
+    }
+ 
+-   if (screen->device_lost)
++   if (p_atomic_read(&screen->device_lost))
+       return;
+ 
+    if (ctx->tc) {
+diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
+index cc4fc5e74e5e5ab828f4f51864f7e119f8101f22..ed8e21d4dae248dc622ebe8611c6314ea8bec4fa 100644
+--- a/src/gallium/drivers/zink/zink_bo.c
++++ b/src/gallium/drivers/zink/zink_bo.c
+@@ -147,6 +147,14 @@ bo_destroy(struct zink_screen *screen, struct zink_bo *bo)
+    VKSCR(FreeMemory)(screen->dev, bo->mem, NULL);
+    p_atomic_add(&screen->freed_mem, bo->base.size);
+ 
++   /* No batch or Metal command uses the memory any more: the device was idle
++    * for it when the last reference went, which is the one point the caller
++    * that owns the pages can free them. A lost device may still have a
++    * command in flight that reads them, so they are left to the process.
++    */
++   if (bo->u.real.user_ptr_release && !p_atomic_read(&screen->device_lost))
++      bo->u.real.user_ptr_release(bo->u.real.user_ptr_cookie);
++
+    simple_mtx_destroy(&bo->lock);
+    FREE(bo);
+ }
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index 052261d4f048a02536efddc9a6af13de0c6dccf8..dc551d37d708ab2f7658d10e2bf370e54f1820ea 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -157,7 +157,7 @@ zink_context_destroy(struct pipe_context *pctx)
+ 
+    if (util_queue_is_initialized(&screen->flush_queue))
+       util_queue_finish(&screen->flush_queue);
+-   if (ctx->bs && !screen->device_lost) {
++   if (ctx->bs && !p_atomic_read(&screen->device_lost)) {
+       simple_mtx_lock(screen->queue_lock);
+       VkResult result = VKSCR(QueueWaitIdle)(screen->queue);
+       simple_mtx_unlock(screen->queue_lock);
+@@ -316,7 +316,7 @@ zink_context_destroy(struct pipe_context *pctx)
+ static void
+ check_device_lost(struct zink_context *ctx)
+ {
+-   if (!zink_screen(ctx->base.screen)->device_lost || ctx->is_device_lost)
++   if (!p_atomic_read(&zink_screen(ctx->base.screen)->device_lost) || ctx->is_device_lost)
+       return;
+    debug_printf("ZINK: device lost detected!\n");
+    if (ctx->reset.reset)
+diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
+index 24ff46a2d6df78710b4bdf95eeadabfdbfdd9c6c..6f3e3e3d9f40806f303b7eb60cdf40145437ae8f 100644
+--- a/src/gallium/drivers/zink/zink_fence.c
++++ b/src/gallium/drivers/zink/zink_fence.c
+@@ -179,7 +179,7 @@ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct
+    }
+    struct zink_context *ctx = zink_context(pctx);
+ 
+-   if (screen->device_lost)
++   if (p_atomic_read(&screen->device_lost))
+       return true;
+ 
+    if (pctx && !tc_pctx && deferred_ctx == pctx) {
+@@ -260,7 +260,7 @@ static int
+ fence_get_fd(struct pipe_screen *pscreen, struct pipe_fence_handle *pfence)
+ {
+    struct zink_screen *screen = zink_screen(pscreen);
+-   if (screen->device_lost)
++   if (p_atomic_read(&screen->device_lost))
+       return -1;
+ 
+    struct zink_tc_fence *mfence = (struct zink_tc_fence *)pfence;
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index ef17859f30ce6c04b83a21efc98a80fcb65f8def..3d1c2582d1511e5f44bd40e4cebc5c18c72190c3 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2561,6 +2561,28 @@ zink_resource_from_user_memory(struct pipe_screen *pscreen,
+    return resource_create(pscreen, templ, NULL, 0, NULL, 0, NULL, user_memory);
+ }
+ 
++static bool
++zink_set_user_memory_releaser(struct pipe_screen *pscreen,
++                              struct pipe_resource *pres,
++                              void (*release)(void *cookie), void *cookie)
++{
++   struct zink_resource *res = zink_resource(pres);
++   struct zink_bo *bo = res && res->obj ? res->obj->bo : NULL;
++   bool set = false;
++
++   if (!release || !bo || bo->type != ZINK_BO_REAL || !bo->u.real.is_user_ptr)
++      return false;
++
++   simple_mtx_lock(&bo->lock);
++   if (!bo->u.real.user_ptr_release) {
++      bo->u.real.user_ptr_release = release;
++      bo->u.real.user_ptr_cookie = cookie;
++      set = true;
++   }
++   simple_mtx_unlock(&bo->lock);
++   return set;
++}
++
+ struct zink_memory_object {
+    struct pipe_memory_object b;
+    struct winsys_handle whandle;
+@@ -4193,6 +4215,7 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
+    }
+    if (screen->info.have_EXT_external_memory_host) {
+       pscreen->resource_from_user_memory = zink_resource_from_user_memory;
++      pscreen->set_user_memory_releaser = zink_set_user_memory_releaser;
+    }
+ #ifdef VK_EXT_metal_objects
+    if (screen->info.have_EXT_metal_objects)
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 54840ac953c7118783ba9d44ed0b7e03aa0a6f73..2b715c41d20241702e321d6575c780a698111f27 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1639,7 +1639,7 @@ zink_destroy_screen(struct pipe_screen *pscreen)
+ {
+    struct zink_screen *screen = zink_screen(pscreen);
+ 
+-   if (!screen->device_lost && screen->queue) {
++   if (!p_atomic_read(&screen->device_lost) && screen->queue) {
+       // Multiple screens can share a queue, so we need to lock queue_lock even
+       // in the screen destructor
+       simple_mtx_lock(screen->queue_lock);
+@@ -2678,7 +2678,7 @@ zink_screen_timeline_wait(struct zink_screen *screen, uint64_t batch_id, uint64_
+    wi.pSemaphores = &screen->sem;
+    wi.pValues = &batch_id;
+    bool success = false;
+-   if (screen->device_lost)
++   if (p_atomic_read(&screen->device_lost))
+       return true;
+    VkResult ret = VKSCR(WaitSemaphores)(screen->dev, &wi, timeout);
+    success = zink_screen_handle_vkresult(screen, ret);
+diff --git a/src/gallium/drivers/zink/zink_screen.h b/src/gallium/drivers/zink/zink_screen.h
+index 98031583ba6687636af702973f0ebffd0fc92830..3f65ec7a1406c61d8bd8635f47a844127dfc5243 100644
+--- a/src/gallium/drivers/zink/zink_screen.h
++++ b/src/gallium/drivers/zink/zink_screen.h
+@@ -102,7 +102,7 @@ zink_screen_handle_vkresult(struct zink_screen *screen, VkResult ret)
+       success = true;
+       break;
+    case VK_ERROR_DEVICE_LOST:
+-      screen->device_lost = true;
++      p_atomic_set(&screen->device_lost, true);
+       mesa_loge("zink: DEVICE LOST!\n");
+       /* if nothing can save us, abort */
+       if (screen->abort_on_hang && !p_atomic_read_relaxed(&screen->robust_ctx_count))
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+index f2da77e78607b394044a548433de5de0053636b1..33f6797f12df1ffe968a42fa2660f3f86ab41aee 100644
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -729,6 +729,12 @@ struct zink_bo {
+          bool is_user_ptr;
+          bool use_reusable_pool;
+ 
++         /* Called when the memory a user pointer names is no longer used
++          * by the device; set once, under lock.
++          */
++         void (*user_ptr_release)(void *cookie);
++         void *user_ptr_cookie;
++
+          /* Whether buffer_get_handle or buffer_from_handle has been called,
+           * it can only transition from false to true. Protected by lock.
+           */
+diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
+index 684a54e53a94e115f5729f394e9c8fabb6751a5c..b0ac9f894163c17cf5f92d803fc5a3fdc532cfc6 100644
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -1683,6 +1683,27 @@ dri_context_trim(struct dri_context *ctx)
+    st_context_trim(ctx->st);
+ }
+ 
++bool
++dri_set_buffer_user_memory_releaser(struct dri_context *ctx,
++                                    unsigned buffer_name,
++                                    void (*release)(void *), void *cookie)
++{
++   return st_set_user_memory_releaser(ctx->st, buffer_name, release, cookie);
++}
++
++bool
++dri_set_image_user_memory_releaser(struct dri_image *image,
++                                   void (*release)(void *), void *cookie)
++{
++   struct pipe_screen *pscreen = image->screen->base.screen;
++
++   if (!image->host_pointer || !pscreen->set_user_memory_releaser)
++      return false;
++
++   return pscreen->set_user_memory_releaser(pscreen, image->texture,
++                                            release, cookie);
++}
++
+ int
+ dri_interop_query_device_info(struct dri_context *ctx,
+                                struct mesa_glinterop_device_info *out)
+diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
+index 9204b2d226be9aa307c2c653cd43b6eb55491789..054d1d341cd83841213c5a146a43fa6d5d2ba7c4 100644
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -167,6 +167,16 @@ dri_throttle(struct dri_context *cPriv, struct dri_drawable *dPriv,
+ PUBLIC void
+ dri_context_trim(struct dri_context *ctx);
+ 
++/* Have release(cookie) called when the storage a buffer object or an image
++ * made over user memory is destroyed, which is after nothing reads it. */
++PUBLIC bool
++dri_set_buffer_user_memory_releaser(struct dri_context *ctx,
++                                    unsigned buffer_name,
++                                    void (*release)(void *), void *cookie);
++PUBLIC bool
++dri_set_image_user_memory_releaser(struct dri_image *image,
++                                   void (*release)(void *), void *cookie);
++
+ /* Frees what every screen of the process keeps for reuse and nothing uses,
+  * from any thread. Returns the number of cached allocations released. */
+ PUBLIC unsigned
+diff --git a/src/gallium/include/pipe/p_screen.h b/src/gallium/include/pipe/p_screen.h
+index 86bbb6dbb7933c42f128cadd811d2c01502de2be..50fd1811e41e88de3993a3a60586af7c0234e2fa 100644
+--- a/src/gallium/include/pipe/p_screen.h
++++ b/src/gallium/include/pipe/p_screen.h
+@@ -295,6 +295,19 @@ struct pipe_screen {
+                                                        const struct pipe_resource *t,
+                                                        void *user_memory);
+ 
++   /**
++    * Have the driver call release(cookie) once, when it has destroyed the
++    * storage of a resource made by resource_from_user_memory: after every
++    * context and the device are done with the memory, whichever thread
++    * destroys the resource last. A caller that owns the memory frees it
++    * there. Returns false, and keeps nothing, when the resource is not one
++    * of those or already has a releaser. Optional.
++    */
++   bool (*set_user_memory_releaser)(struct pipe_screen *,
++                                    struct pipe_resource *resource,
++                                    void (*release)(void *cookie),
++                                    void *cookie);
++
+    /**
+     * Unlike pipe_resource::bind, which describes what gallium frontends want,
+     * resources can have much greater capabilities in practice, often implied
+diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
+index 4dda5a388c2f8f0b24e62db47a4fa9b3a8816621..58b1554c401234c7b9adabe39c0bb64d9aa3169f 100644
+--- a/src/mesa/state_tracker/st_context.h
++++ b/src/mesa/state_tracker/st_context.h
+@@ -481,6 +481,10 @@ st_context_flush(struct st_context *st, unsigned flags,
+ extern void
+ st_context_trim(struct st_context *st);
+ 
++extern bool
++st_set_user_memory_releaser(struct st_context *st, unsigned buffer_name,
++                            void (*release)(void *), void *cookie);
++
+ extern bool
+ st_context_teximage(struct st_context *st, GLenum target,
+                     int level, enum pipe_format pipe_format,
+diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
+index 13075b1d279b48bc0e6dd3271a37f48b90694585..2f4187b28d6cc4823b4a111a2c530d8fe2998702 100644
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -39,6 +39,7 @@
+ #include "main/texstate.h"
+ #include "main/errors.h"
+ #include "main/framebuffer.h"
++#include "main/bufferobj.h"
+ #include "main/fbobject.h"
+ #include "main/renderbuffer.h"
+ #include "main/version.h"
+@@ -846,6 +847,38 @@ st_context_trim(struct st_context *st)
+    pipe->trim(pipe);
+ }
+ 
++/**
++ * Have release(cookie) called when the driver has destroyed the storage that
++ * the buffer object made from user memory, once nothing reads it.
++ */
++bool
++st_set_user_memory_releaser(struct st_context *st, unsigned buffer_name,
++                            void (*release)(void *), void *cookie)
++{
++   struct gl_context *ctx = st->ctx;
++   struct pipe_screen *screen = st->screen;
++   struct pipe_resource *buffer = NULL;
++
++   if (!screen->set_user_memory_releaser)
++      return false;
++
++   /* The buffer's storage is made by the call that is still queued. */
++   _mesa_glthread_finish(ctx);
++
++   /* A context that shares the buffer can delete it meanwhile. */
++   _mesa_HashLockMutex(&ctx->Shared->BufferObjects);
++   struct gl_buffer_object *obj = _mesa_lookup_bufferobj_locked(ctx, buffer_name);
++   if (obj)
++      pipe_resource_reference(&buffer, obj->buffer);
++   _mesa_HashUnlockMutex(&ctx->Shared->BufferObjects);
++   if (!buffer)
++      return false;
++
++   const bool set = screen->set_user_memory_releaser(screen, buffer, release, cookie);
++   pipe_resource_reference(&buffer, NULL);
++   return set;
++}
++
+ /**
+  * Replace the texture image of a texture object at the specified level.
+  *

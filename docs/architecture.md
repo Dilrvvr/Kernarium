@@ -398,7 +398,8 @@ config-change retries; devices must signal their event descriptor for
 non-guest-initiated work. A request gate (`device/vhost_user/request_gate.hpp`)
 lets callers hold requests (used by Kernarium on iOS backgrounding so Metal is
 not touched after GPU revocation; GPU parks unanswerable requests;
-`holdWhenQuiet()` closes once requests are idle or at deadline). On
+`holdWhenQuiet()` closes once requests are idle and the device has drained
+what it queued to the host GPU, or at deadline). On
 `darwin_uml_guest_shutdown()`, a closed GPU gate switches to discarding so a
 shutting-down guest cannot hang.
 

@@ -117,10 +117,10 @@ index fec7b631a2ff2d4c6c334c7f27b1321c295e059b..a5815912cb918406ace6dd96c1a6242d
   * context held. The context rejects every command from then on, and its
   * fences are not going to be retired by the work they follow.
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index d8d39d622bc4402bff8ba87cf379e3b6c666e6b0..a0ab0aa74968730c73293d22425c3beab71fbded 100644
+index 49abfc6e0d53375952c78e0f7d3bedbe1f0c213a..bfaae008565ca353bb6a3f2068ab15e7bb17a8ce 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1755,6 +1755,7 @@ virgl_renderer_set_device_memory_pool(
+@@ -1760,6 +1760,7 @@ virgl_renderer_set_device_memory_pool(
        .reserve = pool->reserve,
        .release = pool->release,
        .refused = pool->refused,
@@ -129,10 +129,10 @@ index d8d39d622bc4402bff8ba87cf379e3b6c666e6b0..a0ab0aa74968730c73293d22425c3bea
     vkr_renderer_set_device_memory_pool(&vkr_pool);
  #else
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 2485d88aa2738ee898d2af798a2a37830df7402d..972791a2f2dcf0e411cb1789c9cd5de0a4093634 100644
+index fb15d41bdfbdbbbd3d4f9ea18ce48574c77f44eb..05a5be041e4867fbdbf5c211e82dd7d6d71ab6e4 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -606,6 +606,13 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
+@@ -611,6 +611,13 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
   * guest that failed with VK_ERROR_OUT_OF_DEVICE_MEMORY, after the pool had
   * freed what it could and decided again, so the host can count the refusals
   * its guest was answered with.
@@ -146,7 +146,7 @@ index 2485d88aa2738ee898d2af798a2a37830df7402d..972791a2f2dcf0e411cb1789c9cd5de0
   */
  struct virgl_renderer_device_memory_pool {
     uint64_t limit;
-@@ -614,6 +621,7 @@ struct virgl_renderer_device_memory_pool {
+@@ -619,6 +626,7 @@ struct virgl_renderer_device_memory_pool {
     bool (*reserve)(void *data, uint64_t size);
     void (*release)(void *data, uint64_t size);
     void (*refused)(void *data);

@@ -52,9 +52,64 @@ commands.
 
 The device always offers `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`
 ([contract](../../../kernel/common/gpu/README.md#virgl-fence-timelines-virtio_gpu_f_uml_virgl_ctx_fence)).
-It keeps no state for it: a ring-flagged ring-0 fence of a Virgl context is
-held and retired with the context's other fences, whatever the other contexts
-have pending.
+It keeps no per-file state for it. A Virgl fence that carries a ring index
+(ring 0) is on its context's own timeline: it retires on its own status,
+whatever the other contexts have pending, and the requests behind it in the
+queue do not wait for it. A fence without the flag (a transfer, resource
+creation, an older kernel) is on the device timeline: it is held behind every
+earlier device-timeline fence that is still busy, and a request that carries
+one is not answered ahead of them. A request that fails after an older fence
+on its timeline is still pending is held the same way, so an answer never
+passes an older one; an answer held this way never asks the renderer. A Venus
+fence keeps the queue gate either way.
+
+## Scanout of a busy texture
+
+A flush of a Virgl scanout asks the renderer for the resource's Metal texture.
+While the context that writes it still has the work queued behind a shader
+compile, the renderer answers `EAGAIN`. The device then answers the flush as
+success, keeps the previous picture, and records the flush as pending: the
+resource, the union of the damage since, and the frame's description. The
+transport thread retries it every 500 µs for as long as one is pending
+(`pollPendingScanout`) and presents it as a flush would, with no readback. A
+scanout change, a removal of the resource and a reset drop it.
+
+## Holding the host's GPU still
+
+The host holds the GPU still for a suspended or backgrounded app in three
+steps: the gate stops admitting requests, the deferred fences complete, and
+the renderer quiesces: it makes a fence on every GL context and polls them
+until each has signalled or the hold's own deadline has passed, so no wait on
+one context outlasts the hold, whichever context is current. It checks the
+deadline before each context it makes current and stops walking once it has
+passed. Leaving a context flushes it, and a flush into a queue with no batch
+left waits for that driver thread, as every context switch of the renderer
+does; that one flush can run past the deadline. A hold that has not drained by
+then reports that the host is not quiet, and the renderer frees and wakes
+nothing after it. A device reset quiesces the renderer the same way
+before it releases a resource, so no context's queue reads memory that has
+gone. Work a context had queued before the hold still reaches the GPU from its
+driver thread; iOS rejects each such commit, which the driver reports and
+replaces the queue for, as it does for a guest that is backgrounded with no
+hold at all.
+
+The gate asks the device (`holdBegun`) once for each hold on a served
+connection and the hold waits for the answer, which is given only when the
+device's work has settled: a closing with no connection served is quiet at
+once; one that lands during a reset, or while the connection is torn down, is
+answered after the reset has ended; a notice that comes after the hold's
+deadline asks the renderer for nothing. A guest capture's permission to begin
+GPU work ([Capture](#capture)) is an entry of the same gate, so the hold waits
+for the capture to have committed and for the device's answer together.
+
+Host memory a GPU unit reads in place (a pinned buffer, an exported
+texture's pages, an image over an exporter's segment) is counted. The resource
+holds one reference and the host GL driver one for each object it made over
+the pages, dropped when it destroys that object, so releasing a resource waits
+for no context and nothing is polled for it. A driver that cannot report the
+release is given no pages to read in place. A Metal texture that outlives a
+resource over an aliased image holds the pages too. The server polls the
+renderer for a waiting query, also when only Venus fences are held.
 
 ## Colour description
 
@@ -188,7 +243,10 @@ call. The runtime offers it to an application as
 - **Held GPU:** one rule, the request gate's. The service answers `gpuHeld`
   at once while the gate is held, and a capture takes a gate entry
   (`capture_admission.hpp`) right before its GPU work, so no GPU work begins
-  after a hold and a hold waits for work already committed.
+  after a hold and a hold waits for work already committed. The entry ends
+  once the system has scheduled the committed work (a wait of at most a
+  second on the capture's own queue), which is what iOS finishes when the app
+  leaves the screen; the work's completion is not waited for.
 - **Threads:** the caller books the capture and returns; it waits for no lock,
   frame copy or texture upload (the view's size is the only thing read on the
   main thread). The GPU work runs on the presentation's own queue and command
