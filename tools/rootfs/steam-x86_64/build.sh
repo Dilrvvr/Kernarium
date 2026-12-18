@@ -59,6 +59,9 @@ python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
 sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$root"
+# What the image leaves out (metadata/omitted.tsv) goes before anything reads the root, so the package
+# database, the licence inventory and the audits all see the root without it.
+sudo -n python3 -B "$here/omitted.py" --root "$root" --apply
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"

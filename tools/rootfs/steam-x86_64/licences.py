@@ -18,6 +18,7 @@ import re
 import subprocess
 import tarfile
 
+import omitted
 import steam_inputs
 
 
@@ -761,6 +762,9 @@ def verify_inventory(packages: Path, licences: Path, archive: Path,
         reviewed = reviewed_licences()
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
+    left_out = sorted(set(omitted.package_names(omitted.read())) & {name for name, _, _ in expected})
+    if left_out:
+        raise ValueError(f"the package inventory names packages the image leaves out: {', '.join(left_out)}")
     installed = [row[:3] for row in rows if row[2] != "-"]
     if expected != installed or len(set(expected)) != len(expected):
         raise ValueError("licence rows differ from the package inventory")

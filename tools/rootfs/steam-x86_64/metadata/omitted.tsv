@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# What the image leaves out of the packages its lists install (omitted.py reads
+# and applies it, the audit of the tree and the licence inventory check it). A
+# `package` row is removed from the root before anything reads it, with its
+# files and its database entry; a `file` row is a file of a package that stays,
+# removed because it needs one that leaves; a `library` row is a soname of a
+# package that leaves, which no file left in the image may need. The version is
+# the one the build pins: a package that moves past it is read again by a person.
+kind	name	package	version	reason
+package	kdsoap-ws-discovery-client	kdsoap-ws-discovery-client	0.4.0-3	only the SMB worker of kio-extras links it
+package	libfdk-aac	libfdk-aac	3.0.0-1	only PipeWire's Bluetooth AAC plug-in links it, and the image has no Bluetooth
+package	ripgrep	ripgrep	15.2.0-1	only ripgrep-all needs it
+package	ripgrep-all	ripgrep-all	0.10.10-3	searches inside documents; kio-extras needs it by declaration only
+file	usr/lib/qt6/plugins/kf6/kio/smb.so	kio-extras	26.08.2-1	the SMB worker links the WS-Discovery client
+file	usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so	pipewire-audio	1:1.6.9-1	the AAC plug-in links libfdk-aac
+file	usr/share/konqueror/dirtree/remote/smb-network.desktop	kio-extras	26.08.2-1	lists Samba shares through the SMB worker
+file	usr/share/remoteview/smb-network.desktop	kio-extras	26.08.2-1	lists Samba shares through the SMB worker
+library	libKDSoapWSDiscoveryClient.so.0	kdsoap-ws-discovery-client	0.4.0-3	left out with its package
+library	libfdk-aac.so.2	libfdk-aac	3.0.0-1	left out with its package

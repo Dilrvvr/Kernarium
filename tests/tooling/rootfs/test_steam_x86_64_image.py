@@ -72,6 +72,7 @@ inputs = load_tool("steam_x86_inputs_tool", f"{PRODUCER}/prepare-inputs.py")
 boot = load_tool("steam_x86_boot", f"{PRODUCER}/boot.py")
 record = load_tool("steam_x86_provenance", f"{PRODUCER}/provenance.py")
 licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
+omitted = load_tool("steam_x86_omitted", f"{PRODUCER}/omitted.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
 real_big_picture_visible = session_launcher.big_picture_visible
@@ -6606,6 +6607,288 @@ class GraphicsSource(unittest.TestCase):
             inputs.fetch_graphics_source(
                 {**self.row, "base_tree": "0" * 40}, destination, fetch=False
             )
+
+
+def write_needing(path: Path, *needed: str) -> None:
+    """An x86-64 ELF shared object whose dynamic section needs the given sonames, as `readelf -d` shows them."""
+    names, offsets = b"\0", []
+    for name in needed:
+        offsets.append(len(names))
+        names += name.encode() + b"\0"
+    program, dynamic_size = 64, 16 * (len(needed) + 2)
+    dynamic_at, base = program + 2 * 56, 0x400000
+    strtab_at = dynamic_at + dynamic_size
+    total = strtab_at + len(names)
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    header[16:20] = struct.pack("<HH", 3, AMD64)
+    struct.pack_into("<Q", header, 32, program)
+    struct.pack_into("<HHH", header, 54, 56, 2, 0)
+    load = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000)
+    dyn = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, base + dynamic_at, base + dynamic_at, dynamic_size, dynamic_size, 8)
+    entries = b"".join(struct.pack("<qQ", 1, offset) for offset in offsets)
+    entries += struct.pack("<qQ", 5, base + strtab_at) + struct.pack("<qQ", 0, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(header) + load + dyn + entries + names)
+
+
+class Omitted(unittest.TestCase):
+    """What the image leaves out of its packages: the list, its removal and the audit that nothing is left."""
+
+    HEADER = omitted.HEADER + "\n"
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.directory / "root"
+        self.list = self.directory / "omitted.tsv"
+        self.rows = [
+            "package\tleaver\tleaver\t2-1\ta reason",
+            "file\tusr/lib/stayer/plugin.so\tstayer\t1:3-1\tneeds leaver",
+            "library\tlibleave.so.2\tleaver\t2-1\tleft out with its package",
+        ]
+        write(self.list, "# a comment\n" + self.HEADER + "".join(row + "\n" for row in self.rows))
+        write_package(
+            self.root,
+            "leaver",
+            "2-1",
+            ["usr/lib/libleave.so.2", "usr/lib/leave/data", "usr/share/shared/leaver.txt", "usr/bin/leave-link"],
+        )
+        write(self.root / "usr/lib/libleave.so.2", "x")
+        write(self.root / "usr/lib/leave/data", "x")
+        write(self.root / "usr/share/shared/leaver.txt", "x")
+        (self.root / "usr/bin").mkdir(parents=True, exist_ok=True)
+        (self.root / "usr/bin/leave-link").symlink_to("../lib/libleave.so.2")
+        write_package(
+            self.root,
+            "stayer",
+            "1:3-1",
+            ["usr/lib/stayer/plugin.so", "usr/share/shared/stayer.txt", "usr/share/stayer.desktop"],
+        )
+        write_needing(self.root / "usr/lib/stayer/plugin.so", "libleave.so.2", "libc.so.6")
+        write(self.root / "usr/share/shared/stayer.txt", "x")
+        write(self.root / "usr/share/stayer.desktop", "x")
+
+    def installed(self):
+        return licences.installed_database(self.root)
+
+    def read(self, *rows: str, header: str | None = None) -> list:
+        write(self.list, (header or self.HEADER) + "".join(row + "\n" for row in rows))
+        return omitted.read(self.list)
+
+    def test_the_tracked_list_is_read_and_names_the_four_packages_with_their_plug_ins(self) -> None:
+        entries = omitted.read()
+        self.assertEqual(
+            omitted.package_names(entries),
+            ["kdsoap-ws-discovery-client", "libfdk-aac", "ripgrep", "ripgrep-all"],
+        )
+        by_kind = {kind: [e.name for e in entries if e.kind == kind] for kind in omitted.KINDS}
+        self.assertIn("usr/lib/qt6/plugins/kf6/kio/smb.so", by_kind["file"])
+        self.assertIn("usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so", by_kind["file"])
+        self.assertEqual(by_kind["library"], ["libKDSoapWSDiscoveryClient.so.0", "libfdk-aac.so.2"])
+        self.assertTrue(all(entry.reason for entry in entries))
+
+    def test_a_malformed_list_is_refused(self) -> None:
+        good = self.rows[0]
+        cases = {
+            "a wrong header": ([good], "kind\tname\tpackage\tversion\n"),
+            "a short row": (["package\tleaver\tleaver\t2-1"], None),
+            "an empty reason": (["package\tleaver\tleaver\t2-1\t"], None),
+            "an unknown kind": (["unit\tleaver\tleaver\t2-1\tr"], None),
+            "a package row naming another package": (["package\tleaver\tother\t2-1\tr"], None),
+            "an invalid package name": (["package\tLeaver\tLeaver\t2-1\tr"], None),
+            "a version with a space": (["package\tleaver\tleaver\t2 1\tr"], None),
+            "an absolute file": (["file\t/usr/lib/x\tstayer\t1-1\tr"], None),
+            "a file with a parent step": (["file\tusr/../x\tstayer\t1-1\tr"], None),
+            "a file that is a directory": (["file\tusr/lib/\tstayer\t1-1\tr"], None),
+            "a library that is a path": (["package\tleaver\tleaver\t2-1\tr", "library\tusr/lib/libx.so.2\tleaver\t2-1\tr"], None),
+            "a library that is not a soname": (["package\tleaver\tleaver\t2-1\tr", "library\tlibleave\tleaver\t2-1\tr"], None),
+            "a library of a package that stays": (["library\tlibx.so.1\tstayer\t1-1\tr"], None),
+            "a library at another version": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tlibx.so.1\tleaver\t3-1\tr"],
+                None,
+            ),
+            "a file of an omitted package": (
+                ["package\tleaver\tleaver\t2-1\tr", "file\tusr/lib/x\tleaver\t2-1\tr"],
+                None,
+            ),
+            "rows out of order": (["package\tzed\tzed\t1-1\tr", "package\tabc\tabc\t1-1\tr"], None),
+            "a row twice": ([good, good], None),
+            "kinds out of order": (
+                ["library\tlibx.so.1\tleaver\t2-1\tr", "package\tleaver\tleaver\t2-1\tr"],
+                None,
+            ),
+        }
+        self.assertEqual(len(self.read(good)), 1)
+        for name, (rows, header) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    self.read(*rows, header=header)
+        write(self.list, "")
+        with self.assertRaises(ValueError):
+            omitted.read(self.list)
+
+    def test_the_pins_must_hold_for_the_root(self) -> None:
+        entries = self.read(*self.rows)
+        omitted.check_pins(self.installed(), entries)
+        cases = {
+            "the package moved past its pin": ("leaver", "leaver-2-1", "2-2", "leaver"),
+            "the owner of a file moved": ("stayer", "stayer-1:3-1", "1:4-1", "stayer"),
+        }
+        for name, (package, directory, version, expect) in cases.items():
+            with self.subTest(name):
+                root = self.directory / f"moved-{package}"
+                shutil.copytree(self.root, root, symlinks=True)
+                database = root / "var/lib/pacman/local"
+                (database / directory).rename(database / f"{package}-{version}")
+                desc = database / f"{package}-{version}/desc"
+                desc.write_text(desc.read_text().replace(directory.split("-", 1)[1], version))
+                with self.assertRaisesRegex(ValueError, f"{expect} .*{re.escape(directory.split('-', 1)[1])}"):
+                    omitted.check_pins(licences.installed_database(root), entries)
+        for name, rows, text in (
+            ("a package that is not installed", ["package\tmissing\tmissing\t1-1\tr"], "missing 1-1"),
+            (
+                "a file its owner does not list",
+                ["file\tusr/lib/other.so\tstayer\t1:3-1\tr"],
+                "not a file of stayer",
+            ),
+            (
+                "a library its package does not provide",
+                [self.rows[0], "library\tlibother.so.1\tleaver\t2-1\tr"],
+                "not a library of leaver",
+            ),
+        ):
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, text):
+                    omitted.check_pins(self.installed(), self.read(*rows))
+
+    def test_apply_removes_the_package_its_files_and_the_file_row_and_nothing_else(self) -> None:
+        entries = self.read(*self.rows)
+        before = {package.name: package for package in self.installed()}
+        omitted.apply(self.root, self.installed(), entries)
+        root = self.root
+        for gone in (
+            "usr/lib/libleave.so.2",
+            "usr/lib/leave",
+            "usr/share/shared/leaver.txt",
+            "usr/lib/stayer/plugin.so",
+            "var/lib/pacman/local/leaver-2-1",
+        ):
+            self.assertFalse(os.path.lexists(root / gone), gone)
+        self.assertFalse((root / "usr/bin/leave-link").is_symlink())
+        # What the other package owns stays, with the directory both listed and its own database entry.
+        for kept in ("usr/share/shared/stayer.txt", "usr/share/stayer.desktop", "usr/lib/stayer", "usr/share/shared"):
+            self.assertTrue(os.path.lexists(root / kept), kept)
+        after = {package.name: package for package in self.installed()}
+        self.assertEqual(sorted(after), ["stayer"])
+        self.assertEqual(after["stayer"], before["stayer"])
+        with self.assertRaisesRegex(ValueError, "leaver 2-1: not installed"):
+            omitted.apply(self.root, self.installed(), entries)
+
+    def test_apply_keeps_a_directory_that_holds_what_no_listed_file_is_or_that_another_package_lists(self) -> None:
+        write(self.root / "usr/lib/leave/unlisted", "x")
+        omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertFalse((self.root / "usr/lib/leave/data").exists())
+        self.assertEqual((self.root / "usr/lib/leave/unlisted").read_text(), "x")
+        self.assertTrue((self.root / "usr/share/shared").is_dir())
+
+    def test_apply_keeps_an_empty_directory_another_package_lists_and_removes_one_only_it_lists(self) -> None:
+        for package, directory in (("leaver-2-1", "usr/share/common/"), ("stayer-1:3-1", "usr/share/common/")):
+            files = self.root / "var/lib/pacman/local" / package / "files"
+            files.write_text(files.read_text() + directory + "\n")
+        files = self.root / "var/lib/pacman/local/leaver-2-1/files"
+        files.write_text(files.read_text() + "usr/share/only-leaver/\n")
+        (self.root / "usr/share/common").mkdir()
+        (self.root / "usr/share/only-leaver").mkdir()
+        omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertTrue((self.root / "usr/share/common").is_dir())
+        self.assertFalse((self.root / "usr/share/only-leaver").exists())
+
+    def test_apply_does_not_follow_a_listed_path_out_of_the_image(self) -> None:
+        outside = self.directory / "outside"
+        write(outside / "victim", "keep")
+        (self.root / "usr/escape").symlink_to(outside)
+        add = self.root / "var/lib/pacman/local/leaver-2-1/files"
+        add.write_text(add.read_text() + "usr/escape/victim\n")
+        with self.assertRaisesRegex(ValueError, "leaves the image"):
+            omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertEqual((outside / "victim").read_text(), "keep")
+
+    def test_a_file_row_whose_file_is_absent_is_refused(self) -> None:
+        (self.root / "usr/lib/stayer/plugin.so").unlink()
+        with self.assertRaisesRegex(ValueError, "the file is not in the root"):
+            omitted.apply(self.root, self.installed(), self.read(*self.rows))
+
+    def test_needed_reads_what_readelf_shows(self) -> None:
+        path = self.directory / "libx.so"
+        write_needing(path, "libfdk-aac.so.2", "libc.so.6", "libm.so.6")
+        self.assertEqual(omitted.needed(path), ["libfdk-aac.so.2", "libc.so.6", "libm.so.6"])
+        write_needing(path)
+        self.assertEqual(omitted.needed(path), [])
+        for name, data in (
+            ("a text file", b"not an ELF file at all, and long enough to be read as a header....................."),
+            ("a short file", b"\x7fELF"),
+            ("an empty file", b""),
+            ("an ELF without program headers", bytes(bytearray(b"\x7fELF\x02\x01") + bytes(58))),
+        ):
+            with self.subTest(name):
+                path.write_bytes(data)
+                self.assertEqual(omitted.needed(path), [])
+        write_needing(path, "libfdk-aac.so.2")
+        path.write_bytes(path.read_bytes()[:-8])
+        with self.assertRaisesRegex(ValueError, "unreadable dynamic section"):
+            omitted.needed(path)
+
+    def test_the_audit_refuses_what_is_left_of_what_the_image_leaves_out(self) -> None:
+        entries = self.read(*self.rows)
+        observed = ["usr/lib/stayer/plugin.so"]
+        with self.assertRaisesRegex(ValueError, "leaver is installed.*plugin.so is in the image.*needs libleave.so.2"):
+            omitted.check_tree(self.root, self.installed(), entries, observed)
+        omitted.apply(self.root, self.installed(), entries)
+        omitted.check_tree(self.root, self.installed(), entries, [])
+        write_needing(self.root / "usr/lib/other.so", "libc.so.6", "libleave.so.2")
+        with self.assertRaisesRegex(ValueError, "usr/lib/other.so needs libleave.so.2, which leaver provided"):
+            omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
+        write_needing(self.root / "usr/lib/other.so", "libc.so.6")
+        omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
+
+    def test_the_image_audit_reads_the_tracked_list(self) -> None:
+        self.root = self.directory / "image"
+        build_image(self.root)
+        fake_owners(self)
+        fake_modes(self)
+        image.inventory(self.root)
+        write_package(self.root, "stray", "1-1", ["usr/lib/stray.so"])
+        write_needing(self.root / "usr/lib/stray.so", "libfdk-aac.so.2")
+        with self.assertRaisesRegex(RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"):
+            image.inventory(self.root)
+        write_needing(self.root / "usr/lib/stray.so", "libKDSoapWSDiscoveryClient.so.0")
+        with self.assertRaisesRegex(RuntimeError, "needs libKDSoapWSDiscoveryClient.so.0"):
+            image.inventory(self.root)
+        write_needing(self.root / "usr/lib/stray.so", "libc.so.6")
+        image.inventory(self.root)
+        write_package(self.root, "ripgrep-all", "0.10.10-3", ["usr/bin/rga"])
+        with self.assertRaisesRegex(RuntimeError, "ripgrep-all is installed"):
+            image.inventory(self.root)
+
+    def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(self) -> None:
+        packages, rows = self.directory / "packages.tsv", self.directory / "licences.tsv"
+        header = "package\tversion\tarchitecture\n"
+        write(rows, "package\tversion\tarchitecture\tlicences\tnotice_sha256\n")
+        write(packages, header + "libfdk-aac\t3.0.0-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "leaves out: libfdk-aac"):
+            licences.verify_inventory(packages, rows, self.directory / "none.tar.gz", {}, reviewed={})
+        write(packages, header + "ripgrep\t15.2.0-1\tx86_64\nbash\t5-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "leaves out: ripgrep"):
+            licences.verify_inventory(packages, rows, self.directory / "none.tar.gz", {}, reviewed={})
+
+    def test_the_build_removes_what_is_left_out_before_it_reads_the_root(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        applied = build.index('python3 -B "$here/omitted.py" --root "$root" --apply')
+        self.assertLess(build.index('-xf "$inputs/base.tar.zst" -C "$root"'), applied)
+        self.assertLess(applied, build.index('cp -a --no-preserve=ownership "$here/overlay/."'))
+        self.assertLess(applied, build.index("in_root useradd"))
+        self.assertLess(applied, build.index("licences.py\" --root"))
+        self.assertEqual(build.count("omitted.py"), 1)
 
 
 class Licences(unittest.TestCase):

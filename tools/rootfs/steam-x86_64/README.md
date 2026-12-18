@@ -28,6 +28,15 @@ packages the image (`base.txt`) and its builder root (`builder.txt`) name;
 so the install scripts of the others find systemd and a shell. The Arch Linux
 Archive and the pinned Debian snapshot are the only package sources.
 
+[`metadata/omitted.tsv`](metadata/omitted.tsv) lists what the image leaves out
+of the packages its lists install: a package that only a dependency pulls in,
+a file of another package that needs it, and the libraries nothing left may
+need. `build.sh` removes the packages (files and database entry) and the files
+from the root first, against the versions the list pins; the audit of the tree
+and of the sealed image refuses a package or file that is still there and any
+ELF file that needs a listed library; the package inventory of a release may
+not name an omitted package. [`omitted.py`](omitted.py) is the one reader.
+
 `prepare-inputs.py` fetches the two lists first, checks them against the
 lock, resolves both package lists against them and writes `packages.tsv`
 (name, version, repository, download and installed size, SHA-256, licences and
