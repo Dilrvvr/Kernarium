@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -83,6 +84,42 @@ struct SendFeedbackPictureTests {
         #expect(isPicture(try await archive.kind(of: 0)))
         let shown = try await archive.picture(of: 0)
         #expect(shown.width == 30 && shown.height == 20)
+    }
+
+    // MARK: A picture of 16 bits a channel (a capture that keeps ten bits)
+
+    @Test(arguments: [false, true])
+    func aSixteenBitPictureIsShownAtItsSizeFromItsCriticalChunksAlone(displayP3: Bool) throws {
+        let png = PNGParts.sixteenBit(
+            width: 70, height: 33, space: displayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB)
+        let header = try #require(PNGParts(png).chunks.first)
+        #expect(
+            header.type == "IHDR" && header.data[8] == 16 && header.data[9] == 2, "16 bits a channel, red green blue")
+        #expect(types(of: png).contains { !Self.critical.contains($0) }, "ImageIO wrote its colour chunks too")
+        let rebuilt = try SendFeedbackPicture.rebuilt(from: png)
+        #expect(types(of: rebuilt.stream).allSatisfy { Self.critical.contains($0) }, "its colour chunks are left out")
+        #expect(rebuilt.stream.count <= png.count)
+        let thumbnail = try SendFeedbackPicture.thumbnail(of: png)
+        #expect(thumbnail.width == 70 && thumbnail.height == 33)
+        #expect(thumbnail.image.width == 70 && thumbnail.image.height == 33)
+    }
+
+    @Test func aSixteenBitPictureThatCannotBeCompressedIsWithinTheMostItsHeaderAllows() throws {
+        let png = PNGParts.sixteenBit(width: 97, height: 61, noise: true)
+        let idat = PNGParts(png).chunks.filter { $0.type == "IDAT" }.reduce(0) { $0 + $1.data.count }
+        let limit = SendFeedbackPicture.maxImageDataBytes(width: 97, height: 61, bitDepth: 16, colourType: 2)
+        #expect(idat > 97 * 61 * 6 / 2, "noise is not what it compresses well")
+        #expect(idat <= limit)
+        #expect(try SendFeedbackPicture.thumbnail(of: png).width == 97)
+    }
+
+    @Test func theReaderShowsASixteenBitPictureAsAPicture() async throws {
+        let archive = try reader([
+            .stored("screenshot.png", PNGParts.sixteenBit(width: 40, height: 90, space: CGColorSpace.displayP3))
+        ])
+        #expect(isPicture(try await archive.kind(of: 0)))
+        let shown = try await archive.picture(of: 0)
+        #expect(shown.width == 40 && shown.height == 90)
     }
 
     // MARK: What is refused before ImageIO

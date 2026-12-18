@@ -143,9 +143,6 @@ enum StatsPlacement {
     static let height = HudPlacement.capsuleHeight
     /// A notice's distance below the capsule, and below another notice.
     static let noticeGap = HudPlacement.noticeGap
-    /// The first notice's distance below the top safe-area edge while the
-    /// capsule is hidden.
-    static let noticeTopAlone = HudPlacement.noticeTopAlone
 
     /// The capsule's distance below the top safe-area edge.
     static func capsuleTop(lift: CGFloat = 0) -> CGFloat {

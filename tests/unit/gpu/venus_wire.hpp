@@ -70,6 +70,9 @@ enum Cmd : std::uint32_t {
     enumerateInstanceVersion = 137, getPhysicalDeviceFeatures2 = 147, getDeviceQueue2 = 155,
     cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
     getRenderingAreaGranularity = 280,
+    getPhysicalDeviceCalibrateableTimeDomainsKHR = 235, getCalibratedTimestampsKHR = 236,
+    getPhysicalDeviceFragmentShadingRatesKHR = 277, getPhysicalDeviceMultisamplePropertiesEXT = 284,
+    getPhysicalDeviceCooperativeMatrixPropertiesKHR = 331, getPhysicalDeviceDescriptorSizeEXT = 343,
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
     createRing = 188, destroyRing = 189, notifyRing = 190,
     submitVirtqueueSeqno = 251, waitVirtqueueSeqno = 252,
@@ -82,6 +85,7 @@ enum Cmd : std::uint32_t {
     cmdCopyMemoryToAccelerationStructure = 315, getAccelerationStructureDeviceAddress = 316,
     getDeviceAccelerationStructureCompatibility = 318, getAccelerationStructureBuildSizes = 319,
     createAccelerationStructure2 = 370,
+    cmdDrawMeshTasksIndirect2EXT = 368, cmdDrawMeshTasksIndirectCount2EXT = 369,
     createPipelineBinaries = 371, destroyPipelineBinary = 372, getPipelineKey = 373,
     getPipelineBinaryData = 374, releaseCapturedPipelineData = 375,
 };

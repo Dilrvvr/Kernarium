@@ -13,6 +13,7 @@
 #include "KernariumDisplayEdges.hpp"
 #include "KernariumEngine.hpp"
 #include "KernariumGpuHold.hpp"
+#include "KernariumGuestLanguage.hpp"
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
 #include "KernariumImageBoot.hpp"
@@ -1481,8 +1482,9 @@ void appendKernelCommandLine(
         uml::camera::layoutArgumentPrefix,
         uml::android::safeModePrefix,
         uml::android::displayEdgesPrefix,
-        /* The colour test launcher's alone: no application, and no release's
-         * command line, turns the guest's wide colour on. */
+        uml::android::languagePrefix,
+        /* The guest's wide colour is the host-feature table's alone, and the
+         * colour test launcher's: no release's command line turns it on. */
         uml::android::wideColourPrefix};
     /* A run that has the installation's serial number drops the release's
      * fixed one; a run that has none leaves the release's command line as it
@@ -1679,6 +1681,9 @@ struct GuestRequest final {
     /* The host's time zone an Android guest is given for the launch, empty for
      * none; a Linux guest ignores it. */
     std::string timeZone;
+    /* The language a new Android guest's Setup Wizard starts in, empty for
+     * none; a Linux guest ignores it. */
+    std::string language;
     /* The host features an Android guest is told, the known bits of the boot
      * request's android_host_features; a Linux guest ignores them. */
     std::uint32_t hostFeatures {};
@@ -2374,6 +2379,14 @@ private:
             std::fputs(
                 "Kernarium: the first boot starts in safe mode\n", stderr);
         }
+        /* The language the guest's Setup Wizard starts in, which the release's
+         * file cannot state: every boot of the run carries it but a recovery
+         * boot, and the guest's own check keeps it to a first start. */
+        if (auto language = uml::android::languageArgument(
+                request_.language,
+                androidBoot_.kind() == uml::android::RamdiskKind::recovery);
+            !language.empty())
+            arguments.push_back(std::move(language));
         /* The shape of the screen's edges this boot is told, which the
          * release's file cannot state: the run's first boot carries its
          * request's value, every restart the one the application holds then,
@@ -2691,6 +2704,8 @@ int runtimeRun(
                     "Kernarium: ignoring an invalid time zone name\n",
                     stderr);
         }
+        /* The language is read the same way and dropped the same way. */
+        std::string language = kernarium::language::requestedTag(*boot, stderr);
         const uint32_t width = boot->width;
         const uint32_t height = boot->height;
         const uint32_t dotsPerInch = boot->dots_per_inch;
@@ -2733,8 +2748,10 @@ int runtimeRun(
         }
         GuestRequest request;
         std::uint32_t grantedRefreshRate = 60;
+        bool grantedWideColour = false;
         request.adbPublicKey = std::move(adbPublicKey);
         request.timeZone = std::move(timeZone);
+        request.language = std::move(language);
         if (boot->struct_size >= bootSizeBeforeJit &&
             boot->session_record_path != nullptr) {
             const std::size_t length =
@@ -2790,6 +2807,27 @@ int runtimeRun(
                         stderr);
                     request.hostFeatures &=
                         ~KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH;
+                }
+            }
+            /* Wide colour is granted here, once: to a run on a boot view whose
+             * own screen has a Display P3 gamut, and not in the iOS Simulator,
+             * whatever its first boot is. The run has the display's gamut
+             * and 10-bit offer (InProcessGpuOptions::wideColour); each boot's
+             * mark, the guest's boot property, says whether that boot has it:
+             * a recovery boot never does (`hostfeatures::forBoot`), the normal
+             * boot after it does. A request on any other keeps the display it
+             * has always had, and the log says why. */
+            if ((request.hostFeatures & KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) != 0) {
+                grantedWideColour =
+                    uml::gpu::NativeDisplay::grantedWideColour((__bridge void*)view);
+                request.hostFeatures = kernarium::hostfeatures::afterWideColourGrant(
+                    request.hostFeatures, grantedWideColour);
+                if (!grantedWideColour) {
+                    std::fputs(
+                        "Kernarium: wide colour is not granted here (no Display "
+                        "P3 gamut, the iOS Simulator or a Mac): keeping the sRGB "
+                        "display\n",
+                        stderr);
                 }
             }
         }
@@ -3075,6 +3113,7 @@ int runtimeRun(
                     .deviceMemoryLimit = deviceMemoryLimit,
                     /* Only the x86-64 product serves ray tracing to its guest. */
                     .allowRayTracing = DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+                    .wideColour = grantedWideColour,
                 });
             /* Discovery of the hardware encoder takes test encodes, so it starts
              * now and the capability check at each boot finds it done or nearly. */

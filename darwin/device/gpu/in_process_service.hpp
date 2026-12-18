@@ -60,6 +60,11 @@ struct InProcessGpuOptions {
     /* What the display tells its guest it can show (Display::setColourOptions):
      * the sRGB display unless a test launcher states otherwise. */
     DisplayColourOptions colour {};
+    /* The run states W, the wide-colour switch of the application: the display
+     * tells its guest the Display P3 gamut and offers it the 10-bit scanout
+     * formats (wideRunColourOptions). Without it the display is what `colour`
+     * says. */
+    bool wideColour{};
 };
 
 /* The device memory budget and what the process holds against it. */

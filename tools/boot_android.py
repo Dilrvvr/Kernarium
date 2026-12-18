@@ -410,6 +410,16 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         ),
     )
     parser.add_argument(
+        "--language",
+        metavar="TAG",
+        help=(
+            "tell a new Android the language its Setup Wizard starts in "
+            "(--android-language: the tag Android stores for it, for example ja or "
+            "zh-Hans-CN; every boot but recovery's carries it, and the guest takes "
+            "it only while it has never run Android and holds no language of its own)"
+        ),
+    )
+    parser.add_argument(
         "--launcher-argument",
         action="append",
         default=[],
@@ -552,6 +562,11 @@ def emulator_command(
         *(
             [f"--android-display-edges={options.display_edges}"]
             if getattr(options, "display_edges", None) is not None
+            else []
+        ),
+        *(
+            [f"--android-language={options.language}"]
+            if getattr(options, "language", None) is not None
             else []
         ),
         f"--net-forward=tcp:127.0.0.1:{options.adb_port}-{GUEST_ADB_PORT}",

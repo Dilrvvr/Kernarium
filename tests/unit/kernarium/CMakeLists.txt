@@ -259,6 +259,21 @@ uml_add_unit_test(NAME kernarium-display-edges
     LABELS kernarium
 )
 
+# The language an Android guest's Setup Wizard starts in: the tag's form and
+# length against the golden tags that Andarium's mapping and the guest script's
+# own test read too (the fixture's path is the test's argument, so the file has
+# one copy), the argument and its prefix, and the boot request's field.
+add_executable(uml_kernarium_guest_language_tests guest_language_tests.cpp)
+target_include_directories(
+    uml_kernarium_guest_language_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/Kernarium/Runtime ${PROJECT_SOURCE_DIR}/darwin/device
+)
+uml_add_unit_test(NAME kernarium-guest-language
+    COMMAND uml_kernarium_guest_language_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/language-tags.txt
+    LABELS kernarium
+)
+
 # The installation identity an Android guest is given: the boot request's
 # statements and the file beside the data disk.
 add_executable(uml_kernarium_identity_tests identity_tests.cpp)

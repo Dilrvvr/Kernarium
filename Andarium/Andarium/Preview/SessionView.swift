@@ -97,24 +97,20 @@ struct SessionView: View {
                     // Android's screen gives way to the key bar, as the device's does.
                     .padding(.bottom, model.keyBarGivesRoom ? KeyBar.room(pad: model.keyBarPad) : 0)
             }
-            .overlay(alignment: .top) {
-                if model.session.showStats {
+            .overlay {
+                SessionHud {
                     StatsPill(
                         readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery,
                         jit: model.runOnJit)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
-                        .allowsHitTesting(false)
+                } notices: {
+                    // The study screens draw the notices themselves (`NoticeStudy.swift`).
+                    switch NoticeStudy.current {
+                    case .notices: NoticeStudyColumn()
+                    case nil: SessionNoticesOverlay()
+                    }
                 }
             }
-            .overlay(alignment: .top) {
-                // The study screens draw the notices themselves (`NoticeStudy.swift`).
-                switch NoticeStudy.current {
-                case .notices: NoticeStudyColumn()
-                case nil: SessionNoticesOverlay()
-                }
-            }
-            .overlay { FaceIDOverlay() }
+            .overlay { UprightPasteCard() }
             .overlay {
                 if !model.keyBarShown {
                     SideKeysOverlay(

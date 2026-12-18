@@ -49,6 +49,9 @@ enum class CaptureStep : std::uint8_t {
     /* The picture's pixels are about to be copied out of its target, on the
      * capture's own queue. */
     copying,
+    /* The file of a capture is about to be encoded, on the writer's host
+     * queue: the capture's GPU work is over and its file is not written. */
+    encoding,
 };
 void setCaptureObserver(std::function<void(CaptureStep)> observer) noexcept;
 void captureStep(CaptureStep step) noexcept;

@@ -24,10 +24,10 @@ private final class Answered: @unchecked Sendable {
 
 /// Waits, up to a bound, for `condition`. The wait gives its thread back to the cooperative
 /// pool between looks: a test waits for tasks it started, and a pool whose threads are all held
-/// by waiting tests has none left to run them.
+/// by waiting tests has none left to run them. The bound counts its own polls, not host time,
+/// which the package's other tests can hold for longer than any bound here.
 private func waitFor(_ what: String = "", _ condition: () -> Bool) async -> Bool {
-    let deadline = Date(timeIntervalSinceNow: 10)
-    while Date() < deadline {
+    for _ in 0..<5_000 {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(2))
     }

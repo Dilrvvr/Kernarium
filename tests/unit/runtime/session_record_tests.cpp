@@ -838,6 +838,36 @@ void require_no_identity(const std::string &record, const std::string &where)
 	require_no_part_of(record, made_up_address, where);
 }
 
+/* The language a new guest is given says what the person speaks: the record
+ * keeps that it was given and not which. */
+void test_the_record_keeps_no_language()
+{
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	const std::vector<std::string> arguments{
+		"quiet", "androidboot.kernarium.language=zh-Hans-CN"};
+	require(uml::runtime::begin_session_record(path, arguments));
+	const std::string lines[] = {
+		"Kernel command line: quiet androidboot.kernarium.language=zh-Hans-CN"
+		" androidboot.hardware=test\n",
+		"unrelated: zh-Hans-CN is a tag, and so is ja\n",
+	};
+	for (const std::string &line : lines)
+		(void)uml::runtime::kernel_write(STDERR_FILENO, line.data(),
+			line.size());
+	uml::runtime::end_session_record(SessionEnd::kernel_exit, 143, "exit");
+	const std::string record = read_file(path);
+	require(has(record, "Kernel command line: quiet "
+			    "androidboot.kernarium.language=<language> "
+			    "androidboot.hardware=test\n"),
+		"the language was not masked: " + record);
+	/* What is no assignment of it stays. */
+	require(has(record, "unrelated: zh-Hans-CN is a tag, and so is ja\n"),
+		"the record masked what is no language assignment: " + record);
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
 /* The kernel echoes its command line, which carries the guest's serial
  * number, the host's adb key and the time zone it was given, and init prints
  * a property it cannot set with the value: the record keeps the output and
@@ -3175,6 +3205,7 @@ int main(int argc, char **argv)
 		test_the_record_keeps_no_serial_number();
 		test_a_wrapped_ring_keeps_no_serial_number();
 		test_the_record_keeps_no_identity_values();
+		test_the_record_keeps_no_language();
 		test_a_session_masks_only_its_own_values();
 		test_a_wrapped_ring_keeps_no_identity_values();
 		test_a_value_in_two_writes_is_masked_in_both_states();

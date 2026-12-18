@@ -26,7 +26,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 70 insertions(+), 48 deletions(-)
 
 diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
-index b99d4c58e6b21f1b0393735379bcbbec79e25cc0..b1f5e4319b82184de4b62ab1b0373586d4e44dc8 100644
+index a37a71f975b833f7f1e5ca4be55b0246766a5e84..6e0942c194ace5336c3b9b23a1a48d0a74b623b1 100644
 --- a/src/venus/vkr_physical_device.c
 +++ b/src/venus/vkr_physical_device.c
 @@ -185,58 +185,80 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_

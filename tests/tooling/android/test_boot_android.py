@@ -364,6 +364,26 @@ class BootAndroidTests(unittest.TestCase):
         command = boot_android.emulator_command(empty, Path("/r"), Path("/i"), Path("/e"))
         self.assertEqual(command.count("--android-display-edges="), 1)
 
+    def test_language_is_one_tag_and_off_by_default(self) -> None:
+        plain = boot_android.parse_arguments([])
+        self.assertIsNone(plain.language)
+        for options in (
+            plain,
+            # Options a runner builds by hand, which have no language member, boot as before.
+            argparse.Namespace(**{k: v for k, v in vars(plain).items() if k != "language"}),
+        ):
+            command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
+            self.assertFalse([a for a in command if a.startswith("--android-language")])
+        options = boot_android.parse_arguments(["--language", "zh-Hans-CN"])
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
+        self.assertEqual(command.count("--android-language=zh-Hans-CN"), 1)
+        with self.assertRaises(SystemExit):
+            boot_android.parse_arguments(["--language"])
+        # An empty value is passed on, for the launcher to refuse: never dropped silently.
+        empty = boot_android.parse_arguments(["--language", ""])
+        command = boot_android.emulator_command(empty, Path("/r"), Path("/i"), Path("/e"))
+        self.assertEqual(command.count("--android-language="), 1)
+
     def test_recovery_flag_selects_recovery_boot(self) -> None:
         options = boot_android.parse_arguments(["--recovery"])
         command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
