@@ -6625,7 +6625,17 @@ def write_needing(path: Path, *needed: str) -> None:
     struct.pack_into("<Q", header, 32, program)
     struct.pack_into("<HHH", header, 54, 56, 2, 0)
     load = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000)
-    dyn = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, base + dynamic_at, base + dynamic_at, dynamic_size, dynamic_size, 8)
+    dyn = struct.pack(
+        "<IIQQQQQQ",
+        2,
+        6,
+        dynamic_at,
+        base + dynamic_at,
+        base + dynamic_at,
+        dynamic_size,
+        dynamic_size,
+        8,
+    )
     entries = b"".join(struct.pack("<qQ", 1, offset) for offset in offsets)
     entries += struct.pack("<qQ", 5, base + strtab_at) + struct.pack("<qQ", 0, 0)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -6651,7 +6661,12 @@ class Omitted(unittest.TestCase):
             self.root,
             "leaver",
             "2-1",
-            ["usr/lib/libleave.so.2", "usr/lib/leave/data", "usr/share/shared/leaver.txt", "usr/bin/leave-link"],
+            [
+                "usr/lib/libleave.so.2",
+                "usr/lib/leave/data",
+                "usr/share/shared/leaver.txt",
+                "usr/bin/leave-link",
+            ],
         )
         write(self.root / "usr/lib/libleave.so.2", "x")
         write(self.root / "usr/lib/leave/data", "x")
@@ -6700,8 +6715,14 @@ class Omitted(unittest.TestCase):
             "an absolute file": (["file\t/usr/lib/x\tstayer\t1-1\tr"], None),
             "a file with a parent step": (["file\tusr/../x\tstayer\t1-1\tr"], None),
             "a file that is a directory": (["file\tusr/lib/\tstayer\t1-1\tr"], None),
-            "a library that is a path": (["package\tleaver\tleaver\t2-1\tr", "library\tusr/lib/libx.so.2\tleaver\t2-1\tr"], None),
-            "a library that is not a soname": (["package\tleaver\tleaver\t2-1\tr", "library\tlibleave\tleaver\t2-1\tr"], None),
+            "a library that is a path": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tusr/lib/libx.so.2\tleaver\t2-1\tr"],
+                None,
+            ),
+            "a library that is not a soname": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tlibleave\tleaver\t2-1\tr"],
+                None,
+            ),
             "a library of a package that stays": (["library\tlibx.so.1\tstayer\t1-1\tr"], None),
             "a library at another version": (
                 ["package\tleaver\tleaver\t2-1\tr", "library\tlibx.so.1\tleaver\t3-1\tr"],
@@ -6742,10 +6763,16 @@ class Omitted(unittest.TestCase):
                 (database / directory).rename(database / f"{package}-{version}")
                 desc = database / f"{package}-{version}/desc"
                 desc.write_text(desc.read_text().replace(directory.split("-", 1)[1], version))
-                with self.assertRaisesRegex(ValueError, f"{expect} .*{re.escape(directory.split('-', 1)[1])}"):
+                with self.assertRaisesRegex(
+                    ValueError, f"{expect} .*{re.escape(directory.split('-', 1)[1])}"
+                ):
                     omitted.check_pins(licences.installed_database(root), entries)
         for name, rows, text in (
-            ("a package that is not installed", ["package\tmissing\tmissing\t1-1\tr"], "missing 1-1"),
+            (
+                "a package that is not installed",
+                ["package\tmissing\tmissing\t1-1\tr"],
+                "missing 1-1",
+            ),
             (
                 "a file its owner does not list",
                 ["file\tusr/lib/other.so\tstayer\t1:3-1\tr"],
@@ -6776,7 +6803,12 @@ class Omitted(unittest.TestCase):
             self.assertFalse(os.path.lexists(root / gone), gone)
         self.assertFalse((root / "usr/bin/leave-link").is_symlink())
         # What the other package owns stays, with the directory both listed and its own database entry.
-        for kept in ("usr/share/shared/stayer.txt", "usr/share/stayer.desktop", "usr/lib/stayer", "usr/share/shared"):
+        for kept in (
+            "usr/share/shared/stayer.txt",
+            "usr/share/stayer.desktop",
+            "usr/lib/stayer",
+            "usr/share/shared",
+        ):
             self.assertTrue(os.path.lexists(root / kept), kept)
         after = {package.name: package for package in self.installed()}
         self.assertEqual(sorted(after), ["stayer"])
@@ -6784,15 +6816,22 @@ class Omitted(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "leaver 2-1: not installed"):
             omitted.apply(self.root, self.installed(), entries)
 
-    def test_apply_keeps_a_directory_that_holds_what_no_listed_file_is_or_that_another_package_lists(self) -> None:
+    def test_apply_keeps_a_directory_that_holds_what_no_listed_file_is_or_that_another_package_lists(
+        self,
+    ) -> None:
         write(self.root / "usr/lib/leave/unlisted", "x")
         omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
         self.assertFalse((self.root / "usr/lib/leave/data").exists())
         self.assertEqual((self.root / "usr/lib/leave/unlisted").read_text(), "x")
         self.assertTrue((self.root / "usr/share/shared").is_dir())
 
-    def test_apply_keeps_an_empty_directory_another_package_lists_and_removes_one_only_it_lists(self) -> None:
-        for package, directory in (("leaver-2-1", "usr/share/common/"), ("stayer-1:3-1", "usr/share/common/")):
+    def test_apply_keeps_an_empty_directory_another_package_lists_and_removes_one_only_it_lists(
+        self,
+    ) -> None:
+        for package, directory in (
+            ("leaver-2-1", "usr/share/common/"),
+            ("stayer-1:3-1", "usr/share/common/"),
+        ):
             files = self.root / "var/lib/pacman/local" / package / "files"
             files.write_text(files.read_text() + directory + "\n")
         files = self.root / "var/lib/pacman/local/leaver-2-1/files"
@@ -6825,7 +6864,10 @@ class Omitted(unittest.TestCase):
         write_needing(path)
         self.assertEqual(omitted.needed(path), [])
         for name, data in (
-            ("a text file", b"not an ELF file at all, and long enough to be read as a header....................."),
+            (
+                "a text file",
+                b"not an ELF file at all, and long enough to be read as a header.....................",
+            ),
             ("a short file", b"\x7fELF"),
             ("an empty file", b""),
             ("an ELF without program headers", bytes(bytearray(b"\x7fELF\x02\x01") + bytes(58))),
@@ -6841,12 +6883,16 @@ class Omitted(unittest.TestCase):
     def test_the_audit_refuses_what_is_left_of_what_the_image_leaves_out(self) -> None:
         entries = self.read(*self.rows)
         observed = ["usr/lib/stayer/plugin.so"]
-        with self.assertRaisesRegex(ValueError, "leaver is installed.*plugin.so is in the image.*needs libleave.so.2"):
+        with self.assertRaisesRegex(
+            ValueError, "leaver is installed.*plugin.so is in the image.*needs libleave.so.2"
+        ):
             omitted.check_tree(self.root, self.installed(), entries, observed)
         omitted.apply(self.root, self.installed(), entries)
         omitted.check_tree(self.root, self.installed(), entries, [])
         write_needing(self.root / "usr/lib/other.so", "libc.so.6", "libleave.so.2")
-        with self.assertRaisesRegex(ValueError, "usr/lib/other.so needs libleave.so.2, which leaver provided"):
+        with self.assertRaisesRegex(
+            ValueError, "usr/lib/other.so needs libleave.so.2, which leaver provided"
+        ):
             omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
         write_needing(self.root / "usr/lib/other.so", "libc.so.6")
         omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
@@ -6859,7 +6905,9 @@ class Omitted(unittest.TestCase):
         image.inventory(self.root)
         write_package(self.root, "stray", "1-1", ["usr/lib/stray.so"])
         write_needing(self.root / "usr/lib/stray.so", "libfdk-aac.so.2")
-        with self.assertRaisesRegex(RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"):
+        with self.assertRaisesRegex(
+            RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"
+        ):
             image.inventory(self.root)
         write_needing(self.root / "usr/lib/stray.so", "libKDSoapWSDiscoveryClient.so.0")
         with self.assertRaisesRegex(RuntimeError, "needs libKDSoapWSDiscoveryClient.so.0"):
@@ -6870,16 +6918,22 @@ class Omitted(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "ripgrep-all is installed"):
             image.inventory(self.root)
 
-    def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(self) -> None:
+    def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(
+        self,
+    ) -> None:
         packages, rows = self.directory / "packages.tsv", self.directory / "licences.tsv"
         header = "package\tversion\tarchitecture\n"
         write(rows, "package\tversion\tarchitecture\tlicences\tnotice_sha256\n")
         write(packages, header + "libfdk-aac\t3.0.0-1\tx86_64\n")
         with self.assertRaisesRegex(ValueError, "leaves out: libfdk-aac"):
-            licences.verify_inventory(packages, rows, self.directory / "none.tar.gz", {}, reviewed={})
+            licences.verify_inventory(
+                packages, rows, self.directory / "none.tar.gz", {}, reviewed={}
+            )
         write(packages, header + "ripgrep\t15.2.0-1\tx86_64\nbash\t5-1\tx86_64\n")
         with self.assertRaisesRegex(ValueError, "leaves out: ripgrep"):
-            licences.verify_inventory(packages, rows, self.directory / "none.tar.gz", {}, reviewed={})
+            licences.verify_inventory(
+                packages, rows, self.directory / "none.tar.gz", {}, reviewed={}
+            )
 
     def test_the_build_removes_what_is_left_out_before_it_reads_the_root(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()
@@ -6887,7 +6941,7 @@ class Omitted(unittest.TestCase):
         self.assertLess(build.index('-xf "$inputs/base.tar.zst" -C "$root"'), applied)
         self.assertLess(applied, build.index('cp -a --no-preserve=ownership "$here/overlay/."'))
         self.assertLess(applied, build.index("in_root useradd"))
-        self.assertLess(applied, build.index("licences.py\" --root"))
+        self.assertLess(applied, build.index('licences.py" --root'))
         self.assertEqual(build.count("omitted.py"), 1)
 
 
