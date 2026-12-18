@@ -782,6 +782,13 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "read before every guest (UML_ANDROID_CTS_DEVICE_THERMAL)",
     )
     device.add_argument("--device-iproxy", default="iproxy", help="the USB tunnel program")
+    device.add_argument(
+        "--device-relay",
+        default="",
+        help="the tunnel program of a device that is not on this Mac's USB, instead of "
+        "--device-iproxy: run as `PROGRAM DEVICE PORT`, it listens on 127.0.0.1:PORT itself "
+        "and carries the guest's adb to the device over the network",
+    )
     device.add_argument("--device-cpus", type=int, default=6, help="vCPUs of the test guest")
     device.add_argument(
         "--device-memory-mib", type=int, default=1536, help="memory of the test guest"
@@ -1003,15 +1010,24 @@ def device_worker(
     tools: tuple[pathlib.Path, pathlib.Path],
 ) -> DeviceWorker:
     """The worker of a device campaign, from the options that name the device."""
-    iproxy = shutil.which(options.device_iproxy)
-    if iproxy is None:
-        raise CampaignError(f"no {options.device_iproxy} program for the device's tunnel")
+    iproxy = relay = ""
+    if options.device_relay:
+        found = shutil.which(options.device_relay)
+        if found is None:
+            raise CampaignError(f"no {options.device_relay} program for the device's tunnel")
+        relay = found
+    else:
+        found = shutil.which(options.device_iproxy)
+        if found is None:
+            raise CampaignError(f"no {options.device_iproxy} program for the device's tunnel")
+        iproxy = found
     label = re.sub(r"[^A-Za-z0-9._-]", "-", f"{options.label}-{os.getpid()}")
     spec = cts_device.DeviceSpec(
         device=options.device,
         app=options.device_app.resolve(),
         adb=adb,
         iproxy=iproxy,
+        relay=relay,
         release_id=identity["release_id"],
         label=label,
         cpus=options.device_cpus,

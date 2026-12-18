@@ -109,6 +109,9 @@ class DeviceSpec:
     lease: tuple[str, ...] = ()
     lease_wait_seconds: float = 2 * 3600
     thermal: tuple[str, ...] = ()
+    # The network relay program of a device that is not on this Mac's USB; it
+    # replaces iproxy (Tunnel).
+    relay: str = ""
     lock_wait_seconds: float = 15 * 60
     # How long a device above nominal is waited for before a guest; after a
     # guest ended, the nominal hold comes on top.
@@ -297,12 +300,29 @@ class Lease:
 
 class Tunnel:
     """The loopback tunnel from a port of this Mac to the guest's forward on the
-    device, which iproxy keeps while the block runs."""
+    device, which a program keeps while the block runs: iproxy over USB, or the
+    network relay of a device that is not on this Mac's USB (`network`)."""
 
     LISTEN_SECONDS = 15
 
-    def __init__(self, program: str, device: str, port: int, log: Path, redact: Any) -> None:
-        self.command = [program, "-u", device, f"{port}:{port}"]
+    def __init__(
+        self,
+        program: str,
+        device: str,
+        port: int,
+        log: Path,
+        redact: Any,
+        *,
+        network: bool = False,
+    ) -> None:
+        # The USB form is iproxy's own. The network form is `PROGRAM DEVICE PORT`:
+        # the program listens on this Mac's PORT itself (owns() reads its pid
+        # off the listener) and carries what arrives to the guest's adbd over
+        # the network, by whatever route it has to the device.
+        self.command = (
+            [program, device, str(port)] if network else [program, "-u", device, f"{port}:{port}"]
+        )
+        self.kind = "network relay" if network else "iproxy"
         self.port, self.log, self.redact = port, log, redact
         self.process: subprocess.Popen[bytes] | None = None
 
@@ -335,10 +355,10 @@ class Tunnel:
             while not (self.open(self.port) and self.owns()):
                 if self.process.poll() is not None:
                     raise cts_guest.GuestError(
-                        f"iproxy ended with status {self.process.returncode}"
+                        f"{self.kind} ended with status {self.process.returncode}"
                     )
                 if time.monotonic() >= deadline:
-                    raise cts_guest.GuestError(f"iproxy did not listen on port {self.port}")
+                    raise cts_guest.GuestError(f"{self.kind} did not listen on port {self.port}")
                 time.sleep(0.1)
         except BaseException:
             self.__exit__()
@@ -542,6 +562,8 @@ class DeviceControl:
         )
 
     def tunnel(self, port: int, log: Path) -> Tunnel:
+        if self.spec.relay:
+            return Tunnel(self.spec.relay, self.spec.device, port, log, self.redact, network=True)
         return Tunnel(self.spec.iproxy, self.spec.device, port, log, self.redact)
 
     def pids(self) -> set[int]:

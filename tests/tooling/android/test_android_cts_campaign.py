@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import socket
 import struct
 import subprocess
@@ -2639,6 +2640,82 @@ touch {state}/asked
             process = tunnel.process
         self.assertIsNotNone(process.poll())
 
+    def test_the_usb_tunnel_is_iproxys_own_command(self):
+        tunnel = self.tunnel("iproxy", 1234)
+        self.assertEqual(tunnel.command, ["iproxy", "-u", "d", "1234:1234"])
+        self.assertEqual(tunnel.kind, "iproxy")
+
+    def relay_tunnel(self, program, port):
+        redact = ios_device.device_pattern("d")
+        log = self.state / "tunnel.log"
+        return cts_device.Tunnel(str(program), "d", port, log, redact, network=True)
+
+    def test_a_network_relay_is_run_as_program_device_port(self):
+        tunnel = self.relay_tunnel("relay", 1234)
+        self.assertEqual(tunnel.command, ["relay", "d", "1234"])
+        self.assertEqual(tunnel.kind, "network relay")
+        # The relay listens on the port itself, and the tunnel is the relay's own
+        # process once it does.
+        listen = (
+            "import socket, sys, time; "
+            's = socket.create_server(("127.0.0.1", int(sys.argv[2]))); '
+            "time.sleep(30)"
+        )
+        self.script(
+            "relay",
+            f'echo "$1 $2" > {self.state}/relay.argv\n'
+            f'exec {shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$1" "$2"',
+        )
+        port = free_port()
+        with self.relay_tunnel(self.state / "relay", port) as tunnel:
+            self.assertTrue(tunnel.owns())
+            process = tunnel.process
+        self.assertEqual((self.state / "relay.argv").read_text(), f"d {port}\n")
+        self.assertIsNotNone(process.poll())
+
+    def test_a_network_relay_whose_child_listens_is_not_the_tunnels(self):
+        # The relay's child holds the port, as a launcher's would, and ends by
+        # itself: the tunnel does not own the port, and a guest is not given a
+        # port another process holds.
+        listen = (
+            "import socket, sys, time; "
+            's = socket.create_server(("127.0.0.1", int(sys.argv[1]))); '
+            "time.sleep(3)"
+        )
+        self.script(
+            "relay",
+            f'{shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$2" &\nwait',
+        )
+        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with self.assertRaises(cts_guest.GuestError) as raised:
+            with self.relay_tunnel(self.state / "relay", free_port()):
+                pass
+        self.assertIn("network relay did not listen", str(raised.exception))
+
+    def test_a_network_relay_that_ended_is_named_as_one(self):
+        self.script("relay", "exit 3")
+        with self.assertRaises(cts_guest.GuestError) as raised:
+            with self.relay_tunnel(self.state / "relay", free_port()):
+                pass
+        self.assertEqual(str(raised.exception), "network relay ended with status 3")
+
+    def test_the_device_has_the_relay_as_its_tunnel_when_it_names_one(self):
+        def tunnel(spec):
+            control = cts_device.DeviceControl(spec, lambda text: None)
+            control._redact = ios_device.device_pattern("device")
+            return control.tunnel(1234, self.state / "t")
+
+        usb = tunnel(self.spec)
+        self.assertEqual(
+            (usb.kind, usb.command), ("iproxy", ["iproxy", "-u", "device", "1234:1234"])
+        )
+        net = tunnel(dataclasses.replace(self.spec, relay="/bin/relay"))
+        self.assertEqual(
+            (net.kind, net.command), ("network relay", ["/bin/relay", "device", "1234"])
+        )
+
     def test_a_guest_left_on_the_device_keeps_the_verdict_from_passing(self):
         self.write("erase-fails")
         campaign = self.run_campaign()
@@ -2944,6 +3021,28 @@ class DeviceRun(unittest.TestCase):
         # A spec made with no hold of its own has the floor (the tests say less).
         field = cts_device.DeviceSpec.__dataclass_fields__["nominal_hold_seconds"]
         self.assertEqual(field.default, 60 * floor)
+
+    def test_the_relay_option_replaces_the_usb_tunnel_program(self):
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal", "--device-app", "A.app"]
+        self.assertEqual(runner.parse_arguments(full).device_relay, "")
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = types.SimpleNamespace(
+                directory=pathlib.Path(directory), note=lambda text: None
+            )
+            tools = (pathlib.Path(directory), pathlib.Path(directory))
+
+            def made(*given):
+                options = runner.parse_arguments([*full, *given])
+                return runner.device_worker(options, campaign, {"release_id": "r"}, "adb", tools)
+
+            usb = made("--device-iproxy", "sh").spec
+            self.assertEqual((usb.iproxy, usb.relay), (shutil.which("sh"), ""))
+            net = made("--device-relay", "sh", "--device-iproxy", "no-such-iproxy").spec
+            self.assertEqual((net.iproxy, net.relay), ("", shutil.which("sh")))
+            with self.assertRaises(runner.CampaignError) as raised:
+                made("--device-relay", "no-such-relay")
+            self.assertIn("no no-such-relay program", str(raised.exception))
 
     def test_a_run_on_the_device_needs_a_lease_and_a_thermal_command(self):
         asked = ["--place", "device:camera", "--output", "x", "--device", "d"]
