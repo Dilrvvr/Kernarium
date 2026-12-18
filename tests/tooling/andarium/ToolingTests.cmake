@@ -71,6 +71,20 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# No field of an application asks an iPad for a number, decimal or phone pad,
+# which floats there and ends the application when a tap outside it brings the
+# floating keyboard back (an iPadOS defect): the sources, tests aside, name such
+# a pad only in a statement that tests the idiom. The fixtures change one source
+# each.
+uml_add_tooling_test(
+    NAME andarium-number-pad-keyboards
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_number_pad_keyboards.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
 # The developer-owned local settings of Andarium stay ignored whatever their
 # name, and the tracked examples stay visible to Git.
 uml_add_tooling_test(

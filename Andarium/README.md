@@ -630,7 +630,11 @@ show the end screen and require reopening the app.
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
   steps, and Native (`ResolutionChoices`, `DisplayOptions`); native host
-  allocations share the iOS process memory limit.
+  allocations share the iOS process memory limit. No field asks an iPad for a
+  number, decimal or phone pad: it floats there, and a tap outside it ends the
+  application (an iPadOS defect). A port field takes the keyboard's number keys
+  on an iPad (`PortForwardFields.portKeyboard`), and `andarium-number-pad-keyboards`
+  refuses a pad asked for without a test of the idiom.
 - **Key bar.** While VoiceOver runs, a row of keys under Android's screen
   replaces the side keys: Back, Home, Overview, Volume, Settings and Power
   (Recovery: Power, Up, Down and Settings), 56 pt tall, 68 pt on iPad. A
