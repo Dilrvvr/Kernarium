@@ -299,9 +299,12 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
   folder's membership in each application and preview target, Send
   feedback settings, the absence of any Bluetooth setting, the AltStore
   configuration (`andarium-altstore-configuration`), copy-mode document
-  pickers, Release archive checks (`andarium-release-archive`), and the iOS
-  JIT debugger (`run_ios_device_android.py --engine jit` is the device JIT
-  lane).
+  pickers, the iPad's number pads (`andarium-number-pad-keyboards`), the Metal
+  shader cache's launch call in both applications
+  (`andarium-metal-shader-cache-launch`), the start's uncaught-exception
+  handler (`andarium-uncaught-exception-note`), Release archive checks
+  (`andarium-release-archive`), and the iOS JIT debugger
+  (`run_ios_device_android.py --engine jit` is the device JIT lane).
 
 ### UI automation on a device
 

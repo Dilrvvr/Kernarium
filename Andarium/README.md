@@ -630,7 +630,11 @@ show the end screen and require reopening the app.
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
   steps, and Native (`ResolutionChoices`, `DisplayOptions`); native host
-  allocations share the iOS process memory limit.
+  allocations share the iOS process memory limit. No field asks an iPad for a
+  number, decimal or phone pad: it floats there, and a tap outside it ends the
+  application (an iPadOS defect). A port field takes the keyboard's number keys
+  on an iPad (`PortForwardFields.portKeyboard`), and `andarium-number-pad-keyboards`
+  refuses a pad asked for without a test of the idiom.
 - **Key bar.** While VoiceOver runs, a row of keys under Android's screen
   replaces the side keys: Back, Home, Overview, Volume, Settings and Power
   (Recovery: Power, Up, Down and Settings), 56 pt tall, 68 pt on iPad. A
@@ -652,7 +656,9 @@ show the end screen and require reopening the app.
   to the Settings key once, as the sheet is gone. Any landing it reports ends
   the request, and so do two seconds without one (a notice with no element is
   no landing); Android's screen reader's direct-touch display does not take
-  the focus meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
+  the focus meanwhile (`KeyBarFocusReturn`). Settings' row that opens Android's
+  Accessibility page is no such close: the focus is for the page, and the key
+  is not asked for. Without VoiceOver a
   slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Overview reaches Android through the
@@ -681,7 +687,10 @@ show the end screen and require reopening the app.
   check and names the host's bundle identifier. AOT
   (`UmlArm64Aot.framework`) is always active when embedded (`ANDARIUM_AOT=0`
   disables for harnesses), with per-start choices and whether the process is
-  hosted recorded in `start.txt` for bug reports.
+  hosted recorded in `start.txt` for bug reports. An uncaught exception adds
+  its name and reason to that record (`UncaughtExceptionNote`), which the
+  crash report's "abort() called" does not say; the bug report copies the
+  record with the container's paths removed.
 - **Motion.** Foreground on-demand accelerometer and gyroscope (plus
   magnetometer with the `compass` host feature; none on Mac/Simulator) over
   vsock 5556 using one process-lifetime `CMMotionManager` (never released
