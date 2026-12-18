@@ -24,7 +24,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 32 insertions(+), 12 deletions(-)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 24bc1f8f93d2665fa6ceb84e536d707a77815fc2..2e17688b76c9f5faf3273c5456a5aabd01e601e3 100644
+index c1b2a6b91533d9fc7ab811a3a62e9389d58e356d..f884f63d0fc104f1c88f2291603a32ad80f667b3 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -644,8 +644,9 @@ int virgl_renderer_resource_get_info_ext(int res_handle,
@@ -40,7 +40,7 @@ index 24bc1f8f93d2665fa6ceb84e536d707a77815fc2..2e17688b76c9f5faf3273c5456a5aabd
           info_ext->native_handle = metal_texture;
           info_ext->native_type = VIRGL_NATIVE_HANDLE_METAL_TEXTURE;
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 8c36ac3c7e16c6bff3574657f47bc8ef00f7041e..3c559c36edd55d3780dfaf11ceb7e588084d6fbb 100644
+index c695f2f76a4c090a4e1f93d26b7bafee1ea01a16..e2c07157d4e418e6a9562f0d90b38bba0d91c44f 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
 @@ -408,15 +408,25 @@ struct virgl_renderer_resource_info_ext {

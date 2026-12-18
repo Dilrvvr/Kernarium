@@ -1,0 +1,840 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 08:12:35 +0900
+Subject: [PATCH] kosmickrisp: translate ray queries to Metal's intersection
+ queries
+
+A SPIR-V ray query reaches the compiler as NIR's rq_* intrinsics on
+ray_query variables. Metal's intersection_query cannot be passed around
+or kept in a struct, so the compiler numbers the ray query variables of
+a shader, turns every query operand into that number plus the array
+indices times their strides, and declares one array of queries and one
+of their flags in the entry function. The operations become calls on
+elements of those arrays, and an index is held to its array, since a
+shader's own goes on to index the function's stack. Helpers written once
+ahead of the shader turn SPIR-V's ray flags into Metal's intersection
+parameters and give a ray of no length the next distance up, with the
+end of every ray as it was given kept for what a query reports on a
+miss and for the distance a generated hit may have. Metal's query cannot
+be copied, so a query a shader copies to another variable, to pass it by
+value, is named through a register that holds the number of the query it
+was last copied from. Copies into an array element are refused.
+
+The top-level structure arrives as the identifier Metal's own handle
+holds, which the driver supplies. A hit the shader generates for a
+procedural primitive must lie inside the ray's range and in front of
+the committed hit, as SPIR-V says. A triangle faces front when it is
+clockwise, which is Metal's default winding and Vulkan's default front
+face. The shader binding table record offset of an instance reads 0 for
+now, and triangle vertex positions are not translated.
+
+Nothing produces these intrinsics until the driver advertises ray
+queries.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/compiler/meson.build          |   1 +
+ src/kosmickrisp/compiler/msl_private.h        |  19 +
+ src/kosmickrisp/compiler/msl_ray_query.c      | 616 ++++++++++++++++++
+ src/kosmickrisp/compiler/msl_type_inference.c |  43 ++
+ src/kosmickrisp/compiler/nir_to_msl.c         |  20 +
+ src/kosmickrisp/compiler/nir_to_msl.h         |   4 +
+ 6 files changed, 703 insertions(+)
+ create mode 100644 src/kosmickrisp/compiler/msl_ray_query.c
+
+diff --git a/src/kosmickrisp/compiler/meson.build b/src/kosmickrisp/compiler/meson.build
+index 39a6e75f1755a5b4a2c48b3d052d09b79e9dd23d..35134511bbb7d72af4ea7c7af92b59a04f18bf05 100644
+--- a/src/kosmickrisp/compiler/meson.build
++++ b/src/kosmickrisp/compiler/meson.build
+@@ -12,6 +12,7 @@ libmsl_compiler_files = files(
+     'msl_nir_lower_subgroups.c',
+     'msl_nir_lower_fp32_denorm.c',
+     'msl_fp32_denorm.c',
++    'msl_ray_query.c',
+ )
+ 
+ msl_nir_algebraic_c = custom_target(
+diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
+index c19a382ba173023973ed49d08098985d6d5633db..414e49a5cd4a863bbb33fb41cefeae9137fde396 100644
+--- a/src/kosmickrisp/compiler/msl_private.h
++++ b/src/kosmickrisp/compiler/msl_private.h
+@@ -39,6 +39,9 @@ struct nir_to_msl_ctx {
+    bool uses_per_draw_data;
+    /* KK_WORKAROUND_20 */
+    bool image_atomics_unordered;
++   /* The number of ray queries the shader holds, which become the elements of
++    * the array its function declares (see msl_ray_query.c). */
++   unsigned ray_query_count;
+    /* The type names loads and stores cast a writable address to, each
+     * declared as a may_alias typedef ahead of its first use. */
+    struct set *alias_types;
+@@ -178,3 +181,19 @@ uint32_t msl_fp32_denorm_helpers(const nir_shader *shader,
+                                  enum msl_fp32_denorm_mode mode);
+ 
+ void msl_emit_fp32_denorm_helpers(struct nir_to_msl_ctx *ctx, uint32_t helpers);
++
++/* Ray queries. The lowering gives each query variable the first of its
++ * numbers, turns the derefs of the intrinsics that name a query into the
++ * number, and returns how many there are. It runs before the types are
++ * inferred. */
++unsigned msl_nir_lower_ray_query(nir_shader *shader);
++
++/* What the shader says about its queries: the declarations ahead of its
++ * function, the variables in it, and each intrinsic. */
++void msl_emit_ray_query_prelude(struct nir_to_msl_ctx *ctx);
++void msl_emit_ray_query_variables(struct nir_to_msl_ctx *ctx);
++bool msl_ray_query_intrinsic_to_msl(struct nir_to_msl_ctx *ctx,
++                                    nir_intrinsic_instr *instr);
++
++/* A source as the value of the expression it is the result of. */
++void msl_emit_src(struct nir_to_msl_ctx *ctx, nir_src *src);
+diff --git a/src/kosmickrisp/compiler/msl_ray_query.c b/src/kosmickrisp/compiler/msl_ray_query.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9cdf2871375550717328ed69d20da4ecb210e26b
+--- /dev/null
++++ b/src/kosmickrisp/compiler/msl_ray_query.c
+@@ -0,0 +1,616 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* Ray queries. A SPIR-V ray query is an object the shader holds a handle to,
++ * and Metal's counterpart is an intersection_query that lives in the
++ * function. The NIR handles are derefs of variables whose type is no more
++ * than a placeholder, so before the shader is written the variables are given
++ * numbers, the derefs become those numbers, and the function declares one
++ * intersection_query for each.
++ *
++ * The structure a query traces against is the identifier of a top-level
++ * structure, the 64-bit value Metal's own handle holds, which the driver has
++ * found from the address the application gave.
++ */
++
++#include "msl_private.h"
++#include "nir_to_msl.h"
++
++#include "nir.h"
++#include "nir_builder.h"
++#include "nir_deref.h"
++#include "util/hash_table.h"
++
++/* ---- Copies of a query ---- */
++
++/* SPIR-V lets a shader copy a query: store it to another variable, which is
++ * how one reaches a function that takes it by value. NIR holds a query as a
++ * 64-bit value, so the copy is a store of a load. Metal's intersection_query
++ * cannot be copied, so the copy is the query itself: the variable copied to
++ * holds the number of the query it was made from, in a register, and each use
++ * of it goes where that says. A copy made again, or made from a different
++ * query on another path, only changes the number. What a shader sees is what
++ * it would see of a copy, for as long as it does not use the original after
++ * copying. */
++
++struct copy_target {
++   nir_def *reg;
++   /* The query slots the variable has of its own, when something initializes
++    * it directly; otherwise it only ever names another's. */
++   bool initialized;
++   unsigned first;
++};
++
++struct lowering {
++   struct hash_table *targets;
++   unsigned count;
++};
++
++static nir_variable *
++query_root_variable(nir_deref_instr *deref)
++{
++   nir_variable *var = deref != NULL ? nir_deref_instr_get_variable(deref) : NULL;
++   return var != NULL && var->data.ray_query ? var : NULL;
++}
++
++/* The deref a copy of a query is made to and from, if the intrinsic is one. */
++static bool
++query_copy_derefs(nir_intrinsic_instr *intrin, nir_deref_instr **dst,
++                  nir_deref_instr **src)
++{
++   switch (intrin->intrinsic) {
++   case nir_intrinsic_store_deref: {
++      nir_intrinsic_instr *load = nir_src_as_intrinsic(intrin->src[1]);
++      if (load == NULL || load->intrinsic != nir_intrinsic_load_deref)
++         return false;
++      *dst = nir_src_as_deref(intrin->src[0]);
++      *src = nir_src_as_deref(load->src[0]);
++      break;
++   }
++   case nir_intrinsic_copy_deref:
++      *dst = nir_src_as_deref(intrin->src[0]);
++      *src = nir_src_as_deref(intrin->src[1]);
++      break;
++   default:
++      return false;
++   }
++   return query_root_variable(*dst) != NULL && query_root_variable(*src) != NULL;
++}
++
++/* What this lowering takes as the destination of a copy: a variable that is
++ * one query, as a function's parameter is. */
++static nir_variable *
++copy_target(nir_deref_instr *dst)
++{
++   if (dst->deref_type != nir_deref_type_var || glsl_type_is_array(dst->var->type))
++      return NULL;
++   return dst->var;
++}
++
++bool
++msl_nir_ray_queries_supported(nir_shader *shader)
++{
++   bool supported = true;
++   nir_foreach_function_impl(impl, shader) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_deref_instr *dst, *src;
++            if (query_copy_derefs(nir_instr_as_intrinsic(instr), &dst, &src) &&
++                (copy_target(dst) == NULL || glsl_type_is_array(src->type)))
++               supported = false;
++         }
++      }
++   }
++   return supported;
++}
++
++static bool
++find_copy_target(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
++{
++   struct lowering *l = data;
++   nir_deref_instr *dst, *src;
++   if (!query_copy_derefs(intrin, &dst, &src))
++      return false;
++   nir_variable *var = copy_target(dst);
++   if (var != NULL && _mesa_hash_table_search(l->targets, var) == NULL) {
++      struct copy_target *target = rzalloc(l->targets, struct copy_target);
++      _mesa_hash_table_insert(l->targets, var, target);
++   }
++   return false;
++}
++
++static bool
++find_initialized(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
++{
++   struct lowering *l = data;
++   if (intrin->intrinsic != nir_intrinsic_rq_initialize)
++      return false;
++   nir_variable *var = query_root_variable(nir_src_as_deref(intrin->src[0]));
++   struct hash_entry *e = var ? _mesa_hash_table_search(l->targets, var) : NULL;
++   if (e != NULL)
++      ((struct copy_target *)e->data)->initialized = true;
++   return false;
++}
++
++/* ---- Numbering the queries ---- */
++
++static unsigned
++query_count_of(const nir_variable *var)
++{
++   return MAX2(glsl_get_aoa_size(var->type), 1u);
++}
++
++/* The number of the query a deref names. A variable a query was copied to
++ * names what it was last copied from. Otherwise it is the first number of the
++ * variable, then each array index times the number of queries an element
++ * holds. An index is held to the array, since a shader's own is the
++ * application's and the number goes on to index the function's stack. */
++static nir_def *
++query_index(nir_builder *b, struct lowering *l, nir_deref_instr *deref)
++{
++   nir_deref_path path;
++   nir_deref_path_init(&path, deref, NULL);
++
++   assert(path.path[0]->deref_type == nir_deref_type_var);
++   nir_variable *var = path.path[0]->var;
++
++   struct hash_entry *e = _mesa_hash_table_search(l->targets, var);
++   if (e != NULL) {
++      const struct copy_target *target = e->data;
++      nir_deref_path_finish(&path);
++      return nir_load_reg(b, target->reg);
++   }
++
++   nir_def *index = nir_imm_int(b, var->data.driver_location);
++   const struct glsl_type *type = var->type;
++   for (nir_deref_instr **tail = &path.path[1]; *tail != NULL; tail++) {
++      assert((*tail)->deref_type == nir_deref_type_array);
++      const unsigned length = MAX2(glsl_get_length(type), 1u);
++      type = glsl_get_array_element(type);
++      const unsigned stride = MAX2(glsl_get_aoa_size(type), 1u);
++
++      nir_def *element;
++      if (nir_src_is_const((*tail)->arr.index)) {
++         const uint64_t at = nir_src_as_uint((*tail)->arr.index);
++         element = nir_imm_int(b, MIN2(at, (uint64_t)length - 1u));
++      } else {
++         element = nir_umin(b, nir_u2u32(b, (*tail)->arr.index.ssa),
++                            nir_imm_int(b, length - 1u));
++      }
++      index = nir_iadd(b, index, nir_imul_imm(b, element, stride));
++   }
++
++   nir_deref_path_finish(&path);
++   return index;
++}
++
++static bool
++lower_query_deref(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
++{
++   struct lowering *l = data;
++   switch (intrin->intrinsic) {
++   case nir_intrinsic_rq_initialize:
++   case nir_intrinsic_rq_terminate:
++   case nir_intrinsic_rq_proceed:
++   case nir_intrinsic_rq_generate_intersection:
++   case nir_intrinsic_rq_confirm_intersection:
++   case nir_intrinsic_rq_load:
++      break;
++   default:
++      return false;
++   }
++
++   b->cursor = nir_before_instr(&intrin->instr);
++   nir_deref_instr *deref = nir_src_as_deref(intrin->src[0]);
++
++   /* A query initialized in a variable that holds a copy is that variable's
++    * own from then on. */
++   nir_variable *var = query_root_variable(deref);
++   struct hash_entry *e = var ? _mesa_hash_table_search(l->targets, var) : NULL;
++   if (intrin->intrinsic == nir_intrinsic_rq_initialize && e != NULL) {
++      const struct copy_target *target = e->data;
++      nir_def *own = nir_imm_int(b, target->first);
++      nir_store_reg(b, own, target->reg);
++      nir_src_rewrite(&intrin->src[0], own);
++      return true;
++   }
++
++   nir_src_rewrite(&intrin->src[0], query_index(b, l, deref));
++   return true;
++}
++
++static bool
++lower_query_copy(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
++{
++   struct lowering *l = data;
++   nir_deref_instr *dst, *src;
++   if (!query_copy_derefs(intrin, &dst, &src))
++      return false;
++
++   b->cursor = nir_before_instr(&intrin->instr);
++   struct hash_entry *e =
++      copy_target(dst) ? _mesa_hash_table_search(l->targets, dst->var) : NULL;
++   if (e != NULL) {
++      const struct copy_target *target = e->data;
++      nir_store_reg(b, query_index(b, l, src), target->reg);
++   }
++   nir_instr_remove(&intrin->instr);
++   return true;
++}
++
++static void
++number_queries(nir_variable *var, struct lowering *l)
++{
++   if (!var->data.ray_query)
++      return;
++   struct hash_entry *e = _mesa_hash_table_search(l->targets, var);
++   if (e != NULL) {
++      struct copy_target *target = e->data;
++      if (!target->initialized)
++         return;
++      target->first = l->count;
++   }
++   var->data.driver_location = l->count;
++   l->count += query_count_of(var);
++}
++
++unsigned
++msl_nir_lower_ray_query(nir_shader *shader)
++{
++   struct lowering l = {
++      .targets = _mesa_pointer_hash_table_create(NULL),
++   };
++   nir_shader_intrinsics_pass(shader, find_copy_target, nir_metadata_all, &l);
++   nir_shader_intrinsics_pass(shader, find_initialized, nir_metadata_all, &l);
++
++   bool any = false;
++   nir_foreach_variable_with_modes(var, shader, nir_var_shader_temp) {
++      any |= var->data.ray_query;
++      number_queries(var, &l);
++   }
++   nir_foreach_function_impl(impl, shader) {
++      nir_foreach_function_temp_variable(var, impl) {
++         any |= var->data.ray_query;
++         number_queries(var, &l);
++      }
++   }
++   if (!any) {
++      ralloc_free(l.targets);
++      return 0;
++   }
++   /* A shader that only reads copies of queries it never makes has none to
++    * name, and its reads are of the first. */
++   const unsigned count = MAX2(l.count, 1u);
++
++   /* Each variable a query is copied to holds the number it names, from the
++    * start of the shader: its own, when it has one, or the first. */
++   nir_function_impl *entry = nir_shader_get_entrypoint(shader);
++   nir_builder b = nir_builder_at(nir_before_impl(entry));
++   hash_table_foreach(l.targets, e) {
++      struct copy_target *target = e->data;
++      target->reg = nir_decl_reg(&b, 1, 32, 0);
++      nir_store_reg(&b, nir_imm_int(&b, target->first), target->reg);
++   }
++
++   nir_shader_intrinsics_pass(shader, lower_query_copy,
++                              nir_metadata_control_flow, &l);
++   nir_shader_intrinsics_pass(shader, lower_query_deref,
++                              nir_metadata_control_flow, &l);
++   ralloc_free(l.targets);
++
++   /* Nothing refers to the variables any more. */
++   nir_opt_dce(shader);
++   nir_remove_dead_variables(shader,
++                             nir_var_shader_temp | nir_var_function_temp, NULL);
++   return count;
++}
++
++/* ---- Writing the shader ---- */
++
++#define RQ_NS "metal::raytracing::"
++
++void
++msl_emit_ray_query_prelude(struct nir_to_msl_ctx *ctx)
++{
++   P(ctx,
++     "#include <metal_raytracing>\n"
++     "typedef " RQ_NS "intersection_query<" RQ_NS "triangle_data, " RQ_NS
++     "instancing> kk_rq_t;\n"
++     "\n"
++     /* Metal finds nothing along a ray that has no length, which Vulkan's
++      * closed interval still tests: an origin inside a box hits it at the
++      * ray's start. The end is the start and the next number up, which is
++      * the least more Metal sees; at the largest number and beyond there is
++      * no more, and the ray is left as it was. A triangle at exactly that
++      * next number is found as well, one the ray of no length does not
++      * reach, which cannot be told from a hit at the end. */
++     "static inline float kk_rq_max_distance(float tmin, float tmax)\n"
++     "{\n"
++     "   uint bits = as_type<uint>(tmin);\n"
++     "   if (tmax != tmin)\n"
++     "      return tmax;\n"
++     "   if ((bits & 0x7fffffffu) == 0u)\n"
++     "      return 1.17549435e-38f;\n"
++     "   if (bits >= 0x7f7fffffu)\n"
++     "      return tmax;\n"
++     "   return as_type<float>(bits + 1u);\n"
++     "}\n"
++     "\n"
++     /* Vulkan's ray flags as the parameters of a query. Metal treats a
++      * triangle as front facing when it is clockwise, as Vulkan does. */
++     "static inline " RQ_NS "intersection_params kk_rq_params(uint flags)\n"
++     "{\n"
++     "   " RQ_NS "intersection_params p;\n"
++     "   p.set_triangle_front_facing_winding(metal::winding::clockwise);\n"
++     "   if (flags & 0x1u)\n"
++     "      p.force_opacity(" RQ_NS "forced_opacity::opaque);\n"
++     "   else if (flags & 0x2u)\n"
++     "      p.force_opacity(" RQ_NS "forced_opacity::non_opaque);\n"
++     "   if (flags & 0x4u)\n"
++     "      p.accept_any_intersection(true);\n"
++     "   if (flags & 0x10u)\n"
++     "      p.set_triangle_cull_mode(" RQ_NS "triangle_cull_mode::back);\n"
++     "   else if (flags & 0x20u)\n"
++     "      p.set_triangle_cull_mode(" RQ_NS "triangle_cull_mode::front);\n"
++     "   if (flags & 0x40u)\n"
++     "      p.set_opacity_cull_mode(" RQ_NS "opacity_cull_mode::opaque);\n"
++     "   else if (flags & 0x80u)\n"
++     "      p.set_opacity_cull_mode(" RQ_NS "opacity_cull_mode::non_opaque);\n"
++     "   " RQ_NS "geometry_cull_mode geometry =\n"
++     "      " RQ_NS "geometry_cull_mode::none;\n"
++     "   if (flags & 0x100u)\n"
++     "      geometry = geometry | " RQ_NS "geometry_cull_mode::triangle;\n"
++     "   if (flags & 0x200u)\n"
++     "      geometry = geometry | " RQ_NS "geometry_cull_mode::bounding_box;\n"
++     "   p.set_geometry_cull_mode(geometry);\n"
++     "   return p;\n"
++     "}\n");
++}
++
++void
++msl_emit_ray_query_variables(struct nir_to_msl_ctx *ctx)
++{
++   P_IND(ctx, "kk_rq_t rq[%u];\n", ctx->ray_query_count);
++   /* Vulkan's flags, which a query reports back as they were given. */
++   P_IND(ctx, "uint rq_flags[%u];\n", ctx->ray_query_count);
++   /* The end of each ray as it was given, which the one the query traces
++    * may be a step past. */
++   P_IND(ctx, "float rq_tmax[%u];\n", ctx->ray_query_count);
++}
++
++static void
++emit_query(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
++{
++   P(ctx, "rq[");
++   msl_emit_src(ctx, &instr->src[0]);
++   P(ctx, "]");
++}
++
++static void
++emit_initialize(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
++{
++   P_IND(ctx, "rq_flags[");
++   msl_emit_src(ctx, &instr->src[0]);
++   P(ctx, "] = ");
++   msl_emit_src(ctx, &instr->src[2]);
++   P(ctx, ";\n");
++   P_IND(ctx, "rq_tmax[");
++   msl_emit_src(ctx, &instr->src[0]);
++   P(ctx, "] = ");
++   msl_emit_src(ctx, &instr->src[7]);
++   P(ctx, ";\n");
++
++   P_IND(ctx, "{\n");
++   ctx->indentlevel++;
++   P_IND(ctx, "ulong kk_structure = ");
++   msl_emit_src(ctx, &instr->src[1]);
++   P(ctx, ";\n");
++   P_IND(ctx, RQ_NS "ray kk_ray;\n");
++   P_IND(ctx, "kk_ray.origin = ");
++   msl_emit_src(ctx, &instr->src[4]);
++   P(ctx, ";\n");
++   P_IND(ctx, "kk_ray.direction = ");
++   msl_emit_src(ctx, &instr->src[6]);
++   P(ctx, ";\n");
++   P_IND(ctx, "kk_ray.min_distance = ");
++   msl_emit_src(ctx, &instr->src[5]);
++   P(ctx, ";\n");
++   P_IND(ctx, "kk_ray.max_distance = kk_rq_max_distance(");
++   msl_emit_src(ctx, &instr->src[5]);
++   P(ctx, ", ");
++   msl_emit_src(ctx, &instr->src[7]);
++   P(ctx, ");\n");
++   /* The handle is the 64-bit identifier. Only the low eight bits of the
++    * mask are the cull mask. */
++   P_INDENT(ctx);
++   emit_query(ctx, instr);
++   P(ctx, ".reset(kk_ray,\n");
++   P_IND(ctx, "    *reinterpret_cast<thread " RQ_NS
++              "instance_acceleration_structure *>(&kk_structure),\n");
++   P_IND(ctx, "    (");
++   msl_emit_src(ctx, &instr->src[3]);
++   P(ctx, ") & 0xffu, kk_rq_params(");
++   msl_emit_src(ctx, &instr->src[2]);
++   P(ctx, "));\n");
++   ctx->indentlevel--;
++   P_IND(ctx, "}\n");
++}
++
++static void
++emit_generate_intersection(struct nir_to_msl_ctx *ctx,
++                           nir_intrinsic_instr *instr)
++{
++   /* Only a distance the ray reaches commits. */
++   P_IND(ctx, "if ((");
++   msl_emit_src(ctx, &instr->src[1]);
++   P(ctx, ") >= ");
++   emit_query(ctx, instr);
++   P(ctx, ".get_ray_min_distance() && (");
++   msl_emit_src(ctx, &instr->src[1]);
++   P(ctx, ") <= min(");
++   emit_query(ctx, instr);
++   P(ctx, ".get_committed_distance(), rq_tmax[");
++   msl_emit_src(ctx, &instr->src[0]);
++   P(ctx, "]))\n");
++   ctx->indentlevel++;
++   P_INDENT(ctx);
++   emit_query(ctx, instr);
++   P(ctx, ".commit_bounding_box_intersection(");
++   msl_emit_src(ctx, &instr->src[1]);
++   P(ctx, ");\n");
++   ctx->indentlevel--;
++}
++
++/* The value of a rq_load, as an expression: the intrinsic's destination
++ * has been named, and the statement ends after it. */
++static void
++emit_load(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
++{
++   const bool committed = nir_intrinsic_committed(instr);
++   const char *which = committed ? "committed" : "candidate";
++
++   switch (nir_intrinsic_ray_query_value(instr)) {
++   case nir_ray_query_value_intersection_type:
++      /* Metal numbers none, triangle and box from zero. Vulkan numbers a
++       * committed hit the same way, and a candidate has no none. */
++      if (committed) {
++         P(ctx, "uint(");
++         emit_query(ctx, instr);
++         P(ctx, ".get_committed_intersection_type())");
++      } else {
++         P(ctx, "uint(");
++         emit_query(ctx, instr);
++         P(ctx, ".get_candidate_intersection_type()) - 1u");
++      }
++      break;
++   case nir_ray_query_value_intersection_t:
++      if (committed) {
++         /* A ray that found nothing ends where it was given to end. */
++         P(ctx, "(");
++         emit_query(ctx, instr);
++         P(ctx, ".get_committed_intersection_type() == " RQ_NS
++                "intersection_type::none ? rq_tmax[");
++         msl_emit_src(ctx, &instr->src[0]);
++         P(ctx, "] : ");
++         emit_query(ctx, instr);
++         P(ctx, ".get_committed_distance())");
++      } else {
++         emit_query(ctx, instr);
++         P(ctx, ".get_candidate_triangle_distance()");
++      }
++      break;
++   case nir_ray_query_value_intersection_instance_custom_index:
++      P(ctx, "int(");
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_user_instance_id())", which);
++      break;
++   case nir_ray_query_value_intersection_instance_id:
++      P(ctx, "int(");
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_instance_id())", which);
++      break;
++   case nir_ray_query_value_intersection_instance_sbt_index:
++      /* Metal has no record offset to report. */
++      P(ctx, "0u");
++      break;
++   case nir_ray_query_value_intersection_geometry_index:
++      P(ctx, "int(");
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_geometry_id())", which);
++      break;
++   case nir_ray_query_value_intersection_primitive_index:
++      P(ctx, "int(");
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_primitive_id())", which);
++      break;
++   case nir_ray_query_value_intersection_barycentrics:
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_triangle_barycentric_coord()", which);
++      break;
++   case nir_ray_query_value_intersection_front_face:
++      emit_query(ctx, instr);
++      P(ctx, ".is_%s_triangle_front_facing()", which);
++      break;
++   case nir_ray_query_value_intersection_object_ray_direction:
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_ray_direction()", which);
++      break;
++   case nir_ray_query_value_intersection_object_ray_origin:
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_ray_origin()", which);
++      break;
++   case nir_ray_query_value_intersection_object_to_world:
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_object_to_world_transform()[%u]", which,
++        nir_intrinsic_column(instr));
++      break;
++   case nir_ray_query_value_intersection_world_to_object:
++      emit_query(ctx, instr);
++      P(ctx, ".get_%s_world_to_object_transform()[%u]", which,
++        nir_intrinsic_column(instr));
++      break;
++   case nir_ray_query_value_intersection_candidate_aabb_opaque:
++      /* Metal reports the opposite. */
++      P(ctx, "!");
++      emit_query(ctx, instr);
++      P(ctx, ".is_candidate_non_opaque_bounding_box()");
++      break;
++   case nir_ray_query_value_tmin:
++      emit_query(ctx, instr);
++      P(ctx, ".get_ray_min_distance()");
++      break;
++   case nir_ray_query_value_flags:
++      P(ctx, "rq_flags[");
++      msl_emit_src(ctx, &instr->src[0]);
++      P(ctx, "]");
++      break;
++   case nir_ray_query_value_world_ray_direction:
++      emit_query(ctx, instr);
++      P(ctx, ".get_world_space_ray_direction()");
++      break;
++   case nir_ray_query_value_world_ray_origin:
++      emit_query(ctx, instr);
++      P(ctx, ".get_world_space_ray_origin()");
++      break;
++   case nir_ray_query_value_intersection_triangle_vertex_positions:
++      UNREACHABLE("The device does not advertise vertex position fetch");
++   }
++   P(ctx, ";\n");
++}
++
++bool
++msl_ray_query_intrinsic_to_msl(struct nir_to_msl_ctx *ctx,
++                               nir_intrinsic_instr *instr)
++{
++   switch (instr->intrinsic) {
++   case nir_intrinsic_rq_initialize:
++      emit_initialize(ctx, instr);
++      return true;
++   case nir_intrinsic_rq_terminate:
++      P_INDENT(ctx);
++      emit_query(ctx, instr);
++      P(ctx, ".abort();\n");
++      return true;
++   case nir_intrinsic_rq_proceed:
++      emit_query(ctx, instr);
++      P(ctx, ".next();\n");
++      return true;
++   case nir_intrinsic_rq_generate_intersection:
++      emit_generate_intersection(ctx, instr);
++      return true;
++   case nir_intrinsic_rq_confirm_intersection:
++      P_INDENT(ctx);
++      emit_query(ctx, instr);
++      P(ctx, ".commit_triangle_intersection();\n");
++      return true;
++   case nir_intrinsic_rq_load:
++      emit_load(ctx, instr);
++      return true;
++   default:
++      return false;
++   }
++}
+diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
+index 542c017b7bedec37682024bc8917e5f1b759ecd9..0d7fda7a797adaddb1a3ddb90f67d3fdf3afd280 100644
+--- a/src/kosmickrisp/compiler/msl_type_inference.c
++++ b/src/kosmickrisp/compiler/msl_type_inference.c
+@@ -394,6 +394,49 @@ infer_types_from_intrinsic(struct hash_table *types, nir_intrinsic_instr *instr)
+    case nir_intrinsic_store_clip_distance_kk:
+       set_type(types, &instr->src[0], TYPE_FLOAT);
+       break;
++   case nir_intrinsic_rq_initialize:
++      /* The query, the structure, the flags and the cull mask, then the
++       * origin, the minimum distance, the direction and the maximum. */
++      for (unsigned i = 0; i < 4; i++)
++         set_type(types, &instr->src[i], TYPE_UINT);
++      for (unsigned i = 4; i < 8; i++)
++         set_type(types, &instr->src[i], TYPE_FLOAT);
++      break;
++   case nir_intrinsic_rq_terminate:
++   case nir_intrinsic_rq_confirm_intersection:
++      set_type(types, &instr->src[0], TYPE_UINT);
++      break;
++   case nir_intrinsic_rq_proceed:
++      set_type(types, &instr->src[0], TYPE_UINT);
++      set_type(types, &instr->def, TYPE_BOOL);
++      break;
++   case nir_intrinsic_rq_generate_intersection:
++      set_type(types, &instr->src[0], TYPE_UINT);
++      set_type(types, &instr->src[1], TYPE_FLOAT);
++      break;
++   case nir_intrinsic_rq_load:
++      set_type(types, &instr->src[0], TYPE_UINT);
++      switch (nir_intrinsic_ray_query_value(instr)) {
++      case nir_ray_query_value_intersection_type:
++      case nir_ray_query_value_intersection_instance_sbt_index:
++      case nir_ray_query_value_flags:
++         set_type(types, &instr->def, TYPE_UINT);
++         break;
++      case nir_ray_query_value_intersection_instance_custom_index:
++      case nir_ray_query_value_intersection_instance_id:
++      case nir_ray_query_value_intersection_geometry_index:
++      case nir_ray_query_value_intersection_primitive_index:
++         set_type(types, &instr->def, TYPE_INT);
++         break;
++      case nir_ray_query_value_intersection_front_face:
++      case nir_ray_query_value_intersection_candidate_aabb_opaque:
++         set_type(types, &instr->def, TYPE_BOOL);
++         break;
++      default:
++         set_type(types, &instr->def, TYPE_FLOAT);
++         break;
++      }
++      break;
+    case nir_intrinsic_ddx:
+    case nir_intrinsic_ddy:
+    case nir_intrinsic_ddx_coarse:
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index 0f3f02858b3761cad3117561afe4f158e9ce9f83..99aac05a6fb4139eb267200a3bb93ddf5c1017f0 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -450,6 +450,8 @@ msl_coherent_workaround(const struct nir_to_msl_ctx *ctx,
+ static void
+ emit_local_vars(struct nir_to_msl_ctx *ctx, nir_shader *shader)
+ {
++   if (ctx->ray_query_count)
++      msl_emit_ray_query_variables(ctx);
+    if (shader->info.shared_size) {
+       P_IND(ctx, "threadgroup char shared_data[%d];\n",
+             shader->info.shared_size);
+@@ -534,6 +536,12 @@ src_to_msl(struct nir_to_msl_ctx *ctx, nir_src *src)
+       P(ctx, ")");
+ }
+ 
++void
++msl_emit_src(struct nir_to_msl_ctx *ctx, nir_src *src)
++{
++   src_to_msl(ctx, src);
++}
++
+ static void
+ alu_src_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr, int srcn)
+ {
+@@ -2446,6 +2454,14 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+       /* Point to NULL, not really used currently */
+       P(ctx, "0x0;\n");
+       break;
++   case nir_intrinsic_rq_initialize:
++   case nir_intrinsic_rq_terminate:
++   case nir_intrinsic_rq_proceed:
++   case nir_intrinsic_rq_generate_intersection:
++   case nir_intrinsic_rq_confirm_intersection:
++   case nir_intrinsic_rq_load:
++      msl_ray_query_intrinsic_to_msl(ctx, instr);
++      break;
+    default:
+       P_IND(ctx, "Unknown intrinsic %s\n", info->name);
+    }
+@@ -3214,6 +3230,8 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+       .disabled_workarounds = options->disabled_workarounds,
+    };
+    nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   /* The queries are numbered before the types are inferred. */
++   ctx.ray_query_count = msl_nir_lower_ray_query(shader);
+    msl_gather_info(&ctx, options);
+ 
+    P(&ctx, "// Generated by Mesa compiler\n");
+@@ -3222,6 +3240,8 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+       P(&ctx, "#include <metal_compute>\n");
+    P(&ctx, "#include <metal_stdlib>\n");
+    P(&ctx, "using namespace metal;\n");
++   if (ctx.ray_query_count)
++      msl_emit_ray_query_prelude(&ctx);
+    const uint32_t alias_types_at = ctx.text->length;
+    ctx.alias_types = _mesa_set_create(options->mem_ctx, _mesa_hash_string,
+                                       _mesa_key_string_equal);
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.h b/src/kosmickrisp/compiler/nir_to_msl.h
+index fdec68eff70524ea85f9638b2c7dd05b78610347..821d99d2c410cb1e263095f571bbc5e8ff0b9ebb 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.h
++++ b/src/kosmickrisp/compiler/nir_to_msl.h
+@@ -86,6 +86,10 @@ bool msl_ensure_vertex_position_output(nir_shader *nir);
+ bool msl_ensure_vertex_point_size_output(nir_shader *nir);
+ bool msl_nir_fs_io_types(nir_shader *nir);
+ bool msl_nir_vs_io_types(nir_shader *nir);
++
++/* Whether every copy of a ray query in the shader is one that is translated:
++ * one query to a variable that is one query. */
++bool msl_nir_ray_queries_supported(nir_shader *nir);
+ bool msl_nir_fake_guard_for_discards(struct nir_shader *nir);
+ bool msl_nir_lower_sample_shading(nir_shader *nir);
+ void msl_nir_lower_clip_cull_distance(nir_shader *nir,

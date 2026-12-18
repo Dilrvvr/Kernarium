@@ -22,9 +22,12 @@ import UIKit
     }
 
     /// A note of `count` lines, whatever the width, of the script of the
-    /// language: Japanese and Chinese lines are taller than Latin ones.
+    /// language: Japanese and Chinese lines are taller than Latin ones, and
+    /// Arabic letters are as narrow as Latin ones.
     private func lines(_ count: Int, _ language: String = "en") -> String {
-        let glyph = language == "en" || language == "es" ? "a" : language == "ja" ? "\u{3042}" : "\u{5B57}"
+        let glyph =
+            language == "en" || language == "es"
+            ? "a" : language == "ar" ? "\u{0628}" : language == "ja" ? "\u{3042}" : "\u{5B57}"
         return (0..<count).map { _ in glyph }.joined(separator: "\n")
     }
 

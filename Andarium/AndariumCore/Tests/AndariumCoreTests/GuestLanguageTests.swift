@@ -148,7 +148,7 @@ struct GuestLanguageTests {
             }
         }
         // Every language Andarium itself is in.
-        for key in ["en", "zh-Hans", "zh-Hant", "ja", "es"] { #expect(keys.contains(key), "\(key)") }
+        for key in ["en", "zh-Hans", "zh-Hant", "ja", "es", "ar"] { #expect(keys.contains(key), "\(key)") }
         // The languages the Setup Wizard has no text in, which the framework has.
         for key in [
             "fi", "nb", "hi", "th", "sr-Latn", "sr-Cyrl", "af", "hr", "lt", "lv", "ur", "gl", "eu", "kk", "fil",

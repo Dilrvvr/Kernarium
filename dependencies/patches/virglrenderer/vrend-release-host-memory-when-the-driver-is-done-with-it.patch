@@ -413,7 +413,7 @@ index 0c2d1d5646b25388b74bfeecea4cacfe0cc8eca3..5cffb10dd499ab686c79048bd407b708
  {
     id<MTLHeap> metal_heap = (id<MTLHeap>)heap;
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index b479a0a66d59f4c007ead8bf2a799add8b0b47a9..24bc1f8f93d2665fa6ceb84e536d707a77815fc2 100644
+index 6d28c13504581bdb6d564055e922de4d1789146b..c1b2a6b91533d9fc7ab811a3a62e9389d58e356d 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -928,6 +928,13 @@ bool virgl_renderer_has_pending_work(void)
@@ -431,7 +431,7 @@ index b479a0a66d59f4c007ead8bf2a799add8b0b47a9..24bc1f8f93d2665fa6ceb84e536d707a
  {
     TRACE_FUNC();
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index fc4b956a851bf274bf29c826935d89ba64eeb144..8c36ac3c7e16c6bff3574657f47bc8ef00f7041e 100644
+index f8a2abc8ba63ee2d54ee64570d5c57a2a6eb2c05..c695f2f76a4c090a4e1f93d26b7bafee1ea01a16 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
 @@ -178,6 +178,15 @@ VIRGL_EXPORT void virgl_renderer_poll(void); /* force fences */

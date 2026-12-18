@@ -38,7 +38,7 @@ private struct UpdateLinkRow: View {
                 UpdateTile(symbol: symbol)
                 Text(title).foregroundStyle(.primary)
                 Spacer()
-                Image(systemName: "arrow.up.right")
+                Image(systemName: "arrow.up.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)

@@ -197,12 +197,15 @@ derived from guest state: host writes stay within attached resource backings,
 control-queue reply descriptors, declared Venus reply windows and bound
 transform-feedback ranges. Destroyed render-pass attachment views/images,
 unexposed entry points, null required handles, shaderless pipeline stages,
-failed asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
+acceleration-structure descriptor writes that name no structure, indirect
+acceleration-structure builds on a device that did not enable them, failed
+asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
 context lost or fail safely before reaching the driver. A physical-device query
 of an extension the guest was not offered answers an empty result, or marks the
 context lost when it has none, and a mesh draw of a device that did not enable
-`VK_EXT_mesh_shader` marks it lost, because the host runtime forwards such a
-command to an entry the device lacks. Host image copies
+`VK_EXT_mesh_shader`, or the creation of an acceleration structure by one that
+did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
+runtime forwards such a command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
@@ -253,6 +256,85 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
+- **Acceleration structures:** A structure made in a buffer that has its
+  memory is placed there at once; one made before its buffer has memory is
+  placed when it is first used, and has no address if the buffer is destroyed
+  first. It lives in the guest's
+  own buffer memory at the buffer's address, so it costs nothing beyond that
+  buffer and the padding below; one bound to host-visible memory gets a private
+  heap of its own, which the pool counts and which stays resident until the
+  last submission that uses the structure has finished. Metal places a structure at the
+  alignment the device reports for heaps, which the driver reads from the
+  device (1 KiB on some GPUs, 16 KiB on others) and Vulkan's 256 bytes does not
+  cover, so the size the driver reports for a structure carries
+  that alignment less 256 bytes as padding. A device that makes its first
+  structure also holds, counted by the pool, a 4 KiB control block, an address
+  table of 128 KiB (8192 slots) that grows as structures are made, and an empty top-level
+  structure, and the first command that needs one, such as a top-level
+  build or a build over boxes, compiles four small Metal programs. The first descriptor set layout with an acceleration-structure
+  binding, or a mutable binding that may hold one, makes the same table and
+  control block. A guest that makes no structure and binds none, and a device
+  with the gate closed or a GPU without ray tracing, hold none of it, create
+  every descriptor set layout as without the extension, and refuse a structure
+  made through `vkCreateAccelerationStructure2KHR` and a shader that declares
+  the ray query capability. Build scratch is the guest's memory, and a top-level structure's scratch
+  also holds its converted instances (72 bytes each), as a bottom-level
+  structure's holds its boxes (24 bytes each), in updates as well as builds.
+- **Boxes:** Metal tests a ray against a box as one with open faces, where a
+  Vulkan box is closed, so a build copies each box to its scratch a little
+  larger (on each axis, by a few parts in a million of that axis's largest
+  coordinate, up to 1e38, since Metal finds nothing in a box with a bound near
+  2^127) and Metal builds from the copy. A box stride of 0, 8 or 16 bytes is
+  valid, as is any multiple of 8. A ray that only touches a face, an edge or a corner is
+  a candidate, and so may be one that passes just outside; the shader decides
+  what hits. A box Vulkan takes as inactive stays inactive, and a box with an
+  infinite bound is passed on as given, which Metal does not trace reliably.
+- **Address table:** Work that is already submitted reads the table through a
+  control block and sees only the memory its submission made resident, so a
+  larger table is filled and made resident first, takes every change the old
+  one takes, and is named by the control block only once everything submitted
+  before it has reported; the table it replaces is freed once nothing that
+  could have read it is running. A replacement is made large enough for every
+  structure the table in use can still take, so making a structure waits for
+  the GPU only once that table is fifteen sixteenths full and the replacement
+  still waits for work: it then waits for that work, holding no lock, for two
+  seconds and returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` if it has not run.
+- **Serialization:** A bottom-level structure over triangles or boxes
+  serializes completely, in both kinds of memory. A top-level structure bakes
+  the identifiers of its instances' structures into Metal's data, which cannot
+  be remapped, so a blob of one is reported incompatible by
+  `vkGetDeviceAccelerationStructureCompatibilityKHR` and deserializing into a
+  top-level structure ends the command buffer with `VK_ERROR_FEATURE_NOT_PRESENT`;
+  cloning one works.
+- **Misuse:** Calls the driver cannot serve do not reach Metal: sizes of a
+  build the device cannot make are zero, a build into a structure smaller than
+  its sizes, a range outside its buffer or pool, a null or missing array, a
+  count or stride past the limits and a structure of another type than the
+  query's end the command buffer with an error or return an error, and the
+  host-side commands of the extension and indirect builds are present and
+  return `VK_ERROR_FEATURE_NOT_PRESENT`.
+- **Ray queries:** A ray query is a Metal `intersection_query` in the shader's
+  function, and every ray query variable of a shader, whatever its array
+  nesting, is one element of an array of them. An acceleration-structure
+  descriptor is the structure's 8-byte device address; Metal traces against an
+  identifier, which the shader finds from the address in the device's address
+  table, and an address the table does not know (or a null one) traces the
+  empty structure. A procedural primitive stays a candidate until the shader
+  generates a hit, which must lie inside the ray's range and in front of the
+  committed one. A triangle is front facing when it is clockwise, as in
+  Vulkan. A ray query variable that is copied, as a by-value argument is,
+  names the query it was last copied from, as long as the original is not used
+  after the copy; a copy into an element of an array is refused. A ray that
+  starts and ends at one distance still tests its start. The instance
+  shader-binding-table
+  record offset reads 0, since Metal's ray query cannot report it, and
+  triangle vertex positions (position fetch) are not advertised. A ray that
+  meets two triangles at their shared edge may be reported for neither, where
+  Vulkan's watertight test reports exactly one. Metal gives every query of a
+  function private memory of its own when the pipeline is made, which the
+  device memory budget does not count, so queries that are not live together
+  share one and a function with more than 64 is refused with
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
 - **Idle release:** a Venus context quiet for two idle intervals has the host's
   Vulkan devices release the command storage they keep for reuse; critical
   memory pressure and a pool refusal release it too, beside the OpenGL
@@ -318,6 +400,23 @@ Run-time guarantees of the patched host KosmicKrisp driver
   accurate to Vulkan's bounds for them, not exact, and `pow` of a NaN
   exponent or a NaN with a zero exponent is the library's, which Vulkan leaves
   undefined.
+- Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
+  family 9 or newer that traces from every shader stage, and either the host
+  process allowing it (`virgl_renderer_set_ray_tracing_allowed`, which the
+  x86-64 products make before the renderer first uses the driver and withdraw
+  with the renderer, and no other product does) or
+  `MESA_KK_EXPERIMENTAL=ray_tracing`, which host tests set. It is off by
+  default. With the gate closed the driver advertises neither
+  `VK_KHR_acceleration_structure` nor `VK_KHR_ray_query` and keeps its single
+  memory type, and holds nothing for either. With it open the device has a
+  device-only memory type in front of the unified one: Metal private storage
+  in a placement heap, which the CPU never maps, so `vkMapMemory` and host
+  image copies refuse it. Host-transfer and linear images, and every buffer
+  and image that may be exported, use the unified type, and the host image
+  copy properties say that memory type requirements differ between images.
+  Venus then shows the guest three types, the device-only one, a
+  device-local one and the host-visible one. What the pool counts for it is in
+  the [device memory budget](#device-memory-budget).
 
 ### Apple8 (A15) device behaviour
 

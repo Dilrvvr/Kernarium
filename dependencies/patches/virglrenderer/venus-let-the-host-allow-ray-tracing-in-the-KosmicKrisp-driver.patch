@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 10:55:54 +0900
+Subject: [PATCH] venus: let the host allow ray tracing in the KosmicKrisp
+ driver
+
+The driver advertises ray tracing to the guests of a process only when
+the host of the process allows it. Add
+virgl_renderer_set_ray_tracing_allowed(), which a host calls before
+virgl_renderer_init() like the other process-wide settings, and which
+passes the answer to the driver through its exported
+kk_set_ray_tracing_allowed(). A build without the KosmicKrisp hooks has
+no such driver and ignores it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_renderer.c | 10 ++++++++++
+ src/venus/vkr_renderer.h |  6 ++++++
+ src/virglrenderer.c      | 11 +++++++++++
+ src/virglrenderer.h      | 11 +++++++++++
+ 4 files changed, 38 insertions(+)
+
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index 81f686150e3a68c4ea4eda8695c65e88972a0aaa..3d45d50b93faea406cbca8c91242e57650f3b6a3 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -104,6 +104,16 @@ vkr_renderer_set_device_memory_pool(
+    }
+ }
+ 
++void
++vkr_renderer_set_ray_tracing_allowed(bool allowed)
++{
++#ifdef ENABLE_VENUS_KOSMICKRISP_HOOKS
++   kk_set_ray_tracing_allowed(allowed);
++#else
++   (void)allowed;
++#endif
++}
++
+ void
+ vkr_renderer_device_memory_refused(void)
+ {
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index 063d50856f236478ba9f3e607e9ec871e83e78a3..5e4c8a0f4ff76ca42a935eea4a2306238b105168 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -91,6 +91,12 @@ void
+ vkr_renderer_set_device_memory_pool(
+    const struct vkr_renderer_device_memory_pool *pool);
+ 
++/* States whether the host's KosmicKrisp driver may advertise ray tracing; see
++ * virgl_renderer_set_ray_tracing_allowed.
++ */
++void
++vkr_renderer_set_ray_tracing_allowed(bool allowed);
++
+ uint64_t
+ vkr_renderer_get_device_memory_limit(void);
+ 
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index b479a0a66d59f4c007ead8bf2a799add8b0b47a9..6d28c13504581bdb6d564055e922de4d1789146b 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1791,6 +1791,17 @@ virgl_renderer_set_device_memory_pool(
+ #endif
+ }
+ 
++void
++virgl_renderer_set_ray_tracing_allowed(bool allowed)
++{
++   TRACE_FUNC();
++#ifdef ENABLE_VENUS
++   vkr_renderer_set_ray_tracing_allowed(allowed);
++#else
++   (void)allowed;
++#endif
++}
++
+ uint64_t
+ virgl_renderer_get_imported_host_memory(void)
+ {
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index fc4b956a851bf274bf29c826935d89ba64eeb144..f8a2abc8ba63ee2d54ee64570d5c57a2a6eb2c05 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -667,6 +667,17 @@ VIRGL_EXPORT void
+ virgl_renderer_set_device_memory_pool(
+    const struct virgl_renderer_device_memory_pool *pool);
+ 
++/*
++ * Allow the host's Vulkan driver to advertise ray tracing to the guests, on
++ * the GPUs that have the hardware. A host that never calls this, or passes
++ * false, serves guests what its driver advertises without it. The driver
++ * decides once for each device it creates, so call this before
++ * `virgl_renderer_init`. It has no effect on a build whose Vulkan driver is
++ * not KosmicKrisp.
++ */
++VIRGL_EXPORT void
++virgl_renderer_set_ray_tracing_allowed(bool allowed);
++
+ /*
+  * The bytes of host memory the host's Vulkan devices hold by import: memory
+  * the renderer or the host's OpenGL driver lends them by address, such as the
