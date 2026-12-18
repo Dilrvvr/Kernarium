@@ -154,7 +154,7 @@ final class FileTransfer: Identifiable {
             return String(localized: "\(index + 1) of \(items.count) \u{00B7} \(moved)")
         case .ready:
             let size = Formats.size(bytes: totalBytes)
-            if items.count == 1, let only = items.first { return "\(only.name) \u{00B7} \(size)" }
+            if items.count == 1, let only = items.first { return MixedDirectionText.line([only.name, size]) }
             return size
         case .finished:
             return direction == .importing ? String(localized: "In \(GuestPath.name(of: folder))") : Formats.size(bytes: totalBytes)

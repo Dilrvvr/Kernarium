@@ -382,7 +382,7 @@ struct SendFeedbackAskScreenTests {
 
     /// Every string of the question, the card and the viewer is translated, and none says "guest" or names a
     /// company or a provider: the virtual machine is the virtual machine in each language.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es"])
+    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"])
     func theWordsAreInEveryLanguage(language: String) {
         func words(in language: String) -> [String] {
             func text(_ key: String.LocalizationValue) -> String {
@@ -417,7 +417,7 @@ struct SendFeedbackAskScreenTests {
             #expect(strings[1].hasPrefix("Without one, a problem will most likely not get fixed."))
             #expect(strings[4] == "Without a bug report, a problem will most likely not get fixed.")
         } else {
-            // Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
+            // Arabic, Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
             let english = words(in: "en")
             for index in [0, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
                 if language == "es" {
@@ -438,10 +438,10 @@ struct SendFeedbackAskScreenTests {
     }
 
     /// The viewer calls what a report holds a file, and nothing else: not an item, not an entry, not a part.
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
     func theViewerNamesWhatItHoldsAFile(language: String) {
-        let noun = ["ja": "ファイル", "zh-Hans": "文件", "zh-Hant": "檔案", "es": "archivo"][language]!
-        let old = ["ja": "項目", "zh-Hans": "项目", "zh-Hant": "項目", "es": "elemento"][language]!
+        let noun = ["ja": "ファイル", "zh-Hans": "文件", "zh-Hant": "檔案", "es": "archivo", "ar": "ملف"][language]!
+        let old = ["ja": "項目", "zh-Hans": "项目", "zh-Hant": "項目", "es": "elemento", "ar": "عنصر"][language]!
         let keys: [String.LocalizationValue] = [
             "Unnamed file", "This file can\u{2019}t be shown.", "This archive has no files.",
             "Only the first \(12) files are listed.", "This file can\u{2019}t be read. It may be damaged or cut short.",
@@ -449,9 +449,11 @@ struct SendFeedbackAskScreenTests {
         let strings = keys.map { said($0, in: language) }
         let english = keys.map { said($0, in: "en") }
         for (string, source) in zip(strings, english) {
-            #expect(string.localizedCaseInsensitiveContains(noun), "\(language): \(string)")
-            #expect(!string.localizedCaseInsensitiveContains(old), "\(language): \(string)")
-            // Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
+            // A literal search: Arabic marks a case ending with a sign that follows the last letter ("ملفًا"), and a
+            // search by characters stops short of it.
+            #expect(string.range(of: noun, options: [.caseInsensitive, .literal]) != nil, "\(language): \(string)")
+            #expect(string.range(of: old, options: [.caseInsensitive, .literal]) == nil, "\(language): \(string)")
+            // Arabic, Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
             if language == "es" {
                 #expect(string != source, "es says it in English: \(string)")
             } else {
@@ -465,6 +467,16 @@ struct SendFeedbackAskScreenTests {
     @Test func theArchiveIsOneTermInSpanish() {
         for string in [said("Archive", in: "es"), said("Archive, not shown", in: "es"), said("This archive has no files.", in: "es")] {
             #expect(string.localizedCaseInsensitiveContains("archivo comprimido"), "es: \(string)")
+        }
+    }
+
+    /// The archive is "أرشيف" in Arabic wherever it is named.
+    @Test func theArchiveIsOneTermInArabic() {
+        for string in [
+            said("Archive", in: "ar"), said("Archive, not shown", in: "ar"),
+            said("This archive has no files.", in: "ar"),
+        ] {
+            #expect(string.contains("أرشيف"), "ar: \(string)")
         }
     }
 
