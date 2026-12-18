@@ -81,7 +81,8 @@ void DNSSD_API query_reply(DNSServiceRef, DNSServiceFlags flags,
 	auto *pending = static_cast<HostResolver::Pending *>(context);
 #if UML_SLIRP_TESTING
 	if (pending->owner->answers_held_for_testing()) {
-		pending->owner->count_dropped_answer_for_testing();
+		pending->owner->count_dropped_answer_for_testing(
+			(flags & kDNSServiceFlagsMoreComing) == 0);
 		return;
 	}
 #endif
@@ -103,7 +104,8 @@ void DNSSD_API sibling_reply(DNSServiceRef, DNSServiceFlags flags,
 #if UML_SLIRP_TESTING
 	if (pending->owner->answers_held_for_testing() ||
 	    pending->owner->sibling_answers_held_for_testing()) {
-		pending->owner->count_dropped_answer_for_testing();
+		pending->owner->count_dropped_answer_for_testing(
+			(flags & kDNSServiceFlagsMoreComing) == 0);
 		return;
 	}
 #endif
@@ -114,18 +116,23 @@ void DNSSD_API sibling_reply(DNSServiceRef, DNSServiceFlags flags,
 		ttl);
 }
 
-/* Whether a negative answer is one the sibling address check applies to: an
- * address question in class IN that the system answered with "no such record"
- * after no alias, so that nothing but the name's own existence is in doubt. */
+/* Whether a negative answer is one the sibling address check applies to: the
+ * system resolver said "no such record" and dns::sibling_query_type finds the
+ * question one the other address type tells about. */
 bool wants_sibling(const HostResolver::Pending &pending) noexcept
 {
 	return pending.sibling == HostResolver::Pending::Sibling::none &&
-		pending.done && pending.negative && pending.aliases == 0 &&
-		pending.rcode == dns::rcode_noerror &&
+		pending.done && pending.negative &&
 		pending.outcome == DnsOutcome::answered &&
-		pending.query.klass == dns::class_in &&
-		(pending.query.type == dns::type_a ||
-		 pending.query.type == dns::type_aaaa);
+		dns::sibling_query_type(pending.query, pending.aliases,
+					pending.rcode) != 0;
+}
+
+/* The type the sibling address check asks for, while no verdict is in. */
+std::uint16_t sibling_type(const HostResolver::Pending &pending) noexcept
+{
+	return dns::sibling_query_type(pending.query, pending.aliases,
+				       dns::rcode_noerror);
 }
 
 bool create_pipe(std::array<UniqueDescriptor, 2> &result) noexcept
@@ -385,9 +392,14 @@ void HostResolver::run(std::stop_token stop_token) noexcept
 			if (DNSServiceProcessResult(connection_) !=
 			    kDNSServiceErr_NoError)
 				drop_connection();
-			else if (batch_ended_)
+			else if (batch_ended_ && !completions_held())
 				complete_ready();
 		}
+#if UML_SLIRP_TESTING
+		/* A hold released: the batch it kept completes now. */
+		if (batch_ended_ && !completions_held())
+			complete_ready();
+#endif
 		if ((descriptors[2].revents & POLLIN) != 0)
 			accept_streams();
 		for (std::size_t index = 0; index < polled.size(); ++index) {
@@ -406,6 +418,9 @@ void HostResolver::run(std::stop_token stop_token) noexcept
 	if (connection_ != nullptr) {
 		DNSServiceRefDeallocate(connection_);
 		connection_ = nullptr;
+#if UML_SLIRP_TESTING
+		live_queries_for_testing_.store(0, std::memory_order_relaxed);
+#endif
 	}
 	close_streams();
 }
@@ -434,6 +449,9 @@ void HostResolver::drop_connection() noexcept
 	}
 	DNSServiceRefDeallocate(connection_);
 	connection_ = nullptr;
+#if UML_SLIRP_TESTING
+	live_queries_for_testing_.store(0, std::memory_order_relaxed);
+#endif
 	complete_ready();
 }
 
@@ -552,6 +570,9 @@ void HostResolver::record(Pending &pending, std::uint32_t flags,
 			  std::span<const std::uint8_t> data,
 			  std::uint32_t ttl) noexcept
 {
+#if UML_SLIRP_TESTING
+	replies_for_testing_.fetch_add(1, std::memory_order_relaxed);
+#endif
 	/* MoreComing is collective on a shared connection: its absence ends
 	 * the batch for every query (dns_sd.h, kDNSServiceFlagsShareConnection). */
 	if ((flags & kDNSServiceFlagsMoreComing) == 0)
@@ -630,13 +651,14 @@ void HostResolver::record_sibling(Pending &pending, std::uint32_t flags,
 	case kDNSServiceErr_NoError:
 		break;
 	case kDNSServiceErr_NoSuchRecord:
-	case kDNSServiceErr_NoSuchName:
 		pending.sibling = Sibling::missing;
 		pending.rcode = dns::rcode_nxdomain;
 		return;
 	default:
 		/* Not a fact about the name: the question is answered as it
-		 * would have been without the check. */
+		 * would have been without the check. "No such name" is among
+		 * these, as the system says "no such record" for a name that
+		 * does not exist and is not known to say the other. */
 		pending.sibling = Sibling::unknown;
 		return;
 	}
@@ -646,9 +668,7 @@ void HostResolver::record_sibling(Pending &pending, std::uint32_t flags,
 		const auto owner = dns::wire_name(fullname);
 		if (!owner || !dns::same_name(*owner, pending.query.name))
 			return;
-		const auto other = pending.query.type == dns::type_a ?
-			dns::type_aaaa : dns::type_a;
-		if (type == other || type == dns::type_cname)
+		if (type == sibling_type(pending) || type == dns::type_cname)
 			pending.sibling = Sibling::exists;
 	} catch (...) {
 		pending.sibling = Sibling::unknown;
@@ -680,8 +700,14 @@ bool HostResolver::start_sibling(Pending &pending) noexcept
 	pending.sibling = Sibling::unknown;
 	if (connection_ == nullptr)
 		return false;
-	const auto other = pending.query.type == dns::type_a ?
-		dns::type_aaaa : dns::type_a;
+#if UML_SLIRP_TESTING
+	if (const auto hook =
+		    before_sibling_for_testing_.load(std::memory_order_acquire);
+	    hook != nullptr)
+		hook(before_sibling_context_for_testing_.load(
+			std::memory_order_relaxed));
+#endif
+	const auto other = sibling_type(pending);
 	std::string name;
 	try {
 		name = dns::presentation_name(pending.query.name);
@@ -715,12 +741,17 @@ bool HostResolver::start_sibling(Pending &pending) noexcept
 		sibling_error_for_testing_.exchange(0, std::memory_order_relaxed);
 	const auto injected_type =
 		sibling_type_for_testing_.exchange(0, std::memory_order_relaxed);
+	const auto *const injected_owner =
+		sibling_owner_for_testing_.exchange(nullptr,
+						    std::memory_order_relaxed);
 	if (injected != 0 || injected_type != 0) {
 		/* As the daemon's callback would, without a batch end of its
 		 * own: the caller is in the middle of one. */
 		const bool batch_ended = batch_ended_;
 		record_sibling(pending, kDNSServiceFlagsAdd, injected,
-			       injected != 0 ? nullptr : name.c_str(),
+			       injected != 0 ? nullptr :
+			       injected_owner != nullptr ? injected_owner :
+			       name.c_str(),
 			       injected_type, pending.query.klass, {}, 0);
 		batch_ended_ = batch_ended;
 	}
@@ -740,8 +771,10 @@ void HostResolver::complete_ready() noexcept
 				++iterator;
 				continue;
 			}
-			if (wants_sibling(pending))
-				lost = start_sibling(pending) || lost;
+			/* A connection an earlier entry found dead is dropped
+			 * below: no query starts on it. */
+			if (!lost && wants_sibling(pending))
+				lost = start_sibling(pending);
 			/* The check is out, or its verdict has not come in
 			 * with a batch end yet: the entry stays listed, so
 			 * the guest's retransmissions still find it. */
@@ -765,12 +798,13 @@ void HostResolver::release_query(Pending &pending, bool connected) noexcept
 {
 	if (pending.reference == nullptr)
 		return;
-	if (connected)
+	if (connected) {
 		DNSServiceRefDeallocate(pending.reference);
-	pending.reference = nullptr;
 #if UML_SLIRP_TESTING
-	live_queries_for_testing_.fetch_sub(1, std::memory_order_relaxed);
+		live_queries_for_testing_.fetch_sub(1, std::memory_order_relaxed);
 #endif
+	}
+	pending.reference = nullptr;
 }
 
 void HostResolver::finish(Pending &pending) noexcept

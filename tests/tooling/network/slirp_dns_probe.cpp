@@ -746,6 +746,42 @@ bool wait_dropped(uml::network::HostResolver &resolver, std::uint64_t count)
 	return true;
 }
 
+/* Waits for the resolver to have asked the system `count` sibling checks in
+ * all: each of them is out, its entry listed and its verdict not in, from the
+ * moment it is counted. */
+bool wait_checks_out(uml::network::HostResolver &resolver, std::uint64_t count,
+		     int timeout_ms = 3000)
+{
+	const auto deadline = Clock::now() + std::chrono::milliseconds{timeout_ms};
+	while (resolver.siblings_started_for_testing() < count) {
+		if (Clock::now() >= deadline)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds{2});
+	}
+	return true;
+}
+
+/* Waits for the resolver to have recorded `count` answers of the system in
+ * all, whether it has completed their questions or not. */
+bool wait_replies(uml::network::HostResolver &resolver, std::uint64_t count)
+{
+	const auto deadline = Clock::now() + std::chrono::seconds{3};
+	while (resolver.replies_for_testing() < count) {
+		if (Clock::now() >= deadline)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds{2});
+	}
+	return true;
+}
+
+/* A reply of the name server to whatever port it went to. */
+std::optional<Reply> reply_to_any_port(const std::vector<std::uint8_t> &frame)
+{
+	if (frame.size() < 42)
+		return std::nullopt;
+	return udp_reply(frame, name_server, get16(frame, 36));
+}
+
 /* Waits for the resolver to hold no query of the system resolver. */
 bool wait_idle(uml::network::HostResolver &resolver)
 {
@@ -756,6 +792,38 @@ bool wait_idle(uml::network::HostResolver &resolver)
 		std::this_thread::sleep_for(std::chrono::milliseconds{2});
 	}
 	return true;
+}
+
+/* What a hook of the resolver's thread leaves in the system's registry: a CNAME
+ * of a name, put there between the check's own two queries. */
+struct LateAlias final {
+	const char *name{};
+	std::unique_ptr<LocalRecord> record;
+};
+
+void register_late_alias(void *context)
+{
+	auto *late = static_cast<LateAlias *>(context);
+	late->record = std::make_unique<LocalRecord>(
+		late->name, kDNSServiceType_CNAME,
+		wire("uml-dns-probe-target.invalid"));
+}
+
+/* A record of the registry, tried again while the system still holds a record
+ * of the name that its last owner has just let go. */
+std::unique_ptr<LocalRecord> register_record(
+	const char *name, std::uint16_t type,
+	const std::vector<std::uint8_t> &data)
+{
+	std::unique_ptr<LocalRecord> record;
+	const auto end = Clock::now() + std::chrono::seconds{3};
+	do {
+		record = std::make_unique<LocalRecord>(name, type, data);
+		if (record->ok())
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds{20});
+	} while (Clock::now() < end);
+	return record;
 }
 
 /* How the queries counted since the last look ended. */
@@ -802,7 +870,6 @@ private:
  * a failure of the check, a daemon that goes away while it is out). */
 void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 {
-	namespace network = uml::network;
 	auto &resolver = provider.resolver_for_testing();
 	auto &path = provider.path_state_for_testing();
 	const int failures_before = failures;
@@ -810,18 +877,6 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 	std::uint16_t port = 43000;
 	std::uint16_t id = 0x7c00;
 	Tally tally{provider};
-
-	const LocalRecord v4_only{v4_only_name, kDNSServiceType_A,
-				  {192, 0, 2, 7}};
-	const LocalRecord v6_only{v6_only_name, kDNSServiceType_AAAA,
-				  {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
-				   0, 0, 0, 0, 0, 0, 0, 7}};
-	const LocalRecord alias{alias_name, kDNSServiceType_CNAME,
-				wire("uml-dns-probe-target.invalid")};
-	if (!v4_only.ok() || !v6_only.ok() || !alias.ok()) {
-		fail("the registry records", "the system did not take them");
-		return;
-	}
 
 	/* A row ends with what it did: how many sibling checks it started, and
 	 * that no query of the system resolver is left behind. */
@@ -844,6 +899,39 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		return tcp_exchange(guest, name_server, ++port,
 				    query_message(++id, name, type));
 	};
+
+	/* The name has no record when the system answers the question, and a
+	 * CNAME of it when the check's own query goes out: the system, not an
+	 * injected answer, gives the check an alias of the name, and the name
+	 * exists. */
+	{
+		LateAlias late{v6_only_name, nullptr};
+		resolver.set_before_sibling_for_testing(&register_late_alias,
+							&late);
+		const auto reply = ask(guest, v6_only_name, ++id, ++port,
+				       dns::type_a);
+		resolver.set_before_sibling_for_testing(nullptr, nullptr);
+		if (!late.record || !late.record->ok())
+			fail("a CNAME the system gives the check",
+			     "the hook did not register it");
+		row("a CNAME the system gives the check", is_nodata(reply),
+		    "not NOERROR with no answer", 1);
+		tally.expect("the counts of a CNAME the system gives the check",
+			     1, 0);
+	}
+
+	const auto v4_only = register_record(v4_only_name, kDNSServiceType_A,
+					     {192, 0, 2, 7});
+	const auto v6_only = register_record(
+		v6_only_name, kDNSServiceType_AAAA,
+		{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7});
+	const auto alias = register_record(
+		alias_name, kDNSServiceType_CNAME,
+		wire("uml-dns-probe-target.invalid"));
+	if (!v4_only->ok() || !v6_only->ok() || !alias->ok()) {
+		fail("the registry records", "the system did not take them");
+		return;
+	}
 
 	/* The system resolver's own answers. */
 	row("a missing name, A",
@@ -915,11 +1003,21 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 	row("a record of the other type as the check's answer",
 	    is_nodata(ask(guest, missing, ++id, ++port, dns::type_a)),
 	    "not NOERROR with no answer", 1);
-	resolver.inject_sibling_answer_for_testing(kDNSServiceErr_NoSuchName);
-	row("no such name as the check's answer",
+	/* An alias of another name says nothing of this one: the system's own
+	 * answer to the check, "no such record", decides. */
+	resolver.inject_sibling_answer_for_testing(
+		0, dns::type_cname, "uml-dns-probe-other.invalid");
+	row("an alias of another name as the check's answer",
 	    is_nxdomain(ask(guest, missing, ++id, ++port, dns::type_a)),
 	    "not NXDOMAIN", 1);
-	tally.expect("the counts of the check's answers", 3, 0);
+	/* The system says "no such record" for a name that does not exist and
+	 * is not known to say "no such name" for one: that is no fact about
+	 * the name, and the question is answered as it was. */
+	resolver.inject_sibling_answer_for_testing(kDNSServiceErr_NoSuchName);
+	row("no such name as the check's answer",
+	    is_nodata(ask(guest, missing, ++id, ++port, dns::type_a)),
+	    "not NOERROR with no answer", 1);
+	tally.expect("the counts of the check's answers", 4, 0);
 
 	/* A failure of the check never makes the question one that failed. */
 	for (const auto error : {kDNSServiceErr_NoMemory,
@@ -950,10 +1048,58 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 	    "not NXDOMAIN", 1);
 	tally.expect("the counts of a lost connection", 2, 0);
 
+	/* The same, with a question still in flight that the system has not
+	 * answered, and a second missing name whose answer comes in the batch
+	 * of the first: the connection is lost for them all, so the second
+	 * starts no check on it and is answered as it was, and the question in
+	 * flight is lost with the connection. */
+	{
+		const char *const label =
+			"a check that finds the connection lost, with others";
+		const char *const second_missing =
+			"uml-dns-probe-nx-second.invalid";
+		const auto dropped = resolver.answers_dropped_for_testing();
+		resolver.hold_answers_for_testing(true);
+		const std::uint16_t flight_id = ++id;
+		const std::uint16_t flight_port = ++port;
+		if (!send_query(guest, v4_only_name, flight_id, flight_port) ||
+		    !wait_dropped(resolver, dropped + 1))
+			fail(label, "the question in flight never reached the "
+				    "system");
+		resolver.hold_answers_for_testing(false);
+		resolver.hold_completions_for_testing(true);
+		resolver.inject_sibling_submit_error_for_testing(
+			kDNSServiceErr_ServiceNotRunning);
+		const auto replies = resolver.replies_for_testing();
+		const std::uint16_t first_id = ++id;
+		const std::uint16_t first_port = ++port;
+		const std::uint16_t second_id = ++id;
+		const std::uint16_t second_port = ++port;
+		if (!send_query(guest, missing, first_id, first_port) ||
+		    !send_query(guest, second_missing, second_id, second_port,
+				dns::type_aaaa) ||
+		    !wait_replies(resolver, replies + 2))
+			fail(label, "the system's answers did not come");
+		resolver.hold_completions_for_testing(false);
+		const auto first = receive_reply(guest, first_id, first_port);
+		const auto second = receive_reply(guest, second_id, second_port);
+		const auto flight = receive_reply(guest, flight_id, flight_port);
+		row(label,
+		    is_nodata(first) && is_nodata(second) && is_servfail(flight),
+		    "not NOERROR twice and SERVFAIL for the question in flight",
+		    0);
+		tally.expect("the counts of a lost connection with others", 2,
+			     1);
+	}
+	row("a missing name after a lost connection with others",
+	    is_nxdomain(ask(guest, missing, ++id, ++port, dns::type_a)),
+	    "not NXDOMAIN", 1);
+	tally.expect("the counts after a lost connection with others", 1, 0);
+
 	/* The deadline passes while the check is out: the answer the system
 	 * gave stands, and the question is no failure and no timeout. */
 	resolver.hold_sibling_answers_for_testing(true);
-	resolver.set_deadline_for_testing(std::chrono::milliseconds{150});
+	resolver.set_deadline_for_testing(std::chrono::milliseconds{400});
 	{
 		const auto dropped = resolver.answers_dropped_for_testing();
 		const auto begun = Clock::now();
@@ -963,7 +1109,14 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 			std::chrono::milliseconds>(Clock::now() - begun);
 		row("a deadline while the check is out", is_nodata(reply),
 		    "not NOERROR with no answer", 1);
-		if (waited < std::chrono::milliseconds{100})
+		/* The question is answered, so its check's query at the system
+		 * is cancelled: the count of queries the resolver holds counts
+		 * only those not yet deallocated. */
+		row("a deadline cancels the query of the check at the system",
+		    wait_idle(resolver) &&
+			    resolver.live_queries_for_testing() == 0,
+		    "the query of the check is still held", 0);
+		if (waited < std::chrono::milliseconds{300})
 			fail("a deadline while the check is out",
 			     "the answer did not wait for the check");
 		if (resolver.answers_dropped_for_testing() <= dropped)
@@ -972,17 +1125,24 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		tally.expect("the counts of a deadline during the check", 1, 0);
 	}
 	/* A retransmission of a question whose check is out is the same
-	 * question, and the guest gets one answer. */
+	 * question, and the guest gets one answer. The check is out when the
+	 * resolver has counted it, and the retransmission goes only then. */
 	{
+		const char *const label = "a retransmission while the check is out";
+		resolver.set_deadline_for_testing(std::chrono::milliseconds{2000});
 		++id;
 		++port;
-		const bool sent = send_query(guest, missing, id, port) &&
-			send_query(guest, missing, id, port);
-		const auto replies = replies_within(guest, port, 1000);
-		row("a retransmission while the check is out",
-		    sent && replies.size() == 1 && is_nodata(replies.front()),
+		const auto checks = resolver.siblings_started_for_testing();
+		const bool sent = send_query(guest, missing, id, port);
+		if (!sent || !wait_checks_out(resolver, checks + 1))
+			fail(label, "the check never went out");
+		const bool again = send_query(guest, missing, id, port);
+		const auto replies = replies_within(guest, port, 3500);
+		row(label,
+		    again && replies.size() == 1 && is_nodata(replies.front()),
 		    "not exactly one NOERROR answer", 1);
 		tally.expect("the counts of a retransmission", 1, 0);
+		resolver.set_deadline_for_testing(std::chrono::milliseconds{400});
 	}
 	resolver.hold_sibling_answers_for_testing(false);
 	/* The deadline long after the verdict: nothing answers a second time. */
@@ -1036,8 +1196,9 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		constexpr std::size_t flood = 40;
 		provider.set_dns_pending_limit_for_testing(limit);
 		resolver.hold_sibling_answers_for_testing(true);
-		resolver.set_deadline_for_testing(std::chrono::milliseconds{500});
+		resolver.set_deadline_for_testing(std::chrono::milliseconds{3000});
 		std::vector<std::uint16_t> ports;
+		const auto checks = resolver.siblings_started_for_testing();
 		for (std::size_t index = 0; index < flood; ++index) {
 			const auto name = "uml-dns-probe-flood-" +
 				std::to_string(index) + ".invalid";
@@ -1045,20 +1206,25 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 			if (!send_query(guest, name.c_str(), ++id, ports.back()))
 				fail("a flood of missing names",
 				     "the provider refused a query");
+			/* The table is full when the first `limit` have their
+			 * checks out; the rest come to a full table. */
+			if (index + 1 == limit &&
+			    !wait_checks_out(resolver, checks + limit, 2000))
+				fail("a flood of missing names",
+				     "the checks never went out");
 		}
 		std::size_t refused = 0;
 		std::size_t waited_on = 0;
 		std::size_t other = 0;
 		std::size_t replies = 0;
-		const auto end = Clock::now() + std::chrono::seconds{5};
+		const auto end = Clock::now() + std::chrono::seconds{8};
 		while (replies < flood && Clock::now() < end) {
 			std::optional<Reply> reply;
 			if (!guest.receive([&](const std::vector<std::uint8_t>
 							       &frame) {
-				    reply = udp_reply(frame, name_server,
-						      get16(frame, 36));
+				    reply = reply_to_any_port(frame);
 				    return reply.has_value();
-			    }, 1000))
+			    }, 4500))
 				break;
 			++replies;
 			if (is_servfail(reply))
@@ -1079,6 +1245,21 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 		resolver.hold_sibling_answers_for_testing(false);
 		resolver.set_deadline_for_testing(std::chrono::milliseconds{0});
 	}
+
+	/* The deadline passes with the check out while the host has no path:
+	 * the guest is told to try again and the count says the query failed,
+	 * not that it timed out. */
+	resolver.hold_sibling_answers_for_testing(true);
+	resolver.set_deadline_for_testing(std::chrono::milliseconds{400});
+	path.report(false);
+	row("a deadline while the check is out, with no path",
+	    is_servfail(ask(guest, missing, ++id, ++port, dns::type_a)),
+	    "the guest was not told to try again", 1);
+	path.report(true);
+	resolver.hold_sibling_answers_for_testing(false);
+	resolver.set_deadline_for_testing(std::chrono::milliseconds{0});
+	tally.expect("the counts of a deadline during the check, no path", 0,
+		     1);
 
 	/* The host without a path: the check changes nothing the guest is
 	 * told. A name that has the other type is "no such record" for the
