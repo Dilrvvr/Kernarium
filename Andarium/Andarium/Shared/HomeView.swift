@@ -8,6 +8,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     /// The notes zoom out of the ribbon and back into it.
     @Namespace private var whatsNewZoom
     let hints: ScreenHints
@@ -181,11 +182,23 @@ struct HomeView: View {
             }
         }
         if pages.upright {
+            // The fold is the display's own: the left page is `pages.first` wide in every language. A language
+            // that reads right to left puts the page read first on the right, so the pages swap places.
+            let reversed = layoutDirection == .rightToLeft
             HStack(spacing: 0) {
-                first.frame(width: pages.first)
+                if reversed {
+                    second.readingDirection(layoutDirection).frame(width: pages.first)
+                } else {
+                    first.frame(width: pages.first)
+                }
                 Color.clear.frame(width: pages.gap)
-                second.frame(width: pages.second)
+                if reversed {
+                    first.readingDirection(layoutDirection).frame(width: pages.second)
+                } else {
+                    second.frame(width: pages.second)
+                }
             }
+            .physicalSides()
         } else {
             VStack(spacing: 0) {
                 first.frame(height: pages.first)

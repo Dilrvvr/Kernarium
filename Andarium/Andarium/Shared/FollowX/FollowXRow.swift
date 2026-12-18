@@ -68,7 +68,7 @@ struct FollowXRow: View {
                     .accessibilityHidden(true)
                 FollowXTitle()
                 Spacer()
-                Image(systemName: "arrow.up.right")
+                Image(systemName: "arrow.up.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
