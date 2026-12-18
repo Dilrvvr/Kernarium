@@ -61,14 +61,14 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_copy.c        |  11 +-
  src/kosmickrisp/vulkan/kk_cmd_draw.c        |  38 +++++--
  src/kosmickrisp/vulkan/kk_descriptor_set.c  | 108 ++++++++++++++-----
- src/kosmickrisp/vulkan/kk_query_pool.c      |  64 +++++++++--
+ src/kosmickrisp/vulkan/kk_query_pool.c      |  66 ++++++++++--
  src/kosmickrisp/vulkan/kk_rendering_defer.h |   5 +-
  src/vulkan/runtime/vk_command_buffer.c      |  43 +++++++-
  src/vulkan/runtime/vk_graphics_state.c      |  90 +++++++++++-----
  src/vulkan/runtime/vk_limits.h              |  17 +++
  src/vulkan/runtime/vk_meta_clear.c          | 113 ++++++++++++++------
  src/vulkan/runtime/vk_render_pass.c         |  16 ++-
- 11 files changed, 461 insertions(+), 111 deletions(-)
+ 11 files changed, 463 insertions(+), 111 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 723da62a701d5773d8853f5eb64c6797a9ab2545..ee1c58292107c3ab9afe31f453b2fb03f224c9d9 100644
@@ -583,7 +583,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
                                write->dstArrayElement + j);
           }
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86a2a571dc 100644
+index 9846034b8df016f027ff540cce19e8e165ac34a5..42e3122a3d25323f20b1870a76e75975ba64bb88 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
 @@ -141,6 +141,11 @@ host_zero_queries(struct kk_device *dev, struct kk_query_pool *pool,
@@ -598,19 +598,21 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
     for (uint32_t i = 0; i < num_queries; i++) {
        struct kk_query_report *reports =
           kk_query_report_map(dev, pool, first_index + i);
-@@ -294,6 +299,11 @@ emit_zero_queries(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
+@@ -294,6 +299,13 @@ emit_zero_queries(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
     struct kk_bo *results_bo =
        kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
  
 +   /* The queries come from the application; the ones outside the pool are
-+    * left out. */
++    * left out, and a reset of none dispatches nothing. */
 +   num_queries = vk_clipped_count(pool->vk.query_count, first_index,
 +                                  num_queries);
++   if (num_queries == 0)
++      return;
 +
     struct libkk_reset_query_args info = {
        .availability = pool->bo->gpu,
        .results = results_bo->gpu + pool->query_start,
-@@ -399,10 +409,16 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+@@ -399,10 +411,16 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     assert(kk_pool_is_ts(pool) && pool->ts.heap);
  
@@ -629,7 +631,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
     const enum mtl_render_stages mtl_stage =
        kk_pipeline_stages_to_mtl_render_stage(stage);
  
-@@ -472,7 +488,15 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+@@ -472,7 +490,15 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
              if (entry->heap == pool->ts.heap)
                 ++slot;
           }
@@ -646,7 +648,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
  
           struct kk_ts_stage_entry entry = {
              .heap = pool->ts.heap,
-@@ -590,6 +614,11 @@ void
+@@ -590,6 +616,11 @@ void
  kk_record_statistics_end(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
                           uint32_t query)
  {
@@ -658,7 +660,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
     struct kk_statistics_end *end =
        util_dynarray_grow(&cmd->statistics_ends, struct kk_statistics_end, 1);
     if (!end) {
-@@ -689,9 +718,11 @@ kk_cmd_begin_end_query(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
+@@ -689,9 +720,11 @@ kk_cmd_begin_end_query(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
        break;
     }
     case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
@@ -673,7 +675,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
        break;
     case VK_QUERY_TYPE_PIPELINE_STATISTICS:
        assert(index == 0);
-@@ -714,6 +745,11 @@ kk_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
+@@ -714,6 +747,11 @@ kk_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
@@ -685,7 +687,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
     kk_cmd_begin_end_query(cmd, pool, query, index, flags, false);
  }
  
-@@ -724,6 +760,11 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
+@@ -724,6 +762,11 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
@@ -697,7 +699,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
     kk_cmd_begin_end_query(cmd, pool, query, index, 0, true);
  
     /* Make the query available. The Vulkan spec states:
-@@ -740,6 +781,8 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
+@@ -740,6 +783,8 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
     uint32_t count = kk_mv_query_count(cmd);
     if (count > 1) {
        emit_zero_queries(cmd, pool, query + 1, count - 1, true);
@@ -706,7 +708,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
        if (pool->vk.query_type == VK_QUERY_TYPE_PIPELINE_STATISTICS) {
           for (uint32_t i = 1; i < count; ++i)
              kk_record_statistics_end(cmd, pool, query + i);
-@@ -926,6 +969,9 @@ kk_cmd_copy_query_pool_results(
+@@ -926,6 +971,9 @@ kk_cmd_copy_query_pool_results(
     uint32_t queryCount, const VkStridedDeviceAddressRangeKHR *dstRange,
     VkQueryResultFlags flags)
  {
@@ -716,7 +718,7 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..0e9ca162ab392afb6ed0660fb526dc86
     if (queryCount == 0)
        return;
  
-@@ -970,6 +1016,12 @@ kk_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+@@ -970,6 +1018,12 @@ kk_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
     VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
     VK_FROM_HANDLE(kk_buffer, dst_buf, dstBuffer);
  
