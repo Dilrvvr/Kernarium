@@ -10,6 +10,10 @@ import XCTest
 /// hangs from the person's top. Each scenario leaves a picture among the test's attachments. What only a phone shows
 /// (what iOS does with a turned Paste control, VoiceOver's voice, the system Face ID sheet) is named in the Andarium
 /// README.
+///
+/// An iPad's interface turns with the device, so the host drives Android's rotation and the views are drawn for the
+/// interface, whatever turn the preview mocks (`AppModel.androidTurn`). On an iPad each test states what the views do
+/// then: they stay as the interface is, which turns when the iPad is turned onto its side.
 final class AndroidTurnUITests: XCTestCase {
     private static let turns = ["left", "right", "down"]
 
@@ -34,6 +38,13 @@ final class AndroidTurnUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
         return app
     }
+
+    private var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// The turn the views draw for while the preview holds Android at `turn`: that turn on a phone, upright on an iPad.
+    private func drawn(_ turn: String?) -> String? { pad ? nil : turn }
+
+    private func sideways(_ turn: String?) -> Bool { turn == "left" || turn == "right" }
 
     private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
         app.descendants(matching: .any)[identifier].firstMatch
@@ -76,12 +87,12 @@ final class AndroidTurnUITests: XCTestCase {
             let glass = app.windows.firstMatch.frame
             XCTAssertTrue(
                 glass.contains(words.frame), "\(turn ?? "upright"): the words are at \(words.frame) in \(glass)")
-            let distance = distanceFromTop(words.frame, turn: turn, glass: glass)
+            let distance = distanceFromTop(words.frame, turn: drawn(turn), glass: glass)
             XCTAssertTrue(
                 (0..<150).contains(distance), "\(turn ?? "upright"): the words are \(distance) from the person's top")
-            let sideways = turn == "left" || turn == "right"
             XCTAssertEqual(
-                words.frame.height > words.frame.width, sideways, "\(turn ?? "upright"): the words lie the wrong way")
+                words.frame.height > words.frame.width, sideways(drawn(turn)),
+                "\(turn ?? "upright"): the words lie the wrong way")
             picture("notice-\(turn ?? "upright")")
             // A tap on the button, where the person sees it, dismisses the card.
             card.buttons["graphics-notice-dismiss"].firstMatch.tap()
@@ -99,13 +110,21 @@ final class AndroidTurnUITests: XCTestCase {
         XCTAssertTrue(words.frame.width > words.frame.height, "the words are not upright before the turn")
         picture("turn-before")
         let glass = app.windows.firstMatch.frame
-        let turned = NSPredicate { _, _ in
-            self.distanceFromTop(words.frame, turn: "left", glass: glass) < 150
-                && words.frame.height > words.frame.width
+        if pad {
+            // The turn comes 2.5 s after the screen is up: the card is where it was, as the interface is.
+            sleep(5)
+            XCTAssertTrue(words.frame.width > words.frame.height, "an iPad's card turned with Android")
+            let distance = distanceFromTop(words.frame, turn: nil, glass: glass)
+            XCTAssertTrue((0..<150).contains(distance), "the card is \(distance) from the interface's top")
+        } else {
+            let turned = NSPredicate { _, _ in
+                self.distanceFromTop(words.frame, turn: "left", glass: glass) < 150
+                    && words.frame.height > words.frame.width
+            }
+            expectation(for: turned, evaluatedWith: nil)
+            waitForExpectations(timeout: 15)
+            sleep(1)
         }
-        expectation(for: turned, evaluatedWith: nil)
-        waitForExpectations(timeout: 15)
-        sleep(1)
         picture("turn-after")
         card.buttons["graphics-notice-dismiss"].firstMatch.tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Dismiss left the card up")
@@ -172,7 +191,7 @@ final class AndroidTurnUITests: XCTestCase {
             let failure = element(app, "app-open-banner")
             XCTAssertTrue(failure.exists, "\(turn ?? "upright"): no failed-open card")
             // The card's width is its size across the person's line: the glass's height while Android is sideways.
-            let sideways = turn == "left" || turn == "right"
+            let sideways = sideways(drawn(turn))
             let wide = { (frame: CGRect) in sideways ? frame.height : frame.width }
             XCTAssertEqual(
                 wide(failure.frame), wide(network.frame), accuracy: 1.5,
@@ -261,7 +280,7 @@ final class AndroidTurnUITests: XCTestCase {
             sleep(1)
             let glass = app.windows.firstMatch.frame
             let paste = element(app, "clipboard-offer-paste")
-            let distance = distanceFromTop(paste.frame, turn: turn, glass: glass)
+            let distance = distanceFromTop(paste.frame, turn: drawn(turn), glass: glass)
             XCTAssertTrue((0..<200).contains(distance), "\(turn): the control is \(distance) from the person's top")
             picture("paste-\(turn)")
             paste.tap()
@@ -339,6 +358,9 @@ final class AndroidTurnUITests: XCTestCase {
 
     @MainActor
     func testTheFadedKeysComeBackWholeWhenAndroidTurns() throws {
+        try XCTSkipIf(
+            pad,
+            "an iPad's views do not follow Android's turn; its own rotation brings the keys back (SideKeysIdleUITests)")
         // The keys wait four seconds, fade to the floor, and Android turns at sixteen: a turn shows the person where
         // the keys are, as a touch does.
         let app = launch("session", turn: "left", after: 16000, keysFadeTo: 20, keysWait: 4)
@@ -384,7 +406,9 @@ final class AndroidTurnUITests: XCTestCase {
         let ways: [(turn: String, toward: CGVector)] = [
             ("left", CGVector(dx: 1, dy: 0)), ("right", CGVector(dx: -1, dy: 0)), ("down", CGVector(dx: 0, dy: 1)),
         ]
-        for (turn, toward) in ways {
+        for (turn, turned) in ways {
+            // An iPad's key bar is upright whatever the preview mocks: toward the person's top is up the glass.
+            let toward = pad ? CGVector(dx: 0, dy: -1) : turned
             // VoiceOver is on as the run begins and stops two seconds in: the run keeps the bar, and the slide acts.
             let app = launch(
                 "session", turn: turn, extra: ["-talkBack", "on", "-voiceOver", "YES", "-keyBarVoiceOverFlips", "2"])
@@ -410,11 +434,37 @@ final class AndroidTurnUITests: XCTestCase {
             XCTAssertTrue(stats.waitForExistence(timeout: 20), "\(turn): no status capsule")
             sleep(1)
             let glass = app.windows.firstMatch.frame
-            let distance = distanceFromTop(stats.frame, turn: turn, glass: glass)
+            let distance = distanceFromTop(stats.frame, turn: drawn(turn), glass: glass)
             XCTAssertTrue((0..<140).contains(distance), "\(turn): the capsule is \(distance) from the person's top")
             picture("stats-\(turn)")
             app.terminate()
         }
+    }
+
+    // MARK: An iPad on its side
+
+    @MainActor
+    func testAnIPadOnItsSideDrawsForItsInterfaceWhateverAndroidsTurn() throws {
+        try XCTSkipUnless(pad, "an iPhone's interface stays portrait")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock {
+            XCUIDevice.shared.orientation = .portrait
+            // The next test starts upright only once the rotation has settled.
+            Thread.sleep(forTimeInterval: 2)
+        }
+        let app = launch("session-graphics-notice", turn: "left")
+        let card = element(app, "graphics-notice")
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "no card")
+        sleep(2)
+        let glass = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(glass.width, glass.height, "the iPad is not on its side")
+        let words = card.staticTexts.firstMatch
+        XCTAssertGreaterThan(words.frame.width, words.frame.height, "the words lie the wrong way")
+        let distance = distanceFromTop(words.frame, turn: nil, glass: glass)
+        XCTAssertTrue((0..<150).contains(distance), "the words are \(distance) from the interface's top")
+        picture("ipad-on-its-side")
+        card.buttons["graphics-notice-dismiss"].firstMatch.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Dismiss left the card up")
     }
 
     @MainActor
