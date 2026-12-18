@@ -382,11 +382,20 @@ LOST_HOLD_SECONDS = 4
 LOST_MINIMUM_SECONDS = 2.0
 LOST_END_SECONDS = 2.0
 LOST_WAIT_SECONDS = 60
-# The recording is closed when the application stops it, and its screen shows it until it finalizes, about a second later: the
-# pause and resume button is pressed LOST_TAPS times at once after the loss, and the application ignores the presses in that window
-# (it logs each one: the log counts how many landed inside it). The button is on the screen only while a recording runs, so its
-# place is read from the screen before the loss.
+# The recording is closed when the application stops it, and its screen shows it until it finalizes, a second later (the
+# recorder waits that long for a camera that no longer delivers): the pause and resume button is pressed LOST_TAPS times at once
+# after the application's own line of the stop, and the application ignores the presses in that window (it logs each one: the log
+# counts how many landed inside it). The button is on the screen only while a recording runs, so its place is read from the
+# screen before the loss. The presses wait for that line, inside the guest: the application stops 70 to 210 ms after the loss,
+# and a press that came before it (the guest's `input` is `cmd input`, a press takes 50 ms) pauses the recording that the loss
+# is about to end and shows nothing of the window.
 LOST_TAPS = 3
+# How long the guest waits for the application's line of the stop, how often it looks, and what its script says when it
+# pressed and when the line did not come.
+LOST_STOP_WAIT_SECONDS = 20
+LOST_STOP_POLL_SECONDS = 0.05
+LOST_STOP_SEEN = "stopped"
+LOST_STOP_NEVER = "never"
 UI_STATE_BUTTON = "videoRecordingStateButton"
 # The application's log lines of the stop (CameraViewModel, debug level) and of an error (CameraActivity).
 APP_LOG_TAGS = "CameraViewModel:D CameraActivity:E"
@@ -3008,12 +3017,13 @@ def check_video_lost(guest: Guest, plan: Plan) -> None:
     """The host ends the video of a camera that records when the application leaves the foreground: the recording ends and its
     clip, which must hold encoded video samples, is saved without a second key press, and the clip does not go on over the
     camera's reopening (no video step across it, the frame rate of a recording, an audio track in step with its video:
-    check_clip_of_the_loss; the pictures are not looked at). The pause and resume button is pressed at once after the loss,
-    while the stopped recording is not finalized yet: the application ignores it (check_taps_in_the_window), stays in front,
-    and a recording works again. That last step STARTS THE APPLICATION AGAIN (a new activity start after the return): it shows
-    that the camera can be opened again, not that the viewfinder recovered by itself; the viewfinder cases that follow show
-    that. After the loss the camera service's log holds no leaked stream (require_no_stream_leak). The viewfinder cases are
-    followed by the losses in the half second before a recording exists, which cancel its start (check_start_window).
+    check_clip_of_the_loss; the pictures are not looked at). The pause and resume button is pressed at once after the
+    application has logged the stop of the recording (the guest waits for that line: press_script), while the stopped recording
+    is not finalized yet: the application ignores it (check_taps_in_the_window), stays in front, and a recording works again.
+    That last step STARTS THE APPLICATION AGAIN (a new activity start after the return): it shows that the camera can be
+    opened again, not that the viewfinder recovered by itself; the viewfinder cases that follow show that. After the loss
+    the camera service's log holds no leaked stream (require_no_stream_leak). The viewfinder cases are followed by the
+    losses in the half second before a recording exists, which cancel its start (check_start_window).
     Needs an image whose HAL reports the loss (route p0030) and whose camera application ends a recording on the camera's
     recoverable error (route p0031): CameraX alone keeps the recording over the camera's reopening."""
     before, _ = guest.videos()
@@ -3024,8 +3034,9 @@ def check_video_lost(guest: Guest, plan: Plan) -> None:
     button = recording_controls(guest)
     time.sleep(LOST_HOLD_SECONDS)
     held = max(float(LOST_HOLD_SECONDS), time.monotonic() - began)
+    lost_at = guest_time(guest)
     guest.camera_control("interrupt background")
-    tapped = tap_the_recording_controls(guest, button)
+    tapped = tap_the_recording_controls(guest, button, lost_at)
     limit = time.monotonic() + LOST_WAIT_SECONDS
     row = new_movie(guest, before, LOST_WAIT_SECONDS, settle=0)
     path = row.get("_data", "")
@@ -3401,11 +3412,35 @@ def recording_controls(guest: Guest) -> tuple[int, int]:
     raise Failure("the application shows no pause and resume button while it records")
 
 
-def tap_the_recording_controls(guest: Guest, button: tuple[int, int]) -> int:
-    """LOST_TAPS presses of the button at once (separate input processes started together, so that they land within the
-    second after the loss that the stopped recording needs to finalize). Returns how many were sent."""
+def press_script(button: tuple[int, int], since: float) -> str:
+    """The guest-side script of the presses: it looks every LOST_STOP_POLL_SECONDS, for at most LOST_STOP_WAIT_SECONDS, for the
+    application's line of the stop in the log from `since` (guest seconds since the epoch, taken before the loss), and when it
+    is there starts LOST_TAPS input processes together. It says LOST_STOP_SEEN when it pressed and LOST_STOP_NEVER when the
+    line did not come (it presses nothing then)."""
     x, y = button
-    guest.shell(" ".join(f"input tap {x} {y} &" for _ in range(LOST_TAPS)) + " wait")
+    look = f"logcat -d -v epoch -b main -T {since:.3f} CameraViewModel:D '*:S' | grep -q '{APP_STOPPED_LINE}'"
+    presses = " ".join(f"input tap {x} {y} &" for _ in range(LOST_TAPS))
+    return (
+        f"end=$(($(date +%s) + {LOST_STOP_WAIT_SECONDS})); "
+        f"until {look}; do "
+        f"if [ $(date +%s) -ge $end ]; then echo {LOST_STOP_NEVER}; exit 0; fi; sleep {LOST_STOP_POLL_SECONDS}; done; "
+        f"echo {LOST_STOP_SEEN}; {presses} wait"
+    )
+
+
+def tap_the_recording_controls(guest: Guest, button: tuple[int, int], lost_at: float) -> int:
+    """LOST_TAPS presses of the button at once, as soon as the application has logged the stop of the recording (separate
+    input processes started together: the recording is not finalized for a second after its stop, and a press takes about
+    50 ms). `lost_at` is the guest's clock before the loss was sent. Returns how many were sent."""
+    said = guest.shell(
+        press_script(button, lost_at), timeout=LOST_STOP_WAIT_SECONDS + COMMAND_SECONDS
+    )
+    if LOST_STOP_SEEN not in said.split():
+        raise Failure(
+            f"the application logged no stop of the recording ({APP_STOPPED_LINE!r}) in the {LOST_STOP_WAIT_SECONDS} s after the "
+            "loss, so no press of the pause and resume button was sent: the recording did not end (the image lacks the "
+            "application's topic of route p0031, or the loss did not reach the application)"
+        )
     return LOST_TAPS
 
 
@@ -3440,10 +3475,17 @@ def check_taps_in_the_window(guest: Guest, since: float, sent: int) -> None:
     inside = [when for when in ignored if finalized is None or when <= finalized]
     without = sum(APP_NO_RECORDING_LINE in message for _, message in events)
     print(
-        f"  the pause and resume button was pressed {sent} times at once after the loss: {len(inside)} presses landed "
+        f"  the pause and resume button was pressed {sent} times at once after the application's stop line: {len(inside)} presses landed "
         f"while the recording ended and were ignored, {len(ignored) - len(inside)} more were ignored after its Finalize line "
         f"but before the state was reset, {without} found no recording (the application's log)"
     )
+    stopped = next((when for when, message in events if APP_STOPPED_LINE in message), None)
+    if stopped is not None and ignored:
+        print(
+            f"  the ignored presses came {min(ignored) - stopped:.2f} to {max(ignored) - stopped:.2f} s after the "
+            "application's stop line"
+            + (f", its Finalize line {finalized - stopped:.2f} s after it" if finalized else "")
+        )
     if not ignored:
         raise Failure(
             "no press of the pause and resume button was ignored for the stopped recording, so the application's "
