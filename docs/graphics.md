@@ -24,13 +24,68 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   [CPU renderers](#ios-simulator-software-renderer) because KosmicKrisp
   requires Metal 4: llvmpipe for GL and lavapipe for Vulkan. Destroying a GL context frees its Metal pipelines and MSL;
   contexts share one Zink screen and shader cache.
+- **Contexts:** Each Virgl context renders on a driver thread of its own, so
+  one client's first-use shader compile does not hold up another's frames. A
+  context's fence and release do not wait for its queued work. What another
+  context reads of its output is ordered on the reader's own driver thread
+  (`u_threaded_context` epochs), and a map or upload of an idle texture that
+  the calling thread runs itself waits for the writer's work to reach the GPU
+  first; an explicit flush of a mapped range and an unsynchronized unmap are
+  that work too. That wait is for the other context's epoch alone: never for
+  the caller's own later work, such as a compile, and never on a buffer that
+  only one context has used. A
+  texture's copy to its shared-memory segment rides the fence of the context
+  that wrote it, so one client's export never waits behind another's draw.
+  Host pages a driver reads in place (a coherent buffer, an image over an
+  exporter's segment) are counted: the driver drops its reference when it
+  destroys what it made over them (`EGL_MESA_host_memory_release`), so
+  releasing a resource waits for no context. The pages of released
+  resources that a driver still reads are bounded at 128 MiB (64 MiB on iOS):
+  past that the renderer pins no more and copies them as it does for a
+  driver that cannot say when it is done, except for a coherent buffer the
+  guest maps, which has no copy to fall back to. Such buffers pass that
+  ceiling up to a bound of their own, 256 MiB (128 MiB on iOS) of released
+  pages, after the context has been asked, once for as long as the released
+  pages stand above the ceiling, to give back its finished batches, and a
+  map fails only past that. A query result the caller only
+  polls is answered "not yet" without waiting for the driver thread, and a
+  context queues up to 24 batches, so one that fences and flushes while it
+  compiles keeps going. A context starts with ten batches and forty buffer
+  lists and takes one more of either only when the next is still with its
+  driver thread, so one that never waits costs about 18 KiB more than the
+  small rings and one that does about 230 KiB more; a ring does not shrink
+  again while the context lives. `GALLIUM_TC_STATS=true` prints what each
+  context used when it is destroyed, and how many uploads waited for the
+  driver thread. An
+  image uploaded to a busy texture, in a render pass or not, goes through a
+  staging buffer of the size it reads and is ordered on the driver thread, so
+  no upload waits for another context's compile; a context holds at most
+  32 MiB of staging buffers for its driver thread, and an upload past that
+  waits as it would without the topic. An upload to a texture that more
+  than one context uses is never written unsynchronized: it is staged or
+  waits. Naming a texture for display answers
+  "busy" while the work that writes it has not reached the GPU, including a
+  flush that still sits in the driver's submit queue. The blitter's own GL
+  context joins what every other context takes part in: a guest context's
+  next fence signals after the blits drawn for it, and the background hold,
+  a reset and a reclaim visit it. A query result or
+  readback the caller waits for orders only through the context's whole
+  queue. A bindless handle is not stamped: a context that reads through one
+  sees another context's work only once the application orders it with a
+  fence, and Virgl offers no bindless textures to a guest. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
+  run a context's work as it is submitted.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
   (`deferred_fences.hpp`) and non-blocking pending queue notifications; state
   mutations wait for deferred fences, and a refused command fails alone. AppKit
   and UIKit share the Metal presentation layer, presenting exported Metal
   textures directly when shapes match and using CPU readback otherwise (Venus
-  scanouts stay native Metal textures). iOS presents on guest flush at 60 Hz,
+  scanouts stay native Metal textures). A scanout whose texture is still busy
+  keeps the previous picture and is presented, with no readback, once the
+  texture is ready; a picture held back for 100 ms while flushes of it keep
+  arriving makes the next flush wait for the GPU to finish it, for a frame
+  (about 16 ms) at most and never for work still on a driver thread: a
+  picture not done by then stays held, and the next wait is 100 ms away. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;

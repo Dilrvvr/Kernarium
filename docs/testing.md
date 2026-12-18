@@ -234,7 +234,12 @@ counts them and refuses a short store; `--leave-device-reports` runs anyway,
 and only `--move-device-reports` archives and clears the reports outside
 checkouts before starting). A tool that counts ends with exit status 10,
 printed with the refusal, when a kind is short and nothing was moved, and the
-iPad automation watch records it and stops instead of retrying. Android
+iPad automation watch records it and stops instead of retrying. The Android
+runner and the CTS device worker also ask the UI automation host for a system
+alert before they install and before each launch, and stop when one is up,
+naming only its kind (a host that cannot be asked is said, and the run goes
+on); `iproxy` and the report mover start only for a device on this Mac's USB
+cable ([alert check](../tests/integration/support/ios_device_alert.py)). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.

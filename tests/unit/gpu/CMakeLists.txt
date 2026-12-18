@@ -751,6 +751,92 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # A host GL context queues its work for a driver thread of its own. A call
+    # that has to wait for another context's queued work waits for it, whichever
+    # way the buffer was last touched, and a host-pointer image leaves the
+    # contexts' hand-over to the GPU asynchronous.
+    uml_add_gpu_unit_test(
+        gpu-context-epoch-waits
+        uml_gpu_host_gl_context_epoch_tests
+        host_gl_context_epoch_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
+    # The Metal texture a presenter that waits for about a frame is given is
+    # one the GPU has finished writing: a picture that a context always draws
+    # into is never shown torn, and the thread that asks is not held for a
+    # compile nor for more than a frame.
+    uml_add_gpu_unit_test(
+        gpu-context-torn-picture
+        uml_gpu_host_gl_context_torn_picture_tests
+        host_gl_context_torn_picture_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
+    # What a caller can have from a context that is compiling without waiting
+    # for it: a query that is not ready says so, and one that nothing flushes
+    # becomes ready; a run of switches between contexts, each ending in a fence
+    # and a flush, queues behind the compile and does not wait; an image
+    # uploaded into a texture that is busy behind the compile does not wait.
+    uml_add_gpu_unit_test(
+        gpu-context-nonblocking-polls
+        uml_gpu_host_gl_context_nonblocking_tests
+        host_gl_context_nonblocking_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
+    # A context starts with ten batches and forty buffer lists and takes one
+    # more of either, up to 24 and 56, only when the next is still with its
+    # driver thread: one that never waits keeps the small rings, and one
+    # behind a compile fills them without losing or reordering a round. A
+    # flush with nothing queued since the last one is skipped.
+    uml_add_gpu_unit_test(
+        gpu-context-batch-ring
+        uml_gpu_host_gl_context_batch_ring_tests
+        host_gl_context_batch_ring_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 400
+    )
+
+    # An image uploaded into a texture that another context's queued work writes
+    # goes through a staging buffer: a texture rendered into keeps its pixels,
+    # the buffer holds the rows the upload reads whatever the layer stride, and
+    # a context holds no more than 32 MiB of them for its driver thread.
+    uml_add_gpu_unit_test(
+        gpu-context-staged-uploads
+        uml_gpu_host_gl_context_staged_upload_tests
+        host_gl_context_staged_upload_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 400
+    )
+
+    # A driver that reads host memory in place says when it is done with it:
+    # EGL_MESA_host_memory_release calls the caller's function once, after the
+    # driver has destroyed what it made over the memory, and not while a
+    # command that reads it is queued behind another draw's compile.
+    uml_add_gpu_unit_test(
+        gpu-host-memory-releaser
+        uml_gpu_host_memory_releaser_tests
+        host_gl_memory_releaser_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
     # The renderer reports the host memory the drivers hold by import, which
     # Metal counts in full and the device memory pool must not charge.
     uml_add_gpu_unit_test(
@@ -1114,6 +1200,16 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # What one guest context wrote and flushed is what another reads, however
+    # it reads it, though the writer's driver thread has not yet run its draw.
+    uml_add_gpu_unit_test(
+        gpu-cross-context-order
+        uml_gpu_host_gl_tests
+        host_gl_context_order_tests.cpp
+        DISPATCH
+        UNIT_DIRECTORY
+    )
+
     # A draw that samples the texture it renders into reads what the guest drew
     # before the texture barrier, a clear included: Skia's blends of a surface it
     # has just cleared were wrong otherwise.
@@ -1170,6 +1266,17 @@ if(TARGET uml_gpu_service)
         gpu-resource-metal-texture
         uml_gpu_resource_metal_texture_tests
         host_gl_resource_metal_texture_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+    )
+
+    # The host pages under a scanout stay mapped for as long as the Metal
+    # texture over them lives, however long the display keeps it.
+    uml_add_gpu_unit_test(
+        gpu-host-backing-lifetime
+        uml_gpu_host_backing_lifetime_tests
+        host_gl_host_backing_lifetime_tests.mm
         LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
         INCLUDES ${_uml_gpu_device_directory}
         UNIT_DIRECTORY
@@ -1271,8 +1378,12 @@ if(TARGET uml_gpu_service)
         gpu-scanout-caps
         gpu-import-bounds
         gpu-resource-metal-texture
+        gpu-host-backing-lifetime
+        gpu-host-memory-releaser
+        gpu-context-batch-ring
         gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
+        gpu-cross-context-order
         gpu-depth-format-advertisement
         gpu-stencil-only-target
         gpu-line-loop-statistics
@@ -1555,6 +1666,35 @@ if(TARGET uml_gpu_service)
         gpu-device-fence-poll
         uml_gpu_device_fence_poll_tests
         gpu_fence_poll_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
+    # A flush of a Virgl scanout whose texture a context's driver thread has
+    # not finished (a shader that another application compiles) does not wait
+    # for it: the display keeps its picture, and the device's poll shows the
+    # flushed one once the texture is ready.
+    uml_add_gpu_unit_test(
+        gpu-scanout-keep-last-while-compiling
+        uml_gpu_scanout_keep_last_tests
+        gpu_scanout_keep_last_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
+    # Which fences order a guest's commands: a Virgl fence on its context's own
+    # timeline holds nothing behind it, a fence on the device's timeline
+    # retires in order and holds the commands after it, and a Venus fence
+    # still holds them.
+    uml_add_gpu_unit_test(
+        gpu-device-fence-timeline
+        uml_gpu_device_fence_timeline_tests
+        gpu_fence_timeline_tests.cpp
         LIBRARIES uml_gpu_server_device_test_variant
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY

@@ -40,6 +40,18 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# A device run asks the UI automation host for a system alert before it
+# installs (the kinds it names, the host that cannot be asked, that it never
+# acts on the alert) and refuses a USB-only tool for a device that is not on
+# this Mac's cable; each device runner's own use is tested with the runner.
+uml_add_tooling_test(
+    NAME ios-device-alert-precheck
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_alert_precheck.py
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME andarium-android-runner
     COMMAND ${Python3_EXECUTABLE} -B

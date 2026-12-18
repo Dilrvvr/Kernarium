@@ -1078,6 +1078,54 @@ class DeviceStoreTests(Scratch):
         with tools.environment(), self.assertRaisesRegex(ios_device.DeviceError, "another UDID"):
             reports.DeviceStore("0000BBBB-0123456789ABCDEF").resolve_udid()
 
+    def test_the_mover_is_refused_for_a_device_reached_over_the_network(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        with self.assertRaises(ios_device.DeviceError) as caught:
+            self.move(tools, FAKE_TRANSPORT="localNetwork")
+        self.assertEqual(
+            str(caught.exception),
+            "idevicecrashreport reaches a device only over this Mac's USB cable, and this "
+            "device is reached over the network; idevicecrashreport was not started",
+        )
+        # Nothing was copied, nothing was emptied, and no directory was made.
+        self.assertEqual(
+            tools.steps(), ["devicectl device info files", "devicectl device info details"]
+        )
+        self.assertEqual(len(tools.held()), 23)
+        self.assertFalse((self.root / "moved").exists())
+        self.assertIn("could not move them", self.lines[-1])
+        self.assertNotIn(DEVICE, str(caught.exception))
+
+    def test_the_mover_is_refused_for_a_device_whose_transport_is_not_read(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        with self.assertRaisesRegex(
+            ios_device.DeviceError, "the device's transport could not be read"
+        ):
+            self.move(tools, FAKE_TRANSPORT="none")
+        self.assertNotIn("idevicecrashreport", tools.steps())
+        self.assertEqual(len(tools.held()), 23)
+
+    def test_the_mover_runs_for_a_device_on_this_macs_cable(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        self.move(tools, FAKE_TRANSPORT="wired")
+        self.assertEqual(tools.steps().count("idevicecrashreport"), 1)
+        self.assertEqual(tools.held(), [])
+
+    def test_a_device_reached_over_the_network_is_not_refused_when_nothing_is_moved(self) -> None:
+        # The mover is needed only when a kind is short: a roomy store is
+        # counted over the network as it always was.
+        tools = FakeTools(self.root, invent("JetsamEvent", 3))
+        self.move(tools, FAKE_TRANSPORT="localNetwork")
+        self.assertEqual(tools.steps(), ["devicectl device info files"])
+
+    def test_the_udid_of_a_device_reached_over_the_network_is_not_given_to_the_mover(self) -> None:
+        tools = FakeTools(self.root, [])
+        with (
+            tools.environment(FAKE_TRANSPORT="localNetwork"),
+            self.assertRaisesRegex(ios_device.DeviceError, "reached over the network"),
+        ):
+            reports.DeviceStore(DEVICE).resolve_udid()
+
     def test_a_move_copies_every_file_then_empties_the_store(self) -> None:
         names = (
             invent("JetsamEvent", 22)

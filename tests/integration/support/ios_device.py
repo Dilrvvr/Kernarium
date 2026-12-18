@@ -334,6 +334,73 @@ def device_lock_state(device: str, timeout: int = 60) -> str:
     return "unknown"
 
 
+# What devicectl calls a device on this Mac's own USB cable; the other transport
+# it reports is ``localNetwork``.
+WIRED = "wired"
+TRANSPORT_WORDS = {"localNetwork": "reached over the network"}
+
+
+def transport_of(details: bytes | str) -> str | None:
+    """The transport devicectl reports in the JSON of ``device info details``,
+    or None when the text does not say."""
+    try:
+        result = json.loads(details)["result"]
+        transport = (result.get("connectionProperties") or {}).get("transportType")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return transport if isinstance(transport, str) and transport else None
+
+
+def device_transport(device: str, timeout: int = 30) -> str | None:
+    """``wired`` for a device on this Mac's USB cable, another word for a device
+    reached some other way, None when devicectl does not say."""
+    try:
+        completed = subprocess.run(
+            device_command(
+                "device",
+                "info",
+                "details",
+                "--device",
+                device,
+                "--json-output",
+                "-",
+                "--quiet",
+                "--timeout",
+                str(timeout),
+            ),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout + 30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return transport_of(completed.stdout) if completed.returncode == 0 else None
+
+
+def require_usb_cable(
+    device: str,
+    tool: str,
+    *,
+    transport: Callable[[str], str | None] | None = None,
+) -> None:
+    """Refuse a USB-only ``tool`` (``iproxy`` and ``idevicecrashreport`` are
+    libimobiledevice clients, which reach a device through this Mac's usbmuxd)
+    for a device that is not on this Mac's cable: started anyway it would
+    time out. A transport that cannot be read refuses too. The message names no
+    device."""
+    found = (transport or device_transport)(device)
+    if found == WIRED:
+        return
+    if found is None:
+        reason = "the device's transport could not be read"
+    else:
+        reason = f"this device is {TRANSPORT_WORDS.get(found, 'not connected by it')}"
+    raise DeviceError(
+        f"{tool} reaches a device only over this Mac's USB cable, and {reason}; "
+        f"{tool} was not started"
+    )
+
+
 def install_app(
     device: str,
     app: pathlib.Path,

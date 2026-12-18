@@ -138,9 +138,11 @@ in `AndariumCore`; `AndroidTurnRuntimeTests`, `TurnedLayerTests`,
 `TurnedGapTests`, `TurnedViewsTests` and `TurnedCoversTests` in `AndariumTests`;
 `AndroidTurnUITests` in `AndariumPreviewUITests`, whose preview arguments
 `-androidTurn left|right|down` and `-androidTurnAfter <ms>` belong to the
-preview target alone. Whether iOS pastes from a turned Paste control on a real
-iPhone, VoiceOver's voice in a turned card, and the system Face ID sheet beside
-a turned control are checked on a device.
+preview target alone and turn the views on an iPhone only: on an iPad the same
+suite holds that they stay as the interface is, upright or on its side.
+Whether iOS pastes from a turned Paste control on a real iPhone, VoiceOver's
+voice in a turned card, and the system Face ID sheet beside a turned control
+are checked on a device.
 
 ### The screen area
 

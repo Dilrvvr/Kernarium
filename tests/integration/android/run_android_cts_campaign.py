@@ -781,6 +781,13 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         help="a command that prints `thermal=nominal|fair|serious|critical` for the device, "
         "read before every guest (UML_ANDROID_CTS_DEVICE_THERMAL)",
     )
+    device.add_argument(
+        "--device-automation",
+        default=env.get("UML_ANDROID_CTS_DEVICE_AUTOMATION", ""),
+        help="the command that reaches the UI automation host, asked for a system alert "
+        "before a guest (default: Kernarium/scripts/ipad-automation.py; "
+        "UML_ANDROID_CTS_DEVICE_AUTOMATION)",
+    )
     device.add_argument("--device-iproxy", default="iproxy", help="the USB tunnel program")
     device.add_argument("--device-cpus", type=int, default=6, help="vCPUs of the test guest")
     device.add_argument(
@@ -1020,6 +1027,7 @@ def device_worker(
         lease=tuple(shlex.split(options.device_lease)),
         lease_wait_seconds=60 * options.device_lease_wait_minutes,
         thermal=tuple(shlex.split(options.device_thermal)),
+        automation=tuple(shlex.split(options.device_automation)),
         lock_wait_seconds=60 * options.device_lock_minutes,
         cooldown_seconds=60 * options.device_cooldown_minutes,
         nominal_hold_seconds=60 * options.device_nominal_hold_minutes,

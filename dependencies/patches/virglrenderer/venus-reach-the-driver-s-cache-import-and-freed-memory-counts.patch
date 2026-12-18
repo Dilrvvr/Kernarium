@@ -102,10 +102,10 @@ index f5867d07dc0233e71e33758b360de6bb4b4e8981..ea4b20863f5b82c4693338f130442f27
  vkr_renderer_device_memory_reserve(uint64_t size);
  
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 168cd8a1755ded1861f0e4a3042d4e2f3f5799d2..7c2d1945d5acc12609f14834e1d0a8602f3fe8c2 100644
+index 0533d8eb1aa24cab7409eff347773c589b2f0d1c..176092be968b4d6344661dc5201149c410f761f7 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1725,6 +1725,17 @@ virgl_renderer_set_device_memory_pool(
+@@ -1730,6 +1730,17 @@ virgl_renderer_set_device_memory_pool(
  #endif
  }
  
@@ -124,10 +124,10 @@ index 168cd8a1755ded1861f0e4a3042d4e2f3f5799d2..7c2d1945d5acc12609f14834e1d0a860
  virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 7ba357cacc684d0e1374542c56fe3454fe372eef..b40b64d76733f5b85ca507db5ec0da886b2e4035 100644
+index c127bd2d61c5a04338264020029de61648310269..6fc7117ff8a948b81db0a23f21bac2cbbe728aa9 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -628,6 +628,18 @@ VIRGL_EXPORT void
+@@ -633,6 +633,18 @@ VIRGL_EXPORT void
  virgl_renderer_set_device_memory_pool(
     const struct virgl_renderer_device_memory_pool *pool);
  

@@ -34,7 +34,8 @@ steps:
 
 The mover needs the hardware UDID, which ``devicectl`` resolves from whatever
 the caller named the device, and it is only needed when a kind is short and a
-move was asked for.
+move was asked for. It also reaches only a device on this Mac's USB cable, so a
+device reached over the network is refused before anything is copied.
 
 Reports are the device owner's data, so they live outside every checkout, in
 a per-user folder by default. Each run creates its own report directory: one
@@ -492,7 +493,10 @@ class DeviceStore:
         return parse_listing(text)
 
     def resolve_udid(self) -> str:
-        """The device's hardware UDID, which the mover is given exactly."""
+        """The device's hardware UDID, which the mover is given exactly. A
+        device that is not on this Mac's USB cable is refused here, before
+        anything is copied: the mover is a libimobiledevice client and reaches
+        no other, so it would only time out after the copy."""
         completed = self._run(
             ios_device.device_command(
                 "device",
@@ -529,6 +533,9 @@ class DeviceStore:
                 "devicectl resolved the device to another UDID than the one "
                 "named, so no report was removed"
             )
+        ios_device.require_usb_cable(
+            self.device, MOVE_TOOL, transport=lambda _: ios_device.transport_of(completed.stdout)
+        )
         return found
 
     def copy_verified(self, files: Sequence[ListedFile], directory: ReportDirectory) -> None:

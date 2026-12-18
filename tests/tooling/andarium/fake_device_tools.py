@@ -14,7 +14,8 @@ fake ``idevicecrashreport -u UDID DIRECTORY`` empties the store into its
 directory (``FAKE_REPORT_MOVE`` ``keep``: nothing, ``lose``: empties it and
 writes nothing, as a mover that ignores a failed write would). ``FAKE_UDID``
 is the hardware UDID ``info details`` reports (``none``: no UDID, ``fail``: an
-error); ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
+error) and ``FAKE_TRANSPORT`` its transport (``wired``, the default;
+``localNetwork``; ``none``: the answer names none); ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
 (``fail``, ``short``, ``rename``) break the listing and the copy, and a failure
 prints an invented report name on stderr. Other ``FAKE_*`` variables choose a
 failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
@@ -159,20 +160,15 @@ def info_details(arguments: list[str]) -> int:
         print("ERROR: no such device", file=sys.stderr)
         return 1
     hardware = {} if udid == "none" else {"udid": udid}
-    emit_json(
-        arguments,
-        json.dumps(
-            {
-                "result": {
-                    "identifier": "00000000-0000-0000-0000-000000000000",
-                    "properties": {"hardware": hardware},
-                    "deviceProperties": {
-                        "name": os.environ.get("FAKE_DEVICE_NAME", "Fake iOS device")
-                    },
-                }
-            }
-        ),
-    )
+    transport = os.environ.get("FAKE_TRANSPORT", "wired")
+    result = {
+        "identifier": "00000000-0000-0000-0000-000000000000",
+        "properties": {"hardware": hardware},
+        "deviceProperties": {"name": os.environ.get("FAKE_DEVICE_NAME", "Fake iOS device")},
+    }
+    if transport != "none":
+        result["connectionProperties"] = {"transportType": transport}
+    emit_json(arguments, json.dumps({"result": result}))
     return 0
 
 
