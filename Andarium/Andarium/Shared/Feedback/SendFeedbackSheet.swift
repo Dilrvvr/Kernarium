@@ -524,7 +524,7 @@ struct SendFeedbackSheet: View {
         if let seconds = attachment.durationSeconds { parts.append(Formats.elapsed(seconds)) }
         parts.append(attachment.size)
         if let files { parts.append(SendFeedbackViewerWords.files(files)) }
-        return parts.joined(separator: " \u{00B7} ")
+        return MixedDirectionText.line(parts)
     }
 
     /// What VoiceOver reads for a row: its kind, a file's name, a video's length
@@ -552,6 +552,9 @@ struct SendFeedbackSheet: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(model.showsInformation ? nil : 2)
+                // The block is English in every language, as it ends the mail: it starts at the left.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.layoutDirection, .leftToRight)
             Button(model.showsInformation ? Words.hide : Words.show) {
                 withAnimation(.snappy) { model.showsInformation.toggle() }
             }

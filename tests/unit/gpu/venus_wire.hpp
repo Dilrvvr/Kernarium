@@ -30,6 +30,8 @@ struct vkr_renderer_callbacks {
 };
 bool vkr_renderer_init(std::uint32_t flags, const vkr_renderer_callbacks* cbs);
 void vkr_renderer_fini();
+// What a host that allows ray tracing says before it starts the renderer.
+void vkr_renderer_set_ray_tracing_allowed(bool allowed);
 bool vkr_renderer_create_context(
     std::uint32_t ctxId, std::uint32_t ctxFlags, std::uint32_t nlen, const char* name);
 void vkr_renderer_destroy_context(std::uint32_t ctxId);
@@ -47,6 +49,7 @@ namespace uml::gpu::testing::venus {
 // The Venus command type numbers the tests use.
 enum Cmd : std::uint32_t {
     createInstance = 0, enumeratePhysicalDevices = 2, getPhysicalDeviceProperties = 6,
+    getPhysicalDeviceMemoryProperties = 8,
     createDevice = 11, enumerateDeviceExtensionProperties = 14,
     allocateMemory = 21, bindBufferMemory = 28, bindImageMemory = 29,
     getBufferMemoryRequirements = 30, getImageMemoryRequirements = 31,
@@ -56,7 +59,7 @@ enum Cmd : std::uint32_t {
     destroyPipelineCache = 62, getPipelineCacheData = 63, mergePipelineCaches = 64,
     createGraphicsPipelines = 65,
     createComputePipelines = 66, createPipelineLayout = 68,
-    freeDescriptorSets = 78, createFramebuffer = 80,
+    freeDescriptorSets = 78, updateDescriptorSets = 79, createFramebuffer = 80,
     createRenderPass = 82,
     createCommandPool = 85, resetCommandPool = 87, allocateCommandBuffers = 88,
     freeCommandBuffers = 89, beginCommandBuffer = 90, endCommandBuffer = 91,
@@ -77,6 +80,11 @@ enum Cmd : std::uint32_t {
     copyImageToMemory = 297, copyMemoryToImage = 298,
     cmdCopyMemoryToImage = 356, cmdCopyImageToMemory = 357,
     cmdCopyQueryPoolResultsToMemory = 360,
+    createAccelerationStructure = 304, cmdBuildAccelerationStructuresIndirect = 307,
+    cmdCopyAccelerationStructure = 313, cmdCopyAccelerationStructureToMemory = 314,
+    cmdCopyMemoryToAccelerationStructure = 315, getAccelerationStructureDeviceAddress = 316,
+    getDeviceAccelerationStructureCompatibility = 318, getAccelerationStructureBuildSizes = 319,
+    createAccelerationStructure2 = 370,
     cmdDrawMeshTasksIndirect2EXT = 368, cmdDrawMeshTasksIndirectCount2EXT = 369,
     createPipelineBinaries = 371, destroyPipelineBinary = 372, getPipelineKey = 373,
     getPipelineBinaryData = 374, releaseCapturedPipelineData = 375,
@@ -151,6 +159,11 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type)
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
         // robustImageAccess to maintenance4, in the order the structure has them.
         for (const VkBool32 feature : {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
+        // accelerationStructure on, and capture and replay, indirect build, host
+        // commands and update after bind off.
+        for (const VkBool32 feature : {1, 0, 0, 0, 0})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
         // globalPriorityQuery to pushDescriptor, in the order the structure has

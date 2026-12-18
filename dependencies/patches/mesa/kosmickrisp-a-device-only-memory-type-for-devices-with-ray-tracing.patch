@@ -1,0 +1,978 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 06:51:58 +0900
+Subject: [PATCH] kosmickrisp: a device-only memory type for devices with ray
+ tracing
+
+Metal places an acceleration structure in a heap, and a heap that can
+hold one has private storage, which has no CPU address. A device with
+hardware ray tracing therefore gets a second memory type, first in the
+list: device-local, not host-visible, in the same heap as the type every
+device has, which stays second and unchanged.
+
+One function, kk_get_ray_tracing_support, decides whether a device has
+it: the GPU family is at least 9, Metal reports ray tracing, and
+MESA_KK_EXPERIMENTAL has ray_tracing in it. Everything else reads the
+result, and the device also records whether Metal supports function
+pointers, which a pipeline that calls through them needs. Any other
+device or process keeps the one memory type it has today, and no
+allocation, alignment or size changes for it.
+
+On a device with the second type:
+
+  - memory of the private type is made from a private heap and is
+    never mapped;
+  - the Metal buffer of a Vulkan buffer bound to it is private too;
+  - a buffer's size and alignment fit either storage, and a buffer for
+    acceleration structure storage starts where Metal wants a
+    structure to;
+  - a linear image can be mapped, so it takes the host-visible types
+    only, and so does any image or buffer that may be exported, which
+    leaves the driver as the shared storage it is; the host image copy
+    properties then say the types' requirements differ;
+  - allocation refuses a type index the device does not have and a size
+    that cannot be represented; and
+  - a Metal heap handed in or out reports the type bits of its own
+    storage.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_as_alignment.h      |  77 ++++++++++++
+ src/kosmickrisp/vulkan/kk_bo.c                |  46 +++++--
+ src/kosmickrisp/vulkan/kk_bo.h                |  23 ++++
+ src/kosmickrisp/vulkan/kk_buffer.c            | 105 +++++++++++++---
+ src/kosmickrisp/vulkan/kk_buffer.h            |   4 +
+ src/kosmickrisp/vulkan/kk_checked_math.h      |  57 +++++++++
+ src/kosmickrisp/vulkan/kk_debug.c             |   1 +
+ src/kosmickrisp/vulkan/kk_debug.h             |   3 +
+ src/kosmickrisp/vulkan/kk_device_memory.c     |  33 +++--
+ src/kosmickrisp/vulkan/kk_image.c             |  39 +++++-
+ src/kosmickrisp/vulkan/kk_physical_device.c   |  46 ++++++-
+ src/kosmickrisp/vulkan/kk_physical_device.h   |  17 +++
+ src/kosmickrisp/vulkan/meson.build            |  10 ++
+ .../vulkan/tests/test_as_alignment.c          | 116 ++++++++++++++++++
+ 14 files changed, 542 insertions(+), 35 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_as_alignment.h
+ create mode 100644 src/kosmickrisp/vulkan/kk_checked_math.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_as_alignment.c
+
+diff --git a/src/kosmickrisp/vulkan/kk_as_alignment.h b/src/kosmickrisp/vulkan/kk_as_alignment.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2cb204e86eff69351a2a174edf092a9ae1261188
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_as_alignment.h
+@@ -0,0 +1,77 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_AS_ALIGNMENT_H
++#define KK_AS_ALIGNMENT_H 1
++
++#include <stdint.h>
++
++/* Metal places an acceleration structure in a heap at an alignment of its
++ * own, which the device reports and which differs between GPUs, while Vulkan
++ * places one in a buffer at 256 bytes. So that every structure has room to
++ * start where Metal wants it, each size this driver reports has `pad` added
++ * and the structure Metal is made for is that much smaller. Nothing here is
++ * specific to one alignment: the functions take the device's. */
++
++/* The alignment Vulkan places an acceleration structure at, and the granule
++ * the size of every one is rounded up to. */
++#define KK_AS_VA_ALIGNMENT 256u
++
++/* The alignment the device reports, as this driver uses it: never less than
++ * Vulkan's, and a multiple of it, so that a structure that starts at one of
++ * Vulkan's offsets starts a whole number of those short of Metal's. */
++static inline uint64_t
++kk_as_heap_alignment_B(uint64_t device_align_B)
++{
++   if (device_align_B < KK_AS_VA_ALIGNMENT)
++      return KK_AS_VA_ALIGNMENT;
++   return (device_align_B + KK_AS_VA_ALIGNMENT - 1) / KK_AS_VA_ALIGNMENT *
++          KK_AS_VA_ALIGNMENT;
++}
++
++/* The room a structure's start may lose to Metal's alignment. */
++static inline uint64_t
++kk_as_pad_B(uint64_t heap_align_B)
++{
++   return heap_align_B - KK_AS_VA_ALIGNMENT;
++}
++
++/* How far a structure at `heap_off_B` in its heap, a multiple of Vulkan's
++ * alignment, moves to start where Metal wants it. At most `pad`. */
++static inline uint64_t
++kk_as_heap_shift_B(uint64_t heap_off_B, uint64_t heap_align_B)
++{
++   const uint64_t over_B = heap_off_B % heap_align_B;
++   return over_B == 0 ? 0 : heap_align_B - over_B;
++}
++
++/* The size Vulkan is told for a structure whose size in a heap and without
++ * one are as given. */
++static inline uint64_t
++kk_as_reported_size_B(uint64_t heap_size_B, uint64_t as_size_B,
++                      uint64_t heap_align_B)
++{
++   const uint64_t size_B = heap_size_B > as_size_B ? heap_size_B : as_size_B;
++   return (size_B + KK_AS_VA_ALIGNMENT - 1) / KK_AS_VA_ALIGNMENT *
++             KK_AS_VA_ALIGNMENT +
++          kk_as_pad_B(heap_align_B);
++}
++
++/* The size Metal's structure is made with, from the size Vulkan was told. */
++static inline uint64_t
++kk_as_metal_size_B(uint64_t reported_size_B, uint64_t heap_align_B)
++{
++   return reported_size_B - kk_as_pad_B(heap_align_B);
++}
++
++/* The alignment of a buffer that holds acceleration structures: its start is
++ * where the first structure starts, so it is no less than Metal's. */
++static inline uint64_t
++kk_as_buffer_alignment_B(uint64_t buffer_align_B, uint64_t heap_align_B)
++{
++   return buffer_align_B > heap_align_B ? buffer_align_B : heap_align_B;
++}
++
++#endif /* KK_AS_ALIGNMENT_H */
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index a4c057132529949becee627491ba68074f72db80..0352f85906847afb361facf5b8e4624266559611 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -36,14 +36,17 @@ typedef mach_vm_address_t kk_vm_address_t;
+ static VkResult
+ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
+                      uint64_t size_B, uint64_t align_B, bool charge,
+-                     struct kk_bo **bo_out)
++                     enum kk_bo_storage storage, struct kk_bo **bo_out)
+ {
+    VkResult result = VK_SUCCESS;
++   const bool is_private = storage == KK_BO_STORAGE_PRIVATE;
++   const enum mtl_resource_options options =
++      is_private ? KK_MTL_RESOURCE_OPTIONS_PRIVATE : KK_MTL_RESOURCE_OPTIONS;
+ 
+    // TODO_KOSMICKRISP: Probably requires handling the buffer maximum 256MB
+    uint64_t minimum_alignment = 0u;
+-   mtl_heap_buffer_size_and_align_with_length(dev->mtl_handle, &size_B,
+-                                              &minimum_alignment);
++   mtl_heap_buffer_size_and_align_with_length_options(
++      dev->mtl_handle, options, &size_B, &minimum_alignment);
+    minimum_alignment = MAX2(minimum_alignment, align_B);
+ 
+ #if DETECT_ARCH_X86_64
+@@ -66,8 +69,7 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
+                        size_B);
+    }
+ 
+-   mtl_heap *handle =
+-      mtl_new_heap(dev->mtl_handle, size_B, KK_MTL_RESOURCE_OPTIONS);
++   mtl_heap *handle = mtl_new_heap(dev->mtl_handle, size_B, options);
+    if (handle == NULL) {
+       result = vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
+       goto fail_heap;
+@@ -90,7 +92,10 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
+    bo->size_B = size_B;
+    bo->map = map;
+    bo->gpu = mtl_buffer_get_gpu_address(map);
+-   bo->cpu = mtl_get_contents(map);
++   /* Metal asserts under its debug layer on the contents of a private
++    * buffer, and there is none to give. */
++   bo->is_private = is_private;
++   bo->cpu = is_private ? NULL : mtl_get_contents(map);
+ 
+    kk_device_add_heap_to_residency_set(dev, handle);
+ 
+@@ -139,14 +144,34 @@ VkResult
+ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+             uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
+ {
+-   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, false, bo_out);
++   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, false,
++                               KK_BO_STORAGE_SHARED, bo_out);
++}
++
++VkResult
++kk_alloc_bo_private(struct kk_device *dev, struct vk_object_base *log_obj,
++                    uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
++{
++   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, false,
++                               KK_BO_STORAGE_PRIVATE, bo_out);
+ }
+ 
+ VkResult
+ kk_alloc_bo_pooled(struct kk_device *dev, struct vk_object_base *log_obj,
+                    uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
+ {
+-   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, true, bo_out);
++   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, true,
++                               KK_BO_STORAGE_SHARED, bo_out);
++}
++
++VkResult
++kk_alloc_bo_pooled_storage(struct kk_device *dev,
++                           struct vk_object_base *log_obj, uint64_t size_B,
++                           uint64_t align_B, enum kk_bo_storage storage,
++                           struct kk_bo **bo_out)
++{
++   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, true, storage,
++                               bo_out);
+ }
+ 
+ void
+@@ -179,6 +204,11 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+ VkResult
+ kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr)
+ {
++   /* Nothing of a private heap has a CPU address to remap. */
++   if (bo->is_private)
++      return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
++                       "device-only memory cannot be mapped");
++
+ #if DETECT_OS_APPLE
+    kk_vm_address_t src_addr = (kk_vm_address_t)bo->cpu;
+    kk_vm_address_t dst_addr = (kk_vm_address_t)*addr;
+diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
+index 2354186b10b2f1ae58a3d7a0955d9ebe688c5b1a..f192625effc7c9294c714384ee476e077c6ed268 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.h
++++ b/src/kosmickrisp/vulkan/kk_bo.h
+@@ -17,6 +17,14 @@
+ struct kk_device;
+ struct vk_object_base;
+ 
++/* How a heap's pages are stored. Only the app-visible memory of a device with
++ * ray tracing is ever private: a private heap has no CPU address, which is
++ * what an acceleration structure placed in it needs. */
++enum kk_bo_storage {
++   KK_BO_STORAGE_SHARED,
++   KK_BO_STORAGE_PRIVATE,
++};
++
+ struct kk_bo {
+    mtl_heap *mtl_handle;
+    mtl_buffer *map;
+@@ -28,6 +36,8 @@ struct kk_bo {
+    /* The heap is the holder's (VK_EXT_external_memory_metal): the device keeps
+     * a reference to it and made none of its bytes. */
+    bool imported;
++   /* The heap's storage is private: cpu is NULL and nothing may map it. */
++   bool is_private;
+ };
+ 
+ struct kk_ptr {
+@@ -44,6 +54,12 @@ struct kk_ptr {
+ VkResult kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+                      uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out);
+ 
++/* kk_alloc_bo for a private heap: storage of the driver's own that has no CPU
++ * address, such as the placement of an acceleration structure it builds. */
++VkResult kk_alloc_bo_private(struct kk_device *dev,
++                             struct vk_object_base *log_obj, uint64_t size_B,
++                             uint64_t align_B, struct kk_bo **bo_out);
++
+ /* Allocates what an application asked for, or what a caller can fail without
+  * losing the device. A device with a pool (kk_device_memory_pool.h) reserves
+  * the heap's size first and fails with VK_ERROR_OUT_OF_DEVICE_MEMORY, having
+@@ -52,6 +68,13 @@ VkResult kk_alloc_bo_pooled(struct kk_device *dev,
+                             struct vk_object_base *log_obj, uint64_t size_B,
+                             uint64_t align_B, struct kk_bo **bo_out);
+ 
++/* kk_alloc_bo_pooled for memory of the given storage. */
++VkResult kk_alloc_bo_pooled_storage(struct kk_device *dev,
++                                    struct vk_object_base *log_obj,
++                                    uint64_t size_B, uint64_t align_B,
++                                    enum kk_bo_storage storage,
++                                    struct kk_bo **bo_out);
++
+ void kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo);
+ 
+ VkResult kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr);
+diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
+index f7d05bd4b4a58187c9d06fb355feaedbf38767a5..fdf29e266050d8e48a706ffe503c35abbbdce34c 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_buffer.c
+@@ -7,6 +7,8 @@
+ 
+ #include "kk_buffer.h"
+ 
++#include "kk_as_alignment.h"
++#include "kk_checked_math.h"
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
+@@ -26,6 +28,22 @@ kk_get_buffer_alignment(const struct kk_physical_device *pdev, uint64_t size,
+    mtl_heap_buffer_size_and_align_with_length(pdev->mtl_dev_handle, &size,
+                                               &alignment);
+ 
++   if (pdev->info.ray_tracing) {
++      /* The buffer can be bound to either storage, so it fits both, and one
++       * that holds acceleration structures is placed where Metal wants them
++       * to start. */
++      uint64_t private_size = size;
++      uint64_t private_alignment;
++      mtl_heap_buffer_size_and_align_with_length_options(
++         pdev->mtl_dev_handle, KK_MTL_RESOURCE_OPTIONS_PRIVATE, &private_size,
++         &private_alignment);
++      alignment = MAX2(alignment, private_alignment);
++      if (usage_flags &
++          VK_BUFFER_USAGE_2_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR)
++         alignment = kk_as_buffer_alignment_B(alignment,
++                                               pdev->info.as_heap_alignment);
++   }
++
+    /** TODO_KOSMICKRISP Metal requires that texel buffers be aligned to the
+     * format they'll use. Since we won't be able to know the format until the
+     * view is created, we should align to the worst case scenario. For this, we
+@@ -50,6 +68,11 @@ kk_CreateBuffer(VkDevice device, const VkBufferCreateInfo *pCreateInfo,
+    if (!buffer)
+       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
++   const VkExternalMemoryBufferCreateInfo *external = vk_find_struct_const(
++      pCreateInfo->pNext, EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++   if (external != NULL)
++      buffer->external_handle_types = external->handleTypes;
++
+    *pBuffer = kk_buffer_to_handle(buffer);
+ 
+    return VK_SUCCESS;
+@@ -76,23 +99,43 @@ kk_DestroyBuffer(VkDevice device, VkBuffer _buffer,
+    vk_buffer_destroy(&dev->vk, pAllocator, &buffer->vk);
+ }
+ 
+-VKAPI_ATTR void VKAPI_CALL
+-kk_GetDeviceBufferMemoryRequirements(
+-   VkDevice device, const VkDeviceBufferMemoryRequirements *pInfo,
++/* What a buffer needs of its memory. A buffer that may be exported is shared
++ * with the application's side as it is, which memory with no CPU address
++ * cannot be, so it is offered only the types that have one. */
++static void
++kk_fill_buffer_memory_requirements(
++   struct kk_device *dev, uint64_t size, VkBufferUsageFlags2KHR usage_flags,
++   VkBufferCreateFlags create_flags,
++   VkExternalMemoryHandleTypeFlags external_handle_types,
+    VkMemoryRequirements2 *pMemoryRequirements)
+ {
+-   VK_FROM_HANDLE(kk_device, dev, device);
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
+-   const uint64_t alignment = kk_get_buffer_alignment(
+-      pdev, pInfo->pCreateInfo->size, pInfo->pCreateInfo->usage,
+-      pInfo->pCreateInfo->flags);
+-
+-   pMemoryRequirements->memoryRequirements = (VkMemoryRequirements){
+-      .size = align64(pInfo->pCreateInfo->size, alignment),
+-      .alignment = alignment,
+-      .memoryTypeBits = BITFIELD_MASK(pdev->mem_type_count),
+-   };
++   uint32_t memory_types = BITFIELD_MASK(pdev->mem_type_count);
++   if (external_handle_types != 0)
++      memory_types &= ~pdev->private_mem_types;
++
++   if (size > pdev->info.max_buffer_size) {
++      /* No allocation holds it, and Metal is not asked about a size it was
++       * never given before. */
++      pMemoryRequirements->memoryRequirements = (VkMemoryRequirements){
++         .size = UINT64_MAX,
++         .alignment = KK_AS_VA_ALIGNMENT,
++         .memoryTypeBits = memory_types,
++      };
++   } else {
++      const uint64_t alignment =
++         kk_get_buffer_alignment(pdev, size, usage_flags, create_flags);
++      uint64_t aligned_size;
++      if (!kk_checked_align_up_u64(size, alignment, &aligned_size))
++         aligned_size = UINT64_MAX;
++
++      pMemoryRequirements->memoryRequirements = (VkMemoryRequirements){
++         .size = aligned_size,
++         .alignment = alignment,
++         .memoryTypeBits = memory_types,
++      };
++   }
+ 
+    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
+       switch (sType) {
+@@ -109,6 +152,37 @@ kk_GetDeviceBufferMemoryRequirements(
+    }
+ }
+ 
++VKAPI_ATTR void VKAPI_CALL
++kk_GetDeviceBufferMemoryRequirements(
++   VkDevice device, const VkDeviceBufferMemoryRequirements *pInfo,
++   VkMemoryRequirements2 *pMemoryRequirements)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++
++   const VkExternalMemoryBufferCreateInfo *external = vk_find_struct_const(
++      pInfo->pCreateInfo->pNext, EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
++   kk_fill_buffer_memory_requirements(
++      dev, pInfo->pCreateInfo->size, vk_buffer_usage_flags(pInfo->pCreateInfo),
++      pInfo->pCreateInfo->flags, external != NULL ? external->handleTypes : 0,
++      pMemoryRequirements);
++}
++
++/* The runtime's version of this builds a create info out of the buffer,
++ * which has no room for the handle types it was made with. */
++VKAPI_ATTR void VKAPI_CALL
++kk_GetBufferMemoryRequirements2(VkDevice device,
++                                const VkBufferMemoryRequirementsInfo2 *pInfo,
++                                VkMemoryRequirements2 *pMemoryRequirements)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++   VK_FROM_HANDLE(kk_buffer, buffer, pInfo->buffer);
++
++   kk_fill_buffer_memory_requirements(dev, buffer->vk.size, buffer->vk.usage,
++                                      buffer->vk.create_flags,
++                                      buffer->external_handle_types,
++                                      pMemoryRequirements);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_GetPhysicalDeviceExternalBufferProperties(
+    VkPhysicalDevice physicalDevice,
+@@ -199,8 +273,9 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+    buffer->vk.device_address =
+       mtl_buffer_get_gpu_address(buffer->metal.handle) + buffer->metal.offset;
+    /* We need Metal to give us a CPU mapping so it correctly captures the
+-    * data in the GPU debugger... */
+-   mtl_get_contents(buffer->metal.handle);
++    * data in the GPU debugger... A private buffer has none to give. */
++   if (!mem->bo->is_private)
++      mtl_get_contents(buffer->metal.handle);
+ 
+    vk_address_binding_report(dev->vk.physical->instance, &buffer->vk.base,
+                              buffer->vk.device_address, buffer->vk.size,
+diff --git a/src/kosmickrisp/vulkan/kk_buffer.h b/src/kosmickrisp/vulkan/kk_buffer.h
+index b50abd18f433407f9d215ae170ae12b8d02aeb90..668285c2d270ea15d6b4d260a96b477a6709795c 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_buffer.h
+@@ -18,6 +18,10 @@
+ struct kk_buffer {
+    struct vk_buffer vk;
+ 
++   /* The handle types the buffer's memory may be exported as, which the
++    * memory it is bound to is chosen to allow. */
++   VkExternalMemoryHandleTypeFlags external_handle_types;
++
+    struct {
+       mtl_buffer *handle;
+       /* Offset within handle's base address. Don't use this directly, route all
+diff --git a/src/kosmickrisp/vulkan/kk_checked_math.h b/src/kosmickrisp/vulkan/kk_checked_math.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..979d47503de482c0755255adaef93ea0c3ebed7a
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_checked_math.h
+@@ -0,0 +1,57 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_CHECKED_MATH_H
++#define KK_CHECKED_MATH_H 1
++
++/* Arithmetic on numbers an application or a guest hands the driver, which
++ * can be anything: every result says whether it is the true one. Only
++ * <stdint.h> and <stdbool.h>, so that tests can include it. */
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Whether `a + b` fits in 64 bits, with the sum in `out` when it does. */
++static inline bool
++kk_checked_add_u64(uint64_t a, uint64_t b, uint64_t *out)
++{
++   return !__builtin_add_overflow(a, b, out);
++}
++
++static inline bool
++kk_checked_mul_u64(uint64_t a, uint64_t b, uint64_t *out)
++{
++   return !__builtin_mul_overflow(a, b, out);
++}
++
++/* `value` rounded up to a multiple of the power of two `alignment`. */
++static inline bool
++kk_checked_align_up_u64(uint64_t value, uint64_t alignment, uint64_t *out)
++{
++   if (alignment == 0u || (alignment & (alignment - 1u)) != 0u)
++      return false;
++   uint64_t sum;
++   if (!kk_checked_add_u64(value, alignment - 1u, &sum))
++      return false;
++   *out = sum & ~(alignment - 1u);
++   return true;
++}
++
++/* Whether [offset, offset + size) lies inside a whole of `whole` bytes. */
++static inline bool
++kk_range_inside(uint64_t offset, uint64_t size, uint64_t whole)
++{
++   return offset <= whole && size <= whole - offset;
++}
++
++/* The bit of a memory type index in a mask of types, or none for an index no
++ * mask has a bit for. Shifting by 32 or more is not defined. */
++static inline uint32_t
++kk_mem_type_bit(uint32_t index)
++{
++   return index < 32u ? (1u << index) : 0u;
++}
++
++#endif /* KK_CHECKED_MATH_H */
+diff --git a/src/kosmickrisp/vulkan/kk_debug.c b/src/kosmickrisp/vulkan/kk_debug.c
+index cc492de8e2f22d985a43cd662427af99432743fc..da986163b76579588187fd3c411b05ce21095325 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.c
++++ b/src/kosmickrisp/vulkan/kk_debug.c
+@@ -28,6 +28,7 @@ const struct debug_named_value experimental_flags[] = {
+    {"custom_border", KK_EXPERIMENTAL_CUSTOM_BORDER},
+    {"image_view_min_lod", KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD},
+    {"m5_optimize_e5b9g9r9", KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9},
++   {"ray_tracing", KK_EXPERIMENTAL_RAY_TRACING},
+    {NULL, 0},
+ };
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
+index c4d4c49b6cc88ca36c9b280541150d0815250112..6614eeb96bc23e9c99ef8990f42f1ecbc8318ee9 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.h
++++ b/src/kosmickrisp/vulkan/kk_debug.h
+@@ -44,6 +44,9 @@ enum kk_experimental {
+    /* Using allowGPUOptimizedContents on M5 for this format causes
+     * vkCmdCopyImage() tests in CTS to fail, but it is otherwise usable */
+    KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9 = 1ull << 2,
++   /* Advertise ray tracing (VK_KHR_acceleration_structure) on a GPU with
++    * hardware ray tracing */
++   KK_EXPERIMENTAL_RAY_TRACING = 1ull << 3,
+ };
+ 
+ extern enum kk_experimental kk_mesa_experimental_flags;
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+index f928d036f8ea1d345bf1c984d33b588a109a455e..0b6a7aeb971ce03ed95c25c6ec0a56cbf58fc4a9 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -7,6 +7,7 @@
+ 
+ #include "kk_device_memory.h"
+ 
++#include "kk_checked_math.h"
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
+@@ -58,8 +59,13 @@ kk_GetMemoryMetalHandlePropertiesEXT(
+    default:
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+    }
++   /* A private heap is the device-only type and any other heap the shared
++    * one; a device with a single type has no private heap. */
+    pMemoryMetalHandleProperties->memoryTypeBits =
+-      BITFIELD_MASK(pdev->mem_type_count);
++      pdev->private_mem_types == 0u ? BITFIELD_MASK(pdev->mem_type_count)
++      : mtl_heap_is_private((mtl_heap *)pHandle)
++         ? pdev->private_mem_types
++         : kk_host_visible_mem_types(pdev);
+ 
+    return VK_SUCCESS;
+ }
+@@ -82,7 +88,7 @@ kk_GetMemoryHostPointerPropertiesEXT(
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+    }
+    pMemoryHostPointerProperties->memoryTypeBits =
+-      BITFIELD_MASK(pdev->mem_type_count);
++      kk_host_visible_mem_types(pdev);
+ 
+    return VK_SUCCESS;
+ }
+@@ -102,8 +108,15 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+    // TODO_KOSMICKRISP Do the actual memory allocation with alignment requirements
+    uint32_t alignment = (1ULL << 12);
+ 
+-   const uint64_t aligned_size =
+-      align64(pAllocateInfo->allocationSize, alignment);
++   /* A type this device does not have, and a size that does not round up to a
++    * page in 64 bits, are an application's or a guest's to be refused with,
++    * not ones to wrap into a small allocation. */
++   const struct kk_physical_device *pdev = kk_device_physical(dev);
++   uint64_t aligned_size;
++   if (pAllocateInfo->memoryTypeIndex >= pdev->mem_type_count ||
++       !kk_checked_align_up_u64(pAllocateInfo->allocationSize, alignment,
++                                &aligned_size))
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+ 
+    mem = vk_device_memory_create(&dev->vk, pAllocateInfo, pAllocator,
+                                  sizeof(*mem));
+@@ -128,6 +141,7 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+           * and simplifies implementation */
+          mem->bo->mtl_handle = mtl_retain(metal_info->handle);
+          mem->bo->imported = true;
++         mem->bo->is_private = mtl_heap_is_private(mem->bo->mtl_handle);
+          mem->bo->map =
+             mtl_new_buffer_with_length(mem->bo->mtl_handle, mem->vk.size, 0u);
+          mem->bo->size_B = mtl_heap_get_size(mem->bo->mtl_handle);
+@@ -148,13 +162,18 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+       }
+ 
+       mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
+-      mem->bo->cpu = mtl_get_contents(mem->bo->map);
++      mem->bo->cpu =
++         mem->bo->is_private ? NULL : mtl_get_contents(mem->bo->map);
+    } else {
+       /* What an application allocates is what a pool charges: a refusal is
+        * the application's to handle, and the pool counts the heap once Metal
+        * does. */
+-      result = kk_alloc_bo_pooled(dev, &dev->vk.base, aligned_size, alignment,
+-                                  &mem->bo);
++      const enum kk_bo_storage storage =
++         pdev->private_mem_types & kk_mem_type_bit(pAllocateInfo->memoryTypeIndex)
++            ? KK_BO_STORAGE_PRIVATE
++            : KK_BO_STORAGE_SHARED;
++      result = kk_alloc_bo_pooled_storage(dev, &dev->vk.base, aligned_size,
++                                          alignment, storage, &mem->bo);
+       if (result != VK_SUCCESS)
+          goto fail_alloc;
+    }
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index fa4c0eb364844ed24ab6ae0f0fec69f4863d4ef7..d15b03f321b8cee734a214ace36d1215ee4c4774 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -934,7 +934,14 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
+    /* Remove non host visible heaps from the types for host image copy in case
+     * of potential issues. This should be removed when we get ReBAR.
+     */
+-   if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) {
++   if ((image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) ||
++       (pdev->private_mem_types &&
++        (kk_tiling_is_linear_layout(image->vk.tiling) ||
++         image->vk.external_handle_types != 0))) {
++      /* An image of a linear layout, which a modifier image is too, is one
++       * an application maps, and one that may be exported is shared as it
++       * is, and device-only memory (the first type of a device with ray
++       * tracing) is neither. */
+       for (uint32_t i = 0; i < pdev->mem_type_count; i++) {
+          if (!(pdev->mem_types[i].propertyFlags &
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+@@ -1467,12 +1474,34 @@ vk_image_to_memory_copy_to_mtl_texture_memory_copy(
+    return copy;
+ }
+ 
++/* A host copy reads and writes the image's texture from the CPU, which Metal
++ * does not allow for private storage. The memory types of a host transfer
++ * image leave the device-only type out, so an image bound to it is a bind the
++ * application was not allowed to make; it is refused here, not left to Metal. */
++static bool
++kk_image_host_copy_refused(struct kk_device *dev, const struct kk_image *image)
++{
++   for (uint8_t i = 0; i < image->plane_count; i++) {
++      const struct kk_device_memory *mem = image->planes[i].mem;
++      if (mem != NULL && mem->bo->is_private) {
++         vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
++                   "a host image copy of an image bound to device-only memory");
++         return true;
++      }
++   }
++   return false;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+-kk_CopyImageToMemory(UNUSED VkDevice device,
++kk_CopyImageToMemory(VkDevice _device,
+                      const VkCopyImageToMemoryInfo *pCopyImageToMemoryInfo)
+ {
++   VK_FROM_HANDLE(kk_device, dev, _device);
+    VK_FROM_HANDLE(kk_image, image, pCopyImageToMemoryInfo->srcImage);
+ 
++   if (kk_image_host_copy_refused(dev, image))
++      return VK_ERROR_MEMORY_MAP_FAILED;
++
+    for (unsigned r = 0; r < pCopyImageToMemoryInfo->regionCount; r++) {
+       const VkImageToMemoryCopy *region = &pCopyImageToMemoryInfo->pRegions[r];
+ 
+@@ -1511,11 +1540,15 @@ vk_memory_to_image_copy_to_mtl_texture_memory_copy(
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+-kk_CopyMemoryToImage(UNUSED VkDevice device,
++kk_CopyMemoryToImage(VkDevice _device,
+                      const VkCopyMemoryToImageInfo *pCopyMemoryToImageInfo)
+ {
++   VK_FROM_HANDLE(kk_device, dev, _device);
+    VK_FROM_HANDLE(kk_image, image, pCopyMemoryToImageInfo->dstImage);
+ 
++   if (kk_image_host_copy_refused(dev, image))
++      return VK_ERROR_MEMORY_MAP_FAILED;
++
+    for (int r = 0; r < pCopyMemoryToImageInfo->regionCount; r++) {
+       const VkMemoryToImageCopy *region = &pCopyMemoryToImageInfo->pRegions[r];
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index ce9613b453b243e4d35778f6fc685ffd2299eb31..8c4040775202462ddb7e288c653908968a2c7581 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -7,6 +7,7 @@
+ 
+ #include "kk_physical_device.h"
+ 
++#include "kk_as_alignment.h"
+ #include "kk_debug.h"
+ #include "kk_entrypoints.h"
+ #include "kk_image.h"
+@@ -1052,8 +1053,10 @@ kk_get_device_properties(
+    memcpy(properties->optimalTilingLayoutUUID, instance->driver_build_sha,
+           VK_UUID_SIZE);
+ 
+-   /* We're a UMR so we can always map every kind of memory */
+-   properties->identicalMemoryTypeRequirements = true;
++   /* We're a UMR so we can map every kind of memory, but for the type a ray
++    * tracing device has with no CPU address, which an image with host
++    * transfer usage is not offered. */
++   properties->identicalMemoryTypeRequirements = !pdev->info.ray_tracing;
+ 
+    /* VK_EXT_shader_module_identifier */
+    STATIC_ASSERT(sizeof(vk_shaderModuleIdentifierAlgorithmUUID) ==
+@@ -1167,6 +1170,28 @@ kk_get_sysmem_heap_budget(struct kk_physical_device *pdev)
+       &pdev->vk, available_percent, heap_size, used);
+ }
+ 
++/* The one place that decides whether this device advertises ray tracing:
++ * the extension, its features and limits and the second memory type all read
++ * pdev->info.ray_tracing, which is set here. A GPU without the hardware, or a
++ * process that has not asked for the experimental switch, advertises exactly
++ * what it did before. */
++static bool
++kk_get_ray_tracing_support(const struct kk_physical_device *pdev)
++{
++   return KK_EXPERIMENTAL(RAY_TRACING) && pdev->info.gpu_apple_family >= 9 &&
++          mtl_device_supports_raytracing(pdev->mtl_dev_handle);
++}
++
++/* The alignment Metal asks of an acceleration structure placed in a heap,
++ * which differs between GPUs, as this driver uses it (kk_as_alignment.h). */
++static uint32_t
++kk_get_as_heap_alignment(mtl_device *device)
++{
++   uint64_t align_B = 0;
++   mtl_device_heap_as_size_and_align(device, 256, NULL, &align_B);
++   return (uint32_t)kk_as_heap_alignment_B(align_B);
++}
++
+ static void
+ get_metal_limits(struct kk_physical_device *pdev)
+ {
+@@ -1190,6 +1215,12 @@ get_metal_limits(struct kk_physical_device *pdev)
+       mtl_device_supports_bc_texture_compression(pdev->mtl_dev_handle);
+    pdev->info.supports_32bit_float_filtering =
+       mtl_device_supports_32bit_float_filtering(pdev->mtl_dev_handle);
++   pdev->info.ray_tracing = kk_get_ray_tracing_support(pdev);
++   pdev->info.function_pointers =
++      mtl_device_supports_function_pointers(pdev->mtl_dev_handle);
++   if (pdev->info.ray_tracing)
++      pdev->info.as_heap_alignment =
++         kk_get_as_heap_alignment(pdev->mtl_dev_handle);
+ 
+    /* Determine the supported MSL version based on the OS. The version used to
+     * compile determines what features are available. */
+@@ -1327,6 +1358,17 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+       .used = kk_get_sysmem_heap_used,
+    };
+ 
++   /* Acceleration structures live in private heaps, which have no CPU
++    * address, so a device with ray tracing has a device-only type first and
++    * the type every other device has second. Both are in the one heap. */
++   if (pdev->info.ray_tracing) {
++      pdev->private_mem_types |= BITFIELD_BIT(pdev->mem_type_count);
++      pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
++         .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++         .heapIndex = sysmem_heap_idx,
++      };
++   }
++
+    pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
+       .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.h b/src/kosmickrisp/vulkan/kk_physical_device.h
+index 2caa06b33bfce4b91e54f38d41c5633e5cd69af1..da4e4ae802cd502d5f898d1b17adc4dab21b6876 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.h
++++ b/src/kosmickrisp/vulkan/kk_physical_device.h
+@@ -45,6 +45,14 @@ struct kk_device_info {
+    bool supports_bc_compression;
+    bool supports_32bit_float_filtering;
+    uint64_t max_buffer_size;
++   /* The device advertises ray tracing: kk_get_ray_tracing_support is the one
++    * place that decides, and everything else reads this. When set, memory
++    * type 0 is device-only private storage and type 1 is the shared type. */
++   bool ray_tracing;
++   /* Pipelines of this device may call through function pointers. */
++   bool function_pointers;
++   /* Offset alignment Metal asks of an acceleration structure in a heap. */
++   uint32_t as_heap_alignment;
+    uint32_t max_sampler_count;
+    uint32_t rendering_tile_width;
+    uint32_t rendering_tile_height;
+@@ -73,6 +81,8 @@ struct kk_physical_device {
+    VkMemoryType mem_types[3];
+    uint8_t mem_heap_count;
+    uint8_t mem_type_count;
++   /* The memory types backed by private heaps, which have no CPU mapping. */
++   uint32_t private_mem_types;
+ 
+    // Emulated binary sync type
+    struct vk_sync_binary_type sync_binary_type;
+@@ -103,6 +113,13 @@ kk_physical_device_instance(struct kk_physical_device *pdev)
+    return (struct kk_instance *)pdev->vk.instance;
+ }
+ 
++/* The memory types an application may map. */
++static inline uint32_t
++kk_host_visible_mem_types(const struct kk_physical_device *pdev)
++{
++   return BITFIELD_MASK(pdev->mem_type_count) & ~pdev->private_mem_types;
++}
++
+ VkResult kk_enumerate_physical_devices(struct vk_instance *_instance);
+ void kk_physical_device_destroy(struct vk_physical_device *vk_device);
+ 
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 4ecebdf4c3a43ed90f383d7a6bdb6bfe65a281e8..424caaab956691ddaa1ab286d3dde1c28d110c23 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -1913,6 +1913,16 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  test(
++    'kosmickrisp_as_alignment',
++    executable(
++      'test_kosmickrisp_as_alignment',
++      files('tests/test_as_alignment.c'),
++      include_directories : [inc_include, inc_src],
++    ),
++    suite : ['kosmickrisp'],
++  )
++
+   test(
+     'kosmickrisp_unroll_rotation',
+     executable(
+diff --git a/src/kosmickrisp/vulkan/tests/test_as_alignment.c b/src/kosmickrisp/vulkan/tests/test_as_alignment.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..078e5a29f78e5d392cbe7787c85acd5e6481a6dd
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_as_alignment.c
+@@ -0,0 +1,116 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* The arithmetic that places an acceleration structure where Metal wants it
++ * (kk_as_alignment.h), run with the alignments devices report: 1024 on the
++ * GPUs measured with the most room, 16384 on one that wants a whole page, and
++ * Vulkan's own 256 when Metal asks for nothing more. Every case stands for any
++ * structure at any 256-aligned offset of a heap. */
++
++#include "kosmickrisp/vulkan/kk_as_alignment.h"
++
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static unsigned failures;
++
++#define CHECK(cond, ...)                                                       \
++   do {                                                                        \
++      if (!(cond)) {                                                           \
++         fprintf(stderr, "FAIL line %d: %s: ", __LINE__, #cond);               \
++         fprintf(stderr, __VA_ARGS__);                                         \
++         fprintf(stderr, "\n");                                                \
++         failures++;                                                           \
++      }                                                                        \
++   } while (0)
++
++static void
++check_alignment(uint64_t align_B)
++{
++   const uint64_t pad_B = kk_as_pad_B(align_B);
++   CHECK(pad_B == align_B - 256, "pad %" PRIu64 " for %" PRIu64, pad_B, align_B);
++
++   /* Every offset Vulkan hands out, over several periods of the alignment
++    * and the edges of 32 bits. */
++   const uint64_t span_B = 4 * align_B;
++   for (uint64_t base = 0; base <= (1ull << 33); base += (1ull << 32) / 2) {
++      for (uint64_t off = base; off < base + span_B; off += 256) {
++         const uint64_t shift_B = kk_as_heap_shift_B(off, align_B);
++         CHECK((off + shift_B) % align_B == 0,
++               "offset %" PRIu64 " does not start aligned (shift %" PRIu64
++               ") for %" PRIu64,
++               off, shift_B, align_B);
++         CHECK(shift_B <= pad_B, "shift %" PRIu64 " beyond pad %" PRIu64,
++               shift_B, pad_B);
++         CHECK(shift_B % 256 == 0, "shift %" PRIu64 " not a multiple of 256",
++               shift_B);
++         /* The first start at or after the offset: nothing nearer. */
++         CHECK(shift_B < align_B, "shift %" PRIu64 " is a whole alignment",
++               shift_B);
++
++         /* A structure of any reported size fits the room it was given. */
++         for (uint64_t heap_size = 0; heap_size <= 3000; heap_size += 977) {
++            const uint64_t reported =
++               kk_as_reported_size_B(heap_size, 700, align_B);
++            const uint64_t metal = kk_as_metal_size_B(reported, align_B);
++            CHECK(reported % 256 == 0 || pad_B % 256 != 0,
++                  "reported size %" PRIu64 " not a multiple of 256", reported);
++            CHECK(metal >= heap_size && metal >= 700,
++                  "Metal size %" PRIu64 " too small", metal);
++            CHECK(shift_B + metal <= reported,
++                  "structure at +%" PRIu64 " of %" PRIu64
++                  " runs past its reported %" PRIu64,
++                  shift_B, metal, reported);
++         }
++      }
++   }
++
++   /* A second structure placed straight after the first, at the next 256
++    * boundary of Vulkan's range, does not overlap it once both are shifted. */
++   for (uint64_t off = 0; off < 2 * align_B; off += 256) {
++      const uint64_t reported = kk_as_reported_size_B(1200, 1200, align_B);
++      const uint64_t metal = kk_as_metal_size_B(reported, align_B);
++      const uint64_t a_start = off + kk_as_heap_shift_B(off, align_B);
++      const uint64_t b_off = off + reported;
++      const uint64_t b_start = b_off + kk_as_heap_shift_B(b_off, align_B);
++      CHECK(a_start + metal <= b_start,
++            "neighbours overlap at %" PRIu64 " for %" PRIu64, off, align_B);
++   }
++
++   CHECK(kk_as_buffer_alignment_B(256, align_B) == align_B,
++         "storage buffer alignment for %" PRIu64, align_B);
++   CHECK(kk_as_buffer_alignment_B(32768, align_B) ==
++            (align_B > 32768 ? align_B : 32768),
++         "a buffer already aligned further is left so");
++}
++
++int
++main(void)
++{
++   /* What the device reports becomes the alignment this driver uses. */
++   CHECK(kk_as_heap_alignment_B(0) == 256, "no alignment");
++   CHECK(kk_as_heap_alignment_B(64) == 256, "less than Vulkan's");
++   CHECK(kk_as_heap_alignment_B(256) == 256, "Vulkan's");
++   CHECK(kk_as_heap_alignment_B(1024) == 1024, "1024");
++   CHECK(kk_as_heap_alignment_B(16384) == 16384, "16384");
++   CHECK(kk_as_heap_alignment_B(300) == 512, "not a multiple of 256");
++
++   check_alignment(256);
++   check_alignment(1024);
++   check_alignment(16384);
++
++   /* The pad is what the phone costs and the M5 does not: a structure the
++    * reported size of one triangle is a page more on the one. */
++   CHECK(kk_as_reported_size_B(576, 576, 1024) == 768 + 768, "M5 size");
++   CHECK(kk_as_reported_size_B(576, 576, 16384) == 768 + 16128, "phone size");
++
++   if (failures != 0) {
++      fprintf(stderr, "%u failure(s)\n", failures);
++      return EXIT_FAILURE;
++   }
++   printf("PASS\n");
++   return EXIT_SUCCESS;
++}

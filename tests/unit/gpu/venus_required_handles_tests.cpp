@@ -56,6 +56,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -70,7 +71,7 @@ enum Id : std::uint64_t {
     imageId = 10, bufferId = 20, memoryId = 30, imageMemoryId = 31,
     poolId = 40, commandBufferId = 41, moduleId = 50, layoutId = 51,
     pipelineId = 60, otherPipelineId = 61,
-    otherImageId = 11, otherImageMemoryId = 32,
+    otherImageId = 11, otherImageMemoryId = 32, probeImageId = 90,
 };
 constexpr std::uint32_t extent = 16;
 constexpr std::uint64_t memorySize = 64 * 1024;
@@ -101,6 +102,17 @@ DeviceExtras addressCommandsDevice()
     DeviceExtras extras;
     extras.extensions = {VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME};
     extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR};
+    return extras;
+}
+
+// A device with acceleration structures and nothing of what builds from
+// device memory, which the driver does not offer.
+DeviceExtras accelerationStructureDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+        VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
     return extras;
 }
 
@@ -156,15 +168,46 @@ void encodeImage(Stream& s, std::uint64_t id, VkFormat format = VK_FORMAT_R8G8B8
     s.ptr(true); s.u64(id);
 }
 
+// The memory type of every memory the rows allocate. The host's layout decides
+// which index is the device-local type that the host reads and writes with the
+// CPU for a host image copy, and a row learns it before it runs
+// (learnMemoryType), as a guest does from the memory type bits of an image.
+std::uint32_t memoryTypeIndex = 0;
+
 void encodeMemory(Stream& s, std::uint64_t id)
 {
     s.command(allocateMemory);
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO); s.u64(0);
-    s.u64(memorySize); s.u32(0);
+    s.u64(memorySize); s.u32(memoryTypeIndex);
     s.ptr(false);
     s.ptr(true); s.u64(id);
+}
+
+// The lowest memory type a host copy image may be bound to, from the memory
+// type bits the renderer answers for an image of its usage.
+void learnMemoryType(Session& session)
+{
+    Stream s;
+    encodeImage(s, probeImageId, VK_FORMAT_R8G8B8A8_UNORM, 1,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_HOST_TRANSFER_BIT);
+    s.command(getImageMemoryRequirements, true);
+    s.u64(deviceId); s.u64(probeImageId); s.ptr(true);
+    const Answer answer = session.ask(s);
+    require(answer.submitted && answer.command == static_cast<std::int32_t>(getImageMemoryRequirements),
+        "the memory type bits were not answered");
+    // The reply: the command, the pointer, then the size, the alignment and
+    // the memory type bits of the requirements.
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, session.replyData() + 28, sizeof(bits));
+    require(bits != 0, "a host copy image has no memory type");
+    memoryTypeIndex = static_cast<std::uint32_t>(__builtin_ctz(bits));
+
+    Stream destroy;
+    destroy.command(destroyImage);
+    destroy.u64(deviceId); destroy.u64(probeImageId); destroy.ptr(false);
+    require(session.send(destroy), "the image of the memory type probe was refused");
 }
 
 void encodePool(Stream& s, std::uint64_t pool)
@@ -284,6 +327,40 @@ void encodeFreeDescriptorSets(Stream& s, std::uint64_t pool)
     s.command(freeDescriptorSets);
     s.u64(deviceId); s.u64(pool);
     s.u32(0); s.arraySize(0);
+}
+
+// One write of an acceleration structure to the null set, which names none:
+// either with no structure chained, or with a chained structure of count zero.
+void encodeAccelerationStructureWrite(Stream& s, bool chained)
+{
+    s.command(updateDescriptorSets);
+    s.u64(deviceId);
+    s.u32(1); s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    if (chained) {
+        s.ptr(true);
+        s.u32(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR);
+        s.ptr(false);
+        s.u32(0); s.arraySize(0);
+    } else {
+        s.ptr(false);
+    }
+    s.u64(0);                       // dstSet
+    s.u32(0); s.u32(0);             // dstBinding, dstArrayElement
+    s.u32(1);                       // descriptorCount
+    s.u32(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
+    s.arraySize(0); s.arraySize(0); s.arraySize(0);
+    s.u32(0); s.arraySize(0);       // no copies
+}
+
+// The indirect build of no structures, which a device without the feature
+// has no business receiving.
+void encodeIndirectBuild(Stream& s)
+{
+    s.command(cmdBuildAccelerationStructuresIndirect);
+    s.u64(commandBufferId);
+    s.u32(0);
+    s.arraySize(0); s.arraySize(0); s.arraySize(0); s.arraySize(0);
 }
 
 void encodeFramebuffer(Stream& s, std::uint64_t renderPass)
@@ -662,6 +739,101 @@ Row imageToImageRefusedRow(const char* name, const char* line, const ImageCopy& 
     }, false, setupOf(hostCopyDevice())};
 }
 
+// Whether the host is asked for ray tracing, which a device with
+// acceleration structures needs.
+bool rayTracingAsked()
+{
+    const char* allowed = std::getenv("UML_TEST_RAY_TRACING_ALLOWED");
+    if (allowed != nullptr && std::strcmp(allowed, "1") == 0)
+        return true;
+    const char* experimental = std::getenv("MESA_KK_EXPERIMENTAL");
+    return experimental != nullptr && std::strstr(experimental, "ray_tracing") != nullptr;
+}
+
+// A guest that builds structures from device memory on a device that never
+// enabled it ends its own context, and the renderer says so; a context of
+// its own is served.
+Row indirectBuildRow()
+{
+    Row row {"build-acceleration-structures-indirect-without-the-feature",
+        [](Session& session) {
+            recordingCommandBuffer()(session);
+            Stream s;
+            encodeIndirectBuild(s);
+            require(!session.send(s), "an indirect build was served by a device without it");
+            require(rendererSaid("vkCmdBuildAccelerationStructuresIndirectKHR: the device did "
+                                 "not enable accelerationStructureIndirectBuild"),
+                "the renderer did not refuse the indirect build itself");
+            requireFreshContextServed(accelerationStructureDevice());
+        },
+        false, setupOf(accelerationStructureDevice())};
+    row.skippedIfDeviceRefused = true;
+    return row;
+}
+
+// A command of acceleration structures that sends no create info, no info or
+// no build info is not dispatched: the decoder ends the context, so no handler
+// reads the missing structure. Each command is sent to a context of its own,
+// which is lost, and one more is served after each.
+Row noStructureInfoRow()
+{
+    struct Command {
+        const char* what;
+        std::function<void(Session&)> fixture;
+        std::function<void(Stream&)> encode;
+    };
+    // The first argument and then the rest of the arguments of a command.
+    const auto sends = [](Cmd command, std::uint64_t first, std::function<void(Stream&)> rest) {
+        return [=](Stream& s) {
+            s.command(command);
+            s.u64(first);
+            rest(s);
+        };
+    };
+    const auto noInfo = [](Stream& s) { s.ptr(false); };
+    const auto create = [](Stream& s) {
+        s.ptr(false);                           // pCreateInfo
+        s.ptr(false);                           // pAllocator
+        s.ptr(true); s.u64(0x2f00);             // pAccelerationStructure
+    };
+    auto commands = std::make_shared<std::vector<Command>>(std::vector<Command> {
+        {"create", nullptr, sends(createAccelerationStructure, deviceId, create)},
+        {"create-2", nullptr, sends(createAccelerationStructure2, deviceId, create)},
+        {"device address", nullptr,
+            sends(getAccelerationStructureDeviceAddress, deviceId, noInfo)},
+        {"compatibility", nullptr,
+            sends(getDeviceAccelerationStructureCompatibility, deviceId,
+                [](Stream& s) { s.ptr(false); s.ptr(false); })},
+        {"build sizes", nullptr,
+            sends(getAccelerationStructureBuildSizes, deviceId, [](Stream& s) {
+                s.u32(VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR);
+                s.ptr(false);                   // pBuildInfo
+                s.arraySize(0);                 // pMaxPrimitiveCounts
+                s.ptr(false);                   // pSizeInfo
+            })},
+        {"copy", recordingCommandBuffer(),
+            sends(cmdCopyAccelerationStructure, commandBufferId, noInfo)},
+        {"copy to memory", recordingCommandBuffer(),
+            sends(cmdCopyAccelerationStructureToMemory, commandBufferId, noInfo)},
+        {"copy from memory", recordingCommandBuffer(),
+            sends(cmdCopyMemoryToAccelerationStructure, commandBufferId, noInfo)},
+    });
+    Row row {"acceleration-structure-commands-with-no-info", [=](Session&) {
+        for (const Command& command : *commands) {
+            Session lost(2, setupOf(accelerationStructureDevice()), replyResourceId + 1);
+            if (command.fixture)
+                command.fixture(lost);
+            Stream s;
+            command.encode(s);
+            require(!lost.send(s),
+                std::string("a command of structures with no info was served: ") + command.what);
+        }
+        requireFreshContextServed(accelerationStructureDevice());
+    }, false, setupOf(accelerationStructureDevice())};
+    row.skippedIfDeviceRefused = true;
+    return row;
+}
+
 // A command that sends no info, where the registry lets it, is served: the
 // driver ignores it, so the renderer must not read it.
 Row noInfoServedRow(const char* name, Cmd command)
@@ -720,7 +892,7 @@ constexpr const char* aspectLine = "is not one aspect of the image";
 constexpr const char* outsideLine = "lies outside the image's extent";
 constexpr const char* reachLine = "past what its";
 
-const std::vector<Row>& rows()
+const std::vector<Row>& declaredRows()
 {
     static const std::vector<Row> all = {
         // The memory requirements and the binds of buffers and images.
@@ -797,6 +969,14 @@ const std::vector<Row>& rows()
             "vkr_dispatch_vkCmdCopyImageToMemoryKHR", recordingCommandBuffer(),
             [](Stream& s) { encodeCopyDeviceMemoryImage(s, cmdCopyImageToMemory, 0); }),
 
+        // What a guest sends that the driver would read through a null
+        // pointer or that the device never enabled.
+        stageRefusedRow("update-descriptor-sets-with-a-structure-write-that-chains-none",
+            "vkUpdateDescriptorSets: a write of acceleration structures names too few of them",
+            [](Stream& s) { encodeAccelerationStructureWrite(s, false); }),
+        stageRefusedRow("update-descriptor-sets-with-a-structure-write-of-count-zero",
+            "vkUpdateDescriptorSets: a write of acceleration structures names too few of them",
+            [](Stream& s) { encodeAccelerationStructureWrite(s, true); }),
         // A shader stage that names no shader.
         stageRefusedRow("compute-stage-with-no-module", noShaderLine,
             [](Stream& s) { encodeComputePipeline(s, pipelineId, {}); }),
@@ -1076,6 +1256,28 @@ const std::vector<Row>& rows()
         noInfoServedRow("copy-memory-to-image-with-no-info-is-served", cmdCopyMemoryToImage),
         noInfoServedRow("copy-image-to-memory-with-no-info-is-served", cmdCopyImageToMemory),
     };
+    return all;
+}
+
+// Every row learns its memory type first.
+const std::vector<Row>& rows()
+{
+    static const std::vector<Row> all = [] {
+        std::vector<Row> table = declaredRows();
+        // The device with acceleration structures exists where the host is
+        // asked for ray tracing; its test names this row alone.
+        if (rayTracingAsked()) {
+            table.push_back(indirectBuildRow());
+            table.push_back(noStructureInfoRow());
+        }
+        for (Row& row : table) {
+            row.run = [run = std::move(row.run)](Session& session) {
+                learnMemoryType(session);
+                run(session);
+            };
+        }
+        return table;
+    }();
     return all;
 }
 
