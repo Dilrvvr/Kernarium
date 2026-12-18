@@ -207,11 +207,18 @@ context lost when it has none, and a mesh draw of a device that did not enable
 did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
 runtime forwards such a command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
-The driver uses only the part of a first, a count or an index that lies inside
-the fixed-size array of command buffer state it names (transform feedback
-buffers and counters, per-attachment blend state, viewports, scissors, vertex
-bindings, colour attachments, descriptor sets, push constants) and ignores the
-rest, because the host builds compile its assertions out.
+The Metal driver's command paths use only the part of a first, a count, an
+index or an offset that lies inside what it names and ignore the rest, because
+the host builds compile its assertions out: the fixed-size arrays of command
+buffer state (transform feedback buffers and counters, per-attachment blend
+state, viewports, scissors, sample locations, vertex bindings, colour
+attachments, descriptor sets, dynamic buffers, push constants), the bindings
+and elements of a descriptor write, the layers of a clear, the queries of a
+pool, and the attachments and subpasses of a render pass. A buffer that is the
+null handle in an indirect draw or dispatch, a buffer marker, a copy, a fill or
+an update fails the command buffer. The iOS Simulator's software driver
+records commands for later and does not pass through these paths, and the
+create-info of a pipeline is not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
