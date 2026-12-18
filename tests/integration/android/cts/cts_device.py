@@ -45,6 +45,7 @@ sys.path.insert(0, str(REPOSITORY / "tools"))
 import android_provision  # noqa: E402
 import cts_guest  # noqa: E402
 import ios_device  # noqa: E402
+import ios_device_alert  # noqa: E402
 import ios_device_reports  # noqa: E402
 
 import andarium  # noqa: E402
@@ -112,6 +113,9 @@ class DeviceSpec:
     # The network relay program of a device that is not on this Mac's USB; it
     # replaces iproxy (Tunnel).
     relay: str = ""
+    # The command that reaches the UI automation host, which the check for a
+    # system alert asks (ios_device_alert); empty is the repository's own.
+    automation: tuple[str, ...] = ()
     lock_wait_seconds: float = 15 * 60
     # How long a device above nominal is waited for before a guest; after a
     # guest ended, the nominal hold comes on top.
@@ -430,6 +434,28 @@ class DeviceControl:
     def lock_state(self) -> str:
         return ios_device.device_lock_state(self.spec.device)
 
+    def system_alert(self) -> None:
+        """A system alert covers the application until a person answers it: a
+        device that shows one takes no job, and the worker runs nothing more. A
+        host that cannot be asked is noted and the worker goes on."""
+        try:
+            ios_device_alert.require_no_system_alert(
+                self.spec.device, host=self.spec.automation or None, note=self.note
+            )
+        except ios_device_alert.SystemAlertUp as error:
+            raise DeviceUnavailable(str(error), fatal=True) from None
+
+    def require_cable(self) -> None:
+        """iproxy reaches a device only over this Mac's USB cable. The network
+        relay (`spec.relay`) reaches a device by its own route, so it is asked
+        for no cable."""
+        if self.spec.relay:
+            return
+        try:
+            ios_device.require_usb_cable(self.spec.device, "iproxy")
+        except ios_device.DeviceError as error:
+            raise DeviceUnavailable(str(error), fatal=True) from None
+
     def thermal(self) -> str:
         """The device's thermal state from the thermal command: "unknown" unless
         there is one, it ends cleanly and all it prints agrees on one state."""
@@ -564,6 +590,8 @@ class DeviceControl:
     def tunnel(self, port: int, log: Path) -> Tunnel:
         if self.spec.relay:
             return Tunnel(self.spec.relay, self.spec.device, port, log, self.redact, network=True)
+        # The program is not started for a device it cannot reach.
+        self.require_cable()
         return Tunnel(self.spec.iproxy, self.spec.device, port, log, self.redact)
 
     def pids(self) -> set[int]:
@@ -898,6 +926,7 @@ class DeviceGuest(cts_guest.Guest):
             self.check_lease()
             self.wait_unlocked(stop)
             self.wait_cool(stop)
+            self.command(self.control.system_alert)
             self.command(self.control.report_slots)
             self.starting = True
             try:
@@ -1193,11 +1222,14 @@ def open_device(
     note: Callable[[str], None],
 ) -> None:
     """What the worker does before its first guest: takes the lease, waits for
-    the device to be unlocked, counts its report slots, installs the build and
-    erases the test guests an earlier run of this folder left. It raises
-    DeviceUnavailable, with the lease still held for `close_device`."""
+    the device to be unlocked and free of a system alert, checks that iproxy
+    can reach it, counts its report slots, installs the build and erases the
+    test guests an earlier run of this folder left. It raises DeviceUnavailable,
+    with the lease still held for `close_device`."""
     control.lease.acquire(stop)
     wait_unlocked(control, spec, stop)
+    control.command(control.system_alert)
+    control.command(control.require_cable)
     control.command(control.report_slots)
     control.command(control.install)
     for name in recorded(guests_file):

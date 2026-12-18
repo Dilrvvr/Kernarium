@@ -501,6 +501,7 @@ InProcessGpuService::InProcessGpuService(InProcessGpuOptions options)
      * VNC, virglrenderer and Metal worker started from that thread inherits
      * the mask. */
     VirglRenderer::setDeviceMemoryLimit(options.deviceMemoryLimit);
+    VirglRenderer::setRayTracingAllowed(options.allowRayTracing);
     implementation_ =
         std::make_unique<Implementation>(std::move(options));
 }

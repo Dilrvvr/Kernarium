@@ -82,7 +82,7 @@ nonisolated enum ApkInstallOperation {
     ) throws {
         let bytes = reader.size
         guard bytes > 0 else { throw AdbFailure(message: PackageInstallMessages.message(forCode: "FAILED_INVALID_APK")) }
-        update(BusyUpdate(detail: "\(name) \u{00B7} \(Formats.size(bytes: bytes))"))
+        update(BusyUpdate(detail: MixedDirectionText.line([name, Formats.size(bytes: bytes)])))
         // Nothing is streamed that Android cannot take or the device cannot hold.
         if let refusal = InstallRefusal(sizeBytes: bytes) { throw AdbFailure(message: refusal.message) }
         if let shortage = InstallRoom.deviceShortage(bytes: bytes, free: hostFree()) {

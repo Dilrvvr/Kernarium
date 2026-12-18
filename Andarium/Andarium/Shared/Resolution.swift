@@ -38,7 +38,7 @@ enum ResolutionWords {
     /// Words joined by a no-break space and a middle dot, so a line breaks
     /// after the dot and not before it.
     static func joined(_ parts: [String]) -> String {
-        parts.joined(separator: "\u{00A0}\u{00B7} ")
+        MixedDirectionText.line(parts, separator: "\u{00A0}\u{00B7} ")
     }
 
     /// A choice's line in the sheet: the density, then the end's name where

@@ -54,6 +54,9 @@ struct InProcessGpuOptions {
     /* The most device memory a Venus guest may allocate, counted against
      * everything the host GPU holds for this process, or zero for no bound. */
     std::uint64_t deviceMemoryLimit {};
+    /* Whether the host's Vulkan driver may advertise ray tracing to the guest,
+     * on a GPU that has the hardware. */
+    bool allowRayTracing {};
     /* What the display tells its guest it can show (Display::setColourOptions):
      * the sRGB display unless a test launcher states otherwise. */
     DisplayColourOptions colour {};

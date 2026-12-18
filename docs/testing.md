@@ -234,7 +234,12 @@ counts them and refuses a short store; `--leave-device-reports` runs anyway,
 and only `--move-device-reports` archives and clears the reports outside
 checkouts before starting). A tool that counts ends with exit status 10,
 printed with the refusal, when a kind is short and nothing was moved, and the
-iPad automation watch records it and stops instead of retrying. Android
+iPad automation watch records it and stops instead of retrying. The Android
+runner and the CTS device worker also ask the UI automation host for a system
+alert before they install and before each launch, and stop when one is up,
+naming only its kind (a host that cannot be asked is said, and the run goes
+on); `iproxy` and the report mover start only for a device on this Mac's USB
+cable ([alert check](../tests/integration/support/ios_device_alert.py)). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.
@@ -553,9 +558,11 @@ test device. A release is qualified with every row of the list except the
   a thermal command, and gives the device nothing more once the lease is lost.
   The guest's adb reaches the device through iproxy over USB, or, for a device
   that is not on this Mac's USB, through the program `--device-relay` names (run
-  as `PROGRAM DEVICE PORT`, listening on that loopback port itself). A Mac folder and a device folder merge into the release
-  verdict. A row the device cannot take (lease, locked, too warm, a system
-  alert, a camera that is not shared, a report store without free slots) is
+  as `PROGRAM DEVICE PORT`, listening on that loopback port itself; the USB-cable
+  refusal is iproxy's and is not made for it). A Mac folder and a device folder
+  merge into the release verdict. A row the device cannot take (lease, locked,
+  too warm, a system alert, a camera that is not shared, a report store without
+  free slots) is
   reported NOT RUN with the reason, and the release is INCOMPLETE, as it is while
   a test guest is left on the device. The device report options and the
   report-slot exit status are those of the other device runners.

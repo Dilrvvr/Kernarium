@@ -31,7 +31,8 @@ legacy handovers, require the baseline counter layout and zero handovers.
   run and settle about 45 s between runs, because iOS releases the previous
   guest's wired window asynchronously. Every device runner first counts the
   free diagnostic-report slots on the device and refuses a short store
-  ([testing](../../docs/testing.md)).
+  ([testing](../../docs/testing.md)); the Android runner also stops for a
+  system alert and for a device that is not on this Mac's USB cable.
   Device-run artifacts omit device identifiers and display names.
   Attached Instruments or other sampling turns a run into a diagnostic
   capture.
