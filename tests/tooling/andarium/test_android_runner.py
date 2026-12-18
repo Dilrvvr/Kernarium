@@ -24,13 +24,13 @@ import plistlib  # noqa: E402
 import random
 import re
 import shlex  # noqa: E402
-import signal
+import signal  # noqa: E402
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
-import time
+import time  # noqa: E402
 import unittest
 from unittest import mock
 
