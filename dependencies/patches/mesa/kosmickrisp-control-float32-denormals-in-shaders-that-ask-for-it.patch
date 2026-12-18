@@ -1,0 +1,3668 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:28:22 +0900
+Subject: [PATCH] kosmickrisp: control float32 denormals in shaders that ask
+ for it
+
+Apple GPUs flush float32 denormal operands and results of arithmetic
+and pass them through moves, negation, absolute value, min, max and a
+few library functions. The device could therefore claim neither of
+Vulkan's float32 denormal controls, and Direct3D 12 translation layers
+stayed at shader model 6.0 for want of them.
+
+A shader that declares DenormPreserve for 32-bit floats now has each
+affected instruction computed by a Metal helper written with integer
+arithmetic, so that the result is correct round to nearest even, with
+signed zero, NaN and infinity kept. An operation whose operands and
+result are ordinary numbers takes the hardware result, and the integer
+body sits in a function the shader calls only for the rest. A shader
+that declares DenormFlushToZero passes the operands and results the
+hardware lets through a flush. The helpers are in msl_fp32_denorm.msl,
+and only the ones a shader calls are emitted ahead of it. A shader
+that declares neither mode is translated exactly as before.
+
+The operations the specification names are covered too: derivatives
+(a lane difference of the quad), float atomic add (a compare-exchange
+loop over the helper), frexp and ldexp (NIR passes, one rounding),
+the operand of group minimum, maximum and scans in flush mode, and the
+reference value of a shadow lookup, which the sampler compares
+unflushed. FaceForward returns N as it is, so the SPIR-V translation
+canonicalizes N where the shader flushes denormals for its type, as the
+negated N is; a shader that does not flush gets the NIR it had. OpSelect
+keeps its operands as they are.
+
+The device reports denormBehaviorIndependence 32_BIT_ONLY and both
+float32 denormal properties. A new test runs every operation in both
+modes on the GPU against a reference, bit for bit; pow, exp2 and log2
+are held to the error bounds Vulkan gives them, and the text of the
+flush-mode min, max, pow, lrp and shadow lookups is checked for the
+flushes the hardware would hide. In flush mode a result that rounds up
+to the smallest normal number still comes back as zero from the
+hardware's arithmetic, and so does exp2 or pow of an exact 2^-126 on a
+part that returns it a few ulps low, which the bounds allow: Vulkan
+lets exp2(-126) be off by 255 ulp. A SPIR-V translation test checks the
+canonicalization of FaceForward and that OpSelect has none.
+
+The preserve exp2 helper computes every result under 2^-125 from the
+exp2 of the argument plus 24. M1 returns a few ulps under an exact power
+of two and flushes a result under the smallest normal number, so
+exp2(-126) and the pow that needs it came back as zero.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/compiler/spirv/meson.build                |    1 +
+ src/compiler/spirv/tests/glsl450.cpp          |  248 +++
+ src/compiler/spirv/vtn_glsl450.c              |   11 +-
+ src/kosmickrisp/compiler/meson.build          |   30 +-
+ src/kosmickrisp/compiler/msl_fp32_denorm.c    |  225 +++
+ src/kosmickrisp/compiler/msl_fp32_denorm.msl  |  594 ++++++
+ .../compiler/msl_fp32_denorm_gen.py           |   43 +
+ .../compiler/msl_nir_lower_fp32_denorm.c      |  223 +++
+ .../compiler/msl_nir_lower_subgroups.c        |   33 +
+ src/kosmickrisp/compiler/msl_private.h        |   82 +
+ src/kosmickrisp/compiler/nir_to_msl.c         |  100 +-
+ .../compiler/tests/test_fp32_denorms.m        | 1760 +++++++++++++++++
+ src/kosmickrisp/vulkan/kk_physical_device.c   |    7 +-
+ 13 files changed, 3343 insertions(+), 14 deletions(-)
+ create mode 100644 src/compiler/spirv/tests/glsl450.cpp
+ create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm.c
+ create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm.msl
+ create mode 100644 src/kosmickrisp/compiler/msl_fp32_denorm_gen.py
+ create mode 100644 src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c
+ create mode 100644 src/kosmickrisp/compiler/tests/test_fp32_denorms.m
+
+diff --git a/src/compiler/spirv/meson.build b/src/compiler/spirv/meson.build
+index fd706bb1ba9a1ba0b0ac068e393283a742539905..3776b7c6a59c9484beef4555c37368c35f6eadbd 100644
+--- a/src/compiler/spirv/meson.build
++++ b/src/compiler/spirv/meson.build
+@@ -115,6 +115,7 @@ if with_tests and not with_nir_headers_only
+         'tests/avail_vis.cpp',
+         'tests/volatile.cpp',
+         'tests/cmat.cpp',
++        'tests/glsl450.cpp',
+         'tests/control_flow_tests.cpp',
+         'tests/non_semantic.cpp',
+         'tests/workarounds.cpp',
+diff --git a/src/compiler/spirv/tests/glsl450.cpp b/src/compiler/spirv/tests/glsl450.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..93f0b525faf300d7267f04206a5d02212d9bd23e
+--- /dev/null
++++ b/src/compiler/spirv/tests/glsl450.cpp
+@@ -0,0 +1,248 @@
++/* SPDX-License-Identifier: MIT */
++
++/* FaceForward and OpSelect of a shader that flushes denormals: the N that
++ * FaceForward returns is flushed as the negated N is, and a select between a
++ * value and its negation returns the value as it is. */
++
++#include "helpers.h"
++#include "compiler/nir/nir_builder.h"
++
++class Glsl450 : public spirv_test {
++protected:
++   Glsl450()
++   {
++      spirv_caps.DenormFlushToZero = true;
++      spirv_caps.DenormPreserve = true;
++   }
++
++   nir_alu_instr *find_alu(nir_op op)
++   {
++      nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type == nir_instr_type_alu &&
++                nir_instr_as_alu(instr)->op == op)
++               return nir_instr_as_alu(instr);
++         }
++      }
++      return NULL;
++   }
++
++   /* The instruction that makes an operand of an instruction, or NULL. */
++   nir_alu_instr *operand(nir_alu_instr *alu, unsigned index)
++   {
++      nir_def *def = alu->src[index].src.ssa;
++      return nir_def_is_alu(def) ? nir_def_as_alu(def) : NULL;
++   }
++};
++
++/*
++ * A compute shader that reads N, I and NRef from a buffer and writes
++ * FaceForward(N, I, NRef) to it, with DenormFlushToZero 32, with
++ * DenormPreserve 32 and with neither.
++ *
++ *              OpCapability Shader
++ *              OpCapability DenormFlushToZero
++ *              OpExtension "SPV_KHR_float_controls"
++ *         %1 = OpExtInstImport "GLSL.std.450"
++ *              OpMemoryModel Logical GLSL450
++ *              OpEntryPoint GLCompute %main "main"
++ *              OpExecutionMode %main LocalSize 1 1 1
++ *              OpExecutionMode %main DenormFlushToZero 32
++ *              OpDecorate %data BufferBlock
++ *              OpMemberDecorate %data 0..3 Offset 0, 4, 8, 12
++ *              OpDecorate %ssbo Binding 0
++ *              OpDecorate %ssbo DescriptorSet 0
++ *       %main = OpFunction %void None %fn
++ *        %26 = OpExtInst %float %1 FaceForward %n %i %nref
++ *              OpStore %out %26
++ */
++static const uint32_t faceforward_flush[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x00020011, 0x00001171, 0x0007000a, 0x5f565053, 0x5f52484b,
++      0x616f6c66, 0x6f635f74, 0x6f72746e, 0x0000736c, 0x0006000b, 0x00000001,
++      0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000,
++      0x00000001, 0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
++      0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
++      0x00040010, 0x00000004, 0x0000116c, 0x00000020, 0x00030047, 0x00000007,
++      0x00000003, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000,
++      0x00050048, 0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048,
++      0x00000007, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007,
++      0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021,
++      0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013,
++      0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
++      0x00000020, 0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006,
++      0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b,
++      0x00000008, 0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020,
++      0x00000001, 0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b,
++      0x0000000a, 0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d,
++      0x00000001, 0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b,
++      0x0000000a, 0x0000000f, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
++      0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b,
++      0x00000014, 0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015,
++      0x00000014, 0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d,
++      0x0004003d, 0x00000006, 0x00000017, 0x00000016, 0x00050041, 0x0000000b,
++      0x00000018, 0x00000009, 0x0000000e, 0x0004003d, 0x00000006, 0x00000019,
++      0x00000018, 0x0008000c, 0x00000006, 0x0000001a, 0x00000001, 0x00000046,
++      0x00000015, 0x00000017, 0x00000019, 0x00050041, 0x0000000b, 0x0000001b,
++      0x00000009, 0x0000000f, 0x0003003e, 0x0000001b, 0x0000001a, 0x000100fd,
++      0x00010038,
++};
++
++static const uint32_t faceforward_default[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
++      0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0005000f, 0x00000005,
++      0x00000004, 0x6e69616d, 0x00000000, 0x00060010, 0x00000004, 0x00000011,
++      0x00000001, 0x00000001, 0x00000001, 0x00030047, 0x00000007, 0x00000003,
++      0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000, 0x00050048,
++      0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048, 0x00000007,
++      0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007, 0x00000003,
++      0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021, 0x00000000,
++      0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013, 0x00000002,
++      0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
++      0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006, 0x00000006,
++      0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b, 0x00000008,
++      0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020, 0x00000001,
++      0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b, 0x0000000a,
++      0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d, 0x00000001,
++      0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b, 0x0000000a,
++      0x0000000f, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
++      0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b, 0x00000014,
++      0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015, 0x00000014,
++      0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d, 0x0004003d,
++      0x00000006, 0x00000017, 0x00000016, 0x00050041, 0x0000000b, 0x00000018,
++      0x00000009, 0x0000000e, 0x0004003d, 0x00000006, 0x00000019, 0x00000018,
++      0x0008000c, 0x00000006, 0x0000001a, 0x00000001, 0x00000046, 0x00000015,
++      0x00000017, 0x00000019, 0x00050041, 0x0000000b, 0x0000001b, 0x00000009,
++      0x0000000f, 0x0003003e, 0x0000001b, 0x0000001a, 0x000100fd, 0x00010038,
++};
++
++/* The same with DenormPreserve 32. */
++static const uint32_t faceforward_preserve[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x00020011, 0x00001170, 0x0007000a, 0x5f565053, 0x5f52484b,
++      0x616f6c66, 0x6f635f74, 0x6f72746e, 0x0000736c, 0x0006000b, 0x00000001,
++      0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000,
++      0x00000001, 0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
++      0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
++      0x00040010, 0x00000004, 0x0000116b, 0x00000020, 0x00030047, 0x00000007,
++      0x00000003, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000,
++      0x00050048, 0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048,
++      0x00000007, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007,
++      0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021,
++      0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013,
++      0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
++      0x00000020, 0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006,
++      0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b,
++      0x00000008, 0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020,
++      0x00000001, 0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b,
++      0x0000000a, 0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d,
++      0x00000001, 0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b,
++      0x0000000a, 0x0000000f, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
++      0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b,
++      0x00000014, 0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015,
++      0x00000014, 0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d,
++      0x0004003d, 0x00000006, 0x00000017, 0x00000016, 0x00050041, 0x0000000b,
++      0x00000018, 0x00000009, 0x0000000e, 0x0004003d, 0x00000006, 0x00000019,
++      0x00000018, 0x0008000c, 0x00000006, 0x0000001a, 0x00000001, 0x00000046,
++      0x00000015, 0x00000017, 0x00000019, 0x00050041, 0x0000000b, 0x0000001b,
++      0x00000009, 0x0000000f, 0x0003003e, 0x0000001b, 0x0000001a, 0x000100fd,
++      0x00010038,
++};
++
++/* The same with OpSelect %float %c %n %neg, where %neg = OpFNegate %n and %c
++ * is OpFOrdLessThan %i 0.0, in a shader that flushes. */
++static const uint32_t select_flush[] = {
++      0x07230203, 0x00010000, 0x00000000, 0x0000001e, 0x00000000, 0x00020011,
++      0x00000001, 0x00020011, 0x00001171, 0x0007000a, 0x5f565053, 0x5f52484b,
++      0x616f6c66, 0x6f635f74, 0x6f72746e, 0x0000736c, 0x0006000b, 0x00000001,
++      0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000,
++      0x00000001, 0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
++      0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
++      0x00040010, 0x00000004, 0x0000116c, 0x00000020, 0x00030047, 0x00000007,
++      0x00000003, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000,
++      0x00050048, 0x00000007, 0x00000001, 0x00000023, 0x00000004, 0x00050048,
++      0x00000007, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000007,
++      0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x00000009, 0x00000021,
++      0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00020013,
++      0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
++      0x00000020, 0x0006001e, 0x00000007, 0x00000006, 0x00000006, 0x00000006,
++      0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b,
++      0x00000008, 0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020,
++      0x00000001, 0x00040020, 0x0000000b, 0x00000002, 0x00000006, 0x0004002b,
++      0x0000000a, 0x0000000c, 0x00000000, 0x0004002b, 0x0000000a, 0x0000000d,
++      0x00000001, 0x0004002b, 0x0000000a, 0x0000000e, 0x00000002, 0x0004002b,
++      0x0000000a, 0x0000000f, 0x00000003, 0x00020014, 0x00000010, 0x0004002b,
++      0x00000006, 0x00000011, 0x00000000, 0x00050036, 0x00000002, 0x00000004,
++      0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000b,
++      0x00000014, 0x00000009, 0x0000000c, 0x0004003d, 0x00000006, 0x00000015,
++      0x00000014, 0x00050041, 0x0000000b, 0x00000016, 0x00000009, 0x0000000d,
++      0x0004003d, 0x00000006, 0x00000017, 0x00000016, 0x0004007f, 0x00000006,
++      0x0000001a, 0x00000015, 0x000500b8, 0x00000010, 0x0000001c, 0x00000017,
++      0x00000011, 0x000600a9, 0x00000006, 0x0000001d, 0x0000001c, 0x00000015,
++      0x0000001a, 0x00050041, 0x0000000b, 0x0000001b, 0x00000009, 0x0000000f,
++      0x0003003e, 0x0000001b, 0x0000001d, 0x000100fd, 0x00010038,
++};
++
++TEST_F(Glsl450, faceforward_flushes_n)
++{
++   get_nir(sizeof(faceforward_flush) / sizeof(faceforward_flush[0]),
++           faceforward_flush);
++   ASSERT_NE(shader, nullptr);
++   ASSERT_TRUE(shader->info.float_controls_execution_mode &
++               FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++
++   nir_alu_instr *select = find_alu(nir_op_bcsel);
++   ASSERT_NE(select, nullptr);
++   nir_alu_instr *positive = operand(select, 1);
++   nir_alu_instr *negative = operand(select, 2);
++   ASSERT_NE(positive, nullptr);
++   ASSERT_NE(negative, nullptr);
++   EXPECT_EQ(positive->op, nir_op_fcanonicalize);
++   EXPECT_EQ(negative->op, nir_op_fneg);
++}
++
++/* A shader that does not flush denormals gets the select it always had. */
++TEST_F(Glsl450, faceforward_without_flush_is_unchanged)
++{
++   const struct {
++      const uint32_t *words;
++      size_t count;
++   } shaders[] = {
++      {faceforward_default,
++       sizeof(faceforward_default) / sizeof(faceforward_default[0])},
++      {faceforward_preserve,
++       sizeof(faceforward_preserve) / sizeof(faceforward_preserve[0])},
++   };
++   for (const auto &module : shaders) {
++      ralloc_free(shader);
++      get_nir(module.count, module.words);
++      ASSERT_NE(shader, nullptr);
++      ASSERT_EQ(shader->info.float_controls_execution_mode &
++                   FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32,
++                0u);
++
++      EXPECT_EQ(find_alu(nir_op_fcanonicalize), nullptr);
++      nir_alu_instr *select = find_alu(nir_op_bcsel);
++      ASSERT_NE(select, nullptr);
++      EXPECT_EQ(operand(select, 1), nullptr);
++      nir_alu_instr *negative = operand(select, 2);
++      ASSERT_NE(negative, nullptr);
++      EXPECT_EQ(negative->op, nir_op_fneg);
++   }
++}
++
++/* OpSelect keeps the bits of its operands, so nothing is added to it. */
++TEST_F(Glsl450, select_keeps_its_operand)
++{
++   get_nir(sizeof(select_flush) / sizeof(select_flush[0]), select_flush);
++   ASSERT_NE(shader, nullptr);
++   ASSERT_TRUE(shader->info.float_controls_execution_mode &
++               FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++
++   EXPECT_EQ(find_alu(nir_op_fcanonicalize), nullptr);
++   nir_alu_instr *select = find_alu(nir_op_bcsel);
++   ASSERT_NE(select, nullptr);
++   EXPECT_EQ(operand(select, 1), nullptr);
++}
+diff --git a/src/compiler/spirv/vtn_glsl450.c b/src/compiler/spirv/vtn_glsl450.c
+index 80adcaf2f7868d47016bd7756b39865cddc244b7..3a4ec9c156feb8e8c9d59ca39591eec364911da9 100644
+--- a/src/compiler/spirv/vtn_glsl450.c
++++ b/src/compiler/spirv/vtn_glsl450.c
+@@ -396,12 +396,19 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
+       break;
+    }
+ 
+-   case GLSLstd450FaceForward:
++   case GLSLstd450FaceForward: {
++      /* The negated N is flushed with the mode of the shader and a plain
++       * copy of N is not, so a shader that flushes denormals flushes both. */
++      unsigned execution_mode = b->shader->info.float_controls_execution_mode;
++      nir_def *n = src[0];
++      if (nir_is_denorm_flush_to_zero(execution_mode, n->bit_size))
++         n = nir_fcanonicalize(nb, n);
+       dest->def =
+          nir_bcsel(nb, nir_flt(nb, nir_fdot(nb, src[2], src[1]),
+                                    NIR_IMM_FP(nb, 0.0)),
+-                       src[0], nir_fneg(nb, src[0]));
++                       n, nir_fneg(nb, src[0]));
+       break;
++   }
+ 
+    case GLSLstd450Reflect:
+       /* I - 2 * dot(N, I) * N */
+diff --git a/src/kosmickrisp/compiler/meson.build b/src/kosmickrisp/compiler/meson.build
+index 91cb3f9d61859968099a90ae42ca4001f9ed1d3b..39a6e75f1755a5b4a2c48b3d052d09b79e9dd23d 100644
+--- a/src/kosmickrisp/compiler/meson.build
++++ b/src/kosmickrisp/compiler/meson.build
+@@ -10,6 +10,8 @@ libmsl_compiler_files = files(
+     'msl_nir_lower_common.c',
+     'msl_nir_lower_input_attachments.c',
+     'msl_nir_lower_subgroups.c',
++    'msl_nir_lower_fp32_denorm.c',
++    'msl_fp32_denorm.c',
+ )
+ 
+ msl_nir_algebraic_c = custom_target(
+@@ -23,9 +25,17 @@ msl_nir_algebraic_c = custom_target(
+ )
+ 
+ 
++msl_fp32_denorm_data_c = custom_target(
++  'msl_fp32_denorm_data.c',
++  input : 'msl_fp32_denorm.msl',
++  output : 'msl_fp32_denorm_data.c',
++  command : [prog_python, files('msl_fp32_denorm_gen.py'), '@INPUT@'],
++  capture : true,
++)
++
+ libmsl_compiler = static_library(
+     'msl_compiler',
+-    [libmsl_compiler_files, msl_nir_algebraic_c],
++    [libmsl_compiler_files, msl_nir_algebraic_c, msl_fp32_denorm_data_c],
+     dependencies : [idep_nir, idep_mesautil, idep_vulkan_runtime],
+     gnu_symbol_visibility: 'hidden',
+     build_by_default: false,
+@@ -35,3 +45,21 @@ idep_msl_to_nir = declare_dependency(
+   link_with : libmsl_compiler,
+ )
+ 
++
++if with_tests and host_machine.system() == 'darwin'
++  test(
++    'kosmickrisp_fp32_denorms',
++    executable(
++      'test_kosmickrisp_fp32_denorms',
++      files('tests/test_fp32_denorms.m'),
++      include_directories : [inc_include, inc_src, inc_gallium],
++      dependencies : [
++        idep_nir,
++        idep_msl_to_nir,
++        dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++      ],
++    ),
++    suite : ['kosmickrisp'],
++    timeout : 600,
++  )
++endif
+diff --git a/src/kosmickrisp/compiler/msl_fp32_denorm.c b/src/kosmickrisp/compiler/msl_fp32_denorm.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c7cce17951f323dad073fdebb93d384cdb90f54
+--- /dev/null
++++ b/src/kosmickrisp/compiler/msl_fp32_denorm.c
+@@ -0,0 +1,225 @@
++/* SPDX-License-Identifier: MIT */
++
++/* Float32 denormal control.  A shader that preserves denormals has every
++ * affected float32 instruction computed by a helper of msl_fp32_denorm.msl;
++ * one that flushes them passes the operands and results the hardware would
++ * let through through kk_ftz32.  A shader that declares neither is translated
++ * as before. */
++
++#include "msl_private.h"
++
++enum msl_fp32_denorm_mode
++msl_fp32_denorm_mode(const nir_shader *shader)
++{
++   const unsigned mode = shader->info.float_controls_execution_mode;
++
++   if (nir_is_denorm_preserve(mode, 32))
++      return MSL_FP32_DENORM_PRESERVE;
++   if (nir_is_denorm_flush_to_zero(mode, 32))
++      return MSL_FP32_DENORM_FLUSH;
++   return MSL_FP32_DENORM_DEFAULT;
++}
++
++#define HELPER(name) MSL_FP32_HELPER_BIT(MSL_FP32_HELPER_##name)
++
++static const char *
++preserve_function(const nir_alu_instr *alu, uint32_t *helpers)
++{
++   /* A comparison returns a boolean, so the operands give the width. */
++   const unsigned bit_size = nir_alu_instr_is_comparison(alu)
++                                ? nir_src_bit_size(alu->src[0].src)
++                                : alu->def.bit_size;
++   if (bit_size != 32)
++      return NULL;
++
++   switch (alu->op) {
++   case nir_op_fadd:
++      *helpers = HELPER(ADD);
++      return "kk_fadd32";
++   case nir_op_fsub:
++      *helpers = HELPER(ADD);
++      return "kk_fsub32";
++   case nir_op_fmul:
++      *helpers = HELPER(MUL);
++      return "kk_fmul32";
++   case nir_op_ffma:
++      *helpers = HELPER(FMA);
++      return "kk_ffma32";
++   case nir_op_fdiv:
++      *helpers = HELPER(DIV);
++      return "kk_fdiv32";
++   case nir_op_frcp:
++      *helpers = HELPER(DIV);
++      return "kk_frcp32";
++   case nir_op_fsqrt:
++      *helpers = HELPER(SQRT);
++      return "kk_fsqrt32";
++   case nir_op_frsq:
++      *helpers = HELPER(RSQ);
++      return "kk_frsq32";
++   case nir_op_feq:
++      *helpers = HELPER(CMP);
++      return "kk_feq32";
++   case nir_op_fneu:
++      *helpers = HELPER(CMP);
++      return "kk_fneu32";
++   case nir_op_flt:
++      *helpers = HELPER(CMP);
++      return "kk_flt32";
++   case nir_op_fge:
++      *helpers = HELPER(CMP);
++      return "kk_fge32";
++   case nir_op_fmin:
++      *helpers = HELPER(MINMAX);
++      return "kk_fmin32";
++   case nir_op_fmax:
++      *helpers = HELPER(MINMAX);
++      return "kk_fmax32";
++   case nir_op_fsat:
++      *helpers = HELPER(ROUNDING);
++      return "kk_fsat32";
++   case nir_op_ffloor:
++      *helpers = HELPER(ROUNDING);
++      return "kk_ffloor32";
++   case nir_op_fceil:
++      *helpers = HELPER(ROUNDING);
++      return "kk_fceil32";
++   case nir_op_ftrunc:
++      *helpers = HELPER(ROUNDING);
++      return "kk_ftrunc32";
++   case nir_op_fround_even:
++      *helpers = HELPER(ROUNDING);
++      return "kk_fround_even32";
++   case nir_op_fsign:
++      *helpers = HELPER(ROUNDING);
++      return "kk_fsign32";
++   case nir_op_ffract:
++      *helpers = HELPER(FRACT);
++      return "kk_ffract32";
++   case nir_op_fexp2:
++      *helpers = HELPER(EXP2);
++      return "kk_fexp2_32";
++   case nir_op_flog2:
++      *helpers = HELPER(LOG2);
++      return "kk_flog2_32";
++   case nir_op_fpow:
++      *helpers = HELPER(POW);
++      return "kk_fpow32";
++   case nir_op_flrp:
++      *helpers = HELPER(LRP);
++      return "kk_flrp32";
++   default:
++      return NULL;
++   }
++}
++
++const char *
++msl_fp32_preserve_function(const nir_alu_instr *alu, uint32_t *helpers)
++{
++   const char *function = preserve_function(alu, helpers);
++
++   /* The helpers take scalars, so the instruction has to be scalarised. */
++   assert(function == NULL || alu->def.num_components == 1);
++   return function;
++}
++
++enum msl_fp32_flush
++msl_fp32_flush_action(const nir_alu_instr *alu)
++{
++   if (alu->def.bit_size != 32)
++      return MSL_FP32_FLUSH_NONE;
++
++   /* The hardware flushes the operands and the result of the arithmetic, the
++    * comparisons, the rounding functions, sqrt, rcp, rsq and log2. It lets a
++    * denormal through a negation, an absolute value, min, max, sin, exp2 and
++    * the operations it composes from several steps. NIR keeps an
++    * fcanonicalize only where the shader flushes, and it is that flush. */
++   switch (alu->op) {
++   case nir_op_fneg:
++   case nir_op_fabs:
++   case nir_op_fsin:
++   case nir_op_fexp2:
++   case nir_op_fcanonicalize:
++      return MSL_FP32_FLUSH_RESULT;
++   case nir_op_ffma:
++      return MSL_FP32_FLUSH_OPERANDS;
++   case nir_op_fmin:
++   case nir_op_fmax:
++   case nir_op_fpow:
++   case nir_op_flrp:
++      return MSL_FP32_FLUSH_OPERANDS_AND_RESULT;
++   default:
++      return MSL_FP32_FLUSH_NONE;
++   }
++}
++
++bool
++msl_fp32_is_atomic_fadd(const nir_intrinsic_instr *intrin)
++{
++   return (intrin->intrinsic == nir_intrinsic_global_atomic ||
++           intrin->intrinsic == nir_intrinsic_shared_atomic) &&
++          nir_intrinsic_atomic_op(intrin) == nir_atomic_op_fadd &&
++          intrin->def.bit_size == 32;
++}
++
++uint32_t
++msl_fp32_denorm_helpers(const nir_shader *shader,
++                        enum msl_fp32_denorm_mode mode)
++{
++   uint32_t helpers = 0;
++
++   nir_foreach_function_impl(impl, shader) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type == nir_instr_type_intrinsic &&
++                msl_fp32_is_atomic_fadd(nir_instr_as_intrinsic(instr))) {
++               if (mode == MSL_FP32_DENORM_PRESERVE)
++                  helpers |= HELPER(ATOMIC);
++               else if (mode == MSL_FP32_DENORM_FLUSH)
++                  helpers |= HELPER(FTZ);
++               continue;
++            }
++
++            if (instr->type == nir_instr_type_tex &&
++                mode == MSL_FP32_DENORM_FLUSH &&
++                nir_tex_instr_src_index(nir_instr_as_tex(instr),
++                                        nir_tex_src_comparator) >= 0) {
++               helpers |= HELPER(FTZ);
++               continue;
++            }
++
++            if (instr->type != nir_instr_type_alu)
++               continue;
++
++            const nir_alu_instr *alu = nir_instr_as_alu(instr);
++            if (mode == MSL_FP32_DENORM_PRESERVE) {
++               uint32_t needed = 0;
++               if (msl_fp32_preserve_function(alu, &needed))
++                  helpers |= needed;
++            } else if (mode == MSL_FP32_DENORM_FLUSH &&
++                       msl_fp32_flush_action(alu) != MSL_FP32_FLUSH_NONE) {
++               helpers |= HELPER(FTZ);
++            }
++         }
++      }
++   }
++
++   return helpers;
++}
++
++void
++msl_emit_fp32_denorm_helpers(struct nir_to_msl_ctx *ctx, uint32_t helpers)
++{
++   /* A chunk's dependencies come before it in the enum. */
++   for (int i = MSL_FP32_HELPER_COUNT - 1; i >= 0; i--) {
++      if (helpers & MSL_FP32_HELPER_BIT(i))
++         helpers |= msl_fp32_helper_sources[i].deps;
++   }
++
++   for (unsigned i = 0; i < MSL_FP32_HELPER_COUNT; i++) {
++      if (helpers & MSL_FP32_HELPER_BIT(i)) {
++         assert(msl_fp32_helper_sources[i].text);
++         P(ctx, "%s\n", msl_fp32_helper_sources[i].text);
++      }
++   }
++}
+diff --git a/src/kosmickrisp/compiler/msl_fp32_denorm.msl b/src/kosmickrisp/compiler/msl_fp32_denorm.msl
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8972adfbae9b7b6e82cf27d778c469b46831dbc
+--- /dev/null
++++ b/src/kosmickrisp/compiler/msl_fp32_denorm.msl
+@@ -0,0 +1,594 @@
++/* SPDX-License-Identifier: MIT */
++
++/* Float32 helpers for shaders that declare a denormal execution mode, in
++ * Metal Shading Language.  nir_to_msl.c emits them ahead of such a shader
++ * (the chunk names, dependencies and order are the "//@" lines below, which
++ * msl_fp32_denorm_gen.py turns into a table), and only the ones the shader
++ * calls.
++ *
++ * Apple GPUs flush float32 denormal operands and results of arithmetic, but
++ * pass them through moves, negation, absolute value, min, max and a few
++ * library functions.  Flush-to-zero uses kk_ftz32 where the hardware lets a
++ * denormal through.  Preserve computes every result with integer arithmetic
++ * from the bits, so it is correct round to nearest even whatever the hardware
++ * does.  An ordinary operation uses the hardware result instead: each helper
++ * checks the result it got (and for fma the operands) against a bound that
++ * only denormal operands or results fall below, and an operation that fails
++ * the check takes the integer body, which is out of line so that the check
++ * stays small. */
++
++//@ FTZ -
++/* Flush a denormal to zero of the same sign. */
++static inline float kk_ftz32(float x)
++{
++   uint u = as_type<uint>(x);
++   return (u & 0x7f800000u) != 0u ? x : as_type<float>(u & 0x80000000u);
++}
++
++static inline float2 kk_ftz32(float2 x)
++{
++   return float2(kk_ftz32(x.x), kk_ftz32(x.y));
++}
++
++static inline float3 kk_ftz32(float3 x)
++{
++   return float3(kk_ftz32(x.x), kk_ftz32(x.y), kk_ftz32(x.z));
++}
++
++static inline float4 kk_ftz32(float4 x)
++{
++   return float4(kk_ftz32(x.x), kk_ftz32(x.y), kk_ftz32(x.z), kk_ftz32(x.w));
++}
++
++//@ COMMON -
++/* Bit classes, and a key that orders floats as signed integers with -0 equal
++ * to +0. */
++static inline bool kk_isnan32(uint u)
++{
++   return (u & 0x7fffffffu) > 0x7f800000u;
++}
++
++static inline bool kk_issub32(uint u)
++{
++   return (u & 0x7f800000u) == 0u && (u & 0x007fffffu) != 0u;
++}
++
++static inline int kk_fkey32(uint u)
++{
++   return int(u) < 0 ? int(0x80000000u - u) : int(u);
++}
++
++//@ ROUND COMMON
++/* sign + (m + sticky) * 2^e, rounded to nearest even.  sign is 0 or
++ * 0x80000000, and sticky stands for nonzero bits below m, which needs m to
++ * carry at least two bits more than the result. */
++static inline float kk_round32(uint sign, ulong m, int e, bool sticky)
++{
++   if (m == 0ul)
++      return as_type<float>(sign);
++   int len = 64 - int(clz(m));
++   int sh = max(len - 24, -149 - e);
++   uint q;
++   if (sh <= 0) {
++      q = uint(m << uint(-sh));
++   } else if (sh > 64) {
++      q = 0u;
++   } else {
++      ulong half_bit = 1ul << uint(sh - 1);
++      ulong kept = sh == 64 ? 0ul : (m >> uint(sh));
++      ulong rem = sh == 64 ? m : (m & ((1ul << uint(sh)) - 1ul));
++      bool up = rem > half_bit ||
++                (rem == half_bit && (sticky || (kept & 1ul) != 0ul));
++      q = uint(kept) + (up ? 1u : 0u);
++   }
++   int ef = e + sh + 149;
++   if (ef >= 254)
++      return as_type<float>(sign | 0x7f800000u);
++   return as_type<float>(sign + (uint(ef) << 23) + q);
++}
++
++//@ ADD COMMON ROUND
++static __attribute__((noinline)) float kk_fadd32_slow(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   uint ea = (a >> 23) & 0xffu;
++   uint eb = (b >> 23) & 0xffu;
++   if (ea == 255u || eb == 255u) {
++      if (kk_isnan32(a))
++         return fa;
++      if (kk_isnan32(b))
++         return fb;
++      if (ea == 255u && eb == 255u && ((a ^ b) & 0x80000000u) != 0u)
++         return as_type<float>(0x7fc00000u);
++      return ea == 255u ? fa : fb;
++   }
++
++   ulong ma = (a & 0x007fffffu) | (ea != 0u ? 0x00800000u : 0u);
++   ulong mb = (b & 0x007fffffu) | (eb != 0u ? 0x00800000u : 0u);
++   int xa = (ea != 0u ? int(ea) : 1) - 150;
++   int xb = (eb != 0u ? int(eb) : 1) - 150;
++   if (xa < xb) {
++      uint t = a; a = b; b = t;
++      ulong tm = ma; ma = mb; mb = tm;
++      int tx = xa; xa = xb; xb = tx;
++   }
++   int d = xa - xb;
++   if (d > 38)
++      return as_type<float>(a);
++   ulong x = ma << uint(d);
++   ulong y = mb;
++   uint sa = a & 0x80000000u;
++   uint sb = b & 0x80000000u;
++   ulong r;
++   uint sign;
++   if (sa == sb) {
++      r = x + y;
++      sign = sa;
++   } else if (x >= y) {
++      r = x - y;
++      sign = sa;
++   } else {
++      r = y - x;
++      sign = sb;
++   }
++   if (r == 0ul)
++      sign = sa & sb;
++   return kk_round32(sign, r, xb, false);
++}
++
++/* A denormal operand reads as zero and a denormal result is flushed.  The
++ * sum is right if it is at least 2^-100: the operand that was flushed was
++ * below 2^-126, under half an ulp of the sum, and a NaN fails the compare. */
++static inline float kk_fadd32(float fa, float fb)
++{
++   float r = fa + fb;
++   if (fabs(r) >= 0x1p-100f)
++      return r;
++   return kk_fadd32_slow(fa, fb);
++}
++
++static inline float kk_fsub32(float fa, float fb)
++{
++   return kk_fadd32(fa, as_type<float>(as_type<uint>(fb) ^ 0x80000000u));
++}
++
++//@ MUL COMMON ROUND
++static __attribute__((noinline)) float kk_fmul32_slow(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   uint ea = (a >> 23) & 0xffu;
++   uint eb = (b >> 23) & 0xffu;
++   uint sign = (a ^ b) & 0x80000000u;
++   if (ea == 255u || eb == 255u) {
++      if (kk_isnan32(a) || kk_isnan32(b) || (a & 0x7fffffffu) == 0u ||
++          (b & 0x7fffffffu) == 0u)
++         return as_type<float>(0x7fc00000u);
++      return as_type<float>(sign | 0x7f800000u);
++   }
++
++   ulong ma = (a & 0x007fffffu) | (ea != 0u ? 0x00800000u : 0u);
++   ulong mb = (b & 0x007fffffu) | (eb != 0u ? 0x00800000u : 0u);
++   int xa = (ea != 0u ? int(ea) : 1) - 150;
++   int xb = (eb != 0u ? int(eb) : 1) - 150;
++   return kk_round32(sign, ma * mb, xa + xb, false);
++}
++
++/* A flushed operand makes the product zero or NaN, so a result of at least
++ * 2^-126 is the exact product rounded. */
++static inline float kk_fmul32(float fa, float fb)
++{
++   float r = fa * fb;
++   if (fabs(r) >= 0x1p-126f)
++      return r;
++   return kk_fmul32_slow(fa, fb);
++}
++
++//@ FMA COMMON ROUND
++/* Exact product and addend, aligned with a sticky bit and rounded once. */
++static __attribute__((noinline)) float kk_ffma32_slow(float fa, float fb,
++                                                      float fc)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   uint c = as_type<uint>(fc);
++   uint ea = (a >> 23) & 0xffu;
++   uint eb = (b >> 23) & 0xffu;
++   uint ec = (c >> 23) & 0xffu;
++   uint sp = (a ^ b) & 0x80000000u;
++   uint sc = c & 0x80000000u;
++   if (ea == 255u || eb == 255u || ec == 255u) {
++      bool a_zero = (a & 0x7fffffffu) == 0u;
++      bool b_zero = (b & 0x7fffffffu) == 0u;
++      bool p_inf = (ea == 255u && !kk_isnan32(a)) ||
++                   (eb == 255u && !kk_isnan32(b));
++      if (kk_isnan32(a) || kk_isnan32(b) || kk_isnan32(c) ||
++          (p_inf && (a_zero || b_zero)))
++         return as_type<float>(0x7fc00000u);
++      if (p_inf) {
++         if (ec == 255u && sc != sp)
++            return as_type<float>(0x7fc00000u);
++         return as_type<float>(sp | 0x7f800000u);
++      }
++      return fc;
++   }
++
++   ulong ma = (a & 0x007fffffu) | (ea != 0u ? 0x00800000u : 0u);
++   ulong mb = (b & 0x007fffffu) | (eb != 0u ? 0x00800000u : 0u);
++   ulong mc = (c & 0x007fffffu) | (ec != 0u ? 0x00800000u : 0u);
++   int xp = ((ea != 0u ? int(ea) : 1) - 150) + ((eb != 0u ? int(eb) : 1) - 150);
++   int xc = (ec != 0u ? int(ec) : 1) - 150;
++   ulong p = ma * mb;
++   if (p == 0ul) {
++      if (mc == 0ul)
++         return as_type<float>(sp == sc ? sp : 0u);
++      return fc;
++   }
++   if (mc == 0ul)
++      return kk_round32(sp, p, xp, false);
++
++   /* Put both leading bits at bit 62 and add with the smaller one shifted
++    * right, keeping a sticky bit in the lowest bit. */
++   int shp = int(clz(p)) - 1;
++   int shc = int(clz(mc)) - 1;
++   ulong x = p << uint(shp);
++   ulong y = mc << uint(shc);
++   int xx = xp - shp;
++   int xy = xc - shc;
++   uint sx = sp;
++   uint sy = sc;
++   if (xx < xy) {
++      ulong t = x; x = y; y = t;
++      int tx = xx; xx = xy; xy = tx;
++      uint ts = sx; sx = sy; sy = ts;
++   }
++   int d = xx - xy;
++   if (d >= 64) {
++      y = 1ul;
++   } else if (d > 0) {
++      ulong lost = y & ((1ul << uint(d)) - 1ul);
++      y = (y >> uint(d)) | (lost != 0ul ? 1ul : 0ul);
++   }
++   ulong r;
++   uint sign;
++   if (sx == sy) {
++      r = x + y;
++      sign = sx;
++   } else if (x >= y) {
++      r = x - y;
++      sign = sx;
++   } else {
++      r = y - x;
++      sign = sy;
++   }
++   if (r == 0ul)
++      sign = 0u;
++   return kk_round32(sign, r, xx, false);
++}
++
++/* Operands and result of at least 2^-100 are none flushed, and a denormal
++ * product that the hardware drops is under half an ulp of the sum.  fmin
++ * passes a NaN over and fma gives one back, so a NaN operand reaches here as
++ * the hardware's NaN, not the slow body's canonical one; Vulkan leaves the
++ * bits of a NaN open. */
++static inline float kk_ffma32(float fa, float fb, float fc)
++{
++   float r = precise::fma(fa, fb, fc);
++   if (fmin(fmin(fabs(fa), fabs(fb)), fmin(fabs(fc), fabs(r))) >= 0x1p-100f)
++      return r;
++   return kk_ffma32_slow(fa, fb, fc);
++}
++
++//@ DIV COMMON ROUND
++/* Quotient of the normalised significands to 33 bits and a sticky bit. */
++static __attribute__((noinline)) float kk_fdiv32_slow(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   uint ea = (a >> 23) & 0xffu;
++   uint eb = (b >> 23) & 0xffu;
++   uint sign = (a ^ b) & 0x80000000u;
++   if (ea == 255u || eb == 255u) {
++      if (kk_isnan32(a) || kk_isnan32(b) || (ea == 255u && eb == 255u))
++         return as_type<float>(0x7fc00000u);
++      return as_type<float>(ea == 255u ? (sign | 0x7f800000u) : sign);
++   }
++   ulong ma = (a & 0x007fffffu) | (ea != 0u ? 0x00800000u : 0u);
++   ulong mb = (b & 0x007fffffu) | (eb != 0u ? 0x00800000u : 0u);
++   if (mb == 0ul) {
++      if (ma == 0ul)
++         return as_type<float>(0x7fc00000u);
++      return as_type<float>(sign | 0x7f800000u);
++   }
++   if (ma == 0ul)
++      return as_type<float>(sign);
++   int xa = (ea != 0u ? int(ea) : 1) - 150;
++   int xb = (eb != 0u ? int(eb) : 1) - 150;
++   int na = int(clz(uint(ma))) - 8;
++   int nb = int(clz(uint(mb))) - 8;
++   ma <<= uint(na);
++   mb <<= uint(nb);
++   xa -= na;
++   xb -= nb;
++   ulong num = ma << 32;
++   ulong q = num / mb;
++   return kk_round32(sign, q, xa - xb - 32, num != q * mb);
++}
++
++/* A flushed divisor gives infinity and a flushed dividend zero, so a finite
++ * quotient of at least 2^-125 is correctly rounded. */
++static inline float kk_fdiv32(float fa, float fb)
++{
++   float r = fa / fb;
++   float m = fabs(r);
++   if (m >= 0x1p-125f && m < INFINITY)
++      return r;
++   return kk_fdiv32_slow(fa, fb);
++}
++
++static inline float kk_frcp32(float x)
++{
++   return kk_fdiv32(1.0f, x);
++}
++
++//@ SQRT COMMON ROUND
++/* Digit-by-digit square root of a significand scaled to an even exponent. */
++static __attribute__((noinline)) float kk_fsqrt32_slow(float fa)
++{
++   uint a = as_type<uint>(fa);
++   uint ea = (a >> 23) & 0xffu;
++   if (ea == 255u) {
++      if (kk_isnan32(a) || (a >> 31) == 0u)
++         return fa;
++      return as_type<float>(0x7fc00000u);
++   }
++   ulong m = (a & 0x007fffffu) | (ea != 0u ? 0x00800000u : 0u);
++   if (m == 0ul)
++      return fa;
++   if ((a >> 31) != 0u)
++      return as_type<float>(0x7fc00000u);
++   int x = (ea != 0u ? int(ea) : 1) - 150;
++   int n = int(clz(uint(m))) - 8;
++   m <<= uint(n);
++   x -= n;
++   if ((x & 1) != 0) {
++      m <<= 1;
++      x -= 1;
++   }
++   /* Square root of m * 2^38 by the digit-by-digit method. */
++   ulong num = m << 38;
++   ulong res = 0ul;
++   ulong bit = 1ul << 62;
++   while (bit > num)
++      bit >>= 2;
++   while (bit != 0ul) {
++      if (num >= res + bit) {
++         num -= res + bit;
++         res = (res >> 1) + bit;
++      } else {
++         res >>= 1;
++      }
++      bit >>= 2;
++   }
++   return kk_round32(0u, res, (x - 38) >> 1, num != 0ul);
++}
++
++/* A flushed operand gives zero, and the root of the smallest normal number
++ * is 2^-63. */
++static inline float kk_fsqrt32(float fa)
++{
++   float r = precise::sqrt(fa);
++   if (r >= 0x1p-63f)
++      return r;
++   return kk_fsqrt32_slow(fa);
++}
++
++//@ RSQ DIV SQRT
++static inline float kk_frsq32(float x)
++{
++   return kk_fdiv32(1.0f, kk_fsqrt32(x));
++}
++
++//@ CMP COMMON
++static inline bool kk_feq32(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   if (kk_isnan32(a) || kk_isnan32(b))
++      return false;
++   int ka = kk_fkey32(a);
++   int kb = kk_fkey32(b);
++   return ka == kb;
++}
++
++static inline bool kk_fneu32(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   if (kk_isnan32(a) || kk_isnan32(b))
++      return true;
++   int ka = kk_fkey32(a);
++   int kb = kk_fkey32(b);
++   return ka != kb;
++}
++
++static inline bool kk_flt32(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   if (kk_isnan32(a) || kk_isnan32(b))
++      return false;
++   int ka = kk_fkey32(a);
++   int kb = kk_fkey32(b);
++   return ka < kb;
++}
++
++static inline bool kk_fge32(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   if (kk_isnan32(a) || kk_isnan32(b))
++      return false;
++   int ka = kk_fkey32(a);
++   int kb = kk_fkey32(b);
++   return ka >= kb;
++}
++
++//@ MINMAX COMMON
++static inline float kk_fmin32(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   if (kk_isnan32(a))
++      return fb;
++   if (kk_isnan32(b))
++      return fa;
++   int ka = kk_fkey32(a);
++   int kb = kk_fkey32(b);
++   if (ka == kb)
++      return as_type<float>(a | b);
++   return ka < kb ? fa : fb;
++}
++
++static inline float kk_fmax32(float fa, float fb)
++{
++   uint a = as_type<uint>(fa);
++   uint b = as_type<uint>(fb);
++   if (kk_isnan32(a))
++      return fb;
++   if (kk_isnan32(b))
++      return fa;
++   int ka = kk_fkey32(a);
++   int kb = kk_fkey32(b);
++   if (ka == kb)
++      return as_type<float>(a & b);
++   return ka > kb ? fa : fb;
++}
++
++//@ ROUNDING COMMON
++static inline float kk_fsat32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (kk_issub32(u))
++      return (u >> 31) != 0u ? 0.0f : x;
++   return saturate(x);
++}
++
++static inline float kk_ffloor32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (kk_issub32(u))
++      return as_type<float>((u >> 31) != 0u ? 0xbf800000u : 0u);
++   return floor(x);
++}
++
++static inline float kk_fceil32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (kk_issub32(u))
++      return as_type<float>((u >> 31) != 0u ? 0x80000000u : 0x3f800000u);
++   return ceil(x);
++}
++
++static inline float kk_ftrunc32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (kk_issub32(u))
++      return as_type<float>(u & 0x80000000u);
++   return trunc(x);
++}
++
++static inline float kk_fround_even32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (kk_issub32(u))
++      return as_type<float>(u & 0x80000000u);
++   return rint(x);
++}
++
++static inline float kk_fsign32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (kk_issub32(u))
++      return as_type<float>((u & 0x80000000u) | 0x3f800000u);
++   return sign(x);
++}
++
++//@ FRACT ADD ROUNDING
++static inline float kk_ffract32(float x)
++{
++   return kk_fsub32(x, kk_ffloor32(x));
++}
++
++//@ EXP2 COMMON ROUND
++/* Results below 2^-125 come from exp2 of the argument plus 24, scaled down
++ * and rounded into the normal or denormal range.  Some parts return a few ulps
++ * under an exact power of two and then flush a result under 2^-126, so
++ * exp2(-126) would come back as zero. */
++static inline float kk_fexp2_32(float x)
++{
++   if (!(x < -125.0f))
++      return exp2(x);
++   uint t = as_type<uint>(exp2(x + 24.0f));
++   if ((t & 0x7f800000u) == 0u)
++      return 0.0f;
++   return kk_round32(0u, (t & 0x007fffffu) | 0x00800000u,
++                     int(t >> 23) - 174, false);
++}
++
++//@ LOG2 COMMON
++/* A denormal is scaled up by 2^24 with its exponent field, then log2 is
++ * lowered by 24. */
++static inline float kk_flog2_32(float x)
++{
++   uint u = as_type<uint>(x);
++   if (!kk_issub32(u))
++      return log2(x);
++   if ((u >> 31) != 0u)
++      return as_type<float>(0x7fc00000u);
++   float scaled = as_type<float>(as_type<uint>(float(u)) - (125u << 23));
++   return log2(scaled) - 24.0f;
++}
++
++//@ POW COMMON MUL EXP2 LOG2
++/* The hardware pow unless a denormal operand or a result in the denormal
++ * range is involved, which exp2(y * log2(x)) computes. */
++static inline float kk_fpow32(float x, float y)
++{
++   float r = pow(x, y);
++   if (!kk_issub32(as_type<uint>(x)) && !kk_issub32(as_type<uint>(y)) &&
++       (as_type<uint>(r) & 0x7f800000u) != 0u)
++      return r;
++   return kk_fexp2_32(kk_fmul32(y, kk_flog2_32(x)));
++}
++
++//@ LRP ADD MUL
++static inline float kk_flrp32(float a, float b, float c)
++{
++   return kk_fadd32(a, kk_fmul32(kk_fsub32(b, a), c));
++}
++
++//@ ATOMIC ADD
++/* The hardware's atomic add flushes denormals, so the sum is computed by
++ * kk_fadd32 in a compare-and-swap loop on the bits.  Returns the value the
++ * atomic operation replaced. */
++static inline float kk_atomic_fadd32(device atomic_uint *p, float v)
++{
++   uint old = atomic_load_explicit(p, memory_order_relaxed);
++   while (!atomic_compare_exchange_weak_explicit(
++      p, &old, as_type<uint>(kk_fadd32(as_type<float>(old), v)),
++      memory_order_relaxed, memory_order_relaxed)) {
++   }
++   return as_type<float>(old);
++}
++
++static inline float kk_atomic_fadd32(threadgroup atomic_uint *p, float v)
++{
++   uint old = atomic_load_explicit(p, memory_order_relaxed);
++   while (!atomic_compare_exchange_weak_explicit(
++      p, &old, as_type<uint>(kk_fadd32(as_type<float>(old), v)),
++      memory_order_relaxed, memory_order_relaxed)) {
++   }
++   return as_type<float>(old);
++}
+diff --git a/src/kosmickrisp/compiler/msl_fp32_denorm_gen.py b/src/kosmickrisp/compiler/msl_fp32_denorm_gen.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..55059f14e2d3966961dfedb259ed5127e7680866
+--- /dev/null
++++ b/src/kosmickrisp/compiler/msl_fp32_denorm_gen.py
+@@ -0,0 +1,43 @@
++# SPDX-License-Identifier: MIT
++#
++# Turns msl_fp32_denorm.msl into a C table of helper sources.  A line
++# "//@ NAME DEP..." starts the chunk NAME, which needs the chunks DEP...
++# ("-" for none); the text up to the next such line is the chunk, without its
++# comments.
++
++import re
++import sys
++
++
++def main():
++    text = open(sys.argv[1]).read()
++    chunks = []
++    for part in re.split(r'^//@ ', text, flags=re.M)[1:]:
++        head, _, body = part.partition('\n')
++        words = head.split()
++        name, deps = words[0], [d for d in words[1:] if d != '-']
++        body = re.sub(r'/\*.*?\*/\n?', '', body, flags=re.S)
++        body = re.sub(r'\n{3,}', '\n\n', body).strip('\n') + '\n'
++        chunks.append((name, deps, body))
++
++    print('/* Generated from msl_fp32_denorm.msl by msl_fp32_denorm_gen.py. */')
++    print('')
++    print('#include "msl_private.h"')
++    print('')
++    print('const struct msl_fp32_helper_source '
++          'msl_fp32_helper_sources[MSL_FP32_HELPER_COUNT] = {')
++    for name, deps, body in chunks:
++        mask = ' | '.join('MSL_FP32_HELPER_BIT(MSL_FP32_HELPER_%s)' % d
++                          for d in deps) or '0'
++        print('   [MSL_FP32_HELPER_%s] = {' % name)
++        print('      .deps = %s,' % mask)
++        print('      .text =')
++        for line in body.rstrip('\n').split('\n'):
++            esc = line.replace('\\', '\\\\').replace('"', '\\"')
++            print('         "%s\\n"' % esc)
++        print('   },')
++    print('};')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c b/src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c55822b94ab873454dbeb6af0d51d5d49bf60f1
+--- /dev/null
++++ b/src/kosmickrisp/compiler/msl_nir_lower_fp32_denorm.c
+@@ -0,0 +1,223 @@
++/* SPDX-License-Identifier: MIT */
++
++/* NIR lowering for the float32 operations that a shader declaring a denormal
++ * mode would get wrong from the common code: the common lowering of frexp and
++ * ldexp rounds twice or reads a denormal as zero, and a derivative is flushed
++ * by the hardware that a shader preserving denormals must not flush.  A
++ * shader that declares neither mode keeps the common lowering. */
++
++#include "msl_private.h"
++#include "nir.h"
++#include "nir_builder.h"
++
++static nir_def *
++imm_u(nir_builder *b, uint32_t value)
++{
++   return nir_imm_int(b, value);
++}
++
++/* frexp of a float32, from the bits.  A denormal operand has the exponent
++ * and significand of its normalised value when the mode preserves it and is
++ * zero when the mode flushes it; zero, infinity and NaN are returned as the
++ * common lowering returns them. */
++static bool
++lower_frexp(nir_builder *b, nir_alu_instr *alu, void *data)
++{
++   const bool preserve = *(const bool *)data;
++
++   if ((alu->op != nir_op_frexp_sig && alu->op != nir_op_frexp_exp) ||
++       alu->src[0].src.ssa->bit_size != 32)
++      return false;
++
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
++
++   nir_def *magnitude = nir_iand(b, x, imm_u(b, 0x7fffffffu));
++   nir_def *field = nir_ushr_imm(b, magnitude, 23);
++   nir_def *mantissa = nir_iand(b, x, imm_u(b, 0x007fffffu));
++   nir_def *is_denormal =
++      nir_iand(b, nir_ieq_imm(b, field, 0), nir_ine_imm(b, mantissa, 0));
++   nir_def *is_zero = nir_ieq_imm(b, magnitude, 0);
++   nir_def *is_non_finite = nir_ieq_imm(b, field, 255);
++
++   nir_def *result;
++   if (alu->op == nir_op_frexp_sig) {
++      nir_def *sign = nir_iand(b, x, imm_u(b, 0x80000000u));
++      nir_def *normal = nir_ior(b, nir_iand(b, x, imm_u(b, 0x807fffffu)),
++                                imm_u(b, 0x3f000000u));
++      nir_def *denormal;
++      if (preserve) {
++         /* The leading bit of the mantissa moves to the implicit one. */
++         nir_def *msb = nir_isub_imm(b, 31, nir_uclz(b, mantissa));
++         nir_def *fraction =
++            nir_iand(b, nir_ishl(b, mantissa, nir_isub_imm(b, 23, msb)),
++                     imm_u(b, 0x007fffffu));
++         denormal =
++            nir_ior(b, nir_ior(b, sign, imm_u(b, 0x3f000000u)), fraction);
++      } else {
++         denormal = sign;
++      }
++      result = nir_bcsel(b, nir_ior(b, is_zero, is_non_finite), x,
++                         nir_bcsel(b, is_denormal, denormal, normal));
++   } else {
++      nir_def *normal = nir_iadd_imm(b, field, -126);
++      nir_def *denormal;
++      if (preserve) {
++         nir_def *msb = nir_isub_imm(b, 31, nir_uclz(b, mantissa));
++         denormal = nir_iadd_imm(b, msb, -148);
++      } else {
++         denormal = nir_imm_int(b, 0);
++      }
++      result = nir_bcsel(b, is_zero, nir_imm_int(b, 0),
++                         nir_bcsel(b, is_denormal, denormal, normal));
++   }
++
++   nir_def_replace(&alu->def, result);
++   return true;
++}
++
++bool
++msl_nir_lower_fp32_frexp(nir_shader *nir, bool preserve)
++{
++   return nir_shader_alu_pass(nir, lower_frexp, nir_metadata_control_flow,
++                              &preserve);
++}
++
++/* ldexp of a float32 with one rounding.  The common lowering multiplies by
++ * two powers of two, which rounds twice when the product is denormal and
++ * flushes a power of two under 2^-126 that an exponent below -253 needs.  The
++ * operand is normalised, its exponent moved, and the result rounded to nearest
++ * even into the normal, denormal, zero or infinite range.  A flush shader
++ * reads a denormal operand as zero and returns zero for a denormal result. */
++static bool
++lower_ldexp(nir_builder *b, nir_alu_instr *alu, void *data)
++{
++   const bool flush = *(const bool *)data;
++
++   if (alu->op != nir_op_ldexp || alu->def.bit_size != 32 ||
++       alu->def.num_components != 1)
++      return false;
++
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
++   nir_def *exponent = nir_ssa_for_alu_src(b, alu, 1);
++
++   nir_def *sign = nir_iand(b, x, imm_u(b, 0x80000000u));
++   nir_def *field = nir_ushr_imm(b, nir_iand(b, x, imm_u(b, 0x7fffffffu)), 23);
++   nir_def *is_normal = nir_ine_imm(b, field, 0);
++   nir_def *significand =
++      nir_ior(b, nir_iand(b, x, imm_u(b, 0x007fffffu)),
++              nir_bcsel(b, is_normal, imm_u(b, 0x00800000u), imm_u(b, 0)));
++   nir_def *special_result = x;
++   if (flush) {
++      significand = nir_bcsel(b, is_normal, significand, imm_u(b, 0));
++      special_result = nir_bcsel(b, is_normal, x, sign);
++   }
++
++   /* Zero, infinity and NaN come back as they are. */
++   nir_def *is_special =
++      nir_ior(b, nir_ieq_imm(b, significand, 0), nir_ieq_imm(b, field, 255));
++
++   /* The value is lead * 2^e with the leading bit of lead at bit 23. */
++   nir_def *shift = nir_iadd_imm(b, nir_uclz(b, significand), -8);
++   nir_def *lead = nir_ishl(b, significand, shift);
++   nir_def *e = nir_isub(
++      b,
++      nir_iadd_imm(b, nir_bcsel(b, is_normal, field, nir_imm_int(b, 1)), -150),
++      shift);
++   e = nir_iadd(b, e,
++                nir_imin(b, nir_imax(b, exponent, nir_imm_int(b, -400)),
++                         nir_imm_int(b, 400)));
++   /* The biased exponent of a normal result. */
++   nir_def *biased = nir_iadd_imm(b, e, 150);
++
++   nir_def *normal = nir_ior(b, sign,
++                             nir_ior(b, nir_ishl_imm(b, biased, 23),
++                                     nir_iand(b, lead, imm_u(b, 0x007fffffu))));
++   nir_def *overflow = nir_ior(b, sign, imm_u(b, 0x7f800000u));
++
++   /* Below the normal range the significand shifts right into units of
++    * 2^-149 and rounds to nearest even. */
++   nir_def *right =
++      nir_imin(b, nir_imax(b, nir_isub_imm(b, 1, biased), nir_imm_int(b, 1)),
++               nir_imm_int(b, 31));
++   nir_def *kept = nir_ushr(b, lead, right);
++   nir_def *rest = nir_isub(b, lead, nir_ishl(b, kept, right));
++   nir_def *half = nir_ishl(b, nir_imm_int(b, 1), nir_iadd_imm(b, right, -1));
++   nir_def *up = nir_ior(b, nir_ult(b, half, rest),
++                         nir_iand(b, nir_ieq(b, rest, half),
++                                  nir_ine_imm(b, nir_iand_imm(b, kept, 1), 0)));
++   nir_def *denormal = nir_ior(b, sign, nir_iadd(b, kept, nir_b2i32(b, up)));
++   if (flush)
++      denormal = sign;
++
++   nir_def *result = nir_bcsel(
++      b, is_special, special_result,
++      nir_bcsel(b, nir_ige_imm(b, biased, 255), overflow,
++                nir_bcsel(b, nir_ige_imm(b, biased, 1), normal, denormal)));
++
++   nir_def_replace(&alu->def, result);
++   return true;
++}
++
++bool
++msl_nir_lower_fp32_ldexp(nir_shader *nir, bool flush)
++{
++   return nir_shader_alu_pass(nir, lower_ldexp, nir_metadata_control_flow,
++                              &flush);
++}
++
++/* A derivative is the difference of two lanes of a quad.  The hardware
++ * flushes the operands and the result, so a shader that preserves denormals
++ * takes the difference of the quad's two values itself, which the exact
++ * subtraction rounds once.  The hardware's derivatives are the fine ones, so
++ * the coarse forms are the same. */
++static bool
++lower_derivative(nir_builder *b, nir_intrinsic_instr *intrin, UNUSED void *data)
++{
++   bool vertical;
++
++   switch (intrin->intrinsic) {
++   case nir_intrinsic_ddx:
++   case nir_intrinsic_ddx_coarse:
++   case nir_intrinsic_ddx_fine:
++      vertical = false;
++      break;
++   case nir_intrinsic_ddy:
++   case nir_intrinsic_ddy_coarse:
++   case nir_intrinsic_ddy_fine:
++      vertical = true;
++      break;
++   default:
++      return false;
++   }
++
++   if (intrin->def.bit_size != 32)
++      return false;
++
++   b->cursor = nir_before_instr(&intrin->instr);
++   BITSET_SET(b->shader->info.system_values_read,
++              SYSTEM_VALUE_SUBGROUP_INVOCATION);
++   nir_def *lane = nir_load_subgroup_invocation(b);
++   nir_def *second = nir_ine_imm(b, nir_iand_imm(b, lane, vertical ? 2 : 1), 0);
++
++   nir_def *components[NIR_MAX_VEC_COMPONENTS];
++   for (unsigned i = 0; i < intrin->def.num_components; i++) {
++      nir_def *value = nir_channel(b, intrin->src[0].ssa, i);
++      nir_def *other = vertical ? nir_quad_swap_vertical(b, value)
++                                : nir_quad_swap_horizontal(b, value);
++      components[i] = nir_fsub(b, nir_bcsel(b, second, value, other),
++                               nir_bcsel(b, second, other, value));
++   }
++
++   nir_def_replace(&intrin->def,
++                   nir_vec(b, components, intrin->def.num_components));
++   return true;
++}
++
++bool
++msl_nir_lower_fp32_derivatives(nir_shader *nir)
++{
++   return nir_shader_intrinsics_pass(nir, lower_derivative,
++                                     nir_metadata_control_flow, NULL);
++}
+diff --git a/src/kosmickrisp/compiler/msl_nir_lower_subgroups.c b/src/kosmickrisp/compiler/msl_nir_lower_subgroups.c
+index 01bfbe41a9bda83c48a2e3d8f66a309a5766522b..61e556d2cc4185836f5bbf4e579de4696b3c6ab4 100644
+--- a/src/kosmickrisp/compiler/msl_nir_lower_subgroups.c
++++ b/src/kosmickrisp/compiler/msl_nir_lower_subgroups.c
+@@ -162,11 +162,44 @@ lower_single_invocation(nir_builder *b, nir_intrinsic_instr *intrin,
+    return true;
+ }
+ 
++/* A group reduction or scan that has a single invocation to combine returns
++ * the operand it was given, so a shader that flushes float32 denormals gets
++ * the operand flushed first. */
++static bool
++flush_group_operand(nir_builder *b, nir_intrinsic_instr *intrin,
++                    UNUSED void *data)
++{
++   if (intrin->intrinsic != nir_intrinsic_reduce &&
++       intrin->intrinsic != nir_intrinsic_inclusive_scan &&
++       intrin->intrinsic != nir_intrinsic_exclusive_scan)
++      return false;
++
++   switch (nir_intrinsic_reduction_op(intrin)) {
++   case nir_op_fadd:
++   case nir_op_fmul:
++   case nir_op_fmin:
++   case nir_op_fmax:
++      break;
++   default:
++      return false;
++   }
++   if (intrin->src[0].ssa->bit_size != 32)
++      return false;
++
++   b->cursor = nir_before_instr(&intrin->instr);
++   nir_src_rewrite(&intrin->src[0], nir_fcanonicalize(b, intrin->src[0].ssa));
++   return true;
++}
++
+ void
+ msl_nir_lower_subgroups(nir_shader *nir)
+ {
+    const bool simd_group = msl_stage_has_simd_group(nir->info.stage);
+ 
++   if (msl_fp32_denorm_mode(nir) == MSL_FP32_DENORM_FLUSH)
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, flush_group_operand,
++               nir_metadata_control_flow, NULL);
++
+    /* Lower the group operations first so that the ones nir_lower_subgroups
+     * expands into shuffles and ballots never appear, then lower again to
+     * retire the subgroup size and invocation reads that its own lowering of
+diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
+index eae6f1541cae2dd297b99044654e346c49f2f1c7..c19a382ba173023973ed49d08098985d6d5633db 100644
+--- a/src/kosmickrisp/compiler/msl_private.h
++++ b/src/kosmickrisp/compiler/msl_private.h
+@@ -18,12 +18,24 @@ struct io_slot_info {
+    bool uses_interpolant;
+ };
+ 
++/* How a shader asks for float32 denormals to be treated: the hardware's own
++ * behaviour, flushed to zero or preserved. */
++enum msl_fp32_denorm_mode {
++   MSL_FP32_DENORM_DEFAULT,
++   MSL_FP32_DENORM_FLUSH,
++   MSL_FP32_DENORM_PRESERVE,
++};
++
+ struct nir_to_msl_ctx {
+    FILE *output;
+    struct hash_table *types;
+    nir_shader *shader;
+    struct _mesa_string_buffer *text;
+    uint64_t disabled_workarounds;
++   enum msl_fp32_denorm_mode fp32_denorm;
++   /* Wrap the float32 operands of the ALU instruction being emitted in
++    * kk_ftz32. */
++   bool ftz_operands;
+    bool uses_per_draw_data;
+    /* KK_WORKAROUND_20 */
+    bool image_atomics_unordered;
+@@ -95,4 +107,74 @@ bool msl_def_is_texture(struct nir_to_msl_ctx *ctx, nir_def *def);
+ 
+ void msl_nir_lower_subgroups(nir_shader *nir);
+ 
++/* Lowering of the float32 operations whose common lowering is wrong for a
++ * shader that declares a denormal mode, in msl_nir_lower_fp32_denorm.c. */
++bool msl_nir_lower_fp32_frexp(nir_shader *nir, bool preserve);
++bool msl_nir_lower_fp32_ldexp(nir_shader *nir, bool flush);
++bool msl_nir_lower_fp32_derivatives(nir_shader *nir);
++
+ bool msl_nir_lower_algebraic_late(nir_shader *shader);
++
++/* Float32 denormal control, in msl_fp32_denorm.c.  The helper sources are the
++ * MSL in msl_fp32_denorm.msl; the order of this enum is the order they are
++ * emitted in, so a chunk comes after the chunks it needs. */
++enum msl_fp32_helper {
++   MSL_FP32_HELPER_FTZ,
++   MSL_FP32_HELPER_COMMON,
++   MSL_FP32_HELPER_ROUND,
++   MSL_FP32_HELPER_ADD,
++   MSL_FP32_HELPER_MUL,
++   MSL_FP32_HELPER_FMA,
++   MSL_FP32_HELPER_DIV,
++   MSL_FP32_HELPER_SQRT,
++   MSL_FP32_HELPER_RSQ,
++   MSL_FP32_HELPER_CMP,
++   MSL_FP32_HELPER_MINMAX,
++   MSL_FP32_HELPER_ROUNDING,
++   MSL_FP32_HELPER_FRACT,
++   MSL_FP32_HELPER_EXP2,
++   MSL_FP32_HELPER_LOG2,
++   MSL_FP32_HELPER_POW,
++   MSL_FP32_HELPER_LRP,
++   MSL_FP32_HELPER_ATOMIC,
++   MSL_FP32_HELPER_COUNT,
++};
++
++#define MSL_FP32_HELPER_BIT(helper) (UINT32_C(1) << (helper))
++
++struct msl_fp32_helper_source {
++   /* The helpers whose functions this one calls. */
++   uint32_t deps;
++   const char *text;
++};
++
++extern const struct msl_fp32_helper_source
++   msl_fp32_helper_sources[MSL_FP32_HELPER_COUNT];
++
++/* Which operands and results of an ALU instruction a flush-to-zero shader
++ * passes through kk_ftz32. */
++enum msl_fp32_flush {
++   MSL_FP32_FLUSH_NONE,
++   MSL_FP32_FLUSH_RESULT,
++   MSL_FP32_FLUSH_OPERANDS,
++   MSL_FP32_FLUSH_OPERANDS_AND_RESULT,
++};
++
++enum msl_fp32_denorm_mode msl_fp32_denorm_mode(const nir_shader *shader);
++
++/* The function that computes a float32 ALU instruction of a denormal
++ * preserving shader, or NULL where the hardware is already correct.  Sets the
++ * helpers the function needs. */
++const char *msl_fp32_preserve_function(const nir_alu_instr *alu,
++                                       uint32_t *helpers);
++
++enum msl_fp32_flush msl_fp32_flush_action(const nir_alu_instr *alu);
++
++/* A float32 atomic add, which the hardware does with flushing. */
++bool msl_fp32_is_atomic_fadd(const nir_intrinsic_instr *intrin);
++
++/* The helpers the shader's instructions call in its denormal mode. */
++uint32_t msl_fp32_denorm_helpers(const nir_shader *shader,
++                                 enum msl_fp32_denorm_mode mode);
++
++void msl_emit_fp32_denorm_helpers(struct nir_to_msl_ctx *ctx, uint32_t helpers);
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index b925874688d36bc353b8f955ce53963792380884..0f3f02858b3761cad3117561afe4f158e9ce9f83 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -538,6 +538,9 @@ static void
+ alu_src_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr, int srcn)
+ {
+    nir_alu_src *src = &instr->src[srcn];
++   const bool flush = ctx->ftz_operands && nir_src_bit_size(src->src) == 32;
++   if (flush)
++      P(ctx, "kk_ftz32(");
+    src_to_msl(ctx, &src->src);
+    if (!nir_alu_has_trivial_src(instr, srcn) &&
+        src->src.ssa->num_components > 1) {
+@@ -551,6 +554,8 @@ alu_src_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr, int srcn)
+          P(ctx, "%c", "xyzw"[src->swizzle[i]]);
+       }
+    }
++   if (flush)
++      P(ctx, ")");
+ }
+ 
+ static void
+@@ -633,7 +638,7 @@ alu_fcmp_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr,
+ }
+ 
+ static void
+-alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
++alu_to_msl_hardware(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+ {
+    switch (instr->op) {
+    case nir_op_isign:
+@@ -977,6 +982,7 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+       alu_src_to_msl(ctx, instr, 0);
+       break;
+    case nir_op_mov:
++   case nir_op_fcanonicalize:
+       alu_src_to_msl(ctx, instr, 0);
+       break;
+    case nir_op_b2f32:
+@@ -1001,6 +1007,38 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+ 
+ #undef ALU_BINOP
+ 
++/* A shader that declares a float32 denormal mode gets the instructions that
++ * differ from the hardware's behaviour from msl_fp32_denorm.msl, or their
++ * operands and results flushed. */
++static void
++alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
++{
++   if (ctx->fp32_denorm == MSL_FP32_DENORM_PRESERVE) {
++      uint32_t helpers;
++      const char *function = msl_fp32_preserve_function(instr, &helpers);
++      if (function) {
++         alu_funclike(ctx, instr, function);
++         return;
++      }
++   } else if (ctx->fp32_denorm == MSL_FP32_DENORM_FLUSH) {
++      const enum msl_fp32_flush flush = msl_fp32_flush_action(instr);
++      if (flush != MSL_FP32_FLUSH_NONE) {
++         const bool result = flush == MSL_FP32_FLUSH_RESULT ||
++                             flush == MSL_FP32_FLUSH_OPERANDS_AND_RESULT;
++         ctx->ftz_operands = flush != MSL_FP32_FLUSH_RESULT;
++         if (result)
++            P(ctx, "kk_ftz32(");
++         alu_to_msl_hardware(ctx, instr);
++         if (result)
++            P(ctx, ")");
++         ctx->ftz_operands = false;
++         return;
++      }
++   }
++
++   alu_to_msl_hardware(ctx, instr);
++}
++
+ static const char *
+ texture_dim(enum glsl_sampler_dim dim)
+ {
+@@ -1466,8 +1504,20 @@ atomic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr,
+    const char *atomic_op = atomic_op_to_msl(nir_intrinsic_atomic_op(instr));
+    const char *mem_order = "memory_order_relaxed";
+ 
+-   P(ctx, "%s_explicit((%s atomic_%s*)", atomic_op, scope,
+-     msl_type_for_def(ctx->types, &instr->def));
++   /* The hardware adds with flushing and returns the old value as it is. */
++   const bool fadd = msl_fp32_is_atomic_fadd(instr);
++   const bool preserve =
++      fadd && ctx->fp32_denorm == MSL_FP32_DENORM_PRESERVE;
++   const bool flush = fadd && ctx->fp32_denorm == MSL_FP32_DENORM_FLUSH;
++
++   if (preserve) {
++      P(ctx, "kk_atomic_fadd32((%s atomic_uint*)", scope);
++   } else {
++      if (flush)
++         P(ctx, "kk_ftz32(");
++      P(ctx, "%s_explicit((%s atomic_%s*)", atomic_op, scope,
++        msl_type_for_def(ctx->types, &instr->def));
++   }
+    if (shared)
+       P(ctx, "&shared_data[%u + ", nir_intrinsic_base(instr));
+    src_to_msl(ctx, &instr->src[0]);
+@@ -1475,8 +1525,9 @@ atomic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr,
+       P(ctx, "]");
+    P(ctx, ", ");
+    src_to_msl(ctx, &instr->src[1]);
+-   P(ctx, ", %s", mem_order);
+-   P(ctx, ");\n");
++   if (!preserve)
++      P(ctx, ", %s", mem_order);
++   P(ctx, flush ? "));\n" : ");\n");
+ }
+ 
+ static void
+@@ -2409,6 +2460,22 @@ nir_tex_get_src(struct nir_tex_instr *tex, nir_tex_src_type type)
+    return &tex->src[idx].src;
+ }
+ 
++/* The hardware compares the reference value of a shadow lookup as it is, a
++ * denormal included, and a shader that flushes float32 denormals compares
++ * zero.  The flush is made here and not in NIR, where an fcanonicalize that
++ * only a float source uses is removed. */
++static void
++tex_comparator_to_msl(struct nir_to_msl_ctx *ctx, nir_src *comparator)
++{
++   const bool flush = ctx->fp32_denorm == MSL_FP32_DENORM_FLUSH &&
++                      comparator->ssa->bit_size == 32;
++   if (flush)
++      P(ctx, "kk_ftz32(");
++   src_to_msl(ctx, comparator);
++   if (flush)
++      P(ctx, ")");
++}
++
+ static void
+ tex_coord_swizzle(struct nir_to_msl_ctx *ctx, nir_tex_instr *tex)
+ {
+@@ -2449,7 +2516,7 @@ tex_to_msl(struct nir_to_msl_ctx *ctx, nir_tex_instr *tex)
+       tex_coord_swizzle(ctx, tex);
+       if (comparator) {
+          P(ctx, ", ");
+-         src_to_msl(ctx, comparator);
++         tex_comparator_to_msl(ctx, comparator);
+       }
+       if (bias) {
+          P(ctx, ", bias(");
+@@ -2558,7 +2625,7 @@ tex_to_msl(struct nir_to_msl_ctx *ctx, nir_tex_instr *tex)
+       tex_coord_swizzle(ctx, tex);
+       if (comparator) {
+          P(ctx, ", ");
+-         src_to_msl(ctx, comparator);
++         tex_comparator_to_msl(ctx, comparator);
+       }
+ 
+       /* SPIR-V does not allow offsets for cube samplers (neither does MSL).
+@@ -2856,6 +2923,11 @@ msl_preprocess_nir(struct nir_shader *nir)
+    NIR_PASS(_, nir, nir_split_per_member_structs);
+    NIR_PASS(_, nir, nir_lower_continue_constructs);
+ 
++   /* A shader that declares a float32 denormal mode gets its own frexp. */
++   const enum msl_fp32_denorm_mode fp32_denorm = msl_fp32_denorm_mode(nir);
++   if (fp32_denorm != MSL_FP32_DENORM_DEFAULT)
++      NIR_PASS(_, nir, msl_nir_lower_fp32_frexp,
++               fp32_denorm == MSL_FP32_DENORM_PRESERVE);
+    NIR_PASS(_, nir, nir_lower_frexp);
+ 
+    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+@@ -2898,6 +2970,13 @@ msl_preprocess_nir(struct nir_shader *nir)
+             nir_var_function_temp | nir_var_shader_in | nir_var_shader_out);
+    NIR_PASS(_, nir, nir_lower_alu_to_scalar, kk_scalarize_filter, NULL);
+ 
++   if (fp32_denorm == MSL_FP32_DENORM_PRESERVE) {
++      NIR_PASS(_, nir, msl_nir_lower_fp32_ldexp, false);
++      NIR_PASS(_, nir, msl_nir_lower_fp32_derivatives);
++   } else if (fp32_denorm == MSL_FP32_DENORM_FLUSH) {
++      NIR_PASS(_, nir, msl_nir_lower_fp32_ldexp, true);
++   }
++
+    NIR_PASS(_, nir, nir_opt_large_constants, glsl_get_natural_size_align_bytes,
+             32);
+ 
+@@ -3146,8 +3225,13 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+    const uint32_t alias_types_at = ctx.text->length;
+    ctx.alias_types = _mesa_set_create(options->mem_ctx, _mesa_hash_string,
+                                       _mesa_key_string_equal);
+-   if (msl_shader_has_fp32_ffma(shader))
++   ctx.fp32_denorm = msl_fp32_denorm_mode(shader);
++   if (ctx.fp32_denorm != MSL_FP32_DENORM_PRESERVE &&
++       msl_shader_has_fp32_ffma(shader))
+       emit_fp32_fma_helpers(&ctx);
++   if (ctx.fp32_denorm != MSL_FP32_DENORM_DEFAULT)
++      msl_emit_fp32_denorm_helpers(
++         &ctx, msl_fp32_denorm_helpers(shader, ctx.fp32_denorm));
+    /* KK_WORKAROUND_23 */
+    if (msl_shader_has_atomic_coherent_access(&ctx))
+       emit_coherent_access_helpers(&ctx);
+diff --git a/src/kosmickrisp/compiler/tests/test_fp32_denorms.m b/src/kosmickrisp/compiler/tests/test_fp32_denorms.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..7980ff54bdd7349b36b574469ccff18efd556742
+--- /dev/null
++++ b/src/kosmickrisp/compiler/tests/test_fp32_denorms.m
+@@ -0,0 +1,1760 @@
++/* SPDX-License-Identifier: MIT */
++
++/* Float32 denormal controls, end to end: a NIR kernel that declares a mode is
++ * translated to MSL, compiled by Metal with the driver's math options, run on
++ * this machine's GPU, and its results compared bit for bit with a reference.
++ *
++ * Preserve: every operation returns the correctly rounded IEEE result in
++ * round-to-nearest-even, subnormal inputs and results included, with signed
++ * zero, NaN and infinity kept.  Flush: no result is subnormal, and the
++ * operations whose hardware behaviour is a flushed input and result match
++ * that model; the one place the hardware differs, a result that rounds up to
++ * the smallest normal number and comes back as zero, is accepted.
++ *
++ * A shader that declares neither mode is translated as before: its text has
++ * none of the helpers, and equals the text of one whose mode bits concern
++ * other widths and rounding.
++ */
++
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++
++#include "compiler/glsl_types.h"
++#include "compiler/nir/nir.h"
++#include "compiler/nir/nir_builder.h"
++#include "kosmickrisp/compiler/nir_to_msl.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#define CHECK(condition)                                                       \
++   do {                                                                        \
++      if (!(condition)) {                                                      \
++         fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__,      \
++                 #condition);                                                  \
++         abort();                                                              \
++      }                                                                        \
++   } while (0)
++
++typedef uint32_t u32;
++
++#define COUNT 98304u
++
++/* One invocation's operands: x is a, b, c, d and y is e, f, g, h, so the dot
++ * products read vectors from memory, as they do in a shader. */
++struct record {
++   u32 x[4];
++   u32 y[4];
++};
++
++struct buffers {
++   struct record in[COUNT];
++   u32 result[COUNT];
++   u32 scratch[COUNT];
++};
++
++static inline float
++as_float(u32 bits)
++{
++   float f;
++   memcpy(&f, &bits, 4);
++   return f;
++}
++
++static inline u32
++as_bits(float f)
++{
++   u32 bits;
++   memcpy(&bits, &f, 4);
++   return bits;
++}
++
++static inline bool
++is_nan(u32 bits)
++{
++   return (bits & 0x7fffffffu) > 0x7f800000u;
++}
++
++static inline u32
++ftz(u32 bits)
++{
++   return (bits & 0x7f800000u) ? bits : (bits & 0x80000000u);
++}
++
++static inline bool
++is_subnormal(u32 bits)
++{
++   return (bits & 0x7f800000u) == 0 && (bits & 0x007fffffu) != 0;
++}
++
++/* ---- Reference results --------------------------------------------------
++ * Volatile temporaries keep the compiler from fusing or folding. */
++
++typedef u32 (*reference_fn)(const struct record *r);
++
++#define REF_A(name, expression)                                                \
++   static u32 name(const struct record *r)                                     \
++   {                                                                           \
++      volatile float x = as_float(r->x[0]);                                    \
++      volatile float result = (expression);                                    \
++      return as_bits(result);                                                  \
++   }
++
++#define REF_AB(name, expression)                                               \
++   static u32 name(const struct record *r)                                     \
++   {                                                                           \
++      volatile float x = as_float(r->x[0]), y = as_float(r->x[1]);             \
++      volatile float result = (expression);                                    \
++      return as_bits(result);                                                  \
++   }
++
++REF_AB(ref_fadd, x + y)
++REF_AB(ref_fsub, x - y)
++REF_AB(ref_fmul, x *y)
++REF_AB(ref_fdiv, x / y)
++REF_A(ref_fsqrt, sqrtf(x))
++REF_A(ref_frcp, 1.0f / x)
++REF_A(ref_frsq, 1.0f / sqrtf(x))
++REF_A(ref_ffloor, floorf(x))
++REF_A(ref_fceil, ceilf(x))
++REF_A(ref_ftrunc, truncf(x))
++REF_A(ref_fround_even, rintf(x))
++REF_A(ref_fneg, -x)
++REF_A(ref_fabs, fabsf(x))
++REF_A(ref_fcanonicalize, x)
++REF_A(ref_ffract, x - floorf(x))
++
++static u32
++ref_ffma(const struct record *r)
++{
++   volatile float result =
++      fmaf(as_float(r->x[0]), as_float(r->x[1]), as_float(r->x[2]));
++   return as_bits(result);
++}
++
++static u32
++ref_fsat(const struct record *r)
++{
++   const float x = as_float(r->x[0]);
++   return x <= 0.0f ? 0u : x >= 1.0f ? as_bits(1.0f) : r->x[0];
++}
++
++static u32
++ref_fsign(const struct record *r)
++{
++   const float x = as_float(r->x[0]);
++   return x > 0.0f ? as_bits(1.0f) : x < 0.0f ? as_bits(-1.0f) : 0u;
++}
++
++static u32
++ref_fmin(const struct record *r)
++{
++   const u32 a = r->x[0], b = r->x[1];
++   if (is_nan(a))
++      return b;
++   if (is_nan(b))
++      return a;
++   if (as_float(a) == as_float(b))
++      return a | b;
++   return as_float(a) < as_float(b) ? a : b;
++}
++
++static u32
++ref_fmax(const struct record *r)
++{
++   const u32 a = r->x[0], b = r->x[1];
++   if (is_nan(a))
++      return b;
++   if (is_nan(b))
++      return a;
++   if (as_float(a) == as_float(b))
++      return a & b;
++   return as_float(a) > as_float(b) ? a : b;
++}
++
++#define REF_COMPARE(name, op)                                                  \
++   static u32 name(const struct record *r)                                     \
++   {                                                                           \
++      return as_float(r->x[0]) op as_float(r->x[1]) ? 1u : 0u;                 \
++   }
++
++REF_COMPARE(ref_feq, ==)
++REF_COMPARE(ref_fneu, !=)
++REF_COMPARE(ref_flt, <)
++REF_COMPARE(ref_fge, >=)
++
++/* A dot product is the sum of its rounded products, added from the last
++ * component to the first: NIR lowers it so before translation. */
++static u32
++dot(const struct record *r, unsigned components)
++{
++   volatile float sum =
++      as_float(r->x[components - 1]) * as_float(r->y[components - 1]);
++   for (int i = (int)components - 2; i >= 0; i--) {
++      volatile float product = as_float(r->x[i]) * as_float(r->y[i]);
++      sum = product + sum;
++   }
++   return as_bits(sum);
++}
++
++static u32
++ref_fdot2(const struct record *r)
++{
++   return dot(r, 2);
++}
++
++static u32
++ref_fdot3(const struct record *r)
++{
++   return dot(r, 3);
++}
++
++static u32
++ref_fdot4(const struct record *r)
++{
++   return dot(r, 4);
++}
++
++static u32
++ref_flrp(const struct record *r)
++{
++   volatile float d = as_float(r->x[1]) - as_float(r->x[0]);
++   volatile float m = d * as_float(r->x[2]);
++   volatile float result = as_float(r->x[0]) + m;
++   return as_bits(result);
++}
++
++
++/* The operations of the library that are not arithmetic.  ldexp rounds once,
++ * to nearest even, and a double holds the exact value. */
++static u32
++ref_ldexp(const struct record *r)
++{
++   return as_bits((float)ldexp((double)as_float(r->x[0]), (int)r->x[1]));
++}
++
++static u32
++ref_ldexp_flush(const struct record *r)
++{
++   struct record flushed = *r;
++   flushed.x[0] = ftz(flushed.x[0]);
++   return ref_ldexp(&flushed);
++}
++
++static u32
++ref_frexp_sig(const struct record *r)
++{
++   int exponent;
++   return as_bits((float)frexp((double)as_float(r->x[0]), &exponent));
++}
++
++static u32
++ref_frexp_exp(const struct record *r)
++{
++   int exponent;
++   (void)frexp((double)as_float(r->x[0]), &exponent);
++   return (u32)exponent;
++}
++
++/* FaceForward(N = x[0], I = x[1], NRef = x[2]): N where the dot product of
++ * NRef and I is negative, and -N otherwise. */
++static u32
++ref_faceforward(const struct record *r)
++{
++   volatile float dot = as_float(r->x[2]) * as_float(r->x[1]);
++   return dot < 0.0f ? r->x[0] : r->x[0] ^ 0x80000000u;
++}
++
++/* A flush shader's product is zero below the smallest normal number, whatever
++ * it would round to. */
++static u32
++ref_faceforward_flush(const struct record *r)
++{
++   const double dot =
++      (double)as_float(ftz(r->x[2])) * (double)as_float(ftz(r->x[1]));
++   return dot < 0.0 && fabs(dot) >= 0x1p-126 ? r->x[0] : r->x[0] ^ 0x80000000u;
++}
++
++/* An atomic add returns the value it replaced, and a group operation of one
++ * invocation its operand. */
++static u32
++ref_operand(const struct record *r)
++{
++   return r->x[0];
++}
++
++/* The invocations of the single-lane kernels that run the operation, one in
++ * each subgroup of 32 and a different one in each. */
++static bool
++single_lane_applies(u32 index, const struct record *r)
++{
++   (void)r;
++   return (index & 31) == (((index >> 5) * 7) & 31);
++}
++
++/* sin of a denormal is the denormal; the other operands are the library's. */
++static bool
++tiny_applies(u32 index, const struct record *r)
++{
++   (void)index;
++   return (r->x[0] & 0x7f800000u) == 0;
++}
++
++static u32
++ref_fsin_tiny(const struct record *r)
++{
++   return r->x[0];
++}
++
++/* ---- The operations -------------------------------------------------- */
++
++/* The operands a kernel loads: scalars a, b, c, and the vectors x and y of
++ * four components. */
++struct operands {
++   nir_def *a, *b, *c, *x, *y;
++   /* The second operand read as a signed integer. */
++   nir_def *exponent;
++   /* The address of this invocation's word of scratch memory, and the index
++    * of the invocation. */
++   nir_def *slot, *index;
++};
++
++typedef nir_def *(*build_fn)(nir_builder *b, const struct operands *in);
++
++enum compare {
++   EXACT,     /* every bit; any NaN stands for any NaN */
++   ZERO_SIGN, /* as EXACT, but the sign of a zero does not matter */
++   EXP2,
++   LOG2,
++   POW, /* within a few ulp of the exact value */
++};
++
++/* What a flush shader is checked against: the model of a flushed input and a
++ * flushed result, to within some ulps, or only that no result is subnormal. */
++enum flush_check { FLUSH_MODEL, FLUSH_NO_SUBNORMAL };
++
++struct op {
++   const char *name;
++   build_fn build;
++   reference_fn reference;
++   enum compare compare;
++   enum flush_check flush;
++   unsigned flush_ulps;
++   bool bool_result;
++   bool skip_nan; /* the operation is not defined on NaN */
++   bool flush_only;
++   bool skip_inf; /* the hardware's result for an infinity is its own */
++   bool skip_nonfinite;
++   /* The reference of a flush shader, given the operands as they are, where
++    * flushing them first would not be the model. */
++   reference_fn flush_reference;
++   /* Which invocations the result is checked for, where the kernel has the
++    * others compute something else. */
++   bool (*applies)(u32 index, const struct record *r);
++   /* An invocation of the kernel runs in a workgroup with shared memory. */
++   bool shared;
++   /* The result depends on the other invocations of a quad; given every
++    * record, which the invocation reads. */
++   u32 (*quad_reference)(const struct record *in, u32 index);
++   /* There is no flush variant: the stage needed does not run as compute. */
++   bool preserve_only;
++   /* The kernel is translated and its text checked, and not run. */
++   bool text_only;
++   /* The operation returns an operand as it is, a denormal included. */
++   bool bit_preserving;
++};
++
++#define BUILD1(fn)                                                             \
++   static nir_def *build_##fn(nir_builder *b, const struct operands *in)       \
++   {                                                                           \
++      return nir_##fn(b, in->a);                                               \
++   }
++#define BUILD2(fn)                                                             \
++   static nir_def *build_##fn(nir_builder *b, const struct operands *in)       \
++   {                                                                           \
++      return nir_##fn(b, in->a, in->b);                                        \
++   }
++#define BUILD3(fn)                                                             \
++   static nir_def *build_##fn(nir_builder *b, const struct operands *in)       \
++   {                                                                           \
++      return nir_##fn(b, in->a, in->b, in->c);                                 \
++   }
++#define BUILD_COMPARE(fn)                                                      \
++   static nir_def *build_##fn(nir_builder *b, const struct operands *in)       \
++   {                                                                           \
++      return nir_b2i32(b, nir_##fn(b, in->a, in->b));                          \
++   }
++
++BUILD2(fadd)
++BUILD2(fsub)
++BUILD2(fmul)
++BUILD2(fdiv)
++BUILD2(fmin)
++BUILD2(fmax)
++BUILD2(fpow)
++BUILD3(ffma)
++BUILD3(flrp)
++BUILD1(fsqrt)
++BUILD1(frcp)
++BUILD1(frsq)
++BUILD1(ffloor)
++BUILD1(fceil)
++BUILD1(ftrunc)
++BUILD1(fround_even)
++BUILD1(ffract)
++BUILD1(fsat)
++BUILD1(fsign)
++BUILD1(fneg)
++BUILD1(fabs)
++BUILD1(fcanonicalize)
++BUILD1(fexp2)
++BUILD1(flog2)
++BUILD1(fsin)
++BUILD_COMPARE(feq)
++BUILD_COMPARE(fneu)
++BUILD_COMPARE(flt)
++BUILD_COMPARE(fge)
++
++static nir_def *
++build_fdot2(nir_builder *b, const struct operands *in)
++{
++   return nir_fdot2(b, nir_trim_vector(b, in->x, 2),
++                    nir_trim_vector(b, in->y, 2));
++}
++
++static nir_def *
++build_fdot3(nir_builder *b, const struct operands *in)
++{
++   return nir_fdot3(b, nir_trim_vector(b, in->x, 3),
++                    nir_trim_vector(b, in->y, 3));
++}
++
++static nir_def *
++build_fdot4(nir_builder *b, const struct operands *in)
++{
++   return nir_fdot4(b, in->x, in->y);
++}
++
++
++static nir_def *
++build_ldexp(nir_builder *b, const struct operands *in)
++{
++   return nir_ldexp(b, in->a, in->exponent);
++}
++
++static nir_def *
++build_frexp_sig(nir_builder *b, const struct operands *in)
++{
++   return nir_frexp_sig(b, in->a);
++}
++
++static nir_def *
++build_frexp_exp(nir_builder *b, const struct operands *in)
++{
++   return nir_frexp_exp(b, in->a);
++}
++
++/* A shadow lookup with the reference value in->a, whose text is looked at. */
++static nir_def *
++build_shadow_lookup(nir_builder *b, const struct operands *in)
++{
++   nir_tex_instr *tex = nir_tex_instr_create(b->shader, 4);
++   tex->op = nir_texop_tex;
++   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
++   tex->coord_components = 2;
++   tex->is_shadow = true;
++   tex->is_new_style_shadow = true;
++   tex->dest_type = nir_type_float32;
++   tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord,
++                                     nir_imm_vec2(b, 0.5f, 0.5f));
++   tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_comparator, in->a);
++   tex->src[2] = nir_tex_src_for_ssa(
++      nir_tex_src_texture_handle,
++      nir_load_depth_texture_kk(b, 1, 32, nir_imm_int(b, 0),
++                                .image_dim = GLSL_SAMPLER_DIM_2D,
++                                .image_array = false));
++   tex->src[3] = nir_tex_src_for_ssa(
++      nir_tex_src_sampler_handle,
++      nir_load_sampler_handle_kk(b, nir_iand_imm(b, in->exponent, 3)));
++   nir_def_init(&tex->instr, &tex->def, 1, 32);
++   nir_builder_instr_insert(b, &tex->instr);
++   return &tex->def;
++}
++
++/* Derivatives, on the quad of four consecutive invocations. */
++static nir_def *
++build_ddx_fine(nir_builder *b, const struct operands *in)
++{
++   return nir_ddx_fine(b, in->a);
++}
++
++static nir_def *
++build_ddy_fine(nir_builder *b, const struct operands *in)
++{
++   return nir_ddy_fine(b, in->a);
++}
++
++static nir_def *
++build_ddx(nir_builder *b, const struct operands *in)
++{
++   return nir_ddx(b, in->a);
++}
++
++static nir_def *
++build_ddy_coarse(nir_builder *b, const struct operands *in)
++{
++   return nir_ddy_coarse(b, in->a);
++}
++
++static u32
++quad_difference(const struct record *in, u32 first, u32 second)
++{
++   volatile float a = as_float(in[first].x[0]), b = as_float(in[second].x[0]);
++   volatile float d = b - a;
++   return as_bits(d);
++}
++
++static u32
++ref_quad_ddx(const struct record *in, u32 index)
++{
++   return quad_difference(in, index & ~1u, index | 1u);
++}
++
++static u32
++ref_quad_ddy(const struct record *in, u32 index)
++{
++   return quad_difference(in, index & ~2u, index | 2u);
++}
++
++/* GLSL.std.450 FaceForward as the SPIR-V translation builds it: N is
++ * canonicalized, so that a shader that flushes denormals flushes it as it
++ * does the negated N. */
++static nir_def *
++build_faceforward(nir_builder *b, const struct operands *in)
++{
++   nir_def *dot = nir_fmul(b, in->c, in->b);
++   return nir_bcsel(b, nir_flt(b, dot, nir_imm_float(b, 0.0f)),
++                    nir_fcanonicalize(b, in->a), nir_fneg(b, in->a));
++}
++
++/* FaceForward of a shader that declares no mode does not differ from the
++ * select without the canonicalization. */
++static nir_def *
++build_faceforward_plain(nir_builder *b, const struct operands *in)
++{
++   nir_def *dot = nir_fmul(b, in->c, in->b);
++   return nir_bcsel(b, nir_flt(b, dot, nir_imm_float(b, 0.0f)), in->a,
++                    nir_fneg(b, in->a));
++}
++
++/* FaceForward of a constant N, which the optimizer folds, so that a denormal
++ * N is flushed by the folding and not by an instruction. */
++#define FACEFORWARD_CONSTANT(suffix, bits)                                     \
++   static nir_def *build_faceforward_##suffix(nir_builder *b,                  \
++                                              const struct operands *in)       \
++   {                                                                           \
++      nir_def *n = nir_imm_int(b, bits);                                       \
++      nir_def *dot = nir_fmul(b, in->c, in->b);                                \
++      return nir_bcsel(b, nir_flt(b, dot, nir_imm_float(b, 0.0f)),             \
++                       nir_fcanonicalize(b, n), nir_fneg(b, n));               \
++   }                                                                           \
++   static u32 ref_faceforward_##suffix(const struct record *r)                 \
++   {                                                                           \
++      struct record n = *r;                                                    \
++      n.x[0] = bits;                                                           \
++      return ref_faceforward(&n);                                              \
++   }                                                                           \
++   static u32 ref_faceforward_##suffix##_flush(const struct record *r)         \
++   {                                                                           \
++      struct record n = *r;                                                    \
++      n.x[0] = bits;                                                           \
++      return ref_faceforward_flush(&n);                                        \
++   }
++
++FACEFORWARD_CONSTANT(min, 0x00000001u)
++FACEFORWARD_CONSTANT(max, 0x007fffffu)
++FACEFORWARD_CONSTANT(neg_min, 0x80000001u)
++FACEFORWARD_CONSTANT(neg_max, 0x807fffffu)
++FACEFORWARD_CONSTANT(normal, 0x3f800000u)
++
++/* OpSelect between a value and its negation, which returns the value itself,
++ * bits and denormal included, whatever the mode. */
++static nir_def *
++build_select_negated(nir_builder *b, const struct operands *in)
++{
++   return nir_bcsel(b, nir_flt(b, in->b, nir_imm_float(b, 0.0f)), in->a,
++                    nir_fneg(b, in->a));
++}
++
++static u32
++ref_select_negated(const struct record *r)
++{
++   volatile float condition = as_float(r->x[1]);
++   return condition < 0.0f ? r->x[0] : r->x[0] ^ 0x80000000u;
++}
++
++/* The comparison flushes its operand, and so does the negation, which is not
++ * a selection. */
++static u32
++ref_select_negated_flush(const struct record *r)
++{
++   volatile float condition = as_float(ftz(r->x[1]));
++   return condition < 0.0f ? r->x[0] : ftz(r->x[0]) ^ 0x80000000u;
++}
++
++/* The word is set to a, b is added to it atomically, and the kernel returns
++ * what the atomic operation returned or what the word holds afterwards. */
++static nir_def *
++build_atomic_fadd(nir_builder *b, const struct operands *in, bool shared,
++                  bool new_value)
++{
++   nir_def *old, *address = in->slot;
++   if (shared) {
++      address = nir_imul_imm(b, nir_load_local_invocation_index(b), 4);
++      nir_store_shared(b, in->a, address, .base = 0, .write_mask = 1,
++                       .align_mul = 4);
++      old = nir_shared_atomic(b, 32, address, in->b, .base = 0,
++                              .atomic_op = nir_atomic_op_fadd);
++      return new_value ? nir_load_shared(b, 1, 32, address, .base = 0,
++                                         .align_mul = 4)
++                       : old;
++   }
++   nir_store_global(b, in->a, address, .write_mask = 1, .align_mul = 4,
++                    .access = ACCESS_VOLATILE);
++   old = nir_global_atomic(b, 32, address, in->b,
++                           .atomic_op = nir_atomic_op_fadd);
++   return new_value ? nir_load_global(b, 1, 32, address, .align_mul = 4,
++                                      .access = ACCESS_VOLATILE)
++                    : old;
++}
++
++static nir_def *
++build_atomic_fadd_old(nir_builder *b, const struct operands *in)
++{
++   return build_atomic_fadd(b, in, false, false);
++}
++
++static nir_def *
++build_atomic_fadd_new(nir_builder *b, const struct operands *in)
++{
++   return build_atomic_fadd(b, in, false, true);
++}
++
++static nir_def *
++build_shared_atomic_fadd_old(nir_builder *b, const struct operands *in)
++{
++   return build_atomic_fadd(b, in, true, false);
++}
++
++static nir_def *
++build_shared_atomic_fadd_new(nir_builder *b, const struct operands *in)
++{
++   return build_atomic_fadd(b, in, true, true);
++}
++
++/* Group operations on a cluster of one invocation, which return the operand
++ * without combining anything. */
++static nir_def *
++build_reduce_fmin_cluster1(nir_builder *b, const struct operands *in)
++{
++   return nir_reduce(b, in->a, .reduction_op = nir_op_fmin, .cluster_size = 1);
++}
++
++static nir_def *
++build_reduce_fmax_cluster1(nir_builder *b, const struct operands *in)
++{
++   return nir_reduce(b, in->a, .reduction_op = nir_op_fmax, .cluster_size = 1);
++}
++
++/* And on a subgroup of which one invocation is active, which is one in each
++ * subgroup of 32. */
++static nir_def *
++build_single_lane(nir_builder *b, const struct operands *in, nir_op op,
++                  bool scan)
++{
++   nir_def *active =
++      nir_iand_imm(b, nir_imul_imm(b, nir_ushr_imm(b, in->index, 5), 7), 31);
++   nir_push_if(b, nir_ieq(b, nir_load_subgroup_invocation(b), active));
++   nir_def *combined = scan ? nir_inclusive_scan(b, in->a, .reduction_op = op)
++                            : nir_reduce(b, in->a, .reduction_op = op);
++   nir_push_else(b, NULL);
++   nir_pop_if(b, NULL);
++   return nir_if_phi(b, combined, in->a);
++}
++
++static nir_def *
++build_single_fmin(nir_builder *b, const struct operands *in)
++{
++   return build_single_lane(b, in, nir_op_fmin, false);
++}
++
++static nir_def *
++build_single_fmax(nir_builder *b, const struct operands *in)
++{
++   return build_single_lane(b, in, nir_op_fmax, false);
++}
++
++static nir_def *
++build_single_scan_fmin(nir_builder *b, const struct operands *in)
++{
++   return build_single_lane(b, in, nir_op_fmin, true);
++}
++
++/* The operations a Vulkan shader reaches.  Remainder and modulus are lowered
++ * to a division, a truncation, a product and a difference, and a dot product
++ * to products and sums, before translation, so those are the operations
++ * checked for them. */
++static const struct op ops[] = {
++   {"fadd", build_fadd, ref_fadd, EXACT, FLUSH_MODEL},
++   {"fsub", build_fsub, ref_fsub, EXACT, FLUSH_MODEL},
++   {"fmul", build_fmul, ref_fmul, EXACT, FLUSH_MODEL},
++   {"fdiv", build_fdiv, ref_fdiv, EXACT, FLUSH_MODEL},
++   {"ffma", build_ffma, ref_ffma, EXACT, FLUSH_MODEL},
++   {"fsqrt", build_fsqrt, ref_fsqrt, EXACT, FLUSH_MODEL},
++   {"frcp", build_frcp, ref_frcp, EXACT, FLUSH_MODEL},
++   {"frsq", build_frsq, ref_frsq, EXACT, FLUSH_MODEL, 2},
++   {"feq", build_feq, ref_feq, EXACT, FLUSH_MODEL, 0, true},
++   {"fneu", build_fneu, ref_fneu, EXACT, FLUSH_MODEL, 0, true},
++   {"flt", build_flt, ref_flt, EXACT, FLUSH_MODEL, 0, true},
++   {"fge", build_fge, ref_fge, EXACT, FLUSH_MODEL, 0, true},
++   {"fmin", build_fmin, ref_fmin, ZERO_SIGN, FLUSH_MODEL},
++   {"fmax", build_fmax, ref_fmax, ZERO_SIGN, FLUSH_MODEL},
++   {"fsat", build_fsat, ref_fsat, ZERO_SIGN, FLUSH_MODEL, 0, false, true},
++   {"ffloor", build_ffloor, ref_ffloor, EXACT, FLUSH_MODEL},
++   {"fceil", build_fceil, ref_fceil, EXACT, FLUSH_MODEL},
++   {"ftrunc", build_ftrunc, ref_ftrunc, EXACT, FLUSH_MODEL},
++   {"fround_even", build_fround_even, ref_fround_even, EXACT, FLUSH_MODEL},
++   {"fsign", build_fsign, ref_fsign, EXACT, FLUSH_MODEL},
++   {"ffract", build_ffract, ref_ffract, EXACT, FLUSH_MODEL, 1, false, false,
++    false, true},
++   {"fneg", build_fneg, ref_fneg, EXACT, FLUSH_MODEL},
++   {"fabs", build_fabs, ref_fabs, EXACT, FLUSH_MODEL},
++   {"fcanonicalize", build_fcanonicalize, ref_fcanonicalize, EXACT,
++    FLUSH_MODEL},
++   {"fdot2", build_fdot2, ref_fdot2, EXACT, FLUSH_NO_SUBNORMAL},
++   {"fdot3", build_fdot3, ref_fdot3, EXACT, FLUSH_NO_SUBNORMAL},
++   {"fdot4", build_fdot4, ref_fdot4, EXACT, FLUSH_NO_SUBNORMAL},
++   {"flrp", build_flrp, ref_flrp, EXACT, FLUSH_MODEL},
++   {"fexp2", build_fexp2, NULL, EXP2, FLUSH_NO_SUBNORMAL},
++   {"flog2", build_flog2, NULL, LOG2, FLUSH_NO_SUBNORMAL},
++   {"fpow", build_fpow, NULL, POW, FLUSH_NO_SUBNORMAL},
++   {"fsin", build_fsin, ref_fsin_tiny, EXACT, FLUSH_MODEL, 0, false, false,
++    false, false, false, NULL, tiny_applies},
++   {"ldexp", build_ldexp, ref_ldexp, EXACT, FLUSH_MODEL, 0, false, false, false,
++    true, false, ref_ldexp_flush},
++   {"frexp_sig", build_frexp_sig, ref_frexp_sig, EXACT, FLUSH_MODEL, 0, false,
++    false, false, false, true},
++   {"frexp_exp", build_frexp_exp, ref_frexp_exp, EXACT, FLUSH_MODEL, 0, true,
++    false, false, false, true},
++   {"ddx_fine", build_ddx_fine, NULL, EXACT, FLUSH_MODEL, 0, false, false,
++    false, false, false, NULL, NULL, false, ref_quad_ddx, true},
++   {"ddy_fine", build_ddy_fine, NULL, EXACT, FLUSH_MODEL, 0, false, false,
++    false, false, false, NULL, NULL, false, ref_quad_ddy, true},
++   {"ddx", build_ddx, NULL, EXACT, FLUSH_MODEL, 0, false, false, false, false,
++    false, NULL, NULL, false, ref_quad_ddx, true},
++   {"ddy_coarse", build_ddy_coarse, NULL, EXACT, FLUSH_MODEL, 0, false, false,
++    false, false, false, NULL, NULL, false, ref_quad_ddy, true},
++   {"shadow_lookup", build_shadow_lookup, NULL, EXACT, FLUSH_MODEL, 0, false,
++    false, false, false, false, NULL, NULL, false, NULL, false, true},
++   {"faceforward", build_faceforward, ref_faceforward, EXACT, FLUSH_MODEL, 0,
++    false, false, false, false, false, ref_faceforward_flush},
++#define FACEFORWARD_ROW(suffix)                                                \
++   {"faceforward_" #suffix, build_faceforward_##suffix,                        \
++    ref_faceforward_##suffix, EXACT, FLUSH_MODEL, 0, false, false, false,      \
++    false, false, ref_faceforward_##suffix##_flush}
++   FACEFORWARD_ROW(min),
++   FACEFORWARD_ROW(max),
++   FACEFORWARD_ROW(neg_min),
++   FACEFORWARD_ROW(neg_max),
++   FACEFORWARD_ROW(normal),
++#undef FACEFORWARD_ROW
++   {"select_negated", build_select_negated, ref_select_negated, EXACT,
++    FLUSH_MODEL, 0, false, false, false, false, false, ref_select_negated_flush,
++    NULL, false, NULL, false, false, true},
++   {"atomic_fadd_old", build_atomic_fadd_old, ref_operand, EXACT, FLUSH_MODEL},
++   {"atomic_fadd_new", build_atomic_fadd_new, ref_fadd, EXACT, FLUSH_MODEL},
++   {"shared_atomic_old", build_shared_atomic_fadd_old, ref_operand, EXACT,
++    FLUSH_MODEL, 0, false, false, false, false, false, NULL, NULL, true},
++   {"shared_atomic_new", build_shared_atomic_fadd_new, ref_fadd, EXACT,
++    FLUSH_MODEL, 0, false, false, false, false, false, NULL, NULL, true},
++   {"reduce_fmin_c1", build_reduce_fmin_cluster1, ref_operand, EXACT,
++    FLUSH_MODEL},
++   {"reduce_fmax_c1", build_reduce_fmax_cluster1, ref_operand, EXACT,
++    FLUSH_MODEL},
++   {"single_fmin", build_single_fmin, ref_operand, EXACT, FLUSH_MODEL, 0, false,
++    false, false, false, false, NULL, single_lane_applies},
++   {"single_fmax", build_single_fmax, ref_operand, EXACT, FLUSH_MODEL, 0, false,
++    false, false, false, false, NULL, single_lane_applies},
++   {"single_scan_fmin", build_single_scan_fmin, ref_operand, EXACT, FLUSH_MODEL,
++    0, false, false, false, false, false, NULL, single_lane_applies},
++};
++#define OP_COUNT (sizeof(ops) / sizeof(ops[0]))
++
++/* ---- Inputs ---------------------------------------------------------- */
++
++static uint64_t rng_state = 0x9e3779b97f4a7c15ull;
++
++static u32
++random32(void)
++{
++   rng_state ^= rng_state >> 12;
++   rng_state ^= rng_state << 25;
++   rng_state ^= rng_state >> 27;
++   return (u32)((rng_state * 0x2545F4914F6CDD1Dull) >> 32);
++}
++
++static u32
++random_mantissa(void)
++{
++   switch (random32() % 10) {
++   case 0:
++      return 0;
++   case 1:
++      return 1;
++   case 2:
++      return 0x7fffff;
++   case 3:
++      return 0x400000;
++   case 4:
++      return 0x7ffffe;
++   case 5:
++      return 2 + random32() % 6;
++   default:
++      return random32() & 0x7fffff;
++   }
++}
++
++static u32
++random_float(void)
++{
++   const u32 sign = random32() & 1;
++   const u32 pick = random32() % 20;
++   u32 exponent;
++   if (pick < 5)
++      exponent = 0;
++   else if (pick < 8)
++      exponent = 1 + random32() % 30;
++   else if (pick < 10)
++      exponent = 90 + random32() % 70;
++   else if (pick < 12)
++      exponent = 224 + random32() % 31;
++   else if (pick == 12)
++      exponent = 255;
++   else
++      exponent = 1 + random32() % 254;
++   return (sign << 31) | (exponent << 23) | random_mantissa();
++}
++
++static inline int
++exponent_of(u32 bits)
++{
++   return (bits >> 23) & 255;
++}
++
++static u32
++with_exponent(u32 bits, int exponent)
++{
++   if (exponent < 0)
++      exponent = 0;
++   if (exponent > 254)
++      exponent = 254;
++   return (bits & 0x807fffffu) | ((u32)exponent << 23);
++}
++
++static const u32 directed[] = {
++   0x00000000, 0x00000001, 0x00000002, 0x00000003, 0x00000100, 0x00200000,
++   0x00400000, 0x00400001, 0x007ffffe, 0x007fffff, 0x00800000, 0x00800001,
++   0x00ffffff, 0x01000000, 0x01000001, 0x01800000, 0x0c000000, 0x1a000000,
++   0x33800000, 0x34000000, 0x3f000000, 0x3f7fffff, 0x3f800000, 0x3f800001,
++   0x3fc00000, 0x40000000, 0x40400000, 0x40490fdb, 0x42f60000, 0x4b000000,
++   0x4b7fffff, 0x4b800000, 0x5e800000, 0x5f000000, 0x73800000, 0x7e800000,
++   0x7f000000, 0x7f7fffff, 0x7f800000, 0x7fc00000, 0x7f800001, 0x7fffffff,
++};
++#define DIRECTED (sizeof(directed) / sizeof(directed[0]))
++
++/* A random pair of operands, related so that the product, the quotient or the
++ * difference sits at the edge of the normal range, which is where the bugs
++ * are. */
++static void
++random_pair(u32 *a, u32 *b)
++{
++   *a = random_float();
++   *b = random_float();
++   switch (random32() % 5) {
++   case 1: /* a product near the smallest normal number */
++      *b =
++         with_exponent(*b, 127 - exponent_of(*a) + (int)(random32() % 49) - 24);
++      break;
++   case 2: /* both near the subnormal range */
++      *a = with_exponent(*a, random32() % 4);
++      *b = with_exponent(*b, random32() % 4);
++      break;
++   case 3: /* a difference that cancels */
++      *b = *a ^ 0x80000000u;
++      if (random32() & 1)
++         *b += (int)(random32() % 5) - 2;
++      break;
++   default:
++      break;
++   }
++}
++
++/* A third operand that sits near the product of the first two, or cancels it,
++ * or is subnormal. */
++static u32
++random_addend(u32 a, u32 b)
++{
++   u32 c = random_float();
++   switch (random32() % 4) {
++   case 1:
++      c = with_exponent(
++         c, exponent_of(a) + exponent_of(b) - 127 + (int)(random32() % 9) - 4);
++      break;
++   case 2: {
++      volatile float p = as_float(a) * as_float(b);
++      c = as_bits(-p);
++      if (random32() & 1)
++         c += (int)(random32() % 5) - 2;
++      break;
++   }
++   case 3:
++      c = with_exponent(c, random32() % 3);
++      break;
++   default:
++      break;
++   }
++   return c;
++}
++
++static void
++random_record(const struct op *op, struct record *r)
++{
++   random_pair(&r->x[0], &r->x[1]);
++   r->x[2] = random_addend(r->x[0], r->x[1]);
++   r->x[3] = random_float();
++   for (unsigned i = 0; i < 4; i++)
++      r->y[i] = random_float();
++
++   if (op->build == build_fdot2 || op->build == build_fdot3 ||
++       op->build == build_fdot4) {
++      /* Products that nearly cancel, and products near the subnormal range. */
++      for (unsigned i = 0; i < 4; i++) {
++         switch (random32() % 4) {
++         case 0:
++            r->y[i] = with_exponent(r->y[i], 127 - exponent_of(r->x[i]) +
++                                                (int)(random32() % 49) - 24);
++            break;
++         case 1:
++            if (i > 0) {
++               r->x[i] = r->x[i - 1] ^ 0x80000000u;
++               r->y[i] = r->y[i - 1];
++               if (random32() & 1)
++                  r->y[i] += (int)(random32() % 3) - 1;
++            }
++            break;
++         default:
++            break;
++         }
++      }
++   }
++   if (op->build == build_ldexp && (random32() & 3) != 0) {
++      /* An exponent that puts the result at the bottom of the normal range. */
++      const int from = exponent_of(r->x[0]) ? exponent_of(r->x[0]) : 1;
++      r->x[1] = (u32)((int)(random32() % 60) - 40 - from);
++   }
++   if (op->compare == EXP2) {
++      r->x[0] =
++         as_bits((float)((double)(random32() % 400000) / 1000.0 - 200.0));
++      if (random32() % 4 == 0) {
++         /* Arguments at and around the bottom of the normal range of the
++          * result, where a part may flush its own result. */
++         static const float edges[] = {-126.0f, -125.0f, -127.0f, -125.5f,
++                                       -126.5f, -150.0f, -149.0f};
++         r->x[0] = as_bits(edges[random32() % 7]) + random32() % 9 - 4;
++      }
++   }
++   if (op->compare == LOG2 && (random32() & 1))
++      r->x[0] &= 0x7fffffffu;
++   if (op->compare == POW) {
++      if (random32() & 1)
++         r->x[0] = with_exponent(r->x[0] & 0x7fffffffu,
++                                 (random32() & 1) ? 0 : 60 + random32() % 140);
++      r->x[1] =
++         as_bits((float)((double)(int)(random32() % 20000) / 100.0 - 100.0));
++      if (random32() % 4 == 0) {
++         /* A power of two raised to a power that gives the smallest normal
++          * number, or a few steps off it. */
++         static const unsigned roots[] = {1,  2,  3,  6,  7,  9,
++                                          14, 18, 21, 42, 63, 126};
++         const int k = (int)roots[random32() % 12];
++         const bool up = random32() & 1;
++         r->x[0] = as_bits(ldexpf(1.0f, up ? k : -k));
++         r->x[1] = as_bits((float)(up ? -126 / k : 126 / k));
++         if (random32() & 1)
++            r->x[random32() & 1] += random32() % 7 - 3;
++      }
++   }
++}
++
++static void
++fill_inputs(const struct op *op, struct buffers *buffers)
++{
++   unsigned count = 0;
++   u32 values[2 * DIRECTED];
++   for (unsigned i = 0; i < DIRECTED; i++) {
++      values[2 * i] = directed[i];
++      values[2 * i + 1] = directed[i] | 0x80000000u;
++   }
++   const unsigned all = 2 * DIRECTED;
++
++   /* Every pair of directed values for the first two operands, and for a
++    * third some triples of the first of them. */
++   for (unsigned i = 0; i < all; i++) {
++      for (unsigned j = 0; j < all; j++) {
++         struct record *r = &buffers->in[count++];
++         random_record(op, r);
++         r->x[0] = values[i];
++         r->x[1] = values[j];
++         r->y[0] = values[j];
++         r->y[1] = values[i];
++      }
++   }
++   const unsigned triple = 40;
++   for (unsigned i = 0; i < triple; i++) {
++      for (unsigned j = 0; j < triple; j++) {
++         for (unsigned k = 0; k < 8; k++) {
++            struct record *r = &buffers->in[count++];
++            random_record(op, r);
++            r->x[0] = values[i];
++            r->x[1] = values[j];
++            r->x[2] = values[(k * 5 + i + j) % triple];
++         }
++      }
++   }
++   CHECK(count <= COUNT);
++   for (; count < COUNT; count++)
++      random_record(op, &buffers->in[count]);
++}
++
++/* ---- Translation ----------------------------------------------------- */
++
++static nir_def *
++load_word(nir_builder *b, nir_def *record, unsigned byte, unsigned components)
++{
++   return nir_load_global(b, components, 32, nir_iadd_imm(b, record, byte),
++                          .align_mul = 4);
++}
++
++/* The kernel stores op(record) in result[i], for a buffer at binding 0 laid
++ * out as struct buffers. */
++static nir_shader *
++build_kernel(const struct op *op, unsigned float_controls)
++{
++   nir_builder b = nir_builder_init_simple_shader(
++      MESA_SHADER_COMPUTE, &kk_nir_options, "fp32 denormals %s", op->name);
++   nir_shader *nir = b.shader;
++   nir->info.workgroup_size[0] = 64;
++   nir->info.workgroup_size[1] = 1;
++   nir->info.workgroup_size[2] = 1;
++   nir->info.float_controls_execution_mode = float_controls;
++
++   nir_def *invocation =
++      nir_channel(&b, nir_load_global_invocation_id(&b, 32), 0);
++   nir_def *index = nir_u2u64(&b, invocation);
++   nir_def *base = nir_load_buffer_ptr_kk(&b, 1, 64, .binding = 0);
++   nir_def *record =
++      nir_iadd(&b, base, nir_imul_imm(&b, index, sizeof(struct record)));
++
++   struct operands in = {
++      .a = load_word(&b, record, offsetof(struct record, x[0]), 1),
++      .b = load_word(&b, record, offsetof(struct record, x[1]), 1),
++      .c = load_word(&b, record, offsetof(struct record, x[2]), 1),
++      .x = load_word(&b, record, offsetof(struct record, x), 4),
++      .y = load_word(&b, record, offsetof(struct record, y), 4),
++      .index = invocation,
++      .slot = nir_iadd(&b, base,
++                       nir_iadd_imm(&b, nir_imul_imm(&b, index, 4),
++                                    offsetof(struct buffers, scratch))),
++   };
++   in.exponent = in.b;
++   if (op->shared)
++      nir->info.shared_size = 64 * 4;
++   nir_def *result = op->build(&b, &in);
++
++   nir_def *out = nir_iadd(&b, base,
++                           nir_iadd_imm(&b, nir_imul_imm(&b, index, 4),
++                                        offsetof(struct buffers, result)));
++   nir_store_global(&b, result, out, .write_mask = 1, .align_mul = 4);
++
++   nir_validate_shader(nir, "fp32 denormals");
++   msl_preprocess_nir(nir);
++   msl_optimize_nir(nir);
++   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   return nir;
++}
++
++static char *
++translate(const struct op *op, unsigned float_controls)
++{
++   nir_shader *nir = build_kernel(op, float_controls);
++   struct nir_to_msl_options options = {0};
++   char *msl = nir_to_msl(nir, &options);
++   CHECK(msl != NULL);
++   char *copy = strdup(msl);
++   CHECK(copy != NULL);
++   ralloc_free(msl);
++   ralloc_free(nir);
++   return copy;
++}
++
++/* The helpers a mode adds; none of these names occurs in a shader that
++ * declares no mode. */
++static bool
++has_denorm_helpers(const char *msl)
++{
++   return strstr(msl, "kk_ftz32") != NULL ||
++          strstr(msl, "kk_round32") != NULL ||
++          strstr(msl, "kk_fkey32") != NULL || strstr(msl, "kk_issub32") != NULL;
++}
++
++/* ---- Running --------------------------------------------------------- */
++
++static id<MTLDevice> device;
++/* The driver compiles with the newest language version the system has, and
++ * advertises atomic adds to shared float memory with it. */
++static bool shared_float_atomics;
++static id<MTLCommandQueue> queue;
++static id<MTLBuffer> sampler_table;
++
++static id<MTLComputePipelineState>
++make_pipeline(const char *msl, const char *name)
++{
++   MTLCompileOptions *options = [[MTLCompileOptions alloc] init];
++   options.languageVersion = shared_float_atomics ? MTLLanguageVersion4_1
++                                                   : MTLLanguageVersion4_0;
++   options.mathMode = MTLMathModeSafe;
++   options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
++   NSError *error = nil;
++   id<MTLLibrary> library =
++      [device newLibraryWithSource:[NSString stringWithUTF8String:msl]
++                           options:options
++                             error:&error];
++   if (library == nil) {
++      fprintf(stderr, "%s: Metal rejected the shader: %s\n%s\n", name,
++              error.localizedDescription.UTF8String, msl);
++      abort();
++   }
++   id<MTLFunction> function = [library newFunctionWithName:@"main_entrypoint"];
++   CHECK(function != nil);
++   id<MTLComputePipelineState> pipeline =
++      [device newComputePipelineStateWithFunction:function error:&error];
++   CHECK(pipeline != nil);
++   return pipeline;
++}
++
++static void
++run(const char *msl, struct buffers *buffers, const char *name)
++{
++   @autoreleasepool {
++      NSError *error = nil;
++      (void)error;
++      id<MTLComputePipelineState> pipeline = make_pipeline(msl, name);
++
++      id<MTLBuffer> data =
++         [device newBufferWithBytes:buffers
++                             length:sizeof(*buffers)
++                            options:MTLResourceStorageModeShared];
++      id<MTLCommandBuffer> command = [queue commandBuffer];
++      id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
++      [encoder setComputePipelineState:pipeline];
++      [encoder setBuffer:data offset:0 atIndex:0];
++      [encoder setBuffer:sampler_table offset:0 atIndex:1];
++      [encoder useResource:data
++                     usage:MTLResourceUsageRead | MTLResourceUsageWrite];
++      [encoder dispatchThreads:MTLSizeMake(COUNT, 1, 1)
++         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
++      [encoder endEncoding];
++      [command commit];
++      [command waitUntilCompleted];
++      if (command.error != nil) {
++         fprintf(stderr, "%s: the GPU run failed: %s\n", name,
++                 command.error.localizedDescription.UTF8String);
++         abort();
++      }
++      memcpy(buffers->result,
++             (const char *)data.contents + offsetof(struct buffers, result),
++             sizeof(buffers->result));
++   }
++}
++
++/* ---- Checks ---------------------------------------------------------- */
++
++static double
++exact_value(enum compare compare, u32 a, u32 b)
++{
++   const double x = (double)as_float(a), y = (double)as_float(b);
++   return compare == EXP2 ? exp2(x) : compare == LOG2 ? log2(x) : pow(x, y);
++}
++
++/* What Vulkan allows a result of exp2, log2 or pow to be off the exact one,
++ * which is not under 2^-126, where the operands are those the operation was
++ * given: for exp2 it is 3 + 2 * |x| ulp, for log2 3 ulp or 2^-21 within [0.5,
++ * 2], and pow inherits the error of exp2 of y * log2(x).  Both bounds here are
++ * a little wider than that. */
++static double
++allowed_error(enum compare compare, double x, double y, double exact)
++{
++   const double ulp = ldexp(1.0, ilogb(exact) - 23);
++   if (compare == EXP2)
++      return 4 * ulp + ldexp(1.0, ilogb(fabs(exact)) - 22) * fabs(x);
++   if (compare == LOG2) {
++      /* 3 ulp, or 2^-21 absolute in [0.5, 2]. */
++      return x >= 0.5 && x <= 2.0 ? 0x1p-21 : 3 * ulp;
++   }
++   const double scale = log2(fabs(x)) * y;
++   return (8 + 2 * (isfinite(scale) ? fabs(scale) : 0.0)) * ulp;
++}
++
++/* Whether a result of exp2, log2 or pow is within what Vulkan allows of the
++ * exact one, where the operands are those the operation was given. */
++static bool
++tolerance_ok(enum compare compare, u32 a, u32 b, u32 got)
++{
++   const double x = (double)as_float(a), y = (double)as_float(b);
++   if (compare == POW && (x < 0 || (x == 0 && y <= 0)))
++      return true; /* undefined */
++
++   const double exact = exact_value(compare, a, b);
++   const float result = as_float(got);
++   if (isnan(exact))
++      return isnan(result);
++   if (isnan(result))
++      return false;
++   if (isinf(exact) || fabs(exact) > 3.4e38)
++      return isinf(result) || fabs(result) > 3.0e38;
++
++   /* A result in the denormal range is right to within less than the
++    * smallest denormal, and to the error of the exponent it came from. */
++   if (fabs(exact) < 0x1p-126)
++      return fabs((double)result - exact) <
++             0.99 * 0x1p-149 + fabs(exact) * 1.5e-5;
++
++   return fabs((double)result - exact) <= allowed_error(compare, x, y, exact);
++}
++
++/* An interpolation is a + (b - a) * c or a * (1 - c) + b * c, whichever the
++ * hardware does, so a flush shader's result is checked against the exact one
++ * to the rounding error of either, from the operands it flushed. */
++static bool
++flrp_flush_ok(const struct record *r, u32 got)
++{
++   const u32 fa = ftz(r->x[0]), fb = ftz(r->x[1]), fc = ftz(r->x[2]);
++   const double a = (double)as_float(fa), b = (double)as_float(fb),
++                c = (double)as_float(fc);
++   if (!isfinite(a) || !isfinite(b) || !isfinite(c))
++      return true;
++   const double scale = (fabs(a) + fabs(b)) * (1.0 + fabs(c));
++   if (scale > 1e38)
++      return true;
++   if (is_subnormal(got) || is_nan(got))
++      return false;
++   const double exact = a + (b - a) * c;
++   return fabs((double)as_float(got) - exact) <= scale * 0x1p-21 + 0x1p-125;
++}
++
++/* The same for a flush shader, from the operands it flushed: a result under
++ * the smallest normal number is zero.  The result a part gives may be off the
++ * exact one by what Vulkan allows, which at 2^-126 is more than 250 ulp, so
++ * where that reaches under the smallest normal number the part may return a
++ * denormal, and a flush shader then returns zero. */
++static bool
++tolerance_flush_ok(enum compare compare, u32 a, u32 b, u32 got)
++{
++   const u32 fa = ftz(a), fb = ftz(b);
++   if (is_subnormal(got))
++      return false;
++   const double exact = exact_value(compare, fa, fb);
++   if (fabs(exact) < 0x1p-126)
++      return (got & 0x7fffffffu) <= 0x00800000u;
++   if ((got & 0x7fffffffu) == 0 && isfinite(exact) &&
++       fabs(exact) - allowed_error(compare, (double)as_float(fa),
++                                   (double)as_float(fb), exact) < 0x1p-126)
++      return true;
++   return tolerance_ok(compare, fa, fb, got);
++}
++
++static bool
++same(enum compare compare, u32 got, u32 expected, u32 operand)
++{
++   if (is_nan(expected))
++      return is_nan(got);
++   if (got == expected)
++      return true;
++   /* The sign of the zero an operation returns for a zero operand is the
++    * hardware's choice; every other result is exact. */
++   return compare == ZERO_SIGN && (operand & 0x7fffffffu) == 0 &&
++          ((got | expected) & 0x7fffffffu) == 0;
++}
++
++/* Whether the comparison has to reach subnormal operands or results to mean
++ * anything. */
++static bool
++needs_subnormal_results(const struct op *op)
++{
++   if ((op->reference == NULL && op->quad_reference == NULL) || op->bool_result)
++      return false;
++   static const char *const rounding[] = {"fsat",   "fsign",      "fneg",
++                                          "fabs",   "ffloor",     "fceil",
++                                          "ftrunc", "fround_even"};
++   for (unsigned i = 0; i < sizeof(rounding) / sizeof(rounding[0]); i++) {
++      if (strcmp(op->name, rounding[i]) == 0)
++         return false;
++   }
++   return true;
++}
++
++static bool
++skipped(const struct op *op, u32 index, const struct record *r)
++{
++   if (op->applies && !op->applies(index, r))
++      return true;
++   if (op->skip_nan && is_nan(r->x[0]))
++      return true;
++   return op->skip_nonfinite && (r->x[0] & 0x7f800000u) == 0x7f800000u;
++}
++
++static unsigned
++check_preserve(const struct op *op, const struct buffers *buffers)
++{
++   unsigned bad = 0, subnormal_results = 0;
++   for (u32 i = 0; i < COUNT; i++) {
++      const struct record *r = &buffers->in[i];
++      const u32 got = buffers->result[i];
++      if (skipped(op, i, r))
++         continue;
++
++      bool ok;
++      if (op->build == build_fsign && is_nan(r->x[0])) {
++         /* Not a number has no sign: the result is not a number or zero. */
++         ok = is_nan(got) || (got & 0x7fffffffu) == 0;
++      } else if (op->compare == EXP2 || op->compare == LOG2 ||
++                 op->compare == POW) {
++         ok = tolerance_ok(op->compare, r->x[0], r->x[1], got);
++      } else {
++         const u32 expected = op->quad_reference
++                                 ? op->quad_reference(buffers->in, i)
++                                 : op->reference(r);
++         ok = op->bool_result ? got == expected
++                              : same(op->compare, got, expected, r->x[0]);
++         subnormal_results += is_subnormal(expected) || is_subnormal(r->x[0]) ||
++                              is_subnormal(r->x[1]);
++      }
++      if (!ok && bad++ < 4)
++         fprintf(stderr,
++                 "  %s preserve: x=%08x %08x %08x %08x y=%08x %08x %08x %08x "
++                 "got=%08x\n",
++                 op->name, r->x[0], r->x[1], r->x[2], r->x[3], r->y[0], r->y[1],
++                 r->y[2], r->y[3], got);
++   }
++
++   CHECK(!needs_subnormal_results(op) ||
++         subnormal_results > (op->applies ? 100u : 1000u));
++   return bad;
++}
++
++/* The distance in ulps between two results. */
++static long
++ulp_distance(u32 a, u32 b)
++{
++   const long x = (a & 0x80000000u) ? -(long)(a & 0x7fffffffu) : (long)a;
++   const long y = (b & 0x80000000u) ? -(long)(b & 0x7fffffffu) : (long)b;
++   return labs(x - y);
++}
++
++static unsigned
++check_flush(const struct op *op, const struct buffers *buffers)
++{
++   unsigned bad = 0;
++   for (u32 i = 0; i < COUNT; i++) {
++      const struct record *r = &buffers->in[i];
++      const u32 got = buffers->result[i];
++      if (skipped(op, i, r))
++         continue;
++      if (op->skip_inf && (r->x[0] & 0x7fffffffu) == 0x7f800000u)
++         continue;
++
++      struct record flushed = *r;
++      for (unsigned k = 0; k < 4; k++) {
++         flushed.x[k] = ftz(flushed.x[k]);
++         flushed.y[k] = ftz(flushed.y[k]);
++      }
++
++      bool ok = true;
++      if (op->bool_result) {
++         ok = got == op->reference(&flushed);
++      } else if (is_subnormal(got) && !op->bit_preserving) {
++         ok = false;
++      } else if (op->compare == EXP2 || op->compare == LOG2 ||
++                 op->compare == POW) {
++         ok = tolerance_flush_ok(op->compare, r->x[0], r->x[1], got);
++      } else if (op->build == build_flrp) {
++         ok = flrp_flush_ok(r, got);
++      } else if (op->flush == FLUSH_MODEL) {
++         const u32 model = op->flush_reference ? op->flush_reference(r)
++                                               : op->reference(&flushed);
++         const u32 expected = op->bit_preserving ? model : ftz(model);
++         if (is_nan(expected))
++            ok = is_nan(got);
++         else if (((got | expected) & 0x7fffffffu) == 0)
++            ok = op->compare == ZERO_SIGN || got == expected;
++         else
++            ok = ulp_distance(got, expected) <= op->flush_ulps ||
++                 /* A result that rounds up to the smallest normal number is
++                  * zero on the hardware. */
++                 ((expected & 0x7fffffffu) == 0x00800000u &&
++                  got == (expected & 0x80000000u));
++      }
++      if (!ok && bad++ < 4)
++         fprintf(stderr,
++                 "  %s flush: x=%08x %08x %08x %08x y=%08x %08x %08x %08x "
++                 "got=%08x\n",
++                 op->name, r->x[0], r->x[1], r->x[2], r->x[3], r->y[0], r->y[1],
++                 r->y[2], r->y[3], got);
++   }
++   return bad;
++}
++
++/* What the flush tolerance of exp2 and pow accepts, from results that a flush
++ * shader may and may not return.  The exact result 2^-126 is 2^-126 plus or
++ * minus more than 250 ulp as far as Vulkan is concerned, so a part that
++ * rounds it down into the denormal range, as one does by two ulp, gives zero
++ * in a flush shader; a result well above the smallest normal number is never
++ * zero, and a denormal is never a result. */
++static unsigned
++check_flush_tolerance(void)
++{
++   struct {
++      enum compare compare;
++      float x, y;
++      u32 got;
++      bool accepted;
++   } cases[] = {
++      /* exp2(-126) is 2^-126. */
++      {EXP2, -126.0f, 0, 0x00000000u, true},
++      {EXP2, -126.0f, 0, 0x80000000u, true},
++      {EXP2, -126.0f, 0, 0x00800000u, true},
++      {EXP2, -126.0f, 0, 0x00800002u, true},
++      {EXP2, -126.0f, 0, 0x007ffffeu, false},
++      {EXP2, -126.0f, 0, 0x00000001u, false},
++      {EXP2, -126.0f, 0, 0x01000000u, false},
++      /* A little above it, as far as the error reaches. */
++      {EXP2, -126.0f + 0x1p-16f, 0, 0x00000000u, true},
++      {EXP2, -126.0f + 0x1p-15f, 0, 0x00000000u, true},
++      {EXP2, -126.0f + 0x1p-14f, 0, 0x00000000u, false},
++      {EXP2, -126.0f + 0x1p-12f, 0, 0x00000000u, false},
++      {EXP2, -125.99f, 0, 0x00000000u, false},
++      {EXP2, -125.5f, 0, 0x00000000u, false},
++      {EXP2, -100.0f, 0, 0x00000000u, false},
++      {EXP2, -100.0f, 0, 0x0d800000u, true},
++      /* Under it the result is zero or the smallest normal number. */
++      {EXP2, -127.0f, 0, 0x00000000u, true},
++      {EXP2, -127.0f, 0, 0x00800000u, true},
++      {EXP2, -127.0f, 0, 0x00800001u, false},
++      /* pow reaches the same results through other operands. */
++      {POW, 0x1p63f, -2.0f, 0x00000000u, true},
++      {POW, 0x1p126f, -1.0f, 0x00000000u, true},
++      {POW, 0x1p-7f, 18.0f, 0x00000000u, true},
++      {POW, 0x1p-7f, 18.0f, 0x00800000u, true},
++      {POW, 0x1p-7f, 18.0f, 0x00000001u, false},
++      {POW, 0x1p63f, -1.99f, 0x00000000u, false},
++      {POW, 2.0f, -125.5f, 0x00000000u, false},
++      {POW, 2.0f, -100.0f, 0x00000000u, false},
++   };
++   unsigned bad = 0;
++   for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++      const bool accepted = tolerance_flush_ok(
++         cases[i].compare, as_bits(cases[i].x), as_bits(cases[i].y),
++         cases[i].got);
++      if (accepted != cases[i].accepted) {
++         fprintf(stderr, "  flush tolerance: case %u accepted=%d, wanted %d\n",
++                 i, accepted, cases[i].accepted);
++         bad++;
++      }
++   }
++   printf("flush tolerance: %zu cases, %u wrong\n",
++          sizeof(cases) / sizeof(cases[0]), bad);
++   return bad;
++}
++
++/* ---- Cost ------------------------------------------------------------ */
++
++/* A shader of the kind that uses the controls: a lighting term with a fused
++ * product, a division, a square root, an interpolation and a clamp. */
++static nir_def *
++build_composite(nir_builder *b, const struct operands *in)
++{
++   nir_def *lit = nir_ffma(b, in->a, in->b, in->c);
++   nir_def *falloff =
++      nir_fdiv(b, lit, nir_fadd_imm(b, nir_fmul(b, in->a, in->a), 1.0));
++   nir_def *rough = nir_fsqrt(b, nir_fabs(b, falloff));
++   nir_def *mixed = nir_flrp(b, rough, in->b, nir_fsat(b, in->c));
++   return nir_fmax(b, nir_fmin(b, mixed, in->a), nir_fneg(b, in->c));
++}
++
++static double
++milliseconds(void)
++{
++   struct timespec t;
++   clock_gettime(CLOCK_MONOTONIC, &t);
++   return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
++}
++
++/* Prints the size of the Metal text and the time Metal takes to compile it,
++ * for a shader that declares no mode and for each mode.  The time is a rough
++ * figure from this machine; the size is exact. */
++static void
++cost_report(void)
++{
++   static const struct op composite = {"composite", build_composite, NULL,
++                                       EXACT, FLUSH_NO_SUBNORMAL};
++   static const char *const names[] = {"fadd",  "fmul", "fdiv", "ffma",
++                                       "fsqrt", "flrp", "fpow"};
++   const struct op *report[1 + sizeof(names) / sizeof(names[0])] = {&composite};
++   for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++      for (unsigned k = 0; k < OP_COUNT; k++) {
++         if (strcmp(ops[k].name, names[i]) == 0)
++            report[1 + i] = &ops[k];
++      }
++      CHECK(report[1 + i] != NULL);
++   }
++   printf("%-10s %9s %9s %9s %9s %9s %9s\n", "shader", "none B", "preserve B",
++          "flush B", "none ms", "preserve ms", "flush ms");
++   for (unsigned i = 0; i < sizeof(report) / sizeof(report[0]); i++) {
++      const unsigned modes[3] = {0, FLOAT_CONTROLS_DENORM_PRESERVE_FP32,
++                                 FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32};
++      size_t bytes[3];
++      double ms[3];
++      for (unsigned m = 0; m < 3; m++) {
++         char *msl = translate(report[i], modes[m]);
++         bytes[m] = strlen(msl);
++         /* A distinct text, so that Metal's cache of compiled libraries does
++          * not answer. */
++         char *fresh = NULL;
++         CHECK(asprintf(&fresh, "%s\n// %.3f\n", msl, milliseconds()) > 0);
++         free(msl);
++         msl = fresh;
++         @autoreleasepool {
++            const double start = milliseconds();
++            make_pipeline(msl, report[i]->name);
++            ms[m] = milliseconds() - start;
++         }
++         free(msl);
++      }
++      printf("%-10s %9zu %9zu %9zu %9.1f %9.1f %9.1f\n", report[i]->name,
++             bytes[0], bytes[1], bytes[2], ms[0], ms[1], ms[2]);
++   }
++}
++
++/* The hardware flushes the operands and the result of min, max, pow and mix
++ * itself, so no result tells a shader that flushes them from one that does
++ * not.  The text does: each operand and the result is wrapped. */
++static void
++check_flush_text(const char *name, const char *function, unsigned operands)
++{
++   const struct op *op = NULL;
++   for (unsigned i = 0; i < OP_COUNT; i++) {
++      if (strcmp(ops[i].name, name) == 0)
++         op = &ops[i];
++   }
++   CHECK(op != NULL);
++
++   char *flush = translate(op, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++   const char *body = strstr(flush, "kernel void");
++   CHECK(body != NULL);
++
++   unsigned count = 0;
++   for (const char *at = body; (at = strstr(at, "kk_ftz32(")) != NULL; at++)
++      count++;
++   char call[64];
++   snprintf(call, sizeof(call), "kk_ftz32(%s(kk_ftz32(", function);
++   CHECK(count == operands + 1);
++   CHECK(strstr(body, call) != NULL);
++   free(flush);
++}
++
++/* The hardware compares a denormal reference value of a shadow lookup as the
++ * number it is, so a flush shader flushes it itself. */
++static void
++check_shadow_text(void)
++{
++   const struct op *op = NULL;
++   for (unsigned i = 0; i < OP_COUNT; i++) {
++      if (strcmp(ops[i].name, "shadow_lookup") == 0)
++         op = &ops[i];
++   }
++   CHECK(op != NULL);
++
++   char *flush = translate(op, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++   const char *body = strstr(flush, "kernel void");
++   CHECK(body != NULL);
++   const char *compare = strstr(body, ".sample_compare(");
++   CHECK(compare != NULL && strstr(compare, ", kk_ftz32(") != NULL);
++   CHECK(strstr(flush, "static inline float kk_ftz32(float x)") != NULL);
++   free(flush);
++
++   char *preserve = translate(op, FLOAT_CONTROLS_DENORM_PRESERVE_FP32);
++   body = strstr(preserve, "kernel void");
++   CHECK(body != NULL && strstr(body, "kk_ftz32(") == NULL);
++   free(preserve);
++
++   char *plain = translate(op, 0);
++   CHECK(!has_denorm_helpers(plain));
++   free(plain);
++}
++
++/* FaceForward canonicalizes its N, and a shader that does not flush denormals
++ * gets the text it had without that. */
++static void
++check_faceforward_text(void)
++{
++   const struct op *op = NULL;
++   for (unsigned i = 0; i < OP_COUNT; i++) {
++      if (strcmp(ops[i].name, "faceforward") == 0)
++         op = &ops[i];
++   }
++   CHECK(op != NULL);
++   struct op plain = *op;
++   plain.build = build_faceforward_plain;
++
++   const unsigned unrelated = FLOAT_CONTROLS_DENORM_PRESERVE_FP16 |
++                              FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP64 |
++                              FLOAT_CONTROLS_ROUNDING_MODE_RTE_FP32;
++   const unsigned modes[] = {0, FLOAT_CONTROLS_DENORM_PRESERVE_FP32, unrelated};
++   for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
++      char *with = translate(op, modes[i]);
++      char *without = translate(&plain, modes[i]);
++      CHECK(strcmp(with, without) == 0);
++      free(with);
++      free(without);
++   }
++
++   /* A flush shader flushes N, which the plain select does not. */
++   char *with = translate(op, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++   char *without = translate(&plain, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++   CHECK(strcmp(with, without) != 0);
++   free(with);
++   free(without);
++}
++
++static void
++check_texts(void)
++{
++   check_faceforward_text();
++   check_shadow_text();
++   check_flush_text("fmin", "fmin", 2);
++   check_flush_text("fmax", "fmax", 2);
++   check_flush_text("fpow", "pow", 2);
++   check_flush_text("flrp", "mix", 3);
++
++   /* Bits of other widths and rounding leave the text alone. */
++   const unsigned unrelated = FLOAT_CONTROLS_DENORM_PRESERVE_FP16 |
++                              FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP64 |
++                              FLOAT_CONTROLS_ROUNDING_MODE_RTE_FP32;
++   for (unsigned i = 0; i < OP_COUNT; i++) {
++      char *plain = translate(&ops[i], 0);
++      char *other = translate(&ops[i], unrelated);
++      CHECK(!has_denorm_helpers(plain));
++      CHECK(strcmp(plain, other) == 0);
++      free(plain);
++      free(other);
++   }
++
++   /* A shader with no affected instruction gets no helper in either mode. */
++   static const struct op copy = {"copy", build_fneg, NULL, EXACT, FLUSH_MODEL};
++   char *preserve = translate(&copy, FLOAT_CONTROLS_DENORM_PRESERVE_FP32);
++   CHECK(!has_denorm_helpers(preserve));
++   free(preserve);
++
++   /* And a shader with one gets the helper of that instruction only. */
++   char *add = translate(&ops[0], FLOAT_CONTROLS_DENORM_PRESERVE_FP32);
++   CHECK(strstr(add, "kk_fadd32") != NULL);
++   CHECK(strstr(add, "kk_fdiv32") == NULL);
++   free(add);
++}
++
++int
++main(void)
++{
++   glsl_type_singleton_init_or_ref();
++
++   check_texts();
++
++   @autoreleasepool {
++      device = MTLCreateSystemDefaultDevice();
++      CHECK(device != nil);
++      if (@available(macOS 27.0, *))
++         shared_float_atomics = true;
++      queue = [device newCommandQueue];
++      sampler_table = [device newBufferWithLength:65536
++                                          options:MTLResourceStorageModeShared];
++   }
++
++   if (getenv("FP32_DENORM_COST") != NULL) {
++      cost_report();
++      return 0;
++   }
++
++   struct buffers *buffers = calloc(1, sizeof(*buffers));
++   struct buffers *run_buffers = calloc(1, sizeof(*run_buffers));
++   CHECK(buffers != NULL && run_buffers != NULL);
++
++   unsigned failures = check_flush_tolerance();
++   for (unsigned i = 0; i < OP_COUNT; i++) {
++      const struct op *op = &ops[i];
++      if ((op->shared && !shared_float_atomics) || op->text_only)
++         continue;
++      fill_inputs(op, buffers);
++
++      if (!op->flush_only) {
++         char *preserve = translate(op, FLOAT_CONTROLS_DENORM_PRESERVE_FP32);
++         const char *dump = getenv("FP32_DENORM_DUMP");
++         if (dump != NULL && strstr(op->name, dump) != NULL)
++            puts(strstr(preserve, "kernel void"));
++         memcpy(run_buffers, buffers, sizeof(*run_buffers));
++         run(preserve, run_buffers, op->name);
++         const unsigned bad = check_preserve(op, run_buffers);
++         printf("%-12s preserve: %u cases, %u mismatches\n", op->name, COUNT,
++                bad);
++         failures += bad;
++         free(preserve);
++      }
++
++      if (op->preserve_only)
++         continue;
++      char *flush = translate(op, FLOAT_CONTROLS_DENORM_FLUSH_TO_ZERO_FP32);
++      const char *dump_flush = getenv("FP32_DENORM_DUMP_FLUSH");
++      if (dump_flush != NULL && strstr(op->name, dump_flush) != NULL)
++         puts(strstr(flush, "kernel void"));
++      memcpy(run_buffers, buffers, sizeof(*run_buffers));
++      run(flush, run_buffers, op->name);
++      const unsigned bad = check_flush(op, run_buffers);
++      printf("%-12s flush:    %u cases, %u mismatches\n", op->name, COUNT, bad);
++      failures += bad;
++      free(flush);
++   }
++
++   free(run_buffers);
++   free(buffers);
++   glsl_type_singleton_decref();
++   if (failures) {
++      fflush(stdout);
++      fprintf(stderr, "fp32 denormals FAIL: %u mismatches\n", failures);
++      return 1;
++   }
++   printf("fp32 denormals PASS\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index e082654f81ee31171c3a8c6a16d64798b0378261..ce9613b453b243e4d35778f6fc685ffd2299eb31 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -793,16 +793,17 @@ kk_get_device_properties(
+       .independentResolve = true,
+       .driverID = VK_DRIVER_ID_MESA_KOSMICKRISP,
+       .conformanceVersion = (VkConformanceVersion){1, 4, 6, 2},
+-      .denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
++      .denormBehaviorIndependence =
++         VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_32_BIT_ONLY,
+       .roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
+       .shaderSignedZeroInfNanPreserveFloat16 = false,
+       .shaderSignedZeroInfNanPreserveFloat32 = true,
+       .shaderSignedZeroInfNanPreserveFloat64 = false,
+       .shaderDenormPreserveFloat16 = false,
+-      .shaderDenormPreserveFloat32 = false,
++      .shaderDenormPreserveFloat32 = true,
+       .shaderDenormPreserveFloat64 = false,
+       .shaderDenormFlushToZeroFloat16 = false,
+-      .shaderDenormFlushToZeroFloat32 = false,
++      .shaderDenormFlushToZeroFloat32 = true,
+       .shaderDenormFlushToZeroFloat64 = false,
+       .shaderRoundingModeRTEFloat16 = false,
+       .shaderRoundingModeRTEFloat32 = true,
