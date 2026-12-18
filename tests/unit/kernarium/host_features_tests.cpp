@@ -57,7 +57,9 @@ void everyBitIsOneBitOfItsOwn()
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) != 0U);
     require(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC == 64U);
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) != 0U);
-    require(knownBits() == 111U);
+    require(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR == 128U);
+    require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) != 0U);
+    require(knownBits() == 239U);
 }
 
 void aCollisionBetweenTwoRowsIsDetected()
@@ -224,6 +226,47 @@ void theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn()
             prefixes.end());
 }
 
+void theWideColourBitBecomesTheArgumentTheComposerReads() {
+    require(KERNARIUM_RUNTIME_API_VERSION >= 69U, "the API that added it");
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) ==
+        std::vector<std::string>{"androidboot.kernarium.wide_colour=1"});
+    /* init makes "ro.boot.kernarium.wide_colour" of this argument, the
+     * property the vendor init turns the composer's colour policy on by. */
+    const std::string argument =
+        kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR).front();
+    require(argument.starts_with("androidboot."));
+    const std::string name = argument.substr(std::string_view{"androidboot."}.size(),
+        argument.find('=') - std::string_view{"androidboot."}.size());
+    require("ro.boot." + name == "ro.boot.kernarium.wide_colour");
+    /* It is the argument the lab's colour test launcher states too, which
+     * every launcher reserves: one word for one property. */
+    require(argument == std::string{uml::android::wideColourPrefix} + "1");
+    /* The other bits never make it, and without the bit no argument is
+     * composed: a host that was not granted wide colour leaves the guest's
+     * display as it was. */
+    for (const Feature& feature : features) {
+        if (feature.bit == KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR)
+            continue;
+        for (const std::string& other : kernelArguments(feature.bit))
+            require(!other.starts_with("androidboot.kernarium.wide_colour="));
+    }
+    require(kernelArguments(0).empty());
+    require(kernelArguments(knownBits() & ~KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR).size() ==
+        std::size(features) - 2);
+    /* Whatever else the run states, the bit makes the same argument, in table
+     * order, after the SKU's. */
+    require(
+        kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR |
+            KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC | KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) ==
+        std::vector<std::string>{"androidboot.product.hardware.sku=haptics_biometric",
+            "androidboot.kernarium.wide_colour=1"});
+    /* A release's own command line cannot set it, and the launcher reserves
+     * it. */
+    const auto prefixes = launcherPrefixes();
+    require(std::find(prefixes.begin(), prefixes.end(),
+                std::string_view{"androidboot.kernarium.wide_colour="}) != prefixes.end());
+}
+
 void theBiometricBitBecomesTheSkuTheImageHasASensorFor()
 {
     require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) ==
@@ -266,7 +309,7 @@ void theBiometricBitBecomesTheSkuTheImageHasASensorFor()
     require(std::count(prefixes.begin(), prefixes.end(), skuPrefix) == 1);
 }
 
-void aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked()
+void aRecoveryBootCarriesNoSensorNorWideColourAndEveryOtherBootCarriesWhatTheRunAsked()
 {
     constexpr std::uint32_t others = KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS |
         KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD;
@@ -278,6 +321,17 @@ void aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked()
     require(forBoot(asked, false) == asked);
     require(forBoot(others, true) == others);
     require(forBoot(0U, true) == 0U && forBoot(0U, false) == 0U);
+    /* Wide colour is granted to the run, and a recovery boot never has it: the
+     * run that starts in recovery has it for the normal boot after, and
+     * a recovery boot a normal run reboots into is not told it. */
+    require(forBoot(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR, true) == 0U);
+    require(forBoot(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR, false) ==
+        KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR);
+    require(forBoot(asked | KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR, true) == others);
+    require(forBoot(knownBits(), true) == (knownBits() & ~notInRecovery));
+    require(kernelArguments(forBoot(knownBits(), true)) ==
+        kernelArguments(knownBits() & ~notInRecovery));
+    require(kernelArguments(forBoot(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR, true)).empty());
     require(kernelArguments(forBoot(asked, true)) ==
         std::vector<std::string> {
             "androidboot.product.hardware.sku=haptics",
@@ -288,7 +342,34 @@ void aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked()
     require(recovery.empty());
 }
 
-void aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses()
+/* The runtime asks the display once for the run, and the bits the run keeps
+ * are the ones this function leaves: a run the display did not grant keeps
+ * every other bit and loses the wide-colour one, and a run that did not ask
+ * is the same granted or not. The recovery rule is `forBoot`'s alone, so the
+ * grant never looks at the boot mode.
+ * Mutants: a refusal that drops another bit; one that keeps the wide-colour
+ * bit; a grant that adds the bit to a run that did not ask. */
+void aRefusedWideColourLeavesTheRestOfTheRequest()
+{
+    constexpr std::uint32_t wide = KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR;
+    constexpr std::uint32_t others = knownBits() & ~wide;
+    require(afterWideColourGrant(others | wide, true) == (others | wide));
+    require(afterWideColourGrant(others | wide, false) == others);
+    require(afterWideColourGrant(others, true) == others);
+    require(afterWideColourGrant(others, false) == others);
+    require(afterWideColourGrant(wide, false) == 0U);
+    require(afterWideColourGrant(0U, true) == 0U && afterWideColourGrant(0U, false) == 0U);
+    /* What a refused run's boots carry: nothing for wide colour, in recovery
+     * or out of it. */
+    for (const bool recovery : {false, true}) {
+        const auto refused = forBoot(afterWideColourGrant(others | wide, false), recovery);
+        require((refused & wide) == 0U);
+        const auto granted = forBoot(afterWideColourGrant(others | wide, true), recovery);
+        require(((granted & wide) != 0U) == !recovery);
+    }
+}
+
+void aRecoveryBootsCommandLineCarriesNoSensorNorWideColourWhateverTheRunPasses()
 {
     /* A launcher forwards the run's SKU argument to every boot: the macOS
      * launcher's recovery boot is told what the iOS runtime's is. */
@@ -311,9 +392,15 @@ void aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses()
         std::vector<std::string>{"androidboot.product.hardware.sku=vendor"});
     require(argumentsForBoot({"androidboot.product.hardware.sku=vendor"}, true) ==
         std::vector<std::string>{"androidboot.product.hardware.sku=vendor"});
-    /* What the runtime composes from the bits is the same line. */
+    /* What the runtime composes from the bits is the same line, wide colour's
+     * argument included: a recovery boot has none. */
     require(argumentsForBoot(kernelArguments(knownBits()), true) ==
         kernelArguments(forBoot(knownBits(), true)));
+    const std::string wide = kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR).front();
+    require(argumentsForBoot({"quiet", wide, "androidboot.kernarium.compass=1"}, true) ==
+        std::vector<std::string>{"quiet", "androidboot.kernarium.compass=1"});
+    require(argumentsForBoot({"quiet", wide}, false) == std::vector<std::string>{"quiet", wide});
+    require(argumentsForBoot({wide}, true).empty());
     require(argumentsForBoot({}, true).empty());
 }
 
@@ -437,12 +524,16 @@ int main()
          theHighRefreshBitBecomesTheArgumentTheGuestsSchedulerWillRead},
         {"the-clipboard-bit-becomes-the-argument-the-image-starts-its-monitor-on",
          theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn},
+        {"the-wide-colour-bit-becomes-the-argument-the-composer-reads",
+         theWideColourBitBecomesTheArgumentTheComposerReads},
         {"the-biometric-bit-becomes-the-sku-the-image-has-a-sensor-for",
          theBiometricBitBecomesTheSkuTheImageHasASensorFor},
-        {"a-recovery-boot-carries-no-sensor-and-every-other-boot-carries-what-the-run-asked",
-         aRecoveryBootCarriesNoSensorAndEveryOtherBootCarriesWhatTheRunAsked},
-        {"a-recovery-boots-command-line-carries-no-sensor-whatever-the-run-passes",
-         aRecoveryBootsCommandLineCarriesNoSensorWhateverTheRunPasses},
+        {"a-recovery-boot-carries-no-sensor-nor-wide-colour-and-every-other-boot-carries-what-the-run-asked",
+         aRecoveryBootCarriesNoSensorNorWideColourAndEveryOtherBootCarriesWhatTheRunAsked},
+        {"a-refused-wide-colour-leaves-the-rest-of-the-request",
+         aRefusedWideColourLeavesTheRestOfTheRequest},
+        {"a-recovery-boots-command-line-carries-no-sensor-nor-wide-colour-whatever-the-run-passes",
+         aRecoveryBootsCommandLineCarriesNoSensorNorWideColourWhateverTheRunPasses},
         {"rows-share-only-the-sku-argument-and-its-values-join-cleanly",
          rowsShareOnlyTheSkuArgumentAndItsValuesJoinCleanly},
         {"every-known-bit-makes-one-argument-in-table-order",

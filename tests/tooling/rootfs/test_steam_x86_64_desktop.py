@@ -5,6 +5,7 @@ the two apart, and the launchers of the desktop folder."""
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import fcntl
 import hashlib
@@ -47,6 +48,39 @@ def load(name: str, path: Path):
 
 
 session = load("desktop_session_switch", LIBEXEC / "kernarium-session")
+
+
+SHELL_STUB = "#!/bin/sh\n"
+_DISPATCHER: list[Path] = []
+
+
+def stub_dispatcher() -> Path:
+    """The one program every shell stub of the tests links to. macOS looks at a script it has not run before,
+    by its text, and holds the first run back for a fifth of a second; a stub whose text carried its case's own
+    paths was new text in every case and cost that in each. The text here never changes: what a stub does is
+    the file `<name>.body` beside its link, which the shell reads (sources), and nothing runs it."""
+    if not _DISPATCHER:
+        directory = tempfile.mkdtemp(prefix="stubs-")
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        program = Path(directory) / "stub"
+        program.write_text(f'{SHELL_STUB}. "$0.body"\n')
+        program.chmod(0o755)
+        _DISPATCHER.append(program)
+    return _DISPATCHER[0]
+
+
+def write_stubs(directory: Path, stubs: dict[str, str]) -> None:
+    """Put the programs of `stubs` (name to text) in `directory`: one that starts `#!/bin/sh` as a link to the
+    dispatcher with its body beside it, any other as the file it is."""
+    for name, text in stubs.items():
+        program = directory / name
+        program.unlink(missing_ok=True)
+        if text.startswith(SHELL_STUB):
+            (directory / f"{name}.body").write_text(text.removeprefix(SHELL_STUB))
+            program.symlink_to(stub_dispatcher())
+        else:
+            program.write_text(text)
+            program.chmod(0o755)
 
 
 def unit_settings(path: Path) -> dict[str, list[str]]:
@@ -732,16 +766,17 @@ class SelectStandIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             bin_directory = Path(directory)
             log = bin_directory / "log"
-            for name in ("logger", "kernarium-desktop-return"):
-                program = bin_directory / name
-                program.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
-                program.chmod(0o755)
-            program = bin_directory / "systemctl"
-            program.write_text(
-                f'#!/bin/sh\necho "systemctl $*" >> "{log}"\n'
-                f'if [ "$1" = is-active ]; then exit {0 if desktop_active else 3}; fi\nexit 0\n'
+            write_stubs(
+                bin_directory,
+                {
+                    **{
+                        name: f'{SHELL_STUB}echo "{name} $*" >> "{log}"\n'
+                        for name in ("logger", "kernarium-desktop-return")
+                    },
+                    "systemctl": f'{SHELL_STUB}echo "systemctl $*" >> "{log}"\n'
+                    f'if [ "$1" = is-active ]; then exit {0 if desktop_active else 3}; fi\nexit 0\n',
+                },
             )
-            program.chmod(0o755)
             result = subprocess.run(
                 ["/bin/sh", str(SELECT), *arguments],
                 capture_output=True,
@@ -803,10 +838,11 @@ class SelectStandIn(unittest.TestCase):
 
 class DesktopReturn(unittest.TestCase):
     """kernarium-desktop-return, run with its commands replaced: the desktop's own logout, and a desktop that
-    never answers ended only on the person's word (or a second request soon after the first, when a question
-    cannot be shown)."""
+    never answers ended only on the person's word (or a second request soon after the first, when the question
+    cannot be shown; each of the two questions remembers its own)."""
 
     COMMAND = OVERLAY / "usr/local/bin/kernarium-desktop-return"
+    QUESTIONS = ("installing", "unanswered")
     QUESTION = "The desktop isn't responding."
     INSTALL_QUESTION = "An app is still installing."
     WINDOW = 300
@@ -833,6 +869,7 @@ class DesktopReturn(unittest.TestCase):
         installing: str = "no",
         dialog: str = "continue",
         pending_before: str | bool = False,
+        pending_for: tuple[str, ...] = QUESTIONS,
         lock_held: bool = False,
         store_open: bool = False,
         pull_after_look: bool = False,
@@ -850,8 +887,9 @@ class DesktopReturn(unittest.TestCase):
         `locks_unlistable` and `processes_unlistable`: lslocks and pgrep fail (True), pgrep only for the helper
         (`revokefs`) or the store (`store`), lslocks only at the second look (`second`); `pending_before`: a request
         whose question could not be shown, fresh (a second ago), stale (past the window), junk (not a time)
-        or future (a time to come), or True for a fresh one; `marker_is_a_folder`: the request cannot be
-        remembered. The marker the run leaves is `self.marker`."""
+        or future (a time to come), or True for a fresh one, remembered for the questions of `pending_for`;
+        `marker_is_a_folder`: the request cannot be remembered. The markers the run leaves are `self.markers`
+        (by question, None where there is none) and the third result says whether there is any."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_directory = root / "bin"
@@ -901,16 +939,16 @@ class DesktopReturn(unittest.TestCase):
                 "lslocks": f'echo "lslocks $*" >> "{log}"\n'
                 + self.lslocks_body(log, held, installing, pull_after_look, locks_unlistable),
             }
-            for name, body in stubs.items():
-                program = bin_directory / name
-                program.write_text(f"#!/bin/sh\n{body}\n")
-                program.chmod(0o755)
+            write_stubs(
+                bin_directory, {name: f"{SHELL_STUB}{body}\n" for name, body in stubs.items()}
+            )
             if installing == "lock" or lock_held:
                 (runtime / "kernarium-bazaar.lock").touch()
             now = int(time.time())
-            marker = runtime / "kernarium-return-pending"
+            markers = {q: runtime / f"kernarium-return-pending-{q}" for q in self.QUESTIONS}
             if marker_is_a_folder:
-                marker.mkdir()
+                for marker in markers.values():
+                    marker.mkdir()
             elif pending_before:
                 when = {
                     True: now,
@@ -919,7 +957,8 @@ class DesktopReturn(unittest.TestCase):
                     "junk": "not a time",
                     "future": now + 10 * self.WINDOW,
                 }[pending_before]
-                marker.write_text(f"{when}\n")
+                for question in pending_for:
+                    markers[question].write_text(f"{when}\n")
             result = subprocess.run(
                 ["/bin/sh", str(self.COMMAND)],
                 capture_output=True,
@@ -935,9 +974,12 @@ class DesktopReturn(unittest.TestCase):
                 },
             )
             lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-            self.marker = marker.read_text().strip() if marker.is_file() else None
+            self.markers = {
+                question: marker.read_text().strip() if marker.is_file() else None
+                for question, marker in markers.items()
+            }
             self.stderr = result.stderr
-            return result.returncode, lines, marker.exists()
+            return result.returncode, lines, any(marker.exists() for marker in markers.values())
 
     @staticmethod
     def commands(lines: list[str], name: str) -> list[str]:
@@ -1029,12 +1071,16 @@ class DesktopReturn(unittest.TestCase):
                 )
                 self.assertFalse(self.commands(lines, "systemctl"))
                 self.assertTrue(pending)
-                self.assertTrue(self.marker is not None and self.marker.isdigit(), self.marker)
+                self.assertTrue((self.markers["installing"] or "").isdigit(), self.markers)
+                self.assertIsNone(self.markers["unanswered"])
                 self.assertTrue(
                     any("could not be shown" in line for line in self.commands(lines, "logger"))
                 )
                 code, lines, pending = self.run_return(
-                    installing="pull", dialog=dialog, pending_before="fresh"
+                    installing="pull",
+                    dialog=dialog,
+                    pending_before="fresh",
+                    pending_for=("installing",),
                 )
                 self.assertEqual(code, 0)
                 self.assertEqual(
@@ -1046,6 +1092,7 @@ class DesktopReturn(unittest.TestCase):
                 self.assertFalse(pending, "the logout answered")
 
     def test_a_second_request_that_finds_no_logout_either_ends_the_desktop(self) -> None:
+        # Both questions have been asked of the person before and could not be shown.
         code, lines, pending = self.run_return(
             installing="pull", dialog="none", logout="timeout", pending_before="fresh"
         )
@@ -1085,20 +1132,24 @@ class DesktopReturn(unittest.TestCase):
         for before in ("stale", "junk", "future"):
             with self.subTest(before=before):
                 code, lines, pending = self.run_return(
-                    logout="timeout", dialog="none", pending_before=before
+                    logout="timeout",
+                    dialog="none",
+                    pending_before=before,
+                    pending_for=("unanswered",),
                 )
                 self.assertEqual(code, 0)
                 self.assertFalse(self.commands(lines, "systemctl"))
                 self.assertTrue(pending)
-                self.assertTrue(self.marker.isdigit(), "the window starts again")
-                self.assertGreater(int(self.marker), int(time.time()) - 60)
+                marker = self.markers["unanswered"]
+                self.assertTrue(marker.isdigit(), "the window starts again")
+                self.assertGreater(int(marker), int(time.time()) - 60)
                 self.assertEqual(self.stderr, "", "a marker that is no time is not a shell error")
 
     def test_a_second_request_in_the_window_ends_a_desktop_that_can_neither_ask_nor_log_out(
         self,
     ) -> None:
         code, lines, pending = self.run_return(
-            logout="timeout", dialog="none", pending_before="fresh"
+            logout="timeout", dialog="none", pending_before="fresh", pending_for=("unanswered",)
         )
         self.assertEqual(code, 0)
         self.assertEqual(lines[-1], self.END)
@@ -1134,7 +1185,10 @@ class DesktopReturn(unittest.TestCase):
         self.assertFalse(self.commands(lines, "dbus-send"))
         self.assertTrue(pending)
         code, lines, pending = self.run_return(
-            locks_unlistable=True, dialog="none", pending_before="fresh"
+            locks_unlistable=True,
+            dialog="none",
+            pending_before="fresh",
+            pending_for=("installing",),
         )
         self.assertTrue(self.commands(lines, "dbus-send"))
         self.assertFalse(pending)
@@ -1165,7 +1219,8 @@ class DesktopReturn(unittest.TestCase):
         self.assertEqual(len(self.commands(lines, "kdialog")), 2, lines)
         self.assertFalse(self.commands(lines, "systemctl"))
         self.assertTrue(pending)
-        self.assertTrue(self.marker.isdigit())
+        self.assertIsNone(self.markers["installing"])
+        self.assertTrue(self.markers["unanswered"].isdigit())
 
     def test_a_desktop_that_does_not_answer_is_asked_a_bounded_number_of_times_and_then_the_person_is_asked(
         self,
@@ -1213,11 +1268,69 @@ class DesktopReturn(unittest.TestCase):
                 )
                 self.assertTrue(pending, "it is remembered")
                 code, lines, pending = self.run_return(
-                    logout="timeout", dialog=dialog, pending_before="fresh", runtime=runtime
+                    logout="timeout",
+                    dialog=dialog,
+                    pending_before="fresh",
+                    pending_for=("unanswered",),
+                    runtime=runtime,
                 )
                 self.assertEqual(code, 0)
                 self.assertEqual(lines[-1], self.END)
                 self.assertFalse(pending)
+
+    def test_the_remembered_request_of_one_question_never_counts_for_the_other(self) -> None:
+        # An install that the person could not be told of is not an unsaved-work question that they could not
+        # be asked, and the other way round: each is a first request until its own question is asked twice.
+        code, lines, _ = self.run_return(
+            logout="timeout", dialog="none", pending_before="fresh", pending_for=("installing",)
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(
+            self.commands(lines, "systemctl"), "the install's request is not this one's"
+        )
+        self.assertTrue(self.markers["unanswered"].isdigit())
+        code, lines, _ = self.run_return(
+            installing="pull", dialog="none", pending_before="fresh", pending_for=("unanswered",)
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(self.commands(lines, "dbus-send"), "the other's request is not this one's")
+        self.assertTrue(self.markers["installing"].isdigit())
+        # The install question that goes on to a logout that gets no answer does not carry the next one.
+        code, lines, _ = self.run_return(
+            installing="pull",
+            dialog="none",
+            logout="timeout",
+            pending_before="fresh",
+            pending_for=("installing",),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.commands(lines, "dbus-send")), 3)
+        self.assertFalse(self.commands(lines, "systemctl"), lines)
+        self.assertTrue(self.markers["unanswered"].isdigit())
+
+    def test_each_question_is_asked_twice_before_a_desktop_that_cannot_ask_is_ended(self) -> None:
+        # An install is running, no question can be shown and the desktop does not log out: the first request
+        # stays, the second goes on to a logout that gets no answer and stays again, and the third ends it.
+        with tempfile.TemporaryDirectory() as directory:
+            options = {
+                "installing": "pull",
+                "dialog": "none",
+                "logout": "timeout",
+                "runtime": Path(directory),
+            }
+            code, lines, _ = self.run_return(**options)
+            self.assertEqual(code, 0)
+            self.assertFalse(self.commands(lines, "dbus-send"))
+            self.assertFalse(self.commands(lines, "systemctl"))
+            code, lines, _ = self.run_return(**options)
+            self.assertEqual(len(self.commands(lines, "dbus-send")), 3)
+            self.assertFalse(self.commands(lines, "systemctl"))
+            self.assertTrue(self.markers["installing"].isdigit(), self.markers)
+            self.assertTrue(self.markers["unanswered"].isdigit(), self.markers)
+            code, lines, pending = self.run_return(**options)
+            self.assertEqual(code, 0)
+            self.assertEqual(lines[-1], self.END)
+            self.assertFalse(pending)
 
     def test_a_pending_request_is_not_a_choice_of_the_person(self) -> None:
         # The person answered this time: that answer decides, whatever an earlier request left.
@@ -1597,7 +1710,9 @@ class DesktopSessionWatch(unittest.TestCase):
         stubs = {
             "dbus-run-session": f"#!/bin/sh\n{session}\n",
             # The session manager is there while MANAGER is.
-            "pgrep": '#!/bin/sh\ncase "$*" in\n*ksmserver*) [ -e "$MANAGER" ] ;;\n*) exit 1 ;;\nesac\n',
+            # Each look for it is a line of POLL_LOG: the tests wait for looks and not for a time.
+            "pgrep": '#!/bin/sh\ncase "$*" in\n*ksmserver*) echo look >> "$POLL_LOG"; [ -e "$MANAGER" ] ;;\n'
+            "*) exit 1 ;;\nesac\n",
             "flatpak": '#!/bin/sh\necho "flatpak $*" >> "$FLATPAK_LOG"\n',
             # The helper that reads the client's language: it answers `LOCALE`, or fails when that is "fail".
             "python3": (
@@ -1625,9 +1740,7 @@ class DesktopSessionWatch(unittest.TestCase):
             ),
             **(programs or {}),
         }
-        for name, body in stubs.items():
-            (bin_directory / name).write_text(body)
-            (bin_directory / name).chmod(0o755)
+        write_stubs(bin_directory, stubs)
         process = subprocess.Popen(
             ["/bin/sh", str(SESSION)],
             stderr=subprocess.PIPE,
@@ -1635,13 +1748,14 @@ class DesktopSessionWatch(unittest.TestCase):
             env={
                 "PATH": f"{bin_directory}:/usr/bin:/bin",
                 "HOME": str(directory),
-                "KERNARIUM_DESKTOP_POLL": "0.05",
+                "KERNARIUM_DESKTOP_POLL": "0.01",
                 "KERNARIUM_APPLICATIONS": str(applications),
                 "XDG_SESSION_ID": "c3",
                 "MANAGER": str(directory / "manager"),
                 "LOCKED": str(directory / "locked"),
                 "STUCK": str(directory / "stuck"),
                 "LOGIN_LOG": str(directory / "login"),
+                "POLL_LOG": str(directory / "polls"),
                 "LOG": str(directory / "log"),
                 "FLATPAK_LOG": str(directory / "flatpak"),
                 "PYTHON_LOG": str(directory / "python"),
@@ -1652,11 +1766,35 @@ class DesktopSessionWatch(unittest.TestCase):
         self.addCleanup(process.stderr.close)
         return process
 
-    # The loop ends with the test's directory, so a session a failing test leaves behind does not run on.
+    # The loop ends with the test's directory, so a session a failing test leaves behind does not run on. The
+    # file `running` says that it is up and takes a stop request.
     RUNNING = (
         "trap 'echo terminated >> \"$LOG\"; exit 143' TERM\n"
+        ': > "$HOME/running"\n'
         'while [ -d "$HOME" ]; do sleep 0.05; done'
     )
+
+    @staticmethod
+    def looks(path: Path) -> int:
+        """How many times the session has looked for its manager."""
+        log = path / "polls"
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def wait_for_looks(self, path: Path, process: subprocess.Popen, more: int) -> None:
+        """Wait until the session has looked `more` times again (or has ended)."""
+        wanted = self.looks(path) + more
+        deadline = time.monotonic() + 20
+        while self.looks(path) < wanted and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+    def wait_until_running(self, path: Path, process: subprocess.Popen) -> None:
+        deadline = time.monotonic() + 20
+        while (
+            not (path / "running").exists()
+            and process.poll() is None
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.005)
 
     def test_a_session_whose_manager_is_gone_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1664,7 +1802,7 @@ class DesktopSessionWatch(unittest.TestCase):
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING)
             try:
-                time.sleep(0.5)
+                self.wait_for_looks(path, process, 6)
                 self.assertIsNone(process.poll(), "a session with its manager stays")
                 (path / "manager").unlink()
                 process.wait(timeout=10)
@@ -1679,13 +1817,15 @@ class DesktopSessionWatch(unittest.TestCase):
             path = Path(directory)
             runtime = path / "run"
             runtime.mkdir()
-            (runtime / "kernarium-return-pending").write_text("")
+            for question in DesktopReturn.QUESTIONS:
+                (runtime / f"kernarium-return-pending-{question}").write_text("")
             (runtime / "kernarium-bazaar.lock").write_text("")
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING, env={"XDG_RUNTIME_DIR": str(runtime)})
             try:
-                time.sleep(0.5)
-                self.assertFalse((runtime / "kernarium-return-pending").exists())
+                self.wait_for_looks(path, process, 2)
+                for question in DesktopReturn.QUESTIONS:
+                    self.assertFalse((runtime / f"kernarium-return-pending-{question}").exists())
                 self.assertTrue(
                     (runtime / "kernarium-bazaar.lock").exists(), "the store's lock is its own"
                 )
@@ -1694,7 +1834,12 @@ class DesktopSessionWatch(unittest.TestCase):
 
     def test_a_session_whose_manager_never_comes_is_ended(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            process = self.start(Path(directory), self.RUNNING)
+            # No session of its own to ask about: a look is a pause and one command, sixty of them are the wait.
+            process = self.start(
+                Path(directory),
+                self.RUNNING,
+                env={"KERNARIUM_DESKTOP_POLL": "0.001", "XDG_SESSION_ID": ""},
+            )
             try:
                 process.wait(timeout=30)
             finally:
@@ -1722,7 +1867,7 @@ class DesktopSessionWatch(unittest.TestCase):
                 (path / ".local/share/flatpak/overrides/global").write_text(overrides)
             process = self.start(path, self.RUNNING)
             try:
-                time.sleep(0.5)
+                self.wait_for_looks(path, process, 1)
                 process.terminate()
                 process.wait(timeout=10)
             finally:
@@ -1795,7 +1940,7 @@ class DesktopSessionWatch(unittest.TestCase):
             (path / "manager").write_text("")
             process = self.start(path, self.RUNNING)
             try:
-                time.sleep(0.5)
+                self.wait_until_running(path, process)
                 process.terminate()
                 process.wait(timeout=10)
             finally:
@@ -2168,7 +2313,7 @@ class DesktopSessionWatch(unittest.TestCase):
                 path = Path(directory)
                 process = self.locked_session(path, env={**env, "KERNARIUM_LOCKED_LIMIT": "1000"})
                 try:
-                    time.sleep(0.6)
+                    self.wait_for_looks(path, process, 6)
                     self.assertIsNone(process.poll())
                     process.terminate()
                     process.wait(timeout=10)
@@ -2180,7 +2325,7 @@ class DesktopSessionWatch(unittest.TestCase):
     def test_unlocking_is_bounded_and_a_screen_that_stays_locked_ends_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            process = self.locked_session(path, stuck=True)
+            process = self.locked_session(path, stuck=True, env={"KERNARIUM_LOCKED_LIMIT": "8"})
             try:
                 process.wait(timeout=20)
             finally:
@@ -2196,11 +2341,11 @@ class DesktopSessionWatch(unittest.TestCase):
             path = Path(directory)
             process = self.locked_session(path, stuck=True, env={"KERNARIUM_LOCKED_LIMIT": "40"})
             try:
-                time.sleep(0.4)
+                self.wait_for_looks(path, process, 4)
                 (path / "locked").unlink()
-                time.sleep(0.4)
+                self.wait_for_looks(path, process, 4)
                 (path / "locked").write_text("")
-                time.sleep(0.4)
+                self.wait_for_looks(path, process, 4)
                 self.assertIsNone(process.poll(), "a new lock starts counting again")
                 process.terminate()
                 process.wait(timeout=10)
@@ -2208,14 +2353,14 @@ class DesktopSessionWatch(unittest.TestCase):
                 process.kill()
 
     def test_the_limit_is_for_one_lock_and_not_for_all_of_them_together(self) -> None:
-        # The screen is found locked by the first eight polls and the eight after two that find it open: each
+        # The screen is found locked by the first four polls and the four after two that find it open: each
         # lock is shorter than the limit, together they are longer.
         stub = (
             '#!/bin/sh\necho "loginctl $*" >> "$LOGIN_LOG"\n'
             'case "$1" in\nshow-session)\n'
             "    n=$(grep -c '^loginctl show-session' \"$LOGIN_LOG\")\n"
             '    echo "User=$(id -u)"\n'
-            '    if [ "$n" -le 8 ] || { [ "$n" -ge 11 ] && [ "$n" -le 18 ]; }; then echo LockedHint=yes;\n'
+            '    if [ "$n" -le 4 ] || { [ "$n" -ge 7 ] && [ "$n" -le 10 ]; }; then echo LockedHint=yes;\n'
             "    else echo LockedHint=no; fi ;;\nesac\n"
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -2225,7 +2370,7 @@ class DesktopSessionWatch(unittest.TestCase):
                 path,
                 self.RUNNING,
                 programs={"loginctl": stub},
-                env={"KERNARIUM_LOCKED_LIMIT": "12", "KERNARIUM_UNLOCK_TRIES": "5"},
+                env={"KERNARIUM_LOCKED_LIMIT": "6", "KERNARIUM_UNLOCK_TRIES": "5"},
             )
             try:
                 deadline = time.monotonic() + 30
@@ -2233,7 +2378,7 @@ class DesktopSessionWatch(unittest.TestCase):
                     len(
                         [c for c in self.login_calls(path) if c.startswith("loginctl show-session")]
                     )
-                    < 24
+                    < 12
                     and process.poll() is None
                     and time.monotonic() < deadline
                 ):
@@ -2300,10 +2445,9 @@ class BazaarIcon(unittest.TestCase):
                 "date": f'cat "{clock}"\n',
                 "df": 'echo "df $*" >> "$LOG"\necho Avail\necho " $FREE_KB"\n',
             }
-            for name, body in scripts.items():
-                program = bin_directory / name
-                program.write_text(f"#!/bin/sh\n{body}")
-                program.chmod(0o755)
+            write_stubs(
+                bin_directory, {name: f"{SHELL_STUB}{body}" for name, body in scripts.items()}
+            )
             # The real thing: flock(2) on the descriptor the script opened, which a stub of exit 0 would never test.
             flock = bin_directory / "flock"
             flock.write_text(
@@ -2764,6 +2908,48 @@ class StoragePlace(unittest.TestCase):
         self.assertEqual(tuple(match.group(1).split()), storage.USER_VAR)
 
 
+# Each case starts many processes, so under a loaded host the module is slow in proportion; ctest runs it as
+# three tests: the session wrapper (`--session`), the words of the Bazaar icon and of the scripts (`--words`)
+# and the rest (`--rest`), which takes every class that is not named here.
+GROUPS = {"session": ("DesktopSessionWatch",), "words": ("BazaarIcon", "DesktopWords")}
+
+
+def suite_classes() -> list[str]:
+    return sorted(
+        name
+        for name, value in globals().items()
+        if isinstance(value, type) and issubclass(value, unittest.TestCase)
+    )
+
+
+def classes(group: str) -> list[str]:
+    named = {name for names in GROUPS.values() for name in names}
+    return [
+        name
+        for name in suite_classes()
+        if (name not in named if group == "rest" else name in GROUPS[group])
+    ]
+
+
+class Registration(unittest.TestCase):
+    """The groups are the whole module, and ctest runs each."""
+
+    def test_each_class_is_in_one_group_and_every_group_is_registered(self) -> None:
+        every = [name for group in (*GROUPS, "rest") for name in classes(group)]
+        self.assertEqual(sorted(every), suite_classes(), "each class once, none left out")
+        for group, names in GROUPS.items():
+            self.assertEqual(sorted(classes(group)), sorted(names), "a name that is no class")
+        self.assertTrue(classes("rest"))
+        registry = (Path(__file__).parent / "ToolingTests.cmake").read_text()
+        for group in (*GROUPS, "rest"):
+            self.assertRegex(registry, rf"test_steam_x86_64_desktop\.py\s+--{group}\n")
+
+
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    unittest.main()
+    arguments = sys.argv[1:]
+    for group in (*GROUPS, "rest"):
+        if f"--{group}" in arguments:
+            arguments.remove(f"--{group}")
+            arguments += classes(group)
+    unittest.main(argv=[sys.argv[0], *arguments])

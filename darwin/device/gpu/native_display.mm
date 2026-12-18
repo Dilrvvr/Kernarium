@@ -1172,6 +1172,12 @@ std::uint32_t NativeDisplay::grantedRefreshRate(
     return 60;
 }
 
+bool NativeDisplay::grantedWideColour(void*) noexcept {
+    /* The window of a Mac states no wide colour: only the colour test
+     * launcher turns it on there. */
+    return false;
+}
+
 NativeDisplay::NativeDisplay(
     std::uint32_t width,
     std::uint32_t height,

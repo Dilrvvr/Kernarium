@@ -563,7 +563,8 @@ struct AppEntry {
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
              "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
-            model.session.showStats = screen == "session-stats"
+            // `-statsOn YES` puts the statistics capsule over any of these screens.
+            model.session.showStats = screen == "session-stats" || UserDefaults.standard.bool(forKey: "statsOn")
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
                 volumePanel: screen == "session-volume",
@@ -748,10 +749,12 @@ struct AppEntry {
         if let jitStart { model.playJitStart(jitStart) }
         if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         HeatLimitPreview.apply(screen: screen, to: model)
+        WideColourPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
         FaceIDPreview.apply(screen: screen, to: model)
+        AndroidTurnPreview.apply(to: model)
         #if FEEDBACK_MAIL
         FeedbackPreview.configure(screen: screen, model: model)
         #endif
@@ -1080,6 +1083,8 @@ struct AppEntry {
             await model.refreshCameraReserve().value
             model.sheet = .system
         case "display-sheet", "display-sheet-120", "display-sheet-120-on":
+            model.sheet = .display
+        case let name where WideColourPreview.sheetScreens.contains(name):
             model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)

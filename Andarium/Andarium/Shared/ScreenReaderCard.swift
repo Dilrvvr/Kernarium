@@ -21,20 +21,22 @@ struct ScreenReaderCard: View {
         let reader = model.session.reader
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                switch card {
-                case .ask: ask(reader)
-                case .unavailable: unavailable
+            TurnedLayer(alignment: .center) {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch card {
+                    case .ask: ask(reader)
+                    case .unavailable: unavailable
+                    }
                 }
+                .padding(20)
+                .frame(maxWidth: sizeClass == .regular ? 520 : 380)
+                // Glass shows whatever Android draws behind it: over a light screen
+                // the body measured 4.05:1 in dark mode. The notices' opaque card
+                // keeps the words readable over any screen.
+                .noticeBacking(.rect(cornerRadius: 26))
+                .padding(24)
+                .onCardHalf()
             }
-            .padding(20)
-            .frame(maxWidth: sizeClass == .regular ? 520 : 380)
-            // Glass shows whatever Android draws behind it: over a light screen
-            // the body measured 4.05:1 in dark mode. The notices' opaque card
-            // keeps the words readable over any screen.
-            .noticeBacking(.rect(cornerRadius: 26))
-            .padding(24)
-            .onCardHalf()
         }
         .transition(.opacity)
         // The card is what the person is to deal with: VoiceOver reaches

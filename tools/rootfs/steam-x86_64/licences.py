@@ -473,11 +473,13 @@ def declared_evidence(data: bytes) -> tuple[str, list[str]]:
 
     A package's terms are recorded as reviewed SPDX terms only when nothing is missing: every term is a
     reviewed identifier; an identifier whose text is a template without a holder (ATTRIBUTION_NAMES) has a
-    licence file of its own that carries a copyright statement, and the text of a GNU licence is no such file;
-    any other identifier has its SPDX text in the notice; and every exception of a WITH clause has its text,
-    as an SPDX exception text or as a licence file of the package (EXCEPTION_TEXTS). The declarations all
-    hold, and of the operands of an OR one has to be backed. Otherwise the package is pending, and the list
-    says what to supply.
+    licence file of the package that carries a copyright statement, and the text of a GNU licence is no such
+    file; any other identifier has its SPDX text in the notice; and every exception of a WITH clause has its
+    text, as an SPDX exception text or as a licence file of the package (EXCEPTION_TEXTS). The declarations all
+    hold, and of the operands of an OR one has to be backed. Several template licences that all hold at once
+    are not settled here: which file is which licence is not told by counting files (one text under two
+    holders is two files), so a person reads the notice, and a reviewed row settles it. Otherwise the package
+    is pending, and the list says what to supply.
     """
     try:
         text = data.decode("utf-8")
@@ -494,9 +496,8 @@ def declared_evidence(data: bytes) -> tuple[str, list[str]]:
     files = [body for kind, _, body in pieces if kind == "file"]
     exceptions = {label for kind, label, _ in pieces if kind == "exception"}
     exceptions |= {name for name, marker in EXCEPTION_TEXTS.items() if any(marker.search(body) for body in files)}
-    # Files of the same content are one piece of evidence, however many names the package gives them.
-    attributing = len({" ".join(body.split()).casefold() for body in files
-                       if has_copyright_statement(body) and not GNU_LICENCE_TEXT.search(body[:400])})
+    attributing = any(has_copyright_statement(body) and not GNU_LICENCE_TEXT.search(body[:400])
+                      for body in files)
     try:
         ways = [[]]
         for name in names:
@@ -509,14 +510,12 @@ def declared_evidence(data: bytes) -> tuple[str, list[str]]:
     for way in ways:
         missing = set()
         attributed = sorted({name for name, _ in way if name in ATTRIBUTION_NAMES})
-        if len(attributed) > attributing:
+        if len(attributed) > 1:
+            missing.add(f"{', '.join(attributed)}: {len(attributed)} licences that each name a holder; "
+                        "counting licence files cannot tell which is whose, a reading of the notice is needed")
+        elif attributed and not attributing:
             suffix = "" if files else " (the package installs no licence file)"
-            if attributing:
-                missing.add(f"{', '.join(attributed)}: {len(attributed)} licences need a licence file "
-                            f"of their own with a copyright statement, the package has {attributing}")
-            else:
-                missing.update(f"{name}: no licence file of the package with a copyright statement{suffix}"
-                               for name in attributed)
+            missing.add(f"{attributed[0]}: no licence file of the package with a copyright statement{suffix}")
         for name, exception in way:
             if name not in ATTRIBUTION_NAMES and name not in texts:
                 missing.add(f"{name}: no SPDX text in the image")
