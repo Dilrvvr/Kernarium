@@ -818,6 +818,14 @@ class BeforeCommandScopeTests(unittest.TestCase):
                 self.assertEqual(automation.armed_before_command, armed)
                 os.environ[automation.BEFORE_COMMAND_VARIABLE] = "true"
 
+    def test_a_command_that_does_not_end_in_time_is_a_refusal(self) -> None:
+        automation.armed_before_command = "/bin/sleep 30"
+        with (
+            mock.patch.object(automation, "BEFORE_COMMAND_SECONDS", 0.3),
+            self.assertRaises(automation.CommandRefused),
+        ):
+            automation.require_before_command()
+
     def test_words_that_cannot_be_split_are_a_refusal_when_a_device_command_is_next(self) -> None:
         automation.armed_before_command = "'an unclosed quote"
         with self.assertRaises(automation.CommandRefused):

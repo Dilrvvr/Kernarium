@@ -2027,7 +2027,7 @@ exit 0""",
 
     def test_an_alert_that_comes_up_between_two_guests_stops_the_second(self):
         self.write("alert.tree", hosts.render(hosts.TRUST))
-        self.write("hook", f"cp {self.state}/alert.tree {self.state}/tree\n")
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
         for name in ("Cam", "Off"):
             self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
         rows = (camera_module("Cam"), camera_module("Off", "camera-blocked"))
@@ -2188,7 +2188,7 @@ esac""",
         events = []
         self.real_erase(events)
         self.write("alert.tree", hosts.render(hosts.TRUST))
-        self.write("hook", f"cp {self.state}/alert.tree {self.state}/tree\n")
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
         worker = self.worker()
         worker.run()
         # The row ran; the application was not launched to erase its guest.
@@ -2210,7 +2210,7 @@ esac""",
         question = self.device.system_alert
         self.device.system_alert = lambda *args: (asked.append(timeline()), question(*args))[1]
         self.write("alert.tree", hosts.render(hosts.TRUST))
-        self.write("hook", f"cp {self.state}/alert.tree {self.state}/tree\n")
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
         for name in ("Cam", "Off"):
             self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
         worker = self.worker(
@@ -2227,13 +2227,15 @@ esac""",
         # The second row was not run for the reason the erase met: it did not
         # wait for the hold, which the first guest's end began, to read it again.
         self.assertLess(timeline() - asked[-1], 60)
+        # The worker's start, the first guest's start and its erase, no more.
+        self.assertEqual(len(asked), 3, asked)
         self.assertEqual(len(self.device.launches), 1)
         self.assertTrue(worker.unavailable.startswith("a system alert is up: trust prompt"))
 
     def test_the_reason_an_erase_was_refused_is_where_the_result_is_read(self):
         self.real_erase([])
         self.write("alert.tree", hosts.render(hosts.TRUST))
-        self.write("hook", f"cp {self.state}/alert.tree {self.state}/tree\n")
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
         worker = self.worker()
         worker.run()
         campaign = worker.campaign
@@ -2263,6 +2265,9 @@ esac""",
         cts_device.forget(
             worker.guests_file, worker.guests_file and cts_device.recorded(worker.guests_file)[0]
         )
+        self.assertEqual(cts_device.unerased_why(worker.guests_file), [])
+        # ... and a guest left later, for no reason given, does not get it.
+        cts_device.remember(worker.guests_file, "ctscts-later")
         self.assertEqual(cts_device.unerased_why(worker.guests_file), [])
 
     def test_a_question_that_is_not_answered_in_time_refuses_the_erase_of_a_stopping_worker(self):

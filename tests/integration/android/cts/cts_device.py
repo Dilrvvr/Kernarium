@@ -762,14 +762,12 @@ class DeviceGuest(cts_guest.Guest):
         completed before the preparation only while the device still reads
         nominal: a first reading of anything else (the device warmed while the
         guest was prepared) starts the hold again, within a bound of its own.
-        True when it waited, for the boot gap or for another reading."""
+        True when it waited for another reading."""
         control, spec = self.control, self.spec
         last = control.last_boot
         waited = False
         if last is not None:
-            gap = max(0.0, last + spec.boot_gap_seconds - spec.clock())
-            waited = gap > 0
-            self.wait(stop, gap)
+            self.wait(stop, max(0.0, last + spec.boot_gap_seconds - spec.clock()))
         kept = final and control.hold_completed
         control.hold_completed = False
         hold = spec.nominal_hold_seconds if control.cooling else 0.0

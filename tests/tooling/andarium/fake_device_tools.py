@@ -17,7 +17,8 @@ is the hardware UDID ``info details`` reports (``none``: no UDID, ``fail``: an
 error) and ``FAKE_TRANSPORT`` its transport (``wired``, the default;
 ``localNetwork``; ``none``: the answer names none). ``FAKE_TRANSPORT_AFTER_COPY``
 is the transport from the first recorded ``device copy from`` on, and
-``FAKE_DETAILS_AFTER_COPY=fail`` makes ``info details`` fail from then on, and
+``FAKE_DETAILS_AFTER_COPY=fail`` makes ``info details`` fail from then on
+(``answer-then-fail``: it prints its answer and exits 1), and
 ``FAKE_TRANSPORT_LAYOUT=properties`` reports it as devicectl's
 ``properties.connection`` only, with no deprecated ``connectionProperties``.
 ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
@@ -194,9 +195,12 @@ def info_details(arguments: list[str]) -> int:
     later = os.environ.get("FAKE_TRANSPORT_AFTER_COPY")
     if later and recorded_commands("devicectl", ["device", "copy", "from"]):
         transport = later
-    if os.environ.get("FAKE_DETAILS_AFTER_COPY") == "fail" and recorded_commands(
-        "devicectl", ["device", "copy", "from"]
-    ):
+    broken = (
+        os.environ.get("FAKE_DETAILS_AFTER_COPY")
+        if recorded_commands("devicectl", ["device", "copy", "from"])
+        else None
+    )
+    if broken == "fail":
         print("ERROR: the device is not answering", file=sys.stderr)
         return 1
     result = {
@@ -209,7 +213,7 @@ def info_details(arguments: list[str]) -> int:
     elif transport != "none":
         result["connectionProperties"] = {"transportType": transport}
     emit_json(arguments, json.dumps({"result": result}))
-    return 0
+    return 1 if broken == "answer-then-fail" else 0
 
 
 def copy_from(arguments: list[str]) -> int:

@@ -608,6 +608,10 @@ class DeviceWorker(Worker):
         return getattr(guest, "camera", None) == job["camera"]
 
     def new_guest(self, directory: pathlib.Path, job: cts_plan.Job) -> cts_guest.Guest:
+        if self.unavailable:
+            # The guest this job's stop ended was refused its erase: no other
+            # guest is started, and nothing waits for the device's heat first.
+            raise cts_device.DeviceUnavailable(self.unavailable, fatal=True, status=self.status)
         name = f"{cts_device.INSTANCE_PREFIX}-{time.strftime('%m%d%H%M%S')}-{self.sessions}"
         return cts_device.DeviceGuest(
             self.spec,  # type: ignore[arg-type]

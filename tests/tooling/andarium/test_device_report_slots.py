@@ -1238,23 +1238,27 @@ class DeviceStoreTests(Scratch):
 
     def test_a_read_of_the_cable_that_fails_after_the_copy_stops_the_mover(self) -> None:
         # The tool answered no: that is a transport that could not be read, as
-        # an answer that names none is.
-        tools = FakeTools(self.root, invent("JetsamEvent", 23))
-        with (
-            tools.environment(FAKE_DETAILS_AFTER_COPY="fail"),
-            self.assertRaises(ios_device.NotOnCable) as caught,
-        ):
-            reports.ensure_report_slots(
-                reports.DeviceStore(DEVICE),
-                PROCESSES,
-                self.root / "moved",
-                emit=self.lines.append,
-                move=True,
-            )
-        self.assertIn("the device's transport could not be read", str(caught.exception))
-        self.assertEqual(tools.steps().count("devicectl device info details"), 2)
-        self.assertNotIn("idevicecrashreport", tools.steps())
-        self.assertEqual(len(tools.held()), 23)
+        # an answer that names none is, even when what it printed names a cable.
+        for failure in ("fail", "answer-then-fail"):
+            with self.subTest(failure=failure):
+                root = self.root / failure
+                root.mkdir()
+                tools = FakeTools(root, invent("JetsamEvent", 23))
+                with (
+                    tools.environment(FAKE_DETAILS_AFTER_COPY=failure),
+                    self.assertRaises(ios_device.NotOnCable) as caught,
+                ):
+                    reports.ensure_report_slots(
+                        reports.DeviceStore(DEVICE),
+                        PROCESSES,
+                        root / "moved",
+                        emit=self.lines.append,
+                        move=True,
+                    )
+                self.assertIn("the device's transport could not be read", str(caught.exception))
+                self.assertEqual(tools.steps().count("devicectl device info details"), 2)
+                self.assertNotIn("idevicecrashreport", tools.steps())
+                self.assertEqual(len(tools.held()), 23)
 
     def test_a_read_of_the_cable_that_does_not_end_stops_the_mover_the_same_way(self) -> None:
         # A tool that timed out or could not be started has said nothing of the
