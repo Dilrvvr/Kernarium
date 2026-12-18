@@ -36,13 +36,13 @@ An upload whose rows overlap, a row pitch below the width of the image,
 is not staged either, and GALLIUM_TC_STATS prints how many uploads
 waited for the driver thread.
 ---
- .../auxiliary/util/u_threaded_context.c       | 132 +++++++++++++++---
+ .../auxiliary/util/u_threaded_context.c       | 134 +++++++++++++++---
  .../auxiliary/util/u_threaded_context.h       |  14 ++
  src/gallium/drivers/zink/zink_context.c       |  11 +-
- 3 files changed, 140 insertions(+), 17 deletions(-)
+ 3 files changed, 142 insertions(+), 17 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c160b679c 100644
+index 169fd2c9209676985d4fd08edc28f32efcb89795..a7f89419839b46e9cacf29306c2ff7eb84eb8b0d 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -356,8 +356,9 @@ tc_get_renderpass_info(struct threaded_context *tc)
@@ -71,13 +71,14 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
     if (fb_access && !tc->renderpass_info_recording->ended) {
        tc->in_renderpass = false;
        tc->renderpass_info_recording->ended = true;
-@@ -1608,6 +1617,32 @@ tc_touch_sync(struct threaded_context *tc, struct pipe_resource *res)
+@@ -1647,6 +1656,34 @@ tc_touch_sync(struct threaded_context *tc, struct pipe_resource *res)
        tc_touch_slow(tc, threaded_resource(res), NULL, true);
  }
  
 +/* Whether tc_touch_sync() would wait for another context's work on the
-+ * resource: an epoch that has ended and has not been submitted, or one this
-+ * context's driver thread is itself waiting for.
++ * resource: an epoch that has ended and has not been submitted, or one that
++ * this context's driver thread is itself waiting for. This context's own
++ * work, and a compile in it, is not waited for.
 + */
 +static bool
 +tc_touch_would_wait(struct threaded_context *tc, struct pipe_resource *res)
@@ -90,8 +91,9 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
 +
 +   simple_mtx_lock(&tc_epoch_lock);
 +   struct tc_epoch *old = tres->last_epoch;
-+   struct tc_epoch *pending = tres->wait_epoch;
-+   if (pending && !util_queue_fence_is_signalled(&pending->submitted))
++   struct tc_epoch *caller = tc_epoch_caller_wait(tc->epoch, tres->wait_epoch,
++                                                  tres->foreign_wait);
++   if (caller && !util_queue_fence_is_signalled(&caller->submitted))
 +      wait = true;
 +   else if (old && old != tc->epoch && old->owner != tc->epoch->owner &&
 +            p_atomic_read(&old->closed) &&
@@ -104,7 +106,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
  static inline void
  tc_touch_scan(struct threaded_context *tc, struct pipe_resource *res,
                struct tc_epoch_waits *waits)
-@@ -4451,11 +4486,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4494,11 +4531,6 @@ tc_texture_subdata(struct pipe_context *_pipe,
     uint64_t size;
     uint32_t last_row_stride;
  
@@ -116,7 +118,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
     assert(box->height >= 1);
     assert(box->depth >= 1);
  
-@@ -4464,15 +4494,55 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4507,15 +4539,55 @@ tc_texture_subdata(struct pipe_context *_pipe,
     size = (box->depth - 1) * layer_stride +
            (box->height - 1) * (uint64_t)stride +
            last_row_stride;
@@ -174,7 +176,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
        struct tc_texture_subdata *p =
           tc_add_slot_based_call(tc, TC_CALL_texture_subdata, tc_texture_subdata, size);
  
-@@ -4490,29 +4560,43 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -4533,29 +4605,43 @@ tc_texture_subdata(struct pipe_context *_pipe,
        struct pipe_context *pipe = tc->pipe;
        struct threaded_resource *tres = threaded_resource(resource);
        unsigned unsync_usage = TC_TRANSFER_MAP_THREADED_UNSYNC | PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_WRITE;
@@ -226,7 +228,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
              tc_use_driver_directly(tc);
           }
           pipe->texture_subdata(pipe, resource, level, usage, box, data,
-@@ -5748,6 +5832,8 @@ tc_launch_grid(struct pipe_context *_pipe,
+@@ -5792,6 +5878,8 @@ tc_launch_grid(struct pipe_context *_pipe,
  
  struct tc_image_copy_buffer {
     struct tc_call_base base;
@@ -235,7 +237,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
     unsigned buffer_stride;
     unsigned buffer_layer_stride;
     unsigned level;
-@@ -5766,6 +5852,8 @@ tc_call_image_copy_buffer(struct pipe_context *pipe, void *call, struct tc_batch
+@@ -5810,6 +5898,8 @@ tc_call_image_copy_buffer(struct pipe_context *pipe, void *call, struct tc_batch
                             p->buffer_layer_stride, p->level, &p->box);
     tc_drop_resource_reference(p->dst);
     tc_drop_resource_reference(p->src);
@@ -244,7 +246,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
     return call_size(tc_image_copy_buffer);
  }
  
-@@ -5789,6 +5877,13 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
+@@ -5833,6 +5923,13 @@ tc_image_copy_buffer(struct pipe_context *_pipe,
        tc_add_call(tc, TC_CALL_image_copy_buffer,
                    tc_image_copy_buffer);
  
@@ -258,10 +260,10 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
     if (dst->target == PIPE_BUFFER)
        tc_buffer_disable_cpu_storage(&tbuf->b);
     bool ended = false;
-@@ -6801,6 +6896,11 @@ tc_destroy(struct pipe_context *_pipe)
-                  tc->num_batches, TC_MAX_BATCHES,
+@@ -6846,6 +6943,11 @@ tc_destroy(struct pipe_context *_pipe)
                   tc->num_buffer_lists, TC_MAX_BUFFER_LISTS);
           fprintf(stderr, "tc: %u empty flushes skipped\n", tc->num_skipped_flushes);
+          fprintf(stderr, "tc: %u batches flushed by a trim\n", tc->num_trim_flushes);
 +         fprintf(stderr, "tc: %u staged uploads, largest %u bytes, at most %u bytes at once\n",
 +                 tc->num_staged_uploads, tc->largest_staged_upload,
 +                 tc->peak_staged_bytes);
@@ -271,7 +273,7 @@ index 13ad8f55e8393a75faaffe8fef401d559bfecb06..c5c85c9fe1801ab28bb8d63eb3c2bf4c
     }
  
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
-index 7c521a6dee392f1fd763e4ebdc3956eda73533f2..be82501cba026a3d4477c8adc5fc25d42c1cf594 100644
+index eb03b7826aab53909f5e5e6280d3cc9d27cecd84..1516e12bc4b049dc7ffa2e41a1cc115433ddc5ac 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.h
 +++ b/src/gallium/auxiliary/util/u_threaded_context.h
 @@ -308,6 +308,11 @@ struct tc_epoch;
@@ -286,7 +288,7 @@ index 7c521a6dee392f1fd763e4ebdc3956eda73533f2..be82501cba026a3d4477c8adc5fc25d4
  enum tc_binding_type {
     TC_BINDING_VERTEX_BUFFER,
     TC_BINDING_STREAMOUT_BUFFER,
-@@ -783,6 +788,15 @@ struct threaded_context {
+@@ -796,6 +801,15 @@ struct threaded_context {
      * ago, in a full ring), and buffer_list_predecessor the one before.
      */
     unsigned num_batches, num_buffer_lists;

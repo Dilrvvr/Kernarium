@@ -29,6 +29,7 @@
 // context. A case that leaves the writer's fence busy first requires it to be
 // busy when the reader submits, or it would order nothing.
 
+#include "host_gl_child_stats.hpp"
 #include "host_gl_stream_support.hpp"
 #include "host_gl_test_support.hpp"
 #include "watchdog.hpp"
@@ -48,10 +49,20 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+
+/* The renderer's count of the host pages that a driver may still read after
+ * their resource is gone, which the case of the trim drives directly. */
+extern "C" {
+void virgl_host_memory_retire_bytes(std::uint64_t bytes);
+void virgl_host_memory_unretire_bytes(std::uint64_t bytes);
+bool virgl_host_memory_may_pin(std::uint64_t bytes);
+bool virgl_host_memory_claim_trim(void);
+}
 
 namespace {
 
@@ -843,6 +854,74 @@ void quiesceEndsAtItsTime(Env& env)
         "a quiesce of work that had finished did not succeed");
 }
 
+using Clock = std::chrono::steady_clock;
+
+[[nodiscard]] long long milliseconds(Clock::duration time)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
+}
+
+struct Churn {
+    unsigned pinned {};
+    Clock::duration longest {};
+    /* The writer's draws were still behind their compile when the churn was
+     * done, which is what lets the case order anything. */
+    bool behind {};
+};
+
+constexpr const char* ordersNothing =
+    "the writer's draws were done before the churn was, so the case orders nothing";
+
+struct Step {
+    unsigned rounds {};
+    std::uint64_t bytes {};
+};
+
+/* Creates, takes as a blob and releases `rounds` buffers of `bytes` bytes, for
+ * each step, that the guest maps, while the writer's six fresh draws compile.
+ * With `held` the buffers are the compiling context's own: their release is
+ * queued behind its compile, and the host memory stays retired until that is
+ * over, which only the bound of the kind allows for. With `settle` the memory
+ * the driver has finished with is given back around the churn, as a guest's
+ * idle time does; without it the churn is all the host is asked. */
+[[nodiscard]] Churn churn(Env& env, Scene& scene, std::uint32_t& next,
+    std::initializer_list<Step> steps, bool held, bool settle)
+{
+    if (settle) {
+        for (const Step& step : steps)
+            awaitReleased(step.bytes);
+    }
+    const std::uint32_t context = held ? writerContext : readerContext;
+    std::uint64_t last = 0;
+    for (unsigned draw = 0; draw < 6; ++draw)
+        last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
+    Churn result;
+    unsigned rounds = 0;
+    const auto started = Clock::now();
+    for (const Step& step : steps) {
+        for (unsigned round = 0; round < step.rounds; ++round, ++rounds) {
+            const auto began = Clock::now();
+            if (pinnedBufferRoundTrip(env, context, next++, step.bytes))
+                ++result.pinned;
+            /* The first round is the first command of the reader after the
+             * writer's draws, which waits for them to reach the GPU, as the
+             * ordering of the contexts requires. */
+            if (rounds != 0)
+                result.longest = std::max(result.longest, Clock::now() - began);
+        }
+    }
+    result.behind = fenceBusy(env, writerContext, last);
+    std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
+        milliseconds(Clock::now() - started),
+        result.behind ? "was still behind its compile" : "was done");
+    scene.finish(last);
+    if (settle) {
+        for (const Step& step : steps)
+            awaitReleased(step.bytes);
+    }
+    return result;
+}
+
 /* While one context compiles for a long time and another keeps creating and
  * releasing buffers the guest maps, buffers are pinned and no creation
  * waits for the compile: the host memory the compiling context may still
@@ -858,7 +937,6 @@ void quiesceEndsAtItsTime(Env& env)
  * or the memory is not released. */
 void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
 {
-    using Clock = std::chrono::steady_clock;
     Scene scene(env, env.writer, writerContext);
     constexpr std::uint32_t firstId = 40000;
     std::uint32_t next = firstId;
@@ -868,68 +946,181 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
         return;
     }
 
-    struct Churn {
-        unsigned pinned {};
-        Clock::duration longest {};
-    };
-    /* With `held`, the buffers are the compiling context's own: their release
-     * is queued behind its compile, and the host memory stays retired until
-     * that is over, which only the bound of the kind allows for. */
-    const auto churn = [&](unsigned rounds, std::uint64_t bytes, bool held) {
-        awaitReleased(bytes);
-        const std::uint32_t context = held ? writerContext : readerContext;
-        std::uint64_t last = 0;
-        for (unsigned draw = 0; draw < 6; ++draw)
-            last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
-        Churn result;
-        const auto started = Clock::now();
-        for (unsigned round = 0; round < rounds; ++round) {
-            const auto began = Clock::now();
-            if (pinnedBufferRoundTrip(env, context, next++, bytes))
-                ++result.pinned;
-            /* The first round is the first command of the reader after the
-             * writer's draws, which waits for them to reach the GPU, as the
-             * ordering of the contexts requires. */
-            if (round != 0)
-                result.longest = std::max(result.longest, Clock::now() - began);
-        }
-        const bool behind = fenceBusy(env, writerContext, last);
-        std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
-            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                Clock::now() - started).count()),
-            behind ? "was still behind its compile" : "was done");
-        require(behind,
-            "the writer's draws were done before the churn was, so the case "
-            "orders nothing");
-        scene.finish(last);
-        awaitReleased(bytes);
-        return result;
-    };
-
-    const auto milliseconds = [](Clock::duration time) {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
-    };
     /* Three host pages at a time, many of them. */
-    const auto small = churn(120, 3U * 16384U, false);
+    const auto small = churn(env, scene, next, {{120, 3U * 16384U}}, false, true);
     std::fprintf(stderr, "pinned memory: %u of 120 buffers of 48 KiB pinned, longest creation %lld ms\n",
-        small.pinned, static_cast<long long>(milliseconds(small.longest)));
+        small.pinned, milliseconds(small.longest));
     require(small.longest < std::chrono::milliseconds {250},
         "a buffer's creation waited for the other context's work");
     require(small.pinned == 120, "a buffer was not pinned while another context compiled");
+    require(small.behind, ordersNothing);
     /* Eight MiB at a time, twenty of them, the compiling context's own:
      * 160 MiB, which is past the ceiling of the others and within this kind's
      * own. Every one of them is mapped by the guest, and every map has a
      * buffer to be made over. */
-    const auto large = churn(20, 8U << 20U, true);
+    const auto large = churn(env, scene, next, {{20, 8U << 20U}}, true, true);
     std::fprintf(stderr, "pinned memory: %u of 20 buffers of 8 MiB pinned, longest creation %lld ms\n",
-        large.pinned, static_cast<long long>(milliseconds(large.longest)));
+        large.pinned, milliseconds(large.longest));
     require(large.longest < std::chrono::milliseconds {250},
         "a large buffer's creation waited for the other context's work");
     require(large.pinned == 20,
         "a large buffer was not pinned while another context compiled and the "
         "retired memory was below the ceiling of its own kind");
+    require(large.behind, ordersNothing);
     require(pinnedBufferRoundTrip(env, readerContext, next++, 4U << 20U),
         "a buffer was not pinned again once the memory had come back");
+}
+
+/* The compiling context releases more buffers than the bound of their kind
+ * holds (80 of 4 MiB, 320 MiB, behind the compile): the creations past the
+ * ceiling ask its driver thread to give back what its finished batches hold,
+ * and a creation past the bound of the kind is refused, but none of them waits
+ * for the compile. Each of those asks takes one slot of a queue of 24 batches
+ * that the compile fills, so one ask per creation would stand a creation behind
+ * the whole compile.
+ * Mutant: every creation above the ceiling asks. */
+void creationsAboveTheCeilingDoNotWaitForTheCompile(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    std::uint32_t next = 41000;
+    if (!pinnedBufferRoundTrip(env, readerContext, next++, 16384)) {
+        std::fputs("pinned buffers: this host does not pin coherent buffers\n",
+            stderr);
+        return;
+    }
+    const auto many = churn(env, scene, next, {{80, 4U << 20U}}, true, true);
+    std::fprintf(stderr, "pinned memory: %u of 80 buffers of 4 MiB pinned, longest creation %lld ms\n",
+        many.pinned, milliseconds(many.longest));
+    require(many.longest < std::chrono::milliseconds {250},
+        "a creation above the ceiling waited for the other context's work");
+    require(many.behind, ordersNothing);
+    /* The bound of the kind, 256 MiB, holds 64 of them. */
+    require(many.pinned >= 64,
+        "buffers within the bound of their kind were not pinned");
+}
+
+/* A trim is asked for once for as long as the retired pages stand above the
+ * ceiling, and again for the next time they do: the first creation that finds
+ * the ceiling passed is the one to ask, those after it find that it has been
+ * asked, and the ask comes back when the pages are at the ceiling or below it
+ * again, however they got there.
+ * Mutants: every creation asks; the ask is never given back; the ask is given
+ * back before the pages are at the ceiling. */
+void theTrimIsAskedOncePerExcursion(Env&)
+{
+    constexpr std::uint64_t step = 16ULL << 20U;
+    std::uint64_t added = 0;
+    const auto retire = [&added](std::uint64_t bytes) {
+        virgl_host_memory_retire_bytes(bytes);
+        added += bytes;
+    };
+    const auto unretire = [&added](std::uint64_t bytes) {
+        virgl_host_memory_unretire_bytes(bytes);
+        added -= bytes;
+    };
+    require(virgl_host_memory_may_pin(0), "the pages were above the ceiling to begin with");
+    // Past the ceiling, and by more than one step.
+    while (virgl_host_memory_may_pin(0))
+        retire(step);
+    retire(step);
+    require(virgl_host_memory_claim_trim(), "the first creation past the ceiling did not ask");
+    for (unsigned creation = 0; creation < 5; ++creation)
+        require(!virgl_host_memory_claim_trim(),
+            "a creation past the ceiling asked again before the pages were back at it");
+    // Some of the pages come back, and the rest are still above the ceiling.
+    unretire(step);
+    require(!virgl_host_memory_may_pin(0), "the pages were not above the ceiling");
+    require(!virgl_host_memory_claim_trim(),
+        "the ask came back while the pages were still above the ceiling");
+    // The rest of the excursion ends at the ceiling.
+    unretire(step);
+    require(virgl_host_memory_may_pin(0), "the pages were not back at the ceiling");
+    require(virgl_host_memory_claim_trim(),
+        "the ask did not come back when the pages were at the ceiling again");
+    require(!virgl_host_memory_claim_trim(), "the ask came back twice for one excursion");
+    // A second excursion begins from the ceiling, whatever was asked before.
+    retire(step);
+    require(virgl_host_memory_claim_trim(),
+        "the next excursion above the ceiling did not ask");
+    unretire(added);
+}
+
+/* The test binary takes one selector, so the child is told by its
+ * environment. */
+constexpr const char* selector = "gpu-cross-context-order";
+constexpr const char* childVariable = "UML_ORDER_TEST_CHILD";
+constexpr const char* trimMode = "trim";
+constexpr auto childBudget = std::chrono::seconds {150};
+/* Creations of the child past the ceiling, and the most batches one context
+ * may flush for them: the first creation past it asks, and the others find
+ * that it has been asked. The host's own trims, at the end of a run, come
+ * with it. */
+constexpr unsigned creationsPastTheCeiling = 4U + 48U;
+constexpr unsigned trimsAllowed = 1U + 3U;
+
+/* The body of the child: the creations above the ceiling that the case above
+ * makes, and no more of what the host does with its trims. */
+void creationsAboveTheCeiling(Env& env)
+{
+    Scene scene(env, env.writer, writerContext);
+    std::uint32_t next = 42000;
+    /* 160 MiB, the compiling context's own, then forty-eight more buffers of
+     * three pages, all above the ceiling of 128 MiB. */
+    const auto made = churn(env, scene, next,
+        {{20, 8U << 20U}, {48, 3U * 16384U}}, true, false);
+    require(made.pinned == 20 + 48, "a buffer above the ceiling was not pinned");
+    require(made.behind, ordersNothing);
+    std::fprintf(stderr, "pinned memory: longest creation above the ceiling %lld ms\n",
+        milliseconds(made.longest));
+}
+
+/* The batches that each context flushed for a trim while the child made its
+ * creations above the ceiling, from Mesa's statistics. */
+[[nodiscard]] std::vector<unsigned> trimFlushes(const std::string& log)
+{
+    std::vector<unsigned> counts;
+    std::size_t at = 0;
+    while ((at = log.find("tc: ", at)) != std::string::npos) {
+        unsigned count = 0;
+        int matched = 0;
+        (void)std::sscanf(log.c_str() + at, "tc: %u batches flushed by a trim%n", &count, &matched);
+        if (matched != 0)
+            counts.push_back(count);
+        at += 4;
+    }
+    return counts;
+}
+
+/* A context that creates buffers past the ceiling of the pages the driver
+ * still holds asks its driver thread to give them back once, and not once per
+ * creation: a trim is a batch of the context's queue, and a queue that the
+ * compile fills stands every later call behind the compile. The child makes
+ * 20 buffers of 8 MiB, which pass the ceiling at the seventeenth, and 48
+ * more, all the compiling context's own, and Mesa says how many batches each
+ * context flushed for a trim.
+ * Mutant: every creation above the ceiling asks. */
+void creationsAboveTheCeilingAskForOneTrim(Env& env)
+{
+    std::uint32_t id = 43000;
+    if (!pinnedBufferRoundTrip(env, readerContext, id, 16384)) {
+        std::fputs("pinned buffers: this host does not pin coherent buffers\n",
+            stderr);
+        return;
+    }
+    const auto run = uml::gpu::testing::runChildWithStatistics(
+        {selector}, {std::string {childVariable} + "=" + trimMode}, childBudget);
+    require(run.code == 0, "the child that creates buffers above the ceiling failed");
+    const auto counts = trimFlushes(run.log);
+    require(!counts.empty(), "the child's contexts did not report their trims");
+    unsigned most = 0;
+    for (const unsigned count : counts)
+        most = std::max(most, count);
+    std::fprintf(stderr,
+        "pinned memory: %u creations above the ceiling, a context flushed %u batches for trims\n",
+        creationsPastTheCeiling, most);
+    require(most <= trimsAllowed,
+        "a context flushed a batch for a trim at more than one in every creation "
+        "above the ceiling");
 }
 
 struct Case {
@@ -955,6 +1146,13 @@ int main()
     Pipeline reader(*renderer, copyFragmentShader, readerContext, readerVertexBuffer);
     Env env {*renderer, writer, reader};
 
+    if (const char* const child = std::getenv(childVariable);
+        child != nullptr && std::strcmp(child, trimMode) == 0) {
+        Watchdog watchdog {child, caseLimit};
+        creationsAboveTheCeiling(env);
+        return 0;
+    }
+
     const Case cases[] = {
         {"an upload after another context's zero fill", uploadAfterClear},
         {"a copy", copy},
@@ -970,8 +1168,14 @@ int main()
         {"released memory outliving the reader's queue",
             releasedMemoryOutlivesTheReadersQueue},
         {"a quiesce ending at its time", quiesceEndsAtItsTime},
+        {"the trim is asked once per excursion above the ceiling",
+            theTrimIsAskedOncePerExcursion},
         {"pinned memory not refused while another context compiles",
             pinnedMemoryIsNotRefusedWhileAnotherContextCompiles},
+        {"a creation above the ceiling does not wait for the compile",
+            creationsAboveTheCeilingDoNotWaitForTheCompile},
+        {"creations above the ceiling ask for one trim",
+            creationsAboveTheCeilingAskForOneTrim},
         /* Last: it destroys the writer's context. */
         {"a destroyed writer", writerDestroyed},
     };

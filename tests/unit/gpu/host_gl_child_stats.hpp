@@ -30,11 +30,12 @@ struct ChildRun {
     std::string log;
 };
 
-/* Runs this binary again with `argument` and then `mode`, the statistics on
- * and the child's standard error captured, and waits at most `budget`. */
+/* Runs this binary again with `arguments` and with `extra` variables of
+ * its environment, the statistics on and the child's standard error captured,
+ * and waits at most `budget`. */
 [[nodiscard]] inline ChildRun runChildWithStatistics(
-    const char* argument,
-    const char* mode,
+    const std::vector<std::string>& arguments,
+    const std::vector<std::string>& extra,
     std::chrono::seconds budget)
 {
     std::vector<std::string> variables;
@@ -44,6 +45,7 @@ struct ChildRun {
             variables.push_back(text);
     }
     variables.emplace_back("GALLIUM_TC_STATS=true");
+    variables.insert(variables.end(), extra.begin(), extra.end());
     std::vector<char*> environment;
     for (std::string& text : variables)
         environment.push_back(text.data());
@@ -60,15 +62,15 @@ struct ChildRun {
     uml::testing::require(
         _NSGetExecutablePath(own.data(), &size) == 0, "the test's own path is too long");
     const std::string path = own.data();
-    std::array<char*, 4> arguments {
-        const_cast<char*>(path.c_str()),
-        const_cast<char*>(argument),
-        const_cast<char*>(mode),
-        nullptr,
-    };
+    std::vector<std::string> words {path};
+    words.insert(words.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argv;
+    for (std::string& word : words)
+        argv.push_back(word.data());
+    argv.push_back(nullptr);
     pid_t child = 0;
     const int spawned = posix_spawn(
-        &child, path.c_str(), &actions, nullptr, arguments.data(), environment.data());
+        &child, path.c_str(), &actions, nullptr, argv.data(), environment.data());
     posix_spawn_file_actions_destroy(&actions);
     uml::testing::require(spawned == 0, "the child could not be started");
 
@@ -99,6 +101,16 @@ struct ChildRun {
     uml::testing::require(
         WIFEXITED(status), "the child was ended by a signal");
     return result;
+}
+
+/* The test that starts itself with `argument` and then `mode`. */
+[[nodiscard]] inline ChildRun runChildWithStatistics(
+    const char* argument,
+    const char* mode,
+    std::chrono::seconds budget)
+{
+    return runChildWithStatistics(
+        std::vector<std::string> {argument, mode}, std::vector<std::string> {}, budget);
 }
 
 } // namespace uml::gpu::testing

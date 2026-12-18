@@ -31,7 +31,9 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   (`u_threaded_context` epochs), and a map or upload of an idle texture that
   the calling thread runs itself waits for the writer's work to reach the GPU
   first; an explicit flush of a mapped range and an unsynchronized unmap are
-  that work too. A
+  that work too. That wait is for the other context's epoch alone: never for
+  the caller's own later work, such as a compile, and never on a buffer that
+  only one context has used. A
   texture's copy to its shared-memory segment rides the fence of the context
   that wrote it, so one client's export never waits behind another's draw.
   Host pages a driver reads in place (a coherent buffer, an image over an
@@ -43,7 +45,8 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   driver that cannot say when it is done, except for a coherent buffer the
   guest maps, which has no copy to fall back to. Such buffers pass that
   ceiling up to a bound of their own, 256 MiB (128 MiB on iOS) of released
-  pages, after the context's finished batches have been given back, and a
+  pages, after the context has been asked, once for as long as the released
+  pages stand above the ceiling, to give back its finished batches, and a
   map fails only past that. A query result the caller only
   polls is answered "not yet" without waiting for the driver thread, and a
   context queues up to 24 batches, so one that fences and flushes while it

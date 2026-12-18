@@ -34,32 +34,33 @@ A buffer that the guest maps cannot be copied, and a map that finds it
 unpinned fails. Past the ceiling such a buffer is pinned still: the
 pages of these buffers are counted apart, up to 256 MiB (128 MiB on a
 phone), after the current context has been asked to give back what its
-finished batches hold, which waits for nothing. A buffer whose storage
-is refused after its pages were pinned counts as retired, as the driver
-may still read them. The host's own trim reaches the blitter's context
-too.
+finished batches hold, which waits for nothing. That is asked once for
+as long as the retired pages stand above the ceiling, as each ask takes
+a slot of the driver's queue. A buffer whose storage is refused after
+its pages were pinned counts as retired, as the driver may still read
+them. The host's own trim reaches the blitter's context too.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/virgl_host_memory.c      | 118 +++++++-
- src/virgl_host_memory.h      |  67 +++++
+ src/virgl_host_memory.c      | 136 ++++++++-
+ src/virgl_host_memory.h      |  75 +++++
  src/virgl_metal.h            |  11 +
  src/virgl_metal.m            |  48 ++++
  src/virglrenderer.c          |   7 +
  src/virglrenderer.h          |   9 +
  src/vrend/vrend_blitter.c    |   5 +
  src/vrend/vrend_blitter.h    |   5 +
- src/vrend/vrend_renderer.c   | 541 ++++++++++++++++++++++++++---------
+ src/vrend/vrend_renderer.c   | 542 ++++++++++++++++++++++++++---------
  src/vrend/vrend_renderer.h   |  18 +-
  src/vrend/vrend_winsys_egl.c |  37 +++
  src/vrend/vrend_winsys_egl.h |  10 +
- 12 files changed, 737 insertions(+), 139 deletions(-)
+ 12 files changed, 764 insertions(+), 139 deletions(-)
 
 diff --git a/src/virgl_host_memory.c b/src/virgl_host_memory.c
-index 394da841f7e68e8e8fdb5e208b24f9471afa166f..b0fa379216630af6bc9f12101ba803a17bdadc01 100644
+index 394da841f7e68e8e8fdb5e208b24f9471afa166f..5f93536e40508530f70e4d077eaf95be7f9cb32a 100644
 --- a/src/virgl_host_memory.c
 +++ b/src/virgl_host_memory.c
-@@ -10,8 +10,74 @@
+@@ -10,8 +10,92 @@
  #include <sys/mman.h>
  #include <unistd.h>
  
@@ -90,18 +91,36 @@ index 394da841f7e68e8e8fdb5e208b24f9471afa166f..b0fa379216630af6bc9f12101ba803a1
 +static atomic_uint_least64_t virgl_host_memory_retired;
 +static atomic_uint_least64_t virgl_host_memory_retired_mapped_buffer;
 +
++/* Set once a trim has been asked for, and cleared whenever the retired pages
++ * are at the ceiling or below it before a change, so that a new excursion
++ * above it asks again. */
++static atomic_bool virgl_host_memory_trim_asked;
++
 +void
 +virgl_host_memory_retire_bytes(uint64_t bytes)
 +{
-+   atomic_fetch_add_explicit(&virgl_host_memory_retired, bytes,
-+                             memory_order_relaxed);
++   const uint64_t before = atomic_fetch_add_explicit(
++      &virgl_host_memory_retired, bytes, memory_order_relaxed);
++   if (before <= VIRGL_HOST_MEMORY_RETIRED_MAX)
++      atomic_store_explicit(&virgl_host_memory_trim_asked, false,
++                            memory_order_relaxed);
 +}
 +
 +void
 +virgl_host_memory_unretire_bytes(uint64_t bytes)
 +{
-+   atomic_fetch_sub_explicit(&virgl_host_memory_retired, bytes,
-+                             memory_order_relaxed);
++   const uint64_t before = atomic_fetch_sub_explicit(
++      &virgl_host_memory_retired, bytes, memory_order_relaxed);
++   if (before - bytes <= VIRGL_HOST_MEMORY_RETIRED_MAX)
++      atomic_store_explicit(&virgl_host_memory_trim_asked, false,
++                            memory_order_relaxed);
++}
++
++bool
++virgl_host_memory_claim_trim(void)
++{
++   return !atomic_exchange_explicit(&virgl_host_memory_trim_asked, true,
++                                    memory_order_relaxed);
 +}
 +
 +uint64_t
@@ -134,7 +153,7 @@ index 394da841f7e68e8e8fdb5e208b24f9471afa166f..b0fa379216630af6bc9f12101ba803a1
  struct virgl_host_shm *
  virgl_host_shm_alloc(uint64_t size, uint64_t alignment)
  {
-@@ -49,6 +115,7 @@ virgl_host_shm_alloc(uint64_t size, uint64_t alignment)
+@@ -49,6 +133,7 @@ virgl_host_shm_alloc(uint64_t size, uint64_t alignment)
        return NULL;
     }
  
@@ -142,7 +161,7 @@ index 394da841f7e68e8e8fdb5e208b24f9471afa166f..b0fa379216630af6bc9f12101ba803a1
     shm->fd = fd;
     shm->ptr = ptr;
     shm->size = (size_t)aligned_size;
-@@ -56,13 +123,62 @@ virgl_host_shm_alloc(uint64_t size, uint64_t alignment)
+@@ -56,13 +141,62 @@ virgl_host_shm_alloc(uint64_t size, uint64_t alignment)
  }
  
  void
@@ -207,10 +226,10 @@ index 394da841f7e68e8e8fdb5e208b24f9471afa166f..b0fa379216630af6bc9f12101ba803a1
 +   virgl_host_shm_unref(cookie);
 +}
 diff --git a/src/virgl_host_memory.h b/src/virgl_host_memory.h
-index f487a20da13bf921eb6bc876c168b0b73cc39e4b..352ed47aa722e1be39874d3cd03415d6863ed571 100644
+index f487a20da13bf921eb6bc876c168b0b73cc39e4b..a1f5e14592d02184ce4d58616f9db274845553b9 100644
 --- a/src/virgl_host_memory.h
 +++ b/src/virgl_host_memory.h
-@@ -6,19 +6,86 @@
+@@ -6,19 +6,94 @@
  #ifndef VIRGL_HOST_MEMORY_H
  #define VIRGL_HOST_MEMORY_H
  
@@ -284,6 +303,14 @@ index f487a20da13bf921eb6bc876c168b0b73cc39e4b..352ed47aa722e1be39874d3cd03415d6
 + * virgl_host_memory_may_pin says no. */
 +bool
 +virgl_host_memory_may_pin_mapped_buffer(uint64_t bytes);
++
++/* Whether the caller is the one to ask the driver to give back what its
++ * finished batches hold. True once while the retired pages stand above the
++ * ceiling, until they are back at it: a trim takes a slot of the driver's
++ * queue, and asking again before it has done anything fills the queue with
++ * trims that the first one has made useless. */
++bool
++virgl_host_memory_claim_trim(void);
 +
 +/* The retired pages of buffers the guest maps, a part of the total. */
 +uint64_t
@@ -456,7 +483,7 @@ index 3a7fe6b41e26b8fd6360ed0e89f2b108bdabfcc8..ffc98679e188178baa9d5514edb938f3
   * geom is the image's width in texels, the picture's luma height, and for a
   * planar chroma plane the byte offset of the plane and the bytes of one of its
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e3f1b3487 100644
+index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1561b3be7 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -7711,6 +7711,7 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
@@ -624,14 +651,14 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
 - */
 -static void vrend_drain_retired_shm(bool force)
 +static void vrend_host_mapping_ref(struct vrend_host_mapping *mapping)
- {
--   if (!vrend_retired_shm_ready)
++{
 +   atomic_fetch_add_explicit(&mapping->refcount, 1, memory_order_relaxed);
 +}
 +
 +/* Callable from any thread, with or without a GL context. */
 +static void vrend_host_mapping_unref(struct vrend_host_mapping *mapping)
-+{
+ {
+-   if (!vrend_retired_shm_ready)
 +   if (!mapping ||
 +       atomic_fetch_sub_explicit(&mapping->refcount, 1, memory_order_acq_rel) != 1)
        return;
@@ -812,7 +839,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
     vrend_state.current_ctx = NULL;
     vrend_state.current_hw_ctx = NULL;
  
-@@ -9251,13 +9395,29 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
+@@ -9251,13 +9395,30 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
     if (!has_feature(feat_amd_pinned_memory) || vrend_state.use_external_blob)
        return false;
  
@@ -820,12 +847,13 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
 +   /* A buffer that is not pinned cannot be mapped by the guest, which is the
 +    * one thing the ceiling for retired pages must not cost it: ask this
 +    * context's driver thread to give back what its finished batches hold
-+    * (behind its queued work, so nothing waits), and pass the ceiling if it
-+    * still stands, up to the one buffers have of their own. Checked before
-+    * the segment is made. */
++    * (behind its queued work, so nothing waits), once for as long as the
++    * ceiling stands, and pass it if it still does, up to the one buffers have
++    * of their own. Checked before the segment is made. */
 +   if (!virgl_host_memory_may_pin(width)) {
 +#ifdef HAVE_EPOXY_EGL_H
-+      virgl_egl_trim_context(egl);
++      if (virgl_host_memory_claim_trim())
++         virgl_egl_trim_context(egl);
 +#endif
 +      if (!virgl_host_memory_may_pin(width) &&
 +          !virgl_host_memory_may_pin_mapped_buffer(width))
@@ -844,7 +872,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
        virgl_host_shm_free(shm);
        return false;
     }
-@@ -9349,7 +9509,8 @@ static int vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint32
+@@ -9349,7 +9510,8 @@ static int vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint32
        gr->size = 0;
        gr->buffer_storage_flags = 0;
        if (gr->host_shm) {
@@ -854,7 +882,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
           gr->host_shm = NULL;
        }
        gr->storage_bits &= ~(VREND_STORAGE_GL_BUFFER | VREND_STORAGE_GL_IMMUTABLE |
-@@ -10362,36 +10523,58 @@ static uint32_t vrend_shm_import_fourcc(enum virgl_formats format)
+@@ -10362,36 +10524,58 @@ static uint32_t vrend_shm_import_fourcc(enum virgl_formats format)
  /* Try to give this resource a texture that reads the exporter's pages in
   * place. Returns NULL when anything about the segment - its format, its
   * alignment, its pitch - is not something the driver can lay a texture over,
@@ -924,7 +952,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
     const uint32_t blocksize = util_format_get_blocksize(format);
     if (!stride)
        stride = gr->base.width0 * blocksize;
-@@ -10407,8 +10590,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
+@@ -10407,8 +10591,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
     /* Aliasing is the whole point: a texture over the exporter's own pages
      * needs no refresh at all, so the presenting X server reads the guest's
      * frame where the guest wrote it. */
@@ -934,7 +962,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  
     int ret = vrend_resource_alloc_texture(gr, format, image);
     if (ret) {
-@@ -10421,6 +10603,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
+@@ -10421,6 +10604,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
        virgl_info("%s: aliasing the exporter's %ux%u segment in place\n",
                   __func__, gr->base.width0, gr->base.height0);
        gr->shm_import_image = image;
@@ -942,7 +970,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
        gr->shm_import_map = map;
        gr->shm_import_size = size;
        gr->shm_import_stride = stride;
-@@ -10439,8 +10622,11 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
+@@ -10439,8 +10623,11 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
     /* Pinning the exporter's segment turns the refresh into a GPU-side copy of
      * its own pages; an unpinnable segment falls back to a client-memory
      * upload. This is the same pinning the export direction uses. */
@@ -955,7 +983,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
     gr->shm_import_map = map;
     gr->shm_import_size = size;
     gr->shm_import_stride = stride;
-@@ -10467,10 +10653,16 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
+@@ -10467,10 +10654,16 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
        return EINVAL;
     }
  
@@ -975,7 +1003,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
     return ret;
  }
  
-@@ -10493,14 +10685,24 @@ static int vrend_resource_import_native_texture(struct vrend_resource *gr,
+@@ -10493,14 +10686,24 @@ static int vrend_resource_import_native_texture(struct vrend_resource *gr,
     if (map == MAP_FAILED)
        return ENOMEM;
  
@@ -1002,7 +1030,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
     gr->shm_import_map = map;
     gr->shm_import_size = size;
     gr->shm_import_stride = stride;
-@@ -10531,13 +10733,13 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
+@@ -10531,13 +10734,13 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
        return ENOTSUP;
     }
  
@@ -1017,7 +1045,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
        if (virgl_metal_texture_texel_size(texture) !=
            util_format_get_blocksize(format)) {
           virgl_error("%s: format %u cannot view a Metal texture of pixel "
-@@ -10547,31 +10749,42 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
+@@ -10547,31 +10750,42 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
        } else {
           ret = vrend_resource_import_native_texture(gr, texture, format);
        }
@@ -1079,7 +1107,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  }
  #endif
  
-@@ -10642,15 +10855,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10642,15 +10856,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
  #endif
     if (res->shm_export_dirty)
        list_del(&res->shm_export_head);
@@ -1099,7 +1127,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
     if (res->native_import_texture)
        virgl_metal_release_object(res->native_import_texture);
     virgl_resource_native_release(res->native_import_id);
-@@ -10674,8 +10883,10 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10674,8 +10884,10 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
        glDeleteMemoryObjectsEXT(1, &res->memobj);
     }
  
@@ -1112,7 +1140,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  
  #ifdef ENABLE_GBM
     if (res->egl_image) {
-@@ -13829,6 +14040,21 @@ void vrend_renderer_context_trim(struct vrend_context *ctx)
+@@ -13829,6 +14041,21 @@ void vrend_renderer_context_trim(struct vrend_context *ctx)
  void vrend_renderer_host_context_trim(void)
  {
     vrend_renderer_context_trim(vrend_state.ctx0);
@@ -1134,7 +1162,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  }
  
  /* How long a reclaim that did not help rules out another, if no resource has
-@@ -13844,10 +14070,16 @@ static uint64_t vrend_monotonic_ns(void)
+@@ -13844,10 +14071,16 @@ static uint64_t vrend_monotonic_ns(void)
  
  /* Runs `fn` once for each GL context of every vrend context, with that GL
   * context current, and leaves current what was current when it was called.
@@ -1153,7 +1181,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  
     list_for_each_entry(struct vrend_context, ctx, &vrend_state.contexts, all_head) {
        if (!ctx->sub || (ctx->ctx_id != 0 && ctx->in_error))
-@@ -13855,14 +14087,51 @@ static void vrend_for_each_gl_context(void (*fn)(void))
+@@ -13855,14 +14088,51 @@ static void vrend_for_each_gl_context(void (*fn)(void))
  
        struct vrend_sub_context *selected = ctx->sub;
        list_for_each_entry(struct vrend_sub_context, sub, &ctx->sub_ctxs, head) {
@@ -1205,7 +1233,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  }
  
  static void vrend_reclaim_flush(void)
-@@ -13890,8 +14159,7 @@ static void vrend_reclaim_trim(void)
+@@ -13890,8 +14160,7 @@ static void vrend_reclaim_trim(void)
   * glthread and the threaded context still queue (the deletes of resources the
   * guest has released among it) reaches the driver, waits for the GPU to
   * finish that work, trims every context so the driver drops the references
@@ -1215,7 +1243,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
   * then asks the host drivers to free what they cache for reuse: the buffers
   * they cache at any age, since taking one again allocates through the budget,
   * and their command storage only once it has gone unused for a while, since a
-@@ -13911,7 +14179,6 @@ static bool vrend_reclaim_host_memory(void)
+@@ -13911,7 +14180,6 @@ static bool vrend_reclaim_host_memory(void)
     vrend_for_each_gl_context(vrend_reclaim_flush);
     vrend_for_each_gl_context(vrend_reclaim_finish);
     vrend_for_each_gl_context(vrend_reclaim_trim);
@@ -1223,7 +1251,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..6eb4275ab10ddf7ac077d67aa79d5d1e
  #ifdef HAVE_EPOXY_EGL_H
     virgl_egl_release_cached_memory(egl);
  #endif
-@@ -15554,8 +15821,18 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+@@ -15554,8 +15822,18 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
        glFinish();
     }
  

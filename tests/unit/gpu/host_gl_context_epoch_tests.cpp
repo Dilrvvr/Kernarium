@@ -52,12 +52,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -184,6 +186,236 @@ void aMapWaitsForWhatTheSecondContextWaitsFor(Rig& rig)
 void aMapWaitsAfterTheSecondContextFlushedItsCopies(Rig& rig)
 {
     mapWaitsForWhatTheSecondContextWaitsFor(rig, 3);
+}
+
+/* Fresh draws in the second context, each a compile of its driver thread's
+ * own: `compile` is what one costs. */
+constexpr unsigned ownCompiles = 5;
+
+/* The first context writes `data` behind a compile and leaves. The second
+ * context copies `data` and queues compiles of its own in the same epoch, and
+ * then touches `data` again from another epoch, and a map of it waits for the
+ * first context's compile and not for its own: the work in its own epochs is
+ * its driver thread's order, not something a caller is owed. `privateBuffer`
+ * is a buffer that only the second context has had, touched in that epoch
+ * too, and a map of it waits for nothing.
+ * Mutants: a caller waits for the epoch of its own that stands in front of
+ * the foreign one (the wait of the previous design); a buffer is held back
+ * for the foreign epoch of another buffer that its epoch waited for. */
+void mapsWaitForTheForeignEpochOnly(Rig& rig, bool privateBuffer)
+{
+    rig.useSecond();
+    Clock::duration own {};
+    {
+        SlowDraw warm;
+        own = warmedCompile(warm);
+        glFinish();
+    }
+    rig.useFirst();
+    SlowDraw draw;
+    const auto compile = warmedCompile(draw);
+    const GLuint source = pattern(GL_COPY_READ_BUFFER, 3);
+    const GLuint data = emptyBuffer();
+    glFinish();
+
+    draw.queue();
+    glBindBuffer(GL_COPY_READ_BUFFER, source);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, data);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+    glFlush();
+
+    rig.useSecond();
+    GLuint sink[2] {};
+    glGenBuffers(2, sink);
+    for (const GLuint buffer : sink) {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
+        glBufferData(GL_COPY_WRITE_BUFFER, bufferBytes, nullptr, GL_DYNAMIC_COPY);
+    }
+    const GLuint mine = pattern(GL_COPY_READ_BUFFER, 5);
+    const GLuint mineCopy = emptyBuffer();
+    glFinish();
+    Clock::duration waited {};
+    {
+        SlowDraw busy;
+        /* The epoch that waits for the first context's work, with compiles of
+         * the second context's own after the wait. */
+        glBindBuffer(GL_COPY_READ_BUFFER, data);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, sink[0]);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+        glBindBuffer(GL_COPY_READ_BUFFER, mine);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, mineCopy);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+        for (unsigned count = 0; count < ownCompiles; ++count)
+            busy.queue();
+        glFlush();
+        /* Another epoch, which takes the wait of both buffers over. */
+        glBindBuffer(GL_COPY_READ_BUFFER, data);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, sink[1]);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+        glBindBuffer(GL_COPY_READ_BUFFER, mine);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, mineCopy);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+
+        const GLuint mapped = privateBuffer ? mine : data;
+        glBindBuffer(GL_COPY_READ_BUFFER, mapped);
+        const auto begin = Clock::now();
+        void* const pointer = glMapBufferRange(
+            GL_COPY_READ_BUFFER, 0, bufferBytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        waited = Clock::now() - begin;
+        require(pointer != nullptr, "the map failed");
+        (void)glUnmapBuffer(GL_COPY_READ_BUFFER);
+        glFinish();
+    }
+    std::fprintf(stderr,
+        "an unsynchronized map of a %s buffer waited %.0f ms; the first context's compile is "
+        "%.0f ms, the second's %.0f ms each\n",
+        privateBuffer ? "private" : "shared", milliseconds(waited), milliseconds(compile),
+        milliseconds(own));
+    if (privateBuffer) {
+        require(waited < compile / 3,
+            "a buffer that only the second context has had waited for what its epoch "
+            "waited for on another buffer");
+    } else {
+        require(waited >= compile / 3,
+            "a map of a buffer the first context wrote did not wait for its work");
+        require(waited < compile + own * 2,
+            "a map of a buffer waited for the second context's own compiles after the "
+            "first context's work");
+    }
+    glFinish();
+    const auto expected = contents(3);
+    requireSame(sink[0], expected.data(), "the copy did not read what the first context wrote");
+    requireSame(sink[1], expected.data(), "the copy did not read what the first context wrote");
+    glDeleteBuffers(2, sink);
+    glDeleteBuffers(1, &mine);
+    glDeleteBuffers(1, &mineCopy);
+    rig.useFirst();
+    glFinish();
+    glDeleteBuffers(1, &source);
+    glDeleteBuffers(1, &data);
+}
+
+void aMapOfASharedBufferWaitsForTheForeignEpochOnly(Rig& rig)
+{
+    mapsWaitForTheForeignEpochOnly(rig, false);
+}
+
+void aMapOfAPrivateBufferWaitsForNothing(Rig& rig)
+{
+    mapsWaitForTheForeignEpochOnly(rig, true);
+}
+
+/* Three contexts, the third on a thread of its own, so that its epoch is still
+ * open when the first one looks: the first context writes `data` behind a
+ * compile; the second copies it and flushes, held behind the first's compile;
+ * the third copies it from the second's epoch and does not flush, as a thread
+ * that is still at work. The second context's map of `data` finds an epoch of
+ * the third context that has not ended on it, which is never waited for, and
+ * the second's own epoch that stands behind the first context's compile; the
+ * map waits for the compile all the same.
+ * Mutant: the epoch the second context stands behind is not waited for when
+ * the last epoch on the buffer is another context's and has not ended. */
+void aMapWaitsWhileAThirdContextHasAnOpenEpoch(Rig& rig)
+{
+    auto parameters = uml::gpu::testing::glContextParameters(4, 6);
+    parameters.shared = true;
+    void* const third = rig.provider().createContext(parameters);
+    require(third != nullptr, "no third context");
+
+    rig.useFirst();
+    SlowDraw draw;
+    const auto compile = warmedCompile(draw);
+    const GLuint source = pattern(GL_COPY_READ_BUFFER, 3);
+    const GLuint data = emptyBuffer();
+    const GLuint second = emptyBuffer();
+    const GLuint thirdCopy = emptyBuffer();
+    const GLuint spare = emptyBuffer();
+    glFinish();
+
+    enum class Phase { start, ready, touch, touched, release };
+    std::atomic<Phase> phase {Phase::start};
+    std::atomic<GLenum> thirdError {GL_NO_ERROR};
+    const auto until = [&phase](Phase wanted) {
+        const auto limit = Clock::now() + 30s;
+        while (phase.load() != wanted) {
+            require(Clock::now() < limit, "the third context's thread did not answer");
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    std::thread thread {[&] {
+        if (rig.provider().makeCurrent(third) != 0) {
+            phase = Phase::release;
+            return;
+        }
+        // A first copy, so that the epoch of the real one is the context's
+        // own and nothing in it is slow.
+        glBindBuffer(GL_COPY_READ_BUFFER, spare);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, thirdCopy);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+        glFinish();
+        phase = Phase::ready;
+        while (phase.load() != Phase::touch && phase.load() != Phase::release)
+            std::this_thread::sleep_for(1ms);
+        if (phase.load() == Phase::touch) {
+            glBindBuffer(GL_COPY_READ_BUFFER, data);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, thirdCopy);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+            // The call may still be on the context's GL thread; the query has it run,
+            // and the epoch stays open, which a flush or a finish would end.
+            thirdError = glGetError();
+            phase = Phase::touched;
+            while (phase.load() != Phase::release)
+                std::this_thread::sleep_for(1ms);
+        }
+        glFinish();
+        (void)rig.provider().makeCurrent(nullptr);
+    }};
+    until(Phase::ready);
+
+    // The first context's write, behind a compile.
+    draw.queue();
+    glBindBuffer(GL_COPY_READ_BUFFER, source);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, data);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+    glFlush();
+
+    // The second context waits for it and ends its epoch.
+    rig.useSecond();
+    glBindBuffer(GL_COPY_READ_BUFFER, data);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, second);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bufferBytes);
+    glFlush();
+
+    // The third's epoch on the buffer stays open.
+    phase = Phase::touch;
+    until(Phase::touched);
+
+    glBindBuffer(GL_COPY_READ_BUFFER, data);
+    const auto begin = Clock::now();
+    void* const mapped = glMapBufferRange(
+        GL_COPY_READ_BUFFER, 0, bufferBytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    const auto waited = Clock::now() - begin;
+    require(mapped != nullptr, "the map failed");
+    std::fprintf(stderr, "a map beside a third context's open epoch waited %.0f ms of %.0f ms\n",
+        milliseconds(waited), milliseconds(compile));
+    (void)glUnmapBuffer(GL_COPY_READ_BUFFER);
+    phase = Phase::release;
+    thread.join();
+    glFinish();
+    rig.useFirst();
+    glFinish();
+    require(thirdError.load() == GL_NO_ERROR, "the third context's copy raised a GL error");
+    require(waited >= compile / 3,
+        "a map of a buffer whose last epoch is another context's open one did not wait "
+        "for the work the second context stands behind");
+    const auto expected = contents(3);
+    requireSame(second, expected.data(), "the copy did not read what the first context wrote");
+    glDeleteBuffers(1, &source);
+    glDeleteBuffers(1, &data);
+    glDeleteBuffers(1, &second);
+    glDeleteBuffers(1, &thirdCopy);
+    glDeleteBuffers(1, &spare);
+    rig.provider().destroyContext(third);
 }
 
 /* The first context fills a buffer through a mapping that stays mapped, flushes
@@ -898,8 +1130,10 @@ struct Case {
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    // An argument narrows the run to the cases whose name contains it.
+    const std::string only = argc > 1 ? argv[1] : "";
     Rig rig;
     if (!rig.ready())
         return skip("no host GL contexts that share objects");
@@ -908,6 +1142,12 @@ int main()
             aMapWaitsForWhatTheSecondContextWaitsFor},
         {"a map waits after the second context flushed its copies",
             aMapWaitsAfterTheSecondContextFlushedItsCopies},
+        {"a map of a shared buffer waits for the foreign epoch only",
+            aMapOfASharedBufferWaitsForTheForeignEpochOnly},
+        {"a map of a private buffer waits for nothing",
+            aMapOfAPrivateBufferWaitsForNothing},
+        {"a map waits while a third context has an open epoch",
+            aMapWaitsWhileAThirdContextHasAnOpenEpoch},
         {"a copy waits for an explicitly flushed range",
             aCopyWaitsForAnExplicitlyFlushedRange},
         {"a copy waits for an unsynchronized unmap",
@@ -933,6 +1173,8 @@ int main()
             aTextureClearWaitsForTheWritersDraw},
     };
     for (const auto& test : cases) {
+        if (!only.empty() && std::string_view {test.name}.find(only) == std::string_view::npos)
+            continue;
         uml::testing::Watchdog watchdog {test.name, caseLimit};
         test.run(rig);
         std::fprintf(stderr, "context epoch: %s: ok\n", test.name);

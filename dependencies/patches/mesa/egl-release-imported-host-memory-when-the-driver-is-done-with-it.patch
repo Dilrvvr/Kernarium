@@ -342,7 +342,7 @@ index ec8ce27d24f7e7091401b83b574f1c5ffcf1adb3..931f750304e0b11db0257f1cae2683a6
  
     unsigned id;  /**< temporary, for debugging */
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index 6c6fafd9818d88cf79eee625300f875a14c7734d..8bb48ccb17e7053208ef8c062f0259eab893630f 100644
+index e739abecd8660dd46bafa5d3d5cf27c335e64e99..15b6927d56b0da3a1d4dd080d185f5ad5b032be5 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
 @@ -714,7 +714,7 @@ post_submit(struct zink_batch_state *bs, struct zink_screen *screen)
@@ -427,7 +427,7 @@ index 24ff46a2d6df78710b4bdf95eeadabfdbfdd9c6c..6f3e3e3d9f40806f303b7eb60cdf4014
  
     struct zink_tc_fence *mfence = (struct zink_tc_fence *)pfence;
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 2d8b034eef3b6d12da8f76fbc373a888e83ea93b..2c8c6d141afb734a1513fed1ef669af74ba99e2b 100644
+index ef17859f30ce6c04b83a21efc98a80fcb65f8def..3d1c2582d1511e5f44bd40e4cebc5c18c72190c3 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -2561,6 +2561,28 @@ zink_resource_from_user_memory(struct pipe_screen *pscreen,
@@ -459,7 +459,7 @@ index 2d8b034eef3b6d12da8f76fbc373a888e83ea93b..2c8c6d141afb734a1513fed1ef669af7
  struct zink_memory_object {
     struct pipe_memory_object b;
     struct winsys_handle whandle;
-@@ -4164,6 +4186,7 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
+@@ -4193,6 +4215,7 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
     }
     if (screen->info.have_EXT_external_memory_host) {
        pscreen->resource_from_user_memory = zink_resource_from_user_memory;
@@ -490,10 +490,10 @@ index 54840ac953c7118783ba9d44ed0b7e03aa0a6f73..2b715c41d20241702e321d6575c780a6
     VkResult ret = VKSCR(WaitSemaphores)(screen->dev, &wi, timeout);
     success = zink_screen_handle_vkresult(screen, ret);
 diff --git a/src/gallium/drivers/zink/zink_screen.h b/src/gallium/drivers/zink/zink_screen.h
-index 9173930bbfce5100b45b68147ca278355aa84094..3633a028e00694c844063a1824773aee124e8e68 100644
+index 98031583ba6687636af702973f0ebffd0fc92830..3f65ec7a1406c61d8bd8635f47a844127dfc5243 100644
 --- a/src/gallium/drivers/zink/zink_screen.h
 +++ b/src/gallium/drivers/zink/zink_screen.h
-@@ -88,7 +88,7 @@ zink_screen_handle_vkresult(struct zink_screen *screen, VkResult ret)
+@@ -102,7 +102,7 @@ zink_screen_handle_vkresult(struct zink_screen *screen, VkResult ret)
        success = true;
        break;
     case VK_ERROR_DEVICE_LOST:
