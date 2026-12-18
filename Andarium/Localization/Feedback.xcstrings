@@ -2600,6 +2600,12 @@
     "Open Settings from the keys at the bottom of the screen, then Send feedback, and attach a bug report." : {
       "comment" : "Step 3 of the way to a bug report, on the card shown from Home, when the run will have the key bar in place of the side keys (VoiceOver is on). Settings and Send feedback are the names of the key and of the row in Settings, without its ellipsis; the keys are Andarium's, in a row at the bottom of the screen.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فتح الإعدادات من الأزرار في أسفل الشاشة، ثم إرسال ملاحظات، وإرفاق تقرير الأخطاء."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",

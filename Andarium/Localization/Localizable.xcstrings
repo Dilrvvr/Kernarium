@@ -106,6 +106,12 @@
     },
     "%@ can’t reach Android" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يمكن لـ ⁨%@⁩ الاتصال بـ Android"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -134,6 +140,12 @@
     },
     "%@ changed on this %@" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تغيّر ⁨%1$@⁩ على هذا الـ ⁨%2$@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -265,6 +277,12 @@
     },
     "%@ in Android" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏⁨%@⁩ في Android"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -361,6 +379,12 @@
     },
     "%@ is locked" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏⁨%@⁩ مقفل"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -560,6 +584,12 @@
     },
     "%@ isn’t set up" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم إعداد ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -588,6 +618,12 @@
     },
     "%@ isn’t set up on this %@" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم إعداد ⁨%1$@⁩ على هذا الـ ⁨%2$@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2285,6 +2321,12 @@
     },
     "A computer over USB or an app on this device can connect without confirmation." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن لكمبيوتر متصل عبر USB أو لتطبيق على هذا الجهاز الاتصال بدون تأكيد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2931,6 +2973,12 @@
     },
     "Access" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الوصول"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3096,6 +3144,12 @@
     },
     "ADB over network turns off when Recovery restarts or stops." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتوقف ADB عبر الشبكة عند إعادة تشغيل وضع الاسترداد أو إيقافه."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3226,6 +3280,12 @@
     },
     "Add the fingerprint again in Android" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة إضافة بصمة الإصبع في Android"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3322,6 +3382,12 @@
     },
     "Adding a fingerprint" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إضافة بصمة إصبع"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3624,6 +3690,12 @@
     },
     "Allow %@ access" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "السماح بالوصول إلى ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3652,6 +3724,12 @@
     },
     "Allow %@ in Settings, then try again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "السماح باستخدام ⁨%@⁩ من الإعدادات، ثم إعادة المحاولة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3886,6 +3964,12 @@
     },
     "An update in progress will be interrupted." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "سينقطع أي تحديث جارٍ."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3914,6 +3998,12 @@
     },
     "An update in progress will be interrupted. To start the virtual machine again, close Andarium in the App Switcher and open it again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "سينقطع أي تحديث جارٍ. لبدء الجهاز الافتراضي من جديد، يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4526,6 +4616,12 @@
     },
     "Android asks for a fingerprint" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطلب Android بصمة إصبع"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4554,6 +4650,12 @@
     },
     "Android asks for a fingerprint." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطلب Android بصمة إصبع."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5027,6 +5129,12 @@
     "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings, and Power." : {
       "comment" : "Said by VoiceOver as Android starts while VoiceOver is on: the keys are in a row at the bottom of the screen, in this order.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏Android قيد التشغيل. الأزرار في أسفل الشاشة هي رجوع، والرئيسية، ونظرة عامة، ومستوى الصوت، والإعدادات، والتشغيل."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5260,6 +5368,12 @@
     },
     "Android keeps the keys in software, so root can get past the check." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يحفظ Android المفاتيح برمجيًا، لذا يمكن لصلاحيات Root تجاوز التحقق."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6077,6 +6191,12 @@
     },
     "Answers Android with %@." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستجيب لـ Android باستخدام ⁨%@⁩."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6139,6 +6259,12 @@
     },
     "Any device on your network can connect without confirmation." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن لأي جهاز على شبكتك الاتصال بدون تأكيد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6167,6 +6293,12 @@
     },
     "Anyone whose face this %@ knows can approve." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أي شخص يتعرف هذا الـ ⁨%@⁩ على وجهه يمكنه الموافقة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6195,6 +6327,12 @@
     },
     "Anyone whose fingerprint this %@ knows can approve." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أي شخص يتعرف هذا الـ ⁨%@⁩ على بصمته يمكنه الموافقة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6634,6 +6772,12 @@
     },
     "Apps in Android will ask for your PIN instead, and some may ask you to sign in again. Your setup stays for when you turn it back on." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ستطلب التطبيقات في Android رمز PIN بدلًا من ذلك، وقد يطلب بعضها تسجيل الدخول مرة أخرى. يبقى الإعداد محفوظًا لحين تشغيله مجددًا."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6662,6 +6806,12 @@
     },
     "Apps see a strong fingerprint check." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تتعامل معه التطبيقات كتحقق قوي ببصمة الإصبع."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8237,6 +8387,12 @@
     },
     "Collecting logs from Recovery…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ جمع السجلات من وضع الاسترداد…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8266,6 +8422,12 @@
     "Color" : {
       "comment" : "Heading over the Wide color switch in the Display sheet, below the resolutions and the 120 Hz row. The sheet opens only while Android is stopped and its footer says a change takes effect at the next start. The whole section is the one switch.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الألوان"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8671,6 +8833,12 @@
     "Couldn’t change Android’s volume." : {
       "comment" : "Said once by VoiceOver when Android does not answer a swipe on the Volume key; the key then keeps the last level it knew.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر تغيير مستوى الصوت في Android."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -10691,6 +10859,12 @@
     },
     "Face ID" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -10994,6 +11168,12 @@
     },
     "Force stop" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فرض الإيقاف"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -11022,6 +11202,12 @@
     },
     "Force stop Recovery?" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فرض إيقاف وضع الاسترداد؟"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -11050,6 +11236,12 @@
     },
     "Force stop…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فرض الإيقاف…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13345,6 +13537,12 @@
     },
     "Leave Apply from ADB on the Recovery screen first, or use Force stop." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم الخروج من «Apply from ADB» على شاشة الاسترداد أولًا، أو استخدام «فرض الإيقاف»."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13614,6 +13812,12 @@
     },
     "Local network" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الشبكة المحلية"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14746,6 +14950,12 @@
     },
     "Needs a passcode on this %@" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتطلب رمز دخول على هذا الـ ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -14945,6 +15155,12 @@
     },
     "Next, in Android: set a PIN, then add a fingerprint in Settings." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بعد ذلك في Android: تعيين رمز PIN، ثم إضافة بصمة إصبع من الإعدادات."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -15557,6 +15773,12 @@
     "Not available in the iOS Simulator." : {
       "comment" : "The line under the dimmed Wide color switch in the Display sheet when the application runs in the iOS Simulator, which offers no wide color. Only developers see it.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "غير متوفر في محاكي iOS."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -15585,6 +15807,12 @@
     },
     "Not available in this install" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "غير متوفر في هذا التثبيت"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -15954,6 +16182,12 @@
     },
     "Not recognized" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم التعرف"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -16599,6 +16833,12 @@
     "Open Settings from the keys at the bottom of the screen to turn on Android’s screen reader." : {
       "comment" : "Spoken hint of the display that shows Android while no screen reader of Android is on and the keys are in a row at the bottom of the screen. Settings is Andarium's Settings.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن فتح الإعدادات من الأزرار في أسفل الشاشة لتشغيل قارئ الشاشة في Android."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -16900,6 +17140,12 @@
     },
     "Opens Power, Up, Down and Settings" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يفتح التشغيل ولأعلى ولأسفل والإعدادات"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17133,6 +17379,12 @@
     },
     "Over USB from a computer, run:" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "من كمبيوتر عبر USB، يمكن تنفيذ التالي:"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17162,6 +17414,12 @@
     "Overview" : {
       "comment" : "Key under Android's screen that opens Android's list of recent apps (its Overview). Spoken by VoiceOver as the key's name.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نظرة عامة"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17823,6 +18081,12 @@
     },
     "Power off" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف التشغيل"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17851,6 +18115,12 @@
     },
     "Power off Recovery?" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف تشغيل وضع الاسترداد؟"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17879,6 +18149,12 @@
     },
     "Power off…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف التشغيل…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17907,6 +18183,12 @@
     },
     "Powering off Recovery" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إيقاف تشغيل وضع الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18310,6 +18592,12 @@
     },
     "Reboot to Android" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى Android"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18338,6 +18626,12 @@
     },
     "Reboot to Android?" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى Android؟"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18366,6 +18660,12 @@
     },
     "Reboot to Android…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى Android…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18394,6 +18694,12 @@
     },
     "Reboot to Recovery" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى وضع الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18422,6 +18728,12 @@
     },
     "Reboot to Recovery?" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى وضع الاسترداد؟"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18450,6 +18762,12 @@
     },
     "Reboot to Recovery…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى وضع الاسترداد…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18478,6 +18796,12 @@
     },
     "Reboot, ADB, stats and options" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل وADB والإحصائيات والخيارات"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18506,6 +18830,12 @@
     },
     "Rebooting to Android" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إعادة التشغيل إلى Android"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18534,6 +18864,12 @@
     },
     "Rebooting to Recovery" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إعادة التشغيل إلى وضع الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18596,6 +18932,12 @@
     },
     "Recovery command failed" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فشل الأمر في وضع الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18624,6 +18966,12 @@
     },
     "Recovery couldn’t carry out the command." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر على وضع الاسترداد تنفيذ الأمر."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18652,6 +19000,12 @@
     },
     "Recovery didn’t power off in time. Check the Recovery screen." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم إيقاف تشغيل وضع الاسترداد في الوقت المحدد. يمكن التحقق من شاشة الاسترداد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18680,6 +19034,12 @@
     },
     "Recovery didn’t restart in time. Check the Recovery screen." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تتم إعادة تشغيل وضع الاسترداد في الوقت المحدد. يمكن التحقق من شاشة الاسترداد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18708,6 +19068,12 @@
     },
     "Recovery didn’t stop in time. Close Andarium in the App Switcher, then open it again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتوقف وضع الاسترداد في الوقت المحدد. يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18737,6 +19103,12 @@
     "Recovery is running. The keys at the bottom of the screen are Up and Down to move, Power to choose, and Settings." : {
       "comment" : "Said by VoiceOver as Recovery starts while VoiceOver is on: Recovery's four keys are in a row at the bottom of the screen.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "وضع الاسترداد قيد التشغيل. الأزرار في أسفل الشاشة: لأعلى ولأسفل للتنقل، والتشغيل للاختيار، والإعدادات."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18765,6 +19137,12 @@
     },
     "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "وضع الاسترداد قيد التشغيل. الأزرار الجانبية: لأعلى ولأسفل للتنقل، والتشغيل للاختيار، والإعدادات."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18793,6 +19171,12 @@
     },
     "Recovery isn’t answering yet. Try again in a moment." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يستجيب وضع الاسترداد بعد. يمكن إعادة المحاولة بعد قليل."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18821,6 +19205,12 @@
     },
     "Recovery log not saved" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم حفظ سجل الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18849,6 +19239,12 @@
     },
     "Recovery stopped responding while carrying out the command." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "توقف وضع الاسترداد عن الاستجابة أثناء تنفيذ الأمر."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18981,6 +19377,12 @@
     },
     "Remove the fingerprint in Android and add it again. Some apps may ask you to sign in again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إزالة بصمة الإصبع في Android ثم إضافتها مجددًا. قد تطلب بعض التطبيقات تسجيل الدخول مرة أخرى."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -19318,6 +19720,12 @@
     },
     "Restart Android to use it again. Your PIN still works." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم إعادة تشغيل Android لاستخدامه مجددًا. لا يزال رمز PIN يعمل."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -19618,6 +20026,12 @@
     },
     "Result unknown" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "النتيجة غير معروفة"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -19715,6 +20129,12 @@
     "Rich colors, smooth gradients." : {
       "comment" : "The note under the Wide color switch in the Display sheet, in one short line that fits beside the switch on an iPhone: what it gives, richer colors and smooth gradients (no banding). It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ألوان غنية وتدرجات سلسة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -20055,6 +20475,12 @@
     },
     "Save recovery log…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حفظ سجل الاسترداد…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -20083,6 +20509,12 @@
     },
     "Saving recovery log" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ حفظ سجل الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -20249,6 +20681,12 @@
     },
     "Security" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الأمن"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -20619,6 +21057,12 @@
     },
     "Set up %@ on this %@, then try again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعداد ⁨%1$@⁩ على هذا الـ ⁨%2$@⁩، ثم إعادة المحاولة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -20852,6 +21296,12 @@
     "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later." : {
       "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتطلب الإعداد قارئ الشاشة المدمج، لذا يمكن فتح الإعدادات من الأزرار في أسفل الشاشة لتشغيله. يمكن التبديل لاحقًا إلى قارئ الشاشة الخاص بك."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -22998,6 +23448,12 @@
     },
     "Stop Android to change this." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم إيقاف Android لتغيير هذا الخيار."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -23129,6 +23585,12 @@
     },
     "Stopping Recovery" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إيقاف وضع الاسترداد"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -23157,6 +23619,12 @@
     },
     "Stopping the virtual machine…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إيقاف الجهاز الافتراضي…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -24049,6 +24517,12 @@
     },
     "The connection closed before Recovery replied. Check the Recovery screen." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "انقطع الاتصال قبل استجابة وضع الاسترداد. يمكن التحقق من شاشة الاسترداد."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -26978,6 +27452,12 @@
     "This screen only shows standard colors." : {
       "comment" : "The line under the dimmed Wide color switch in the Display sheet while the screen the window is on has no wide color range (a standard screen). The switch shows the choice that is kept and cannot be changed.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعرض هذه الشاشة الألوان القياسية فقط."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -27109,6 +27589,12 @@
     "To come back to VoiceOver, touch the keys at the bottom of the screen." : {
       "comment" : "Said after Android's own screen reader was turned on, and in the hint of Android's screen: the keys that take the touches back for VoiceOver are the row at the bottom of the screen.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "للعودة إلى التعليق الصوتي، يمكن لمس الأزرار في أسفل الشاشة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -27342,6 +27828,12 @@
     },
     "Touch ID" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -27717,6 +28209,12 @@
     },
     "Turn off %@ in Android?" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف ⁨%@⁩ في Android؟"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -27919,6 +28417,12 @@
     },
     "Turn on %@ for Andarium in Settings." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تشغيل ⁨%@⁩ لـ Andarium من الإعدادات."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -28393,6 +28897,12 @@
     "Turns Android’s screen off or on." : {
       "comment" : "Spoken hint of the Power key under Android's screen: it turns Android's screen off or on, it does not shut Android down.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطفئ شاشة Android أو يشغّلها."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -28455,6 +28965,12 @@
     },
     "Unlock this %@ with its passcode, then try again." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فتح قفل هذا الـ ⁨%@⁩ برمز الدخول، ثم إعادة المحاولة."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -28756,6 +29272,12 @@
     },
     "USB and this device" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏USB وهذا الجهاز"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -28784,6 +29306,12 @@
     },
     "Use %@" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استخدام ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -28812,6 +29340,12 @@
     },
     "Use %@ to unlock Android and sign in to apps." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استخدام ⁨%@⁩ لفتح قفل Android وتسجيل الدخول إلى التطبيقات."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -29083,6 +29617,12 @@
     "Volume" : {
       "comment" : "Key under Android's screen that changes Android's media volume; VoiceOver users swipe up or down on it, and it says the level as a percentage.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مستوى الصوت"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -29282,6 +29822,12 @@
     },
     "Waiting for Recovery…" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بانتظار وضع الاسترداد…"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -29484,6 +30030,12 @@
     "Wide color" : {
       "comment" : "The title of the switch in the Display sheet that asks for the wide (Display P3) color range at the next start. It is on unless the person turned it off, and dimmed, in the choice that is kept, where the screen, the Android version or the Simulator cannot show it. Voice Control matches this name.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نطاق ألوان واسع"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",

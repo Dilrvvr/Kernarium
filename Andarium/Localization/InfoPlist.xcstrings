@@ -123,6 +123,12 @@
     },
     "NSFaceIDUsageDescription" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Andarium ميزة Face ID فقط عند تشغيل «Face ID في Android»، لتتمكن التطبيقات في الجهاز الافتراضي من التحقق من هويتك."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
