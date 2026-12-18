@@ -7908,15 +7908,7 @@ class Licences(unittest.TestCase):
         # table for this very notice settles the package.
         self.assertEqual(
             licences.HELD_PACKAGES,
-            {
-                "aom",
-                "kdsoap-ws-discovery-client",
-                "libfdk-aac",
-                "libgcrypt",
-                "rav1e",
-                "ripgrep-all",
-                "svt-av1",
-            },
+            {"aom", "libgcrypt", "rav1e", "svt-av1"},
         )
         licences.add_graphics_notices(self.receipt, self.sources)
         components = licences.direct_records(licences.direct_rows(self.root))

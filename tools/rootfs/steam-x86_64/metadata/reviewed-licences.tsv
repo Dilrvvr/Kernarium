@@ -4,7 +4,10 @@
 # reviewed SPDX identifiers (an alias, `custom`, a `LicenseRef-` name, a compound
 # exception), read from each package's own notice. A row applies to the notice
 # whose digest it names, so a package whose notice changes is pending again.
-# licences.py describes the rules for the terms.
+# licences.py describes the rules for the terms. The rows under "As declared by
+# Arch" at the end of the file are not readings of a notice: they are the licence
+# that Arch declares for the package, whose notice does not carry all the
+# evidence for it.
 package	notice_sha256	licences
 alsa-topology-conf	5faf035f41f66f4932304ac63aa3b321b547a0f3ce464814ab7493d7560b123b	BSD-3-Clause
 bzip2	c5bfa31e50f2b3d96a6ef377b9c7487a107fff3e55a0a27427933182962a4041	bzip2-1.0.6
@@ -160,3 +163,33 @@ xorgproto	0b8068e7aa9b9bfafa1214d4cb2f67f75cc241ec389eb11d902b13f74b1877cb	HPND;
 xxhash	fbf917c152261c32a2949e2d9a3949dc2104e778881d1bd4dba7331fb9842d04	BSD-2-Clause; GPL-2.0-or-later
 xz	e6ad7cbb3a6af93ada99b53217b069faf8ba13ec7f85d5be74aaa1a1dde98158	0BSD; GPL-2.0-or-later; LGPL-2.1-or-later; LicenseRef-PublicDomain
 zimg	ed58ace6e12fa20f712e051c8c209bb536506a39f797a5930c6e68d57c4941a4	WTFPL
+# Read from the notices of the held packages (HELD_PACKAGES in licences.py), whose licence only a row settles.
+aom	a10f57af7580cd4b8aa804e753d4bf08d38f17bdfb74a7afb0d4ef3ba570dd55	BSD-2-Clause; LicenseRef-AOMPL-1.0
+libgcrypt	aef7c2b80ddf13d678c474c2e85a68a6b0ace60506ffdedb271e6e60c45ac129	BSD-3-Clause; BSD-3-Clause OR GPL-2.0-only; GPL-2.0-or-later; LGPL-2.0-or-later; LGPL-2.1-or-later; LicenseRef-OCB1; LicenseRef-PublicDomain; X11
+rav1e	cfa981919007397dd569e8f154748acafb002ffef99d5449e81183d42b1925f2	BSD-2-Clause; LicenseRef-AOMPL-1.0
+svt-av1	a8ed5c81df3b9f809edaf9c1ffc1ae0267267bd33f05377f485fcdac39f54066	BSD-3-Clause-Clear; LicenseRef-AOMPL-1.0
+# As declared by Arch: the declaration of the package database, with its names in
+# the reviewed vocabulary (a name without a version is read as the earliest
+# version of its family and "or later": GPL as GPL-1.0-or-later, LGPL as
+# LGPL-2.0-or-later; GPL2 as GPL-2.0-only; LicenseRef-scancode-public-domain as
+# LicenseRef-PublicDomain; AND separates declarations).
+gcc-libs	7fdc369c22b70bfeafe5f8d047af334dc96d6690bb405f482d5afc5978a7da8d	GFDL-1.3-or-later; GPL-3.0-or-later WITH GCC-exception-3.1
+i2c-tools	df1df429e4e49ab3d3510ebe0f8580e42776d20f8584a760e2f1a59d5c1f7af3	GPL-1.0-or-later
+libassuan	bd117dce10f59cfb3363209537412c8d01760a6be4d739990476e2077065a2a0	FSFULLR; GPL-2.0-or-later; LGPL-2.1-or-later
+libasyncns	19c2c8ba5e39be40a5ada1ce5992773dc55207721a14aa6ebacdc09a51e142bd	LGPL-2.0-or-later
+libcups	3f1a407d6f9f74e536daac361977e88e38beb66bfefb84656da384dc2339fb61	Apache-2.0 WITH LLVM-exception; BSD-2-Clause; BSD-3-Clause; Zlib
+libgpg-error	e1814e96c30b919d9a1c5f384320602fce27b7f8e4125e33c85beaf3a32bc190	BSD-3-Clause OR LGPL-2.1-or-later; FSFULLR; GPL-2.0-or-later; LGPL-2.1-or-later
+libiec61883	19c2c8ba5e39be40a5ada1ce5992773dc55207721a14aa6ebacdc09a51e142bd	LGPL-2.0-or-later
+libjpeg-turbo	ae40df6c08fb67f769dc046407577779440290d986854bea95f50fc9ed85a716	BSD-3-Clause; IJG
+libnfnetlink	df1df429e4e49ab3d3510ebe0f8580e42776d20f8584a760e2f1a59d5c1f7af3	GPL-1.0-or-later
+libtirpc	97ff52b1001c8bb2d3488734206d8b2f45e56725ac1a09ac9fdaca56731ccbe7	BSD-3-Clause; SISSL
+mesa	1796815b58288479f3f3f452fbb5baeb1c1534333124121d805edf6bfc860c4b	BSD-3-Clause; MIT; SGI-B-2.0
+openjpeg2	0cc842bf209f02b664d701f533b79822a13eb681a9f3ed67b913674a0a60aecf	BSD-2-Clause; MIT
+pinentry	df1df429e4e49ab3d3510ebe0f8580e42776d20f8584a760e2f1a59d5c1f7af3	GPL-1.0-or-later
+poppler	3782b59f381b02ce85976cd18997e6d58a9804de018d06f41d7dc42b82b28c99	GPL-2.0-only; GPL-3.0-or-later; HPND-sell-variant; LGPL-2.0-or-later; LGPL-2.1-or-later; MIT
+poppler-qt6	fec7da76da7f6322e7bdca9fe9a56862a3965debf2d848cc014b47cb6e150a35	GPL-2.0-only; GPL-3.0-or-later; HPND-sell-variant; LGPL-2.0-or-later; LGPL-2.1-or-later; MIT
+serd	4eca8afa47be671a232f98be81e8a45086115929d25d80f814534939dba1de00	0BSD OR ISC; BSD-3-Clause; ISC
+shadow	bf1c4c0b9454dcaa585eceb4dc604b6e8cc4a164ab18cbedba170857eae2ffca	0BSD; BSD-3-Clause
+sound-theme-freedesktop	a29718ed96440ca6a4e384722a7957bd6ee49d373b734d5d3fb9fca25d016d6d	CC-BY-3.0; CC-BY-4.0; CC-BY-SA-3.0; GPL-2.0-only; GPL-2.0-or-later; LGPL-2.0-or-later
+v4l-utils	19c2c8ba5e39be40a5ada1ce5992773dc55207721a14aa6ebacdc09a51e142bd	LGPL-2.0-or-later
+volume_key	6a15ae8f3bc5300f77cd41fbe56ff7e21e965adefd69d9b2fb2bfd080566502b	GPL-2.0-only
