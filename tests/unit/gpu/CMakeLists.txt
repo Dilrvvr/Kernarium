@@ -398,11 +398,7 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         TIMEOUT 300
     )
     set_tests_properties(gpu-kosmickrisp-ray-query-stages PROPERTIES SKIP_RETURN_CODE 77)
-    set_property(
-        TEST gpu-kosmickrisp-ray-query-stages
-        APPEND
-        PROPERTY ENVIRONMENT MallocScribble=1
-    )
+    set_property(TEST gpu-kosmickrisp-ray-query-stages APPEND PROPERTY ENVIRONMENT MallocScribble=1)
     uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-stages-off
         COMMAND uml_gpu_kosmickrisp_ray_query_stages_tests off
         LABELS gpu vulkan
