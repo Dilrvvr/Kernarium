@@ -667,6 +667,54 @@ void aBlobFrameIsPublishedUnderItsDescription()
         "a frame shown from a blob's memory did not carry its description");
 }
 
+/* A flush whose texture was not ready keeps the description it was flushed
+ * under: the poll that finds the picture ready shows it under that one, and
+ * so does the readback that follows when the display no longer takes the
+ * texture, whatever the guest described in between.
+ * Mutant: a held flush is shown under the description in force when it is
+ * shown. */
+void aHeldFlushKeepsItsDescription()
+{
+    Guest guest;
+    guest.renderer.directPresentation = true;
+    guest.showVirglResource();
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the P3 description was refused");
+    guest.renderer.textureBusy = true;
+    guest.flush();
+    require(guest.renderer.frames.empty() && guest.device.hasPendingScanout(),
+        "a flush of a texture that was not ready was shown");
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    guest.renderer.textureBusy = false;
+    guest.device.pollPendingScanout();
+    require(guest.renderer.frames.size() == 1 &&
+            guest.renderer.frames[0].direct &&
+            guest.renderer.frames[0].carried.colorimetry == colorimetryDisplayP3 &&
+            !guest.renderer.frames[0].carried.hdr(),
+        "a held flush was shown under a description that came after it");
+
+    /* The same flush, and the display no longer takes the texture: the frame
+     * is read back. */
+    guest.renderer.textureBusy = true;
+    guest.flush();
+    require(guest.device.hasPendingScanout(),
+        "a flush of a texture that was not ready was not held");
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the second P3 description was refused");
+    guest.renderer.textureBusy = false;
+    guest.renderer.directPresentation = false;
+    guest.renderer.readbackResult = 0;
+    guest.device.pollPendingScanout();
+    require(guest.renderer.frames.size() == 2 &&
+            !guest.renderer.frames[1].direct &&
+            guest.renderer.held().hdr(),
+        "a held flush that was read back lost its description");
+}
+
 /* The display outlives the device: the device that borrows it from a guest
  * that left it in an HDR description presents its own frames with their own
  * description from its first, whether its driver described, negotiated the
@@ -1818,6 +1866,7 @@ int main()
         uml::gpu::testing::theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush();
         uml::gpu::testing::aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether();
         uml::gpu::testing::aBlobFrameIsPublishedUnderItsDescription();
+        uml::gpu::testing::aHeldFlushKeepsItsDescription();
         uml::gpu::testing::aDeviceOnTheDisplayOfAnEarlierGuestStartsFromItsOwnDescription();
         uml::gpu::testing::alternatingDescriptionsAreLoggedBounded();
         uml::gpu::testing::aFlushOfNoScanoutIsNotCounted();

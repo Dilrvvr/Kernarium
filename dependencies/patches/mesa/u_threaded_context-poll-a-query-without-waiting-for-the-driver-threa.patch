@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:07:12 +0900
+Subject: [PATCH] u_threaded_context: poll a query without waiting for the
+ driver thread
+
+tc_get_query_result with wait set to false synced the queue whenever the
+query had not been flushed, so a poll for GL_QUERY_RESULT_AVAILABLE
+waited for everything the driver thread had queued, a shader compile
+included. Answer that the result is not there yet instead, and queue the
+one flush that a query no flush has covered needs to ever be ready.
+
+A flushed flag alone also cannot tell whether the flush that set it
+covered the latest end_query of a reused query, so the query remembers
+the flush it needs and the driver thread reports the last flush it ran.
+
+Creating a query no longer marks the driver's batch as having work: the
+creating thread is not the one that flushes and replaces the batch, and
+the first begin, end or result of the query marks the batch it records
+into.
+---
+ .../auxiliary/util/u_threaded_context.c       | 38 +++++++++++++++++--
+ .../auxiliary/util/u_threaded_context.h       | 13 +++++++
+ src/gallium/drivers/zink/zink_query.c         | 11 ++++--
+ 3 files changed, 55 insertions(+), 7 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index 7d1c3bdc8316781c5529cdd156675e2b4590f0e9..a9ca2def64ce4f29b6a22f482123efc0066a50f8 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -1882,12 +1882,17 @@ tc_end_query(struct pipe_context *_pipe, struct pipe_query *query)
+    call->tc = tc;
+    call->query = query;
+ 
+-   tq->flushed = false;
++   p_atomic_set(&tq->flushed, false);
++   tq->end_flush_seq = tc->flush_seq + 1;
+    tc->query_ended = true;
+ 
+    return true; /* we don't care about the return value for this call */
+ }
+ 
++static void
++tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
++         unsigned flags);
++
+ static bool
+ tc_get_query_result(struct pipe_context *_pipe,
+                     struct pipe_query *query, bool wait,
+@@ -1896,7 +1901,26 @@ tc_get_query_result(struct pipe_context *_pipe,
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct threaded_query *tq = threaded_query(query);
+    struct pipe_context *pipe = tc->pipe;
+-   bool flushed = tq->flushed;
++   /* The flag alone is not enough: the query may have ended again since a
++    * flush that was queued before it set the flag.
++    */
++   bool flushed = p_atomic_read(&tq->flushed) &&
++                  (!tq->end_flush_seq ||
++                   p_atomic_read(&tc->flushed_seq) >= tq->end_flush_seq);
++
++   if (!flushed && !wait && tq->end_flush_seq) {
++      /* A poll must not wait for the driver thread, which can be busy for as
++       * long as a shader takes to compile: the answer is "not yet". A query
++       * no flush has covered gets the one flush it needs to ever be ready.
++       */
++      if (tc->flush_seq < tq->end_flush_seq)
++         tc_flush(_pipe, NULL, PIPE_FLUSH_ASYNC);
++      /* a context without fences flushes in step */
++      flushed = p_atomic_read(&tq->flushed) &&
++                p_atomic_read(&tc->flushed_seq) >= tq->end_flush_seq;
++      if (!flushed)
++         return false;
++   }
+ 
+    if (!flushed) {
+       tc_sync_msg(tc, wait ? "wait" : "nowait");
+@@ -1909,7 +1933,9 @@ tc_get_query_result(struct pipe_context *_pipe,
+       tc_clear_driver_thread(tc);
+ 
+    if (success) {
+-      tq->flushed = true;
++      /* the query is settled: later polls need no flush */
++      tq->end_flush_seq = 0;
++      p_atomic_set(&tq->flushed, true);
+       if (list_is_linked(&tq->head_unflushed)) {
+          /* This is safe because it can only happen after we sync'd. */
+          list_del(&tq->head_unflushed);
+@@ -4696,6 +4722,8 @@ struct tc_flush_call {
+    unsigned flags;
+    struct pipe_fence_handle *fence;
+    struct threaded_context *tc;
++   /* only for a flush that is not deferred */
++   uint64_t flush_seq;
+ };
+ 
+ static void
+@@ -4735,6 +4763,8 @@ tc_call_flush(struct pipe_context *pipe, void *call, struct tc_batch *batch)
+    screen->fence_reference(screen, &p->fence, NULL);
+ 
+    tc_flush_queries(p->tc);
++   /* after the queries: a poll that sees the sequence sees them flushed */
++   p_atomic_set(&p->tc->flushed_seq, p->flush_seq);
+ 
+    return call_size(tc_flush_call);
+ }
+@@ -4791,6 +4821,7 @@ tc_flush(struct pipe_context *_pipe, struct pipe_fence_handle **fence,
+       } else {
+          p = tc_add_call(tc, TC_CALL_flush, tc_flush_call);
+          p->tc = tc;
++         p->flush_seq = ++tc->flush_seq;
+       }
+       p->fence = fence ? *fence : NULL;
+       p->flags = flags | TC_FLUSH_ASYNC;
+@@ -4815,6 +4846,7 @@ out_of_memory:
+ 
+    if (!deferred) {
+       tc_flush_queries(tc);
++      p_atomic_set(&tc->flushed_seq, ++tc->flush_seq);
+       tc->seen_fb_state = false;
+       tc->query_ended = false;
+    }
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.h b/src/gallium/auxiliary/util/u_threaded_context.h
+index 52bc35dbef0399d49d60019234456166141308b9..6b6774eb565f9290acec1cda023a5056b99e95ea 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -469,6 +469,14 @@ struct threaded_query {
+ 
+    /* Whether pipe->flush has been called in non-deferred mode after end_query. */
+    bool flushed;
++
++   /* The first flush of the context, counted by threaded_context::flush_seq,
++    * that is queued after end_query; 0 for a query that has not ended. The
++    * query is flushed once the driver has run that flush, which a flag that
++    * an earlier flush set while the query ended again does not show. Only
++    * the application thread uses it.
++    */
++   uint64_t end_flush_seq;
+ };
+ 
+ struct tc_call_base {
+@@ -676,6 +684,11 @@ struct threaded_context {
+    unsigned ubo_alignment;
+ 
+    struct list_head unflushed_queries;
++   /* The number of flushes queued, and the last one the driver ran; the
++    * second is set by the driver thread.
++    */
++   uint64_t flush_seq;
++   uint64_t flushed_seq;
+ 
+    /* Counters for the HUD. */
+    unsigned num_offloaded_slots;
+diff --git a/src/gallium/drivers/zink/zink_query.c b/src/gallium/drivers/zink/zink_query.c
+index 5469eed32a2b0a54b8745d010508cd4bc8458b48..39d42dcb22d265d1bd651b70aeae138aadeb2b38 100644
+--- a/src/gallium/drivers/zink/zink_query.c
++++ b/src/gallium/drivers/zink/zink_query.c
+@@ -528,7 +528,6 @@ static struct pipe_query *
+ zink_create_query(struct pipe_context *pctx,
+                   unsigned query_type, unsigned index)
+ {
+-   struct zink_context *ctx = zink_context(pctx);
+    struct zink_screen *screen = zink_screen(pctx->screen);
+    struct zink_query *query = CALLOC_STRUCT(zink_query);
+ 
+@@ -565,7 +564,11 @@ zink_create_query(struct pipe_context *pctx,
+ 
+    if (!qbo_append(pctx->screen, query))
+       goto fail;
+-   ctx->bs->has_work = true;
++   /* Nothing is recorded yet, and the batch is not this thread's to touch:
++    * a threaded context creates queries on the calling thread while its
++    * driver thread flushes and replaces the batch. The first begin, end or
++    * result of the query marks the batch it records into.
++    */
+    query->needs_reset = true;
+    query->predicate_dirty = true;
+    if (query->type == PIPE_QUERY_TIMESTAMP) {
+@@ -1167,12 +1170,12 @@ zink_get_query_result(struct pipe_context *pctx,
+    }
+ 
+    if (query->needs_update) {
+-      assert(!ctx->tc || !threaded_query(q)->flushed);
++      assert(!ctx->tc || !p_atomic_read(&threaded_query(q)->flushed));
+       update_qbo(ctx, query);
+    }
+ 
+    if (zink_batch_usage_is_unflushed(query->batch_uses)) {
+-      if (!threaded_query(q)->flushed)
++      if (!p_atomic_read(&threaded_query(q)->flushed))
+          pctx->flush(pctx, NULL, 0);
+       if (!wait)
+          return false;

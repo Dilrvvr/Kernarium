@@ -232,7 +232,7 @@ index 214cc92fad41187f41186f01d6ae7c5d606a433e..0c2d1d5646b25388b74bfeecea4cacfe
 +   return true;
 +}
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150acd391d37 100644
+index ba3ab9a884447b3a78fca81aefb8c26b2f3ee4fd..5d2a1d208ccddefe324636170e538191fdef20e5 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -64,6 +64,9 @@
@@ -245,7 +245,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
  #include "virgl_protocol.h"
  #include "virgl_fence.h"
  #include "virtgpu_drm.h"
-@@ -9553,50 +9556,38 @@ static void *vrend_resource_alias_shm(struct vrend_resource *gr,
+@@ -9583,50 +9586,38 @@ static void *vrend_resource_alias_shm(struct vrend_resource *gr,
                                              offset);
  }
  
@@ -310,7 +310,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
        return ret;
     }
  
-@@ -9605,7 +9596,7 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
+@@ -9635,7 +9626,7 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
                   __func__, gr->base.width0, gr->base.height0);
        gr->shm_import_image = image;
        gr->shm_import_map = map;
@@ -319,7 +319,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
        gr->shm_import_stride = stride;
        gr->shm_import_offset = offset;
        gr->shm_import_format = format;
-@@ -9622,15 +9613,140 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
+@@ -9652,15 +9643,140 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
     /* Pinning the exporter's segment turns the refresh into a GPU-side copy of
      * its own pages; an unpinnable segment falls back to a client-memory
      * upload. This is the same pinning the export direction uses. */
@@ -462,7 +462,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
  #endif
  
  void vrend_resource_sync_shm_import(struct vrend_resource *res)
-@@ -9653,6 +9769,17 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
+@@ -9683,6 +9799,17 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
                                stride, width, height, blocksize))
        return;
  
@@ -480,7 +480,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
     glBindTexture(res->target, res->gl_id);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / blocksize);
-@@ -9682,9 +9809,18 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -9712,9 +9839,18 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
     if (res->shm_export_dirty)
        list_del(&res->shm_export_head);
     /* A borrowed mapping belongs to this resource's own segment, which the
@@ -501,7 +501,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
  
     if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
        glDeleteTextures(1, &res->gl_id);
-@@ -14460,9 +14596,15 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+@@ -14503,9 +14639,15 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
              virgl_warn("%s: ignoring plane_count = %d and using the first one\n",
                         __func__, args->plane_count);
           }
@@ -521,7 +521,7 @@ index b8f6570fc62302734cc1b6b37cddbbffd0cc7227..daef37018d3e4092a8ce14698c43150a
              FREE(gr);
              return ret;
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 6d81b349e179e591279019ae2b97f0916324305b..cd27d56c03c303d0446b0ddde7f0d9e41ce3fab7 100644
+index ac4dc7416ca0f104d0a415616c6480dc7a6beccb..8f583b9b9e3cc6e391a59702a5d30fbfcb528fce 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -136,6 +136,13 @@ struct vrend_resource {
@@ -536,5 +536,5 @@ index 6d81b349e179e591279019ae2b97f0916324305b..cd27d56c03c303d0446b0ddde7f0d9e4
 +   void *native_import_buffer;
 +   void *native_import_texture;
  
-    /* GL wrote this exported resource since its segment was last updated. */
-    bool shm_export_dirty;
+    /* GL wrote this exported resource since its segment was last updated. It
+     * is on the list of the context that wrote it, which owes the copy. */

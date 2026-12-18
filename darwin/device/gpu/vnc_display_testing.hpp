@@ -44,6 +44,9 @@ enum class CaptureStep : std::uint8_t {
     /* A command buffer of a capture, or of a readback, is about to be
      * committed. */
     committing,
+    /* The system has scheduled what a capture committed, before the capture
+     * gives its permission back, on the capture's own queue. */
+    scheduled,
     /* The GPU has finished the picture, on its completion thread. */
     completed,
     /* The picture's pixels are about to be copied out of its target, on the

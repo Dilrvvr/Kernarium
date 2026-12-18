@@ -576,6 +576,86 @@ void aClosingInTheMiddleOfABatchAnswersTheFencesInOrder()
     });
 }
 
+/* A closing is not done when no call of the device is running: the guest's
+ * contexts hand work to driver threads of their own, which reaches the host's
+ * GPU after the guest's calls have returned. The device settles it when the
+ * gate closes, within the hold's budget, and the hold reports the renderer
+ * that could not as not drained, whether it waited for the guest to be quiet
+ * or not.
+ * Mutant: the device does not ask the renderer to settle, or ignores its
+ * answer, or gives it a bound of its own. */
+void aHoldWaitsForTheRenderersWorkToLeaveTheHostGpu()
+{
+    using std::chrono::milliseconds;
+    withOpenGate([](OpenGate& open) {
+        /* The connection's own reset settled once, with nothing to settle. */
+        const auto before = open.renderer.quiesceTimeouts().size();
+        open.renderer.setQuiesce(0, milliseconds {300});
+        const auto began = RequestGate::Clock::now();
+        require(open.gate.hold(milliseconds {2000}), "the hold gave up on a renderer that settled");
+        require(RequestGate::Clock::now() - began >= milliseconds {280},
+                "the hold was done before the renderer's work had left the host's GPU");
+        const auto timeouts = open.renderer.quiesceTimeouts();
+        require(timeouts.size() == before + 1 && timeouts.back() > milliseconds {1000} &&
+                    timeouts.back() <= milliseconds {2000},
+                "the renderer was not given the hold's budget");
+        open.gate.release();
+        settle(open.socket);
+
+        open.renderer.setQuiesce(ETIMEDOUT);
+        require(!open.gate.hold(milliseconds {1000}),
+                "a renderer with work in flight was taken for quiet");
+        open.gate.release();
+        settle(open.socket);
+
+        const auto waited = open.gate.holdWhenQuiet(
+            milliseconds {0}, RequestGate::Clock::now() + milliseconds {5000}, milliseconds {1000});
+        require(waited.outcome == RequestGate::Quiet::idle && !waited.drained,
+                "the hold that waited for quiet took work in flight for drained");
+        open.gate.release();
+        settle(open.socket);
+
+        /* Still at it when the budget ends. */
+        open.renderer.setQuiesce(0, milliseconds {600});
+        require(!open.gate.hold(milliseconds {150}), "a hold was done while the renderer was settling");
+        awaitCondition([&] { return open.renderer.quiesceTimeouts().size() == before + 4; });
+        require(open.renderer.quiesceTimeouts().back() <= milliseconds {150},
+                "the renderer was given more than the hold's budget");
+        open.gate.release();
+    });
+}
+
+/* A closing whose hold has given up (its budget passed while a call of the
+ * device was still running) is still noticed once that call returns, but the
+ * device asks the renderer for nothing: the budget it would have had is gone,
+ * and the hold has said so. A hold that follows is settled as ever.
+ * Mutant: the device asks the renderer to settle a closing whose deadline has
+ * passed. */
+void aNoticeThatComesAfterTheBudgetRunsNothingOnTheRenderer()
+{
+    using std::chrono::milliseconds;
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setSubmitDelay(milliseconds {400});
+        (void)open.guest.post(unfencedSubmit(heldContextId));
+        open.guest.kickControl();
+        awaitCondition([&] { return !open.renderer.submitTimes().empty(); });
+        const auto before = open.renderer.quiesceTimeouts().size();
+        require(!open.gate.hold(milliseconds {100}),
+                "a hold was done while a call of the device was running");
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        std::this_thread::sleep_for(milliseconds {300});
+        require(open.renderer.quiesceTimeouts().size() == before,
+                "the renderer was asked to settle a closing whose time was over");
+        open.gate.release();
+        settle(open.socket);
+
+        require(open.gate.hold(milliseconds {2000}), "the next hold was not settled");
+        require(open.renderer.quiesceTimeouts().size() == before + 1,
+                "a hold that followed a late notice did not settle the renderer");
+        open.gate.release();
+    });
+}
+
 /* The evaluation of the memory report, which reads the host's memory figures
  * and frees what its drivers cache, is held too: a guest that subscribed to
  * the report is not evaluated while the gate is closed, and is once it opens.
@@ -802,6 +882,8 @@ int main(int argc, char** argv)
         {"answered-venus-fence-idle-trim", anAnsweredVenusFenceDoesNotHoldTheIdleTrimBack},
         {"fence-poll-waits", theFencePollWaitsForTheGate},
         {"closing-mid-batch", aClosingInTheMiddleOfABatchAnswersTheFencesInOrder},
+        {"hold-waits-for-renderer", aHoldWaitsForTheRenderersWorkToLeaveTheHostGpu},
+        {"late-notice-runs-nothing", aNoticeThatComesAfterTheBudgetRunsNothingOnTheRenderer},
         {"memory-evaluation-waits", theMemoryEvaluationWaitsForTheGate},
         {"timer-does-not-postpone-hold", aDevicesTimerDoesNotPostponeAQuietHold},
         {"guest-ends-while-held", aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu},

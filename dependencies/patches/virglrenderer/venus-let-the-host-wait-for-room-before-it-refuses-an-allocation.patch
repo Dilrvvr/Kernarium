@@ -190,10 +190,10 @@ index 580ec15ee195e4cd67de10e97029cf148295194f..7d7300fa2a38796a5f9888d5eca32722
  void
  vkr_renderer_device_memory_account(uint32_t ctx_id, int64_t delta);
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 7275c9767adb8ad34b8725e858fede04cbad3e5c..4e612c56f7b4bad89c13a43a1dc54fbc91f6beb5 100644
+index 403dcb518c6f488deee62d5ba541873beb652b05..adb8f10c99c58846f54d8a2301e4997b16f11ac0 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1769,6 +1769,8 @@ virgl_renderer_set_device_memory_pool(
+@@ -1774,6 +1774,8 @@ virgl_renderer_set_device_memory_pool(
        .release = pool->release,
        .refused = pool->refused,
        .account = pool->account,
@@ -203,10 +203,10 @@ index 7275c9767adb8ad34b8725e858fede04cbad3e5c..4e612c56f7b4bad89c13a43a1dc54fbc
     vkr_renderer_set_device_memory_pool(&vkr_pool);
  #else
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 3ad1aa3a124dd81f25f7ddee93407cdf1a6d86d3..03e816a10736826fcc00756be2d95d32ca56224f 100644
+index 4ea65499237b896a3755a5c520f1625374bcd3b4..6926bd26f1917fb245d6ae376e7eae608cb78470 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -615,6 +615,16 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
+@@ -620,6 +620,16 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
   * freed what it could and decided again, so the host can count the refusals
   * its guest was answered with.
   *
@@ -223,7 +223,7 @@ index 3ad1aa3a124dd81f25f7ddee93407cdf1a6d86d3..03e816a10736826fcc00756be2d95d32
   * `account`, if set, is called with a context's ID and a signed byte count
   * whenever the device memory that context's guest holds changes: its size when
   * a vkAllocateMemory succeeds, and minus that size when the memory is freed
-@@ -630,6 +640,8 @@ struct virgl_renderer_device_memory_pool {
+@@ -635,6 +645,8 @@ struct virgl_renderer_device_memory_pool {
     void (*release)(void *data, uint64_t size);
     void (*refused)(void *data);
     void (*account)(void *data, uint32_t ctx_id, int64_t delta);
