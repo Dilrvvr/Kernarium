@@ -656,7 +656,9 @@ show the end screen and require reopening the app.
   to the Settings key once, as the sheet is gone. Any landing it reports ends
   the request, and so do two seconds without one (a notice with no element is
   no landing); Android's screen reader's direct-touch display does not take
-  the focus meanwhile (`KeyBarFocusReturn`). Without VoiceOver a
+  the focus meanwhile (`KeyBarFocusReturn`). Settings' row that opens Android's
+  Accessibility page is no such close: the focus is for the page, and the key
+  is not asked for. Without VoiceOver a
   slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Overview reaches Android through the
