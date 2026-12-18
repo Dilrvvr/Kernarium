@@ -1353,18 +1353,26 @@ struct MetalPresentationState final :
     /* The drawable's pixel format follows the depth of the frame it is
      * asked for: BGR10A2Unorm for a frame of ten bits, BGRA8Unorm for any
      * other, and for a blank frame (no pixels, no depth) what it is. It
-     * is written only when the depth changes, before the drawable is
-     * acquired (a drawable keeps the format the layer had at that moment),
-     * so a run of 8-bit frames never writes it and a run of 10-bit frames
-     * writes it once. A layer that does not take the format keeps its own:
-     * the pass is chosen by the attachment's format (pipelineFor), so the
-     * frame is shown, at 8 bits. Called by the one draw that holds the
-     * presentation. */
+     * is written before the drawable is acquired (a drawable keeps the
+     * format the layer had at that moment), so a run of 8-bit frames never
+     * writes it. The drawable takes ten bits once and keeps them until the
+     * presentation stops: an 8-bit frame (`eightBitSource`, whose codes
+     * BGR10A2Unorm holds exactly, each one back again by one rounding) is
+     * drawn on it as it is, so a screen that scans out frames of ten bits
+     * and of eight in turn, as a wide-colour run's does, never reallocates
+     * the drawable pool for a change of depth. Only a ten-bit texture behind
+     * an 8-bit scanout (not `eightBitSource`, not `ten`) turns it back,
+     * which rounds it once on the store, as it always was. A layer that does
+     * not take the format keeps its own: the pass is chosen by the
+     * attachment's format (pipelineFor), so the frame is shown, at 8 bits.
+     * Called by the one draw that holds the presentation. */
     void chooseDrawableFormat(
-        MTKView* view, CAMetalLayer* layer, bool ten) noexcept
+        MTKView* view, CAMetalLayer* layer, bool ten,
+        bool eightBitSource) noexcept
     {
-        if (ten == drawableTen.load(std::memory_order_acquire) ||
-            (ten && tenDrawableRefused))
+        const bool drawableIsTen = drawableTen.load(std::memory_order_acquire);
+        if (ten == drawableIsTen || (ten && tenDrawableRefused) ||
+            (eightBitSource && drawableIsTen))
             return;
         CAMetalLayer* target = layer;
         if (target == nil && view != nil &&
@@ -1637,10 +1645,11 @@ struct MetalPresentationState final :
                  * chooseDrawableFormat). A blank frame has no depth, and the
                  * drawable stays as it is. */
                 if (sourceTexture != nil) {
+                    const bool tenBitSource =
+                        isTenBitPixelFormat(sourceTexture.pixelFormat);
                     chooseDrawableFormat(
-                        view, layer,
-                        tenBitAllowed &&
-                            isTenBitPixelFormat(sourceTexture.pixelFormat));
+                        view, layer, tenBitAllowed && tenBitSource,
+                        !tenBitSource);
                 }
                 tagLayerColour(view, layer, activeColour);
                 /* One request, which is the only thing timed. The view's

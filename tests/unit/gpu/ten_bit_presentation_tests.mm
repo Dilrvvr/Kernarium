@@ -287,6 +287,43 @@ void requireEightBitRamps(
     (void)path;
 }
 
+/* The drawable of an 8-bit frame drawn on a drawable that kept its ten bits
+ * (the glass of a run that has had a frame of ten): each pixel's ten-bit code
+ * is the one its 8-bit code gives, and one rounding brings every one of the
+ * 256 codes of every channel back. The codes on the glass are the codes the
+ * guest wrote. */
+void requireEightBitCodesOnATenBitDrawable(
+    const std::vector<std::uint8_t>& drawn, const char* path)
+{
+    require(drawn.size() == static_cast<std::size_t>(levels) * ramps * 4U,
+        "the drawable has another size");
+    const auto expected = eightBitRamps();
+    std::array<bool, 256> seen {};
+    for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(levels) * ramps;
+         ++pixel) {
+        std::uint32_t word = 0;
+        std::memcpy(&word, &drawn[pixel * 4U], 4);
+        const auto channels = decode(word, MTLPixelFormatBGR10A2Unorm);
+        const std::uint32_t ten[3] = {channels.blue, channels.green, channels.red};
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const std::uint32_t code = expected[pixel * 4U + channel];
+            /* The code the store gives an 8-bit value is the nearest of the
+             * ten-bit ones, and it rounds back to the value it was. */
+            const std::uint32_t nearest = (code * 1023U + 127U) / 255U;
+            require(ten[channel] == nearest,
+                "an 8-bit code did not reach a ten-bit drawable as its nearest ten-bit code");
+            require((ten[channel] * 255U + 511U) / 1023U == code,
+                "an 8-bit code did not come back from a ten-bit drawable");
+            if (pixel / levels == 3 && channel == 2)
+                seen[code] = true;
+        }
+        require(channels.alpha == 3U, "an 8-bit frame is not opaque on a ten-bit drawable");
+    }
+    for (const bool code : seen)
+        require(code, "an 8-bit code of the grey ramp did not reach the drawable");
+    (void)path;
+}
+
 [[nodiscard]] std::uint64_t surfaceBytes(id<MTLTexture> texture)
 {
     IOSurfaceRef surface = texture.iosurface;
@@ -582,13 +619,15 @@ void glassPaths(id<MTLDevice> device, bool& hostGaveDrawables)
                 require(presentation.framebuffer().depth() == FrameDepth::eight,
                     "the framebuffer stayed at ten bits");
                 require(glass.draw(drawn), "no drawable for the 8-bit frame");
-                require(glass.format() == MTLPixelFormatBGRA8Unorm &&
+                /* The drawable took ten bits once and keeps them: the 8-bit
+                 * frame is drawn on it with the codes it was given. */
+                require(glass.format() == MTLPixelFormatBGR10A2Unorm &&
                         glass.lastTexture().pixelFormat ==
-                            MTLPixelFormatBGRA8Unorm,
-                    "the drawable did not turn back to 8 bits");
-                requireEightBitRamps(drawn, where);
+                            MTLPixelFormatBGR10A2Unorm,
+                    "an 8-bit frame turned the drawable back to 8 bits");
+                requireEightBitCodesOnATenBitDrawable(drawn, where);
                 const auto statistics = presentation.statistics();
-                require(statistics.drawableFormatWrites == 2 &&
+                require(statistics.drawableFormatWrites == 1 &&
                         statistics.tenBitFrames == 1 &&
                         statistics.scanoutPasses == 2,
                     "a change of depth wrote the format more than once");

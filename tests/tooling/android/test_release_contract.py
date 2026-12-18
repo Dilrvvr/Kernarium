@@ -157,6 +157,42 @@ def check_display_edges_boot_property(android_root: Path) -> None:
     ) != ["safe_mode", "edges"]:
         fail("the boot options are not in the table's order")
 
+    # The marking the publisher makes of an image (what `main` hands to the table): each option only where the
+    # image's own property says 1, edges only with its helper, wide colour needing nothing else.
+    wide_only = {properties: "ro.kernarium.wide_colour_boot=1\n"}
+    if module.marked_boot_options_of(archive(wide_only), None) != {
+        "ro.kernarium.wide_colour_boot": "1"
+    }:
+        fail("an image that sets the wide colour property does not mark it")
+    if module.marked_boot_options_of(archive({properties: "ro.other=1\n"}), None) != {}:
+        fail("an image that sets no boot property marks one")
+    if module.marked_boot_options_of(archive({"SYSTEM/build.prop": "ro.build.id=X\n"}), None) != {}:
+        fail("an image with no system_ext properties marks a boot option")
+    both = archive(
+        {
+            properties: "ro.kernarium.display_edges_boot=1\nro.kernarium.wide_colour_boot=1\n",
+        }
+    )
+    marked = module.marked_boot_options_of(both, 1)
+    if marked != {
+        "ro.kernarium.display_edges_boot": "1",
+        "ro.kernarium.wide_colour_boot": "1",
+    }:
+        fail(f"an image that sets both properties marks {marked}")
+    if common.boot_options_of(["SYSTEM/build.prop"], marked) != ["edges", "wide_colour"]:
+        fail("the marked boot options do not name edges and wide_colour")
+    if common.boot_options_of(
+        ["SYSTEM/build.prop"], module.marked_boot_options_of(archive(wide_only), None)
+    ) != ["wide_colour"]:
+        fail("a wide colour image does not name the boot option wide_colour")
+    for text in ("0", "2", "", "x", "1 ", "01", "true"):
+        expect_failure(
+            lambda text=text: module.marked_boot_options_of(
+                archive({properties: f"ro.kernarium.wide_colour_boot={text}\n"}), None
+            ),
+            f"the wide colour property {text!r}",
+        )
+
 
 def check_wide_colour_boot_property(android_root: Path) -> None:
     """publish-release.py names the boot option "wide_colour" from the image's own system_ext properties: only

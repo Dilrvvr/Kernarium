@@ -21,8 +21,9 @@
  * to the boot request; 65 adds the image data layout mismatch result;
  * 66 adds capture_guest_frame at the end of the table; 67 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
- * adds android_language at the end of the boot request. */
-#define KERNARIUM_RUNTIME_API_VERSION 68U
+ * adds android_language at the end of the boot request; 69 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options. */
+#define KERNARIUM_RUNTIME_API_VERSION 69U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -122,6 +123,17 @@ enum {
      * states it (Android's recovery has no fingerprint sensor), and the normal
      * boot after it states it again. */
     KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC = 1u << 6,
+    /* The application asks for wide colour (runtime API 69): the run's display
+     * states the Display P3 gamut and offers the 10-bit scanout, and the
+     * guest then composes in Display P3 at ten bits. The runtime decides once
+     * at the start, against the boot view's own screen (a Display P3 gamut)
+     * and the host (never the iOS Simulator); refused, or without the bit,
+     * the display and the guest are what they have always been, and the run's
+     * log says why. The bit is the run's, and each boot's mark says whether
+     * that boot has it: every boot but a recovery one states it (Android's
+     * recovery draws none), as for the fingerprint sensor, so a run that
+     * starts in recovery has it once it reboots to Android. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR = 1u << 7,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the

@@ -362,6 +362,13 @@ struct AppEntry {
             stated: HighRefreshLaunch.stated(in: environment))
         model.highRefreshOn = refresh.isOn
         model.highRefreshDecidedByLaunch = !refresh.keepsChanges
+        // The Display sheet's "Wide colour" is the person's last choice, on at first, unless the launch
+        // is a harness's and decides for its run alone (`WideColourPreference`).
+        let wideColour = WideColourPreference().launch(
+            automated: !Self.isPersonsLaunch(overrides: launch, environment: environment),
+            stated: WideColourLaunch.stated(in: environment))
+        model.wideColourOn = wideColour.isOn
+        model.wideColourDecidedByLaunch = !wideColour.keepsChanges
         // The translated libraries run wherever the build carries the
         // translated-code framework (what Acknowledgements reads); only a
         // harness launch keeps them out of its run (`ANDARIUM_AOT=0`).
@@ -421,6 +428,8 @@ struct AppEntry {
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
+            // Only a release that names wide colour among its boot options offers it (`AppModel.wideColourUnavailable`).
+            model.adoptReleaseBootOptions(carried?.bootOptions)
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
@@ -518,6 +527,11 @@ struct AppEntry {
         model.highRefreshOn = HighRefreshPreference().launch(
             automated: true, stated: HighRefreshLaunch.stated(in: environment)).isOn
         model.highRefreshDecidedByLaunch = true
+        model.wideColourOn =
+            WideColourPreference().launch(
+                automated: true, stated: WideColourLaunch.stated(in: environment)
+            ).isOn
+        model.wideColourDecidedByLaunch = true
         model.sideKeysIdleOpacity = SideKeysPreference().launch(automated: true).idleOpacity
         model.sideKeysIdleOpacityDecidedByLaunch = true
         // The side keys play their feedback here too: a launch that keeps the

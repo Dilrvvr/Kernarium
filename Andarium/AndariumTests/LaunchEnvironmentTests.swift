@@ -239,7 +239,7 @@ struct LaunchEnvironmentTests {
             // standalone debugger helper: none of them is a person's launch
             // for this removal, though the first two leave the release notes.
             ["KERNARIUM_EXECUTION_ENGINE": "gadgets"], ["KERNARIUM_EXECUTION_ENGINE": "jit"],
-            ["ANDARIUM_JIT_DEBUGGER": "1"], ["ANDARIUM_HAPTICS": "0"],
+            ["ANDARIUM_JIT_DEBUGGER": "1"], ["ANDARIUM_HAPTICS": "0"], ["ANDARIUM_WIDE_COLOUR": "0"],
         ] {
             _ = entry.makeModel(environment: environment)
             #expect(defaults.object(forKey: RetiredJitSwitch.key) != nil, "\(environment) removed it")

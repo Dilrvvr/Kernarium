@@ -181,6 +181,17 @@ def wide_colour_boot(archive: zipfile.ZipFile) -> bool:
     return True
 
 
+def marked_boot_options_of(archive: zipfile.ZipFile, display_edges: int | None) -> dict[str, str]:
+    """The boot properties the image marks, as `boot_options_of` takes them: each one the product sets to 1 and the
+    publisher verified, and no other."""
+    marked = {}
+    if display_edges_boot(archive, display_edges):
+        marked[DISPLAY_EDGES_BOOT_PROPERTY] = "1"
+    if wide_colour_boot(archive):
+        marked[WIDE_COLOUR_BOOT_PROPERTY] = "1"
+    return marked
+
+
 # The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
 MEDIA_BRIDGE_COMMAND = "SYSTEM_EXT/bin/kernarium_media"
 
@@ -547,12 +558,9 @@ def main() -> None:
         # safe-mode argument into Android's safe mode, and the manifest names each
         # option only because the file that makes the image take it is in the image.
         display_edges = display_edges_version(archive)
-        marked_boot_options = {}
-        if display_edges_boot(archive, display_edges):
-            marked_boot_options[DISPLAY_EDGES_BOOT_PROPERTY] = "1"
-        if wide_colour_boot(archive):
-            marked_boot_options[WIDE_COLOUR_BOOT_PROPERTY] = "1"
-        boot_options = boot_options_of(archive.namelist(), marked_boot_options)
+        boot_options = boot_options_of(
+            archive.namelist(), marked_boot_options_of(archive, display_edges)
+        )
         # The ABIs the image enables, in its own preference order.
         abi_list = [
             abi.strip()
