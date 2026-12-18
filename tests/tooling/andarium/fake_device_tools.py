@@ -15,7 +15,11 @@ directory (``FAKE_REPORT_MOVE`` ``keep``: nothing, ``lose``: empties it and
 writes nothing, as a mover that ignores a failed write would). ``FAKE_UDID``
 is the hardware UDID ``info details`` reports (``none``: no UDID, ``fail``: an
 error) and ``FAKE_TRANSPORT`` its transport (``wired``, the default;
-``localNetwork``; ``none``: the answer names none); ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
+``localNetwork``; ``none``: the answer names none). ``FAKE_TRANSPORT_AFTER_COPY``
+is the transport from the first recorded ``device copy from`` on, and
+``FAKE_TRANSPORT_LAYOUT=properties`` reports it as devicectl's
+``properties.connection`` only, with no deprecated ``connectionProperties``.
+``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
 (``fail``, ``short``, ``rename``) break the listing and the copy, and a failure
 prints an invented report name on stderr. Other ``FAKE_*`` variables choose a
 failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
@@ -73,6 +77,20 @@ def recorded() -> list[str]:
         except ValueError:
             pass
     return tools
+
+
+def recorded_commands(tool: str, prefix: list[str]) -> list[dict]:
+    """The recorded commands of ``tool`` whose arguments start with ``prefix``."""
+    log = STATE / "commands.jsonl"
+    found = []
+    for line in log.read_text().splitlines() if log.exists() else []:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry["tool"] == tool and entry["args"][: len(prefix)] == prefix:
+            found.append(entry)
+    return found
 
 
 def orphaned() -> bool:
@@ -171,12 +189,17 @@ def info_details(arguments: list[str]) -> int:
         return 1
     hardware = {} if udid == "none" else {"udid": udid}
     transport = os.environ.get("FAKE_TRANSPORT", "wired")
+    later = os.environ.get("FAKE_TRANSPORT_AFTER_COPY")
+    if later and recorded_commands("devicectl", ["device", "copy", "from"]):
+        transport = later
     result = {
         "identifier": "00000000-0000-0000-0000-000000000000",
         "properties": {"hardware": hardware},
         "deviceProperties": {"name": os.environ.get("FAKE_DEVICE_NAME", "Fake iOS device")},
     }
-    if transport != "none":
+    if transport != "none" and os.environ.get("FAKE_TRANSPORT_LAYOUT") == "properties":
+        result["properties"]["connection"] = {"transportType": transport}
+    elif transport != "none":
         result["connectionProperties"] = {"transportType": transport}
     emit_json(arguments, json.dumps({"result": result}))
     return 0

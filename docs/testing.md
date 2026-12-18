@@ -236,10 +236,13 @@ checkouts before starting). A tool that counts ends with exit status 10,
 printed with the refusal, when a kind is short and nothing was moved, and the
 iPad automation watch records it and stops instead of retrying. The Android
 runner and the CTS device worker also ask the UI automation host for a system
-alert before they install and before each launch, and stop when one is up,
-naming only its kind (a host that cannot be asked is said, and the run goes
-on); `iproxy` and the report mover start only for a device on this Mac's USB
-cable ([alert check](../tests/integration/support/ios_device_alert.py)). Android
+alert right before they install and before every launch, a test guest's erase
+included, and stop when one is up, naming only its kind (a host that cannot be
+asked is said, and the run goes on). The worker renews its lease before each
+device command that question makes. `iproxy` and the report mover start only
+for a device on this Mac's USB cable, which the mover's check reads again after
+the reports are copied
+([alert check](../tests/integration/support/ios_device_alert.py)). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.

@@ -2008,8 +2008,10 @@ exit 0""",
         campaign = self.run_campaign()
         self.assertEqual(self.final(campaign)["status"], "ok")
         asked = self.automation_calls()
-        # Once for the worker, once for its guest; always a read, never a tap.
-        self.assertEqual(len(asked), 2)
+        # The worker asks before the report count and again before the install;
+        # its guest asks before it is seeded and again before the launch; always
+        # a read, never a tap.
+        self.assertEqual(len(asked), 4)
         for line in asked:
             self.assertEqual(
                 line.split(),
@@ -2045,7 +2047,7 @@ exit 0""",
             "system alert check: not made (no automation host is serving the device); "
             "the run goes on without it"
         )
-        self.assertEqual(notes.count(line), 2)
+        self.assertEqual(notes.count(line), 4)
         self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
 
     def test_a_system_alert_is_a_reason_only_a_person_can_act_on(self):
@@ -2059,6 +2061,195 @@ exit 0""",
         asked = self.automation_calls()
         self.assertEqual(len(asked), 2)
         self.assertTrue(all(line.endswith(" tree") for line in asked))
+
+    def test_a_lease_lost_as_the_client_reads_the_host_makes_it_send_nothing(self):
+        # The real client, which makes three device commands for one question,
+        # against a fake xcrun. The lease is lost during the first (the read of
+        # the host's heartbeat); the command that renews it is asked before the
+        # next one, which therefore is not made.
+        state = self.state
+        self.script(
+            "bin/xcrun",
+            f"""echo "$4" >> {state}/xcrun.calls
+touch {state}/renew-fails
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --source) source=$2 ;;
+    --destination) destination=$2 ;;
+  esac
+  shift
+done
+case "$source" in
+  */state.json) echo '{{}}' > "$destination" ;;
+  */outbox/*) printf '%s' '{{"ok":true,"tree":"Application, 0x1"}}' > "$destination" ;;
+esac""",
+        )
+        notes = []
+        control = cts_device.DeviceControl(
+            dataclasses.replace(self.spec, automation=()), notes.append
+        )
+        environment = {
+            "PATH": f"{state / 'bin'}:/usr/bin:/bin",
+            "KERNARIUM_AUTOMATION_STATE_DIR": str(state / "client"),
+        }
+        control.lease.acquire(Quick())
+        with unittest.mock.patch.dict(os.environ, environment):
+            with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+                control.command(control.system_alert)
+        self.assertEqual(caught.exception.reason, "the device lease was lost")
+        self.assertTrue(caught.exception.fatal)
+        self.assertTrue(control.lease.lost.is_set())
+        self.assertEqual((state / "xcrun.calls").read_text().split(), ["from"])
+        control.lease.release()
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+
+    def real_erase(self, events):
+        """The real erase, whose application is a stand-in that says when it is
+        launched and erases the guest it is told to."""
+        device = self.device
+
+        class Launched:
+            def __init__(inner, settings):
+                inner.settings = settings
+
+            def __enter__(inner):
+                events.append("launch")
+                device.guests.pop(inner.settings[andarium.INSTANCE_SETTING], None)
+                return inner
+
+            def running(inner):
+                return False
+
+            def detach(inner):
+                events.append("detach")
+
+            def __exit__(inner, *_exception):
+                events.append("exit")
+
+        launch = device.run_device_console
+        device.run_device_console = lambda settings, log: (
+            Launched(settings) if andarium.ERASE_SETTING in settings else launch(settings, log)
+        )
+        device.erase = cts_device.DeviceControl.erase.__get__(device)
+
+    def test_an_erase_is_not_launched_under_a_system_alert(self):
+        events = []
+        self.real_erase(events)
+        self.write("tree", hosts.render(hosts.TRUST))
+        self.device.lease.acquire(Quick())
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            self.device.erase("ctscts-a", self.state / "erase.log")
+        self.assertIn("a system alert is up: trust prompt", caught.exception.reason)
+        self.assertEqual(events, [])
+        self.device.lease.release()
+
+    def test_an_alert_that_comes_up_during_the_install_leaves_the_earlier_guests_unerased(self):
+        events, notes = [], []
+        self.real_erase(events)
+        self.during("install", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        guests = self.state / "guests.json"
+        cts_device.keep(guests, ["ctscts-a", "ctscts-b"])
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            cts_device.open_device(
+                self.device, self.spec, Quick(), guests, self.state, notes.append
+            )
+        # The reason is the alert's, which stops the worker; the guests stay
+        # recorded, and the application was not launched to erase them.
+        self.assertTrue(caught.exception.reason.startswith("a system alert is up: trust prompt"))
+        self.assertTrue(caught.exception.fatal)
+        self.assertEqual(events, [])
+        self.assertEqual(cts_device.recorded(guests), ["ctscts-a", "ctscts-b"])
+        self.assertTrue(any("was not erased: a system alert is up" in note for note in notes))
+        cts_device.close_device(self.device)
+        self.assertEqual(self.lease_calls()[-1], "release")
+
+    def test_an_alert_that_comes_up_during_the_install_stops_every_row(self):
+        events = []
+        self.real_erase(events)
+        self.during("install", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        worker = self.worker(camera_module(), camera_module("Other"))
+        cts_device.keep(worker.guests_file, ["ctscts-a"])
+        worker.run()
+        campaign = worker.campaign
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual((self.device.launches, events), ([], []))
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertEqual(cts_device.recorded(worker.guests_file), ["ctscts-a"])
+
+    def test_an_alert_at_the_end_of_a_guest_leaves_it_recorded_and_launches_nothing(self):
+        events = []
+        self.real_erase(events)
+        self.write("alert.tree", hosts.render(hosts.TRUST))
+        self.write("hook", f"cp {self.state}/alert.tree {self.state}/tree\n")
+        worker = self.worker()
+        worker.run()
+        # The row ran; the application was not launched to erase its guest.
+        self.assertEqual(self.final(worker.campaign)["status"], "ok")
+        self.assertEqual(events, [])
+        (name,) = self.device.guests
+        self.assertEqual(cts_device.recorded(worker.guests_file), [name])
+        self.assertEqual(worker.campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertEqual(self.lease_calls()[-1], "release")
+
+    def test_an_alert_that_comes_up_while_the_reports_are_counted_installs_nothing(self):
+        self.during("report_slots", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual((self.device.calls, self.device.launches), (["report_slots"], []))
+
+    def test_an_alert_that_comes_up_while_the_launch_is_prepared_gets_no_launch(self):
+        # After the device was asked and seeded, and the last thermal reading
+        # was made, the console is opened: an alert may have come up since the
+        # worker's last look.
+        self.during("pids", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual(self.device.launches, [])
+        self.assert_given_back()
+
+    def test_an_alert_that_comes_up_during_the_last_thermal_hold_gets_no_launch(self):
+        # The hold made as the launch is prepared may take minutes: the device
+        # is asked for an alert after it, not before.
+        armed = []
+        thermal = self.device.thermal
+
+        def reading():
+            if armed:
+                armed.clear()
+                self.write("tree", hosts.render(hosts.TRUST))
+            return thermal()
+
+        self.device.thermal = reading
+        self.during("pids", lambda: armed.append(True))
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual(self.device.launches, [])
+        self.assert_given_back()
+
+    def test_a_refusal_of_the_mover_is_the_reason_and_not_a_count_that_failed(self):
+        message = (
+            "idevicecrashreport reaches a device only over this Mac's USB cable, and this "
+            "device is reached over the network; idevicecrashreport was not started"
+        )
+
+        def refused(*_arguments, **_keywords):
+            raise ios_device.NotOnCable(message)
+
+        self.patch(ios_device_reports, "preflight", refused)
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            cts_device.DeviceControl(self.spec, lambda text: None).report_slots()
+        self.assertEqual(caught.exception.reason, message)
+        self.assertTrue(caught.exception.fatal)
 
     def test_a_device_that_is_not_on_this_macs_cable_is_not_run_before_the_install(self):
         self.write("transport", "localNetwork")

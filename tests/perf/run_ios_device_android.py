@@ -890,11 +890,13 @@ class Run:
         """Install, boot, drive, power off; fills the summary."""
         options, plan = self.options, self.plan
         self.check_unlocked()
-        self.check_no_alert()
         # iproxy is how the run reaches adb: a device it cannot reach is
         # refused before anything is installed.
         ios_device.require_usb_cable(options.device, "iproxy")
         ios_device_reports.preflight(options, [andarium.APPLICATION])
+        # Counting the reports may have moved a store, which takes minutes: the
+        # alert is asked for right before the install, not before the count.
+        self.check_no_alert()
         self.artifact.mkdir(parents=True, exist_ok=False)
         self.created = True
         self.redact = ios_device.device_redactor(options.device)

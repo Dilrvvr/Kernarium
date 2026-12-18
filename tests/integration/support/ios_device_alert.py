@@ -25,11 +25,12 @@ new requirement of any runner.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -41,8 +42,13 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 # directory names its own).
 HOST_COMMAND = (sys.executable, str(REPOSITORY / "Kernarium" / "scripts" / "ipad-automation.py"))
 SPRINGBOARD = "com.apple.springboard"
-# ipad-automation.py's status for a host that is not serving.
+# ipad-automation.py's status for a host that is not serving, and for a
+# command whose BEFORE_COMMAND refused (a lost lease, for a caller under one).
 EXIT_NO_HOST = 3
+EXIT_COMMAND_REFUSED = 11
+# The variable that names a command for the client to run, and see end with
+# status 0, before each device command it makes (see `ask_host`).
+BEFORE_COMMAND = "KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"
 # How long the host may take to answer, and how long the whole question may take.
 HOST_SECONDS = 60
 ASK_SECONDS = 150
@@ -53,7 +59,12 @@ UNKNOWN_ALERT = "unknown system alert"
 # The kinds an alert's own elements tell apart, in the order they are tried: the
 # trust prompt's buttons carry accessibility identifiers of the lockdown
 # service, so it is known in any language.
-TRUST_TEXT = re.compile(r"com\.apple\.lockdown\.ax\.trust\.|trust this computer", re.I)
+TRUST_BUTTON = r"com\.apple\.lockdown\.ax\.trust\."
+TRUST_TEXT = re.compile(TRUST_BUTTON + r"|trust this computer", re.I)
+# What stands for the prompt when the tree types no alert: one of its buttons,
+# by identifier. A label that reads like the prompt is no proof (an icon may
+# carry it).
+TRUST_IDENTIFIER = re.compile(r"identifier: ['\"]?" + TRUST_BUTTON)
 KINDS = (
     (TRUST_PROMPT, TRUST_TEXT),
     (LOCAL_NETWORK_PROMPT, re.compile(r"local network", re.I)),
@@ -66,6 +77,14 @@ ELEMENT = re.compile(
     r"^(?P<lead>[ \t\u2192]*)(?P<type>[A-Z][A-Za-z]*)(?: \([^)]*\))?, 0x[0-9a-fA-F]+"
 )
 ALERT_TYPE = "Alert"
+
+
+class CommandRefused(DeviceError):
+    """The command the client was asked to run before each device command
+    refused one, and the client made no more."""
+
+    def __init__(self) -> None:
+        super().__init__("the command asked before each device command refused it")
 
 
 class SystemAlertUp(DeviceError):
@@ -100,8 +119,8 @@ def front_alert_kind(tree: str) -> str | None:
     alerts = [element for element in elements if element[2] == ALERT_TYPE]
     if not alerts:
         # A prompt that is not typed as an alert still shows the trust
-        # prompt's own identifiers.
-        return TRUST_PROMPT if TRUST_TEXT.search(tree) else None
+        # prompt's own button identifiers.
+        return TRUST_PROMPT if TRUST_IDENTIFIER.search(tree) else None
     number, depth, _ = alerts[-1]
     inside = [lines[number]]
     for line in lines[number + 1 :]:
@@ -113,39 +132,55 @@ def front_alert_kind(tree: str) -> str | None:
     return next((kind for kind, pattern in KINDS if pattern.search(text)), UNKNOWN_ALERT)
 
 
-def ask_host(device: str, host: Sequence[str], seconds: float) -> tuple[str, str]:
+def ask_host(
+    device: str, host: Sequence[str], seconds: float, before: Sequence[str] = ()
+) -> tuple[str, str]:
     """SpringBoard's tree as the host prints it and the empty string, or the
     empty string and the fixed reason the host could not be asked. The host's
-    own output is never repeated."""
+    own output is never repeated, and is held in memory only: a full volume
+    cannot fail the check.
+
+    The client makes several device commands for one question (it reads the
+    host's heartbeat, writes the request, polls for the reply). A caller that
+    holds the device under a lease names, as ``before``, the command that
+    renews it: the client runs it before each device command and makes none
+    once it fails, ending with EXIT_COMMAND_REFUSED, which raises
+    ``CommandRefused``. A client that does not know the variable ignores it."""
     command = [*host, "--device", device, "--bundle", SPRINGBOARD]
     command += ["--timeout", str(HOST_SECONDS), "tree"]
-    with tempfile.TemporaryFile() as output:
-        try:
-            completed = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                timeout=seconds,
-            )
-        except subprocess.TimeoutExpired:
-            return "", "the automation host did not answer in time"
-        except OSError:
-            return "", "the automation host's client could not be started"
-        if completed.returncode == EXIT_NO_HOST:
-            return "", "no automation host is serving the device"
-        if completed.returncode != 0:
-            return "", "the automation host could not read SpringBoard"
-        output.seek(0)
-        return output.read().decode("utf-8", errors="replace"), ""
+    environment = {**os.environ, BEFORE_COMMAND: shlex.join(before)} if before else None
+    try:
+        completed = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=seconds,
+            env=environment,
+        )
+    except subprocess.TimeoutExpired:
+        return "", "the automation host did not answer in time"
+    except OSError:
+        return "", "the automation host's client could not be started"
+    if completed.returncode == EXIT_COMMAND_REFUSED and before:
+        raise CommandRefused
+    if completed.returncode == EXIT_NO_HOST:
+        return "", "no automation host is serving the device"
+    if completed.returncode != 0:
+        return "", "the automation host could not read SpringBoard"
+    return completed.stdout.decode("utf-8", errors="replace"), ""
 
 
 def read_alert(
-    device: str, *, host: Sequence[str] | None = None, seconds: float = ASK_SECONDS
+    device: str,
+    *,
+    host: Sequence[str] | None = None,
+    seconds: float = ASK_SECONDS,
+    before: Sequence[str] = (),
 ) -> Reading:
     """Ask the host (``host`` words, default ``HOST_COMMAND``) for the
-    front-most system alert of ``device``."""
-    tree, unread = ask_host(device, host or HOST_COMMAND, seconds)
+    front-most system alert of ``device``; ``before`` is `ask_host`'s."""
+    tree, unread = ask_host(device, host or HOST_COMMAND, seconds, before)
     if unread:
         return Reading(unread=unread)
     try:
@@ -159,11 +194,13 @@ def require_no_system_alert(
     *,
     host: Sequence[str] | None = None,
     seconds: float = ASK_SECONDS,
+    before: Sequence[str] = (),
     note: Callable[[str], None] = lambda line: print(line, flush=True),
 ) -> None:
-    """Raise ``SystemAlertUp`` when an alert is up. A host that cannot be asked
-    is said (to ``note``) and the run goes on."""
-    reading = read_alert(device, host=host, seconds=seconds)
+    """Raise ``SystemAlertUp`` when an alert is up, and ``CommandRefused`` when
+    the ``before`` command refused (`ask_host`). A host that cannot be asked is
+    said (to ``note``) and the run goes on."""
+    reading = read_alert(device, host=host, seconds=seconds, before=before)
     if reading.unread:
         note(f"system alert check: not made ({reading.unread}); the run goes on without it")
     elif reading.kind is None:

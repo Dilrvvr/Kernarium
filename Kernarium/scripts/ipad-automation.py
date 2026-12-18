@@ -45,6 +45,11 @@ asks the host for the application's run state (foreground, background or
 suspended) instead, and the host's query resumes a suspended process of the
 application it names: it is no way to check that an application is not running.
 
+A caller that holds the device under a lease names the command that renews it
+in KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND: it runs before every devicectl
+command a one-shot command makes, and one that does not end with status 0 ends
+that command with status 11, which makes no further device command.
+
 A coordinate tap or drag names points as offsets from the origin of that
 application's frame, which `tree` prints; springboard's frame is the whole
 screen. A drag presses its start for the given seconds before moving, which is
@@ -297,6 +302,9 @@ UNATTENDED_APPROVAL_MAX_AGE = 3 * 3600
 EXIT_FAILED = 1
 EXIT_NO_HOST = 3
 EXIT_NEEDS_APPROVAL = 4
+# The command a caller named in BEFORE_COMMAND_VARIABLE did not end with status
+# 0, so the command in hand made no device command (and no later one).
+EXIT_COMMAND_REFUSED = 11
 # A watch can end because it gave up, another watch holds the lock, or it
 # could not establish what it needs to act.
 EXIT_WATCH_GAVE_UP = 5
@@ -307,7 +315,8 @@ EXIT_WATCH_REMAINDER = 8
 EXIT_WATCH_STUCK = 9
 # None of these is ios_device_reports.EXIT_REPORTS_SHORT (10), which `start`,
 # `launch`, `activate`, the supervisor and the watch end with when the device's
-# report store is short of free slots and nothing was moved.
+# report store is short of free slots and nothing was moved. EXIT_COMMAND_REFUSED
+# (11) follows it.
 # How long `stop` lets the supervisor end on its own before signalling it.
 SUPERVISOR_EXIT_WAIT = 60
 
@@ -593,6 +602,10 @@ class NoHost(Exception):
     pass
 
 
+class CommandRefused(Exception):
+    pass
+
+
 class ApprovalRequired(Exception):
     def __init__(self, reason):
         super().__init__(f"{reason}: stop and report; the owner restarts the host")
@@ -602,8 +615,39 @@ def log(message):
     print(f"ipad-automation: {message}", file=sys.stderr, flush=True)
 
 
+# A caller that holds the device under a lease it must keep renewing names, in
+# this variable, the command that renews it (the words a shell would split).
+# It runs before every devicectl command of a one-shot command and must end
+# with status 0: otherwise the command in hand fails with EXIT_COMMAND_REFUSED
+# and makes no further device command. Unset, nothing runs.
+BEFORE_COMMAND_VARIABLE = "KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"
+BEFORE_COMMAND_SECONDS = 120
+
+
+def require_before_command():
+    """Runs the caller's BEFORE_COMMAND_VARIABLE command, if it named one."""
+    words = shlex.split(os.environ.get(BEFORE_COMMAND_VARIABLE, ""))
+    if not words:
+        return
+    try:
+        done = subprocess.run(
+            words,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=BEFORE_COMMAND_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise CommandRefused("the command to run before a device command did not run") from None
+    if done.returncode != 0:
+        raise CommandRefused(
+            f"the command to run before a device command ended with status {done.returncode}"
+        )
+
+
 def devicectl(args, device, timeout):
     """Runs one devicectl device subcommand; returns (status, output)."""
+    require_before_command()
     command = ["xcrun", "devicectl", "device", *args, "--device", device]
     try:
         done = subprocess.run(
@@ -5861,6 +5905,9 @@ def main(argv):
     except ApprovalRequired as error:
         log(str(error))
         return EXIT_NEEDS_APPROVAL
+    except CommandRefused as error:
+        log(f"{error}; no further device command was made")
+        return EXIT_COMMAND_REFUSED
 
 
 if __name__ == "__main__":

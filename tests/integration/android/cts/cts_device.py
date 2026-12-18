@@ -267,8 +267,12 @@ class Lease:
                 f"(exit {process.returncode})"
             )
 
+    def renewal(self) -> list[str]:
+        """The command that renews the lease."""
+        return [*self.command, "renew", self.label, str(self.SECONDS)]
+
     def renew_once(self) -> None:
-        result = run([*self.command, "renew", self.label, str(self.SECONDS)], 120)
+        result = run(self.renewal(), 120)
         if result.returncode != 0 and not self.ended.is_set():
             self.note(f"the device lease could not be renewed (exit {result.returncode})")
             self.lost.set()
@@ -417,13 +421,22 @@ class DeviceControl:
     def system_alert(self) -> None:
         """A system alert covers the application until a person answers it: a
         device that shows one takes no job, and the worker runs nothing more. A
-        host that cannot be asked is noted and the worker goes on."""
+        host that cannot be asked is noted and the worker goes on. The client
+        makes several device commands for the one question, so it renews the
+        lease before each of them, and a renewal that fails ends it there."""
         try:
             ios_device_alert.require_no_system_alert(
-                self.spec.device, host=self.spec.automation or None, note=self.note
+                self.spec.device,
+                host=self.spec.automation or None,
+                before=self.lease.renewal(),
+                note=self.note,
             )
         except ios_device_alert.SystemAlertUp as error:
             raise DeviceUnavailable(str(error), fatal=True) from None
+        except ios_device_alert.CommandRefused:
+            self.note("the device lease could not be renewed during the system alert check")
+            self.lease.lost.set()
+            raise DeviceUnavailable("the device lease was lost", fatal=True) from None
 
     def require_cable(self) -> None:
         """iproxy reaches a device only over this Mac's USB cable."""
@@ -465,6 +478,9 @@ class DeviceControl:
                 fatal=True,
                 status=ios_device_reports.EXIT_REPORTS_SHORT,
             ) from None
+        except ios_device.NotOnCable as error:
+            # The mover's refusal names no device: it is the reason, as for iproxy.
+            raise DeviceUnavailable(str(error), fatal=True) from None
         except (ios_device.DeviceError, OSError, subprocess.SubprocessError) as error:
             raise DeviceUnavailable(
                 f"the device's reports could not be counted ({describe(error)})"
@@ -586,7 +602,9 @@ class DeviceControl:
 
     def erase(self, instance: str, log: Path) -> bool:
         """Erases a test guest: the application started with the erase setting
-        and no start removes its data and its choices, and is ended."""
+        and no start removes its data and its choices, and is ended. The
+        launch is a start like any other, so a system alert refuses it."""
+        self.command(self.system_alert)
         settings = {
             andarium.INSTANCE_SETTING: instance,
             andarium.ERASE_SETTING: "1",
@@ -931,6 +949,8 @@ class DeviceGuest(cts_guest.Guest):
         # once more that it is at nominal, and a hold made before it is void
         # unless it still reads nominal.
         self.wait_cool(stop, final=True)
+        # That wait may have lasted minutes: an alert may have come up in it.
+        self.command(control.system_alert)
         control.last_boot = spec.clock()
         self.command(console.__enter__)
         self.console = console
@@ -1098,7 +1118,13 @@ class DeviceGuest(cts_guest.Guest):
         passing until a later worker's sweep erased the guest."""
         attempts = 1 if self.hurried() else ERASE_ATTEMPTS
         log = self.directory / "erase.log"
-        if erase_guest(self.control, self.spec, self.name, log, self.note, attempts):
+        try:
+            erased = erase_guest(self.control, self.spec, self.name, log, self.note, attempts)
+        except DeviceUnavailable:
+            # The device refused the launch (erase_guest said why): the name
+            # stays, and the next worker's sweep or a person erases the guest.
+            return
+        if erased:
             forget(self.guests_file, self.name)
             self.seeded = False
 
@@ -1112,7 +1138,9 @@ def erase_guest(
     attempts: int,
 ) -> bool:
     """Erases a test guest while the lease is held, trying `attempts` times:
-    True once the device no longer lists it."""
+    True once the device no longer lists it. A device that refuses the launch
+    (the lease is lost, a system alert is up) is not tried again: the reason
+    is noted and raised, for the caller to stop on or to leave the name."""
     for attempt in range(1, attempts + 1):
         try:
             control.lease.check()
@@ -1124,7 +1152,7 @@ def erase_guest(
             why = "the device still lists it"
         except DeviceUnavailable as error:
             note(f"{spec.label}: the test guest {name} was not erased: {error.reason}")
-            return False
+            raise
         except (cts_guest.GuestError, ios_device.DeviceError) as error:
             why = str(error)
         except (OSError, subprocess.SubprocessError) as error:
@@ -1205,6 +1233,8 @@ def open_device(
     control.command(control.system_alert)
     control.command(control.require_cable)
     control.command(control.report_slots)
+    # Counting the reports may have moved a store: an alert may have come up.
+    control.command(control.system_alert)
     control.command(control.install)
     for name in recorded(guests_file):
         note(f"{spec.label}: erasing the test guest {name} an earlier run left")

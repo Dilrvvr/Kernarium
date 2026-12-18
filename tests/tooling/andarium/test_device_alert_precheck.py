@@ -23,7 +23,9 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,6 +81,32 @@ class TreeKindTests(unittest.TestCase):
         text = hosts.render(hosts.UNKNOWN + sibling)
         self.assertEqual(alert.front_alert_kind(text), alert.UNKNOWN_ALERT)
 
+    def test_an_icon_labelled_like_the_trust_prompt_is_no_alert(self) -> None:
+        # The prompt is known with no Alert element only by one of its buttons'
+        # identifiers: a label that reads like it proves nothing.
+        icon = (
+            "    Icon, 0x600000a06000, {{1.0, 1.0}, {10.0, 10.0}}, "
+            "identifier: 'invented-icon', label: 'Trust This Computer?'\n"
+        )
+        self.assertIsNone(alert.front_alert_kind(hosts.render(icon)))
+        text = "    StaticText, 0x600000a06010, label: 'Trust This Computer?'\n"
+        self.assertIsNone(alert.front_alert_kind(hosts.render(text)))
+
+    def test_a_label_that_holds_a_trust_identifier_is_no_alert_either(self) -> None:
+        # Only an element's own identifier is the prompt's button.
+        text = (
+            "    Icon, 0x600000a06020, {{1.0, 1.0}, {10.0, 10.0}}, "
+            "identifier: 'invented-icon', label: 'com.apple.lockdown.ax.trust.invented'\n"
+        )
+        self.assertIsNone(alert.front_alert_kind(hosts.render(text)))
+
+    def test_an_alert_that_says_trust_this_computer_is_the_trust_prompt(self) -> None:
+        said = (
+            "    Alert, 0x600000a07000, {{10.0, 50.0}, {80.0, 100.0}}, label: 'Invented'\n"
+            "      StaticText, 0x600000a07010, label: 'Trust This Computer?'\n"
+        )
+        self.assertEqual(alert.front_alert_kind(hosts.render(said)), alert.TRUST_PROMPT)
+
     def test_text_with_no_element_is_not_a_tree(self) -> None:
         for text in ("", '{"ok": true}', "Attributes: nothing\nElement subtree:\n"):
             with self.subTest(text=text), self.assertRaises(ValueError):
@@ -103,12 +131,15 @@ class HostTests(unittest.TestCase):
                 DEVICE, host=host, seconds=seconds, note=self.notes.append
             )
 
-    def asked(self) -> list[list[str]]:
+    def entries(self) -> list[dict]:
         log = self.state / "commands.jsonl"
         entries = (
             [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         )
-        return [entry["args"] for entry in entries if entry["tool"] == "automation"]
+        return [entry for entry in entries if entry["tool"] == "automation"]
+
+    def asked(self) -> list[list[str]]:
+        return [entry["args"] for entry in self.entries()]
 
     def test_an_alert_that_is_up_fails_the_check_and_names_its_kind(self) -> None:
         with self.assertRaises(alert.SystemAlertUp) as caught:
@@ -141,6 +172,13 @@ class HostTests(unittest.TestCase):
             self.assertNotIn(word, message)
         self.assertEqual(self.notes, [])
 
+    def test_the_tree_is_read_whole_however_long_it_is(self) -> None:
+        # More than a pipe holds, with a byte that is no text and no final line end.
+        client = "import sys; sys.stdout.buffer.write(b'Application\\n' * 40000 + b'end \\xff')"
+        tree, unread = alert.ask_host(DEVICE, (sys.executable, "-c", client), 30)
+        self.assertEqual(unread, "")
+        self.assertEqual(tree, "Application\n" * 40000 + "end \ufffd")
+
     def test_a_host_that_cannot_be_asked_is_said_and_the_run_goes_on(self) -> None:
         cases = {
             "nohost": "no automation host is serving the device",
@@ -160,6 +198,49 @@ class HostTests(unittest.TestCase):
         self.check("slow", seconds=1)
         self.assertEqual(len(self.notes), 1)
         self.assertIn("the automation host did not answer in time", self.notes[0])
+
+    def test_a_volume_that_cannot_hold_a_file_does_not_fail_the_check(self) -> None:
+        # The client's answer is held in memory: where temporary files go (a
+        # full volume, here one that is not there) is of no concern to it.
+        nowhere = str(self.state / "no-such-directory")
+        with mock.patch.object(tempfile, "tempdir", nowhere):
+            with self.assertRaises(alert.SystemAlertUp) as caught:
+                self.check("trust")
+            self.check("none")
+        self.assertEqual(caught.exception.kind, alert.TRUST_PROMPT)
+        self.assertEqual(self.notes, ["system alert check: no system alert is up"])
+
+    def test_no_command_named_for_each_device_command_gives_the_client_none(self) -> None:
+        self.check("none")
+        (entry,) = self.entries()
+        self.assertEqual(entry["before"], "")
+
+    def test_the_command_named_for_each_device_command_reaches_the_client(self) -> None:
+        before = ("/path with space/lease", "renew", "label", "3600")
+        with mock.patch.dict(os.environ, {"FAKE_ALERT": "none"}):
+            alert.require_no_system_alert(
+                DEVICE, host=FAKE_HOST, before=before, seconds=30, note=self.notes.append
+            )
+        (entry,) = self.entries()
+        self.assertEqual(shlex.split(entry["before"]), list(before))
+
+    def test_a_client_that_a_refusal_ended_raises_command_refused(self) -> None:
+        with self.assertRaises(alert.CommandRefused) as caught:
+            with mock.patch.dict(os.environ, {"FAKE_ALERT": "refused"}):
+                alert.require_no_system_alert(
+                    DEVICE, host=FAKE_HOST, before=("lease", "renew"), note=self.notes.append
+                )
+        self.assertIsInstance(caught.exception, ios_device.DeviceError)
+        self.assertEqual(self.notes, [])
+        # The status means that only for a caller that named such a command.
+        self.check("refused")
+        self.assertEqual(
+            self.notes,
+            [
+                "system alert check: not made (the automation host could not read "
+                "SpringBoard); the run goes on without it"
+            ],
+        )
 
     def test_a_client_that_cannot_be_started_is_said_and_the_run_goes_on(self) -> None:
         self.check("none", host=(str(self.state / "no-such-client"),))
@@ -236,6 +317,127 @@ class ClientContractTests(unittest.TestCase):
         self.assertEqual(alert.EXIT_NO_HOST, client.EXIT_NO_HOST)
 
 
+class ClientBeforeCommandTests(unittest.TestCase):
+    """The real client, against a fake ``xcrun``, with a command named to run
+    before each device command. One ``tree`` question makes three device
+    commands: it reads the host's heartbeat, writes the request, and reads the
+    reply."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name).resolve()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # Each call is one line in `devicectl.calls`: copy from or copy to.
+        (self.bin / "xcrun").write_text(
+            f"""#!/bin/sh
+printf '%s %s\\n' "$4" "$5" >> {self.root}/devicectl.calls
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --source) source=$2 ;;
+    --destination) destination=$2 ;;
+  esac
+  shift
+done
+case "$source" in
+  */state.json) echo '{{}}' > "$destination" ;;
+  */outbox/*) printf '%s' '{{"ok":true,"tree":"Application, 0x1"}}' > "$destination" ;;
+esac
+"""
+        )
+        (self.bin / "xcrun").chmod(0o700)
+        # The command named to run first: it counts its calls, and refuses from
+        # the call whose number is in `refuse-from` on.
+        self.before = self.root / "before"
+        self.before.write_text(
+            f"""#!/bin/sh
+echo run >> {self.root}/before.calls
+[ -f {self.root}/refuse-from ] &&
+  [ "$(wc -l < {self.root}/before.calls)" -ge "$(cat {self.root}/refuse-from)" ] && exit 1
+exit 0
+"""
+        )
+        self.before.chmod(0o700)
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{self.bin}:/usr/bin:/bin",
+                "KERNARIUM_AUTOMATION_STATE_DIR": str(self.root / "state"),
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def count(self, name: str) -> int:
+        path = self.root / name
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def client(self, *before: str) -> subprocess.CompletedProcess[str]:
+        environment = dict(os.environ)
+        if before:
+            environment[alert.BEFORE_COMMAND] = shlex.join(before)
+        return subprocess.run(
+            [*alert.HOST_COMMAND, "--device", DEVICE, "--bundle", alert.SPRINGBOARD]
+            + ["--timeout", "10", "tree"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env=environment,
+            timeout=60,
+        )
+
+    def test_a_client_that_is_given_no_command_runs_none(self) -> None:
+        done = self.client()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.count("devicectl.calls"), 3)
+        self.assertEqual(self.count("before.calls"), 0)
+
+    def test_the_command_runs_before_each_device_command(self) -> None:
+        done = self.client(str(self.before))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.count("devicectl.calls"), 3)
+        self.assertEqual(self.count("before.calls"), 3)
+
+    def test_a_refusal_ends_the_client_before_the_device_command_it_guards(self) -> None:
+        for refused in (1, 2, 3):
+            with self.subTest(refused=refused):
+                for name in ("devicectl.calls", "before.calls"):
+                    (self.root / name).unlink(missing_ok=True)
+                (self.root / "refuse-from").write_text(str(refused))
+                done = self.client(str(self.before))
+                self.assertEqual(done.returncode, alert.EXIT_COMMAND_REFUSED)
+                # The calls before it were made, and none after it.
+                self.assertEqual(self.count("devicectl.calls"), refused - 1)
+                self.assertEqual(self.count("before.calls"), refused)
+                self.assertIn("no further device command was made", done.stderr)
+
+    def test_a_command_that_cannot_run_is_a_refusal(self) -> None:
+        done = self.client(str(self.root / "no-such-command"))
+        self.assertEqual(done.returncode, alert.EXIT_COMMAND_REFUSED)
+        self.assertEqual(self.count("devicectl.calls"), 0)
+
+    def test_the_status_is_the_clients_own(self) -> None:
+        script = REPOSITORY / "Kernarium" / "scripts" / "ipad-automation.py"
+        spec = importlib.util.spec_from_file_location("ipad_automation_status", script)
+        assert spec is not None and spec.loader is not None
+        client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(client)
+        self.assertEqual(alert.EXIT_COMMAND_REFUSED, client.EXIT_COMMAND_REFUSED)
+        self.assertEqual(alert.BEFORE_COMMAND, client.BEFORE_COMMAND_VARIABLE)
+        taken = {client.EXIT_FAILED, client.EXIT_NO_HOST, client.EXIT_NEEDS_APPROVAL}
+        taken |= {client.EXIT_WATCH_GAVE_UP, client.EXIT_WATCH_LOCKED, client.EXIT_WATCH_STUCK}
+        taken |= {client.EXIT_WATCH_CANNOT_OBSERVE, client.EXIT_WATCH_REMAINDER}
+        taken.add(client.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertNotIn(client.EXIT_COMMAND_REFUSED, taken)
+
+    def test_the_check_raises_command_refused_for_a_client_a_refusal_ended(self) -> None:
+        (self.root / "refuse-from").write_text("2")
+        with self.assertRaises(alert.CommandRefused):
+            alert.require_no_system_alert(DEVICE, before=(str(self.before),), note=print)
+        self.assertEqual(self.count("devicectl.calls"), 1)
+
+
 class FakeDevicectl(unittest.TestCase):
     """The fake devicectl of fake_device_tools.py on PATH."""
 
@@ -273,6 +475,14 @@ class TransportTests(FakeDevicectl):
         with mock.patch.dict(os.environ, {"FAKE_UDID": "fail"}):
             self.assertIsNone(self.transport("wired"))
 
+    def test_the_dictionary_that_replaces_the_deprecated_key_names_the_transport(self) -> None:
+        with mock.patch.dict(os.environ, {"FAKE_TRANSPORT_LAYOUT": "properties"}):
+            self.assertEqual(self.transport("wired"), "wired")
+            self.assertEqual(self.transport("localNetwork"), "localNetwork")
+            self.assertIsNone(self.transport("none"))
+            with mock.patch.dict(os.environ, {"FAKE_TRANSPORT": "wired"}):
+                ios_device.require_usb_cable(DEVICE, "iproxy")
+
     def test_a_missing_devicectl_is_none(self) -> None:
         with mock.patch.dict(os.environ, {"PATH": str(self.root / "empty")}):
             self.assertIsNone(ios_device.device_transport(DEVICE))
@@ -286,7 +496,20 @@ class TransportTests(FakeDevicectl):
             ios_device.transport_of(details({"transportType": "localNetwork"}).encode()),
             "localNetwork",
         )
+        # The key devicectl deprecates, and the dictionary that replaces it.
+        replaced = json.dumps(
+            {"result": {"properties": {"connection": {"transportType": "wired"}}}}
+        )
+        self.assertEqual(ios_device.transport_of(replaced), "wired")
+        self.assertEqual(
+            ios_device.transport_of(replaced.replace("wired", "localNetwork")), "localNetwork"
+        )
+        both = {"connectionProperties": {"transportType": "wired"}, "properties": {}}
+        self.assertEqual(ios_device.transport_of(json.dumps({"result": both})), "wired")
         for text in (
+            json.dumps({"result": {"properties": {"connection": {"transportType": 3}}}}),
+            json.dumps({"result": {"properties": {"connection": None}}}),
+            json.dumps({"result": {"properties": []}}),
             details({}),
             details({"transportType": ""}),
             details({"transportType": 3}),
@@ -332,6 +555,12 @@ class UsbCableTests(FakeDevicectl):
         message = self.refusal("invented-link")
         self.assertIn("this device is not connected by it", message)
         self.assertNotIn("invented-link", message)
+
+    def test_the_refusal_is_a_typed_device_error(self) -> None:
+        with mock.patch.dict(os.environ, {"FAKE_TRANSPORT": "localNetwork"}):
+            with self.assertRaises(ios_device.NotOnCable) as caught:
+                ios_device.require_usb_cable(DEVICE, "iproxy")
+        self.assertIsInstance(caught.exception, ios_device.DeviceError)
 
     def test_a_refusal_names_no_device(self) -> None:
         for answer in ("localNetwork", "none", "other"):

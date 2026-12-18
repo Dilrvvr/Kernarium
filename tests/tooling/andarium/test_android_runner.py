@@ -1356,6 +1356,43 @@ class AndroidRunnerTests(unittest.TestCase):
         for tool in ("launch", "iproxy", "adb"):
             self.assertEqual(outcome.tool(tool), [], tool)
 
+    def test_an_alert_that_comes_up_while_the_reports_are_moved_stops_the_run_before_the_install(
+        self,
+    ) -> None:
+        # The move copies every report and takes minutes on a real store: the
+        # alert is asked for after it, right before the install.
+        self.hold_reports(23)
+        outcome = self.run_with_app(
+            "--move-device-reports", environment={"FAKE_ALERT_AFTER_MOVE": "trust"}
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("a system alert is up: trust prompt", outcome.err)
+        self.assertEqual(len(outcome.tool("idevicecrashreport")), 1)
+        steps = [
+            "devicectl " + " ".join(c["args"][:3]) if c["tool"] == "devicectl" else c["tool"]
+            for c in outcome.commands
+        ]
+        self.assertEqual(steps.count("automation"), 1)
+        self.assertLess(steps.index("idevicecrashreport"), steps.index("automation"))
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        for tool in ("launch", "iproxy", "adb"):
+            self.assertEqual(outcome.tool(tool), [], tool)
+
+    def test_a_cable_that_goes_while_the_reports_are_copied_stops_the_run_before_the_mover(
+        self,
+    ) -> None:
+        self.hold_reports(23)
+        outcome = self.run_with_app(
+            "--move-device-reports", environment={"FAKE_TRANSPORT_AFTER_COPY": "localNetwork"}
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn(
+            "idevicecrashreport reaches a device only over this Mac's USB cable", outcome.err
+        )
+        self.assertEqual(outcome.tool("idevicecrashreport"), [])
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        self.assertEqual(len((self.scratch.state / "crash-logs.txt").read_text().split()), 23)
+
     def test_a_host_that_cannot_be_asked_does_not_stop_the_run(self) -> None:
         for mode, reason in (
             ("nohost", "no automation host is serving the device"),

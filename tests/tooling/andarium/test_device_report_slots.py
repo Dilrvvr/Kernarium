@@ -120,11 +120,13 @@ class FakeStore:
         leftovers: list[str] | None = None,
         on_resolve=None,
         on_copy=None,
+        off_the_cable: bool = False,
     ) -> None:
         self.held = list(names)
         self.leftovers = list(leftovers or [])
         self.on_resolve = on_resolve
         self.on_copy = on_copy
+        self.off_the_cable = off_the_cable
         self.udid = udid
         self.listing_fails = listing_fails
         self.copy_fails = copy_fails
@@ -170,6 +172,11 @@ class FakeStore:
             target.write_text(file.path)
         if self.on_copy:
             self.on_copy()
+
+    def require_cable(self, udid: str) -> None:
+        self.calls.append("cable")
+        if self.off_the_cable:
+            raise ios_device.NotOnCable("the cable is gone")
 
     def remove_all(self, udid: str, directory: reports.ReportDirectory) -> None:
         self.calls.append("remove")
@@ -497,12 +504,35 @@ class SlotTests(Scratch):
         store = FakeStore(names)
         self.ensure(store)
         self.assertEqual(
-            store.calls, ["listing", "resolve", "require", "copy", "remove", "listing"]
+            store.calls, ["listing", "resolve", "require", "copy", "cable", "remove", "listing"]
         )
         self.assertEqual(store.copied_at_removal, sorted(names))
         self.assertEqual(store.mover_udid, UDID)
         self.assertEqual(store.copy_directory, self.root / "moved" / "copy")
         self.assertEqual(store.mover_directory, self.root / "moved" / "mover")
+
+    def test_a_cable_that_is_gone_after_the_copy_stops_the_removal(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25), off_the_cable=True)
+        with self.assertRaises(ios_device.NotOnCable):
+            self.ensure(store)
+        self.assertEqual(store.calls, ["listing", "resolve", "require", "copy", "cable"])
+        self.assertEqual(len(store.held), 25)
+        self.assertIn("could not move them", self.lines[0])
+
+    def test_the_directory_is_confirmed_after_the_cable_and_right_before_the_mover(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25))
+        confirm = reports.ReportDirectory.confirm
+
+        def recording(directory: reports.ReportDirectory) -> None:
+            store.calls.append("confirm")
+            confirm(directory)
+
+        with mock.patch.object(reports.ReportDirectory, "confirm", recording):
+            self.ensure(store)
+        self.assertEqual(
+            store.calls,
+            ["listing", "resolve", "require", "copy", "cable", "confirm", "remove", "listing"],
+        )
 
     def test_a_copy_that_fails_leaves_the_store_untouched(self) -> None:
         store = FakeStore(invent("JetsamEvent", 25), copy_fails=True)
@@ -1138,8 +1168,13 @@ class DeviceStoreTests(Scratch):
         self.assertEqual(
             steps[:2], ["devicectl device info files", "devicectl device info details"]
         )
-        self.assertEqual(steps[2:-2], ["devicectl device copy from"] * 26)
-        self.assertEqual(steps[-2:], ["idevicecrashreport", "devicectl device info files"])
+        self.assertEqual(steps[2:-3], ["devicectl device copy from"] * 26)
+        # The cable is asked about again once the copy is done, for the UDID
+        # the mover is given.
+        self.assertEqual(
+            steps[-3:],
+            ["devicectl device info details", "idevicecrashreport", "devicectl device info files"],
+        )
         (mover,) = [c for c in tools.commands() if c["tool"] == "idevicecrashreport"]
         self.assertEqual(mover["args"], ["-u", UDID, str(self.root / "moved" / "mover")])
         copied = sorted(
@@ -1156,8 +1191,9 @@ class DeviceStoreTests(Scratch):
             pass
 
         names = invent("JetsamEvent", 25)
-        # The first command of each step of a move: the copy, then the mover.
-        for refused, ran in ((3, 2), (28, 27)):
+        # The first command of each step of a move: the copy, the second read of
+        # the cable, then the mover.
+        for refused, ran in ((3, 2), (28, 27), (29, 28)):
             with self.subTest(refused=refused):
                 root = self.root / str(refused)
                 root.mkdir()
@@ -1171,6 +1207,42 @@ class DeviceStoreTests(Scratch):
                     )
                 self.assertEqual(len(tools.commands()), ran)
                 self.assertEqual(len(tools.held()), 25)
+
+    def test_a_cable_that_goes_while_the_copy_runs_stops_the_mover(self) -> None:
+        for later, reason in (
+            ("localNetwork", "this device is reached over the network"),
+            ("none", "the device's transport could not be read"),
+        ):
+            with self.subTest(later=later):
+                root = self.root / later
+                root.mkdir()
+                tools = FakeTools(root, invent("JetsamEvent", 23))
+                with (
+                    tools.environment(FAKE_TRANSPORT_AFTER_COPY=later),
+                    self.assertRaises(ios_device.NotOnCable) as caught,
+                ):
+                    reports.ensure_report_slots(
+                        reports.DeviceStore(DEVICE),
+                        PROCESSES,
+                        root / "moved",
+                        emit=self.lines.append,
+                        move=True,
+                    )
+                self.assertIn(reason, str(caught.exception))
+                self.assertIn("idevicecrashreport was not started", str(caught.exception))
+                self.assertNotIn(DEVICE, str(caught.exception))
+                # Read before the copy and again after it; the mover never ran.
+                self.assertEqual(tools.steps().count("devicectl device info details"), 2)
+                self.assertNotIn("idevicecrashreport", tools.steps())
+                self.assertEqual(len(tools.held()), 23)
+
+    def test_the_cable_is_read_again_for_the_udid_the_mover_is_given(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        self.move(tools)
+        reads = [c for c in tools.commands() if c["args"][:3] == ["device", "info", "details"]]
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(reads[0]["args"][reads[0]["args"].index("--device") + 1], DEVICE)
+        self.assertEqual(reads[1]["args"][reads[1]["args"].index("--device") + 1], UDID)
 
     def test_the_reports_survive_a_mover_that_loses_what_it_removes(self) -> None:
         names = invent("JetsamEvent", 25)
