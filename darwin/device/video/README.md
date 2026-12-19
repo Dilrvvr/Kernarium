@@ -99,8 +99,8 @@ published. Controls are locked while encoding unless marked dynamic in
 ## Testing
 
 Unit/protocol: `virtio-video-protocol`, `virtio-video-suspend`,
-`vhost-user-held-requests`. Hardware, taking the machine-wide video hardware
-lock ([`tests/support/video`](../../../tests/support/video/README.md)):
+`vhost-user-held-requests`. Hardware, taking the video hardware lock
+([`tests/support/video`](../../../tests/support/video/README.md)):
 `virtio-video-encoder-protocol`, `video-encoder-capabilities`,
 `platform-video-decoder`, `platform-video-decoder-recovery`,
 `platform-video-encoder-recovery`.

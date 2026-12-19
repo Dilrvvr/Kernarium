@@ -91,8 +91,8 @@ tests take a free native window via
 
 Unit tests that open hardware video sessions (the video encoder and decoder
 tests and the other users that
-[`tests/support/video`](../tests/support/video/README.md) lists) take a
-machine-wide lock, so the gates of different worktrees on one host run them in
+[`tests/support/video`](../tests/support/video/README.md) lists) take a lock
+of the user account, so the gates of different worktrees on one host run them in
 turn; the encoder's capability cache test discovers on the host once and runs
 its other cases over a scripted host, and `platform-video-encoder-cache-stand-in`
 runs them where no session can be opened.

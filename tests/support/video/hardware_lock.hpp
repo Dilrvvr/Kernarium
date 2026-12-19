@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-/* The machine-wide lock of the tests that open VideoToolbox sessions.
+/* The lock of the tests that open VideoToolbox sessions: one per user account on a host.
  *
  * The system limits the hardware encoder and decoder sessions of every
  * process on the host, and a test that opens many (the platform encoder test
@@ -15,13 +15,19 @@
  * lock behind. The descriptor is close-on-exec, so a process the holder
  * starts does not keep the lock after the holder has gone.
  *
+ * The file is private to the user (mode 0600, and never opened through a
+ * symbolic link), so the accounts of a host that several people share each
+ * have a lock of their own: the gates of the project's hosts run as one user,
+ * and for accounts that must exclude each other UML_VIDEO_HARDWARE_LOCK_FILE
+ * names one file they can all open.
+ *
  * A test takes the lock at the top of its main(), before the first session or
  * capability query, and holds it until the process ends, which also covers a
  * session that a background thread of the process is still opening. The wait
  * is bounded (UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS, default
- * kDefaultWaitSeconds): when it passes the test fails with a message naming
- * the holder; it does not wait on. UML_VIDEO_HARDWARE_LOCK_FILE names another
- * lock file, which the lock's own test uses. */
+ * kDefaultVideoHardwareLockWaitSeconds): when it passes the test fails with a
+ * message naming the holder; it does not wait on. UML_VIDEO_HARDWARE_LOCK_FILE
+ * names another lock file, which the lock's own test uses. */
 
 #include <fcntl.h>
 #include <signal.h>
@@ -94,12 +100,16 @@ public:
         const std::string path =
             options.path.empty() ? defaultVideoHardwareLockPath() : options.path;
         VideoHardwareLock lock;
-        const int descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        // Never through a link: the lock is the file itself, and a link planted at its name would
+        // make this test lock, and write its pid into, another file.
+        int descriptor;
+        do
+            descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        while (descriptor < 0 && errno == EINTR);
         if (descriptor < 0) {
             why = "cannot open the lock file " + path + ": " + std::strerror(errno);
             return lock;
         }
-        (void)::fchmod(descriptor, 0666); // another user of the machine may share the file
         const auto start = Clock::now();
         const auto deadline = start + options.wait;
         auto nextReport = start;
@@ -115,7 +125,9 @@ public:
                 }
                 return lock;
             }
-            if (errno != EWOULDBLOCK && errno != EINTR) {
+            if (errno == EINTR)
+                continue; // a signal, not the lock being held: try again at once
+            if (errno != EWOULDBLOCK) {
                 why = "cannot lock " + path + ": " + std::strerror(errno);
                 ::close(descriptor);
                 return lock;
@@ -124,7 +136,7 @@ public:
             if (now >= deadline) {
                 const auto waited =
                     std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
-                why = "the machine-wide video hardware lock " + path + " stayed held for " +
+                why = "the video hardware lock " + path + " stayed held for " +
                     std::to_string(waited) + " s by " + holderText(descriptor) +
                     ": another test run on this host is using the hardware video encoder or decoder. This test was not run";
                 ::close(descriptor);
@@ -132,7 +144,7 @@ public:
             }
             if (options.out && now >= nextReport) {
                 std::fprintf(options.out,
-                    "waiting for the machine-wide video hardware lock, held by %s (at most %lld s more)\n",
+                    "waiting for the video hardware lock, held by %s (at most %lld s more)\n",
                     holderText(descriptor).c_str(),
                     static_cast<long long>(
                         std::chrono::duration_cast<std::chrono::seconds>(deadline - now).count()));

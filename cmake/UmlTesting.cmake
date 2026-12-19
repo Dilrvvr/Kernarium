@@ -350,7 +350,7 @@ endfunction()
 # The tests that open hardware video encoder or decoder sessions. The system
 # limits those sessions across every process, so these tests run one at a
 # time: within one CTest run by a resource lock, and across the runs of every
-# worktree on the host by the lock file the tests themselves take
+# worktree of the user on the host by the lock file the tests themselves take
 # (tests/support/video/hardware_lock.hpp). A test that finds the file held
 # waits at most UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS and then fails with the
 # holder named. CTest's TIMEOUT counts that wait, so it grows by the same
@@ -359,7 +359,7 @@ endfunction()
 set(UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS
     1200
     CACHE STRING
-    "Seconds a hardware video test waits for the machine-wide video hardware lock"
+    "Seconds a hardware video test waits for the video hardware lock"
 )
 function(uml_video_hardware_tests)
     foreach(_test IN LISTS ARGN)

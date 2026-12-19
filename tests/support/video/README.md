@@ -23,13 +23,16 @@ device tests link it as `UML::TestSyntheticEncoder`; no production target does.
 
 ## Hardware lock
 
-`hardware_lock.hpp` is the machine-wide lock of the tests that open VideoToolbox
-sessions, which the system limits across every process. A test's `main()` takes
-it before its first session and holds it until the process ends
+`hardware_lock.hpp` is the lock of the tests that open VideoToolbox sessions,
+which the system limits across every process. A test's `main()` takes it before
+its first session and holds it until the process ends
 (`UML::TestVideoHardwareLock`); the wait is bounded by
 `UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS`, after which the test fails naming the
-holder. The lock is an `flock` on a file in the user's temporary directory, so
-the kernel frees it with its holder. `uml_video_hardware_tests()` in
+holder. The lock is an `flock` on a private file (mode 0600, never opened
+through a link) in the user's temporary directory, so the kernel frees it with
+its holder, and it is one lock per user account: every worktree and `ctest` of
+the user shares it, and accounts that must exclude each other name one file in
+`UML_VIDEO_HARDWARE_LOCK_FILE`. `uml_video_hardware_tests()` in
 `cmake/UmlTesting.cmake` registers the tests that take it, adds the resource
 lock for one CTest run and the wait to the test's timeout;
 `platform-video-hardware-lock` tests the lock. The hardware users are

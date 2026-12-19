@@ -124,7 +124,7 @@ uml_add_unit_test(NAME platform-video-encoder-discovery
     LABELS video
 )
 
-# The machine-wide lock those tests take: a lock another process holds is
+# The lock those tests take: a lock another process holds is
 # respected, a wait for it ends within its bound, and a holder that is gone
 # leaves nothing that blocks. No hardware is used.
 add_executable(uml_video_hardware_lock_tests video_hardware_lock_tests.cpp)
@@ -155,7 +155,7 @@ uml_add_unit_test(NAME platform-video-encoder-cache-stand-in
 
 # The system limits hardware video sessions across every process, so the tests
 # that hold them (one holds all it can get) run one at a time, here and across
-# the CTest runs of every worktree on the host.
+# the CTest runs of every worktree of the user on the host.
 uml_video_hardware_tests(
     platform-video-decoder
     platform-video-decoder-recovery

@@ -8,10 +8,12 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -26,10 +28,11 @@
 
 extern char** environ;
 
-/* The machine-wide lock of the hardware video tests (tests/support/video/hardware_lock.hpp): that a
- * lock another process holds is respected, that every wait for it ends within its bound with the
- * holder named, and that a holder that is gone, however it went, leaves nothing that blocks. The
- * holders are processes of this binary. No hardware is used. */
+/* The lock of the hardware video tests (tests/support/video/hardware_lock.hpp): that a lock
+ * another process holds is respected, that every wait for it ends within its bound with the holder
+ * named, that a holder that is gone, however it went, leaves nothing that blocks, and that the file
+ * is private to the user and never reached through a link. The holders are processes of this
+ * binary. No hardware is used. */
 
 namespace {
 using namespace uml::testing;
@@ -299,17 +302,19 @@ void aLockAnotherProcessHoldsIsRespected(const fs::path& directory) {
 void aWaiterGetsInWhenTheHolderEnds(const fs::path& directory) {
     const auto path = directory / "handover.lock";
     auto holding = startHolder(path);
+    // The clock starts before the thread that ends the hold, so the wait can be no shorter than
+    // that thread's sleep.
+    const auto start = Clock::now();
     std::thread ender([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         holding.closeInput();
     });
     std::string why;
-    const auto start = Clock::now();
     const auto lock = VideoHardwareLock::take(optionsFor(path, std::chrono::seconds(20)), why);
     const double waited = secondsSince(start);
     ender.join();
     require(lock.held());
-    require(waited >= 0.5 && waited < 15.0);
+    require(waited >= 0.6 && waited < 15.0);
     holding.wait();
 }
 
@@ -352,12 +357,39 @@ void aProcessTheHolderStartedDoesNotKeepTheLock(const fs::path& directory) {
     require(::kill(grandchild, 0) == 0);
     std::string why;
     const auto lock = VideoHardwareLock::take(optionsFor(path, std::chrono::seconds(3)), why);
-    // This test's own process, started above, is ended before anything can fail.
+    // The grandchild is this test's own process, started above, and is ended before anything can
+    // fail. Its parent is gone, so it is not ours to wait for: it is gone when no such process is.
     ::kill(grandchild, SIGKILL);
-    int status = 0;
-    for (unsigned tries = 0; tries < 100 && ::waitpid(grandchild, &status, WNOHANG) == 0; ++tries)
+    for (unsigned tries = 0; tries < 100 && ::kill(grandchild, 0) == 0; ++tries)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     require(lock.held());
+}
+
+void theLockFileIsPrivateToTheUser(const fs::path& directory) {
+    const auto path = directory / "private.lock";
+    std::string why;
+    const auto lock = VideoHardwareLock::take(optionsFor(path, std::chrono::seconds(5)), why);
+    require(lock.held());
+    struct stat status{};
+    require(::stat(path.c_str(), &status) == 0 && S_ISREG(status.st_mode));
+    // No group or other access: one lock per account, which the header says.
+    require((status.st_mode & 077) == 0);
+}
+
+void aLinkAtTheLocksNameIsNotFollowed(const fs::path& directory) {
+    const auto target = directory / "link-target.txt";
+    {
+        std::ofstream file(target, std::ios::binary | std::ios::trunc);
+        file << "untouched\n";
+    }
+    const auto path = directory / "linked.lock";
+    fs::create_symlink(target, path);
+    std::string why;
+    const auto lock = VideoHardwareLock::take(optionsFor(path, std::chrono::seconds(5)), why);
+    require(!lock.held());
+    require(why.find("cannot open the lock file " + path.string()) != std::string::npos);
+    require(why.find(std::strerror(ELOOP)) != std::string::npos);
+    require(slurp(target) == "untouched\n"); // nothing was written through the link
 }
 
 void aTestsMainEndsWithTheReasonWhenTheBoundPasses(const fs::path& directory) {
@@ -429,6 +461,8 @@ int main(int argc, char** argv) {
     aWaiterGetsInWhenTheHolderEnds(directory.path());
     aHolderThatIsKilledLeavesNothingThatBlocks(directory.path());
     aNameLeftByADeadProcessBlocksNobody(directory.path());
+    theLockFileIsPrivateToTheUser(directory.path());
+    aLinkAtTheLocksNameIsNotFollowed(directory.path());
     aProcessTheHolderStartedDoesNotKeepTheLock(directory.path());
     aTestsMainEndsWithTheReasonWhenTheBoundPasses(directory.path());
     theDefaultLockIsTheUsersTemporaryDirectorys(directory.path());
