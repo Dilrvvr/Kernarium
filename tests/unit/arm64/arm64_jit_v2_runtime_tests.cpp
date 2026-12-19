@@ -5,6 +5,7 @@
  * budget they feed), the frame a host unwinder walks through translated
  * code, and the thunks every slab of the arena carries.
  */
+#include "arm64_exclusive_retry.hpp"
 #include "jit_exclusive_run_support.hpp"
 #include "a64_register_operands.hpp"
 #include "jit_test_support.hpp"
@@ -2568,12 +2569,42 @@ void a_mops_bridge_restores_fp_and_respects_the_link_budget() {
     require(data == expected);
 }
 
+/* What the one-address run of the row below leaves of what the row looks at. */
+struct OneAddressRun final {
+    unsigned terminal_calls;
+    Event event;
+    std::size_t retired;
+    /* x2, the loaded word plus one, and x4, the store's status. */
+    std::uint64_t incremented;
+    std::uint64_t status;
+    /* The words of the two pages at the run's address. */
+    std::uint64_t read_word;
+    std::uint64_t write_word;
+};
+
+/* The words the pages start with, and what the run makes of the read page. */
+constexpr std::uint64_t one_address_read_start = 0x1000;
+constexpr std::uint64_t one_address_write_start = 0x2000;
+
+/* The host's store-exclusive may lose its monitor to an interrupt or a
+ * preemption between the load and the store, as the architecture allows any
+ * to, and the guest then retries on its status. A lost store is the run that
+ * completes as one that stored does, with the status 1 and the page as it
+ * was: any other result is not a loss, and is no run again. */
+[[nodiscard]] constexpr bool a_lost_one_address_store(const OneAddressRun &run) noexcept {
+    return run.terminal_calls == 0 && run.event == Event::continued && run.retired == 3 &&
+        run.incremented == one_address_read_start + 1U && run.status == 1 &&
+        run.read_word == one_address_read_start && run.write_word == one_address_write_start;
+}
+
 /* An exclusive run resolves its write and its read translation before it
  * takes the monitor, and the two must be one host address: a page whose
  * halves of the TLB entry name different host pages (a write alias that is not
  * the read mapping) leaves through the run's mismatch exit, which runs the
  * load as the semantic instruction, with nothing of the run done. With one
- * address the same words complete. */
+ * address the same words complete: the run is run again while its store lost
+ * its monitor (a_lost_one_address_store), and the run that does not must have
+ * made its store, once, in the read page. */
 void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit() {
     using namespace uml::emulator::tests::a64;
     const std::vector<std::uint32_t> words{load_exclusive(3, false, 2, 1),
@@ -2589,8 +2620,8 @@ void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit() {
         read_page.fill(0);
         write_page.fill(0);
         constexpr std::size_t slot = 0x40U / 8U;
-        read_page[slot] = 0x1000;
-        write_page[slot] = 0x2000;
+        read_page[slot] = one_address_read_start;
+        write_page[slot] = one_address_write_start;
         Fixture fixture;
         fixture.context.entries.terminal = &recording_terminal;
         terminal_seen = {};
@@ -2614,31 +2645,117 @@ void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit() {
         entry.write_data_minus_address =
             reinterpret_cast<std::uintptr_t>(row.different ? write_page.data() : read_page.data()) -
             guest_page;
-        CpuState cpu = distinct_state();
-        cpu.registers[1] = guest_page + 0x40U;
-        cpu.registers[2] = 0x7777;
-        cpu.registers[4] = 0x8888;
-        cpu.pc = unit_pc;
-        const auto outcome = fixture.run(code, cpu);
+        /* One run of the unit from the state the row starts it in. */
+        const auto run_once = [&] {
+            read_page[slot] = one_address_read_start;
+            write_page[slot] = one_address_write_start;
+            terminal_seen = {};
+            CpuState cpu = distinct_state();
+            cpu.registers[1] = guest_page + 0x40U;
+            cpu.registers[2] = 0x7777;
+            cpu.registers[4] = 0x8888;
+            cpu.pc = unit_pc;
+            const auto outcome = fixture.run(code, cpu);
+            return OneAddressRun{terminal_seen.calls, outcome.event, outcome.retired,
+                cpu.registers[2], cpu.registers[4], read_page[slot], write_page[slot]};
+        };
         if (!row.different) {
             /* One host address: the run completed, and no exit was taken. */
-            require(terminal_seen.calls == 0);
-            require(outcome.event == Event::continued && outcome.retired == 3);
-            require(cpu.registers[2] == 0x1001 && cpu.registers[4] == 0);
-            require(read_page[slot] == 0x1001 && write_page[slot] == 0x2000);
+            const auto run = run_exclusive(run_once, a_lost_one_address_store);
+            require(!run.lost);
+            const auto& seen = run.result;
+            require(seen.terminal_calls == 0);
+            require(seen.event == Event::continued && seen.retired == 3);
+            require(seen.incremented == one_address_read_start + 1U && seen.status == 0);
+            require(seen.read_word == one_address_read_start + 1U &&
+                seen.write_word == one_address_write_start);
             continue;
         }
         /* Two: the load is the semantic instruction's, nothing ran before it
 		 * and neither page was touched. */
+        const auto seen = run_once();
         require(terminal_seen.calls == 1);
         require(terminal_seen.helper == v2::Helper::exclusive);
         require(terminal_seen.instruction == words[0]);
         require(terminal_seen.pc == unit_pc);
         require(terminal_seen.refund == 3);
-        require(outcome.event == Event::continued && outcome.retired == 0);
-        require(cpu.registers[2] == 0x7777 && cpu.registers[4] == 0x8888);
-        require(read_page[slot] == 0x1000 && write_page[slot] == 0x2000);
+        require(seen.event == Event::continued && seen.retired == 0);
+        require(seen.incremented == 0x7777 && seen.status == 0x8888);
+        require(seen.read_word == one_address_read_start &&
+            seen.write_word == one_address_write_start);
     }
+}
+
+/* What the row above retries is a store that lost its monitor and nothing
+ * else: the result of a run that stored, of one that left by an exit, and
+ * every result that differs from a loss in one observable, are no loss and
+ * are run no more. A loss is run again at most exclusive_attempts times. */
+void the_one_address_run_is_run_again_for_a_lost_store_and_nothing_else() {
+    const OneAddressRun lost{0, Event::continued, 3, one_address_read_start + 1U, 1,
+        one_address_read_start, one_address_write_start};
+    require(a_lost_one_address_store(lost));
+    /* A store that was made leaves the status 0 and the read page written. */
+    auto stored = lost;
+    stored.status = 0;
+    stored.read_word = one_address_read_start + 1U;
+    require(!a_lost_one_address_store(stored));
+    /* The mismatch exit: a terminal call, no retired word, the registers and the
+     * pages untouched. */
+    require(!a_lost_one_address_store(
+        {1, Event::continued, 0, 0x7777, 0x8888, one_address_read_start,
+            one_address_write_start}));
+    /* Each observable of a loss, taken alone to another value. */
+    const std::array<OneAddressRun, 15> others{{
+        {1, lost.event, lost.retired, lost.incremented, lost.status, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, Event::memory_fault, lost.retired, lost.incremented, lost.status,
+            lost.read_word, lost.write_word},
+        {lost.terminal_calls, Event::system_call, lost.retired, lost.incremented, lost.status,
+            lost.read_word, lost.write_word},
+        {lost.terminal_calls, lost.event, 2, lost.incremented, lost.status, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, 4, lost.incremented, lost.status, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, 0x1000, lost.status, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, 0x7777, lost.status, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, 0, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, 2, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, 0x8888, lost.read_word,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, lost.status, 0,
+            lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, lost.status,
+            one_address_read_start + 1U, lost.write_word},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, lost.status,
+            lost.read_word, 0},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, lost.status,
+            lost.read_word, one_address_write_start + 1U},
+        {lost.terminal_calls, lost.event, lost.retired, lost.incremented, lost.status,
+            lost.read_word, one_address_read_start + 1U},
+    }};
+    for (const auto& other : others) {
+        require(!a_lost_one_address_store(other));
+        /* The run that is none is the last: it is not run again, and not a loss. */
+        unsigned runs = 0;
+        const auto once = run_exclusive(
+            [&] { return ++runs == 1 ? other : stored; }, a_lost_one_address_store);
+        require(runs == 1 && once.attempts == 1 && !once.lost);
+    }
+    /* A loss is run again, and the run that stored ends it. */
+    unsigned runs = 0;
+    const auto retried = run_exclusive(
+        [&] { return ++runs < 3 ? lost : stored; }, a_lost_one_address_store);
+    require(runs == 3 && retried.attempts == 3 && !retried.lost);
+    /* A store that is lost in every run is run exclusive_attempts times and is
+     * still a loss. */
+    runs = 0;
+    const auto never = run_exclusive(
+        [&] { ++runs; return lost; }, a_lost_one_address_store);
+    require(runs == exclusive_attempts && never.attempts == exclusive_attempts && never.lost);
 }
 
 /* The shared probe of a run's straddle (Lv2_straddle in v2_trampolines.S).
@@ -3728,6 +3845,7 @@ int main(int argc, char** argv) {
     ROW(a_step_through_a_memory_unit_retires_what_it_runs);
     ROW(a_mops_bridge_restores_fp_and_respects_the_link_budget);
     ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
+    ROW(the_one_address_run_is_run_again_for_a_lost_store_and_nothing_else);
     ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);
     ROW(a_signal_between_any_two_words_of_a_straddle_leaves_the_stack_and_guest_alone);
     ROW(each_entry_of_the_shared_probe_serves_the_direction_and_size_of_its_members);

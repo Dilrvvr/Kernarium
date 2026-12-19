@@ -6,6 +6,7 @@
  * trampoline on a TLB that maps two guest pages, and compares the records
  * with the bytes the program wrote.
  */
+#include "arm64_exclusive_retry.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -389,41 +390,248 @@ void a_tracked_unit_ignores_the_store_bit_of_the_budget()
 	require_no_record(fixture, 0);
 }
 
-/* A fused load- and store-exclusive records the range of its store: a run of
- * each size and order, and with the status in a frame register. */
+/* One fused load- and store-exclusive: a run of each size and order, and with
+ * the status in a frame register. */
+struct ExclusiveCase {
+	const char *what;
+	std::vector<std::uint32_t> words;
+	unsigned status;
+	std::uint64_t bytes;
+	/* The register the load fills, the second one of a pair (0 for none),
+	 * and what the program adds to the first before it stores. */
+	unsigned loaded;
+	unsigned second;
+	std::uint64_t added;
+};
+
+[[nodiscard]] const std::array<ExclusiveCase, 5> &exclusive_cases()
+{
+	static const std::array cases{
+		ExclusiveCase{"ldxr, add, stxr", {0xc85f'7c25U, 0x9100'04a5U, 0xc806'7c25U}, 6, 8, 5, 0, 1},
+		ExclusiveCase{"ldxr, stxr of a word", {0x885f'7c25U, 0x9100'04a5U, 0x8806'7c25U}, 6, 4, 5, 0, 1},
+		ExclusiveCase{"ldaxr, stlxr", {0xc85f'fc25U, 0x9100'04a5U, 0xc806'fc25U}, 6, 8, 5, 0, 1},
+		ExclusiveCase{"ldxr, stxr, the status in the frame",
+			      {0xc85f'7c25U, 0x9100'04a5U, 0xc812'7c25U}, 18, 8, 5, 0, 1},
+		ExclusiveCase{"ldxp, stxp", {0xc87f'1c25U, 0xc826'1c25U}, 6, 16, 5, 7, 0},
+	};
+	return cases;
+}
+
+/* Everything one run of a pair leaves: the outcome, the guest state, the
+ * records of the unit's stores and the two pages. */
+struct ExclusiveSeen {
+	Outcome outcome;
+	CpuState cpu;
+	std::array<JitStoreRange, 64> stores;
+	std::vector<std::uint8_t> pages;
+};
+
+[[nodiscard]] CpuState exclusive_start(const ExclusiveCase &c)
+{
+	auto cpu = state();
+	cpu.registers[1] = guest_base + 0x180;
+	cpu.registers[c.status] = 0x77;
+	return cpu;
+}
+
+/* The pages as a fresh fixture holds them. */
+[[nodiscard]] std::vector<std::uint8_t> exclusive_pages(Fixture &fixture)
+{
+	fixture.reset();
+	return {fixture.host, fixture.host + 2 * page};
+}
+
+/* What the program leaves of the guest state when its store reports
+ * `status`: the loaded values and the sum in their registers, the status,
+ * and the rest of the state as it began. */
+[[nodiscard]] CpuState exclusive_model(const ExclusiveCase &c, const CpuState &start,
+				       const std::vector<std::uint8_t> &pages,
+				       std::uint64_t status)
+{
+	auto cpu = start;
+	std::uint64_t first = 0;
+	std::uint64_t second = 0;
+	std::memcpy(&first, pages.data() + 0x180, std::min<std::uint64_t>(c.bytes, 8));
+	if (c.second != 0) {
+		std::memcpy(&second, pages.data() + 0x188, sizeof(second));
+		cpu.registers[c.second] = second;
+	}
+	cpu.registers[c.loaded] = first + c.added;
+	cpu.registers[c.status] = status;
+	cpu.pc = unit_pc + 4U * c.words.size();
+	return cpu;
+}
+
+/* The pages when the store was made: its bytes are the first register's low
+ * bytes, and the second register's after them. */
+[[nodiscard]] std::vector<std::uint8_t>
+exclusive_stored_pages(const ExclusiveCase &c, const CpuState &stored,
+		       std::vector<std::uint8_t> pages)
+{
+	std::memcpy(pages.data() + 0x180, &stored.registers[c.loaded],
+		    std::min<std::uint64_t>(c.bytes, 8));
+	if (c.second != 0)
+		std::memcpy(pages.data() + 0x188, &stored.registers[c.second], 8);
+	return pages;
+}
+
+[[nodiscard]] bool same_guest_state(const CpuState &a, const CpuState &b)
+{
+	return a.registers == b.registers && a.sp == b.sp && a.pc == b.pc &&
+	       a.nzcv == b.nzcv && a.fpcr == b.fpcr && a.fpsr == b.fpsr &&
+	       std::memcmp(a.vectors.data(), b.vectors.data(), sizeof(a.vectors)) == 0 &&
+	       a.exclusive_address == b.exclusive_address;
+}
+
+[[nodiscard]] bool no_store_recorded(const ExclusiveSeen &seen)
+{
+	return std::all_of(seen.stores.begin(), seen.stores.end(),
+			   [](const JitStoreRange &range) {
+				   return range.address == 0 && range.size == 0;
+			   });
+}
+
+/* The run is exactly a store that lost its reservation: the unit ran to its
+ * end and retired every word, the status says the store failed and nothing
+ * else differs from a store made but the store itself, no store is recorded
+ * and the pages are as they began. Any other run is no loss, and the row
+ * judges it. */
+[[nodiscard]] bool a_lost_fused_store(const ExclusiveCase &c, const CpuState &start,
+				      const std::vector<std::uint8_t> &pages,
+				      const ExclusiveSeen &seen)
+{
+	return seen.outcome.event == Event::continued &&
+	       seen.outcome.retired == c.words.size() &&
+	       same_guest_state(seen.cpu, exclusive_model(c, start, pages, 1)) &&
+	       no_store_recorded(seen) && seen.pages == pages;
+}
+
+[[nodiscard]] ExclusiveSeen run_a_fused_exclusive_pass(Fixture &fixture, const ExclusiveCase &c)
+{
+	ExclusiveSeen seen{{}, exclusive_start(c), {}, {}};
+	fixture.reset();
+	seen.outcome = fixture.run(c.words, seen.cpu);
+	seen.stores = fixture.stores;
+	seen.pages.assign(fixture.host, fixture.host + 2 * page);
+	return seen;
+}
+
+/* A fused load- and store-exclusive records the range of its store. The
+ * host's monitor may end between the two, and then the store fails and
+ * records nothing; the row runs the pair again for exactly that. */
 void a_fused_exclusive_run_records_its_store()
 {
 	Fixture fixture;
-	struct Case {
-		const char *what;
-		std::vector<std::uint32_t> words;
-		unsigned status;
-		std::uint64_t bytes;
-	};
-	const std::array cases{
-		Case{"ldxr, add, stxr", {0xc85f'7c25U, 0x9100'04a5U, 0xc806'7c25U}, 6, 8},
-		Case{"ldxr, stxr of a word", {0x885f'7c25U, 0x9100'04a5U, 0x8806'7c25U}, 6, 4},
-		Case{"ldaxr, stlxr", {0xc85f'fc25U, 0x9100'04a5U, 0xc806'fc25U}, 6, 8},
-		Case{"ldxr, stxr, the status in the frame",
-		     {0xc85f'7c25U, 0x9100'04a5U, 0xc812'7c25U}, 18, 8},
-		Case{"ldxp, stxp", {0xc87f'1c25U, 0xc826'1c25U}, 6, 16},
-	};
-	for (const auto &c : cases) {
-		fixture.reset();
-		auto cpu = state();
-		cpu.registers[1] = guest_base + 0x180;
-		cpu.registers[c.status] = 0x77;
-		std::uint64_t before = 0;
-		std::memcpy(&before, fixture.host + 0x180, sizeof(before));
+	for (const auto &c : exclusive_cases()) {
+		const auto start = exclusive_start(c);
+		const auto pages = exclusive_pages(fixture);
 		require(v2::decode_exclusive_run(c.words, true).has_value());
-		const auto outcome = fixture.run(c.words, cpu);
-		require(outcome.event == Event::continued);
-		require(outcome.retired == c.words.size());
-		/* Alone in a thread, the store succeeds. */
-		require(cpu.registers[c.status] == 0);
+		const auto run = run_exclusive(
+			[&] { return run_a_fused_exclusive_pass(fixture, c); },
+			[&](const ExclusiveSeen &seen) {
+				return a_lost_fused_store(c, start, pages, seen);
+			});
+		require(!run.lost, c.what);
+		const auto &seen = run.result;
+		require(seen.outcome.event == Event::continued);
+		require(seen.outcome.retired == c.words.size());
+		/* The store succeeds. */
+		require(seen.cpu.registers[c.status] == 0);
 		for (std::size_t index = 0; index + 1 < c.words.size(); ++index)
-			require_no_record(fixture, index);
-		require_record(fixture, c.words.size() - 1, guest_base + 0x180, c.bytes);
+			require(seen.stores[index].address == 0 && seen.stores[index].size == 0);
+		require(seen.stores[c.words.size() - 1].address == fixture.host_of(guest_base + 0x180));
+		require(seen.stores[c.words.size() - 1].size == c.bytes);
+		const auto stored = exclusive_model(c, start, pages, 0);
+		require(same_guest_state(seen.cpu, stored), c.what);
+		require(seen.pages == exclusive_stored_pages(c, stored, pages), c.what);
+	}
+}
+
+/* What the row above runs again is a store that lost its reservation and
+ * nothing else: for each pair, the run that stored, and every run that
+ * differs from a loss in one observable, are no loss and are run no more; a
+ * loss is run again at most exclusive_attempts times. */
+void the_fused_run_is_run_again_for_a_lost_store_and_nothing_else()
+{
+	Fixture fixture;
+	for (const auto &c : exclusive_cases()) {
+		const auto start = exclusive_start(c);
+		const auto pages = exclusive_pages(fixture);
+		const auto last = c.words.size() - 1;
+		ExclusiveSeen lost{{Event::continued, c.words.size(), c.words.size()},
+				   exclusive_model(c, start, pages, 1), {}, pages};
+		require(a_lost_fused_store(c, start, pages, lost));
+		/* The run that stored: the status 0, the record, the page written. */
+		auto stored = lost;
+		stored.cpu = exclusive_model(c, start, pages, 0);
+		stored.stores[last] = {fixture.host_of(guest_base + 0x180), c.bytes};
+		stored.pages = exclusive_stored_pages(c, stored.cpu, pages);
+		require(!a_lost_fused_store(c, start, pages, stored));
+		/* Each observable of a loss, taken alone to another value. */
+		std::vector<ExclusiveSeen> others;
+		const auto other = [&](auto change) {
+			auto seen = lost;
+			change(seen);
+			others.push_back(std::move(seen));
+		};
+		other([](auto &seen) { seen.outcome.event = Event::system_call; });
+		other([](auto &seen) { seen.outcome.event = Event::memory_fault; });
+		other([](auto &seen) { ++seen.outcome.retired; });
+		other([](auto &seen) { --seen.outcome.retired; });
+		other([](auto &seen) { seen.outcome.retired = 0; });
+		for (unsigned index = 0; index < 31; ++index)
+			other([&](auto &seen) { seen.cpu.registers[index] ^= 1U; });
+		other([&](auto &seen) { seen.cpu.registers[c.status] = 0; });
+		other([&](auto &seen) { seen.cpu.registers[c.status] = 2; });
+		other([&](auto &seen) { seen.cpu.registers[c.status] = 0x77; });
+		other([&](auto &seen) { seen.cpu.registers[c.loaded] = start.registers[c.loaded]; });
+		other([](auto &seen) { ++seen.cpu.sp; });
+		other([](auto &seen) { seen.cpu.pc += 4; });
+		other([](auto &seen) { seen.cpu.pc = unit_pc; });
+		other([](auto &seen) { seen.cpu.nzcv ^= 0x4000'0000U; });
+		other([](auto &seen) { seen.cpu.fpcr ^= 1U; });
+		other([](auto &seen) { seen.cpu.fpsr ^= 1U; });
+		other([](auto &seen) { seen.cpu.vectors[3].bytes[5] ^= std::byte{1}; });
+		other([](auto &seen) { seen.cpu.exclusive_address = guest_base; });
+		/* A store recorded, at any index, over any range. */
+		for (std::size_t index = 0; index < c.words.size(); ++index)
+			other([&](auto &seen) {
+				seen.stores[index] = {fixture.host_of(guest_base + 0x180), c.bytes};
+			});
+		other([](auto &seen) { seen.stores[63] = {1, 1}; });
+		other([&](auto &seen) { seen.stores[last].size = 1; });
+		/* A page written or changed, at the word and elsewhere. */
+		other([](auto &seen) { seen.pages[0x180] ^= 1U; });
+		other([](auto &seen) { seen.pages[0x187] ^= 1U; });
+		other([](auto &seen) { seen.pages[0x18f] ^= 1U; });
+		other([](auto &seen) { seen.pages[0] ^= 1U; });
+		other([](auto &seen) { seen.pages[page + 5] ^= 1U; });
+		other([](auto &seen) { seen.pages.back() ^= 1U; });
+		for (const auto &seen : others) {
+			require(!a_lost_fused_store(c, start, pages, seen), c.what);
+			/* It is the last run: not run again, and no loss. */
+			unsigned runs = 0;
+			const auto once = run_exclusive(
+				[&] { return ++runs == 1 ? seen : stored; },
+				[&](const ExclusiveSeen &run) {
+					return a_lost_fused_store(c, start, pages, run);
+				});
+			require(runs == 1 && once.attempts == 1 && !once.lost, c.what);
+		}
+		const auto is_lost = [&](const ExclusiveSeen &run) {
+			return a_lost_fused_store(c, start, pages, run);
+		};
+		/* A loss is run again, and the run that stored ends it. */
+		unsigned runs = 0;
+		const auto retried = run_exclusive(
+			[&] { return ++runs < 3 ? lost : stored; }, is_lost);
+		require(runs == 3 && retried.attempts == 3 && !retried.lost, c.what);
+		/* A store lost in every run is run exclusive_attempts times and is
+		 * still a loss. */
+		runs = 0;
+		const auto never = run_exclusive([&] { ++runs; return lost; }, is_lost);
+		require(runs == exclusive_attempts && never.attempts == exclusive_attempts &&
+				never.lost, c.what);
 	}
 }
 
@@ -499,6 +707,7 @@ int main()
 	a_store_that_is_not_made_records_nothing();
 	a_tracked_unit_ignores_the_store_bit_of_the_budget();
 	a_fused_exclusive_run_records_its_store();
+	the_fused_run_is_run_again_for_a_lost_store_and_nothing_else();
 	a_run_with_no_status_is_not_fused_when_tracked();
 	a_failed_store_exclusive_records_nothing();
 	return 0;
