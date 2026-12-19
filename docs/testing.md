@@ -167,7 +167,17 @@ production switches. Guests reach no host listener
 The serial harness boots each guest through the launcher's per-run initramfs
 and the [harness session](../tools/rootfs/boot-ramdisk/README.md#harness-session),
 keeping the emulator in the harness's process group with a watchdog so signals
-and timeouts always end the guest. Single-program guest checks run through
+and timeouts always end the guest. An emulator that printed its stop line and
+stays in `ps` state E for ten seconds, one still in that state after a stop
+request, and any emulator that stays in it for ten seconds, with its parent or
+without, is reported as its own error (`EmulatorExitStuck`) and sent no kill.
+No runner that starts an emulator (the guest harness, the Android test
+launcher, the GPU guest and CTS runners, `tools/boot_android.py`) starts one
+while it lasts: a process in the kernel's exit holds what the next guest
+needs, and the error asks for a restart of the host first. A stop asks the
+launcher to settle the host's GPU work, which takes up to five seconds,
+before the harness ends it by force. Single-program guest
+checks run through
 `tests/integration/support/run_guest_probe.py`. Override a kernel only as a
 whole matching bundle via `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; never
 override individual files.

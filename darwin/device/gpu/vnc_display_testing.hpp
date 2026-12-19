@@ -16,6 +16,7 @@ void eventThreadStartCheckpoint(std::uint16_t port);
 void verifyPrivateMetalTextureReadback(VncDisplay& display);
 void verifyScaledReadbackIsDamageBounded(VncDisplay& display);
 void verifyClearDiscardsEarlierReadbacks(VncDisplay& display);
+void verifyReadbackSettleAndShutdownAreBounded(VncDisplay& display);
 void verifyDisplayP3IsConverted(VncDisplay& display);
 void verifyTenBitFramesAreRounded(VncDisplay& display);
 void verifyTenBitCpuFramesAreRoundedOnceWhenScaled(VncDisplay& display);

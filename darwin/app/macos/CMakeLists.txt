@@ -233,6 +233,7 @@ function(uml_add_macos_embedded_kernel_app TARGET_NAME MAIN_SOURCE ARTIFACT_TARG
             UML::GpuMesaShaderCache
             UML::VirtioInput
             UML::DeviceKernelCommandLine
+            UML::DeviceHostFault
     )
     if(_uml_app_GNSS_TEST_SOURCE)
         target_link_libraries("${TARGET_NAME}" PRIVATE UML::GnssTestSource)

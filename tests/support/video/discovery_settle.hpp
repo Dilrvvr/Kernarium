@@ -2,6 +2,7 @@
 #pragma once
 
 #include "apple/video_encoder_internal.hpp"
+#include "video_encoder.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -17,7 +18,9 @@ namespace uml::testing {
  *
  * A process that finds the capability cache measures the concurrent sessions afterwards, on a
  * thread of its own that nothing joins, so a test that returns meanwhile exits with sessions half
- * opened, and the system takes long to close those of a process that is gone. A test declares this
+ * opened, and the system takes long to close those of a process that is gone. The guard stops the
+ * discovery, which ends at its next step with every session it opened closed, and waits for it
+ * within the bound (`settleDiscovery()` only waits, for a test that needs the answer). A test declares this
  * in `main()` after it takes the hardware lock, so that the wait ends before the lock is given
  * back, and every end of the test is a return to `main()`: an exit() from deeper down runs no
  * destructor of `main()`, so it skips this wait. A discovery that has not ended within the bound
@@ -34,8 +37,10 @@ public:
     DiscoverySettledAtExit(const DiscoverySettledAtExit&) = delete;
     DiscoverySettledAtExit& operator=(const DiscoverySettledAtExit&) = delete;
     ~DiscoverySettledAtExit() {
-        const bool settled = service_ ? platform::apple_encoder::settleDiscovery(*service_, bound_)
-                                      : platform::apple_encoder::settleDiscovery(bound_);
+        // The end of a run, as the product ends one: the discovery stops at its next step and
+        // starts no session after it, and the process service is created by none.
+        const bool settled = service_ ? service_->stop(bound_)
+                                      : platform::settleVideoEncodeDiscovery(bound_);
         if (settled)
             return;
         std::fprintf(stderr,

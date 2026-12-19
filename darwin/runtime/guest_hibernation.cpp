@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "guest_hibernation.hpp"
 
+#include "device/guest_end/exit_drain.hpp"
+#include "device/sockets/socket_paths.hpp"
 #include "memory/guest_ram_commitment.hpp"
 #include "session_record.hpp"
 #include "thread_fence.hpp"
@@ -204,6 +206,12 @@ void GuestHibernation::end_process() noexcept
 {
 	end_session_record(SessionEnd::hibernation_restore_failed, EX_SOFTWARE,
 		"guest RAM could not be restored after a hibernation");
+	/* The process ends here without unwinding. The sockets it bound are
+	 * released, and what the host's GPU was given is settled for a short
+	 * while, as at every other end of this kind. */
+	::uml::device::remove_registered_socket_paths();
+	(void)::uml::device::drain_before_exit(
+		::uml::device::exit_drain_fault_bound);
 	_exit(EX_SOFTWARE);
 }
 

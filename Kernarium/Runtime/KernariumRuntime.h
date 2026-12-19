@@ -22,8 +22,9 @@
  * 66 adds capture_guest_frame at the end of the table; 67 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
  * adds android_language at the end of the boot request; 69 adds
- * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options. */
-#define KERNARIUM_RUNTIME_API_VERSION 69U
+ * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
+ * 70 adds settle_for_termination at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 70U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -719,6 +720,18 @@ typedef int (*kernarium_runtime_hold_gpu_when_idle_function)(
     uint32_t quiet_ms,
     uint32_t limit_ms,
     kernarium_runtime_gpu_idle_hold* report);
+/* Settles the host's GPU and video work for a process the system is about to
+ * end (the application's termination notification), after the guest has been
+ * quiesced: the guest's Venus queues stop taking work and finish what they
+ * hold, the GPU service holds its requests, the presentation's frames leave
+ * the GPU and the video encoder discovery stops, all within `bound_ms` (limited
+ * to 100 to 5000 ms) as the process's other ends that unwind nothing do. It
+ * runs once for the process; a later call finds nothing to do.
+ *
+ * Returns 1 when every device settled within the bound, 0 when the bound ran
+ * out or a drain was already under way, and -1 when the drain's thread could
+ * not start (nothing was waited for). The call waits on the caller's thread. */
+typedef int (*kernarium_runtime_settle_for_termination_function)(int bound_ms);
 /* Whether the guest's display is on: 1 while it has its primary scanout, 0
  * while it has none, as an Android screen that is off has not, and -1 when no
  * guest is running or its GPU has not started. A request the guest sent behind
@@ -1869,6 +1882,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_port_forward_states_function port_forward_states;
     kernarium_runtime_check_port_forwards_function check_port_forwards;
     kernarium_runtime_capture_guest_frame_function capture_guest_frame;
+    kernarium_runtime_settle_for_termination_function settle_for_termination;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

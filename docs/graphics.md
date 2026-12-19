@@ -207,6 +207,64 @@ context lost when it has none, and a mesh draw of a device that did not enable
 did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
 runtime forwards such a command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
+The Metal driver's command paths use only the part of a first, a count, an
+index or an offset that lies inside what it names and ignore the rest, because
+the host builds compile its assertions out: the fixed-size arrays of command
+buffer state (transform feedback buffers and counters, per-attachment blend
+state, viewports, scissors, sample locations, vertex bindings, colour
+attachments and the locations a command or a pipeline gives them, descriptor
+sets, dynamic buffers, push constants), the bindings
+and elements of a descriptor write or copy, the layers of a clear, the queries
+a command names in a pool, and the attachments and subpasses of a render pass.
+A descriptor write that carries no array of its descriptors writes none. A
+command that makes the GPU read or write a buffer fails the command buffer, and
+does not reach the GPU, when the buffer is the null handle or has no memory (a
+fill and an update included) or the bytes the command names do not lie in it:
+the arguments and the count word of an indirect draw or dispatch, the counter of
+a byte-count draw (whose stride is not zero) and of a transform feedback, the
+predicate of a conditional rendering, a buffer marker, an update or a copy of
+buffers, the destination of a copy of query results, and the bytes a copy between
+a buffer and an image reads or writes (rows of the row length, slices of the
+image height, in the blocks of the format). The mip level, texels and layers a
+region of such a copy names must lie in the image (a 3D image has one layer,
+whatever it is made to be seen as), and a region that cannot be
+converted (a row length or image height below the extent, or one a row cannot
+hold) fails the command buffer. Binding a buffer or an image to memory it does
+not fit is refused. A fill of a bound buffer stops at its end. An indirect draw
+that reads its count on the GPU draws the lesser of its maximum and that count,
+so the draws that do not fit the buffer are left out and a maximum larger than
+the buffer is not an error. No indirect draw runs more draws than the
+advertised `maxDrawIndirectCount`, and a stride of zero runs one. The commands
+that name a range by address (`VK_KHR_device_address_commands`) are held to a range inside
+a memory object: the indirect draws (clipped the same way) and dispatches, the
+byte-count counter, the counters and buffers of transform feedback, the
+predicate, the buffer marker, the destination of a copy of query results, the
+vertex and index buffers they bind, and the bytes a copy of memory, an update or
+a fill writes: the bytes the command names, held to the memory object from the
+address of its destination whatever size that range claims. A copy between
+memory and an image is held to the range claimed as well. A range of no bytes
+is valid at any address. A command buffer remembers the last eight memory
+objects it found an address in, so that check is a compare, and takes the
+device's lock and walks its allocations only for an object it has not used
+since the last free of memory. The vertex buffer of the runtime's own draws (a
+clear of an attachment, a blit, a resolve) comes out of the command buffer's
+pool and is bound by its address; the command buffer holds that one bind only
+while the driver runs the command that mapped it, and no address a command of
+the application names reaches the pool. It also keeps every memory object a command
+names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
+holds only memory that is still there. A submit of a command buffer that failed
+recording, or that names memory freed since it was recorded, loses the queue
+instead of running it; memory freed after the submit, while the GPU still runs
+the work, is not held back.
+A write of a descriptor of a buffer, image or texel buffer type that has no array
+of infos is queued without a copy of the array. `vkGetQueryPoolResults` reads the queries
+of the pool and writes the results that fit in the data it is given.
+The iOS Simulator's software driver records commands for later and does not
+pass through these paths. Object creation (the create-info of pipelines,
+pipeline layouts, descriptor set layouts, render passes, image views, query
+pools and descriptor update templates), the other `vkGet*` commands and the
+builds of acceleration structures (whose geometry and scratch addresses are not
+looked up in a memory object) are not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
@@ -400,6 +458,13 @@ Run-time guarantees of the patched host KosmicKrisp driver
   accurate to Vulkan's bounds for them, not exact, and `pow` of a NaN
   exponent or a NaN with a zero exponent is the library's, which Vulkan leaves
   undefined.
+- Destroying a queue answers every commit it ever made first, replays and
+  first submissions alike, on the live Metal queue and on every one it retired
+  before. The wait ends when nothing has been answered for 5 s, or after 30 s
+  if answers keep arriving a few at a time. What is still unanswered then is
+  given up: the device is lost, one line says how much was left, and no commit
+  record keeps a native Metal queue referenced. A record outlives its queue as
+  before, so a late report from Metal finds it whole and releases nothing twice.
 - Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
   family 9 or newer that traces from every shader stage, and either the host
   process allowing it (`virgl_renderer_set_ray_tracing_allowed`, which the
