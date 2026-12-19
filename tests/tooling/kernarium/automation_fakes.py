@@ -160,6 +160,8 @@ import sys
 
 root = os.environ["FAKE_ROOT"]
 args = sys.argv[1:]
+with open(os.path.join(root, "xcrun.calls"), "a") as calls:
+    calls.write(" ".join(args[:4]) + "\n")
 if os.path.exists(os.path.join(root, "unreachable")):
     print("ERROR: the device is not connected")
     sys.exit(1)
@@ -353,6 +355,7 @@ with open(os.path.join(root, "invocations.jsonl"), "a") as handle:
     handle.write(json.dumps({
         "pid": os.getpid(), "ppid": os.getppid(), "argv": sys.argv[1:],
         "nonce": nonce, "seconds": seconds, "supervisor": parent,
+        "before_command": os.environ.get("KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"),
         "scenario": scenario, "child": child, "time": time.time()}) + "\n")
 kind = scenario["kind"]
 if kind == "exit":
@@ -687,6 +690,11 @@ class FakeDevice:
         """How long ago the host last beat; infinite before its first beat."""
         state = self.heartbeat()
         return time.time() - state["time"] if state else float("inf")
+
+    def device_calls(self) -> list[str]:
+        """The first words of each `xcrun` call the script made, in order."""
+        path = self.root / "xcrun.calls"
+        return path.read_text().splitlines() if path.exists() else []
 
     def invocations(self) -> list[dict]:
         path = self.root / "invocations.jsonl"
