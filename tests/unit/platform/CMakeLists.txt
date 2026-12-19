@@ -78,7 +78,7 @@ uml_add_unit_test(NAME platform-video-encoder-bitstream
 add_executable(uml_video_encoder_tests video_encoder_tests.cpp)
 target_link_libraries(
     uml_video_encoder_tests
-    PRIVATE UML::VideoEncoder UML::VideoDecoder UML::TestVideoHardwareLock
+    PRIVATE uml_video_encoder_test_variant UML::VideoDecoder UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME platform-video-encoder
     COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video

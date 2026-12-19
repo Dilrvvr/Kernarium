@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "discovery_settle.hpp"
 #include "hardware_lock.hpp"
 #include "video_encoder_test_support.hpp"
 #include "video_encoder_invariants.hpp"
@@ -1906,6 +1907,7 @@ int main(int argc, char** argv)
     }
     fixtureDirectory = argv[1];
     const auto hardware = uml::testing::takeVideoHardwareLock();
+    const uml::testing::DiscoverySettledAtExit discoverySettled;
     try {
         // The capability cache of this run lives in the test's scratch
         // directory, so the run discovers the host itself and leaves nothing in
