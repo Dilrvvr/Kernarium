@@ -20,3 +20,6 @@ d29b39df8894cf0e124ba67e42ff3f88df0e397c
 
 # Format the arm64 JIT v2 FP test
 b9a0529f9fb72f7816bcbc2aa835b57f45dec74f
+
+# Format the AArch32 decoder's decode.cpp
+0ca858050d71e1b21b16eaf663c88b05fc69db00
