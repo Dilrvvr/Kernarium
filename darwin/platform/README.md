@@ -61,6 +61,10 @@ the two decoder tests and the other hardware users listed in
 [`tests/support/video`](../../tests/support/video/README.md)) take turns: the
 `video-encoder-hardware` resource lock within a CTest run, and the machine-wide
 lock file their `main()` takes across the runs of every worktree on the host.
+`platform-video-encoder-cache` discovers on the host once; its other cases run
+the product's cache reader and writer over a scripted host
+(`platform-video-encoder-cache-stand-in` runs all of them without a session),
+and a test that reaches the discovery waits for its thread before it exits.
 `Kernarium/KernariumTests/HostVideoEncoderTests.mm` checks the same on iPad.
 
 # Platform camera

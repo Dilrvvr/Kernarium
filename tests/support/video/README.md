@@ -30,11 +30,29 @@ it before its first session and holds it until the process ends
 `UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS`, after which the test fails naming the
 holder. The lock is an `flock` on a file in the user's temporary directory, so
 the kernel frees it with its holder. `uml_video_hardware_tests()` in
-`cmake/UmlTesting.cmake` registers the tests that take it and adds the
-resource lock for one CTest run; `platform-video-hardware-lock` tests the lock.
-The hardware users are `platform-video-decoder`,
-`platform-video-decoder-recovery`, `platform-video-encoder`,
-`platform-video-encoder-packed-rgb-color`, `platform-video-encoder-recovery`,
-`platform-video-encoder-jpeg-bound`, `platform-video-encoder-cache`,
-`video-encoder-capabilities`, `virtio-video-encoder-protocol` and
-`camera-apple-turned-still`.
+`cmake/UmlTesting.cmake` registers the tests that take it, adds the resource
+lock for one CTest run and the wait to the test's timeout;
+`platform-video-hardware-lock` tests the lock. The hardware users are
+`platform-video-decoder`, `platform-video-decoder-recovery`,
+`platform-video-encoder`, `platform-video-encoder-packed-rgb-color`,
+`platform-video-encoder-recovery`, `platform-video-encoder-jpeg-bound`,
+`platform-video-encoder-cache`, `video-encoder-capabilities`,
+`virtio-video-encoder-protocol` and `camera-apple-turned-still`.
+
+A test that reaches the encoder's capability discovery also declares
+`DiscoverySettledAtExit` (`discovery_settle.hpp`) after it takes the lock. After
+a cache hit the discovery thread of a process measures the concurrent sessions
+and nothing joins it; the guard waits, within a bound, for the thread to end
+before the process does. It needs the encoder's unit-test variant, which a test
+that reaches the product's encoder through the device or camera library links
+ahead of that library.
+
+## Session counter
+
+`session_counter.cpp` builds `uml_test_video_session_counter`, an interposer for
+a measurement and not a test: run a test binary with
+`DYLD_INSERT_LIBRARIES` set to it and it prints, when the process ends, how many
+VideoToolbox compression and decompression sessions the process created. The
+scripted host of the encoder discovery tests
+(`tests/unit/platform/scripted_encoder_host.hpp`) counts the sessions the same
+answers would cost a real host.

@@ -89,6 +89,14 @@ tests take a free native window via
 `tests/unit/memory/native_window_test_support.hpp`; AddressSanitizer ignores
 `mlock()`, so wired-RAM cases report unsupported there.
 
+Unit tests that open hardware video sessions (the video encoder and decoder
+tests and the other users that
+[`tests/support/video`](../tests/support/video/README.md) lists) take a
+machine-wide lock, so the gates of different worktrees on one host run them in
+turn; the encoder's capability cache test discovers on the host once and runs
+its other cases over a scripted host, and `platform-video-encoder-cache-stand-in`
+runs them where no session can be opened.
+
 The `unit-gpu` test preset owns GPU workflow test selection (`uml_add_gpu_unit_test`
 requires a `gpu-` prefix; presets inheriting `unit-gpu` must not override its
 filter). GPU unit tests isolate Metal's shader cache in their scratch

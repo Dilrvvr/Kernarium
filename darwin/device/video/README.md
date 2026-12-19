@@ -98,10 +98,11 @@ published. Controls are locked while encoding unless marked dynamic in
 
 ## Testing
 
-Unit/protocol: `virtio-video-protocol`, `virtio-video-encoder-protocol`,
-`video-encoder-capabilities`, `virtio-video-suspend`,
-`vhost-user-held-requests`. Hardware (`check-gpu`, sharing
-`video-encoder-hardware`): `platform-video-decoder`,
-`platform-video-decoder-recovery`, `platform-video-encoder-recovery`.
+Unit/protocol: `virtio-video-protocol`, `virtio-video-suspend`,
+`vhost-user-held-requests`. Hardware, taking the machine-wide video hardware
+lock ([`tests/support/video`](../../../tests/support/video/README.md)):
+`virtio-video-encoder-protocol`, `video-encoder-capabilities`,
+`platform-video-decoder`, `platform-video-decoder-recovery`,
+`platform-video-encoder-recovery`.
 Opt-in integration: `guest-v4l2-decode` ([testing](../../../docs/testing.md)),
 `guest-video-suspend`.
