@@ -18,6 +18,7 @@
  * For one form of each optional extension, hosts with every extension and
  * hosts lacking one are compared: the form is UNDEFINED, A32 and T32, and
  * nothing else changes. */
+#include "aarch32_conditional_undefined_words.hpp"
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -841,35 +842,28 @@ void extensions_decode_only_where_the_host_has_them() {
 }
 
 // ---------------------------------------------------------------------------
-// An undefined word faults whatever its condition: the JIT, like the shared
-// semantics library, does not look at the condition of a word the decoder
-// leaves out. The gadget engine skips a failing A32 coprocessor-space word
-// (arm64_gadget_a32_control_tests.cpp runs these same words and holds it to
-// that), and the pseudocode, which tests the condition first, agrees with
-// it: a guest that runs such a word under a failing condition gets SIGILL
-// here and runs on there. Expected difference, pinned so that fixing it
-// changes this test and the library's with it.
-struct ConditionalWord final {
-  const char *name;
-  bool thumb;
-  std::uint32_t word; // an A32 word, or the T32 halfwords high first
-  bool gadget_skips;  // the gadget engine skips it under a failing condition
-};
+// What the JIT does with a conditional undefined word under a failing and a
+// passing condition, for each decode reason: it takes the undefined-instruction
+// exit on all of them, as the semantic library does. The gadget engine skips
+// the words the table marks under a failing condition, so the engines differ
+// there; that is an expected difference, recorded in the three control tests
+// that run the one table (aarch32_conditional_undefined_words.hpp).
+namespace conditional = ::uml::emulator::tests::a32_conditional;
 
-constexpr ConditionalWord conditional_words[] = {
-    {"mrceq p7", false, 0x0e10'0710U, true},
-    {"mrceq p15 c0 c0", false, 0x0e10'0f10U, true},
-    {"vmsreq fpsid", false, 0x0ee0'0a10U, true},
-    {"mrseq r0, spsr", false, 0x014f'0000U, false},
-    {"mrc p15 c0 c0 in it eq", true, 0xee10'0f10U, false},
-    {"vmsr fpsid in it eq", true, 0xeee0'0a10U, false},
-    {"mrs r0, spsr in it eq", true, 0xf3ff'8000U, false},
-};
+Extension lacking_extension(conditional::Lacks lacks) {
+  return lacks == conditional::Lacks::bf16 ? Extension::bf16 : Extension::crc32;
+}
 
 void an_undefined_word_faults_whatever_its_condition() {
   unsigned long generation = 0x1a32'0e00;
-  for (const auto &entry : conditional_words) {
+  for (const auto &entry : conditional::words) {
     for (const bool pass : {false, true}) {
+      // A feature word decodes as undefined on a host without its extension.
+      const auto host = extension_host(
+          entry.lacks == conditional::Lacks::none
+              ? std::nullopt
+              : std::optional{lacking_extension(entry.lacks)});
+      const ::uml::cpu::HostCapabilitiesScope scope{host};
       Fixture fixture{generation++};
       if (entry.thumb)
         fixture.code16(0, {0x2800, 0xbf08,

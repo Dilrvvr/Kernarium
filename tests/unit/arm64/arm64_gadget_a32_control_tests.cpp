@@ -52,6 +52,7 @@
  *
  * Everything runs the production loop (run_translated_aarch32_blocks)
  * over the gadget executor. */
+#include "aarch32_conditional_undefined_words.hpp"
 #include "arm64_gadget_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -74,6 +75,7 @@
 namespace {
 
 using namespace ::uml::emulator::tests::a32;
+namespace conditional = ::uml::emulator::tests::a32_conditional;
 
 /* The encodings the programs use, by instruction. */
 namespace a {
@@ -441,39 +443,34 @@ void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
     }
 }
 
-/* Which undefined words follow their condition. The builder skips a failing
- * conditional word only for an A32 coprocessor-space word that the profile,
- * a feature or the allocation leaves out. Every other undefined word faults
- * whatever the condition, and so does every T32 word: the builder's T32
- * branch for a word in an IT block takes the word's own condition, which the
- * decoder reports as 14 for an undefined word, so it never applies. The
- * pseudocode tests the condition first in all of those cases, so a failing
- * one would be a no-op there. The JIT faults on all of them whatever the
- * condition (the same words in arm64_jit_a32_control_tests.cpp), and so does
- * the shared semantics library: the engines differ for a guest that runs an
- * A32 coprocessor-space word under a failing condition. */
-struct ConditionalWord final {
-    const char* name;
-    bool thumb;
-    std::uint32_t word; /* A32 word, or the T32 halfwords high first */
-    bool follows_condition;
-};
-
-constexpr ConditionalWord conditional_words[] = {
-    {"mrceq p7", false, 0x0e10'0710U, true},
-    {"mrceq p15 c0 c0", false, 0x0e10'0f10U, true},
-    {"vmsreq fpsid", false, 0x0ee0'0a10U, true},
-    {"mrseq r0, spsr", false, 0x014f'0000U, false},
-    {"mrc p15 c0 c0 in it eq", true, 0xee10'0f10U, false},
-    {"vmsr fpsid in it eq", true, 0xeee0'0a10U, false},
-    {"mrs r0, spsr in it eq", true, 0xf3ff'8000U, false},
-};
+/* What the gadget engine does with a conditional undefined word under a
+ * failing and a passing condition, for each decode reason (the table and the
+ * three engines' records: aarch32_conditional_undefined_words.hpp). It skips
+ * the words the table marks and faults on the rest; the JIT and the semantic
+ * library fault on all of them (arm64_jit_a32_control_tests.cpp,
+ * arm64_aarch32_semantics_tests.cpp). */
+[[nodiscard]] ::uml::cpu::HostCapabilities host_lacking(conditional::Lacks lacks) {
+    namespace platform = ::uml::platform;
+    auto host = ::uml::cpu::host_capabilities();
+    switch (lacks) {
+    case conditional::Lacks::none:
+        break;
+    case conditional::Lacks::bf16:
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::bf16));
+        break;
+    case conditional::Lacks::crc32:
+        host.crc32 = false;
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::crc32));
+        break;
+    }
+    return host;
+}
 
 void an_undefined_word_follows_its_condition_in_some_places_only() {
     unsigned long generation = 6000;
-    for (const auto& entry : conditional_words) {
+    for (const auto& entry : conditional::words) {
         for (const bool pass : {false, true}) {
-            Guest guest{generation++};
+            Guest guest{generation++, host_lacking(entry.lacks)};
             if (entry.thumb)
                 guest.t32(0,
                     {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word >> 16),
@@ -484,7 +481,7 @@ void an_undefined_word_follows_its_condition_in_some_places_only() {
             cpu.registers[0] = pass ? 0 : 1;
             const auto result = guest.run(cpu);
             const std::size_t before = entry.thumb ? 2 : 1;
-            if (pass || !entry.follows_condition) {
+            if (pass || !entry.gadget_skips) {
                 if (result.reason != ExitReason::illegal_instruction ||
                     result.retired_instructions != before) {
                     std::fprintf(stderr, "%s (condition %s): expected the illegal exit\n",
