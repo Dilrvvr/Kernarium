@@ -5,6 +5,7 @@
 #include "calibration_store.hpp"
 #include "camera_description.hpp"
 #include "camera_ids.hpp"
+#include "camera_plan.hpp"
 #include "camera_zoom_model.hpp"
 #include "front_tables.hpp"
 #include "require.hpp"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -1796,6 +1798,38 @@ void testASensitivityIsStatedWithinTheRangeTheGuestWasTold()
     require(seen > 0, "cameras were seen");
 }
 
+// The range the guest is told is the range the camera HAL states from the same description: the formula is written twice, in the
+// host and in the HAL, and a camera's wire read by the HAL (its own copy of the layout) gives the same range, whatever the
+// description holds. The cameras of every host and a grid of ranges, from none to above 100 at both ends.
+void testTheSensitivityRangeIsTheOneTheHalStates()
+{
+    static_assert(sizeof(virtio_video_camera_desc) == sizeof(andarium::camera::abi::Desc), "the HAL's copy of the wire");
+    const auto same = [](const virtio_video_camera_desc& wire) {
+        andarium::camera::abi::Desc desc;
+        std::memcpy(&desc, &wire, sizeof(desc));
+        const auto range = sensitivityRangeOf(wire);
+        return range.lowest == std::uint32_t(andarium::camera::sensitivity_min(desc)) &&
+               range.highest == std::uint32_t(andarium::camera::sensitivity_max(desc));
+    };
+    std::size_t checked = 0;
+    for (const auto profile : {SyntheticCameraProfile::phone, SyntheticCameraProfile::tablet, SyntheticCameraProfile::tabletDualFront,
+                               SyntheticCameraProfile::laptop})
+        for (const auto& camera : Host(profile).arrange(CameraTier::small)) {
+            require(same(camera.wire), "a described camera's range is the HAL's");
+            ++checked;
+        }
+    const std::uint32_t values[] = {0, 1, 20, 25, 32, 99, 100, 101, 200, 800, 1920, 3200, 102400, 2'000'000'000u};
+    for (const auto low : values)
+        for (const auto high : values) {
+            virtio_video_camera_desc wire {};
+            wire.iso_min = low;
+            wire.iso_max = high;
+            require(same(wire), "the range of " + std::to_string(low) + " to " + std::to_string(high) + " is the HAL's");
+            ++checked;
+        }
+    require(checked > 100, "many ranges were compared");
+}
+
 } // namespace
 
 int main()
@@ -1838,5 +1872,6 @@ int main()
     testACalibratedRawCameraKeepsItsZoom();
     testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours();
     testASensitivityIsStatedWithinTheRangeTheGuestWasTold();
+    testTheSensitivityRangeIsTheOneTheHalStates();
     return 0;
 }
