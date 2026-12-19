@@ -13,7 +13,9 @@
   system-call event. Decisions D4 (floating-point trap enables are
   read-as-zero) and D6 (SWP, SWPB and SETEND raise the undefined-instruction
   event whatever the condition; the guest kernel emulates SWP and SWPB behind
-  abi.swp) are here.
+  abi.swp) are here, and so is every refused UNPREDICTABLE encoding that
+  tests/unit/arm64/aarch32_decoder/unpredictable_pins.tsv pins, the ones in an
+  IT block under a condition that passes and one that fails.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from a32_corpus_plan import (  # noqa: E402
 
 NOP_A = 0xE320F000
 NOP_T = 0xBF00
+PINS = SAMPLES.with_name("unpredictable_pins.tsv")
 EVENT_SIGILL, EVENT_SIGTRAP, EVENT_SVC = 4, 5, 255
 
 
@@ -255,6 +258,54 @@ def predicted(suite: str, name: str, form: str, isa: str, word: int, event: int,
     )
 
 
+def pinned_refusals(context: Context, suite: str) -> list[Case]:
+    """A case for every word the decoder test pins as refused, which the model
+    must still refuse as the table records. Within an IT block the program
+    opens the block, once for a condition that holds in the starting state
+    (the flags are clear: NE) and once for one that fails (EQ); a refused word
+    raises the event in either, as it does outside a block."""
+    cases = []
+    with PINS.open(encoding="utf-8", newline="") as source:
+        rows = [
+            row for row in csv.DictReader(source, delimiter="\t") if row["status"] == "undefined"
+        ]
+    for index, row in enumerate(rows):
+        isa, word, it = row["isa"], int(row["word"], 16), int(row["it"], 16)
+        first = 1 if it else 0  # the first slot of the block is the instruction under test
+        for firstcond in (1, 0) if it else (None,):
+            state = it if firstcond is None else firstcond << 4 | it & 0xF
+            got = context.reference.decode(isa, word, state, FEATURES)
+            if (got.form, got.status, got.reason) != (row["form"], "undefined", row["reason"]):
+                raise SystemExit(
+                    f"{PINS.name}: {isa} {word:08x} (IT {state:02x}) is {got.form} {got.status} "
+                    f"{got.reason} in the model, not {row['form']} {row['reason']}"
+                )
+            lead = index % 3
+            program = [NOP_A] * lead if isa == "A32" else [NOP_T] * lead
+            if firstcond is not None:
+                program.append(0xBF00 | state)  # IT <firstcond>, <mask>
+            program += word_of(isa, word)
+            if firstcond is not None:
+                lowest = (state & -state & 0xF).bit_length() - 1
+                program += [NOP_T] * (3 - lowest)  # the rest of the block
+            suffix = "" if firstcond is None else (".ne" if firstcond else ".eq")
+            letter = ISA_LETTER[isa]
+            cases.append(
+                Case(
+                    suite,
+                    f"{row['form']}/{row['class']}.{index}{suffix}",
+                    row["form"],
+                    letter,
+                    tuple(program),
+                    lead + first,
+                    f"pattern-{letter.lower()}",
+                    {},
+                    predicted=EVENT_SIGILL,
+                )
+            )
+    return cases
+
+
 def suite_absent(context: Context) -> list[Case]:
     suite = "absent"
     cases = []
@@ -364,7 +415,7 @@ def suite_absent(context: Context) -> list[Case]:
                 suite, f"SVC_T1/{imm:x}", "SVC_T1", "T16", (0xDF00 | imm) << 16, EVENT_SVC, imm % 3
             )
         )
-    return cases
+    return cases + pinned_refusals(context, suite)
 
 
 SUITES = {"system": suite_system, "absent": suite_absent}
