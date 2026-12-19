@@ -362,6 +362,22 @@ void run(const fs::path& directory, bool hardware)
     requireFloor(fresh.output, "discovery lists a video picture below the floor");
     const auto stored = slurp(cache);
 
+    // HARDWARE, a hit, which discovers nothing: a process of its own that finds the file answers
+    // from it through the product's own service, and ends when the measurement of the sessions that
+    // follows a hit has ended. This is the one case in which the process-wide service meets the
+    // cache file, and the sessions it measures are real. The counts are left out of the comparison:
+    // a hit may raise them, and the measurements that a discovery would have repeated are not.
+    if (hardware) {
+        const auto hit = runChild(cachePath.c_str(), kBound);
+        require(hit.status == 0, "a child that finds the cache succeeds");
+        require(describeSessions(hit.output, 0) == describeSessions(fresh.output, 0),
+                "and reports what the file states, measurements included");
+        require(withSessions(slurp(cache), 0) == withSessions(stored, 0), "and leaves the rest of the file");
+        std::printf("a process that finds the cache: %.1f s\n", hit.seconds);
+        std::fflush(stdout);
+        write(cache, stored); // what the cases below start from
+    }
+
     // A valid file: a process reports exactly what was stored, measurements included, without asking
     // the host anything, and does not rewrite the file. (A host that gives no more sessions than the
     // file states leaves it alone.)
