@@ -2297,6 +2297,26 @@ void streamsOutliveASuspend()
             "a request posted as the guest suspends is dropped by the decoder's transport");
 }
 
+/* The exit's hold (StreamsExitDrain) has the device end every stream it has
+ * open, which closes the host's decoder sessions before the process ends. */
+void holdEndsTheStreams()
+{
+    VideoFixture video(15, 8 * page, [](auto) { return std::make_unique<Decoder>(false); });
+    require(video.device.wantsHoldNotice(),
+            "the decoder does not ask to be told of the hold that ends its streams");
+    video.createStream();
+    video.setOutputFormat(VIRTIO_VIDEO_FORMAT_NV12);
+    virtio_video_get_params get {};
+    get.hdr = {VIRTIO_VIDEO_CMD_GET_PARAMS, 15};
+    get.queue_type = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
+    require(load<virtio_video_cmd_hdr>(video.command(get).response).type == VIRTIO_VIDEO_RESP_OK_GET_PARAMS,
+            "the stream was not open before the hold");
+    require(video.device.holdBegun(std::chrono::steady_clock::now() + std::chrono::seconds(1)),
+            "the decoder did not settle at the hold");
+    require(load<virtio_video_cmd_hdr>(video.command(get).response).type == VIRTIO_VIDEO_RESP_ERR_INVALID_STREAM_ID,
+            "a decoder stream survived the hold");
+}
+
 /* The event queue never holds a buffer of the guest's. With no event waiting a
  * buffer offered stays in the guest's ring, however many are offered, and the
  * device does not wake the transport; an event raised later does, and the next
@@ -2388,6 +2408,7 @@ int main()
 {
     try {
         streamsOutliveASuspend();
+        holdEndsTheStreams();
         eventsWaitForABuffer();
         gapInThePictures();
         h264ProfileControls();

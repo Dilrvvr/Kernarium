@@ -464,6 +464,11 @@ struct BackgroundMediaMachine {
         case holdGPUWhenIdle(quiet: Double)
         case flush(wait: Bool)
         case quiesce(reason: String, wait: Bool)
+        /// Settles the host's GPU and video work for the process the system is
+        /// about to end, without touching the guest: it is suspended already
+        /// (paused for space or in the background), and a quiesce would write
+        /// its RAM to a device short of space.
+        case settleHost(wait: Bool)
         case resumeGuest(generation: Int)
         case beginSpacePauser, endSpacePauser, resumeSpacePauser(generation: Int)
         /// The retry's wake: a resume like any other, whose completion also
@@ -1650,9 +1655,14 @@ struct BackgroundMediaMachine {
             // The quiesce that waited for a resume cannot wait any longer.
             emitQuiesce(reason: "terminating", wait: true)
         case .foreground(_, .paused), .backgroundPaused(.paused, _, _):
-            // The pause ends with the guest it held.
+            // The pause ends with the guest it held, which is written back
+            // and suspended already; the host's work is not.
             out.append(.endSpacePauser)
-        case .noGuest, .backgroundPaused, .terminated:
+            out.append(.settleHost(wait: true))
+        case .backgroundPaused:
+            // The guest was quiesced when the application left.
+            out.append(.settleHost(wait: true))
+        case .noGuest, .terminated:
             break
         }
         endAssertion(.mediaGrace)

@@ -24,6 +24,7 @@ private final class PauseFake: PauseEffects {
     func releaseGuestGPU() { log.calls.append("release") }
     func flushGuest(until deadline: DispatchTime?) { log.calls.append("flush") }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) { log.calls.append("quiesce") }
+    func settleHostForTermination(until deadline: DispatchTime?) { log.calls.append("settle-host") }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         log.calls.append("resume")
         pendingResume = finished

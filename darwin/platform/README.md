@@ -25,6 +25,13 @@ cache as JSON keyed by host model, OS build and format revision
 set never shrinks, and concurrent session counts below the probe ceiling are
 re-measured once in the background without lowering cached counts.
 
+The discovery thread opens hardware sessions (up to sixteen at once after a cache
+hit) and nothing joins it, so a process ends it first:
+`settleVideoEncodeDiscovery(bound)` stops it at its next probe, starts none again
+for the rest of the process, and waits at most `bound` for the one in flight,
+which ends by its own deadline. What it cut short is neither cached nor
+published. It makes no discovery that did not exist.
+
 ## Sessions
 
 Hardware is required. Callers write frames into the session's pixel-buffer pool

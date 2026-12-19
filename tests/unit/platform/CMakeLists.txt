@@ -255,6 +255,23 @@ uml_add_unit_test(
     COMMAND uml_process_entitlements_tests
 )
 
+# The bounded wait for a serial queue's work: answers once the work queued
+# before it has run, ends at its bound when the work does not return, and
+# leaves nothing behind for the queue's marker to find freed.
+add_executable(uml_dispatch_queue_wait_tests dispatch_queue_wait_tests.mm)
+target_link_libraries(
+    uml_dispatch_queue_wait_tests
+    PRIVATE UML::PlatformContract "-framework Foundation"
+)
+target_include_directories(
+    uml_dispatch_queue_wait_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/platform
+)
+uml_add_unit_test(
+    NAME platform-dispatch-queue-wait
+    COMMAND uml_dispatch_queue_wait_tests
+)
+
 # The Apple thermal source's notices of a change of the thermal state or of Low
 # Power Mode, until the caller withdraws and after the provider ends.
 add_executable(uml_host_thermal_tests host_thermal_tests.mm $<TARGET_OBJECTS:uml_host_thermal>)

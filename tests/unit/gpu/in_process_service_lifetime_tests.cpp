@@ -2,6 +2,7 @@
 
 #include "gpu_test_support.hpp"
 #include "emulator_test_support.hpp"
+#include "exit_drain.hpp"
 #include "start_descriptors.hpp"
 #include "guest_end.hpp"
 #include "in_process_service.hpp"
@@ -721,6 +722,32 @@ void failedNextConnectionLeavesTheServiceRecoverable()
 
 } // namespace
 
+/* The process is about to end with nothing unwound (a signal, the guest
+ * kernel's exit): the service is among the callbacks the exit drain runs, and
+ * it holds the guest's requests, so that nothing more reaches the host's GPU,
+ * and waits for what the renderer has. The drain is once per process, so
+ * this is the last test. */
+void theExitDrainHoldsTheServicesRequests()
+{
+    require(uml::device::start_exit_drain());
+    InProcessGpuOptions options;
+    options.vncPort = 0;
+    options.width = 64;
+    options.height = 64;
+    InProcessGpuService service {std::move(options)};
+    UniqueDescriptor transport {descriptorFromName(service.takeConnectionName())};
+    UniqueDescriptor input {descriptorFromName(service.takeInputConnectionName())};
+    require(!service.requestsHeld());
+    const auto outcome = uml::device::drain_before_exit(
+        std::chrono::milliseconds {5000});
+    require(outcome == uml::device::ExitDrainOutcome::settled,
+        "the exit drain did not settle a service with nothing running");
+    require(service.requestsHeld(),
+        "the exit drain left the service's requests open to the guest");
+    /* A service that is gone is not called: its registration ended with it. */
+    service.stop();
+}
+
 void runInProcessServiceTests()
 {
     holdRequestsHoldsTheServicesRequests();
@@ -744,6 +771,7 @@ void runInProcessServiceTests()
     stopWithoutEndpointTransferIsBalanced();
     partialFrameStopUsesOwnedWake(false);
     partialFrameStopUsesOwnedWake(true);
+    theExitDrainHoldsTheServicesRequests();
 }
 
 } // namespace uml::gpu::testing

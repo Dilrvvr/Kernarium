@@ -1681,6 +1681,24 @@ void streamsOutliveASuspend()
             "a request posted as the guest suspends is dropped by the encoder's transport");
 }
 
+/* The exit's hold (StreamsExitDrain) has the device end every stream it has
+ * open, which closes the host's encoder sessions before the process ends. */
+void holdEndsTheStreams()
+{
+    Fixture f;
+    require(f.device.wantsHoldNotice(),
+            "the encoder does not ask to be told of the hold that ends its streams");
+    prepare(f);
+    prepare(f, 2);
+    const virtio_video_get_params first {{VIRTIO_VIDEO_CMD_GET_PARAMS, 1}, input, {}};
+    const virtio_video_get_params second {{VIRTIO_VIDEO_CMD_GET_PARAMS, 2}, input, {}};
+    require(Fixture::type(f.send(first)) == VIRTIO_VIDEO_RESP_OK_GET_PARAMS, "the stream was not open before the hold");
+    require(f.device.holdBegun(std::chrono::steady_clock::now() + std::chrono::seconds(1)),
+            "the encoder did not settle at the hold");
+    f.refused(first, VIRTIO_VIDEO_RESP_ERR_INVALID_STREAM_ID, "an encoder stream survived the hold");
+    f.refused(second, VIRTIO_VIDEO_RESP_ERR_INVALID_STREAM_ID, "the second encoder stream survived the hold");
+}
+
 /* The event queue never holds a buffer of the guest's. With no event waiting a
  * buffer offered stays in the guest's ring, and the device does not wake the
  * transport; an event raised later does, and the next buffer takes it. An
@@ -2306,6 +2324,7 @@ int main()
     try {
         identity();
         streamsOutliveASuspend();
+        holdEndsTheStreams();
         queries();
         streams();
         parameters();

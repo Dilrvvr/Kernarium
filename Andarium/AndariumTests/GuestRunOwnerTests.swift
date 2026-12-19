@@ -205,4 +205,64 @@ struct GuestRunOwnerTests {
         drain(queue)
         #expect(calls.values == ["trim(false)", "trim(true)"])
     }
+
+    private static let settled = GuestSettle(unflushed: 0, storage: .confirmed, suspension: .notAsked)
+
+    @Test func theTerminationSettlesTheHostAfterTheGuestIsQuiesced() throws {
+        let calls = Recorder()
+        let effects = LivePauseEffects(
+            settleCall: { quiesce in
+                calls.add(quiesce ? "quiesce" : "sync")
+                return Self.settled
+            },
+            hostSettleCall: { deadline in
+                calls.add("host(\(deadline != nil))")
+                return 1
+            })
+        effects.quiesceGuest(reason: LivePauseEffects.terminatingReason, until: .now() + 5)
+        #expect(calls.values == ["quiesce", "host(true)"])
+    }
+
+    @Test func theTerminationOfASuspendedGuestSettlesTheHostAndNothingElse() throws {
+        let calls = Recorder()
+        let effects = LivePauseEffects(
+            settleCall: { quiesce in
+                calls.add(quiesce ? "quiesce" : "sync")
+                return Self.settled
+            },
+            hostSettleCall: { deadline in
+                calls.add("host(\(deadline != nil))")
+                return 1
+            })
+        effects.settleHostForTermination(until: .now() + 5)
+        #expect(calls.values == ["host(true)"])
+    }
+
+    @Test func noOtherDepartureSettlesTheHost() throws {
+        let calls = Recorder()
+        let effects = LivePauseEffects(
+            settleCall: { quiesce in
+                calls.add(quiesce ? "quiesce" : "sync")
+                return Self.settled
+            },
+            hostSettleCall: { _ in
+                calls.add("host")
+                return 1
+            })
+        effects.quiesceGuest(reason: "background", until: .now() + 5)
+        effects.flushGuest(until: .now() + 5)
+        effects.syncGuest(reason: "media")
+        drain(effects.queue)
+        #expect(calls.values == ["quiesce", "sync", "sync"])
+    }
+
+    @Test func theHostSettleWaitsNoLongerThanTheEdgeAndNeverUnderTheRuntimesShortest() throws {
+        let now = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        let longest = GuestSettle.longestHostSettle
+        #expect(GuestSettle.hostSettleBound(until: nil, now: now) == longest)
+        #expect(GuestSettle.hostSettleBound(until: now + 20, now: now) == longest)
+        #expect(GuestSettle.hostSettleBound(until: now + 0.4, now: now) == 400)
+        #expect(GuestSettle.hostSettleBound(until: now + 0.01, now: now) == 100)
+        #expect(GuestSettle.hostSettleBound(until: now - 1, now: now) == 100)
+    }
 }

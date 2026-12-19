@@ -67,6 +67,23 @@ uml_add_unit_test(NAME vhost-user-request-gate-quiet
     LABELS vhost-user
 )
 
+# The end of a process stops its device services at one bound: a thread that
+# ends is joined, and one whose device does not return is detached at the
+# bound, which the object's destructor and a later stop() do not wait for.
+add_executable(uml_vhost_user_service_exit_tests service_exit_tests.cpp)
+target_include_directories(
+    uml_vhost_user_service_exit_tests
+    BEFORE
+    PRIVATE ${PROJECT_SOURCE_DIR}/tests/unit/gpu ${PROJECT_SOURCE_DIR}/darwin/device/gpu
+)
+target_link_libraries(uml_vhost_user_service_exit_tests PRIVATE UML::VhostUserTransport)
+uml_add_unit_test(
+    NAME vhost-user-service-exit
+    COMMAND uml_vhost_user_service_exit_tests
+    TIMEOUT 60
+    LABELS vhost-user
+)
+
 add_executable(uml_vhost_user_service_start_tests service_start_tests.cpp)
 target_include_directories(
     uml_vhost_user_service_start_tests

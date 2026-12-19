@@ -168,6 +168,7 @@ target_link_libraries(
         UML::BatteryDevice
         UML::GpuDevice
         UML::DeviceGuestEnd
+        UML::DeviceHostFault
         UML::ConsoleDevice
         UML::VsockDevice
         UML::GnssDevice

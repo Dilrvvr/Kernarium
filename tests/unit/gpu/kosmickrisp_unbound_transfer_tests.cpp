@@ -10,9 +10,10 @@
 // The driver must instead refuse the command: vkEndCommandBuffer returns the
 // error the command recorded, and the process lives. A failed bind reports its
 // own result, in the return value and in VkBindMemoryStatus, and logs one line
-// that says what Metal was asked for, because no other report names the
-// reason; a successful bind logs nothing. The control copies show that the
-// recording is right and that a bound image and buffer still copy.
+// that says which path refused it and what it was asked to bind, because no
+// other report names the reason; a successful bind logs nothing. The control
+// copies show that the recording is right and that a bound image and buffer
+// still copy.
 //
 // On a driver without the checks the first copy to an image without storage
 // ends this process in the blit encoder, which fails the test.
@@ -392,9 +393,10 @@ void imageBindRefused(Device& d)
 {
     const auto image = d.makeImage();
     const auto before = logLines("image bind failed");
-    const auto reasons = logLines("Metal refused the image texture");
-    // The bind starts where the allocation ends, so Metal has no room for the
-    // texture and refuses it.
+    const auto reasons = logLines("the image does not fit the memory");
+    // The bind starts where the allocation ends, so the image does not fit
+    // what is left of the memory and the driver refuses it before Metal is
+    // asked for a texture.
     const auto bind = d.bindImage(image, image.requirements.size);
     std::fprintf(stderr, "a refused image bind: returned %d, reported %d\n", bind.returned,
         bind.reported);
@@ -404,7 +406,7 @@ void imageBindRefused(Device& d)
         "VkBindMemoryStatus did not carry the result of the bind");
     require(logLines("image bind failed") == before + 1,
         "a refused image bind must log exactly one line");
-    require(logLines("Metal refused the image texture") == reasons + 1,
+    require(logLines("the image does not fit the memory") == reasons + 1,
         "the line does not say which path refused the bind");
     std::fprintf(stderr, "  log: %s\n", lastLogLine("image bind failed").c_str());
     refuseEveryTransfer(d, "an image whose bind was refused", image);
@@ -415,6 +417,7 @@ void bufferBindRefused(Device& d)
 {
     const auto buffer = d.makeBuffer();
     const auto before = logLines("buffer bind failed");
+    const auto reasons = logLines("the buffer does not fit the memory");
     const auto bind = d.bindBuffer(buffer, kFarOffset);
     std::fprintf(stderr, "a refused buffer bind: returned %d, reported %d\n", bind.returned,
         bind.reported);
@@ -424,6 +427,8 @@ void bufferBindRefused(Device& d)
         "VkBindMemoryStatus did not carry the result of the bind");
     require(logLines("buffer bind failed") == before + 1,
         "a refused buffer bind must log exactly one line");
+    require(logLines("the buffer does not fit the memory") == reasons + 1,
+        "the line does not say which path refused the bind");
     std::fprintf(stderr, "  log: %s\n", lastLogLine("buffer bind failed").c_str());
 
     const auto ready = d.makeBuffer();

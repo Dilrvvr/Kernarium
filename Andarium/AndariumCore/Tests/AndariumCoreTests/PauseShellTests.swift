@@ -21,6 +21,7 @@ private final class ShellEffects: PauseEffects {
     var resumesAsked = 0
     var suspends = 0
     var quiesces: [String] = []
+    var hostSettles = 0
     var gpuHolds = 0
     var gpuReleases = 0
     /// What the guest's processor time reads; nil is a reading that cannot be
@@ -31,6 +32,7 @@ private final class ShellEffects: PauseEffects {
     func releaseGuestGPU() { gpuReleases += 1 }
     func flushGuest(until deadline: DispatchTime?) {}
     func quiesceGuest(reason: String, until deadline: DispatchTime?) { quiesces.append(reason) }
+    func settleHostForTermination(until deadline: DispatchTime?) { hostSettles += 1 }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         resumesAsked += 1
         pending.append(finished)

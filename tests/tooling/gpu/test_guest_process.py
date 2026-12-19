@@ -30,6 +30,19 @@ import run_vk_gl_cts as common  # noqa: E402
 
 TOKEN = "a" * 32
 
+
+def stuck_exit_class() -> type[Exception]:
+    """The error the guest support raises for an emulator stuck in the kernel's
+    exit; run_gpu_guest has put its directory on the path."""
+    import guest as support_guest
+
+    return support_guest.EmulatorExitStuck
+
+
+def stuck_exit() -> Exception:
+    return stuck_exit_class()("emulator 1 is stuck")
+
+
 # How long a test waits for a child process or a worker thread it started. The
 # wait is a hard bound that only a failure reaches, so it outlasts a host under
 # many times its normal load instead of being sized to the time a test needs.
@@ -70,6 +83,143 @@ def wait_for_exit(process_id: int) -> None:
 
 
 class GuestProcessTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # The tests that start an emulator name the guard they use; the rest
+        # leave the host's process table alone.
+        patch = mock.patch.object(owned, "refuse_beside_stuck_exit")
+        self.refuse = patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_child_does_not_start_beside_a_stuck_exit(self) -> None:
+        self.refuse.side_effect = stuck_exit()
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / owned.JOURNAL_NAME
+            with (
+                mock.patch.object(owned.subprocess, "Popen") as popen,
+                self.assertRaises(stuck_exit_class()),
+            ):
+                with owned.managed_child(
+                    ["fixture"], stop=mock.Mock(), journal_setting=setting(path)
+                ):
+                    self.fail("a child started beside a stuck exit")
+            popen.assert_not_called()
+            # Nothing started: the journal says so.
+            owned.validate_journal(path, TOKEN)
+            self.assertEqual(
+                json.loads(path.read_text().splitlines()[-1]), {"event": "not-started"}
+            )
+
+    def test_a_child_that_stays_in_the_kernels_exit_after_its_stop_is_its_own_error(self) -> None:
+        process = mock.Mock(pid=1003)
+        process.wait.side_effect = subprocess.TimeoutExpired("fixture", 5)
+        with (
+            mock.patch.object(owned.subprocess, "Popen", return_value=process),
+            mock.patch.object(
+                owned,
+                "require_not_in_exit",
+                side_effect=stuck_exit(),
+            ) as in_exit,
+            self.assertRaises(stuck_exit_class()),
+        ):
+            with owned.managed_child(["fixture"], stop=mock.Mock()):
+                pass
+        in_exit.assert_called_once()
+        self.assertEqual(in_exit.call_args.args[0], 1003)
+
+    def test_a_child_that_outlives_its_stop_in_another_state_is_not_stuck(self) -> None:
+        process = mock.Mock(pid=1004)
+        process.wait.side_effect = subprocess.TimeoutExpired("fixture", 5)
+        with (
+            mock.patch.object(owned.subprocess, "Popen", return_value=process),
+            mock.patch.object(owned, "require_not_in_exit") as in_exit,
+            self.assertRaises(subprocess.TimeoutExpired),
+        ):
+            with owned.managed_child(["fixture"], stop=mock.Mock()):
+                pass
+        in_exit.assert_called_once()
+
+    def stuck_child(self, pid: int) -> mock.Mock:
+        """A child that never leaves, whose signals are recorded."""
+        process = mock.Mock(pid=pid)
+        process.poll.return_value = None
+        process.wait.side_effect = subprocess.TimeoutExpired("fixture", 1)
+        return process
+
+    def child_in_state(self, state: str) -> None:
+        """What `ps` says of every child: the real stop and the real check of
+        the kernel's exit run, and only the process table is replaced."""
+        support = owned.support_guest()
+        patch = mock.patch.object(support, "process_state", return_value=state)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(support.STUCK_EXIT_PIDS.clear)
+
+    def test_a_stop_sends_nothing_more_to_a_child_in_the_kernels_exit(self) -> None:
+        for stages in (owned.EMULATOR_STOP, owned.HARNESS_STOP):
+            with self.subTest(stages=stages):
+                self.child_in_state("E")
+                process = self.stuck_child(1010)
+                with self.assertRaises(stuck_exit_class()):
+                    owned.stop_process(process, stages)
+                sent = [call.args[0] for call in process.send_signal.call_args_list]
+                self.assertEqual(sent, [stages[0][0]])
+                self.assertIn(1010, owned.support_guest().STUCK_EXIT_PIDS)
+
+    def test_a_stop_escalates_for_a_child_that_ignores_a_signal_outside_the_exit(self) -> None:
+        self.child_in_state("S")
+        process = self.stuck_child(1011)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            owned.stop_process(process, owned.EMULATOR_STOP)
+        sent = [call.args[0] for call in process.send_signal.call_args_list]
+        self.assertEqual(sent, [number for number, _timeout in owned.EMULATOR_STOP])
+        self.assertNotIn(1011, owned.support_guest().STUCK_EXIT_PIDS)
+
+    def test_a_stop_that_ends_in_the_kernels_exit_is_found_even_after_the_last_signal(self) -> None:
+        # A child that is in an ordinary state after the first stage and in the
+        # exit only after the last: the check after the last signal finds it.
+        support = owned.support_guest()
+        states = iter(["S", "E"])
+        patch = mock.patch.object(support, "process_state", side_effect=lambda _pid: next(states))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(support.STUCK_EXIT_PIDS.clear)
+        process = self.stuck_child(1012)
+        with self.assertRaises(stuck_exit_class()):
+            owned.stop_process(process, owned.EMULATOR_STOP)
+        sent = [call.args[0] for call in process.send_signal.call_args_list]
+        self.assertEqual(sent, [number for number, _timeout in owned.EMULATOR_STOP])
+        self.assertIn(1012, support.STUCK_EXIT_PIDS)
+
+    def test_a_child_whose_stop_leaves_it_in_the_kernels_exit_gets_no_kill(self) -> None:
+        # The stop the GPU runners hand managed_child, not a stand-in: what
+        # reaches the child is its termination signal and nothing after it.
+        self.child_in_state("E")
+        process = self.stuck_child(1013)
+        with (
+            mock.patch.object(owned.subprocess, "Popen", return_value=process),
+            self.assertRaises(stuck_exit_class()),
+        ):
+            with owned.managed_child(
+                ["fixture"], stop=lambda child: owned.stop_process(child, owned.EMULATOR_STOP)
+            ):
+                pass
+        sent = [call.args[0] for call in process.send_signal.call_args_list]
+        self.assertEqual(sent, [signal.SIGTERM])
+        self.assertIn(1013, owned.support_guest().STUCK_EXIT_PIDS)
+
+    def test_a_stop_that_times_out_itself_is_checked_for_the_kernels_exit(self) -> None:
+        # A stop of the runner's own, which raises the timeout it met.
+        self.child_in_state("E")
+        process = mock.Mock(pid=1014)
+        stop = mock.Mock(side_effect=subprocess.TimeoutExpired("fixture", 1))
+        with (
+            mock.patch.object(owned.subprocess, "Popen", return_value=process),
+            self.assertRaises(stuck_exit_class()),
+        ):
+            with owned.managed_child(["fixture"], stop=stop):
+                pass
+        self.assertIn(1014, owned.support_guest().STUCK_EXIT_PIDS)
+
     def test_cleanup_is_armed_during_popen_and_preserves_interrupt(self) -> None:
         process = mock.Mock(pid=1002)
         process.wait.return_value = 0

@@ -318,7 +318,10 @@ recording under the `audio` background mode
 
 Kernarium syncs the guest on focus loss, quiesces on background/termination,
 and resumes on foregrounding
-([architecture](../docs/architecture.md#guest-lifecycle), `GuestSettle`). Keys
+([architecture](../docs/architecture.md#guest-lifecycle), `GuestSettle`). The
+termination edge quiesces the guest and then settles the host's GPU and video
+work (`settle_for_termination`, runtime API 70, at most 1.5 s of the edge's
+wait; the [exit drain](../darwin/device/gpu/README.md#leaving-the-process)). Keys
 and game-controller buttons (`wake_for_input`) wake a self-suspended guest;
 touches do not. Every host-initiated stop routes through
 `EmulatorLauncher.stop()`, requesting a bounded guest sync off the main actor

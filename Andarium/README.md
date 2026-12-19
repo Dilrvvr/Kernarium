@@ -450,7 +450,10 @@ controls are gated on runtime `Capabilities`.
 Andarium drives the Android runtime via `GuestHost`'s loader. A clean Android
 power-off releases guest RAM and returns to Home for another start in the same
 process; unclean exits, host stops, or `KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED`
-show the end screen and require reopening the app.
+show the end screen and require reopening the app. The termination edge
+quiesces the guest and then settles the host's GPU and video work
+(`LivePauseEffects`, `settle_for_termination`, at most 1.5 s of the edge's
+wait).
 
 - **Background.** Backgrounded guests pause (`PauseController`) unless set to
   **Keep media playing** (requires `android.media_bridge`; keeps Android
