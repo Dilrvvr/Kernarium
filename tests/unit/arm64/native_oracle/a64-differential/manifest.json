@@ -1,0 +1,48 @@
+{
+ "cases": 46521,
+ "engines": {
+  "differences_sha256": "791443ab0f317917026f9139863352e8f96b2808f87e9ed990d3f70c93c4b9c1",
+  "differing_cases": 288,
+  "explained": 288,
+  "failure_lines": 576,
+  "gadgets_cases": 46521,
+  "jit_cases": 46521,
+  "lanes": [
+   "gadgets",
+   "jit"
+  ],
+  "pack_sha256": "6487c896adf82333048721a3454c1027eab56bd7a58ae2dee0b19489948f9a2a",
+  "runner": "uml_arm64_instruction_corpus_tests",
+  "unexplained": 0
+ },
+ "host": {
+  "description": "an arm64 Linux host with SVE2 (Neoverse V2)",
+  "hwcap": "0xefffffff",
+  "hwcap2": "0x3f3ff",
+  "midr": "0x410fd4f1",
+  "vl": 16
+ },
+ "inputs": {
+  "a64_instruction_allocations.tsv": "725abe6ed1e8aa53088bd0302191be07dd4a6c01d69d5df7f3d5b2e5e17cb580",
+  "a64_instruction_inventory.tsv": "85e96be2e6ff1998a6363229b576ad8e2e17b89d37205648dbc082c68b27ec96",
+  "host_capabilities.hpp": "83aa3a5ffdc9e3b666e89e62c125e6ad0fc6f9f65026accdd147c28882c1a4bd"
+ },
+ "request_bytes": 37588988,
+ "request_sha256": "115497e35a12a29f0b69d1e7c9a508bb12b5a9eb9190a2dca39ef2a6ac206a61",
+ "response_bytes": 2950832,
+ "response_sha256": "ca039a1edb204ae51dfc48b8350e55bdd47b19aefba4d45bac0208dc22b9bb16",
+ "runs": 2,
+ "schema": 1,
+ "script": "tools/arm64-tests/a64-differential-corpus.py",
+ "summary": {
+  "allocations": 489,
+  "events": {
+   "illegal-instruction": 747,
+   "system-call": 45774
+  },
+  "forms": 485,
+  "forms_executed": 482,
+  "host_vl": 16
+ },
+ "unstable_cases": []
+}
