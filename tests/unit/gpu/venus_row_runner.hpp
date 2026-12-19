@@ -453,9 +453,14 @@ struct LeakReport {
 // With no argument every row runs, each in a child of its own under Guard
 // Malloc, and the rows that name a leak again under the leak checker; with
 // `--only NAME`, that row alone the same way; with `--child NAME`, that row
-// alone, in this process.
+// alone, in this process; with `--list`, the names of the rows, one to a line.
 inline int main(int argc, char** argv, const Suite& suite)
 {
+    if (argc > 1 && std::strcmp(argv[1], "--list") == 0) {
+        for (const Row& row : suite.rows)
+            std::printf("%s\n", row.name);
+        return 0;
+    }
     const char* only = argc > 2 && std::strcmp(argv[1], "--only") == 0 ? argv[2] : nullptr;
     if (argc > 2 && std::strcmp(argv[1], childArgument) == 0)
         return runChild(suite, argv[2]);
