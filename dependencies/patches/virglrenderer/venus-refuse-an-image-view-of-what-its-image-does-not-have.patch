@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:14:21 +0900
+Subject: [PATCH] venus: refuse an image view of what its image does not have
+
+vkCreateImageView refuses a view whose aspect mask the image's format
+cannot have (VUID-VkImageViewCreateInfo-subresourceRange-09594: a
+depth aspect on a colour format, a plane of a single-plane format, the
+metadata or a memory plane aspect), a colour aspect together with a
+plane (VUID-VkImageSubresourceRange-aspectMask-01670), more than one
+plane (VUID-VkImageViewCreateInfo-subresourceRange-07818), and a mip
+level or array layer range that reaches past the image's own
+(VUID-VkImageViewCreateInfo-subresourceRange-01478, -01718,
+VUID-VkImageViewCreateInfo-image-06724, -subresourceRange-06725).
+
+The aspects of a format come from the table the host image copy already
+keeps; a format it cannot describe leaves the aspect mask to the driver.
+The layer range is checked for an image of depth one, where a
+three-dimensional image counts depth as layers the same way.
+
+The check runs when a view is made.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_host_copy.c |  2 +-
+ src/venus/vkr_host_copy.h |  5 ++++
+ src/venus/vkr_image.c     |  3 ++
+ src/venus/vkr_validate.c  | 60 +++++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h  |  8 ++++++
+ 5 files changed, 77 insertions(+), 1 deletion(-)
+
+diff --git a/src/venus/vkr_host_copy.c b/src/venus/vkr_host_copy.c
+index b63c322b539080b2305144b4ed3ef4fc87cf0dfc..cf9198037a6ad68954a6c114568e1fdb9c7052f0 100644
+--- a/src/venus/vkr_host_copy.c
++++ b/src/venus/vkr_host_copy.c
+@@ -503,7 +503,7 @@ vkr_host_copy_block(VkFormat format, VkImageAspectFlags aspect)
+ 
+ /* The aspects an image of this format has, or 0 for a format these tables
+  * cannot describe, whose aspects the driver alone can state. */
+-static VkImageAspectFlags
++VkImageAspectFlags
+ vkr_host_copy_format_aspects(VkFormat format)
+ {
+    switch (format) {
+diff --git a/src/venus/vkr_host_copy.h b/src/venus/vkr_host_copy.h
+index 04dbd9e015639a4d50073a7ec40b1e8b37c57b53..b01c485638c7241165e9720044984efd5ea96586 100644
+--- a/src/venus/vkr_host_copy.h
++++ b/src/venus/vkr_host_copy.h
+@@ -8,6 +8,11 @@
+ 
+ #include "vkr_common.h"
+ 
++/* The aspects an image of this format has, or 0 for a format the tables of
++ * the host copy cannot describe, whose aspects the driver alone can state. */
++VkImageAspectFlags
++vkr_host_copy_format_aspects(VkFormat format);
++
+ void
+ vkr_context_init_host_copy_dispatch(struct vkr_context *ctx);
+ 
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index 490e97e45fdc8a5087ac0a6866add59728a669ff..cec9fdcfacfc2fa07dfc5863df528bb28e1662cd 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -409,6 +409,9 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
+    if (ycbcr && VKR_REFUSE_NULL_HANDLE(ctx, ycbcr->conversion))
+       return;
+ 
++   if (!vkr_validate_image_view_create_info(ctx, image, args->pCreateInfo))
++      return;
++
+    struct vkr_image_view *view = vkr_image_view_create_and_add(ctx, args);
+    if (view) {
+       view->image_id = image->base.id;
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 2ab2d99c86970e8c7a36adef8c79377a2a8b39b4..6bcdc1fbfa8cf4e7390550dc2aac9ec2b2cdcbd8 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -6,6 +6,8 @@
+ #include "vkr_validate.h"
+ 
+ #include "vkr_context.h"
++#include "vkr_host_copy.h"
++#include "vkr_image.h"
+ 
+ void
+ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+@@ -721,3 +723,61 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++#define VKR_VALIDATE_PLANE_ASPECTS                                                       \
++   (VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT |                          \
++    VK_IMAGE_ASPECT_PLANE_2_BIT)
++
++bool
++vkr_validate_image_view_create_info(struct vkr_context *ctx,
++                                    const struct vkr_image *image,
++                                    const VkImageViewCreateInfo *info)
++{
++   static const char command[] = "vkCreateImageView";
++   const VkImageSubresourceRange *range = &info->subresourceRange;
++   const VkImageAspectFlags aspects = range->aspectMask;
++   const VkImageAspectFlags planes = aspects & VKR_VALIDATE_PLANE_ASPECTS;
++
++   /* Nothing but the aspects of a format is valid, and a format the tables
++    * cannot describe is left to the driver. */
++   VkImageAspectFlags allowed = vkr_host_copy_format_aspects(image->format);
++   if (allowed & VK_IMAGE_ASPECT_PLANE_0_BIT)
++      allowed |= VK_IMAGE_ASPECT_COLOR_BIT;
++   if (!allowed)
++      allowed = VK_IMAGE_ASPECT_COLOR_BIT | VKR_VALIDATE_PLANE_ASPECTS |
++                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
++
++   if (!VKR_VALIDATE(ctx,
++                     !(aspects & VK_IMAGE_ASPECT_COLOR_BIT) ||
++                        !(aspects & VKR_VALIDATE_PLANE_ASPECTS),
++                     command, "VUID-VkImageSubresourceRange-aspectMask-01670") ||
++       !VKR_VALIDATE(ctx, !(planes & (planes - 1)), command,
++                     "VUID-VkImageViewCreateInfo-subresourceRange-07818") ||
++       !VKR_VALIDATE(ctx, !(aspects & ~allowed), command,
++                     "VUID-VkImageViewCreateInfo-subresourceRange-09594") ||
++       !VKR_VALIDATE(ctx, range->baseMipLevel < image->mip_levels, command,
++                     "VUID-VkImageViewCreateInfo-subresourceRange-01478") ||
++       !VKR_VALIDATE(
++          ctx,
++          range->levelCount == VK_REMAINING_MIP_LEVELS ||
++             (range->levelCount > 0 &&
++              (uint64_t)range->baseMipLevel + range->levelCount <= image->mip_levels),
++          command, "VUID-VkImageViewCreateInfo-subresourceRange-01718"))
++      return false;
++
++   /* A three-dimensional image has a view that counts its depth as layers,
++    * and an image of depth one counts the same either way. */
++   if (image->extent.depth == 1) {
++      if (!VKR_VALIDATE(ctx, range->baseArrayLayer < image->array_layers, command,
++                        "VUID-VkImageViewCreateInfo-image-06724") ||
++          !VKR_VALIDATE(ctx,
++                        range->layerCount == VK_REMAINING_ARRAY_LAYERS ||
++                           (range->layerCount > 0 &&
++                            (uint64_t)range->baseArrayLayer + range->layerCount <=
++                               image->array_layers),
++                        command, "VUID-VkImageViewCreateInfo-subresourceRange-06725"))
++         return false;
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index f64a580b328167d21c1aed63dc6b7c8dc1f93bd6..8f9b60fd9bc0d8f9dab3ddd27d9bec2c6c72621f 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -9,6 +9,7 @@
+ #include "vkr_common.h"
+ 
+ struct vkr_context;
++struct vkr_image;
+ 
+ /* The checks of what a guest hands the renderer.
+  *
+@@ -135,4 +136,11 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+                                       const struct vkr_validate_limits *limits,
+                                       const VkRenderPassCreateInfo2 *info);
+ 
++/* The part of an image the view looks at lies within the image, and its
++ * aspects are the aspects the image has. */
++bool
++vkr_validate_image_view_create_info(struct vkr_context *ctx,
++                                    const struct vkr_image *image,
++                                    const VkImageViewCreateInfo *info);
++
+ #endif /* VKR_VALIDATE_H */

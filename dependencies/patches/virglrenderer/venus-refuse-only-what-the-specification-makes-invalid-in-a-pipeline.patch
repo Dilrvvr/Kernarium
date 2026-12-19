@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 13:11:16 +0900
+Subject: [PATCH] venus: refuse only what the specification makes invalid in a
+ pipeline
+
+The vertex input state is part of a pipeline only when the pipeline
+has a vertex stage, or the library asks for it, and neither a pipeline
+made of linked libraries nor one that sets the state dynamically uses
+it. Check it only then, so that no valid call is refused.
+
+Drop the bound on the blend state's attachment count. The rule that
+bounds it holds only when the subpass or the rendering uses colour
+attachments and the count is not ignored, which the renderer cannot
+tell without the render pass's subpass description.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_validate.c | 56 +++++++++++++++++++++++++++-------------
+ src/venus/vkr_validate.h |  6 ++---
+ 2 files changed, 41 insertions(+), 21 deletions(-)
+
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 8818f5c24e2194993c06159bfa4b4d87120adcb2..ba932ae19d90d47b61d65db803b551ae283e64ea 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -313,6 +313,43 @@ vkr_validate_vertex_input_state(struct vkr_context *ctx,
+    return true;
+ }
+ 
++/* Whether the vertex input state a graphics pipeline names is the state it
++ * uses.  The specification includes the state in a complete pipeline that has
++ * a vertex stage and in a library that asks for it, and a pipeline that sets
++ * it dynamically ignores it.  A pipeline made of linked libraries, and a
++ * library made without the flag, has none of its own. */
++static bool
++vkr_validate_vertex_input_state_is_used(const VkGraphicsPipelineCreateInfo *info)
++{
++   if (info->pDynamicState && info->pDynamicState->pDynamicStates) {
++      for (uint32_t i = 0; i < info->pDynamicState->dynamicStateCount; i++) {
++         if (info->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT)
++            return false;
++      }
++   }
++
++   const VkGraphicsPipelineLibraryCreateInfoEXT *library_flags = vkr_find_struct(
++      info->pNext, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT);
++   if (library_flags)
++      return library_flags->flags &
++             VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT;
++
++   const VkPipelineLibraryCreateInfoKHR *linked =
++      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR);
++   const VkPipelineCreateFlags2CreateInfo *flags2 =
++      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO);
++   const uint64_t flags = flags2 ? flags2->flags : info->flags;
++   if ((linked && linked->libraryCount > 0) ||
++       (flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR))
++      return false;
++
++   for (uint32_t i = 0; i < info->stageCount; i++) {
++      if (info->pStages[i].stage == VK_SHADER_STAGE_VERTEX_BIT)
++         return true;
++   }
++   return false;
++}
++
+ bool
+ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+                                            const struct vkr_validate_limits *limits,
+@@ -320,16 +357,7 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+ {
+    static const char command[] = "vkCreateGraphicsPipelines";
+ 
+-   /* A pipeline that sets the vertex input dynamically ignores its state. */
+-   bool dynamic_vertex_input = false;
+-   if (info->pDynamicState) {
+-      for (uint32_t i = 0; i < info->pDynamicState->dynamicStateCount; i++) {
+-         if (info->pDynamicState->pDynamicStates &&
+-             info->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT)
+-            dynamic_vertex_input = true;
+-      }
+-   }
+-   if (info->pVertexInputState && !dynamic_vertex_input &&
++   if (info->pVertexInputState && vkr_validate_vertex_input_state_is_used(info) &&
+        !vkr_validate_vertex_input_state(ctx, limits, command, info->pVertexInputState))
+       return false;
+ 
+@@ -342,14 +370,6 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+                       "VUID-VkPipelineViewportStateCreateInfo-scissorCount-01219")))
+       return false;
+ 
+-   /* The blend state has an attachment for each colour attachment of the
+-    * subpass or of the rendering. */
+-   if (info->pColorBlendState &&
+-       !VKR_VALIDATE(
+-          ctx, info->pColorBlendState->attachmentCount <= limits->max_color_attachments,
+-          command, "VUID-VkGraphicsPipelineCreateInfo-renderPass-07609"))
+-      return false;
+-
+    const VkPipelineColorWriteCreateInfoEXT *color_write =
+       vkr_find_struct(info->pColorBlendState ? info->pColorBlendState->pNext : NULL,
+                       VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT);
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index ac2467ab4f7955928e9bf608d6a7179e38653ec0..533be6ee365a635665beedcc3455f73bfaa73752 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -125,9 +125,9 @@ vkr_validate_descriptor_set_layout_create_info(
+    const char *command,
+    const VkDescriptorSetLayoutCreateInfo *info);
+ 
+-/* The state a graphics pipeline names.  The guest's driver leaves out the
+- * state the specification says a pipeline ignores, so a state that arrives is
+- * a state that counts. */
++/* The state a graphics pipeline names.  A pointer that is not null must point
++ * to a valid structure, so the viewport counts hold; the vertex input state
++ * is checked only where the pipeline uses it. */
+ bool
+ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+                                            const struct vkr_validate_limits *limits,

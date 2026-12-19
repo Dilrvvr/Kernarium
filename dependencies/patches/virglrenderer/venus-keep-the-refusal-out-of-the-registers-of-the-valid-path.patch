@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 13:59:25 +0900
+Subject: [PATCH] venus: keep the refusal out of the registers of the valid
+ path
+
+The refusal of a check was an out-of-line call that returned a
+value, so a handler kept its arguments in callee-saved registers
+across the call and set up a stack frame for every valid command.
+The part that ends the context is now a cold function that returns
+nothing, and the refusal that the checks name is an inline function
+that calls it and is false, so that a handler which returns after a
+refusal keeps nothing live across the call.  The valid path of a
+recording command is then the compare and a branch.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_validate.c |  5 ++---
+ src/venus/vkr_validate.h | 21 +++++++++++++++++----
+ 2 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index ba932ae19d90d47b61d65db803b551ae283e64ea..57d87e2765dd81d297533ef2b95c1e1099cabb84 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -27,15 +27,14 @@ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+       device_limits->maxPerStageDescriptorInputAttachments;
+ }
+ 
+-bool
+-vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule)
++void
++vkr_validate_end_context(struct vkr_context *ctx, const char *command, const char *rule)
+ {
+    /* One line per context: what follows the first refusal is the context
+     * winding down. */
+    if (!vkr_context_get_fatal(ctx))
+       vkr_log("%s refused: %s", command, rule);
+    vkr_context_set_fatal(ctx);
+-   return false;
+ }
+ 
+ bool
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index 533be6ee365a635665beedcc3455f73bfaa73752..500a3b802e5890f32ba3682fd5edbf26a1e8ff19 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -52,10 +52,23 @@ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+ 
+ /* Ends the context, after saying once which command and which rule did it.
+  * `command` and `rule` are fixed strings: nothing the guest sent is logged.
+- * Always returns false, so that a caller can return it as its verdict.
+- */
+-bool
+-vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule);
++ * Out of line and cold. */
++#if defined(__GNUC__)
++__attribute__((cold))
++#endif
++void
++vkr_validate_end_context(struct vkr_context *ctx, const char *command, const char *rule);
++
++/* Ends the context, and is false, so that a caller can return it as its
++ * verdict.  The constant is in view of the compiler: a handler that returns
++ * after a refusal keeps nothing live across the call, so its valid path needs
++ * no stack frame of its own. */
++static inline bool
++vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule)
++{
++   vkr_validate_end_context(ctx, command, rule);
++   return false;
++}
+ 
+ /* True when `ok` holds; otherwise refuses the command.  The refusal is out of
+  * line and cold, so that the valid path is the compare and a branch. */

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:21:40 +0900
+Subject: [PATCH] venus: leave the vertex input state of a dynamic-vertex-input
+ pipeline
+
+A pipeline made with VK_DYNAMIC_STATE_VERTEX_INPUT_EXT ignores its
+pVertexInputState, so the specification lets that state hold any value.
+vkCreateGraphicsPipelines no longer checks its counts, bindings,
+locations, strides or offsets then; the same limits are checked when the
+state is set by vkCmdSetVertexInputEXT.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_validate.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 97d197338e61a80aedac850d0c4c0602f76377e5..4c4df648e749871b55e630f529bb7d33d82fed5f 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -371,7 +371,16 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+ {
+    static const char command[] = "vkCreateGraphicsPipelines";
+ 
+-   if (info->pVertexInputState &&
++   /* A pipeline that sets the vertex input dynamically ignores its state. */
++   bool dynamic_vertex_input = false;
++   if (info->pDynamicState) {
++      for (uint32_t i = 0; i < info->pDynamicState->dynamicStateCount; i++) {
++         if (info->pDynamicState->pDynamicStates &&
++             info->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT)
++            dynamic_vertex_input = true;
++      }
++   }
++   if (info->pVertexInputState && !dynamic_vertex_input &&
+        !vkr_validate_vertex_input_state(ctx, limits, command, info->pVertexInputState))
+       return false;
+ 

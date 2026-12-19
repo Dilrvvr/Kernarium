@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:15:21 +0900
+Subject: [PATCH] venus: refuse a descriptor allocation that counts more sets
+ than it has
+
+vkAllocateDescriptorSets refuses a variable descriptor count
+allocation whose descriptorSetCount differs from the allocation's own
+(VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-
+descriptorSetCount-03045), and arrays it names but does not send
+(-pDescriptorCounts-parameter, VUID-VkDescriptorSetAllocateInfo-
+pSetLayouts-parameter). The driver reads the per-set count at the index
+of each set it allocates.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_descriptor_set.c |  3 +++
+ src/venus/vkr_validate.c       | 26 ++++++++++++++++++++++++++
+ src/venus/vkr_validate.h       |  6 ++++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
+index 4d4a6f7627aac5381a595b685ce31a593bd77cfe..36df5b7e8fafea02efc01a92792bf6bd4aada505 100644
+--- a/src/venus/vkr_descriptor_set.c
++++ b/src/venus/vkr_descriptor_set.c
+@@ -111,6 +111,9 @@ vkr_dispatch_vkAllocateDescriptorSets(struct vn_dispatch_context *dispatch,
+       return;
+    }
+ 
++   if (!vkr_validate_descriptor_set_allocate_info(ctx, args->pAllocateInfo))
++      return;
++
+    result = vkr_descriptor_set_create_array(ctx, args, &arr);
+    if (result != VK_SUCCESS) {
+       if (!(pool->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT))
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 6bcdc1fbfa8cf4e7390550dc2aac9ec2b2cdcbd8..9355195d43928073b137b6d6aeec9de8ec0fb85c 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -781,3 +781,29 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++bool
++vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
++                                          const VkDescriptorSetAllocateInfo *info)
++{
++   static const char command[] = "vkAllocateDescriptorSets";
++
++   if (!VKR_VALIDATE(ctx, !info->descriptorSetCount || info->pSetLayouts, command,
++                     "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-parameter"))
++      return false;
++
++   const VkDescriptorSetVariableDescriptorCountAllocateInfo *variable = vkr_find_struct(
++      info->pNext,
++      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO);
++   return !variable ||
++          (VKR_VALIDATE(ctx,
++                        !variable->descriptorSetCount ||
++                           variable->descriptorSetCount == info->descriptorSetCount,
++                        command,
++                        "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
++                        "descriptorSetCount-03045") &&
++           VKR_VALIDATE(ctx, !variable->descriptorSetCount || variable->pDescriptorCounts,
++                        command,
++                        "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
++                        "pDescriptorCounts-parameter"));
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index 8f9b60fd9bc0d8f9dab3ddd27d9bec2c6c72621f..7201cec8ebad1ac9c9c8fc9f351b9d55ee7f099b 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -143,4 +143,10 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
+                                     const struct vkr_image *image,
+                                     const VkImageViewCreateInfo *info);
+ 
++/* The per-set counts of a variable descriptor count allocation are as many
++ * as the sets. */
++bool
++vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
++                                          const VkDescriptorSetAllocateInfo *info);
++
+ #endif /* VKR_VALIDATE_H */

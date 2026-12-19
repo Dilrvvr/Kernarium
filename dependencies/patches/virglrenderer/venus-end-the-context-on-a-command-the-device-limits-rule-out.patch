@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:01:45 +0900
+Subject: [PATCH] venus: end the context on a command the device limits rule
+ out
+
+Add vkr_validate.{h,c}: the one place that checks a command a guest
+wrote by hand against the valid-usage rules before the host driver
+sees it. The device keeps a copy of the limits it reports to the guest
+(struct vkr_validate_limits, filled in vkCreateDevice), and a check
+compares the guest's value with it. A command that breaks a rule is
+refused: the renderer logs the command and the rule once, with nothing
+the guest sent, and ends the context through vkr_context_set_fatal.
+
+A check refuses only what a valid-usage statement rules out, reads no
+state of the host driver, and costs a valid recording command a few
+integer compares on data its handler already reads.
+
+vkCmdBeginRendering is the first user. It refuses a null pRenderingInfo,
+a colorAttachmentCount above maxColorAttachments
+(VUID-VkRenderingInfo-colorAttachmentCount-06106) and a layerCount above
+maxFramebufferLayers (VUID-VkRenderingInfo-layerCount-07817).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/meson.build                |  1 +
+ src/venus/vkr_command_buffer.c | 17 ++++++++-
+ src/venus/vkr_device.c         |  1 +
+ src/venus/vkr_device.h         |  4 +++
+ src/venus/vkr_validate.c       | 35 +++++++++++++++++++
+ src/venus/vkr_validate.h       | 63 ++++++++++++++++++++++++++++++++++
+ 6 files changed, 120 insertions(+), 1 deletion(-)
+ create mode 100644 src/venus/vkr_validate.c
+ create mode 100644 src/venus/vkr_validate.h
+
+diff --git a/src/meson.build b/src/meson.build
+index 0cafd3bbb5a447764ac4931ad2a15a46834bc0a7..a91031602a107cf8a83e38af7c72aa91c4fd7247 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -94,6 +94,7 @@ venus_sources = [
+    'venus/vkr_renderer.c',
+    'venus/vkr_ring.c',
+    'venus/vkr_transport.c',
++   'venus/vkr_validate.c',
+ ]
+ 
+ venus_codegen = custom_target(
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index 6953d70987fa69ba0779991e17a3c3ca1fe16856..f732f7062b4b1f20f38b34da44e0f2c02b0eff90 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -821,9 +821,24 @@ vkr_dispatch_vkCmdEndConditionalRenderingEXT(
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBeginRendering(UNUSED struct vn_dispatch_context *ctx,
++vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdBeginRendering *args)
+ {
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_validate_limits *limits = &cmd->device->limits;
++   const VkRenderingInfo *info = args->pRenderingInfo;
++
++   if (!VKR_VALIDATE(ctx, info, "vkCmdBeginRendering",
++                     "VUID-vkCmdBeginRendering-pRenderingInfo-parameter") ||
++       !VKR_VALIDATE(ctx, info->colorAttachmentCount <= limits->max_color_attachments,
++                     "vkCmdBeginRendering",
++                     "VUID-VkRenderingInfo-colorAttachmentCount-06106") ||
++       !VKR_VALIDATE(ctx, info->layerCount <= limits->max_framebuffer_layers,
++                     "vkCmdBeginRendering", "VUID-VkRenderingInfo-layerCount-07817"))
++      return;
++
+    VKR_CMD_CALL(CmdBeginRendering, args, args->pRenderingInfo);
+ }
+ 
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index b6bb7e28035062198276c339707681b0f96c88ac..5a90acd31622d227d79001933f49bcff292dd7a3 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -287,6 +287,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    }
+ 
+    dev->physical_device = physical_dev;
++   vkr_validate_limits_init(&dev->limits, &physical_dev->properties.limits);
+ 
+    for (const VkBaseInStructure *in = args->pCreateInfo->pNext; in; in = in->pNext) {
+       if (in->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 16e07b305b02bc165b1e44535297503f36c260f2..3bf72ea66886f7b756aff620b6c560b0f66e873b 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -11,12 +11,16 @@
+ #include <vn_protocol_renderer_util.h>
+ 
+ #include "vkr_context.h"
++#include "vkr_validate.h"
+ 
+ struct vkr_device {
+    struct vkr_object base;
+ 
+    struct vkr_physical_device *physical_device;
+ 
++   /* What the guest's commands are checked against; vkr_validate.h. */
++   struct vkr_validate_limits limits;
++
+    struct vn_device_proc_table proc_table;
+ 
+    struct list_head queues;
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ba9f9834a5506b4edeeab1ac839272fc182064b
+--- /dev/null
++++ b/src/venus/vkr_validate.c
+@@ -0,0 +1,35 @@
++/*
++ * Copyright 2026 The linux-um-darwin Authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "vkr_validate.h"
++
++#include "vkr_context.h"
++
++void
++vkr_validate_limits_init(struct vkr_validate_limits *limits,
++                         const VkPhysicalDeviceLimits *device_limits)
++{
++   limits->max_bound_descriptor_sets = device_limits->maxBoundDescriptorSets;
++   limits->max_push_constants_size = device_limits->maxPushConstantsSize;
++   limits->max_color_attachments = device_limits->maxColorAttachments;
++   limits->max_viewports = device_limits->maxViewports;
++   limits->max_vertex_input_bindings = device_limits->maxVertexInputBindings;
++   limits->max_vertex_input_attributes = device_limits->maxVertexInputAttributes;
++   limits->max_vertex_input_binding_stride = device_limits->maxVertexInputBindingStride;
++   limits->max_vertex_input_attribute_offset =
++      device_limits->maxVertexInputAttributeOffset;
++   limits->max_framebuffer_layers = device_limits->maxFramebufferLayers;
++}
++
++bool
++vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule)
++{
++   /* One line per context: what follows the first refusal is the context
++    * winding down. */
++   if (!vkr_context_get_fatal(ctx))
++      vkr_log("%s refused: %s", command, rule);
++   vkr_context_set_fatal(ctx);
++   return false;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d0533c473be0d6dc7eb65761fed4990b818c4c0
+--- /dev/null
++++ b/src/venus/vkr_validate.h
+@@ -0,0 +1,63 @@
++/*
++ * Copyright 2026 The linux-um-darwin Authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef VKR_VALIDATE_H
++#define VKR_VALIDATE_H
++
++#include "vkr_common.h"
++
++struct vkr_context;
++
++/* The checks of what a guest hands the renderer.
++ *
++ * A command the guest wrote itself can name a value that no application can
++ * pass through a conforming Vulkan driver, and the host driver is built to
++ * trust its caller.  This layer refuses such a command: the context ends, and
++ * the driver never sees the value.  Three rules hold for every check.
++ *
++ *  - It refuses only input that a valid-usage statement of the specification
++ *    rules out, and the call names that statement.  Where the specification
++ *    allows the input, there is no check, whatever a driver does with it.
++ *  - It reads nothing from the driver.  A limit is the one the guest reads
++ *    from the device (the properties the physical device holds), and an
++ *    object's property is what the guest's own create info said.
++ *  - On a valid draw, bind or push it is integer compares on data the handler
++ *    already reads: no lock, no lookup, no allocation.  A check that cannot be
++ *    that cheap belongs in a creation command, never in a recording one.
++ */
++
++/* The limits the checks compare with.  They are copied once, when the device
++ * is made, so that a handler which holds the device reads them from the one
++ * cache line they fill, next to the device's other hot fields.
++ */
++struct vkr_validate_limits {
++   uint32_t max_bound_descriptor_sets;
++   uint32_t max_push_constants_size;
++   uint32_t max_color_attachments;
++   uint32_t max_viewports;
++   uint32_t max_vertex_input_bindings;
++   uint32_t max_vertex_input_attributes;
++   uint32_t max_vertex_input_binding_stride;
++   uint32_t max_vertex_input_attribute_offset;
++   uint32_t max_framebuffer_layers;
++};
++
++void
++vkr_validate_limits_init(struct vkr_validate_limits *limits,
++                         const VkPhysicalDeviceLimits *device_limits);
++
++/* Ends the context, after saying once which command and which rule did it.
++ * `command` and `rule` are fixed strings: nothing the guest sent is logged.
++ * Always returns false, so that a caller can return it as its verdict.
++ */
++bool
++vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule);
++
++/* True when `ok` holds; otherwise refuses the command.  The refusal is out of
++ * line and cold, so that the valid path is the compare and a branch. */
++#define VKR_VALIDATE(ctx, ok, command, rule)                                             \
++   (likely(ok) || vkr_validate_refuse((ctx), (command), (rule)))
++
++#endif /* VKR_VALIDATE_H */

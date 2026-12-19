@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:05:15 +0900
+Subject: [PATCH] venus: refuse a descriptor set layout that names too few
+ flags or lists
+
+vkCreateDescriptorSetLayout and vkGetDescriptorSetLayoutSupport refuse,
+before the driver reads the create info:
+
+- binding flags of a count other than the layout's bindingCount
+  (VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-bindingCount-03002);
+- a mutable binding that has no list of types at its own index
+  (VUID-VkDescriptorSetLayoutCreateInfo-pBindings-07303), a list that
+  holds no type (VUID-VkMutableDescriptorTypeListEXT-descriptorTypeCount-
+  04597) or that holds the mutable type itself (-pDescriptorTypes-04600).
+
+The arrays these rules index are also refused when they are missing.
+The check runs when a layout is made, never when a set is bound or
+updated.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_descriptor_set.c | 10 +++++-
+ src/venus/vkr_validate.c       | 56 ++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h       |  6 ++++
+ 3 files changed, 71 insertions(+), 1 deletion(-)
+
+diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
+index 7574261e8749f57b64bee89af1cfb94c0ea6376d..4d4a6f7627aac5381a595b685ce31a593bd77cfe 100644
+--- a/src/venus/vkr_descriptor_set.c
++++ b/src/venus/vkr_descriptor_set.c
+@@ -9,12 +9,16 @@
+ 
+ static void
+ vkr_dispatch_vkGetDescriptorSetLayoutSupport(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkGetDescriptorSetLayoutSupport *args)
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (!vkr_validate_descriptor_set_layout_create_info(
++          dispatch->data, "vkGetDescriptorSetLayoutSupport", args->pCreateInfo))
++      return;
++
+    vn_replace_vkGetDescriptorSetLayoutSupport_args_handle(args);
+    vk->GetDescriptorSetLayoutSupport(args->device, args->pCreateInfo, args->pSupport);
+ }
+@@ -24,6 +28,10 @@ vkr_dispatch_vkCreateDescriptorSetLayout(
+    struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCreateDescriptorSetLayout *args)
+ {
++   if (!vkr_validate_descriptor_set_layout_create_info(
++          dispatch->data, "vkCreateDescriptorSetLayout", args->pCreateInfo))
++      return;
++
+    vkr_descriptor_set_layout_create_and_add(dispatch->data, args);
+ }
+ 
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 823b35b8cbe9fe5e8d64409c4cda146a2bdec03a..91c5a9d8b29dff7cb0cf9379457430ed7ed875ce 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -227,3 +227,59 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++bool
++vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
++                                               const char *command,
++                                               const VkDescriptorSetLayoutCreateInfo *info)
++{
++   if (!VKR_VALIDATE(ctx, info, command,
++                     "VUID-vkCreateDescriptorSetLayout-pCreateInfo-parameter") ||
++       !VKR_VALIDATE(ctx, !info->bindingCount || info->pBindings, command,
++                     "VUID-VkDescriptorSetLayoutCreateInfo-pBindings-parameter"))
++      return false;
++
++   const VkDescriptorSetLayoutBindingFlagsCreateInfo *flags = vkr_find_struct(
++      info->pNext, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
++   if (flags && flags->bindingCount &&
++       (!VKR_VALIDATE(
++           ctx, flags->bindingCount == info->bindingCount, command,
++           "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-bindingCount-03002") ||
++        !VKR_VALIDATE(ctx, flags->pBindingFlags, command,
++                      "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-"
++                      "pBindingFlags-parameter")))
++      return false;
++
++   const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = vkr_find_struct(
++      info->pNext, VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT);
++   for (uint32_t i = 0; i < info->bindingCount; i++) {
++      if (info->pBindings[i].descriptorType != VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
++         continue;
++
++      /* A mutable binding names the types it can hold in the list of its own
++       * index, and none of them is mutable. */
++      if (!VKR_VALIDATE(ctx,
++                        mutable_info &&
++                           mutable_info->mutableDescriptorTypeListCount > i &&
++                           mutable_info->pMutableDescriptorTypeLists,
++                        command, "VUID-VkDescriptorSetLayoutCreateInfo-pBindings-07303"))
++         return false;
++
++      const VkMutableDescriptorTypeListEXT *list =
++         &mutable_info->pMutableDescriptorTypeLists[i];
++      if (!VKR_VALIDATE(
++             ctx, list->descriptorTypeCount != 0, command,
++             "VUID-VkMutableDescriptorTypeListEXT-descriptorTypeCount-04597") ||
++          !VKR_VALIDATE(ctx, list->pDescriptorTypes, command,
++                        "VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04598"))
++         return false;
++      for (uint32_t t = 0; t < list->descriptorTypeCount; t++) {
++         if (!VKR_VALIDATE(
++                ctx, list->pDescriptorTypes[t] != VK_DESCRIPTOR_TYPE_MUTABLE_EXT, command,
++                "VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04600"))
++            return false;
++      }
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index e8f58e582046e8a19cbe4cd41f1ef1d08a8f8571..55c4c9b2031a98563456f75bd77270a889aa5881 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -101,4 +101,10 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+                                          const struct vkr_validate_limits *limits,
+                                          const VkPipelineLayoutCreateInfo *info);
+ 
++bool
++vkr_validate_descriptor_set_layout_create_info(
++   struct vkr_context *ctx,
++   const char *command,
++   const VkDescriptorSetLayoutCreateInfo *info);
++
+ #endif /* VKR_VALIDATE_H */

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:04:40 +0900
+Subject: [PATCH] venus: give the driver the push constant ranges that name a
+ stage
+
+VkPushConstantRange allows an empty stageFlags, and no stage reads such
+a range. The specification bounds the ranges that name a stage by the
+stages there are, but nothing bounds the ranges that name none, and the
+driver keeps a fixed number of ranges per layout.
+
+vkCreatePipelineLayout now hands the driver the ranges that name a
+stage and leaves the others out. This is not a refusal: the layout it
+makes is the layout the guest asked for, and no valid use of it can tell
+the difference. It is a separate commit so that it can be dropped
+without the checks of the commit before it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_pipeline.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 6262ecc43675d13781806dc05d2c4df03d594717..738e3574109dddfc5c2872a0f06e7c41c2a0dfcb 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -51,6 +51,24 @@ vkr_dispatch_vkDestroyShaderModule(struct vn_dispatch_context *dispatch,
+    vkr_shader_module_destroy_and_remove(dispatch->data, args);
+ }
+ 
++/* The specification allows a push constant range that names no stage, and
++ * no stage reads one, so a layout without it is the same layout.  The driver
++ * keeps as many ranges as there are stages, and nothing bounds how many
++ * ranges of no stage a guest may name, so the driver is given the ranges that
++ * name a stage.  The decoded array is the renderer's to change. */
++static void
++vkr_pipeline_layout_drop_empty_ranges(const VkPipelineLayoutCreateInfo *info)
++{
++   VkPushConstantRange *ranges = (VkPushConstantRange *)info->pPushConstantRanges;
++   uint32_t kept = 0;
++
++   for (uint32_t i = 0; i < info->pushConstantRangeCount; i++) {
++      if (ranges[i].stageFlags)
++         ranges[kept++] = ranges[i];
++   }
++   ((VkPipelineLayoutCreateInfo *)info)->pushConstantRangeCount = kept;
++}
++
+ static void
+ vkr_dispatch_vkCreatePipelineLayout(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCreatePipelineLayout *args)
+@@ -60,6 +78,7 @@ vkr_dispatch_vkCreatePipelineLayout(struct vn_dispatch_context *dispatch,
+    if (!vkr_validate_pipeline_layout_create_info(dispatch->data, &dev->limits,
+                                                  args->pCreateInfo))
+       return;
++   vkr_pipeline_layout_drop_empty_ranges(args->pCreateInfo);
+ 
+    vkr_pipeline_layout_create_and_add(dispatch->data, args);
+ }

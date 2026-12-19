@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:12:17 +0900
+Subject: [PATCH] venus: refuse a render pass that names what it does not have
+
+vkCreateRenderPass and vkCreateRenderPass2 refuse, before the driver
+reads the create info:
+
+- no subpass (VUID-VkRenderPassCreateInfo-subpassCount-arraylength,
+  VUID-VkRenderPassCreateInfo2-subpassCount-arraylength);
+- a subpass with more colour attachments than maxColorAttachments
+  (VUID-VkSubpassDescription-colorAttachmentCount-00845) or more input
+  attachments than maxPerStageDescriptorInputAttachments (-12293);
+- an input, colour, resolve, depth/stencil or preserve reference to an
+  attachment the render pass does not have (VUID-VkRenderPassCreateInfo-
+  attachment-00834, VUID-VkRenderPassCreateInfo2-attachment-03051,
+  VUID-VkSubpassDescription-attachment-00853);
+- a depth/stencil resolve reference without a depth/stencil attachment
+  (VUID-VkSubpassDescriptionDepthStencilResolve-
+  pDepthStencilResolveAttachment-03177);
+- a dependency that names a subpass the render pass does not have, or
+  that is view-local on the external subpass (VUID-VkRenderPassCreate
+  Info-pDependencies-06866, -06867, VUID-VkSubpassDependency-
+  dependencyFlags-02520, -02521 and the VkSubpassDependency2 ones);
+- multiview counts that differ from the subpasses and dependencies, and
+  input attachment aspects that name a subpass or an input the render
+  pass does not have (VUID-VkRenderPassCreateInfo-pNext-01926, -01927,
+  -01928, -01929).
+
+The external subpass is accepted on either end of a dependency, as
+VUID-VkSubpassDependency2-srcSubpass-03085 allows; the text of
+VUID-VkRenderPassCreateInfo2-srcSubpass-02526 leaves it out.
+
+The check runs when a render pass is made.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_render_pass.c |   9 ++
+ src/venus/vkr_validate.c    | 270 ++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h    |  12 ++
+ 3 files changed, 291 insertions(+)
+
+diff --git a/src/venus/vkr_render_pass.c b/src/venus/vkr_render_pass.c
+index d40ea2829396dfb8ef63e692f065868a22bd0ba9..4b57c3ddd157f3cea460a29f54c040ba6fdc8884 100644
+--- a/src/venus/vkr_render_pass.c
++++ b/src/venus/vkr_render_pass.c
+@@ -13,6 +13,12 @@ static void
+ vkr_dispatch_vkCreateRenderPass(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkCreateRenderPass *args)
+ {
++   const struct vkr_device *dev = vkr_device_from_handle(args->device);
++
++   if (!vkr_validate_render_pass_create_info(dispatch->data, &dev->limits,
++                                             args->pCreateInfo))
++      return;
++
+    struct vkr_render_pass *pass = vkr_render_pass_create_and_add(dispatch->data, args);
+    if (pass)
+       pass->attachment_count = args->pCreateInfo->attachmentCount;
+@@ -26,6 +32,9 @@ vkr_dispatch_vkCreateRenderPass2(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (!vkr_validate_render_pass_create_info2(ctx, &dev->limits, args->pCreateInfo))
++      return;
++
+    struct vkr_render_pass *pass = vkr_context_alloc_object(
+       ctx, sizeof(*pass), VK_OBJECT_TYPE_RENDER_PASS, args->pRenderPass);
+    if (!pass) {
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 8698d44dad7d93282cee060ef46d13761fcaf20c..2ab2d99c86970e8c7a36adef8c79377a2a8b39b4 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -451,3 +451,273 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++/* An attachment reference names an attachment description of the render
++ * pass, or none at all. */
++static inline bool
++vkr_validate_attachment_ref(uint32_t attachment, uint32_t attachment_count)
++{
++   return attachment == VK_ATTACHMENT_UNUSED || attachment < attachment_count;
++}
++
++/* The specification lets a dependency name the external subpass on either
++ * end, as VkSubpassDependency2-srcSubpass-03085 says; the text of
++ * VkRenderPassCreateInfo2-srcSubpass-02526 leaves that out, and the
++ * renderer follows VkRenderPassCreateInfo-pDependencies-06866. */
++static inline bool
++vkr_validate_dependency_subpass(uint32_t subpass, uint32_t subpass_count)
++{
++   return subpass == VK_SUBPASS_EXTERNAL || subpass < subpass_count;
++}
++
++bool
++vkr_validate_render_pass_create_info(struct vkr_context *ctx,
++                                     const struct vkr_validate_limits *limits,
++                                     const VkRenderPassCreateInfo *info)
++{
++   static const char command[] = "vkCreateRenderPass";
++   const uint32_t attachments = info->attachmentCount;
++
++   if (!VKR_VALIDATE(ctx, info->subpassCount > 0, command,
++                     "VUID-VkRenderPassCreateInfo-subpassCount-arraylength") ||
++       !VKR_VALIDATE(ctx, !attachments || info->pAttachments, command,
++                     "VUID-VkRenderPassCreateInfo-pAttachments-parameter") ||
++       !VKR_VALIDATE(ctx, info->pSubpasses, command,
++                     "VUID-VkRenderPassCreateInfo-pSubpasses-parameter") ||
++       !VKR_VALIDATE(ctx, !info->dependencyCount || info->pDependencies, command,
++                     "VUID-VkRenderPassCreateInfo-pDependencies-parameter"))
++      return false;
++
++   for (uint32_t s = 0; s < info->subpassCount; s++) {
++      const VkSubpassDescription *desc = &info->pSubpasses[s];
++
++      if (!VKR_VALIDATE(ctx,
++                        desc->inputAttachmentCount <=
++                           limits->max_per_stage_descriptor_input_attachments,
++                        command,
++                        "VUID-VkSubpassDescription-inputAttachmentCount-12293") ||
++          !VKR_VALIDATE(ctx, desc->colorAttachmentCount <= limits->max_color_attachments,
++                        command,
++                        "VUID-VkSubpassDescription-colorAttachmentCount-00845") ||
++          !VKR_VALIDATE(ctx, !desc->inputAttachmentCount || desc->pInputAttachments,
++                        command,
++                        "VUID-VkSubpassDescription-pInputAttachments-parameter") ||
++          !VKR_VALIDATE(ctx, !desc->colorAttachmentCount || desc->pColorAttachments,
++                        command,
++                        "VUID-VkSubpassDescription-pColorAttachments-parameter") ||
++          !VKR_VALIDATE(ctx, !desc->preserveAttachmentCount || desc->pPreserveAttachments,
++                        command,
++                        "VUID-VkSubpassDescription-pPreserveAttachments-parameter"))
++         return false;
++
++      for (uint32_t a = 0; a < desc->inputAttachmentCount; a++) {
++         if (!VKR_VALIDATE(ctx,
++                           vkr_validate_attachment_ref(
++                              desc->pInputAttachments[a].attachment, attachments),
++                           command, "VUID-VkRenderPassCreateInfo-attachment-00834"))
++            return false;
++      }
++      for (uint32_t a = 0; a < desc->colorAttachmentCount; a++) {
++         if (!VKR_VALIDATE(ctx,
++                           vkr_validate_attachment_ref(
++                              desc->pColorAttachments[a].attachment, attachments),
++                           command, "VUID-VkRenderPassCreateInfo-attachment-00834") ||
++             !VKR_VALIDATE(ctx,
++                           !desc->pResolveAttachments ||
++                              vkr_validate_attachment_ref(
++                                 desc->pResolveAttachments[a].attachment, attachments),
++                           command, "VUID-VkRenderPassCreateInfo-attachment-00834"))
++            return false;
++      }
++      if (!VKR_VALIDATE(ctx,
++                        !desc->pDepthStencilAttachment ||
++                           vkr_validate_attachment_ref(
++                              desc->pDepthStencilAttachment->attachment, attachments),
++                        command, "VUID-VkRenderPassCreateInfo-attachment-00834"))
++         return false;
++      for (uint32_t a = 0; a < desc->preserveAttachmentCount; a++) {
++         if (!VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] < attachments, command,
++                           "VUID-VkSubpassDescription-attachment-00853"))
++            return false;
++      }
++   }
++
++   for (uint32_t d = 0; d < info->dependencyCount; d++) {
++      const VkSubpassDependency *dep = &info->pDependencies[d];
++
++      if (!VKR_VALIDATE(
++             ctx, vkr_validate_dependency_subpass(dep->srcSubpass, info->subpassCount),
++             command, "VUID-VkRenderPassCreateInfo-pDependencies-06866") ||
++          !VKR_VALIDATE(
++             ctx, vkr_validate_dependency_subpass(dep->dstSubpass, info->subpassCount),
++             command, "VUID-VkRenderPassCreateInfo-pDependencies-06867") ||
++          !VKR_VALIDATE(ctx,
++                        !(dep->dependencyFlags & VK_DEPENDENCY_VIEW_LOCAL_BIT) ||
++                           dep->srcSubpass != VK_SUBPASS_EXTERNAL,
++                        command, "VUID-VkSubpassDependency-dependencyFlags-02520") ||
++          !VKR_VALIDATE(ctx,
++                        !(dep->dependencyFlags & VK_DEPENDENCY_VIEW_LOCAL_BIT) ||
++                           dep->dstSubpass != VK_SUBPASS_EXTERNAL,
++                        command, "VUID-VkSubpassDependency-dependencyFlags-02521"))
++         return false;
++   }
++
++   /* The chain's own arrays are indexed by the subpass and the dependency. */
++   const VkRenderPassMultiviewCreateInfo *multiview =
++      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO);
++   if (multiview &&
++       (!VKR_VALIDATE(
++           ctx, !multiview->subpassCount || multiview->subpassCount == info->subpassCount,
++           command, "VUID-VkRenderPassCreateInfo-pNext-01928") ||
++        !VKR_VALIDATE(ctx,
++                      !multiview->dependencyCount ||
++                         multiview->dependencyCount == info->dependencyCount,
++                      command, "VUID-VkRenderPassCreateInfo-pNext-01929") ||
++        !VKR_VALIDATE(ctx, !multiview->subpassCount || multiview->pViewMasks, command,
++                      "VUID-VkRenderPassMultiviewCreateInfo-pViewMasks-parameter") ||
++        !VKR_VALIDATE(ctx, !multiview->dependencyCount || multiview->pViewOffsets,
++                      command,
++                      "VUID-VkRenderPassMultiviewCreateInfo-pViewOffsets-parameter") ||
++        !VKR_VALIDATE(
++           ctx, !multiview->correlationMaskCount || multiview->pCorrelationMasks, command,
++           "VUID-VkRenderPassMultiviewCreateInfo-pCorrelationMasks-parameter")))
++      return false;
++
++   const VkRenderPassInputAttachmentAspectCreateInfo *aspects = vkr_find_struct(
++      info->pNext, VK_STRUCTURE_TYPE_RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO);
++   if (aspects) {
++      if (!VKR_VALIDATE(ctx, !aspects->aspectReferenceCount || aspects->pAspectReferences,
++                        command,
++                        "VUID-VkRenderPassInputAttachmentAspectCreateInfo-"
++                        "pAspectReferences-parameter"))
++         return false;
++      for (uint32_t a = 0; a < aspects->aspectReferenceCount; a++) {
++         const VkInputAttachmentAspectReference *ref = &aspects->pAspectReferences[a];
++         if (!VKR_VALIDATE(ctx, ref->subpass < info->subpassCount, command,
++                           "VUID-VkRenderPassCreateInfo-pNext-01926") ||
++             !VKR_VALIDATE(ctx,
++                           ref->inputAttachmentIndex <
++                              info->pSubpasses[ref->subpass].inputAttachmentCount,
++                           command, "VUID-VkRenderPassCreateInfo-pNext-01927"))
++            return false;
++      }
++   }
++
++   return true;
++}
++
++bool
++vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
++                                      const struct vkr_validate_limits *limits,
++                                      const VkRenderPassCreateInfo2 *info)
++{
++   static const char command[] = "vkCreateRenderPass2";
++   const uint32_t attachments = info->attachmentCount;
++
++   if (!VKR_VALIDATE(ctx, info->subpassCount > 0, command,
++                     "VUID-VkRenderPassCreateInfo2-subpassCount-arraylength") ||
++       !VKR_VALIDATE(ctx, !attachments || info->pAttachments, command,
++                     "VUID-VkRenderPassCreateInfo2-pAttachments-parameter") ||
++       !VKR_VALIDATE(ctx, info->pSubpasses, command,
++                     "VUID-VkRenderPassCreateInfo2-pSubpasses-parameter") ||
++       !VKR_VALIDATE(ctx, !info->dependencyCount || info->pDependencies, command,
++                     "VUID-VkRenderPassCreateInfo2-pDependencies-parameter") ||
++       !VKR_VALIDATE(ctx, !info->correlatedViewMaskCount || info->pCorrelatedViewMasks,
++                     command,
++                     "VUID-VkRenderPassCreateInfo2-pCorrelatedViewMasks-parameter"))
++      return false;
++
++   for (uint32_t s = 0; s < info->subpassCount; s++) {
++      const VkSubpassDescription2 *desc = &info->pSubpasses[s];
++
++      if (!VKR_VALIDATE(ctx,
++                        desc->inputAttachmentCount <=
++                           limits->max_per_stage_descriptor_input_attachments,
++                        command,
++                        "VUID-VkSubpassDescription2-inputAttachmentCount-12293") ||
++          !VKR_VALIDATE(ctx, desc->colorAttachmentCount <= limits->max_color_attachments,
++                        command,
++                        "VUID-VkSubpassDescription2-colorAttachmentCount-00845") ||
++          !VKR_VALIDATE(ctx, !desc->inputAttachmentCount || desc->pInputAttachments,
++                        command,
++                        "VUID-VkSubpassDescription2-pInputAttachments-parameter") ||
++          !VKR_VALIDATE(ctx, !desc->colorAttachmentCount || desc->pColorAttachments,
++                        command,
++                        "VUID-VkSubpassDescription2-pColorAttachments-parameter") ||
++          !VKR_VALIDATE(ctx, !desc->preserveAttachmentCount || desc->pPreserveAttachments,
++                        command,
++                        "VUID-VkSubpassDescription2-pPreserveAttachments-parameter"))
++         return false;
++
++      for (uint32_t a = 0; a < desc->inputAttachmentCount; a++) {
++         if (!VKR_VALIDATE(ctx,
++                           vkr_validate_attachment_ref(
++                              desc->pInputAttachments[a].attachment, attachments),
++                           command, "VUID-VkRenderPassCreateInfo2-attachment-03051"))
++            return false;
++      }
++      for (uint32_t a = 0; a < desc->colorAttachmentCount; a++) {
++         if (!VKR_VALIDATE(ctx,
++                           vkr_validate_attachment_ref(
++                              desc->pColorAttachments[a].attachment, attachments),
++                           command, "VUID-VkRenderPassCreateInfo2-attachment-03051") ||
++             !VKR_VALIDATE(ctx,
++                           !desc->pResolveAttachments ||
++                              vkr_validate_attachment_ref(
++                                 desc->pResolveAttachments[a].attachment, attachments),
++                           command, "VUID-VkRenderPassCreateInfo2-attachment-03051"))
++            return false;
++      }
++      if (!VKR_VALIDATE(ctx,
++                        !desc->pDepthStencilAttachment ||
++                           vkr_validate_attachment_ref(
++                              desc->pDepthStencilAttachment->attachment, attachments),
++                        command, "VUID-VkRenderPassCreateInfo2-attachment-03051"))
++         return false;
++      for (uint32_t a = 0; a < desc->preserveAttachmentCount; a++) {
++         if (!VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] < attachments, command,
++                           "VUID-VkSubpassDescription2-attachment-03073"))
++            return false;
++      }
++
++      const VkSubpassDescriptionDepthStencilResolve *resolve = vkr_find_struct(
++         desc->pNext, VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
++      if (resolve && resolve->pDepthStencilResolveAttachment &&
++          resolve->pDepthStencilResolveAttachment->attachment != VK_ATTACHMENT_UNUSED &&
++          (!VKR_VALIDATE(
++              ctx,
++              vkr_validate_attachment_ref(
++                 resolve->pDepthStencilResolveAttachment->attachment, attachments),
++              command, "VUID-VkRenderPassCreateInfo2-pSubpasses-06473") ||
++           !VKR_VALIDATE(
++              ctx,
++              desc->pDepthStencilAttachment &&
++                 desc->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED,
++              command,
++              "VUID-VkSubpassDescriptionDepthStencilResolve-"
++              "pDepthStencilResolveAttachment-03177")))
++         return false;
++   }
++
++   for (uint32_t d = 0; d < info->dependencyCount; d++) {
++      const VkSubpassDependency2 *dep = &info->pDependencies[d];
++
++      if (!VKR_VALIDATE(
++             ctx, vkr_validate_dependency_subpass(dep->srcSubpass, info->subpassCount),
++             command, "VUID-VkRenderPassCreateInfo2-srcSubpass-02526") ||
++          !VKR_VALIDATE(
++             ctx, vkr_validate_dependency_subpass(dep->dstSubpass, info->subpassCount),
++             command, "VUID-VkRenderPassCreateInfo2-dstSubpass-02527") ||
++          !VKR_VALIDATE(ctx,
++                        !(dep->dependencyFlags & VK_DEPENDENCY_VIEW_LOCAL_BIT) ||
++                           dep->srcSubpass != VK_SUBPASS_EXTERNAL,
++                        command, "VUID-VkSubpassDependency2-dependencyFlags-03090") ||
++          !VKR_VALIDATE(ctx,
++                        !(dep->dependencyFlags & VK_DEPENDENCY_VIEW_LOCAL_BIT) ||
++                           dep->dstSubpass != VK_SUBPASS_EXTERNAL,
++                        command, "VUID-VkSubpassDependency2-dependencyFlags-03091"))
++         return false;
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index ce3e5596a9fe19aa2d395fde25b7ae8d3fd0b524..f64a580b328167d21c1aed63dc6b7c8dc1f93bd6 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -123,4 +123,16 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+                                             uint32_t stage_count,
+                                             const VkPipelineShaderStageCreateInfo *stages);
+ 
++/* The attachments a render pass names, by the index of the attachment
++ * description they point to. */
++bool
++vkr_validate_render_pass_create_info(struct vkr_context *ctx,
++                                     const struct vkr_validate_limits *limits,
++                                     const VkRenderPassCreateInfo *info);
++
++bool
++vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
++                                      const struct vkr_validate_limits *limits,
++                                      const VkRenderPassCreateInfo2 *info);
++
+ #endif /* VKR_VALIDATE_H */

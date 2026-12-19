@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:06:37 +0900
+Subject: [PATCH] venus: refuse a graphics pipeline whose state exceeds the
+ device limits
+
+vkCreateGraphicsPipelines refuses, before the driver reads the create
+info:
+
+- vertex input state with more bindings or attributes than
+  maxVertexInputBindings and maxVertexInputAttributes, a binding or
+  attribute that names a binding, location, stride or offset beyond
+  those limits, or a divisor of a binding beyond them
+  (VUID-VkPipelineVertexInputStateCreateInfo-vertexBindingDescriptionCount-
+  00613, -vertexAttributeDescriptionCount-00614,
+  VUID-VkVertexInputBindingDescription-binding-00618, -stride-00619,
+  VUID-VkVertexInputAttributeDescription-location-00620, -binding-00621,
+  -offset-00622, VUID-VkVertexInputBindingDivisorDescription-binding-
+  01869);
+- more viewports or scissors than maxViewports
+  (VUID-VkPipelineViewportStateCreateInfo-viewportCount-01218,
+  -scissorCount-01219);
+- a blend state, a colour write state or a rendering state with more
+  attachments than maxColorAttachments (VUID-VkGraphicsPipelineCreateInfo-
+  renderPass-07609, VUID-VkPipelineColorWriteCreateInfoEXT-
+  attachmentCount-06655, VUID-VkPipelineRenderingCreateInfo-
+  colorAttachmentCount-09533);
+- attachment locations and input attachment indices the commands of the
+  same names refuse.
+
+The guest's driver leaves out the state the specification says a
+pipeline ignores, so a state that arrives counts. The check runs when a
+pipeline is made.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_pipeline.c |   2 +
+ src/venus/vkr_validate.c | 138 +++++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h |   8 +++
+ 3 files changed, 148 insertions(+)
+
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 738e3574109dddfc5c2872a0f06e7c41c2a0dfcb..b7a7af1ba974fddca93da406b11d6e81b8deb5fb 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -256,6 +256,8 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+          vkr_context_set_fatal(ctx);
+          return;
+       }
++      if (!vkr_validate_graphics_pipeline_create_info(ctx, &dev->limits, info))
++         return;
+    }
+ 
+    if (!vkr_graphics_pipeline_create_array(ctx, args, &arr))
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 91c5a9d8b29dff7cb0cf9379457430ed7ed875ce..080e26269153fe6392bb929ce355efb258b4a4d5 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -283,3 +283,141 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++static bool
++vkr_validate_vertex_input_state(struct vkr_context *ctx,
++                                const struct vkr_validate_limits *limits,
++                                const char *command,
++                                const VkPipelineVertexInputStateCreateInfo *state)
++{
++   if (!VKR_VALIDATE(
++          ctx, state->vertexBindingDescriptionCount <= limits->max_vertex_input_bindings,
++          command,
++          "VUID-VkPipelineVertexInputStateCreateInfo-vertexBindingDescriptionCount-"
++          "00613") ||
++       !VKR_VALIDATE(
++          ctx,
++          state->vertexAttributeDescriptionCount <= limits->max_vertex_input_attributes,
++          command,
++          "VUID-VkPipelineVertexInputStateCreateInfo-"
++          "vertexAttributeDescriptionCount-00614") ||
++       !VKR_VALIDATE(
++          ctx, !state->vertexBindingDescriptionCount || state->pVertexBindingDescriptions,
++          command,
++          "VUID-VkPipelineVertexInputStateCreateInfo-"
++          "pVertexBindingDescriptions-parameter") ||
++       !VKR_VALIDATE(
++          ctx,
++          !state->vertexAttributeDescriptionCount || state->pVertexAttributeDescriptions,
++          command,
++          "VUID-VkPipelineVertexInputStateCreateInfo-"
++          "pVertexAttributeDescriptions-parameter"))
++      return false;
++
++   for (uint32_t i = 0; i < state->vertexBindingDescriptionCount; i++) {
++      const VkVertexInputBindingDescription *binding =
++         &state->pVertexBindingDescriptions[i];
++      if (!VKR_VALIDATE(ctx, binding->binding < limits->max_vertex_input_bindings,
++                        command, "VUID-VkVertexInputBindingDescription-binding-00618") ||
++          !VKR_VALIDATE(ctx, binding->stride <= limits->max_vertex_input_binding_stride,
++                        command, "VUID-VkVertexInputBindingDescription-stride-00619"))
++         return false;
++   }
++
++   for (uint32_t i = 0; i < state->vertexAttributeDescriptionCount; i++) {
++      const VkVertexInputAttributeDescription *attribute =
++         &state->pVertexAttributeDescriptions[i];
++      if (!VKR_VALIDATE(ctx, attribute->location < limits->max_vertex_input_attributes,
++                        command,
++                        "VUID-VkVertexInputAttributeDescription-location-00620") ||
++          !VKR_VALIDATE(ctx, attribute->binding < limits->max_vertex_input_bindings,
++                        command,
++                        "VUID-VkVertexInputAttributeDescription-binding-00621") ||
++          !VKR_VALIDATE(ctx,
++                        attribute->offset <= limits->max_vertex_input_attribute_offset,
++                        command, "VUID-VkVertexInputAttributeDescription-offset-00622"))
++         return false;
++   }
++
++   const VkPipelineVertexInputDivisorStateCreateInfo *divisors = vkr_find_struct(
++      state->pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO);
++   if (divisors) {
++      if (!VKR_VALIDATE(
++             ctx,
++             !divisors->vertexBindingDivisorCount || divisors->pVertexBindingDivisors,
++             command,
++             "VUID-VkPipelineVertexInputDivisorStateCreateInfo-"
++             "pVertexBindingDivisors-parameter"))
++         return false;
++      for (uint32_t i = 0; i < divisors->vertexBindingDivisorCount; i++) {
++         if (!VKR_VALIDATE(ctx,
++                           divisors->pVertexBindingDivisors[i].binding <
++                              limits->max_vertex_input_bindings,
++                           command,
++                           "VUID-VkVertexInputBindingDivisorDescription-binding-01869"))
++            return false;
++      }
++   }
++
++   return true;
++}
++
++bool
++vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
++                                           const struct vkr_validate_limits *limits,
++                                           const VkGraphicsPipelineCreateInfo *info)
++{
++   static const char command[] = "vkCreateGraphicsPipelines";
++
++   if (info->pVertexInputState &&
++       !vkr_validate_vertex_input_state(ctx, limits, command, info->pVertexInputState))
++      return false;
++
++   if (info->pViewportState &&
++       (!VKR_VALIDATE(ctx, info->pViewportState->viewportCount <= limits->max_viewports,
++                      command,
++                      "VUID-VkPipelineViewportStateCreateInfo-viewportCount-01218") ||
++        !VKR_VALIDATE(ctx, info->pViewportState->scissorCount <= limits->max_viewports,
++                      command,
++                      "VUID-VkPipelineViewportStateCreateInfo-scissorCount-01219")))
++      return false;
++
++   /* The blend state has an attachment for each colour attachment of the
++    * subpass or of the rendering. */
++   if (info->pColorBlendState &&
++       !VKR_VALIDATE(
++          ctx, info->pColorBlendState->attachmentCount <= limits->max_color_attachments,
++          command, "VUID-VkGraphicsPipelineCreateInfo-renderPass-07609"))
++      return false;
++
++   const VkPipelineColorWriteCreateInfoEXT *color_write =
++      vkr_find_struct(info->pColorBlendState ? info->pColorBlendState->pNext : NULL,
++                      VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT);
++   if (color_write &&
++       !VKR_VALIDATE(ctx, color_write->attachmentCount <= limits->max_color_attachments,
++                     command,
++                     "VUID-VkPipelineColorWriteCreateInfoEXT-attachmentCount-06655"))
++      return false;
++
++   const VkPipelineRenderingCreateInfo *rendering =
++      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
++   if (rendering &&
++       !VKR_VALIDATE(
++          ctx, rendering->colorAttachmentCount <= limits->max_color_attachments, command,
++          "VUID-VkPipelineRenderingCreateInfo-colorAttachmentCount-09533"))
++      return false;
++
++   const VkRenderingAttachmentLocationInfo *locations =
++      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO);
++   if (locations &&
++       !vkr_validate_rendering_attachment_locations(ctx, limits, command, locations))
++      return false;
++
++   const VkRenderingInputAttachmentIndexInfo *indices = vkr_find_struct(
++      info->pNext, VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO);
++   if (indices &&
++       !vkr_validate_rendering_input_attachment_indices(ctx, limits, command, indices))
++      return false;
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index 55c4c9b2031a98563456f75bd77270a889aa5881..b2515824803bf7e5bd27d5a9ebcba83a22611e58 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -107,4 +107,12 @@ vkr_validate_descriptor_set_layout_create_info(
+    const char *command,
+    const VkDescriptorSetLayoutCreateInfo *info);
+ 
++/* The state a graphics pipeline names.  The guest's driver leaves out the
++ * state the specification says a pipeline ignores, so a state that arrives is
++ * a state that counts. */
++bool
++vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
++                                           const struct vkr_validate_limits *limits,
++                                           const VkGraphicsPipelineCreateInfo *info);
++
+ #endif /* VKR_VALIDATE_H */
