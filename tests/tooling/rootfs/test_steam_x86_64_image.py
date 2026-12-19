@@ -49,7 +49,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / PRODUCER))
 sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(ROOT / "tests/tooling/kernarium"))
 import arch_repo  # noqa: E402
+import automation_shards  # noqa: E402
 import kernarium_markers  # noqa: E402
 import kernarium_system  # noqa: E402
 import patch_series  # noqa: E402
@@ -72,6 +74,7 @@ inputs = load_tool("steam_x86_inputs_tool", f"{PRODUCER}/prepare-inputs.py")
 boot = load_tool("steam_x86_boot", f"{PRODUCER}/boot.py")
 record = load_tool("steam_x86_provenance", f"{PRODUCER}/provenance.py")
 licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
+omitted = load_tool("steam_x86_omitted", f"{PRODUCER}/omitted.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
 real_big_picture_visible = session_launcher.big_picture_visible
@@ -306,6 +309,73 @@ SLEEP_SETTINGS = BUILT["etc/systemd/sleep.conf.d/10-deckarium.conf"][1]
 LOGIND_SETTINGS = BUILT["etc/systemd/logind.conf.d/10-deckarium.conf"][1]
 
 
+def tree_entry(path: Path) -> tuple | None:
+    """What a tree holds at `path`: the kind, the permission bits, and the bytes or the link target."""
+    if not os.path.lexists(path):
+        return None
+    status = path.lstat()
+    if stat.S_ISLNK(status.st_mode):
+        return ("link", os.readlink(path))
+    if stat.S_ISDIR(status.st_mode):
+        return ("dir", stat.S_IMODE(status.st_mode))
+    if stat.S_ISREG(status.st_mode):
+        return ("file", stat.S_IMODE(status.st_mode), path.read_bytes())
+    return ("other", status.st_mode)
+
+
+def tree_snapshot(root: Path) -> dict[str, tuple]:
+    """Every entry under `root`, by relative path."""
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    return {
+        path.relative_to(root).as_posix(): tree_entry(path)
+        for directory, names, files in os.walk(root, onerror=refuse)
+        for path in (Path(directory, name) for name in (*names, *files))
+    }
+
+
+def restore_tree(root: Path, snapshot: dict[str, tuple]) -> None:
+    """Put the tree under `root` back to `snapshot`, entry by entry, and check that it is.
+
+    Whatever a test added, removed, replaced or changed in the tree is undone, and what is still not
+    as it was fails the test that ran last, so that no test sees what another left behind.
+    """
+    current = tree_snapshot(root)
+    for relative in sorted(current, key=len, reverse=True):
+        if relative in snapshot and snapshot[relative][0] == current[relative][0]:
+            continue
+        path = root / relative
+        if current[relative][0] == "dir":
+            path.rmdir()
+        else:
+            path.unlink()
+    for relative in sorted(snapshot, key=len):
+        wanted = snapshot[relative]
+        path = root / relative
+        if tree_entry(path) == wanted:
+            continue
+        if wanted[0] == "dir":
+            path.mkdir(exist_ok=True)
+            path.chmod(wanted[1])
+        elif wanted[0] == "link":
+            if path.is_symlink():
+                path.unlink()
+            path.symlink_to(wanted[1])
+        else:
+            path.write_bytes(wanted[2])
+            path.chmod(wanted[1])
+    after = tree_snapshot(root)
+    if after != snapshot:
+        differing = sorted(
+            relative
+            for relative in snapshot.keys() | after.keys()
+            if snapshot.get(relative) != after.get(relative)
+        )
+        raise AssertionError(f"the shared tree was not restored: {differing[:5]}")
+
+
 def build_image(root: Path) -> None:
     """A system tree that satisfies every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
@@ -487,10 +557,25 @@ def fake_modes(case: unittest.TestCase) -> dict[str, int]:
 
 
 class ImageAudit(unittest.TestCase):
+    """The audit of a system tree.
+
+    The tree is built once for the class, and each test gets it back as it was (`restore_tree`):
+    making and removing the hundreds of entries of a tree for each of the tests is most of what
+    they cost when the shards of this module run side by side.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.shared = Path(scratch.name) / "root"
+        build_image(cls.shared)
+        cls.snapshot = tree_snapshot(cls.shared)
+
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.root = self.directory / "root"
-        build_image(self.root)
+        self.root = self.shared
+        self.addCleanup(restore_tree, self.shared, self.snapshot)
         self.owners = fake_owners(self)
         self.modes = fake_modes(self)
 
@@ -814,42 +899,52 @@ class ImageAudit(unittest.TestCase):
 
     # ---- the overlay, ELF class, privilege and ownership, and the accounting of programs
 
-    def test_every_overlay_file_must_be_in_the_image_unchanged(self) -> None:
-        for path in sorted(OVERLAY.rglob("*")):
-            if path.is_dir():
-                continue
-            relative = path.relative_to(OVERLAY).as_posix()
-            installed = self.root / relative
-            original = installed.read_bytes()
-            mode = installed.stat().st_mode & 0o777
-            with self.subTest(relative=relative):
-                installed.write_bytes(original + b"#")
-                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
-                    self.audit()
-                installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
-                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
-                    self.audit()
-                installed.write_bytes(original)
-                installed.chmod(mode ^ 0o111)
-                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
-                    self.audit()
-                installed.chmod(mode)
-                self.owners[relative] = (1000, 1000)
-                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
-                    self.audit()
-                del self.owners[relative]
-                installed.unlink()
-                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
-                    self.audit()
-                installed.symlink_to(
-                    path
-                )  # a link to the tracked file reads the same but is not a regular file
-                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
-                    self.audit()
-                installed.unlink()
-                installed.write_bytes(original)
-                installed.chmod(mode)
+    def check_overlay_file(self, relative: str) -> None:
+        """One tracked overlay file, changed and removed in every way the audit must notice, then restored.
+
+        `test_every_overlay_file_must_be_in_the_image_unchanged_*` runs it for each file of the overlay, a
+        test for each, so that the shards of this module (see `main`) share the audits between them.
+        """
+        path = OVERLAY / relative
+        installed = self.root / relative
+        original = installed.read_bytes()
+        mode = installed.stat().st_mode & 0o777
+        installed.write_bytes(original + b"#")
+        with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+            self.audit()
+        installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
+        with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+            self.audit()
+        installed.write_bytes(original)
+        installed.chmod(mode ^ 0o111)
+        with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+            self.audit()
+        installed.chmod(mode)
+        self.owners[relative] = (1000, 1000)
+        with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+            self.audit()
+        del self.owners[relative]
+        installed.unlink()
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+        installed.symlink_to(
+            path
+        )  # a link to the tracked file reads the same but is not a regular file
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+        installed.unlink()
+        installed.write_bytes(original)
+        installed.chmod(mode)
         self.audit()
+
+    def test_every_overlay_file_has_a_test_of_its_own(self) -> None:
+        tracked = sorted(
+            path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()
+        )
+        self.assertTrue(tracked)
+        self.assertEqual(tracked, sorted(OVERLAY_FILE_TESTS.values()))
+        for name in OVERLAY_FILE_TESTS:
+            self.assertTrue(callable(getattr(type(self), name)), name)
 
     def test_the_pointer_rule_must_ignore_the_runtimes_device_not_just_name_it(self) -> None:
         rules = self.root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
@@ -910,26 +1005,40 @@ class ImageAudit(unittest.TestCase):
                 del self.modes[relative]
         self.audit()
 
+    def privileged_file_in_place(self, relative: str) -> None:
+        write(self.root / relative, "x")
+        (self.root / relative).chmod(0o755)
+        if relative in ("usr/bin/unix_chkpwd", "usr/lib/dbus-daemon-launch-helper"):
+            self.owners[relative] = (0, 5 if "unix" in relative else 81)
+
+    def check_privileged_file(self, relative: str) -> None:
+        """A setuid or setgid file of Arch's packages is accepted with its mode and with no other.
+
+        `test_the_setuid_and_setgid_file_..._mode_*` runs it for each file, a test for each.
+        """
+        mode = ARCH_PRIVILEGED[relative]
+        add_listed(self.root, *ARCH_PRIVILEGED)
+        for placed in ARCH_PRIVILEGED:
+            self.privileged_file_in_place(placed)
+        self.modes[relative] = mode
+        self.audit()
+        for other in sorted(
+            {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o1755 | stat.S_ISUID} - {mode}
+        ):
+            self.modes[relative] = other
+            with self.assertRaisesRegex(
+                RuntimeError, f"unexpected setuid or setgid file: {relative}"
+            ):
+                self.audit()
+
     def test_the_setuid_and_setgid_files_are_the_ones_arch_ships_with_their_modes(self) -> None:
         self.assertEqual(image.PRIVILEGED, ARCH_PRIVILEGED)
+        self.assertEqual(sorted(PRIVILEGED_FILE_TESTS.values()), sorted(ARCH_PRIVILEGED))
+        for name in PRIVILEGED_FILE_TESTS:
+            self.assertTrue(callable(getattr(type(self), name)), name)
         add_listed(self.root, *ARCH_PRIVILEGED)
-        for relative, mode in ARCH_PRIVILEGED.items():
-            with self.subTest(relative=relative):
-                write(self.root / relative, "x")
-                (self.root / relative).chmod(0o755)
-                if relative in ("usr/bin/unix_chkpwd", "usr/lib/dbus-daemon-launch-helper"):
-                    self.owners[relative] = (0, 5 if "unix" in relative else 81)
-                self.modes[relative] = mode
-                self.audit()
-                for other in sorted(
-                    {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o1755 | stat.S_ISUID} - {mode}
-                ):
-                    self.modes[relative] = other
-                    with self.assertRaisesRegex(
-                        RuntimeError, f"unexpected setuid or setgid file: {relative}"
-                    ):
-                        self.audit()
-                del self.modes[relative]
+        for relative in ARCH_PRIVILEGED:
+            self.privileged_file_in_place(relative)
         self.audit()
 
     def test_a_setuid_file_of_debians_packages_is_not_one_of_archs(self) -> None:
@@ -1496,6 +1605,120 @@ class ImageAudit(unittest.TestCase):
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
         with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
             self.audit()
+
+
+def add_file_tests(prefix: str, relatives: list[str], check: str) -> dict[str, str]:
+    """A test of `ImageAudit` for each of `relatives`, named after the file; the table of names to files."""
+    tests: dict[str, str] = {}
+    for relative in relatives:
+        name = f"{prefix}_{re.sub('[^a-z0-9]+', '_', relative.lower()).strip('_')}"
+        assert name not in tests and not hasattr(ImageAudit, name), name
+        tests[name] = relative
+
+        def test(self, relative: str = relative) -> None:
+            getattr(self, check)(relative)
+
+        test.__name__ = test.__qualname__ = name
+        setattr(ImageAudit, name, test)
+    return tests
+
+
+OVERLAY_FILE_TESTS = add_file_tests(
+    "test_every_overlay_file_must_be_in_the_image_unchanged",
+    sorted(
+        path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()
+    ),
+    "check_overlay_file",
+)
+PRIVILEGED_FILE_TESTS = add_file_tests(
+    "test_the_setuid_and_setgid_file_is_the_one_arch_ships_with_its_mode",
+    sorted(ARCH_PRIVILEGED),
+    "check_privileged_file",
+)
+HEAVY_FILE_TESTS = {**OVERLAY_FILE_TESTS, **PRIVILEGED_FILE_TESTS}
+
+
+class SharedTree(unittest.TestCase):
+    """`restore_tree` gives the tests of `ImageAudit` their tree back whatever the one before did to it."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "root"
+        write(self.root / "a", "one\n")
+        write(self.root / "b", "#!/bin/sh\n")
+        (self.root / "b").chmod(0o755)
+        (self.root / "link").symlink_to("a")
+        write(self.root / "d/x", "x")
+        write(self.root / "d/sub/y", "y")
+        (self.root / "empty").mkdir()
+        self.snapshot = tree_snapshot(self.root)
+
+    def changes(self) -> dict[str, types.FunctionType]:
+        def replace_with_directory(root: Path) -> None:
+            (root / "a").unlink()
+            write(root / "a/inner", "x")
+
+        def replace_directory_with_file(root: Path) -> None:
+            shutil.rmtree(root / "d")
+            write(root / "d", "x")
+
+        def retarget(root: Path) -> None:
+            (root / "link").unlink()
+            (root / "link").symlink_to("b")
+
+        def link_to_file(root: Path) -> None:
+            (root / "link").unlink()
+            write(root / "link", "x")
+
+        def file_to_link(root: Path) -> None:
+            (root / "b").unlink()
+            (root / "b").symlink_to("a")
+
+        return {
+            "the bytes of a file": lambda root: (root / "a").write_bytes(b"two"),
+            "the mode of a file": lambda root: (root / "b").chmod(0o644),
+            "a file removed": lambda root: (root / "a").unlink(),
+            "a file added": lambda root: write(root / "new", "x"),
+            "a file replaced by a directory": replace_with_directory,
+            "a directory replaced by a file": replace_directory_with_file,
+            "a directory removed": lambda root: shutil.rmtree(root / "d"),
+            "an empty directory removed": lambda root: (root / "empty").rmdir(),
+            "a directory added with a file": lambda root: write(root / "n/m/o", "x"),
+            "the mode of a directory": lambda root: (root / "d").chmod(0o700),
+            "a link retargeted": retarget,
+            "a link replaced by a file": link_to_file,
+            "a file replaced by a link": file_to_link,
+            "a file written through a link": lambda root: (root / "link").write_text("through"),
+        }
+
+    def test_every_kind_of_change_is_seen_and_undone(self) -> None:
+        for name, change in self.changes().items():
+            with self.subTest(name):
+                change(self.root)
+                self.assertNotEqual(tree_snapshot(self.root), self.snapshot, "the change is seen")
+                restore_tree(self.root, self.snapshot)
+                self.assertEqual(tree_snapshot(self.root), self.snapshot)
+                self.assertEqual((self.root / "a").read_text(), "one\n")
+                self.assertEqual((self.root / "b").stat().st_mode & 0o777, 0o755)
+
+    def test_the_changes_of_one_test_together_are_undone(self) -> None:
+        for name in (
+            "the bytes of a file",
+            "the mode of a file",
+            "a file added",
+            "a directory added with a file",
+            "the mode of a directory",
+            "a link retargeted",
+            "an empty directory removed",
+        ):
+            self.changes()[name](self.root)
+        restore_tree(self.root, self.snapshot)
+        self.assertEqual(tree_snapshot(self.root), self.snapshot)
+
+    def test_a_tree_that_is_not_as_it_was_after_the_restore_fails(self) -> None:
+        with mock.patch.object(Path, "write_bytes", lambda path, data: len(data)):
+            (self.root / "a").write_text("changed")
+            with self.assertRaisesRegex(AssertionError, "was not restored: .*'a'"):
+                restore_tree(self.root, self.snapshot)
 
 
 class SealedAudit(unittest.TestCase):
@@ -2210,6 +2433,16 @@ class Overlay(unittest.TestCase):
                         partial = None
         self.assertEqual(found, [b"DECKARIUM stage steam-starting"])
 
+    def test_a_crash_leaves_no_dump_and_is_not_piped_to_systemd_coredump(self) -> None:
+        """The file has the name of the one systemd-coredump ships, so /etc replaces it; the pattern is Debian's."""
+        settings = OVERLAY / "etc/sysctl.d/50-coredump.conf"
+        lines = [
+            line.strip()
+            for line in settings.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        self.assertEqual(lines, ["kernel.core_pattern=core"])
+
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
         self.assertIn('KERNEL=="uinput"', rules)
@@ -2707,6 +2940,9 @@ class SessionLauncher(unittest.TestCase):
         self.system_state = self.directory / "system"
         self.system_state.mkdir()
         self.enterContext(mock.patch.object(session_launcher, "SYSTEM_STATE", self.system_state))
+        # The kernel command line of the guest the test runs in is not this test's: none by default.
+        self.cmdline = self.directory / "cmdline"
+        self.enterContext(mock.patch.object(session_launcher, "CMDLINE", self.cmdline))
         self.enterContext(mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}))
         self.enterContext(mock.patch.object(Path, "home", return_value=self.directory))
         self.enterContext(mock.patch.object(session_launcher.subprocess, "Popen", self.popen))
@@ -3014,6 +3250,70 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"]])
         self.assertFalse(self.first_start_record.exists(), "nothing was completed")
+
+    def started_with(self, *words: str, record: bool) -> list[str]:
+        """The options of the one client a start launches, with the kernel command line `words`."""
+        if words:
+            write(self.cmdline, "quiet root=/dev/ubda " + " ".join(words) + " ro\n")
+        if record:
+            write(self.first_start_record, "done\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        (command,) = self.commands
+        self.assertEqual(command[0], session_launcher.STEAM_COMMAND)
+        return command[1:]
+
+    def test_a_kernel_word_starts_the_client_without_the_handhelds_options(self) -> None:
+        self.assertEqual(self.started_with("kernarium.deck=0", record=True), ["-gamepadui"])
+
+    def test_the_handhelds_options_stay_for_every_other_kernel_command_line(self) -> None:
+        for words in (
+            (),
+            ("kernarium.deck=1",),
+            ("kernarium.deck=off",),
+            ("kernarium.deck",),
+            ("deck=0",),
+        ):
+            with self.subTest(words=words):
+                self.commands.clear()
+                self.assertEqual(self.started_with(*words, record=True), self.DECK)
+                self.cmdline.unlink(missing_ok=True)
+
+    def test_kernel_words_force_the_first_start_pages_on_or_off_whatever_the_disk_says(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.started_with("kernarium.oobe=1", record=True), [*self.DECK, "-testoobe"]
+        )
+        self.commands.clear()
+        self.cmdline.unlink()
+        self.first_start_record.unlink()
+        self.assertEqual(self.started_with("kernarium.oobe=0", record=False), self.DECK)
+        self.assertFalse(self.first_start_record.exists(), "a switch writes no record")
+
+    def test_both_kernel_words_work_together_and_the_last_of_one_name_counts(self) -> None:
+        self.assertEqual(
+            self.started_with(
+                "kernarium.deck=1", "kernarium.deck=0", "kernarium.oobe=0", record=False
+            ),
+            ["-gamepadui"],
+        )
+
+    def test_a_kernel_word_with_another_value_is_no_switch(self) -> None:
+        words = ("kernarium.deck=0", "kernarium.deck=maybe", "kernarium.oobe=2")
+        self.assertEqual(self.started_with(*words, record=True), self.DECK)
+
+    def test_the_kernel_switches_read_the_last_word_and_survive_an_unreadable_command_line(
+        self,
+    ) -> None:
+        name = session_launcher.DECK_SWITCH
+        self.assertIsNone(session_launcher.kernel_switch(name), "no command line at all")
+        write(self.cmdline, f"{name}=1 x {name}=0\n")
+        self.assertIs(session_launcher.kernel_switch(name), False)
+        write(self.cmdline, f"{name}=0 {name}=1\n")
+        self.assertIs(session_launcher.kernel_switch(name), True)
+        self.cmdline.write_bytes(b"\xff\xfe " + name.encode() + b"=0\n")
+        self.assertIsNone(session_launcher.kernel_switch(name), "bytes that are no text")
 
     def test_the_pages_are_remembered_when_the_client_says_they_are_complete_and_not_shown_again(
         self,
@@ -6608,6 +6908,342 @@ class GraphicsSource(unittest.TestCase):
             )
 
 
+def write_needing(path: Path, *needed: str) -> None:
+    """An x86-64 ELF shared object whose dynamic section needs the given sonames, as `readelf -d` shows them."""
+    names, offsets = b"\0", []
+    for name in needed:
+        offsets.append(len(names))
+        names += name.encode() + b"\0"
+    program, dynamic_size = 64, 16 * (len(needed) + 2)
+    dynamic_at, base = program + 2 * 56, 0x400000
+    strtab_at = dynamic_at + dynamic_size
+    total = strtab_at + len(names)
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    header[16:20] = struct.pack("<HH", 3, AMD64)
+    struct.pack_into("<Q", header, 32, program)
+    struct.pack_into("<HHH", header, 54, 56, 2, 0)
+    load = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000)
+    dyn = struct.pack(
+        "<IIQQQQQQ",
+        2,
+        6,
+        dynamic_at,
+        base + dynamic_at,
+        base + dynamic_at,
+        dynamic_size,
+        dynamic_size,
+        8,
+    )
+    entries = b"".join(struct.pack("<qQ", 1, offset) for offset in offsets)
+    entries += struct.pack("<qQ", 5, base + strtab_at) + struct.pack("<qQ", 0, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(header) + load + dyn + entries + names)
+
+
+class Omitted(unittest.TestCase):
+    """What the image leaves out of its packages: the list, its removal and the audit that nothing is left."""
+
+    HEADER = omitted.HEADER + "\n"
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.directory / "root"
+        self.list = self.directory / "omitted.tsv"
+        self.rows = [
+            "package\tleaver\tleaver\t2-1\ta reason",
+            "file\tusr/lib/stayer/plugin.so\tstayer\t1:3-1\tneeds leaver",
+            "library\tlibleave.so.2\tleaver\t2-1\tleft out with its package",
+        ]
+        write(self.list, "# a comment\n" + self.HEADER + "".join(row + "\n" for row in self.rows))
+        write_package(
+            self.root,
+            "leaver",
+            "2-1",
+            [
+                "usr/lib/libleave.so.2",
+                "usr/lib/leave/data",
+                "usr/share/shared/leaver.txt",
+                "usr/bin/leave-link",
+            ],
+        )
+        write(self.root / "usr/lib/libleave.so.2", "x")
+        write(self.root / "usr/lib/leave/data", "x")
+        write(self.root / "usr/share/shared/leaver.txt", "x")
+        (self.root / "usr/bin").mkdir(parents=True, exist_ok=True)
+        (self.root / "usr/bin/leave-link").symlink_to("../lib/libleave.so.2")
+        write_package(
+            self.root,
+            "stayer",
+            "1:3-1",
+            ["usr/lib/stayer/plugin.so", "usr/share/shared/stayer.txt", "usr/share/stayer.desktop"],
+        )
+        write_needing(self.root / "usr/lib/stayer/plugin.so", "libleave.so.2", "libc.so.6")
+        write(self.root / "usr/share/shared/stayer.txt", "x")
+        write(self.root / "usr/share/stayer.desktop", "x")
+
+    def installed(self):
+        return licences.installed_database(self.root)
+
+    def read(self, *rows: str, header: str | None = None) -> list:
+        write(self.list, (header or self.HEADER) + "".join(row + "\n" for row in rows))
+        return omitted.read(self.list)
+
+    def test_the_tracked_list_is_read_and_names_the_four_packages_with_their_plug_ins(self) -> None:
+        entries = omitted.read()
+        self.assertEqual(
+            omitted.package_names(entries),
+            ["kdsoap-ws-discovery-client", "libfdk-aac", "ripgrep", "ripgrep-all"],
+        )
+        by_kind = {kind: [e.name for e in entries if e.kind == kind] for kind in omitted.KINDS}
+        self.assertIn("usr/lib/qt6/plugins/kf6/kio/smb.so", by_kind["file"])
+        self.assertIn("usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so", by_kind["file"])
+        self.assertEqual(by_kind["library"], ["libKDSoapWSDiscoveryClient.so.0", "libfdk-aac.so.2"])
+        self.assertTrue(all(entry.reason for entry in entries))
+
+    def test_a_malformed_list_is_refused(self) -> None:
+        good = self.rows[0]
+        cases = {
+            "a wrong header": ([good], "kind\tname\tpackage\tversion\n"),
+            "a short row": (["package\tleaver\tleaver\t2-1"], None),
+            "an empty reason": (["package\tleaver\tleaver\t2-1\t"], None),
+            "an unknown kind": (["unit\tleaver\tleaver\t2-1\tr"], None),
+            "a package row naming another package": (["package\tleaver\tother\t2-1\tr"], None),
+            "an invalid package name": (["package\tLeaver\tLeaver\t2-1\tr"], None),
+            "a version with a space": (["package\tleaver\tleaver\t2 1\tr"], None),
+            "an absolute file": (["file\t/usr/lib/x\tstayer\t1-1\tr"], None),
+            "a file with a parent step": (["file\tusr/../x\tstayer\t1-1\tr"], None),
+            "a file that is a directory": (["file\tusr/lib/\tstayer\t1-1\tr"], None),
+            "a library that is a path": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tusr/lib/libx.so.2\tleaver\t2-1\tr"],
+                None,
+            ),
+            "a library that is not a soname": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tlibleave\tleaver\t2-1\tr"],
+                None,
+            ),
+            "a library of a package that stays": (["library\tlibx.so.1\tstayer\t1-1\tr"], None),
+            "a library at another version": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tlibx.so.1\tleaver\t3-1\tr"],
+                None,
+            ),
+            "a file of an omitted package": (
+                ["package\tleaver\tleaver\t2-1\tr", "file\tusr/lib/x\tleaver\t2-1\tr"],
+                None,
+            ),
+            "rows out of order": (["package\tzed\tzed\t1-1\tr", "package\tabc\tabc\t1-1\tr"], None),
+            "a row twice": ([good, good], None),
+            "kinds out of order": (
+                ["library\tlibx.so.1\tleaver\t2-1\tr", "package\tleaver\tleaver\t2-1\tr"],
+                None,
+            ),
+        }
+        self.assertEqual(len(self.read(good)), 1)
+        for name, (rows, header) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    self.read(*rows, header=header)
+        write(self.list, "")
+        with self.assertRaises(ValueError):
+            omitted.read(self.list)
+
+    def test_the_pins_must_hold_for_the_root(self) -> None:
+        entries = self.read(*self.rows)
+        omitted.check_pins(self.installed(), entries)
+        cases = {
+            "the package moved past its pin": ("leaver", "leaver-2-1", "2-2", "leaver"),
+            "the owner of a file moved": ("stayer", "stayer-1:3-1", "1:4-1", "stayer"),
+        }
+        for name, (package, directory, version, expect) in cases.items():
+            with self.subTest(name):
+                root = self.directory / f"moved-{package}"
+                shutil.copytree(self.root, root, symlinks=True)
+                database = root / "var/lib/pacman/local"
+                (database / directory).rename(database / f"{package}-{version}")
+                desc = database / f"{package}-{version}/desc"
+                desc.write_text(desc.read_text().replace(directory.split("-", 1)[1], version))
+                with self.assertRaisesRegex(
+                    ValueError, f"{expect} .*{re.escape(directory.split('-', 1)[1])}"
+                ):
+                    omitted.check_pins(licences.installed_database(root), entries)
+        for name, rows, text in (
+            (
+                "a package that is not installed",
+                ["package\tmissing\tmissing\t1-1\tr"],
+                "missing 1-1",
+            ),
+            (
+                "a file its owner does not list",
+                ["file\tusr/lib/other.so\tstayer\t1:3-1\tr"],
+                "not a file of stayer",
+            ),
+            (
+                "a library its package does not provide",
+                [self.rows[0], "library\tlibother.so.1\tleaver\t2-1\tr"],
+                "not a library of leaver",
+            ),
+        ):
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, text):
+                    omitted.check_pins(self.installed(), self.read(*rows))
+
+    def test_apply_removes_the_package_its_files_and_the_file_row_and_nothing_else(self) -> None:
+        entries = self.read(*self.rows)
+        before = {package.name: package for package in self.installed()}
+        omitted.apply(self.root, self.installed(), entries)
+        root = self.root
+        for gone in (
+            "usr/lib/libleave.so.2",
+            "usr/lib/leave",
+            "usr/share/shared/leaver.txt",
+            "usr/lib/stayer/plugin.so",
+            "var/lib/pacman/local/leaver-2-1",
+        ):
+            self.assertFalse(os.path.lexists(root / gone), gone)
+        self.assertFalse((root / "usr/bin/leave-link").is_symlink())
+        # What the other package owns stays, with the directory both listed and its own database entry.
+        for kept in (
+            "usr/share/shared/stayer.txt",
+            "usr/share/stayer.desktop",
+            "usr/lib/stayer",
+            "usr/share/shared",
+        ):
+            self.assertTrue(os.path.lexists(root / kept), kept)
+        after = {package.name: package for package in self.installed()}
+        self.assertEqual(sorted(after), ["stayer"])
+        self.assertEqual(after["stayer"], before["stayer"])
+        with self.assertRaisesRegex(ValueError, "leaver 2-1: not installed"):
+            omitted.apply(self.root, self.installed(), entries)
+
+    def test_apply_keeps_a_directory_that_holds_what_no_listed_file_is_or_that_another_package_lists(
+        self,
+    ) -> None:
+        write(self.root / "usr/lib/leave/unlisted", "x")
+        omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertFalse((self.root / "usr/lib/leave/data").exists())
+        self.assertEqual((self.root / "usr/lib/leave/unlisted").read_text(), "x")
+        self.assertTrue((self.root / "usr/share/shared").is_dir())
+
+    def test_apply_keeps_an_empty_directory_another_package_lists_and_removes_one_only_it_lists(
+        self,
+    ) -> None:
+        for package, directory in (
+            ("leaver-2-1", "usr/share/common/"),
+            ("stayer-1:3-1", "usr/share/common/"),
+        ):
+            files = self.root / "var/lib/pacman/local" / package / "files"
+            files.write_text(files.read_text() + directory + "\n")
+        files = self.root / "var/lib/pacman/local/leaver-2-1/files"
+        files.write_text(files.read_text() + "usr/share/only-leaver/\n")
+        (self.root / "usr/share/common").mkdir()
+        (self.root / "usr/share/only-leaver").mkdir()
+        omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertTrue((self.root / "usr/share/common").is_dir())
+        self.assertFalse((self.root / "usr/share/only-leaver").exists())
+
+    def test_apply_does_not_follow_a_listed_path_out_of_the_image(self) -> None:
+        outside = self.directory / "outside"
+        write(outside / "victim", "keep")
+        (self.root / "usr/escape").symlink_to(outside)
+        add = self.root / "var/lib/pacman/local/leaver-2-1/files"
+        add.write_text(add.read_text() + "usr/escape/victim\n")
+        with self.assertRaisesRegex(ValueError, "leaves the image"):
+            omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertEqual((outside / "victim").read_text(), "keep")
+
+    def test_a_file_row_whose_file_is_absent_is_refused(self) -> None:
+        (self.root / "usr/lib/stayer/plugin.so").unlink()
+        with self.assertRaisesRegex(ValueError, "the file is not in the root"):
+            omitted.apply(self.root, self.installed(), self.read(*self.rows))
+
+    def test_needed_reads_what_readelf_shows(self) -> None:
+        path = self.directory / "libx.so"
+        write_needing(path, "libfdk-aac.so.2", "libc.so.6", "libm.so.6")
+        self.assertEqual(omitted.needed(path), ["libfdk-aac.so.2", "libc.so.6", "libm.so.6"])
+        write_needing(path)
+        self.assertEqual(omitted.needed(path), [])
+        for name, data in (
+            (
+                "a text file",
+                b"not an ELF file at all, and long enough to be read as a header.....................",
+            ),
+            ("a short file", b"\x7fELF"),
+            ("an empty file", b""),
+            ("an ELF without program headers", bytes(bytearray(b"\x7fELF\x02\x01") + bytes(58))),
+        ):
+            with self.subTest(name):
+                path.write_bytes(data)
+                self.assertEqual(omitted.needed(path), [])
+        write_needing(path, "libfdk-aac.so.2")
+        path.write_bytes(path.read_bytes()[:-8])
+        with self.assertRaisesRegex(ValueError, "unreadable dynamic section"):
+            omitted.needed(path)
+
+    def test_the_audit_refuses_what_is_left_of_what_the_image_leaves_out(self) -> None:
+        entries = self.read(*self.rows)
+        observed = ["usr/lib/stayer/plugin.so"]
+        with self.assertRaisesRegex(
+            ValueError, "leaver is installed.*plugin.so is in the image.*needs libleave.so.2"
+        ):
+            omitted.check_tree(self.root, self.installed(), entries, observed)
+        omitted.apply(self.root, self.installed(), entries)
+        omitted.check_tree(self.root, self.installed(), entries, [])
+        write_needing(self.root / "usr/lib/other.so", "libc.so.6", "libleave.so.2")
+        with self.assertRaisesRegex(
+            ValueError, "usr/lib/other.so needs libleave.so.2, which leaver provided"
+        ):
+            omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
+        write_needing(self.root / "usr/lib/other.so", "libc.so.6")
+        omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
+
+    def test_the_image_audit_reads_the_tracked_list(self) -> None:
+        self.root = self.directory / "image"
+        build_image(self.root)
+        fake_owners(self)
+        fake_modes(self)
+        image.inventory(self.root)
+        write_package(self.root, "stray", "1-1", ["usr/lib/stray.so"])
+        write_needing(self.root / "usr/lib/stray.so", "libfdk-aac.so.2")
+        with self.assertRaisesRegex(
+            RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"
+        ):
+            image.inventory(self.root)
+        write_needing(self.root / "usr/lib/stray.so", "libKDSoapWSDiscoveryClient.so.0")
+        with self.assertRaisesRegex(RuntimeError, "needs libKDSoapWSDiscoveryClient.so.0"):
+            image.inventory(self.root)
+        write_needing(self.root / "usr/lib/stray.so", "libc.so.6")
+        image.inventory(self.root)
+        write_package(self.root, "ripgrep-all", "0.10.10-3", ["usr/bin/rga"])
+        with self.assertRaisesRegex(RuntimeError, "ripgrep-all is installed"):
+            image.inventory(self.root)
+
+    def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(
+        self,
+    ) -> None:
+        packages, rows = self.directory / "packages.tsv", self.directory / "licences.tsv"
+        header = "package\tversion\tarchitecture\n"
+        write(rows, "package\tversion\tarchitecture\tlicences\tnotice_sha256\n")
+        write(packages, header + "libfdk-aac\t3.0.0-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "leaves out: libfdk-aac"):
+            licences.verify_inventory(
+                packages, rows, self.directory / "none.tar.gz", {}, reviewed={}
+            )
+        write(packages, header + "ripgrep\t15.2.0-1\tx86_64\nbash\t5-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "leaves out: ripgrep"):
+            licences.verify_inventory(
+                packages, rows, self.directory / "none.tar.gz", {}, reviewed={}
+            )
+
+    def test_the_build_removes_what_is_left_out_before_it_reads_the_root(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        applied = build.index('python3 -B "$here/omitted.py" --root "$root" --apply')
+        self.assertLess(build.index('-xf "$inputs/base.tar.zst" -C "$root"'), applied)
+        self.assertLess(applied, build.index('cp -a --no-preserve=ownership "$here/overlay/."'))
+        self.assertLess(applied, build.index("in_root useradd"))
+        self.assertLess(applied, build.index('licences.py" --root'))
+        self.assertEqual(build.count("omitted.py"), 1)
+
+
 class Licences(unittest.TestCase):
     DEP5 = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
 
@@ -7908,15 +8544,7 @@ class Licences(unittest.TestCase):
         # table for this very notice settles the package.
         self.assertEqual(
             licences.HELD_PACKAGES,
-            {
-                "aom",
-                "kdsoap-ws-discovery-client",
-                "libfdk-aac",
-                "libgcrypt",
-                "rav1e",
-                "ripgrep-all",
-                "svt-av1",
-            },
+            {"aom", "libgcrypt", "rav1e", "svt-av1"},
         )
         licences.add_graphics_notices(self.receipt, self.sources)
         components = licences.direct_records(licences.direct_rows(self.root))
@@ -10560,5 +11188,43 @@ class StorageStage(unittest.TestCase):
         )
 
 
+# The audits of the image are many (every file of the overlay and of the privileged table is tried in each way
+# the audit must refuse it), so ctest runs the module as SHARDS tests side by side: `--shard INDEX/SHARDS`
+# (automation_shards.py) runs every SHARDS-th test of the module sorted by name, and together they run each
+# test once. The count is set in ToolingTests.cmake.
+SHARDS = 16
+
+
+class Registration(unittest.TestCase):
+    """The module runs whole, and ctest runs it as SHARDS shards of it."""
+
+    def test_ctest_runs_one_shard_for_each_part(self) -> None:
+        registry = (Path(__file__).parent / "ToolingTests.cmake").read_text()
+        self.assertRegex(registry, rf"set\(UML_IMAGE_AUDIT_SHARDS {SHARDS}\)\n")
+        self.assertRegex(
+            registry,
+            r"NAME rootfs-steam-x86-64-image-audit-shard\$\{_number\}\n"
+            r"\s+COMMAND \$\{Python3_EXECUTABLE\} -B\n"
+            r"\s+\$\{PROJECT_SOURCE_DIR\}/tests/tooling/rootfs/test_steam_x86_64_image\.py\n"
+            r"\s+--shard \$\{_index\}/\$\{UML_IMAGE_AUDIT_SHARDS\}\n",
+        )
+
+    def test_no_shard_holds_more_than_twice_its_share_of_the_long_tests(self) -> None:
+        loader = unittest.TestLoader()
+        names = sorted(
+            test.id()
+            for test in automation_shards.flatten(loader.loadTestsFromModule(sys.modules[__name__]))
+        )
+        heavy = {name for name in names if name.rpartition(".")[2] in HEAVY_FILE_TESTS}
+        self.assertEqual(len(heavy), len(OVERLAY_FILE_TESTS) + len(PRIVILEGED_FILE_TESTS))
+        for index in range(SHARDS):
+            shard = [name for place, name in enumerate(names) if place % SHARDS == index]
+            self.assertLessEqual(
+                len([name for name in shard if name in heavy]),
+                2 * len(heavy) // SHARDS,
+                f"shard {index} holds more than twice its share of the long tests",
+            )
+
+
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()
