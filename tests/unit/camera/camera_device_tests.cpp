@@ -307,8 +307,11 @@ public:
                 require(pauseCondition.wait_for(lock, std::chrono::seconds(2), [&] { return releaseFrame; }), "the held frame is released");
             }
         }
+        if (alterFrame) alterFrame(frame);
         sink->cameraFrame(index, std::move(frame));
     }
+    /* Changes a frame before the device gets it, as a platform whose reading of an exposure is not the camera's would. */
+    std::function<void(CameraFrame&)> alterFrame;
     /* Changes a result before the device gets it, as a platform that fails a still in a way the synthetic camera has no
      * hook for would. */
     std::function<void(CameraStillResult&)> alterStill;
@@ -2245,6 +2248,58 @@ void testAFrameSaysWhetherTheTorchIsFired()
     front.camera->pump(1, 1);
     front.step();
     require(metaOf(front, 2, 1).flash_state == 0, "a camera with no flash has none");
+}
+
+/* The sensitivity of a frame or of a photo is within the range the camera is stated with, whatever the platform read of its
+ * exposure: a photo's ISO speed rating counts the gain its fusion adds, and a device between formats reads the other one's
+ * (CTS: "sensitivity ... value 3202 is out of range [20, 1920]"). The synthetic camera is stated with 25 to 3200. */
+void testASensitivityOutsideTheCamerasRangeIsStatedWithinIt()
+{
+    Rig rig;
+    const auto described = arrangeCameras(rig.watched->cameras(), rig.watched->concurrentSets(), rig.watched->hostModel(), CalibrationStore(), {});
+    require(!described.empty() && described[0].wire.iso_min == 25 && described[0].wire.iso_max == 3200, "the back camera is stated with 25 to 3200");
+
+    // Frames: each reading is asked of the platform's frame and stated within the range.
+    constexpr std::uint32_t readings[] = {3202, 6400, 10, 1, 800, 25, 3200, 0};
+    constexpr std::uint32_t stated[] = {3200, 3200, 25, 25, 800, 25, 3200, 0};
+    std::size_t index = 0;
+    rig.watched->alterFrame = [&](CameraFrame& frame) { frame.exposure.iso = readings[index]; };
+    videoStream(rig, 1, 0, 640, 480, 8);
+    rig.create(2, 0, metaKind);
+    for (std::uint32_t resource = 1; resource <= 8; ++resource) rig.attach(2, resource, metaSize);
+    for (; index < std::size(readings); ++index) {
+        rig.queue(1, std::uint32_t(index + 1));
+        rig.queue(2, std::uint32_t(index + 1));
+        rig.camera->pump(0, 1);
+        rig.step();
+        require(metaOf(rig, 2, std::uint32_t(index + 1)).iso == stated[index],
+                "a frame read at " + std::to_string(readings[index]) + " is stated at " + std::to_string(stated[index]));
+    }
+    rig.watched->alterFrame = nullptr;
+
+    // Photos: the photo's own reading.
+    Rig stills;
+    stills.create(1, 0, stillKind);
+    require(Rig::type(stills.setParams(1, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 1008, 756)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    const auto bufferSize = stills.params(1).plane_formats[0].plane_size;
+    stills.create(2, 0, metaKind);
+    constexpr std::uint32_t photoReadings[] = {3202, 12, 400};
+    constexpr std::uint32_t photoStated[] = {3200, 25, 400};
+    std::size_t photo = 0;
+    stills.watched->alterStill = [&](CameraStillResult& result) { result.exposure.iso = photoReadings[photo]; };
+    for (std::uint32_t resource = 1; resource <= std::size(photoReadings); ++resource) {
+        stills.attach(1, resource, bufferSize);
+        stills.attach(2, resource, metaSize);
+    }
+    for (; photo < std::size(photoReadings); ++photo) {
+        stills.queue(2, std::uint32_t(photo + 1));
+        stills.queue(1, std::uint32_t(photo + 1), 7 + std::uint32_t(photo));
+        stills.camera->pump(0, 0);
+        stills.step();
+        const auto meta = metaOf(stills, 2, std::uint32_t(photo + 1));
+        require(meta.flags == VIRTIO_VIDEO_CAMERA_FRAME_F_STILL && meta.iso == photoStated[photo],
+                "a photo read at " + std::to_string(photoReadings[photo]) + " is stated at " + std::to_string(photoStated[photo]));
+    }
 }
 
 /* A torch the system does not let be lit (a hot device) is not on its way when the guest asks for it: the frames say ready, not
@@ -4703,6 +4758,7 @@ int main()
     testInterruption();
     testACaptureThatOnlyStartsGivesNoStandInPicture();
     testATorchTheSystemRefusesIsNotWaitedFor();
+    testASensitivityOutsideTheCamerasRangeIsStatedWithinIt();
     testAStillTakenWithTheTorchLitIsFired();
     testThePicturesOfACameraAreNeverStampedBackwards();
     testTheApplicationLeavingTheForegroundEndsTheVideoOfACamera();

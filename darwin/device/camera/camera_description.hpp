@@ -100,6 +100,24 @@ inline constexpr std::uint32_t minimumZoomedExtent = 32;
  * honour, and never below 1. */
 [[nodiscard]] float maximumZoomOfPixelArray(std::uint32_t width, std::uint32_t height) noexcept;
 
+/* The sensitivities the guest is told a camera takes: the range the wire states
+ * for it (`iso_min`..`iso_max`, the camera's own in its anchor), widened to hold
+ * 100 at either end, as the camera HAL states it
+ * (ANDROID_SENSOR_INFO_SENSITIVITY_RANGE). */
+struct SensitivityRange {
+    std::uint32_t lowest {};
+    std::uint32_t highest {};
+};
+[[nodiscard]] SensitivityRange sensitivityRangeOf(const virtio_video_camera_desc& wire) noexcept;
+
+/* A sensitivity a frame or a photo states, held within the range the guest was
+ * told. What a device reads of an exposure is not always a sensitivity the
+ * camera's anchor takes (a photo's ISO speed rating counts the gain its fusion
+ * adds, and a device between formats reads the other one's), and an application
+ * checks every result against the one range. Zero is a reading not given and
+ * stays zero. */
+[[nodiscard]] std::uint32_t sensitivityWithinRange(const virtio_video_camera_desc& wire, std::uint32_t iso) noexcept;
+
 /* The wire's cameras for a host, in wire order: the primary back camera (the
  * wide lens, or else the ultra wide, or else the telephoto), the front camera,
  * the other back lenses (wide, ultra wide, telephoto) and then any external

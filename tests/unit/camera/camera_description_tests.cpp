@@ -1615,6 +1615,82 @@ void testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours()
     require(swept > 0, "cameras that zoom were swept");
 }
 
+// The range of sensitivities the guest is told is the camera's anchor's (b01f59d6 of the history: a value only another
+// format takes is refused by the device), and every sensitivity a frame or a photo states is held within it: a photo's
+// ISO speed rating (it counts the gain a fusion adds) and a device between formats read what the anchor does not take, and
+// an application checks every result against the one range.
+void testASensitivityIsStatedWithinTheRangeTheGuestWasTold()
+{
+    // The iPhone's front camera: its 1920x1440 multi-camera anchor takes 20 to 1920 and its other formats up to 3202, and the
+    // device's own range is the union.
+    auto infos = frontCamerasWithTheFormatsZoom(uml::testing::phoneFrontFormats(), 94.5f);
+    auto& front = infos[1];
+    front.manualExposure = true;
+    front.exposureMinimumNanoseconds = 20'000;
+    front.exposureMaximumNanoseconds = 1'000'000'000;
+    front.isoMinimum = 20;
+    front.isoMaximum = 3202;
+    for (auto& format : front.captureFormats) {
+        format.isoMinimum = 25;
+        format.isoMaximum = 3202;
+    }
+    for (auto& format : front.captureFormats)
+        if (format.width == 1920 && format.height == 1440 && format.multiCamera) {
+            format.isoMinimum = 20;
+            format.isoMaximum = 1920;
+        }
+    const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "phone", CalibrationStore(), {});
+    const auto& described = ofPlatformCamera(cameras, 1);
+    require(described.anchor && front.captureFormats[*described.anchor].isoMaximum == 1920, "the front camera runs in the 1920x1440 format");
+    require(described.wire.iso_min == 20 && described.wire.iso_max == 1920, "it is stated with its anchor's 20 to 1920");
+    const auto& wire = described.wire;
+    require(sensitivityRangeOf(wire).lowest == 20 && sensitivityRangeOf(wire).highest == 1920, "and the range the guest is told is that");
+    require(sensitivityWithinRange(wire, 3202) == 1920, "3202, a reading of another format or of a photo, is stated as the most it takes");
+    require(sensitivityWithinRange(wire, 1921) == 1920 && sensitivityWithinRange(wire, 1920) == 1920, "to the last value");
+    require(sensitivityWithinRange(wire, 19) == 20 && sensitivityWithinRange(wire, 20) == 20 && sensitivityWithinRange(wire, 1) == 20,
+            "and 19 as the least");
+    require(sensitivityWithinRange(wire, 800) == 800 && sensitivityWithinRange(wire, 21) == 21 && sensitivityWithinRange(wire, 1919) == 1919,
+            "a sensitivity within the range is as it was");
+    require(sensitivityWithinRange(wire, 0) == 0, "a reading not given is not given");
+    require(sensitivityWithinRange(wire, 0xffffffffu) == 1920, "whatever the reading");
+
+    // The range the camera HAL states: the camera's own, widened to hold 100.
+    virtio_video_camera_desc narrow {};
+    narrow.iso_min = 200;
+    narrow.iso_max = 3200;
+    require(sensitivityRangeOf(narrow).lowest == 100 && sensitivityRangeOf(narrow).highest == 3200 &&
+                sensitivityWithinRange(narrow, 50) == 100 && sensitivityWithinRange(narrow, 150) == 150,
+            "a range that starts above 100 is widened down to it");
+    narrow.iso_min = 25;
+    narrow.iso_max = 50;
+    require(sensitivityRangeOf(narrow).lowest == 25 && sensitivityRangeOf(narrow).highest == 100 && sensitivityWithinRange(narrow, 400) == 100,
+            "and one that ends below it up to it");
+    virtio_video_camera_desc none {};
+    require(sensitivityRangeOf(none).lowest == 1 && sensitivityRangeOf(none).highest == 100 && sensitivityWithinRange(none, 3202) == 100 &&
+                sensitivityWithinRange(none, 1) == 1,
+            "a camera that states none is told 1 to 100, and no more is stated of it");
+
+    // Every camera of every host: no sensitivity leaves its range, and the range holds 100.
+    std::size_t seen = 0;
+    for (const auto profile : {SyntheticCameraProfile::phone, SyntheticCameraProfile::tablet,
+                               SyntheticCameraProfile::tabletDualFront, SyntheticCameraProfile::laptop}) {
+        const Host host(profile);
+        for (const auto tier : {CameraTier::small, CameraTier::large})
+            for (const auto& camera : host.arrange(tier)) {
+                const auto range = sensitivityRangeOf(camera.wire);
+                require(range.lowest >= 1 && range.lowest <= 100 && range.highest >= 100 && range.lowest <= range.highest,
+                        "the range holds 100");
+                for (const std::uint32_t reading : {1u, 24u, 99u, 100u, 101u, 1000u, 3200u, 3202u, 6400u, 1'000'000u}) {
+                    const auto stated = sensitivityWithinRange(camera.wire, reading);
+                    require(stated >= range.lowest && stated <= range.highest, "a stated sensitivity is within the range");
+                    require(stated == reading || reading < range.lowest || reading > range.highest, "and only a reading outside it is changed");
+                }
+                ++seen;
+            }
+    }
+    require(seen > 0, "cameras were seen");
+}
+
 } // namespace
 
 int main()
@@ -1654,5 +1730,6 @@ int main()
     testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape();
     testAnArrayThatWasNotFittedKeepsThePlatformsZoom();
     testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours();
+    testASensitivityIsStatedWithinTheRangeTheGuestWasTold();
     return 0;
 }

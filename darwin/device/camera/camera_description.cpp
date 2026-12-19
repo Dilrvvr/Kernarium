@@ -239,6 +239,18 @@ float maximumZoomOfPixelArray(std::uint32_t width, std::uint32_t height) noexcep
     return std::max(1.0f, float(std::min(width, height)) / float(minimumZoomedExtent));
 }
 
+SensitivityRange sensitivityRangeOf(const virtio_video_camera_desc& wire) noexcept
+{
+    return {std::clamp<std::uint32_t>(wire.iso_min, 1, 100), std::max<std::uint32_t>(wire.iso_max, 100)};
+}
+
+std::uint32_t sensitivityWithinRange(const virtio_video_camera_desc& wire, std::uint32_t iso) noexcept
+{
+    if (iso == 0) return 0;
+    const SensitivityRange range = sensitivityRangeOf(wire);
+    return std::clamp(iso, range.lowest, range.highest);
+}
+
 std::uint32_t rawWireFormat(BayerOrder order) noexcept
 {
     switch (order) {
