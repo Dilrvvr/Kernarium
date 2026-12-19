@@ -151,7 +151,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_device_address.h    |  84 ++++-
  src/kosmickrisp/vulkan/kk_device_memory.c     |  82 ++++-
  src/kosmickrisp/vulkan/kk_device_memory.h     |  23 +-
- src/kosmickrisp/vulkan/kk_image.c             |  45 +++
+ src/kosmickrisp/vulkan/kk_image.c             |  61 ++++
  src/kosmickrisp/vulkan/kk_physical_device.c   |   2 +-
  src/kosmickrisp/vulkan/kk_private.h           |   3 +
  src/kosmickrisp/vulkan/kk_query_pool.c        | 115 ++++++-
@@ -165,7 +165,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/vulkan/runtime/vk_meta_clear.c            | 122 ++++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 27 files changed, 2032 insertions(+), 237 deletions(-)
+ 27 files changed, 2048 insertions(+), 237 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613ca47d1ef7 100644
@@ -2198,13 +2198,34 @@ index fe2a317b63e9eef05d2826cb646347663213aa7c..2089eaf0471e7631dcd0050079c3206f
  VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY)
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index d15b03f321b8cee734a214ace36d1215ee4c4774..57c9e158550d595b70e72ffdb19a4dfba7555b4e 100644
+index d15b03f321b8cee734a214ace36d1215ee4c4774..31b81d43e44b8409a1c0cdd0461f9706f53351e6 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -1234,6 +1234,22 @@ kk_image_report_address_binding(struct kk_device *dev,
+@@ -10,6 +10,7 @@
+ #include "kk_linear_layout.h"
+ 
+ #include "kk_buffer_view.h"
++#include "kk_checked_math.h"
+ #include "kk_device.h"
+ #include "kk_device_memory.h"
+ #include "kk_entrypoints.h"
+@@ -1234,6 +1235,35 @@ kk_image_report_address_binding(struct kk_device *dev,
                                              type);
  }
  
++/* Where the plane lies in the memory it is bound to from `memory_offset`, for
++ * the log of a bind that is refused: a sum that does not fit in 64 bits is
++ * the largest number, not a small one that it wraps to. */
++static uint64_t
++kk_image_plane_offset_in_memory_for_log(const struct kk_image_plane *plane,
++                                        uint64_t memory_offset)
++{
++   uint64_t offset_B;
++   if (!kk_checked_add_u64(memory_offset, plane->offset_B, &offset_B))
++      return UINT64_MAX;
++   return offset_B;
++}
++
 +/* Whether the plane, at its place in the image, lies inside the memory it is
 + * bound to from `memory_offset`. Metal is given the memory's buffer, or a
 + * texture made over it, and refuses one that reaches past its end only where
@@ -2224,7 +2245,7 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..57c9e158550d595b70e72ffdb19a4dfb
  static VkResult
  kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
  {
-@@ -1277,14 +1293,43 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
+@@ -1277,14 +1307,45 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
     if (image->disjoint) {
        const VkBindImagePlaneMemoryInfo *plane_info =
           vk_find_struct_const(info->pNext, BIND_IMAGE_PLANE_MEMORY_INFO);
@@ -2244,7 +2265,8 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..57c9e158550d595b70e72ffdb19a4dfb
 +                               info->memoryOffset)) {
 +         return kk_image_plane_bind_failed(
 +            dev, &image->planes[plane], mem,
-+            info->memoryOffset + image->planes[plane].offset_B,
++            kk_image_plane_offset_in_memory_for_log(&image->planes[plane],
++                                                    info->memoryOffset),
 +            "the image plane does not fit the memory");
 +      }
        result = kk_image_plane_bind(dev, image, &image->planes[plane], mem,
@@ -2260,7 +2282,8 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..57c9e158550d595b70e72ffdb19a4dfb
 +                                  info->memoryOffset)) {
 +            return kk_image_plane_bind_failed(
 +               dev, &image->planes[plane], mem,
-+               info->memoryOffset + image->planes[plane].offset_B,
++               kk_image_plane_offset_in_memory_for_log(&image->planes[plane],
++                                                       info->memoryOffset),
 +               "the image does not fit the memory");
 +         }
 +      }

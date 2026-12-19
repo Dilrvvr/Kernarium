@@ -913,6 +913,54 @@ def run_image_harness(
 
 # ---- The bytes of the records an indirect draw fills
 
+LOG_OFFSET_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+struct kk_image_plane {
+   uint64_t offset_B;
+};
+static inline bool
+kk_checked_add_u64(uint64_t a, uint64_t b, uint64_t *out)
+{
+   return !__builtin_add_overflow(a, b, out);
+}
+
+@FUNCTIONS@
+
+int main(void)
+{
+   const uint64_t offsets[] = {0, 1, 4096, 0x100000000ull, 0x7fffffffffffffffull,
+                               0x8000000000000000ull, UINT64_MAX - 1, UINT64_MAX};
+   int bad = 0;
+   for (unsigned a = 0; a < sizeof offsets / sizeof *offsets; a++)
+      for (unsigned b = 0; b < sizeof offsets / sizeof *offsets; b++) {
+         struct kk_image_plane plane = {offsets[b]};
+         const unsigned __int128 sum = (unsigned __int128)offsets[a] + offsets[b];
+         const uint64_t want = sum > UINT64_MAX ? UINT64_MAX : (uint64_t)sum;
+         const uint64_t got = kk_image_plane_offset_in_memory_for_log(&plane, offsets[a]);
+         if (got != want) {
+            bad++;
+            printf("%llu + %llu logs %llu\n", (unsigned long long)offsets[a],
+                   (unsigned long long)offsets[b], (unsigned long long)got);
+         }
+      }
+   return bad != 0;
+}
+"""
+
+LOG_OFFSET_MUTANTS = {
+    "the sum that wraps is logged as the small number it wraps to": (
+        "return UINT64_MAX;",
+        "return offset_B;",
+    ),
+    "the offset of the plane is left out": (
+        "kk_checked_add_u64(memory_offset, plane->offset_B, &offset_B)",
+        "kk_checked_add_u64(memory_offset, 0, &offset_B)",
+    ),
+}
+
 RECORDS_HARNESS = r"""
 #include <stdbool.h>
 #include <stdint.h>
@@ -2590,6 +2638,34 @@ class ImageSideTests(unittest.TestCase):
                 self.assertEqual(self.functions.count(old), 1, "the mutant does not apply once")
                 result = run_image_harness(self.functions.replace(old, new, 1))
                 self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
+
+
+class BindLogNumberTests(unittest.TestCase):
+    """The number a refused image bind logs is the place of the plane, not a wrapped sum."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.patch = PATCH.read_text()
+        cls.functions = c_function(
+            post_image(cls.patch, "src/kosmickrisp/vulkan/kk_image.c"),
+            "kk_image_plane_offset_in_memory_for_log",
+        )
+
+    def test_the_function_is_exact(self) -> None:
+        result = run_image_harness(self.functions, LOG_OFFSET_HARNESS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_every_break_of_the_function_fails(self) -> None:
+        for name, (old, new) in LOG_OFFSET_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(self.functions.count(old), 1, "the mutant does not apply once")
+                result = run_image_harness(self.functions.replace(old, new, 1), LOG_OFFSET_HARNESS)
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
+
+    def test_the_refusals_log_the_function_not_a_sum(self) -> None:
+        image = post_image(self.patch, "src/kosmickrisp/vulkan/kk_image.c")
+        self.assertNotIn("info->memoryOffset + image->planes[plane].offset_B,", image)
+        self.assertEqual(image.count("kk_image_plane_offset_in_memory_for_log(&image->planes"), 2)
 
 
 class DrawRecordsTests(unittest.TestCase):
