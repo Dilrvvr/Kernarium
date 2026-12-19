@@ -15,10 +15,7 @@ uml_add_unit_test(NAME platform-guest-file-process-locks
 )
 
 add_executable(uml_video_decoder_tests video_decoder_tests.cpp)
-target_link_libraries(
-    uml_video_decoder_tests
-    PRIVATE UML::VideoDecoder UML::TestVideoHardwareLock
-)
+target_link_libraries(uml_video_decoder_tests PRIVATE UML::VideoDecoder UML::TestVideoHardwareLock)
 uml_add_unit_test(NAME platform-video-decoder
     COMMAND uml_video_decoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video
     LABELS video TIMEOUT 120

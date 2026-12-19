@@ -27,7 +27,11 @@ uml_add_unit_test(NAME video-encoder-capabilities COMMAND uml_video_encoder_capa
 add_executable(uml_virtio_video_encoder_tests virtio_video_encoder_tests.cpp)
 target_link_libraries(
     uml_virtio_video_encoder_tests
-    PRIVATE uml_video_encoder_test_variant UML::VideoDevice UML::TestSyntheticEncoder UML::TestVideoHardwareLock
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDevice
+        UML::TestSyntheticEncoder
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME virtio-video-encoder-protocol COMMAND uml_virtio_video_encoder_tests LABELS video TIMEOUT 300)
 
