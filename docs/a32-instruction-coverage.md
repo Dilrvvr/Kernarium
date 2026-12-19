@@ -31,7 +31,12 @@ exclusions:
   and `SETEND`) is UNDEFINED; the decoder never guesses. The exceptions execute
   because Arm cores run them and code in use holds them: `CMP` (register, T2)
   of two low registers (`0x4500`..`0x453f`) is the compare, and T32 `STM`,
-  `STMDB`, `LDM` and `LDMDB` of one register move that one word.
+  `STMDB`, `LDM` and `LDMDB` of one register move that one word. A Cortex-A72
+  measurement adds four more: `MOV` (register, T2) of `0x0000`..`0x003f` in an
+  IT block is the flagless `MOV<c>`; `CSDB` with a condition (A32) or in an IT
+  block (T32) is a NOP; `SSBB` and `PSSBB` in an IT block are the barrier; and
+  `CPSIE`/`CPSID` with an empty mask outside an IT block (A32, T32) is a NOP,
+  while the T16 forms stay UNDEFINED. Other cores were not measured.
   `tests/unit/arm64/aarch32_decoder/unpredictable_pins.tsv` pins a refused word
   of each kind with the nearest word that executes. It is hand-curated: no
   generator writes it, unlike the other files in that directory. The decoder

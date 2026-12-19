@@ -513,6 +513,88 @@ void test_thumb_it()
 	require(thumb_length(0xE7FE) == 2 && thumb_length(0xE800) == 4 && thumb_length(0xF000) == 4);
 }
 
+/* The UNPREDICTABLE encodings a Cortex-A72 runs (decode.cpp, executes_although_unpredictable):
+ * each word it measured, in the IT state the measurement used, and the words beside it that
+ * stay refused. The pinned encodings (unpredictable_pins.tsv) repeat the refused ones for the
+ * corpus. */
+void test_measured_encodings()
+{
+	const ItState eq = ItState::from_it(0, 0b1000);
+	const ItState eq_first = ItState::from_it(0, 0b1100);
+	const auto refused = [](Isa isa, std::uint32_t word, ItState it, Form form) {
+		const Instruction result = decode(isa, word, complete, it);
+		if (result.status != Status::undefined || result.reason != Reason::unpredictable
+			|| result.form != form || result.cond != 14)
+			fail_word("measured neighbour", isa, word, result);
+	};
+	/* MOV (register) T2 of 0x0000..0x003f: LSL Rd, Rm, #0, flagless in a block. */
+	for (const std::uint32_t word : {0x00000000U, 0x00080000U, 0x00190000U, 0x003f0000U}) {
+		const Instruction in_block = decode_thumb(word, eq, complete);
+		require(in_block.status == Status::ok && in_block.reason == Reason::none
+			&& in_block.form == Form::MOV_r_T2 && in_block.cond == 0 && in_block.in_it
+			&& in_block.last_in_it && in_block.next_it.bits() == 0,
+			"MOV (register) T2 of 0x0000..0x003f in an IT block executes");
+		require(!in_block.operands.setflags && in_block.operands.shift_t == SRType::LSL
+			&& in_block.operands.shift_n == 0
+			&& in_block.operands.m == (word >> 19 & 7U) && in_block.operands.d == (word >> 16 & 7U),
+			"the MOV in an IT block is flagless and moves Rm to Rd");
+		const Instruction first = decode_thumb(word, eq_first, complete);
+		require(first.status == Status::ok && first.cond == 0 && !first.last_in_it
+			&& first.next_it.last(),
+			"the MOV in an IT block advances the block");
+		const Instruction outside = decode_thumb(word, ItState{}, complete);
+		require(outside.status == Status::ok && outside.form == Form::MOV_r_T2
+			&& outside.operands.setflags && !outside.in_it,
+			"outside an IT block the same word is MOVS");
+	}
+	/* CSDB: a condition on the A32 word and an IT block around the T32 one change nothing. */
+	for (const std::uint32_t word : {0x0320f014U, 0x1320f014U, 0x5320f014U}) {
+		const Instruction result = decode_a32(word, complete);
+		require(result.status == Status::ok && result.reason == Reason::none
+			&& result.form == Form::CSDB_A1 && result.cond == static_cast<int>(word >> 28),
+			"a conditional A32 CSDB executes under its condition");
+	}
+	const Instruction csdb = decode_thumb(0xf3af8014, eq, complete);
+	require(csdb.status == Status::ok && csdb.form == Form::CSDB_T1 && csdb.cond == 0
+		&& csdb.in_it && csdb.last_in_it && csdb.next_it.bits() == 0,
+		"a T32 CSDB in an IT block executes under the block's condition");
+	require(decode_thumb(0xf3af8014, ItState{}, complete).cond == 14, "T32 CSDB outside a block");
+	/* SSBB and PSSBB are barriers, which ignore the block's condition as DSB does. */
+	for (const std::uint32_t word : {0xf3bf8f40U, 0xf3bf8f44U}) {
+		const Instruction result = decode_thumb(word, eq_first, complete);
+		require(result.status == Status::ok && result.reason == Reason::none && result.cond == 14
+			&& result.in_it && !result.last_in_it && result.next_it.last()
+			&& (result.form == Form::SSBB_T1 || result.form == Form::PSSBB_T1),
+			"SSBB and PSSBB in an IT block execute and advance it");
+	}
+	/* An empty CPS mask outside a block is a NOP. */
+	for (const std::uint32_t word : {0xf1080000U, 0xf10a0000U, 0xf10c0000U, 0xf10e0000U}) {
+		const Instruction result = decode_a32(word, complete);
+		require(result.status == Status::nop && result.reason == Reason::none && result.cond == 14,
+			"an A32 CPSIE or CPSID with an empty mask is a NOP");
+	}
+	for (const std::uint32_t word : {0xf3af8400U, 0xf3af8500U, 0xf3af8600U, 0xf3af8700U}) {
+		const Instruction result = decode_thumb(word, ItState{}, complete);
+		require(result.status == Status::nop && result.reason == Reason::none && result.cond == 14
+			&& result.length == 4,
+			"a T32 CPSIE or CPSID with an empty mask is a NOP");
+		refused(Isa::t32, word, eq, result.form);
+	}
+	/* The words beside them stay refused. */
+	refused(Isa::t16, 0xb6600000, ItState{}, Form::CPSIE_T1_AS);
+	refused(Isa::t16, 0xb6700000, ItState{}, Form::CPSID_T1_AS);
+	refused(Isa::t16, 0xb6600000, eq, Form::CPSIE_T1_AS);
+	refused(Isa::t16, 0xb6700000, eq, Form::CPSID_T1_AS);
+	refused(Isa::a32, 0xf1080001, ItState{}, Form::CPSIE_A1_AS);
+	refused(Isa::a32, 0xf10c0001, ItState{}, Form::CPSID_A1_AS);
+	refused(Isa::t32, 0xf3af8401, ItState{}, Form::CPSIE_T2_AS);
+	refused(Isa::t32, 0xf3af8601, ItState{}, Form::CPSID_T2_AS);
+	refused(Isa::a32, 0xf10201df, ItState{}, Form::CPS_A1_AS);
+	refused(Isa::t32, 0xf3af81c0, ItState{}, Form::CPS_T2_AS);
+	refused(Isa::a32, 0x5320f214, ItState{}, Form::CSDB_A1);
+	refused(Isa::t32, 0xf3bf8f70, eq, Form::SB_T1);
+}
+
 /* The prefix tables against the trees ----------------------------------------- */
 
 bool same(const Instruction &left, const Instruction &right)
@@ -714,6 +796,7 @@ void test_unpredictable_pins(const std::string &directory)
 		"exception-return",
 		"should-bits",
 		"decode-hole",
+		"measured-a72",
 	};
 	struct Seen
 	{
@@ -795,6 +878,7 @@ int main(int argc, char **argv)
 	test_coprocessor_registers();
 	test_operands();
 	test_thumb_it();
+	test_measured_encodings();
 	test_samples(argv[1]);
 	test_unpredictable_pins(argv[1]);
 	test_t16_space(argv[1]);
