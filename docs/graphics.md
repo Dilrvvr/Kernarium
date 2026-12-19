@@ -245,9 +245,10 @@ is valid at any address. A command buffer remembers the last eight memory
 objects it found an address in, so that check is a compare, and takes the
 device's lock and walks its allocations only for an object it has not used
 since the last free of memory. The vertex buffer of the runtime's own draws (a
-clear of an attachment, a blit) comes out of the command buffer's pool and is
-bound by its address; the command buffer holds a bind inside the last four such
-ranges until it is reset. It also keeps every memory object a command
+clear of an attachment, a blit, a resolve) comes out of the command buffer's
+pool and is bound by its address; the command buffer holds that one bind only
+while the driver runs the command that mapped it, and no address a command of
+the application names reaches the pool. It also keeps every memory object a command
 names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
 holds only memory that is still there. A submit of a command buffer that failed
 recording, or that names memory freed since it was recorded, loses the queue

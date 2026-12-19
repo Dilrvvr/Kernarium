@@ -1159,7 +1159,8 @@ typedef unsigned __int128 u128;
 #define VK_ERROR_TOO_MANY_OBJECTS (-10)
 #define likely(x) (x)
 #define unlikely(x) (x)
-#define p_atomic_read(p) (*(p))
+static unsigned atomic_reads;
+#define p_atomic_read(p) (atomic_reads++, *(p))
 #define MIN2(a, b) ((a) < (b) ? (a) : (b))
 
 /* What kk_private.h and kk_cmd_buffer.h define, as the patch gives them; the
@@ -1251,7 +1252,7 @@ struct kk_cmd_buffer {
    struct vk_command_buffer vk;
    struct kk_device *dev;
    struct kk_address_cache address_cache;
-   struct kk_driver_ranges driver_ranges;
+   struct kk_memory_extent meta_range;
    struct util_dynarray checked_memory;
    uint64_t checked_frees;
    bool memory_freed;
@@ -1417,7 +1418,7 @@ recording_reset(struct recording *r)
    r->cmd->checked_memory.size = 0;
    r->cmd->memory_freed = false;
    memset(&r->cmd->address_cache, 0, sizeof(r->cmd->address_cache));
-   memset(&r->cmd->driver_ranges, 0, sizeof(r->cmd->driver_ranges));
+   memset(&r->cmd->meta_range, 0, sizeof(r->cmd->meta_range));
    memset(r->touched, 0, sizeof(r->touched));
    r->touched_count = 0;
 }
@@ -1604,31 +1605,38 @@ directed_tests(struct world *w, struct recording *r)
 
 /* The runtime binds the vertex buffer of its own draws (a clear, a blit) by an
  * address of the command buffer's pool, which is no memory object. That bind
- * is not refused, notes nothing and takes no lock, and a range the driver did
- * not map is as refused as ever. */
+ * is not refused, notes nothing and takes no lock while the driver runs the
+ * meta command that mapped it, and the range is gone when the command ends: an
+ * address of the application that lies in it is as refused as any other. */
 static void
-directed_tests_of_driver_ranges(struct world *w, struct recording *r)
+directed_tests_of_meta_range(struct world *w, struct recording *r)
 {
    struct kk_cmd_buffer *cmd = r->cmd;
    const uint64_t pool = 0x20000000000ull;
+   const struct kk_memory_extent open = {.address = pool, .size = 0x1000};
    struct kk_memory_extent found;
    world_alloc(w, 1);
    const uint64_t a = slot_base(1);
    unsigned locks = w->dev.locks;
 
+   /* Outside a meta command no range is the driver's. */
    if (kk_cmd_range_is_memory(cmd, pool, 0x100) || error_of(cmd) != VK_ERROR_VALIDATION_FAILED_EXT)
       FAIL("a range the driver did not map is memory\n");
    reset_error(cmd);
    if (kk_cmd_find_memory(cmd, 0, 0, &found))
-      FAIL("an empty entry of the driver's ranges holds an empty range at 0\n");
+      FAIL("an empty meta range holds an empty range at 0\n");
 
-   kk_driver_ranges_add(&cmd->driver_ranges, pool, 0x1000);
+   /* kk_cmd_bind_map_buffer opens it. */
+   cmd->meta_range = open;
    locks = w->dev.locks;
+   unsigned reads = atomic_reads;
    if (!kk_cmd_range_is_memory(cmd, pool, 0x1000) || !kk_cmd_range_is_memory(cmd, pool + 0x10, 0x100) ||
        !kk_cmd_range_is_memory(cmd, pool + 0xff0, 0x10) || error_of(cmd) != 0)
       FAIL("a range the driver mapped is refused\n");
    if (w->dev.locks != locks || noted_count(cmd) != 0)
       FAIL("a range the driver mapped takes the lock or is noted\n");
+   if (atomic_reads != reads)
+      FAIL("a range the driver mapped is looked for behind the free counter\n");
    if (!kk_cmd_find_memory(cmd, pool + 0x20, 0x20, &found) || found.address != pool ||
        found.size != 0x1000)
       FAIL("a range the driver mapped is not found whole\n");
@@ -1659,20 +1667,20 @@ directed_tests_of_driver_ranges(struct world *w, struct recording *r)
    if (!kk_cmd_range_is_memory(cmd, pool + 8, 8))
       FAIL("a free of application memory took the driver's range\n");
 
-   /* It keeps the last KK_DRIVER_RANGES, as the driver maps them. */
-   for (unsigned i = 1; i <= KK_DRIVER_RANGES; i++)
-      kk_driver_ranges_add(&cmd->driver_ranges, pool + 0x10000ull * i, 0x100);
-   if (kk_cmd_range_is_memory(cmd, pool, 8))
-      FAIL("a range the driver mapped and that was pushed out is memory\n");
+   /* The end of the meta command (kk_meta_end) leaves none: a guest command
+    * after a clear, a blit or a resolve names the pool and is refused, with
+    * the free counter and the cache as they were. */
+   cmd->meta_range = (struct kk_memory_extent){0};
+   if (kk_cmd_range_is_memory(cmd, pool + 8, 8) || error_of(cmd) != VK_ERROR_VALIDATION_FAILED_EXT)
+      FAIL("a range of a meta command that ended is memory\n");
    reset_error(cmd);
-   for (unsigned i = 1; i <= KK_DRIVER_RANGES; i++) {
-      if (!kk_cmd_range_is_memory(cmd, pool + 0x10000ull * i, 0x100))
-         FAIL("one of the last ranges the driver mapped is refused\n");
-   }
+   if (kk_cmd_find_memory(cmd, pool, 1, &found))
+      FAIL("a range of a meta command that ended is found\n");
 
-   /* A reset of the recording leaves none. */
+   /* A reset of the recording leaves none either. */
+   cmd->meta_range = open;
    recording_reset(r);
-   if (kk_cmd_range_is_memory(cmd, pool + 0x10000, 8))
+   if (kk_cmd_range_is_memory(cmd, pool + 0x10, 8))
       FAIL("a range of an earlier recording is memory\n");
    reset_error(cmd);
 }
@@ -1809,7 +1817,7 @@ int main(void)
    memset(&r, 0, sizeof(r));
    r.cmd = cmd;
    recording_reset(&r);
-   directed_tests_of_driver_ranges(&w, &r);
+   directed_tests_of_meta_range(&w, &r);
    memset(&w, 0, sizeof(w));
    memset(&r, 0, sizeof(r));
    r.cmd = cmd;
@@ -1983,29 +1991,35 @@ CACHE_MUTANTS = {
 # The breaks of the lookup, of what a command buffer remembers, and of the check
 # of a submit.
 LOOKUP_MUTANTS = {
-    "the ranges the driver mapped are not looked for": (
-        "   if (own != NULL) {\n      *found = *own;",
-        "   if (own != NULL && 0) {\n      *found = *own;",
+    "the range the driver mapped is not looked for": (
+        "   if (unlikely(cmd->meta_range.size != 0) &&",
+        "   if (0 && unlikely(cmd->meta_range.size != 0) &&",
     ),
-    "a range the driver mapped is noted": (
-        "   if (own != NULL) {\n      *found = *own;\n      return true;",
-        "   if (own != NULL) {\n      *found = *own;\n"
-        "      kk_cmd_note_memory(cmd, found, 0);\n      return true;",
+    "the range the driver mapped is noted": (
+        "      *found = cmd->meta_range;\n      return true;",
+        "      *found = cmd->meta_range;\n      kk_cmd_note_memory(cmd, found, 0);\n      return true;",
     ),
-    "a range the driver mapped is looked for by its first byte": (
-        "                                           ranges->entry[i].size, address,\n"
-        "                                           size))",
-        "                                           ranges->entry[i].size, address,\n"
-        "                                           0))",
+    "the range the driver mapped is looked for by its first byte": (
+        "                                        cmd->meta_range.size, address, size)) {",
+        "                                        cmd->meta_range.size, address, 0)) {",
     ),
-    "the ranges the driver mapped are not the last ones": (
-        "   ranges->next = (ranges->next + 1) % KK_DRIVER_RANGES;",
-        "   ranges->next = 0;",
+    "an empty meta range holds a range": (
+        "   if (unlikely(cmd->meta_range.size != 0) &&",
+        "   if (1 &&",
     ),
-    "an empty entry of the driver's ranges holds a range": (
-        "      if (ranges->entry[i].size != 0 &&\n"
-        "          kk_device_address_range_contains(ranges->entry[i].address,",
-        "      if (1 &&\n          kk_device_address_range_contains(ranges->entry[i].address,",
+    "the range the driver mapped is looked for after the cache": (
+        "   if (unlikely(cmd->meta_range.size != 0) &&",
+        "   const uint64_t early = p_atomic_read(&dev->address_space.frees);\n"
+        "   if (kk_address_cache_find(&cmd->address_cache, early, address, size) == NULL &&\n"
+        "       unlikely(cmd->meta_range.size != 0) &&",
+    ),
+    "the range the driver mapped is looked for behind the free counter": (
+        "   struct kk_device *dev = kk_cmd_buffer_device(cmd);\n\n"
+        "   /* The Vulkan runtime draws its own rectangles",
+        "   struct kk_device *dev = kk_cmd_buffer_device(cmd);\n"
+        "   const uint64_t early_frees = p_atomic_read(&dev->address_space.frees);\n"
+        "   (void)early_frees;\n\n"
+        "   /* The Vulkan runtime draws its own rectangles",
     ),
     "an empty range lies in an object only before its end": (
         "      return offset <= allocation_size;",
@@ -2272,10 +2286,6 @@ def model_source(patch: str) -> str:
         c_text(address, r"struct kk_address_cache \{.*?\n\};\n"),
         c_function(address, "kk_address_cache_find"),
         c_function(address, "kk_address_cache_insert"),
-        c_text(address, r"#define KK_DRIVER_RANGES \d+\n"),
-        c_text(address, r"struct kk_driver_ranges \{.*?\n\};\n"),
-        c_function(address, "kk_driver_ranges_add"),
-        c_function(address, "kk_driver_ranges_find"),
         c_function(limits, "vk_strided_count_fitting"),
     ]
     functions = [
@@ -2439,6 +2449,106 @@ class AddressSiteTests(unittest.TestCase):
             self.assertEqual(len(broken), 2, broken)
             self.assertIn("kk_CmdExample", broken[0])
             self.assertIn("kk_CmdOwnWalk", broken[1])
+
+
+META_RANGE_OPENS = (
+    "   cmd->meta_range = (struct kk_memory_extent){\n"
+    "      .address = buf.gpu,\n"
+    "      .size = buffer->vk.size,\n"
+    "   };"
+)
+META_RANGE_BEGIN = (
+    "   save->meta_range = cmd->meta_range;\n   cmd->meta_range = (struct kk_memory_extent){0};"
+)
+META_RANGE_END = "   cmd->meta_range = save->meta_range;\n}"
+# The runtime's commands that draw or copy from a vertex buffer the driver maps.
+META_COMMANDS = (
+    "vk_meta_blit_image2",
+    "vk_meta_resolve_image2",
+    "vk_meta_clear_attachments",
+    "vk_meta_resolve_rendering",
+)
+# The calls of the runtime that map no buffer.
+META_CALLS_WITHOUT_A_MAP = ("vk_meta_create_image_view", "vk_meta_device_init", "vk_meta_device_finish")
+
+
+def meta_range_scope_problems(meta: str) -> list[str]:
+    """What breaks the scope of the driver's own range in the part of kk_cmd_meta.c the patch changes."""
+    problems = []
+    for what, text in (
+        ("the map of a meta buffer opens the range", META_RANGE_OPENS),
+        ("kk_meta_begin leaves no range open", META_RANGE_BEGIN),
+        ("kk_meta_end puts the saved range back", META_RANGE_END),
+    ):
+        if meta.count(text) != 1:
+            problems.append(what)
+    if len(re.findall(r"->meta_range =", meta)) != 4:
+        problems.append("something else writes the range")
+    return problems
+
+
+def meta_command_brackets(text: str) -> list[str]:
+    """Each meta command of kk_cmd_meta.c runs between kk_meta_begin() and kk_meta_end()."""
+    problems = []
+    for name, _line, body in c_functions(text):
+        for command in META_COMMANDS:
+            for use in re.finditer(rf"\b{command}\(", body):
+                begin = body.rfind("kk_meta_begin(", 0, use.start())
+                end = body.find("kk_meta_end(", use.end())
+                if begin < 0 or end < 0:
+                    problems.append(f"{name} calls {command} outside kk_meta_begin and kk_meta_end")
+    return problems
+
+
+class MetaRangeScopeTests(unittest.TestCase):
+    """The driver's own vertex range is open only while a meta command of the driver runs."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.meta = post_image(PATCH.read_text(), "src/kosmickrisp/vulkan/kk_cmd_meta.c")
+
+    def test_the_range_is_opened_by_the_map_and_closed_by_begin_and_end(self) -> None:
+        self.assertEqual(meta_range_scope_problems(self.meta), [])
+
+    def test_every_break_of_the_scope_is_noticed(self) -> None:
+        for name, (old, new) in {
+            "the end does not put it back": (META_RANGE_END, "}"),
+            "the begin leaves it open": (
+                META_RANGE_BEGIN,
+                "   save->meta_range = cmd->meta_range;",
+            ),
+            "the map does not open it": (META_RANGE_OPENS, "   (void)buf;"),
+            "a command opens it a second time": (
+                META_RANGE_END,
+                "   cmd->meta_range = save->meta_range;\n   cmd->meta_range = save->meta_range;\n}",
+            ),
+        }.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(self.meta.count(old), 1)
+                self.assertNotEqual(
+                    meta_range_scope_problems(self.meta.replace(old, new, 1)), [], name
+                )
+
+    @unittest.skipUnless(mesa_driver_sources(), "the Mesa sources are not prepared")
+    def test_every_meta_command_of_the_driver_runs_inside_the_scope(self) -> None:
+        driver = mesa_driver_sources()
+        assert driver is not None
+        text = (driver / "kk_cmd_meta.c").read_text()
+        self.assertEqual(meta_command_brackets(text), [])
+        for command in META_COMMANDS:
+            self.assertIn(f"{command}(", text)
+        # No other file of the driver draws or copies through the runtime.
+        for path in sorted(driver.glob("kk_*.c")):
+            if path.name == "kk_cmd_meta.c":
+                continue
+            for use in re.findall(r"\bvk_meta_\w+\(", path.read_text()):
+                self.assertIn(use[:-1], META_CALLS_WITHOUT_A_MAP, f"{path.name} calls {use}")
+
+    def test_a_meta_command_outside_the_scope_is_noticed(self) -> None:
+        inside = "void\nkk_Example(void)\n{\n   kk_meta_begin(cmd);\n   vk_meta_blit_image2(a);\n   kk_meta_end(cmd);\n}\n"
+        outside = "void\nkk_Example(void)\n{\n   vk_meta_blit_image2(a);\n   kk_meta_end(cmd);\n}\n"
+        self.assertEqual(meta_command_brackets(inside), [])
+        self.assertEqual(len(meta_command_brackets(outside)), 1)
 
 
 class ImageSideTests(unittest.TestCase):

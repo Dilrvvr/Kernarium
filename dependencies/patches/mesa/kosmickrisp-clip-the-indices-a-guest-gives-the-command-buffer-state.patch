@@ -140,15 +140,15 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../vulkan/kk_acceleration_structure.c        |  14 +-
  src/kosmickrisp/vulkan/kk_buffer.c            |  37 ++-
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 280 +++++++++++++++-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  38 +++
- src/kosmickrisp/vulkan/kk_cmd_copy.c          | 209 ++++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 288 +++++++++++++++++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  40 +++
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          | 209 +++++++++++--
  src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |   5 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 208 ++++++++++--
- src/kosmickrisp/vulkan/kk_cmd_meta.c          |   3 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 208 +++++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |  14 +
  src/kosmickrisp/vulkan/kk_descriptor_set.c    | 197 +++++++++---
  src/kosmickrisp/vulkan/kk_device.h            |   4 +
- src/kosmickrisp/vulkan/kk_device_address.h    | 129 +++++++-
+ src/kosmickrisp/vulkan/kk_device_address.h    |  84 ++++-
  src/kosmickrisp/vulkan/kk_device_memory.c     |  82 ++++-
  src/kosmickrisp/vulkan/kk_device_memory.h     |  23 +-
  src/kosmickrisp/vulkan/kk_image.c             |  45 +++
@@ -157,15 +157,15 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_query_pool.c        | 115 ++++++-
  src/kosmickrisp/vulkan/kk_queue.c             |  20 ++
  src/kosmickrisp/vulkan/kk_rendering_defer.h   |   5 +-
- .../vulkan/tests/test_device_address.c        | 303 ++++++++++++++++++
+ .../vulkan/tests/test_device_address.c        | 265 ++++++++++++++++
  src/vulkan/runtime/vk_buffer.h                |  18 +-
- src/vulkan/runtime/vk_command_buffer.c        | 213 ++++++++++--
+ src/vulkan/runtime/vk_command_buffer.c        | 213 +++++++++++--
  src/vulkan/runtime/vk_graphics_state.c        |  90 ++++--
- src/vulkan/runtime/vk_limits.h                | 142 ++++++++
+ src/vulkan/runtime/vk_limits.h                | 142 +++++++++
  src/vulkan/runtime/vk_meta_clear.c            | 113 +++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 27 files changed, 2087 insertions(+), 237 deletions(-)
+ 27 files changed, 2025 insertions(+), 237 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613ca47d1ef7 100644
@@ -259,7 +259,7 @@ index 81375e10ad2ce64c3a40c2d45320478f8b079b58..32acd140f48eb765656e7f772fcd8bc5
  
     if (buffer->vk.base.object_name)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2994628ca 100644
+index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d5ffe611a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -88,6 +88,10 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -269,7 +269,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
 +   util_dynarray_clear(&cmd->checked_memory);
 +   cmd->memory_freed = false;
 +   cmd->address_cache = (struct kk_address_cache){0};
-+   cmd->driver_ranges = (struct kk_driver_ranges){0};
++   cmd->meta_range = (struct kk_memory_extent){0};
     clear_post_render_timestamps(cmd);
     clear_timestamp_resolves(cmd);
     util_dynarray_clear(&cmd->ts_stage_map);
@@ -289,7 +289,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
     cmd->pinned_heaps = UTIL_DYNARRAY_INIT;
     cmd->retained_as = UTIL_DYNARRAY_INIT;
     cmd->retained_storage = UTIL_DYNARRAY_INIT;
-@@ -1046,18 +1052,211 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
+@@ -1046,18 +1052,219 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
            (dst & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
  }
  
@@ -353,13 +353,13 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
 +                                 found.address, found.size);
 +         kk_cmd_note_memory(cmd, &found, generation);
 +      }
-+      return true;
+       return true;
 +   }
-+
-+   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
-+   return false;
-+}
-+
+ 
+    vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
+    return false;
+ }
+ 
 +/* Finds the memory object that holds the range, without failing the command
 + * buffer when none does. The commands that name an address, and the commands
 + * of the Vulkan runtime that take a buffer, reach the driver with one, and a
@@ -373,21 +373,29 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
 +                   struct kk_memory_extent *found)
 +{
 +   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   /* The Vulkan runtime draws its own rectangles (a clear of an attachment, a
++    * blit) from a vertex buffer that the driver maps out of the command
++    * buffer's pool and binds by the address of that pool, which is no memory
++    * object. That range is the command buffer's, no one frees it under a
++    * recording, and it is open only while the driver runs the meta command
++    * that mapped it (kk_meta_begin, kk_meta_end): empty for every command of
++    * the application, so no address an application gives reaches the pool.
++    * It is looked for first, before the free counter and the cache, which an
++    * application's address can pass. */
++   if (unlikely(cmd->meta_range.size != 0) &&
++       kk_device_address_range_contains(cmd->meta_range.address,
++                                        cmd->meta_range.size, address, size)) {
++      *found = cmd->meta_range;
++      return true;
++   }
++
 +   const uint64_t frees = p_atomic_read(&dev->address_space.frees);
 +
 +   const struct kk_memory_extent *cached =
 +      kk_address_cache_find(&cmd->address_cache, frees, address, size);
 +   if (likely(cached != NULL)) {
 +      *found = *cached;
-+      return true;
-+   }
-+
-+   /* What the driver mapped for its own commands is held by the command
-+    * buffer and no one frees it under a recording, so it is not noted. */
-+   const struct kk_memory_extent *own =
-+      kk_driver_ranges_find(&cmd->driver_ranges, address, size);
-+   if (own != NULL) {
-+      *found = *own;
 +      return true;
 +   }
 +
@@ -415,12 +423,12 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
 +
 +   struct kk_memory_extent found;
 +   if (likely(address != 0 && kk_cmd_find_memory(cmd, address, size, &found)))
-       return true;
- 
-    vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
-    return false;
- }
- 
++      return true;
++
++   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++   return false;
++}
++
 +/* How many draws of an indirect draw command the device runs, of the `count`
 + * the command names: at most what the device advertises
 + * (maxDrawIndirectCount), and one when the draws are no stride apart, which
@@ -502,7 +510,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
  /* Whether the dependency lets an index or indirect read see earlier writes,
   * which compute that runs ahead of current would not run after. */
  static bool
-@@ -1133,6 +1332,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1133,6 +1340,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
  {
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
  
@@ -516,7 +524,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
     /* From the Vulkan 1.3.275 spec:
      *
      *    "When binding a descriptor set (see Descriptor Set Binding) to
-@@ -1146,12 +1352,19 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1146,12 +1360,19 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
      * This means that, if some earlier set gets bound in such a way that
      * it changes set_dynamic_buffer_start[s], this binding is implicitly
      * invalidated.
@@ -539,7 +547,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
        unsigned s = i + info->firstSet;
        VK_FROM_HANDLE(kk_descriptor_set, set, info->pDescriptorSets[i]);
  
-@@ -1174,13 +1387,30 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1174,13 +1395,30 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
              vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[s]);
  
           if (set != NULL && set_layout->vk.dynamic_descriptor_count > 0) {
@@ -573,7 +581,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
           }
  
           dyn_buffer_start += set_layout->vk.dynamic_descriptor_count;
-@@ -1188,8 +1418,6 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1188,8 +1426,6 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
           assert(set == NULL);
        }
     }
@@ -582,7 +590,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
  
     desc->root_dirty = true;
  }
-@@ -1244,6 +1472,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
+@@ -1244,6 +1480,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
  {
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
  
@@ -594,7 +602,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
     struct kk_descriptor_set_layout *set_layout =
        vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[info->set]);
  
-@@ -1279,7 +1512,16 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
+@@ -1279,7 +1520,16 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
                    struct kk_descriptor_state *desc,
                    const VkPushConstantsInfoKHR *info)
  {
@@ -612,7 +620,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
     desc->root_dirty = true;
  }
  
-@@ -1531,6 +1773,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
+@@ -1531,6 +1781,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout,
                    pPushDescriptorSetWithTemplateInfo->layout);
  
@@ -625,7 +633,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
     struct kk_descriptor_state *desc =
        kk_get_descriptors_state(cmd, template->bind_point);
     struct kk_descriptor_set_layout *set_layout = vk_to_kk_descriptor_set_layout(
-@@ -1552,6 +1800,13 @@ kk_CmdBeginConditionalRendering2EXT(
+@@ -1552,6 +1808,13 @@ kk_CmdBeginConditionalRendering2EXT(
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -639,7 +647,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
     cmd->state.cond_render.address =
        pConditionalRenderingBegin->addressRange.address;
     cmd->state.cond_render.inverted = pConditionalRenderingBegin->flags &
-@@ -1729,6 +1984,11 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
+@@ -1729,6 +1992,11 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd_buffer, commandBuffer);
     struct libkk_imm_write write;
  
@@ -652,10 +660,10 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2
      * we need the barrier. If we are mid render, we will queue it for when it is
      * closed. */
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 9bd5dbe4391280db9707550c94be5f4f9057212c..aff1db6645ee2ce4b135a9ac780e790a2e103cfa 100644
+index 9bd5dbe4391280db9707550c94be5f4f9057212c..9eaa3864c1b12130afcc040c5759fed71217fceb 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -412,9 +412,33 @@ struct kk_pre_render_dispatch {
+@@ -412,9 +412,35 @@ struct kk_pre_render_dispatch {
  #define KK_PRE_RENDER_SPLIT_AFTER 24u
  #define KK_PRE_RENDER_MAX_SPLITS 8u
  
@@ -670,9 +678,11 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..aff1db6645ee2ce4b135a9ac780e790a
 +   /* The memory objects that the addresses a command took from the application
 +    * were last found in (kk_cmd_find_memory). */
 +   struct kk_address_cache address_cache;
-+   /* The ranges the driver mapped out of its own pool for the runtime's meta
-+    * commands, which are no memory object (kk_driver_ranges). */
-+   struct kk_driver_ranges driver_ranges;
++   /* The range the driver mapped out of its own pool for the runtime's meta
++    * command that runs now, which is no memory object. It is empty (size 0)
++    * outside kk_meta_begin() and kk_meta_end(), so a command of the
++    * application never finds it (kk_memory_extent_holds). */
++   struct kk_memory_extent meta_range;
 +   /* Every memory object the recording found such an address in, as it was
 +    * when it was found (struct kk_memory_extent). A memory object freed before
 +    * the recording is submitted leaves the GPU an address that is no memory,
@@ -689,7 +699,7 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..aff1db6645ee2ce4b135a9ac780e790a
     /* The recording's Metal objects. Nothing is taken until the first encoder
      * opens (kk_cmd_buffer_open), and a commit takes all of it over: after one,
      * allocator, cmd_buf and extras are empty and begun is false, and the next
-@@ -695,6 +719,20 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
+@@ -695,6 +721,20 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
                              VkDeviceAddressRangeKHR range,
                              struct kk_device_address *resolved);
  
@@ -1465,19 +1475,51 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        kk_pool_alloc(cmd, sizeof(VkDrawIndirectCommand), 4);
     if (!indirect.gpu)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..912c9addfb0b01ef4ec9bc3147c958ed15ee005d 100644
+index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..4b9858c02d959dc77e25b2d42bc051c73534cd1d 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-@@ -34,6 +34,9 @@ kk_cmd_bind_map_buffer(struct vk_command_buffer *vk_cmd,
+@@ -34,6 +34,12 @@ kk_cmd_bind_map_buffer(struct vk_command_buffer *vk_cmd,
     mtl_retain(buf.buffer);
     buffer->metal.handle = buf.buffer;
     buffer->vk.device_address = buf.gpu;
 +   /* The runtime binds this buffer by its address, which no memory object
-+    * holds. */
-+   kk_driver_ranges_add(&cmd->driver_ranges, buf.gpu, buffer->vk.size);
++    * holds, until kk_meta_end(). */
++   cmd->meta_range = (struct kk_memory_extent){
++      .address = buf.gpu,
++      .size = buffer->vk.size,
++   };
     *map_out = buf.cpu;
  
     return VK_SUCCESS;
+@@ -87,6 +93,7 @@ struct kk_meta_save {
+    struct kk_descriptor_set *desc0;
+    struct kk_push_descriptor_set *push_desc0;
+    struct kk_addr_range vb0;
++   struct kk_memory_extent meta_range;
+    struct kk_buffer_address desc0_set_addr;
+    bool has_push_desc0;
+    VkQueryPipelineStatisticFlags pipeline_stats_flags;
+@@ -140,6 +147,11 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+ 
+    save->vb0 = cmd->state.gfx.vb.addr_range[0];
+ 
++   /* No range of the driver's own is open while an application's command
++    * runs; the meta command maps its own after this. */
++   save->meta_range = cmd->meta_range;
++   cmd->meta_range = (struct kk_memory_extent){0};
++
+    save->desc0 = desc->sets[0];
+    save->has_push_desc0 = desc->push[0];
+    if (save->has_push_desc0)
+@@ -222,6 +234,8 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+    cmd->state.cond_render = save->cond_render;
+ 
+    memcpy(desc->root.push, save->push, sizeof(save->push));
++
++   cmd->meta_range = save->meta_range;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..5a05d7a2633b52a6e87de9d60806c1b8f4635546 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
@@ -1906,10 +1948,10 @@ index ea1cf0c4a8bda18e63517943d8d66497107aa778..794905b179d3cf83d6c33d449ddb3537
  
  struct mtl_sampler_packed {
 diff --git a/src/kosmickrisp/vulkan/kk_device_address.h b/src/kosmickrisp/vulkan/kk_device_address.h
-index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..62bbd4c8a6dd5e56e1af055eccc760640ebd643c 100644
+index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..6ab731997fda0e9847037709b79e57526e85a2d0 100644
 --- a/src/kosmickrisp/vulkan/kk_device_address.h
 +++ b/src/kosmickrisp/vulkan/kk_device_address.h
-@@ -11,18 +11,137 @@
+@@ -11,18 +11,92 @@
  #include <stdbool.h>
  #include <stdint.h>
  
@@ -1997,58 +2039,13 @@ index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..62bbd4c8a6dd5e56e1af055eccc76064
 +{
 +   if (cache->generation != generation)
 +      *cache = (struct kk_address_cache){.generation = generation};
-+
-+   cache->entry[cache->next].address = allocation_address;
-+   cache->entry[cache->next].size = allocation_size;
-+   cache->next = (cache->next + 1) % KK_ADDRESS_CACHE_ENTRIES;
-+}
-+
-+/* The memory the driver itself hands to a command that names an address.
-+ *
-+ * The Vulkan runtime draws its own rectangles (a clear of an attachment, a
-+ * blit) from a vertex buffer that the driver maps out of the command
-+ * buffer's pool, and binds it by a handle that the runtime turns into the
-+ * address of that pool. The pool is not a memory object of the device, so the
-+ * lookup that holds the addresses of an application to memory objects would
-+ * refuse the bind of a valid command. The command buffer keeps the last few
-+ * ranges it mapped that way, which last until it is reset and which no one
-+ * frees under it, and a bind inside one is the driver's own. An application
-+ * cannot name one: it never sees the address of the command buffer's pool.
-+ */
-+#define KK_DRIVER_RANGES 4
-+
-+struct kk_driver_ranges {
-+   uint32_t next;
-+   /* A range of size 0 is an empty entry. */
-+   struct kk_memory_extent entry[KK_DRIVER_RANGES];
-+};
-+
-+static inline void
-+kk_driver_ranges_add(struct kk_driver_ranges *ranges, uint64_t address,
-+                     uint64_t size)
-+{
-+   ranges->entry[ranges->next].address = address;
-+   ranges->entry[ranges->next].size = size;
-+   ranges->next = (ranges->next + 1) % KK_DRIVER_RANGES;
-+}
-+
-+/* The range the driver mapped that holds the range, or NULL. */
-+static inline const struct kk_memory_extent *
-+kk_driver_ranges_find(const struct kk_driver_ranges *ranges,
-+                      VkDeviceAddress address, VkDeviceSize size)
-+{
-+   for (uint32_t i = 0; i < KK_DRIVER_RANGES; i++) {
-+      if (ranges->entry[i].size != 0 &&
-+          kk_device_address_range_contains(ranges->entry[i].address,
-+                                           ranges->entry[i].size, address,
-+                                           size))
-+         return &ranges->entry[i];
-+   }
  
 -   return address >= allocation_address &&
 -          address - allocation_address < allocation_size &&
 -          size <= allocation_size - (address - allocation_address);
-+   return NULL;
++   cache->entry[cache->next].address = allocation_address;
++   cache->entry[cache->next].size = allocation_size;
++   cache->next = (cache->next + 1) % KK_ADDRESS_CACHE_ENTRIES;
  }
  
  #endif /* KK_DEVICE_ADDRESS_H */
@@ -2573,10 +2570,10 @@ index 6d02281e480b4d152c6feddb7fd0791c6cac2327..a21cf8d74f5a2ad75407cd6265d28dbe
           return false;
     }
 diff --git a/src/kosmickrisp/vulkan/tests/test_device_address.c b/src/kosmickrisp/vulkan/tests/test_device_address.c
-index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..b0c224f116f2b157c6774957e8f02bd411a3339d 100644
+index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..4eb694144dd082f3594234988d6e823791d176fc 100644
 --- a/src/kosmickrisp/vulkan/tests/test_device_address.c
 +++ b/src/kosmickrisp/vulkan/tests/test_device_address.c
-@@ -4,13 +4,316 @@
+@@ -4,13 +4,278 @@
   */
  
  #include "kosmickrisp/vulkan/kk_device_address.h"
@@ -2844,43 +2841,6 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..b0c224f116f2b157c6774957e8f02bd4
 +   }
 +}
 +
-+static void
-+test_driver_ranges(void)
-+{
-+   struct kk_driver_ranges ranges = {0};
-+
-+   /* Nothing is held by no range, not even an empty range at the start. */
-+   assert(kk_driver_ranges_find(&ranges, 0x1000, 1) == NULL);
-+   assert(kk_driver_ranges_find(&ranges, 0, 0) == NULL);
-+
-+   /* A range the driver mapped holds what lies inside it and nothing else. */
-+   kk_driver_ranges_add(&ranges, 0x1000, 0x100);
-+   assert(kk_driver_ranges_find(&ranges, 0x1000, 0x100) != NULL);
-+   assert(kk_driver_ranges_find(&ranges, 0x10c0, 0x40) != NULL);
-+   assert(kk_driver_ranges_find(&ranges, 0xfff, 1) == NULL);
-+   assert(kk_driver_ranges_find(&ranges, 0x10c0, 0x41) == NULL);
-+   assert(kk_driver_ranges_find(&ranges, 0x1100, 1) == NULL);
-+   assert(kk_driver_ranges_find(&ranges, 0x1000, UINT64_MAX) == NULL);
-+
-+   /* It keeps the last KK_DRIVER_RANGES ranges. */
-+   for (uint32_t i = 1; i < KK_DRIVER_RANGES; i++)
-+      kk_driver_ranges_add(&ranges, 0x10000 * (i + 1), 0x100);
-+   assert(kk_driver_ranges_find(&ranges, 0x1000, 0x100) != NULL);
-+   kk_driver_ranges_add(&ranges, 0x10000 * (KK_DRIVER_RANGES + 1), 0x100);
-+   assert(kk_driver_ranges_find(&ranges, 0x1000, 0x100) == NULL);
-+   for (uint32_t i = 1; i <= KK_DRIVER_RANGES; i++)
-+      assert(kk_driver_ranges_find(&ranges, 0x10000 * (i + 1), 0x100) != NULL);
-+
-+   /* A reset leaves none. */
-+   ranges = (struct kk_driver_ranges){0};
-+   assert(kk_driver_ranges_find(&ranges, 0x20000, 0x100) == NULL);
-+
-+   /* A range at the top of the address space. */
-+   kk_driver_ranges_add(&ranges, UINT64_MAX - 0xff, 0x100);
-+   assert(kk_driver_ranges_find(&ranges, UINT64_MAX - 0x7f, 0x80) != NULL);
-+   assert(kk_driver_ranges_find(&ranges, UINT64_MAX - 0x7f, 0x81) == NULL);
-+}
-+
  int
  main(void)
  {
@@ -2888,7 +2848,6 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..b0c224f116f2b157c6774957e8f02bd4
 +   test_fitting_draws();
 +   test_footprint();
 +   test_cache();
-+   test_driver_ranges();
 +
     const uint64_t allocation = 0x1000;
     const uint64_t allocation_size = 0x100;
