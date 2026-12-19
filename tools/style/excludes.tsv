@@ -225,7 +225,9 @@ deferred	tools/rootfs/steam-x86_64/graphics_inputs.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/image_release.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/licences.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/metadata/disk-policy.json	Deckarium image
+deferred	tools/rootfs/steam-x86_64/metadata/omitted.tsv	Deckarium image
 deferred	tools/rootfs/steam-x86_64/metadata/reviewed-licences.tsv	Deckarium image
+deferred	tools/rootfs/steam-x86_64/omitted.py	Deckarium image
 deferred	tools/rootfs/steam-x86_64/overlay/	Deckarium image
 deferred	tools/rootfs/steam-x86_64/packages/	Deckarium image
 deferred	tools/rootfs/steam-x86_64/prepare-base.sh	Deckarium image
