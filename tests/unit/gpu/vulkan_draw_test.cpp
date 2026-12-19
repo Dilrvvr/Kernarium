@@ -1104,8 +1104,11 @@ DrawResult DrawContext::draw(const DrawConfig &config,
             "XFB query/counter requires ordinary primary-command capture");
     require(!config.pipeline_statistics || api.features.features.pipelineStatisticsQuery,
             "pipeline statistics unavailable");
-    require(!config.indirect_count || (config.indirect && api.vulkan12.drawIndirectCount &&
-                                       config.max_indirect_count <= 1),
+    // The draws are the lesser of the maximum and the count the GPU reads, so a
+    // maximum beyond the one fixture command is valid while the count is not.
+    require(!config.indirect_count ||
+                (config.indirect && api.vulkan12.drawIndirectCount &&
+                 (config.max_indirect_count <= 1 || *config.indirect_count <= 1)),
             "indirect count requires its feature and at most one fixture command");
     require(!config.conditional_value || api.conditional.conditionalRendering,
             "conditional rendering not enabled");

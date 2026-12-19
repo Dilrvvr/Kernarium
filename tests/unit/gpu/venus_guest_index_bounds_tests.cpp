@@ -47,9 +47,11 @@
 
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -78,7 +80,15 @@ enum Id : std::uint64_t {
     imageId = 82,
     memoryId = 83,
     viewId = 84,
+    imageMemoryId = 85,
 };
+
+// The names of the rows that are made in a loop, which a row refers to by a
+// pointer and which the rows therefore outlive.
+std::deque<std::string>& strings() {
+    static std::deque<std::string> names;
+    return names;
+}
 
 // A first no array of the driver reaches, whatever its elements, and the
 // largest first, which a count of two or more carries past the top of 32 bits.
@@ -591,8 +601,8 @@ void encodeBufferDrawIndirect(
 // An indirect draw whose count is read at `countOffset` of the buffer, of up to
 // `maxDrawCount` commands from `offset`.
 void encodeBufferDrawIndirectCount(Stream& s, std::uint64_t offset, std::uint64_t countOffset,
-    std::uint32_t maxDrawCount, std::uint32_t stride) {
-    s.command(cmdDrawIndirectCount);
+    std::uint32_t maxDrawCount, std::uint32_t stride, Cmd command = cmdDrawIndirectCount) {
+    s.command(command);
     s.u64(cmdBufId);
     s.u64(bufferId);
     s.u64(offset);
@@ -753,6 +763,231 @@ void encodeCopyQueryResultsToAddress(
     s.u32(VK_QUERY_RESULT_64_BIT);
 }
 
+// The image of the copy rows: 64 by 64 texels of `format` in `layers` layers,
+// with 64 KiB of memory of its own bound to it.
+void encodeTransferImage(Stream& s, VkFormat format, std::uint32_t layers) {
+    s.command(createImage);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+    s.u64(0);
+    s.u32(0);
+    s.u32(VK_IMAGE_TYPE_2D);
+    s.u32(format);
+    s.u32(64);
+    s.u32(64);
+    s.u32(1);
+    s.u32(1);
+    s.u32(layers);
+    s.u32(VK_SAMPLE_COUNT_1_BIT);
+    s.u32(VK_IMAGE_TILING_OPTIMAL);
+    s.u32(VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    s.u32(VK_SHARING_MODE_EXCLUSIVE);
+    s.u32(0);
+    s.arraySize(0);
+    s.u32(VK_IMAGE_LAYOUT_UNDEFINED);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(imageId);
+
+    s.command(getImageMemoryRequirements);
+    s.u64(deviceId);
+    s.u64(imageId);
+    s.ptr(true);
+
+    s.command(allocateMemory);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+    s.u64(0);
+    s.u64(64 * 1024);
+    s.u32(0);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(imageMemoryId);
+
+    s.command(bindImageMemory);
+    s.u64(deviceId);
+    s.u64(imageId);
+    s.u64(imageMemoryId);
+    s.u64(0);
+}
+
+// The bound buffer of encodeBoundBuffer and the image of encodeTransferImage.
+void encodeBufferAndImage(Stream& s, VkFormat format, std::uint32_t layers) {
+    encodeBoundBuffer(s);
+    encodeTransferImage(s, format, layers);
+}
+
+// A region of a copy between a buffer, or memory, and the image: the row length
+// and the image height of the buffer (zero is the extent), and the layers and
+// the extent of the image.
+struct ImageRegion {
+    std::uint32_t rowLength;
+    std::uint32_t imageHeight;
+    std::uint32_t layers;
+    std::uint32_t width;
+    std::uint32_t height;
+};
+
+// The subresource, offset and extent that the two kinds of region end with.
+void encodeRegionOfImage(Stream& s, const ImageRegion& region) {
+    s.u32(VK_IMAGE_ASPECT_COLOR_BIT);
+    s.u32(0);   // the mip level
+    s.u32(0);   // the base layer
+    s.u32(region.layers);
+}
+
+void encodeExtentOfImage(Stream& s, const ImageRegion& region) {
+    s.u32(0);   // the offset
+    s.u32(0);
+    s.u32(0);
+    s.u32(region.width);
+    s.u32(region.height);
+    s.u32(1);
+}
+
+// vkCmdCopyBufferToImage2 or vkCmdCopyImageToBuffer2 of one region, with the
+// buffer at `bufferOffset`.
+void encodeBufferImageCopy(
+    Stream& s, Cmd command, const ImageRegion& region, std::uint64_t bufferOffset) {
+    const bool toImage = command == cmdCopyBufferToImage2;
+    s.command(command);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(toImage ? VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2
+                  : VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2);
+    s.u64(0);
+    if (toImage) {
+        s.u64(bufferId);
+        s.u64(imageId);
+        s.u32(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    } else {
+        s.u64(imageId);
+        s.u32(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        s.u64(bufferId);
+    }
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2);
+    s.u64(0);
+    s.u64(bufferOffset);
+    s.u32(region.rowLength);
+    s.u32(region.imageHeight);
+    encodeRegionOfImage(s, region);
+    encodeExtentOfImage(s, region);
+}
+
+// vkCmdCopyMemoryToImageKHR or vkCmdCopyImageToMemoryKHR of one region, with
+// the memory at `address` and a range of `size` bytes claimed for it.
+void encodeMemoryImageCopy(
+    Stream& s, Cmd command, const ImageRegion& region, std::uint64_t address, std::uint64_t size) {
+    s.command(command);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_COPY_DEVICE_MEMORY_IMAGE_INFO_KHR);
+    s.u64(0);
+    s.u64(imageId);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_DEVICE_MEMORY_IMAGE_COPY_KHR);
+    s.u64(0);
+    s.u64(address);
+    s.u64(size);
+    s.u32(0);   // the address flags
+    s.u32(region.rowLength);
+    s.u32(region.imageHeight);
+    encodeRegionOfImage(s, region);
+    s.u32(command == cmdCopyMemoryToImageKHR ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                                             : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    encodeExtentOfImage(s, region);
+}
+
+// vkCmdUpdateMemoryKHR of `dataSize` bytes to the range of `rangeSize` bytes
+// the application claims at `address`.
+void encodeUpdateMemory(
+    Stream& s, std::uint64_t address, std::uint64_t rangeSize, std::uint64_t dataSize) {
+    s.command(cmdUpdateMemoryKHR);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u64(address);
+    s.u64(rangeSize);
+    s.u32(0);   // the address flags
+    s.u64(dataSize);
+    s.arraySize(dataSize);
+    const std::vector<std::uint8_t> bytes(dataSize, 0x5a);
+    s.blob(bytes.data(), bytes.size());
+}
+
+// vkCmdCopyMemoryKHR of one region: `srcSize` bytes from `src`, to `dst`, with
+// the destination range claiming `dstSize` bytes.
+void encodeCopyMemory(
+    Stream& s, std::uint64_t src, std::uint64_t srcSize, std::uint64_t dst, std::uint64_t dstSize) {
+    s.command(cmdCopyMemoryKHR);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_COPY_DEVICE_MEMORY_INFO_KHR);
+    s.u64(0);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_DEVICE_MEMORY_COPY_KHR);
+    s.u64(0);
+    s.u64(src);
+    s.u64(srcSize);
+    s.u32(0);
+    s.u64(dst);
+    s.u64(dstSize);
+    s.u32(0);
+}
+
+// vkCmdBindIndexBuffer3KHR of the range at `address`.
+void encodeBindIndexByAddress(Stream& s, std::uint64_t address, std::uint64_t size) {
+    s.command(cmdBindIndexBuffer3KHR);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_BIND_INDEX_BUFFER_3_INFO_KHR);
+    s.u64(0);
+    s.u64(address);
+    s.u64(size);
+    s.u32(0);   // the address flags
+    s.u32(VK_INDEX_TYPE_UINT32);
+}
+
+// vkCmdBindVertexBuffers3KHR of one binding at `address`.
+void encodeBindVertexByAddress(Stream& s, std::uint64_t address, std::uint64_t size) {
+    s.command(cmdBindVertexBuffers3KHR);
+    s.u64(cmdBufId);
+    s.u32(0);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_BIND_VERTEX_BUFFER_3_INFO_KHR);
+    s.u64(0);
+    s.u32(VK_TRUE);   // setStride
+    s.u64(address);
+    s.u64(size);
+    s.u64(16);
+    s.u32(0);
+}
+
+// An indirect draw that reads its count at `countAddress`, of up to `maxDraws`
+// commands that start `stride` bytes apart at `address`, or the indexed form.
+void encodeCountDrawByAddress(Stream& s, Cmd command, std::uint64_t address,
+    std::uint64_t countAddress, std::uint32_t maxDraws, std::uint64_t stride) {
+    s.command(command);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_DRAW_INDIRECT_COUNT_2_INFO_KHR);
+    s.u64(0);
+    s.u64(address);
+    s.u64(0x1000);     // the size the application claims
+    s.u64(stride);
+    s.u32(0);          // the address flags
+    s.u64(countAddress);
+    s.u64(4);
+    s.u32(0);          // the flags of the count
+    s.u32(maxDraws);
+}
+
 // A transform feedback begun or ended with one counter, at `offset` of
 // `buffer`.
 void encodeFeedbackCounter(Stream& s, Cmd command, std::uint64_t buffer, std::uint64_t offset) {
@@ -811,7 +1046,7 @@ void encodeFirstCountHandles(Stream& s, Cmd command, const Call& call, std::uint
     }
 }
 
-void encodeBindVertexBuffers3(Stream& s, const Call& call) {
+void encodeBindVertexBuffers3(Stream& s, const Call& call, std::uint64_t size = 0) {
     s.command(cmdBindVertexBuffers3KHR);
     s.u64(cmdBufId);
     s.u32(call.first);
@@ -822,7 +1057,7 @@ void encodeBindVertexBuffers3(Stream& s, const Call& call) {
         s.u64(0);
         s.u32(VK_TRUE);                                     // setStride
         s.u64(0x10000ull * (i + 1));
-        s.u64(0x1000);
+        s.u64(size);
         s.u64(16);
         s.u32(0);
     }
@@ -1574,11 +1809,25 @@ const std::vector<Plan>& plans() {
                 encodeBufferDrawIndirect(s, cmdDrawIndexedIndirect, 0, call.first, call.count);
             },
             manyDraws, VK_ERROR_VALIDATION_FAILED_EXT});
-        p.push_back({"indirect-draw-count-past-the-buffer", {}, encodeBoundBuffer,
+        // The count forms read the lesser of the maximum and a count from the
+        // GPU, so the buffer need not hold the maximum: the draws that do not
+        // fit are cut from it, and an offset that leaves room for none leaves the
+        // command out with no error. (A draw that does fit is recorded for the
+        // GPU, and a row has no pipeline to record it with; the draw cases of
+        // gpu-vulkan-device-address-commands and of the pipeline statistics run
+        // those.) A driver that refuses the maximum ends the command buffer
+        // with an error.
+        p.push_back({"indirect-draw-count-no-room-in-the-buffer", {}, encodeBoundBuffer,
             [](Stream& s, const Call& call) {
-                encodeBufferDrawIndirectCount(s, 0, 0, call.first, call.count);
+                encodeBufferDrawIndirectCount(s, wideOf(call), 0, 1024, 16);
             },
-            manyDraws, VK_ERROR_VALIDATION_FAILED_EXT});
+            pastOffsets(16)});
+        p.push_back({"indirect-draw-indexed-count-no-room-in-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirectCount(
+                    s, wideOf(call), 0, 0xffffffff, 20, cmdDrawIndexedIndirectCount);
+            },
+            pastOffsets(20)});
         // The count, four bytes of the buffer, is not where the buffer ends.
         p.push_back({"indirect-draw-count-buffer-past-the-buffer", {}, encodeBoundBuffer,
             [](Stream& s, const Call& call) {
@@ -1793,6 +2042,279 @@ const std::vector<Plan>& plans() {
                 encodeBindFeedbackByAddress(after, base, boundBufferSize);
                 require(session.send(after), "the context was lost on a binding after the free");
             }});
+        // A range of no bytes reaches nothing, so it lies anywhere: at no
+        // memory at all, and at the top of the address space.
+        p.push_back({"transform-feedback-bind-empty-range-outside-memory", ranges, {},
+            [](Stream& s, const Call& call) {
+                s.command(cmdBindTransformFeedbackBuffers2EXT);
+                s.u64(cmdBufId);
+                s.u32(0);
+                s.u32(1);
+                s.arraySize(1);
+                encodeAddressRange(s, wideOf(call), 0);
+            },
+            {{0, 0}, {0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}}});
+
+        // The count forms by address: the count is read at an address in
+        // memory, and the commands at one where none fits (the end of the
+        // memory, or a place with less than a command before it) leave the
+        // command out with no error. A maximum of zero needs no address.
+        const auto countDrawsAt = [](Cmd command, std::uint64_t element) {
+            return [command, element](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                for (const std::uint64_t distance : {std::uint64_t{0}, element - 1}) {
+                    Stream s;
+                    encodeCountDrawByAddress(s, command, base + 64 * 1024 - distance, base, 5, 16);
+                    require(session.send(s), "the context was lost on a count draw by address");
+                }
+                Stream none;
+                encodeCountDrawByAddress(none, command, 0, base, 0, 16);
+                require(session.send(none), "the context was lost on a count draw of none");
+            };
+        };
+        p.push_back({.name = "indirect-draw-count-address-no-room-in-the-memory",
+            .device = addressed,
+            .objects = encodeBoundBuffer,
+            .script = countDrawsAt(cmdDrawIndirectCount2KHR, 16)});
+        p.push_back({.name = "indirect-draw-indexed-count-address-no-room-in-the-memory",
+            .device = addressed,
+            .objects = encodeBoundBuffer,
+            .script = countDrawsAt(cmdDrawIndexedIndirectCount2KHR, 20)});
+
+        // The count word at an address no memory holds, with the commands at one
+        // that does: the GPU reads the count whatever the commands are.
+        for (const auto& [name, command] :
+            {std::pair{
+                 "indirect-draw-count-address-count-outside-memory", cmdDrawIndirectCount2KHR},
+                std::pair{"indirect-draw-indexed-count-address-count-outside-memory",
+                    cmdDrawIndexedIndirectCount2KHR}}) {
+            p.push_back({.name = name,
+                .device = addressed,
+                .objects = encodeBoundBuffer,
+                .end = VK_ERROR_VALIDATION_FAILED_EXT,
+                .script = [command](Session& session) {
+                    const std::uint64_t base = askBufferAddress(session);
+                    for (const std::uint64_t count : {std::uint64_t{0}, std::uint64_t{0x10},
+                             std::uint64_t{0x80000000}, std::uint64_t{0xfffffffffffffffc}}) {
+                        Stream s;
+                        encodeCountDrawByAddress(s, command, base, count, 1, 16);
+                        require(session.send(s), "the context was lost on a count draw by address");
+                    }
+                }});
+        }
+
+        // The index buffer and the vertex buffers by address are fetched from on
+        // the GPU, so each range lies inside memory, or has no bytes.
+        const auto indexAt = [](Stream& s, std::uint64_t address, std::uint64_t size) {
+            encodeBindIndexByAddress(s, address, size);
+        };
+        const auto vertexAt = [](Stream& s, std::uint64_t address, std::uint64_t size) {
+            encodeBindVertexByAddress(s, address, size);
+        };
+        using Binder = void (*)(Stream&, std::uint64_t, std::uint64_t);
+        for (const auto& [kind, binder] : {std::pair<const char*, Binder>{"index", indexAt},
+                 std::pair<const char*, Binder>{"vertex", vertexAt}}) {
+            const std::string name = std::string(kind) + "-buffer-bind-";
+            p.push_back({.name = strings().emplace_back(name + "by-address-outside-memory").c_str(),
+                .device = addressed,
+                .command = [binder = binder](
+                               Stream& s, const Call& call) { binder(s, wideOf(call), 0x1000); },
+                .calls = {{0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}},
+                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+            p.push_back(
+                {.name = strings().emplace_back(name + "empty-range-outside-memory").c_str(),
+                    .device = addressed,
+                    .command = [binder = binder](
+                                   Stream& s, const Call& call) { binder(s, wideOf(call), 0); },
+                    .calls = {{0, 0}, {0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}}});
+            p.push_back({.name = strings().emplace_back(name + "by-address-in-the-memory").c_str(),
+                .device = addressed,
+                .objects = encodeBoundBuffer,
+                .script = [binder = binder](Session& session) {
+                    const std::uint64_t base = askBufferAddress(session);
+                    for (const auto& [offset, size] :
+                        {Range{0, boundBufferSize}, Range{0, 4}, Range{boundBufferSize - 4, 4},
+                            Range{64 * 1024 - 4, 4}, Range{0, 64 * 1024}, Range{64 * 1024, 0}}) {
+                        Stream s;
+                        binder(s, base + offset, size);
+                        require(session.send(s), "the context was lost on a binding by address");
+                    }
+                }});
+            p.push_back({.name = strings()
+                             .emplace_back(name + "by-address-across-the-end-of-the-memory")
+                             .c_str(),
+                .device = addressed,
+                .objects = encodeBoundBuffer,
+                .end = VK_ERROR_VALIDATION_FAILED_EXT,
+                .script = [binder = binder](Session& session) {
+                    Stream s;
+                    binder(s, askBufferAddress(session) + 64 * 1024 - 4, 8);
+                    require(session.send(s), "the context was lost on a binding by address");
+                }});
+        }
+
+        // The update and the copy of memory write as many bytes as the data and
+        // the source have, whatever size the destination's range claims.
+        p.push_back({.name = "memory-update-past-the-memory",
+            .device = addressed,
+            .objects = encodeBoundBuffer,
+            .end = VK_ERROR_VALIDATION_FAILED_EXT,
+            .script = [](Session& session) {
+                Stream s;
+                encodeUpdateMemory(s, askBufferAddress(session) + 64 * 1024 - 8, 8, 16);
+                require(session.send(s), "the context was lost on an update of memory");
+            }});
+        p.push_back({.name = "memory-update-in-the-memory",
+            .device = addressed,
+            .objects = encodeBoundBuffer,
+            .script = [](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                for (const auto& [offset, claim, data] :
+                    {std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>{
+                         64 * 1024 - 16, 16, 16},
+                        {0, 4, 4}, {0, 4, 16}}) {
+                    Stream s;
+                    encodeUpdateMemory(s, base + offset, claim, data);
+                    require(session.send(s), "the context was lost on an update of memory");
+                }
+                // No bytes, at no memory.
+                Stream none;
+                encodeUpdateMemory(none, 0x10000, 0, 0);
+                require(session.send(none), "the context was lost on an update of no bytes");
+            }});
+        p.push_back({.name = "memory-copy-destination-claims-less-than-the-source",
+            .device = addressed,
+            .objects = encodeBoundBuffer,
+            .end = VK_ERROR_VALIDATION_FAILED_EXT,
+            .script = [](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                Stream s;
+                encodeCopyMemory(s, base, 16, base + 64 * 1024 - 8, 8);
+                require(session.send(s), "the context was lost on a copy of memory");
+            }});
+        p.push_back({.name = "memory-copy-in-the-memory",
+            .device = addressed,
+            .objects = encodeBoundBuffer,
+            .script = [](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                for (const std::uint64_t destination : {std::uint64_t{256}, 64 * 1024 - 16ull}) {
+                    Stream s;
+                    encodeCopyMemory(s, base, 16, base + destination, 16);
+                    require(session.send(s), "the context was lost on a copy of memory");
+                }
+                // A source of no bytes, anywhere.
+                Stream none;
+                encodeCopyMemory(none, 0x10000, 0, 0x20000, 0);
+                require(session.send(none), "the context was lost on a copy of no bytes");
+            }});
+
+        // The regions of the copies between a buffer, or memory, and an image
+        // take the bytes of the specification: a row of the blocks of the
+        // extent, in rows of the row length and slices of the image height. The
+        // footprint is held to the buffer, and for memory to the range the
+        // application claims and to the memory object. 64 by 64 RGBA8, or
+        // BC1 (4 by 4 blocks of 8 bytes).
+        struct CopyCase {
+            const char* name;
+            VkFormat format;
+            std::uint32_t layers;
+            ImageRegion region;
+            std::uint64_t footprint;
+        };
+        const std::vector<CopyCase> copyCases = {
+            {"rgba8", VK_FORMAT_R8G8B8A8_UNORM, 1, {0, 0, 1, 8, 8}, 7 * 32 + 32},
+            // The row length is larger than the extent: rows of 64 bytes, and
+            // the last row needs only the 32 of the extent.
+            {"rgba8-row-length", VK_FORMAT_R8G8B8A8_UNORM, 1, {16, 0, 1, 8, 8}, 7 * 64 + 32},
+            // The image height is larger than the extent, with two layers.
+            {"rgba8-image-height", VK_FORMAT_R8G8B8A8_UNORM, 2, {0, 16, 2, 8, 8},
+                16 * 32 + 7 * 32 + 32},
+            {"bc1", VK_FORMAT_BC1_RGB_UNORM_BLOCK, 1, {0, 0, 1, 8, 8}, 16 + 16},
+            // 16 texels of row length are 4 blocks of 32 bytes, and 16 rows of
+            // image height are 4 rows of blocks.
+            {"bc1-row-length-and-image-height", VK_FORMAT_BC1_RGB_UNORM_BLOCK, 2, {16, 16, 2, 8, 8},
+                4 * 32 + 32 + 16},
+        };
+        for (const CopyCase& copy : copyCases) {
+            const auto objects = [copy](Stream& s) {
+                encodeBufferAndImage(s, copy.format, copy.layers);
+            };
+            const auto copyAt = [copy](Stream& s, const Call& call) {
+                // The call's first is the direction, and its count the offset
+                // the row chooses: the last bytes of the buffer, one before them,
+                // the end, and the top of 64 bits.
+                const std::uint64_t offsets[] = {boundBufferSize - copy.footprint,
+                    boundBufferSize - copy.footprint + 1, boundBufferSize, ~0ull};
+                encodeBufferImageCopy(s, call.first ? cmdCopyImageToBuffer2 : cmdCopyBufferToImage2,
+                    copy.region, offsets[call.count]);
+            };
+            p.push_back({.name = strings()
+                             .emplace_back(
+                                 std::string("buffer-image-copy-") + copy.name + "-in-the-buffer")
+                             .c_str(),
+                .objects = objects,
+                .command = copyAt,
+                .calls = {{0, 0}, {1, 0}}});
+            p.push_back({.name = strings()
+                             .emplace_back(
+                                 std::string("buffer-image-copy-") + copy.name + "-past-the-buffer")
+                             .c_str(),
+                .objects = objects,
+                .command = copyAt,
+                .calls = {{0, 1}, {1, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}},
+                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+        }
+        // By address, the footprint is held to the claimed range and to memory.
+        for (const CopyCase& copy : copyCases) {
+            if (std::string(copy.name) == "rgba8-image-height" || std::string(copy.name) == "bc1")
+                continue;
+            const auto objects = [copy](Stream& s) {
+                encodeBufferAndImage(s, copy.format, copy.layers);
+            };
+            // The range of exactly the footprint at the start of the memory,
+            // and at the end of it.
+            p.push_back({.name = strings()
+                             .emplace_back(
+                                 std::string("memory-image-copy-") + copy.name + "-in-the-memory")
+                             .c_str(),
+                .device = addressed,
+                .objects = objects,
+                .script = [copy](Session& session) {
+                    const std::uint64_t base = askBufferAddress(session);
+                    for (const Cmd command : {cmdCopyMemoryToImageKHR, cmdCopyImageToMemoryKHR}) {
+                        for (const std::uint64_t at :
+                            {std::uint64_t{0}, 64 * 1024 - copy.footprint}) {
+                            Stream s;
+                            encodeMemoryImageCopy(
+                                s, command, copy.region, base + at, copy.footprint);
+                            require(session.send(s), "the context was lost on a copy of memory");
+                        }
+                    }
+                }});
+            // The range claims a byte less than the footprint; or claims a great
+            // deal, from an address that leaves less than the footprint in the
+            // memory (the claim alone would let it run past the memory).
+            for (const auto& [suffix, fromEnd, claim] :
+                {std::tuple<const char*, std::uint64_t, std::uint64_t>{
+                     "claims-too-little", 64 * 1024, copy.footprint - 1},
+                    {"runs-past-the-memory", copy.footprint - 1, 0x10000}}) {
+                p.push_back({.name = strings()
+                                 .emplace_back(
+                                     std::string("memory-image-copy-") + copy.name + "-" + suffix)
+                                 .c_str(),
+                    .device = addressed,
+                    .objects = objects,
+                    .end = VK_ERROR_VALIDATION_FAILED_EXT,
+                    .script = [copy, fromEnd = fromEnd, claim = claim](Session& session) {
+                        const std::uint64_t base = askBufferAddress(session);
+                        Stream s;
+                        encodeMemoryImageCopy(s, cmdCopyMemoryToImageKHR, copy.region,
+                            base + 64 * 1024 - fromEnd, claim);
+                        require(session.send(s), "the context was lost on a copy of memory");
+                    }});
+            }
+        }
+
         // The stream of an indexed query.
         p.push_back({"transform-feedback-query-stream", feedback, encodeStreamQueryPool,
             [](Stream& s, const Call& call) {
@@ -1845,8 +2367,11 @@ const std::vector<Plan>& plans() {
                 encodeFirstCountHandles(s, cmdBindVertexBuffers, call, 2);
             },
             rangeCalls(32)});
+        // The ranges are empty, which lie anywhere; a vertex buffer that no
+        // memory holds is a row of its own.
         p.push_back({"bind-vertex-buffers-with-strides", addressCommandsWith({}), {},
-            encodeBindVertexBuffers3, rangeCalls(32)});
+            [](Stream& s, const Call& call) { encodeBindVertexBuffers3(s, call, 0); },
+            rangeCalls(32)});
 
         // The colour attachments of a rendering, where their locations go and
         // which input attachment reads them.
