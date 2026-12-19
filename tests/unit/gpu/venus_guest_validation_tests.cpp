@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// A guest drives the Venus renderer, and in the product the renderer runs in
-// the app's own process, against a host Vulkan driver that is built to trust its
-// caller: it reads an array past its end, indexes a table of fixed size or
-// allocates by a count the caller chose. A conforming application never gives
-// it such a value, because the specification's valid-usage statements rule the
-// value out, but a guest may write its commands by hand. The renderer therefore
-// refuses a command that breaks one of those statements: the context ends, the
-// renderer logs the command and the statement once, and the driver never sees
-// the value. This test checks one statement of the specification per row, the
-// statements that the checks of vkr_validate.c name:
+// A guest drives the Venus renderer, which in the product runs in the app's own
+// process over the host's Vulkan driver, and a guest may write its commands by
+// hand. A conforming application never gives the driver a value that the
+// specification's valid-usage statements rule out; a hand-made command may. The
+// renderer therefore refuses a command that breaks one of those statements: the
+// context ends, the renderer logs the command and the statement once, and the
+// driver never sees the value. This test checks one statement of the
+// specification per row, the statements that the checks of vkr_validate.c name:
 //
 //  - a hand-made command that breaks the statement ends the context, and the
 //    renderer logs "<command> refused: <statement>", once;
