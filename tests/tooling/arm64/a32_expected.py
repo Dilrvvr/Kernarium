@@ -215,8 +215,9 @@ def unpredictable_reason(form: str, features: set[str], fields: dict, word: int)
     return "unpredictable"
 
 
-CPS_A32 = frozenset(("CPS_A1_AS", "CPSID_A1_AS", "CPSID_A1_ASM", "CPSIE_A1_AS", "CPSIE_A1_ASM"))
-CPS_T32 = frozenset(("CPS_T2_AS", "CPSID_T2_AS", "CPSID_T2_ASM", "CPSIE_T2_AS", "CPSIE_T2_ASM"))
+# The CPSIE and CPSID forms: CPS #mode (imod 00) never has an empty mask.
+CPS_A32 = frozenset(("CPSID_A1_AS", "CPSID_A1_ASM", "CPSIE_A1_AS", "CPSIE_A1_ASM"))
+CPS_T32 = frozenset(("CPSID_T2_AS", "CPSID_T2_ASM", "CPSIE_T2_AS", "CPSIE_T2_ASM"))
 # Forms whose UNPREDICTABLE outcome is only the case a Cortex-A72 runs: T16 MOV
 # (register) T2 of 0x0000..0x003f in an IT block, a conditional A32 CSDB, and
 # CSDB, SSBB and PSSBB in an IT block.

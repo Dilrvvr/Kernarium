@@ -153,10 +153,10 @@ bool reserved_hint_violated(Isa isa, std::uint32_t word) noexcept
 	return false;
 }
 
-/* An A32 or T32 CPS with an empty mask (A, I and F clear), the interrupt
- * mask enabled or disabled and the mode field zero: a Cortex-A72 treats it as
- * a NOP, as it does the valid forms at EL0. A mode other than zero, a mask
- * with no mask bits and no mode change, and an IT block stay refused. */
+/* An A32 or T32 CPSIE or CPSID with an empty mask (A, I and F clear) and the
+ * mode field zero: a Cortex-A72 treats it as a NOP, as it does the valid
+ * forms at EL0. Any other mode, with or without the M bit, and an IT block
+ * stay refused. */
 bool empty_cps_mask(std::uint32_t word, bool thumb, ItState it) noexcept
 {
 	const unsigned imod = thumb ? word >> 9 & 3U : word >> 18 & 3U;
@@ -204,13 +204,11 @@ bool executes_although_unpredictable(Form form, std::uint32_t word, const Operan
 	case Form::SSBB_T1:
 	case Form::PSSBB_T1:
 		return true;
-	case Form::CPS_A1_AS:
 	case Form::CPSID_A1_AS:
 	case Form::CPSID_A1_ASM:
 	case Form::CPSIE_A1_AS:
 	case Form::CPSIE_A1_ASM:
 		return empty_cps_mask(word, false, it);
-	case Form::CPS_T2_AS:
 	case Form::CPSID_T2_AS:
 	case Form::CPSID_T2_ASM:
 	case Form::CPSIE_T2_AS:
