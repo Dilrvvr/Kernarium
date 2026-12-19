@@ -1342,7 +1342,8 @@ DiscoveryHooks productionDiscoveryHooks()
 
 bool settleDiscovery(DiscoveryService& service, std::chrono::milliseconds bound)
 {
-    return static_cast<ServiceImpl&>(service).settle(bound);
+    // A service that this file did not make throws std::bad_cast.
+    return dynamic_cast<ServiceImpl&>(service).settle(bound);
 }
 
 bool settleDiscovery(std::chrono::milliseconds bound)
