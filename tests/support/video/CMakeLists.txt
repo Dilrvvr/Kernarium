@@ -11,8 +11,8 @@ add_library(UML::TestVideoHardwareLock ALIAS uml_test_video_hardware_lock)
 target_include_directories(uml_test_video_hardware_lock INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # The guard that ends the encoder's capability discovery before a test process ends
-# (discovery_settle.hpp). It needs the encoder's unit-test variant, which the test links itself,
-# ahead of any library that carries the product's encoder.
+# (discovery_settle.hpp). It needs the encoder's unit-test variant, which the test links itself;
+# the product's encoder comes in behind it, as a dependency of a device or camera library.
 add_library(uml_test_video_discovery_settle INTERFACE)
 add_library(UML::TestDiscoverySettle ALIAS uml_test_video_discovery_settle)
 target_include_directories(uml_test_video_discovery_settle INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -42,9 +42,10 @@ uml_add_unit_test(NAME virtio-video-encoder-protocol COMMAND uml_virtio_video_en
 
 # These two also run the host's own hardware encoder, and the system limits
 # hardware encoder sessions across every process, so they take turns with the
-# platform encoder tests. They link the encoder's unit-test variant ahead of the
-# device library, which carries the product's encoder behind it: the linker takes
-# each symbol from the first archive that has it, and the variant's
-# settleDiscovery() (tests/support/video/discovery_settle.hpp) is the only way
-# to end the discovery thread of the process before the process exits.
+# platform encoder tests. They link the encoder's unit-test variant themselves.
+# The device library brings the product's encoder in as a dependency, and CMake
+# places a library after every library that needs it, so the linker meets the
+# variant first and takes each symbol from the first archive that has it. The
+# variant's settleDiscovery() (tests/support/video/discovery_settle.hpp) is the
+# only way to end the discovery thread of the process before the process exits.
 uml_video_hardware_tests(video-encoder-capabilities virtio-video-encoder-protocol)

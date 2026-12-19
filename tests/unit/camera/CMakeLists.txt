@@ -166,8 +166,9 @@ uml_add_unit_test(NAME camera-apple-turned-still COMMAND uml_camera_apple_turned
     LABELS "device;camera"
 )
 # It opens hardware JPEG encoder sessions, which the system limits across every process.
-# The encoder's unit-test variant comes ahead of the camera library, which carries the product's
-# encoder, so that the test can end the discovery thread before it exits (see tests/unit/video).
+# The test links the encoder's unit-test variant itself, and the camera library brings the product's
+# encoder in as a dependency, which comes last, so that the test can end the discovery thread before
+# it exits (see tests/unit/video).
 uml_video_hardware_tests(camera-apple-turned-still)
 
 # The synthetic camera is the platform camera that the other camera tests use.
