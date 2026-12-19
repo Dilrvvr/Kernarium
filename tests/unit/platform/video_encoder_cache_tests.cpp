@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "video_encoder.hpp"
+#include "apple/video_encoder_internal.hpp"
+#include "hardware_lock.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
+#include "scripted_encoder_host.hpp"
+#include "video_encoder.hpp"
 
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -20,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -29,12 +33,21 @@ extern char** environ;
 
 /* The encoder's capability cache, through the processes that use it.
  *
- * Discovery encodes for seconds, so a process that finds a valid cache skips
- * it, and a process that finds anything else (nothing, a file of another
- * host or revision, a file that is not what a writer of this revision stores)
- * discovers again and leaves a valid file behind. Each case runs in a child
- * process because the discovery of a process happens once; the child prints
- * what it was told the host can do, and the parent compares. */
+ * Discovery encodes for minutes and opens hundreds of hardware sessions, so a
+ * process that finds a valid cache skips it, and a process that finds anything
+ * else (nothing, a file of another host or revision, a file that is not what a
+ * writer of this revision stores) discovers again and leaves a valid file
+ * behind.
+ *
+ * The hardware runs once: a child process discovers on the host through
+ * `videoEncodeCapabilities()` and leaves the file, which is what a hardware
+ * discovery adds that nothing else does (the real answers, the file the
+ * product writes from them, the floor on what the host lists). Every other case
+ * runs in this process, on the product's service with the product's own reader
+ * and writer of the file, over a scripted host in place of VideoToolbox, because
+ * what a process makes of a file does not depend on who answered the probes:
+ * the reader and writer never see a session. The file those cases start from is
+ * the one the hardware wrote. */
 
 namespace {
 using namespace uml::platform;
@@ -83,6 +96,13 @@ int child()
 {
     const auto capabilities = videoEncodeCapabilities();
     std::fputs(describe(capabilities).c_str(), stdout);
+    std::fflush(stdout);
+    // The discovery of a process that finds nothing has ended with its answer; the wait makes
+    // sure no session is left opening when the process exits.
+    if (!apple_encoder::settleDiscovery(std::chrono::seconds(60))) {
+        std::fprintf(stderr, "the discovery did not end within its bound\n");
+        return 4;
+    }
     return capabilities.empty() ? 3 : 0;
 }
 
@@ -221,41 +241,151 @@ void requireValidCache(const fs::path& path)
             text.find("\"codecs\":[") != std::string::npos, "with a revision, a host and codecs");
 }
 
-void run(const fs::path& directory)
+// What one process makes of the cache file, on the product's service with the product's reader and
+// writer, over a scripted host: `sessions` is what the host gives a measurement of the concurrent
+// sessions (a discovery needs some; a process that reads a file asks for none, so that it opens no
+// session and rewrites nothing). The service's thread is joined before the process goes on.
+struct StandIn {
+    std::string output;
+    std::size_t probes {};          // trial encodes the host answered
+    unsigned discoveries {};        // discoveries started
+    unsigned sessionCalls {};       // measurements of the concurrent sessions
+    unsigned sessionsOpened {};     // what a real host would have opened for them
+};
+
+StandIn standIn(unsigned sessions)
+{
+    uml::testing::Host host;
+    host.sessions = sessions;
+    host.waitMilliseconds = 30'000;
+    auto hooks = host.hooks();
+    const auto product = apple_encoder::productionDiscoveryHooks();
+    hooks.load = product.load;
+    hooks.store = product.store;
+    StandIn result;
+    {
+        const auto service = apple_encoder::makeDiscoveryService(std::move(hooks));
+        result.output = describe(service->query());
+        host.join();
+    }
+    result.probes = host.asked.size();
+    result.discoveries = host.discoveries;
+    result.sessionCalls = host.sessionCalls;
+    result.sessionsOpened = host.sessionsOpened;
+    return result;
+}
+
+unsigned totalSessionsOpened = 0;
+unsigned totalDiscoveries = 0;
+
+StandIn discoveredBy(const char* what, const StandIn& result)
+{
+    require(result.discoveries == 1 && result.probes > 0, what);
+    totalSessionsOpened += result.sessionsOpened;
+    ++totalDiscoveries;
+    return result;
+}
+
+// The text of the file with every session count replaced.
+std::string withSessions(std::string text, unsigned count)
+{
+    const std::string key = "\"concurrentSessions\":";
+    std::size_t at = 0;
+    unsigned replaced = 0;
+    while ((at = text.find(key, at)) != std::string::npos) {
+        at += key.size();
+        auto end = at;
+        while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) ++end;
+        const auto number = std::to_string(count);
+        text.replace(at, end - at, number);
+        at += number.size();
+        ++replaced;
+    }
+    require(replaced > 0, "the cache states session counts");
+    return text;
+}
+
+// The text of describe() with every session count replaced.
+std::string describeSessions(std::string text, unsigned count)
+{
+    const std::string key = " sessions ";
+    std::size_t at = 0;
+    while ((at = text.find(key, at)) != std::string::npos) {
+        at += key.size();
+        auto end = at;
+        while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) ++end;
+        const auto number = std::to_string(count);
+        text.replace(at, end - at, number);
+        at += number.size();
+    }
+    return text;
+}
+
+// `hardware`: the first discovery is the host's, in a child process. Without it a scripted host
+// makes that first file, which runs every other case on a machine that cannot give a session.
+void run(const fs::path& directory, bool hardware)
 {
     const auto cache = directory / "capabilities.json";
     const std::string cachePath = cache.string();
     constexpr unsigned kBound = 240;
+    require(::setenv("UML_VIDEO_ENCODE_CACHE", cachePath.c_str(), 1) == 0, "the cache variable");
 
-    // No file: the child discovers, answers, and leaves a cache.
+    // HARDWARE, the only discovery on the host. No file: the child discovers, answers, and leaves a
+    // cache, and a process that finds no hardware encoder at all reports none and fails here.
     fs::remove(cache);
-    const auto fresh = runChild(cachePath.c_str(), kBound);
-    require(fresh.status == 0, "the first child succeeds");
+    Result fresh;
+    if (hardware) {
+        fresh = runChild(cachePath.c_str(), kBound);
+        require(fresh.status == 0, "the first child succeeds");
+        std::printf("discovery on the host: %.1f s\n", fresh.seconds);
+        std::fflush(stdout);
+    } else {
+        fresh.status = 0;
+        fresh.output = discoveredBy("a scripted host", standIn(8)).output;
+    }
     require(!fresh.output.empty(), "and reports capabilities");
-    std::printf("discovery: %.1f s\n", fresh.seconds);
-    std::fflush(stdout);
     requireValidCache(cache);
     requireFloor(fresh.output, "discovery lists a video picture below the floor");
     const auto stored = slurp(cache);
 
-    // A valid file: the child reports exactly what was stored, fast, and does
-    // not rewrite the file.
-    const auto reused = runChild(cachePath.c_str(), kBound);
-    require(reused.status == 0 && reused.output == fresh.output, "a valid cache is reused as it is, measurements included");
-    std::printf("cached: %.1f s\n", reused.seconds);
+    // A valid file: a process reports exactly what was stored, measurements included, without asking
+    // the host anything, and does not rewrite the file. (A host that gives no more sessions than the
+    // file states leaves it alone.)
+    const auto reused = standIn(0);
+    require(reused.discoveries == 0 && reused.probes == 0, "a valid cache is not discovered again");
+    require(reused.output == fresh.output, "a valid cache is reused as it is, measurements included");
     require(slurp(cache) == stored, "and left alone");
 
-    // What the file says is what the child reports: change a value and the
-    // change shows, which proves the child read the file and did not rediscover.
+    // What the file says is what a process reports: change a value and the change shows, which
+    // proves the process read the file and did not rediscover.
     const auto digitsAt = stored.find("\"maximumWidth\":") + std::strlen("\"maximumWidth\":");
     auto digitsEnd = digitsAt;
     while (digitsEnd < stored.size() && std::isdigit(static_cast<unsigned char>(stored[digitsEnd]))) ++digitsEnd;
     auto edited = stored;
     edited.replace(digitsAt, digitsEnd - digitsAt, "1234");
     write(cache, edited);
-    const auto followed = runChild(cachePath.c_str(), kBound);
-    require(followed.status == 0 && followed.output == withWidth(fresh.output, "1234"), "the child reports what the file says");
+    const auto followed = standIn(0);
+    require(followed.discoveries == 0 && followed.probes == 0, "an edited valid cache is not discovered again");
+    require(followed.output == withWidth(fresh.output, "1234"), "the process reports what the file says");
     require(slurp(cache) == edited, "and does not replace a valid file");
+
+    // A count below what the host gives is measured once after a hit, and raises the published count
+    // and the file's. It never lowers them, and a measurement that opens no session changes nothing.
+    {
+        const auto low = withSessions(stored, 1);
+        write(cache, low);
+        const auto none = standIn(0);
+        require(none.discoveries == 0 && none.output == describeSessions(fresh.output, 1),
+                "a measurement that opens no session leaves the counts");
+        require(slurp(cache) == low, "and the file");
+        const auto raised = standIn(5);
+        require(raised.discoveries == 0 && raised.probes == 0 && raised.sessionCalls > 0, "a count below the limit is measured");
+        require(raised.output == describeSessions(fresh.output, 5), "and the published count is raised");
+        require(slurp(cache) == withSessions(stored, 5), "and so is the file's");
+        const auto lowered = standIn(2);
+        require(lowered.sessionCalls > 0 && lowered.output == describeSessions(fresh.output, 5), "a lower measurement lowers nothing");
+        require(slurp(cache) == withSessions(stored, 5), "in the file either");
+    }
 
     // Files that cannot be vouched for are not used, and are replaced.
     struct Case {
@@ -286,42 +416,45 @@ void run(const fs::path& directory)
     }
     for (const auto& c : invalid) {
         write(cache, c.text);
-        const auto answered = runChild(cachePath.c_str(), kBound);
-        std::printf("%s: %.1f s\n", c.what, answered.seconds);
-        std::fflush(stdout);
-        require(answered.status == 0, c.what);
+        const auto answered = discoveredBy(c.what, standIn(8));
         // Discovered, not read: the edited width is gone.
         require(answered.output.find("..1234x") == std::string::npos && answered.output.find("h264 size") == 0, "an unusable cache is ignored");
         requireFloor(answered.output, "a rediscovery lists a video picture below the floor");
         requireValidCache(cache);
         require(slurp(cache) != c.text, "and replaced");
         // What replaced it is what a later process reuses.
-        const auto again = runChild(cachePath.c_str(), kBound);
-        require(again.status == 0 && again.output == answered.output, "the replacement is a valid cache");
+        const auto again = standIn(0);
+        require(again.discoveries == 0 && again.probes == 0 && again.output == answered.output, "the replacement is a valid cache");
     }
 
     // An empty variable turns the cache off: nothing is read and nothing is written.
     fs::remove(cache);
     write(cache, edited);
-    const auto off = runChild("", kBound);
-    require(off.status == 0, "a child with the cache off");
+    require(::setenv("UML_VIDEO_ENCODE_CACHE", "", 1) == 0, "the cache variable");
+    const auto off = discoveredBy("a process with the cache off", standIn(8));
     require(off.output.find("..1234x") == std::string::npos && off.output.find("h264 size") == 0, "does not read the file");
     require(slurp(cache) == edited, "and does not write it");
     for (const auto& entry : fs::directory_iterator(directory))
         require(entry.path() == cache, "no stray file is left beside the cache");
+    std::printf("stand-in: %u discoveries, %u sessions a real host would have opened\n", totalDiscoveries, totalSessionsOpened);
 }
 } // namespace
 
 int main(int argc, char** argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--child") == 0) return child();
-    if (argc != 1) {
-        std::fprintf(stderr, "usage: uml_video_encoder_cache_tests\n");
+    const bool standInOnly = argc == 2 && std::strcmp(argv[1], "--stand-in") == 0;
+    if (argc != 1 && !standInOnly) {
+        std::fprintf(stderr, "usage: uml_video_encoder_cache_tests [--stand-in]\n"
+                             "  --stand-in: no hardware; a scripted host makes the first file\n");
         return 2;
     }
+    // The host's own discovery takes the lock of the hardware video tests.
+    std::optional<uml::testing::VideoHardwareLock> hardware;
+    if (!standInOnly) hardware.emplace(uml::testing::takeVideoHardwareLock());
     try {
         const uml::testing::ScratchSubdirectory directory("video-encoder-cache-XXXXXX");
-        run(directory.path());
+        run(directory.path(), !standInOnly);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -134,16 +134,23 @@ uml_add_unit_test(NAME platform-video-hardware-lock
     LABELS video TIMEOUT 150
 )
 
-# The capability cache, through child processes that find a valid file, no
-# file, or a file they cannot vouch for.
+# The capability cache, through the processes that use it. One child process
+# discovers on the host; every other case runs over a scripted host with the
+# product's own cache file reader and writer.
 add_executable(uml_video_encoder_cache_tests video_encoder_cache_tests.cpp)
 target_link_libraries(
     uml_video_encoder_cache_tests
-    PRIVATE UML::VideoEncoder UML::TestVideoHardwareLock
+    PRIVATE uml_video_encoder_test_variant UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME platform-video-encoder-cache
     COMMAND uml_video_encoder_cache_tests
-    LABELS video TIMEOUT 900
+    LABELS video TIMEOUT 600
+)
+# The same cases with a scripted host in place of the one discovery on the
+# host: no hardware, so no lock.
+uml_add_unit_test(NAME platform-video-encoder-cache-stand-in
+    COMMAND uml_video_encoder_cache_tests --stand-in
+    LABELS video TIMEOUT 120
 )
 
 # The system limits hardware video sessions across every process, so the tests
