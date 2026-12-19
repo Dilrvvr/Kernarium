@@ -8,9 +8,13 @@ reads it through two entries of `/run/kernarium`: `localtime`, a link to the zon
 systemd starts, and `kernarium-system.service` makes them again when a choice changes. The session user
 writes the two files, so everything read back is checked before it is believed.
 
-The service polls the two files instead of waiting for a path unit: a path unit watches one inode and
-loses a choice that is written again (the page names a zone at every move of its list), and a poll
-that compares what it read before it applied cannot miss the last one.
+The service reads the two files instead of waiting for a path unit: a path unit watches one inode and
+loses a choice that is written again (the page names a zone at every move of its list), and a reader
+that compares what it read before it applied cannot miss the last one. It sleeps until the kernel reports
+a change in the directory (inotify, opened before the first read, so a change is never between the read and
+the wait) and looks again every `SAFETY_SECONDS` in case a report was lost; where there is no inotify it
+polls every second. Waiting costs nothing, which the first minute of Steam's start-up, in an emulated
+guest, needs.
 """
 
 from __future__ import annotations
@@ -18,10 +22,12 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 from contextlib import suppress
+import ctypes
 import errno
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import sys
 import time
@@ -36,8 +42,13 @@ DEFAULT_ZONE = "UTC"
 DEFAULT_LOCALE = "en_US.UTF-8"
 # A choice is a short line; more than this is not one.
 STATE_LIMIT = 4096
-# How long a new choice waits to take effect.
+# How long a new choice waits to take effect where the kernel cannot report changes.
 POLL_SECONDS = 1.0
+# How long the watcher waits for a report before it looks anyway.
+SAFETY_SECONDS = 30.0
+# <sys/inotify.h>: a file closed after a write, or put in place or taken away by name, in the watched directory.
+IN_CLOSE_WRITE, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x8, 0x40, 0x80, 0x100, 0x200
+IN_ONLYDIR = 0x01000000
 # A zone is a name of one to three parts: `UTC`, `Europe/Berlin`, `America/Argentina/Buenos_Aires`.
 ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}")
 LANG_LINE = re.compile(r"LANG=([A-Za-z_]+\.UTF-8)")
@@ -229,6 +240,42 @@ def apply(
     return zone, locale
 
 
+class StateEvents:
+    """The kernel's report that something in a directory changed (inotify), for a watcher that would rather sleep."""
+
+    def __init__(self, descriptor: int) -> None:
+        self.descriptor = descriptor
+
+    @classmethod
+    def open(cls, directory: Path) -> StateEvents | None:
+        """Watch `directory` for files put in place, written or removed; None where that cannot be had."""
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            descriptor = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+            if descriptor < 0:
+                return None
+            mask = IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_ONLYDIR
+            if libc.inotify_add_watch(descriptor, os.fsencode(directory), mask) < 0:
+                os.close(descriptor)
+                return None
+        except (AttributeError, OSError):
+            return None
+        return cls(descriptor)
+
+    def wait(self, seconds: float) -> bool:
+        """Sleep until a change is reported or `seconds` pass; whether one was. Reports are taken as read."""
+        ready, _, _ = select.select([self.descriptor], [], [], seconds)
+        if not ready:
+            return False
+        with suppress(BlockingIOError):
+            while os.read(self.descriptor, 65536):
+                pass
+        return True
+
+    def close(self) -> None:
+        os.close(self.descriptor)
+
+
 def watch(
     state: Path = STATE,
     run: Path = RUN,
@@ -236,12 +283,14 @@ def watch(
     interval: float = POLL_SECONDS,
     sleep=time.sleep,
     rounds: int | None = None,
+    events: StateEvents | None = None,
 ) -> None:
-    """Apply the choices at the start and whenever either file changes; `rounds` polls, forever when None.
+    """Apply the choices at the start and whenever either file changes; `rounds` looks, forever when None.
 
     What the files said is what is applied, so a choice written while it is applied differs from it at the
-    next poll. What was applied is remembered only once it was: a failed read or apply is tried again at the
-    next poll, and said once for as long as it fails the same way.
+    next look. What was applied is remembered only once it was: a failed read or apply is tried again at the
+    next look, and said once for as long as it fails the same way. A look follows each change `events`
+    reports (and each `SAFETY_SECONDS` without one); with no `events` it follows each `interval`.
     """
     seen = None
     failure = None
@@ -259,7 +308,10 @@ def watch(
                 print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
             failure = str(error)
         polled += 1
-        sleep(interval)
+        if events is None:
+            sleep(interval)
+        else:
+            events.wait(SAFETY_SECONDS)
 
 
 def registry_language(registry: Path) -> str | None:
@@ -314,7 +366,8 @@ def client_locale(registry: Path, state: Path = STATE) -> str | None:
 
 def main(argv: list[str]) -> int:
     if argv == ["--watch"]:
-        watch()
+        # Opened before the first look, so that a choice written in between is reported.
+        watch(events=StateEvents.open(STATE))
         return 0
     if len(argv) == 2 and argv[0] == "--client-locale":
         locale = client_locale(Path(argv[1]))

@@ -8,6 +8,8 @@
 #include "encoder_capabilities.hpp"
 #include "encoder_controls.hpp"
 #include "encoder_test_capabilities.hpp"
+#include "discovery_settle.hpp"
+#include "hardware_lock.hpp"
 #include "require.hpp"
 #include "wire_bytes.hpp"
 
@@ -818,6 +820,8 @@ void realHost()
 
 int main()
 {
+    const auto hardware = uml::testing::takeVideoHardwareLock();
+    const uml::testing::DiscoverySettledAtExit discoverySettled;
     try {
         wireNames();
         capabilityResponses();

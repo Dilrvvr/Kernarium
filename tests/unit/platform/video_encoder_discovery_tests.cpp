@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "apple/video_encoder_internal.hpp"
+#include "discovery_settle.hpp"
 #include "require.hpp"
+#include "scripted_encoder_host.hpp"
 #include "video_encoder_invariants.hpp"
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 /* What the encoder's discovery makes of a host that does not always answer.
@@ -33,13 +36,9 @@
 namespace {
 using namespace uml::platform;
 using namespace uml::platform::apple_encoder;
+using uml::testing::Answer;
+using uml::testing::Host;
 using uml::testing::require;
-
-enum class Answer {
-    healthy,    // an encode that finishes and states what was asked
-    busy,       // no session: the status of a busy host, and of a size beyond the ceiling
-    refused,    // the configuration is refused as it stands
-};
 
 // A point the scripted host waits at until the test lets it go.
 class Gate {
@@ -59,183 +58,6 @@ private:
     std::mutex mutex_;
     std::condition_variable changed_;
     bool open_ {};
-};
-
-struct Host {
-    std::vector<Probe> asked;
-    std::atomic<unsigned> pauses {};
-    std::atomic<unsigned> discoveries {};      // started, whether or not the list call answered
-    std::atomic<unsigned> listedQueries {};    // one per discovery that got an answer to its list call
-    std::atomic<std::uint64_t> clock {1'000'000};
-    std::vector<Discovery> stored;
-    std::optional<Discovery> cache;
-    // The ceilings of this host: a larger picture or bitrate gets no session.
-    std::uint64_t largestSamples {4096ull * 2304ull};
-    std::uint64_t largestBitrate {100'000'000ull};
-    std::atomic<unsigned> sessions {8};
-    std::atomic<unsigned> loads {};
-    std::atomic<unsigned> sessionCalls {};   // measurements of the concurrent sessions
-    std::function<void()> onSessions;        // runs when sessions are measured
-    std::atomic<bool> listFails {};   // the call that lists the encoders fails
-    std::atomic<bool> spawnFails {};  // no thread can be created for a discovery
-    std::atomic<unsigned> spawnAttempts {};
-    bool hasEncoder {true};           // the list names an H.264 encoder
-    std::function<void()> onListed;   // runs when a discovery asks for the list
-    unsigned waitMilliseconds {300'000};
-    std::function<Answer(const Probe&, std::size_t call)> answer = [](const Probe&, std::size_t) { return Answer::healthy; };
-
-    static bool is(const Probe& probe, VideoEncodeProfile profile, RawVideoLayout input)
-    {
-        return probe.settings.profile == profile && probe.settings.input == input && probe.settings.width == 128 &&
-               probe.settings.height == 96 && probe.frames == 2;
-    }
-    // The call index of the first probe of this kind, or none yet.
-    [[nodiscard]] bool askedBefore(const Probe& probe) const
-    {
-        return std::any_of(asked.begin(), asked.end(), [&](const Probe& earlier) {
-            return earlier.settings.profile == probe.settings.profile && earlier.settings.input == probe.settings.input &&
-                   earlier.settings.width == probe.settings.width && earlier.settings.height == probe.settings.height &&
-                   earlier.frames == probe.frames && earlier.settings.rateControl == probe.settings.rateControl;
-        });
-    }
-
-    static unsigned profileIdc(VideoEncodeProfile profile, unsigned& constraints)
-    {
-        constraints = 0;
-        switch (profile) {
-        case VideoEncodeProfile::h264Baseline: return 66;
-        case VideoEncodeProfile::h264ConstrainedBaseline: constraints = 0x40; return 66;
-        case VideoEncodeProfile::h264Main: return 77;
-        case VideoEncodeProfile::h264High: return 100;
-        case VideoEncodeProfile::h264ConstrainedHigh: constraints = 0x0c; return 100;
-        case VideoEncodeProfile::h264High422: return 122;
-        case VideoEncodeProfile::h264High444Predictive: return 244;
-        default: return 0;
-        }
-    }
-
-    // What the hardware writes: pictures whose first one carries an SPS that
-    // states the profile and the level, and whose size follows the rate control
-    // parameter the way a mode that works does.
-    [[nodiscard]] static Stream healthyStream(const Probe& probe)
-    {
-        const auto& s = probe.settings;
-        Stream out;
-        out.status = VideoEncodeStatus::ok;
-        out.encoded = true;
-        out.seconds = 0.01 + 0.001 * probe.frames;
-        unsigned constraints = 0;
-        const unsigned idc = profileIdc(s.profile, constraints);
-        std::size_t payload = 400;
-        switch (s.rateControl) {
-        case VideoRateControl::constantBitrate: payload += s.bitrate / 2000; break;
-        case VideoRateControl::constantQuality: payload += s.quality * 20; break;
-        case VideoRateControl::constantQp: payload += (60 - s.frameQp[1]) * 50; break;
-        case VideoRateControl::variableBitrate: break;
-        }
-        for (unsigned i = 0; i < probe.frames; ++i) {
-            EncodedVideoFrame frame;
-            frame.kind = EncodedVideoFrameKind::frame;
-            frame.type = i == 0 ? VideoFrameType::key : VideoFrameType::predicted;
-            frame.timestamp = i;
-            if (i == 0) {
-                const std::uint8_t sps[] = {0, 0, 0, 1, 0x67, std::uint8_t(idc), std::uint8_t(constraints),
-                                            std::uint8_t(s.level ? s.level : 31)};
-                frame.bytes.assign(std::begin(sps), std::end(sps));
-            }
-            frame.bytes.resize(frame.bytes.size() + payload, 0xab);
-            out.frames.push_back(std::move(frame));
-        }
-        return out;
-    }
-
-    [[nodiscard]] DiscoveryHooks hooks()
-    {
-        DiscoveryHooks h;
-        h.run = [this](const Probe& probe) {
-            const auto call = asked.size();
-            auto what = answer(probe, call);
-            // The ceilings are the host's own, whatever the script says.
-            if (what == Answer::healthy && (std::uint64_t(probe.settings.width) * probe.settings.height > largestSamples ||
-                                            probe.settings.bitrate > largestBitrate))
-                what = Answer::busy;
-            asked.push_back(probe);
-            Stream stream;
-            switch (what) {
-            case Answer::healthy: return healthyStream(probe);
-            case Answer::busy:
-                stream.status = VideoEncodeStatus::exhausted;
-                stream.diagnostic = "VTCompressionSessionCreate -12903";
-                return stream;
-            case Answer::refused:
-                stream.status = VideoEncodeStatus::unsupported;
-                stream.diagnostic = "cannot set ProfileLevel";
-                return stream;
-            }
-            return stream;
-        };
-        h.countSessions = [this](const VideoEncodeSettings&) {
-            ++sessionCalls;
-            if (onSessions) onSessions();
-            return sessions.load();
-        };
-        h.hardwareListed = [this](VideoCodec codec) -> std::optional<bool> {
-            if (codec == VideoCodec::h264) {
-                ++discoveries;
-                if (onListed) onListed();
-            }
-            if (listFails) return std::nullopt;
-            if (codec == VideoCodec::h264) ++listedQueries;
-            return codec == VideoCodec::h264 && hasEncoder;
-        };
-        h.listedProfiles = [](VideoCodec) { return std::set<std::string> {}; };
-        h.pause = [this](unsigned milliseconds) {
-            ++pauses;
-            clock += milliseconds;
-        };
-        h.now = [this] { return clock.load(); };
-        h.waitMilliseconds = waitMilliseconds;
-        h.spawn = [this](std::function<void()> task) {
-            ++spawnAttempts;
-            if (spawnFails) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-            std::lock_guard lock(threadsMutex_);
-            threads_.emplace_back(std::move(task));
-        };
-        h.load = [this]() -> std::optional<Discovery> {
-            ++loads;
-            return cache;
-        };
-        h.store = [this](const Discovery& discovery) { stored.push_back(discovery); };
-        return h;
-    }
-
-    [[nodiscard]] bool askedFor(RawVideoLayout layout) const
-    {
-        return std::any_of(asked.begin(), asked.end(), [&](const Probe& probe) { return probe.settings.input == layout; });
-    }
-
-    // Waits for every discovery thread started so far, and for the ones they start.
-    void join()
-    {
-        for (;;) {
-            std::thread thread;
-            {
-                std::lock_guard lock(threadsMutex_);
-                if (threads_.empty()) return;
-                thread = std::move(threads_.back());
-                threads_.pop_back();
-            }
-            thread.join();
-        }
-    }
-
-    Host() = default;
-    Host(const Host&) = delete;
-    ~Host() { join(); }
-
-private:
-    std::mutex threadsMutex_;
-    std::vector<std::thread> threads_;
 };
 
 const VideoEncodeCapability* h264Of(const Discovery& discovery)
@@ -933,6 +755,80 @@ void aCachedCountBelowTheCapRisesInTheProcessAndInTheFile()
     require(next.sessionCalls == 1, "a later query measures nothing");
 }
 
+// A test that waits for the sessions a hit measures ends before they are opened or after they
+// are closed, never in between: settling waits for the measurement, within its bound, and what it
+// measured is in the answer and in the file when it returns.
+void settlingWaitsForTheSessionsAHitMeasures()
+{
+    Host host;
+    host.cache = cachedH264(1);
+    host.sessions = 8;
+    Gate gate;
+    host.onSessions = [&] { gate.wait(); };
+    auto service = makeDiscoveryService(host.hooks());
+    (void)service->query();
+    const auto start = std::chrono::steady_clock::now();
+    require(!settleDiscovery(*service, std::chrono::milliseconds(150)), "a measurement that is still opening sessions is not settled");
+    require(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "and the wait ends at its bound");
+    gate.open();
+    require(settleDiscovery(*service, std::chrono::seconds(20)), "the measurement ended");
+    require(host.sessionCalls == 1 && host.stored.size() == 1 && host.stored[0].codecs[0].capability.concurrentSessions == 8,
+            "and its result is in the file by then");
+    require(sessionsOf(*service) == 8, "and in the answer");
+    require(settleDiscovery(*service, std::chrono::milliseconds(0)), "a settled service stays settled");
+    host.join();
+
+    Host idle;
+    auto unused = makeDiscoveryService(idle.hooks());
+    require(settleDiscovery(*unused, std::chrono::milliseconds(0)), "a service that never started has nothing to wait for");
+}
+
+// The guard the hardware tests declare: it holds the end of a test until the discovery has ended,
+// and when it has not ended within the bound it says so and runs the failure it was given.
+unsigned guardFailures = 0;
+
+void settledAtExitHoldsTheEndOfATest()
+{
+    Host host;
+    host.cache = cachedH264(1);
+    host.sessions = 8;
+    Gate gate;
+    host.onSessions = [&] { gate.wait(); };
+    auto service = makeDiscoveryService(host.hooks());
+    (void)service->query();
+    guardFailures = 0;
+    {
+        const uml::testing::DiscoverySettledAtExit guard(std::chrono::seconds(1), service.get(), [] { ++guardFailures; });
+    }
+    require(guardFailures == 1, "a discovery that is still opening sessions fails the test that ends");
+    gate.open();
+    {
+        const uml::testing::DiscoverySettledAtExit guard(std::chrono::seconds(20), service.get(), [] { ++guardFailures; });
+    }
+    require(guardFailures == 1, "one that has ended does not");
+    host.join();
+}
+
+// A service that this file's product did not make cannot be settled, and is not read as one that it
+// is: the request fails, and the test that made the mistake sees it.
+struct ForeignService final : DiscoveryService {
+    void start() override {}
+    std::shared_ptr<const Discovery> current() override { return std::make_shared<Discovery>(); }
+    std::vector<VideoEncodeCapability> query() override { return {}; }
+};
+
+void aServiceThatIsNotTheProductsIsNotSettled()
+{
+    ForeignService foreign;
+    bool refused = false;
+    try {
+        (void)settleDiscovery(foreign, std::chrono::milliseconds(10));
+    } catch (const std::bad_cast&) {
+        refused = true;
+    }
+    require(refused, "settling a service of another kind fails");
+}
+
 void aCountAtTheCapIsNotMeasured()
 {
     Host host;
@@ -1068,6 +964,9 @@ int main(int argc, char** argv)
         {"aDiscoveryThatNeverGetsAThreadIsTriedABoundedNumberOfTimes", aDiscoveryThatNeverGetsAThreadIsTriedABoundedNumberOfTimes},
         {"aCacheHitOpensNoSessionBeforeTheFirstAnswer", aCacheHitOpensNoSessionBeforeTheFirstAnswer},
         {"aCachedCountBelowTheCapRisesInTheProcessAndInTheFile", aCachedCountBelowTheCapRisesInTheProcessAndInTheFile},
+        {"settlingWaitsForTheSessionsAHitMeasures", settlingWaitsForTheSessionsAHitMeasures},
+        {"settledAtExitHoldsTheEndOfATest", settledAtExitHoldsTheEndOfATest},
+        {"aServiceThatIsNotTheProductsIsNotSettled", aServiceThatIsNotTheProductsIsNotSettled},
         {"aCountAtTheCapIsNotMeasured", aCountAtTheCapIsNotMeasured},
         {"aLowerMeasurementChangesNothing", aLowerMeasurementChangesNothing},
         {"aFailedEncoderListIsNoAnswer", aFailedEncoderListIsNoAnswer},

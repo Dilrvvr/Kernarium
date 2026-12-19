@@ -389,7 +389,6 @@ def t16_reference(model: tm.Model, reference, features: set[str], tool: Path, ru
 # Disagreements between the reference decoder and LLVM that are understood.
 # An instruction the reference accepts and LLVM rejects must be listed here.
 LLVM_REJECTS_ACCEPTED = {
-    "BKPT": "LLVM decodes BKPT only with condition AL; the XML executes it under any",
     "ReservedHint": "the reserved hint space executes as a NOP; LLVM rejects it",
 }
 # A word in an allocated encoding that the reference calls unallocated (a
