@@ -349,6 +349,29 @@ void test_features() {
     Profile no_pmull{FeatureSet::all().without(Feature::pmull)};
     expect({Isa::a32, 0xf2a10e02, "VMULL_i_A1", Status::ok, Reason::none});
     expect({Isa::a32, 0xf2a10e02, "VMULL_i_A1", Status::undefined, Reason::feature}, no_pmull);
+    /* The T32 form's Decode pseudocode calls a missing FEAT_PMULL
+     * UNPREDICTABLE, after the same call for an IT block. The reason is the
+     * feature, in and out of a block; with the feature an IT block stays
+     * UNPREDICTABLE, and the encodings the program refuses earlier (U set,
+     * size 1) stay unallocated. */
+    constexpr std::uint32_t p64 = 0xefaa0e00; /* vmull.p64 q0, d10, d0 */
+    const ItState in_it = ItState::from_it(0, 0b1000);
+    expect({Isa::t32, p64, "VMULL_i_T1", Status::ok, Reason::none});
+    expect({Isa::t32, p64, "VMULL_i_T1", Status::undefined, Reason::feature}, no_pmull);
+    expect(
+        {Isa::t32, p64, "VMULL_i_T1", Status::undefined, Reason::unpredictable}, complete, in_it);
+    expect({Isa::t32, p64, "VMULL_i_T1", Status::undefined, Reason::feature}, no_pmull, in_it);
+    expect({Isa::t32, p64, "VMULL_i_T1", Status::undefined, Reason::feature}, Profile{FeatureSet{}},
+        in_it);
+    /* An odd Vd is refused after the feature, as the A32 form does. */
+    expect({Isa::t32, 0xefaa1e00, "VMULL_i_T1", Status::undefined, Reason::feature}, no_pmull);
+    expect({Isa::a32, 0xf2a11e02, "VMULL_i_A1", Status::undefined, Reason::feature}, no_pmull);
+    expect({Isa::t32, 0xefaa1e00, "VMULL_i_T1", Status::undefined, Reason::unallocated});
+    /* The other VMULL (integer) forms need no feature, in a block or not. */
+    expect({Isa::t32, 0xefaa0c00, "VMULL_i_T1", Status::ok, Reason::none}, no_pmull, in_it);
+    expect({Isa::t32, 0xefaa0c00, "VMULL_i_T1", Status::ok, Reason::none}, no_pmull);
+    expect({Isa::t32, 0xffaa0e00, "VMULL_i_T1", Status::undefined, Reason::unallocated}, no_pmull);
+    expect({Isa::t32, 0xef9a0e00, "VMULL_i_T1", Status::undefined, Reason::unallocated}, no_pmull);
     /* FEAT_FP16 gates the half-precision forms of VABS. */
     Profile no_fp16{FeatureSet::all().without(Feature::fp16)};
     const Instruction half = decode_a32(0xeeb009c1, complete);

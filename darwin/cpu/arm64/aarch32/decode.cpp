@@ -172,6 +172,18 @@ bool executes_although_unpredictable(Form form, const Operands& operands, ItStat
     }
 }
 
+/* The reason an operand program's UNPREDICTABLE outcome gives. VMULL (integer)
+ * T1 calls a missing FEAT_PMULL UNPREDICTABLE where its A1 twin calls it
+ * UNDEFINED, and tests the IT block first. Either outcome means the word is
+ * the polynomial multiply (the program returns earlier for every other), so a
+ * profile without the feature refuses it for the feature in and out of an IT
+ * block alike. */
+Reason unpredictable_reason(Form form, const Profile& profile) noexcept {
+    if (form == Form::VMULL_i_T1 && !profile.features.has(Feature::pmull))
+        return Reason::feature;
+    return Reason::unpredictable;
+}
+
 /* Everything past the row: the profile, the operand program and the checks
  * the table cannot make. */
 void decode_form(Instruction& result, const Row& row, std::uint32_t word, ItState it,
@@ -204,7 +216,7 @@ void decode_form(Instruction& result, const Row& row, std::uint32_t word, ItStat
         return;
     case Outcome::unpredictable:
         if (!executes_although_unpredictable(result.form, result.operands, it)) {
-            undefine(result, Reason::unpredictable);
+            undefine(result, unpredictable_reason(result.form, profile));
             return;
         }
         break;

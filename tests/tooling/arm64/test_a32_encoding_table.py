@@ -19,9 +19,11 @@ files back, without the Arm XML or LLVM, and requires:
   prefix bit tested at it;
 - every form to have a witness word that the trees map back to it and, unless
   the profile makes the form undefined at EL0, an accepted sample; and
-- the expected-operand digest header to mix every Operands member; and
+- the expected-operand digest header to mix every Operands member;
 - the inventory's engine statuses to survive a regeneration (the rules the
-  generator applies to the checked-in inventory's statuses).
+  generator applies to the checked-in inventory's statuses); and
+- the expected-result model to refuse VMULL (integer) T1 for the feature, not
+  as UNPREDICTABLE, when the profile lacks FEAT_PMULL.
 
 The freshness test (arm64-a32-encoding-table-freshness) compares the files
 with a regeneration from the pinned release.
@@ -39,7 +41,7 @@ from pathlib import Path
 
 import a32_inventory as inventory
 
-from a32_profile_policy import NEVER_EXECUTED
+from a32_profile_policy import FEATURE_ORDER, NEVER_EXECUTED
 from a32_table_reader import (
     DATA,
     ISAS,
@@ -258,6 +260,32 @@ def check_inventory_statuses() -> None:
         raise TableError("an unknown engine status was accepted")
 
 
+def check_unpredictable_reason() -> None:
+    """The expected-result model gives VMULL (integer) T1's UNPREDICTABLE
+    outcomes (the IT block, then the missing FEAT_PMULL) the feature as their
+    reason when the profile lacks it, as decode.cpp does, and no other form's."""
+    import a32_expected as expected
+
+    full = set(FEATURE_ORDER)
+    require(
+        expected.unpredictable_reason("VMULL_i_T1", full - {"pmull"}) == "feature",
+        "VMULL_i_T1 without FEAT_PMULL is not refused for the feature",
+    )
+    require(
+        expected.unpredictable_reason("VMULL_i_T1", set()) == "feature",
+        "VMULL_i_T1 without any feature is not refused for the feature",
+    )
+    require(
+        expected.unpredictable_reason("VMULL_i_T1", full) == "unpredictable",
+        "VMULL_i_T1 with FEAT_PMULL in an IT block is not UNPREDICTABLE",
+    )
+    for form in ("VMULL_i_A1", "VMULL_s_T1", "CMP_r_T2"):
+        require(
+            expected.unpredictable_reason(form, set()) == "unpredictable",
+            f"{form} lost its UNPREDICTABLE reason",
+        )
+
+
 def main() -> int:
     tables = Tables()
     tables.check_structure()
@@ -268,6 +296,7 @@ def main() -> int:
     check_t32_starts(tables)
     check_digest_header(tables)
     check_inventory_statuses()
+    check_unpredictable_reason()
     counts = tables.counts
     print(
         f"AArch32 encoding table is consistent: {counts['kFormCount']} forms, "
