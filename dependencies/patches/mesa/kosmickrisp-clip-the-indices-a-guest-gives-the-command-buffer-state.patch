@@ -162,10 +162,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/vulkan/runtime/vk_command_buffer.c        | 213 +++++++++++--
  src/vulkan/runtime/vk_graphics_state.c        |  90 ++++--
  src/vulkan/runtime/vk_limits.h                | 142 +++++++++
- src/vulkan/runtime/vk_meta_clear.c            | 113 +++++--
+ src/vulkan/runtime/vk_meta_clear.c            | 122 ++++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 27 files changed, 2025 insertions(+), 237 deletions(-)
+ 27 files changed, 2034 insertions(+), 237 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613ca47d1ef7 100644
@@ -3619,7 +3619,7 @@ index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..ead74e9736e9a9a6b625a42f62108a63
 +
  #endif /* VK_LIMITS_H */
 diff --git a/src/vulkan/runtime/vk_meta_clear.c b/src/vulkan/runtime/vk_meta_clear.c
-index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c2ffcd8b4 100644
+index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..a76fb8dae0dc25e612e92d07b1633925fa0ae679 100644
 --- a/src/vulkan/runtime/vk_meta_clear.c
 +++ b/src/vulkan/runtime/vk_meta_clear.c
 @@ -27,6 +27,7 @@
@@ -3630,7 +3630,7 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
  #include "vk_pipeline.h"
  #include "vk_util.h"
  
-@@ -194,6 +195,52 @@ vk_meta_rect_cmp_layer(const void *_a, const void *_b)
+@@ -194,6 +195,66 @@ vk_meta_rect_cmp_layer(const void *_a, const void *_b)
     return a->layer - b->layer;
  }
  
@@ -3647,6 +3647,20 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
 +   uint32_t count;
 +   struct vk_meta_rect rects[VK_META_CLEAR_RECT_BATCH];
 +};
++
++/* Only the header is set: the rectangles are written before they are read,
++ * and zeroing all of them would cost the 6 KiB of the array on every clear. */
++static void
++vk_meta_clear_rects_init(struct vk_meta_clear_rects *batch,
++                         struct vk_command_buffer *cmd,
++                         struct vk_meta_device *meta, bool sort)
++{
++   batch->cmd = cmd;
++   batch->meta = meta;
++   batch->sort = sort;
++   batch->drawn = false;
++   batch->count = 0;
++}
 +
 +static void
 +vk_meta_clear_rects_draw(struct vk_meta_clear_rects *batch)
@@ -3683,7 +3697,7 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
  void
  vk_meta_clear_attachments(struct vk_command_buffer *cmd,
                            struct vk_meta_device *meta,
-@@ -222,7 +269,12 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
+@@ -222,7 +283,12 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
           if (a == VK_ATTACHMENT_UNUSED)
              continue;
  
@@ -3697,7 +3711,7 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
           if (render->color_attachment_formats[a] == VK_FORMAT_UNDEFINED)
              continue;
  
-@@ -266,8 +318,18 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
+@@ -266,8 +332,18 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
                            layout, VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
  
@@ -3717,7 +3731,7 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
           struct vk_meta_rect rect = {
              .x0 = clear_rects[0].rect.offset.x,
              .x1 = clear_rects[0].rect.offset.x +
-@@ -279,15 +341,14 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
+@@ -279,15 +355,11 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
              .layer = clear_rects[0].baseArrayLayer,
           };
  
@@ -3727,19 +3741,16 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
 -         uint32_t max_rect_count = 0;
 -         for (uint32_t r = 0; r < clear_rect_count; r++)
 -            max_rect_count += clear_rects[r].layerCount;
--
--         STACK_ARRAY(struct vk_meta_rect, rects, max_rect_count);
-+         struct vk_meta_clear_rects batch = {
-+            .cmd = cmd,
-+            .meta = meta,
-+            .sort = true,
-+         };
++         struct vk_meta_clear_rects batch;
++         vk_meta_clear_rects_init(&batch, cmd, meta, true);
  
+-         STACK_ARRAY(struct vk_meta_rect, rects, max_rect_count);
+-
 -         uint32_t rect_count = 0;
           for (uint32_t r = 0; r < clear_rect_count; r++) {
              struct vk_meta_rect rect = {
                 .x0 = clear_rects[r].rect.offset.x,
-@@ -298,34 +359,28 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
+@@ -298,34 +370,26 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
                       clear_rects[r].rect.extent.height,
                 .z = depth_value,
              };
@@ -3754,13 +3765,13 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
              }
           }
 -         assert(rect_count <= max_rect_count);
--
+ 
 -         /* If we have more than one clear rect, sort by layer in the hopes
 -          * the hardware more or less does all the clears for one layer before
 -          * moving on to the next, thus reducing cache thrashing.
 -          */
 -         qsort(rects, rect_count, sizeof(*rects), vk_meta_rect_cmp_layer);
- 
+-
 -         meta->cmd_draw_rects(cmd, meta, rect_count, rects);
 -
 -         STACK_ARRAY_FINISH(rects);
@@ -3770,10 +3781,8 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
 -      const uint32_t rect_count = clear_rect_count *
 -                                  util_bitcount(render->view_mask);
 -      STACK_ARRAY(struct vk_meta_rect, rects, rect_count);
-+      struct vk_meta_clear_rects batch = {
-+         .cmd = cmd,
-+         .meta = meta,
-+      };
++      struct vk_meta_clear_rects batch;
++      vk_meta_clear_rects_init(&batch, cmd, meta, false);
  
 -      uint32_t rect_idx = 0;
        u_foreach_bit(v, render->view_mask) {
@@ -3785,7 +3794,7 @@ index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..c0064b92cf1e9c2a07f45e37e15dd93c
                 .x0 = clear_rects[r].rect.offset.x,
                 .x1 = clear_rects[r].rect.offset.x +
                       clear_rects[r].rect.extent.width,
-@@ -335,13 +390,11 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
+@@ -335,13 +399,11 @@ vk_meta_clear_attachments(struct vk_command_buffer *cmd,
                 .z = depth_value,
                 .layer = v,
              };

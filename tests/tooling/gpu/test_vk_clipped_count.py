@@ -2551,6 +2551,26 @@ class MetaRangeScopeTests(unittest.TestCase):
         self.assertEqual(len(meta_command_brackets(outside)), 1)
 
 
+class ClearBatchTests(unittest.TestCase):
+    """A clear sets the header of its batch of rectangles and not the 6 KiB behind it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.clear = post_image(PATCH.read_text(), "src/vulkan/runtime/vk_meta_clear.c")
+
+    def test_the_batch_is_not_zeroed_whole(self) -> None:
+        self.assertNotRegex(self.clear, r"struct vk_meta_clear_rects batch = \{")
+        self.assertEqual(self.clear.count("struct vk_meta_clear_rects batch;"), 2)
+        self.assertEqual(self.clear.count("vk_meta_clear_rects_init(&batch, cmd, meta, "), 2)
+
+    def test_the_header_is_set_whole(self) -> None:
+        init = c_function(self.clear, "vk_meta_clear_rects_init")
+        for field in ("cmd", "meta", "sort", "drawn", "count"):
+            self.assertRegex(init, rf"batch->{field} = ")
+        # What the rectangles hold is written before it is read.
+        self.assertNotIn("batch->rects", init)
+
+
 class ImageSideTests(unittest.TestCase):
     """A region names the mip level, texels and layers of its image; a bind fits its memory."""
 
