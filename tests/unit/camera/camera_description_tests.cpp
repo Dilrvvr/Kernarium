@@ -1700,6 +1700,49 @@ void testACalibratedRawCameraKeepsItsZoom()
     require(sweepOf(calibrated).total() == 0, "which the sweep of the sensor's array holds: " + sweepOf(calibrated).steps);
 }
 
+// A camera described again is described as it was: what the description states of a camera (its info) is a camera the device
+// describes the same. The zoom of a fitted camera must not come back: the system recommends a zoom for the format a camera runs
+// in (94.5 on the phone's front camera, in the frames of its format), which is more than its fitted array honours.
+void testAFittedCameraDescribedAgainKeepsItsZoom()
+{
+    constexpr std::uint32_t one = 65536;
+    const auto describedAgain = [](const std::vector<CameraDescription>& cameras, const std::vector<std::vector<std::size_t>>& sets) {
+        std::vector<CameraInfo> infos;
+        for (const auto& camera : cameras) infos.push_back(camera.info);
+        return arrangeCameras(infos, sets, "phone", CalibrationStore(), {});
+    };
+    // The phone's front camera with a recommendation for every one of its formats, and the back camera's own.
+    auto infos = frontCamerasWithTheFormatsZoom(uml::testing::phoneFrontFormats(), 94.5f);
+    for (auto& format : infos[1].captureFormats) format.recommendedZoomMaximum = 94.5f;
+    const std::vector<std::vector<std::size_t>> sets {{0, 1}};
+    const auto first = arrangeCameras(infos, sets, "phone", CalibrationStore(), {});
+    const auto& front = ofPlatformCamera(first, 1);
+    require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512 &&
+                front.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "the front camera is fitted and capped to 47.25, whatever the system recommends of its format");
+    const auto second = describedAgain(first, sets);
+    const auto third = describedAgain(second, sets);
+    for (const auto* again : {&second, &third}) {
+        const auto& camera = ofPlatformCamera(*again, 1);
+        require(camera.wire.pixel_array_width == 2016 && camera.wire.pixel_array_height == 1512,
+                "described again, its array is the one it was fitted to");
+        require(camera.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)) && camera.info.zoomMaximum == 47.25f,
+                "and its zoom is still 47.25 and not the system's 94.5");
+        require(sweepOf(camera).total() == 0, "so the sweep still holds: " + sweepOf(camera).steps);
+        require(ofPlatformCamera(*again, 0).wire.zoom_max_q16 == 6 * one, "the back camera's zoom is its own");
+        require(again->size() == first.size(), "the same cameras");
+        for (std::size_t index = 0; index < first.size(); ++index)
+            require(std::memcmp(&(*again)[index].wire, &first[index].wire, sizeof(virtio_video_camera_desc)) == 0,
+                    "and every camera is stated as it was");
+    }
+    // A camera of no formats, whose zoom is the platform's and whose array is fitted to its photos, is described the same.
+    const auto plain = cameraOfASensor(CameraPosition::front, 4032, 3024, {{2016, 1512}, {1008, 756}}, {{640, 480, 1, 30, false}}, 94.5f);
+    const auto alone = describedAlone(plain, CameraTier::small);
+    const auto aloneAgain = describedAlone(alone.info, CameraTier::small);
+    require(alone.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)) && aloneAgain.wire.zoom_max_q16 == alone.wire.zoom_max_q16,
+            "a camera with no formats keeps its zoom as well");
+}
+
 // Every synthetic host: whatever zoom a described camera is stated up to, the sweep of the CTS holds on the array it is
 // stated with, with the tier's caps on the photos and on the array.
 void testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours()
@@ -1873,6 +1916,7 @@ int main()
     testAnArrayThatWasNotFittedKeepsThePlatformsZoom();
     testAFittedArrayIsCappedInEveryTierAndShape();
     testACalibratedRawCameraKeepsItsZoom();
+    testAFittedCameraDescribedAgainKeepsItsZoom();
     testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours();
     testASensitivityIsStatedWithinTheRangeTheGuestWasTold();
     testTheSensitivityRangeIsTheOneTheHalStates();
