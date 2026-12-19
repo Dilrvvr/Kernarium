@@ -124,8 +124,11 @@ def suite_conditional(context: Context) -> list[Case]:
             index += 1
     for form, (isa, word) in PERMANENT.items():
         got = context.reference.decode(isa, word, IT_EQ & 0xFF, FEATURES)
-        if (got.form, got.status) != (form, "ok"):
-            raise SystemExit(f"conditional: {isa} {word:08x} is {got.form} {got.status}, not {form}")
+        if (got.form, got.status, got.cond) != (form, "ok", 14):
+            raise SystemExit(
+                f"conditional: {isa} {word:08x} is {got.form} {got.status} under condition "
+                f"{got.cond} in the model, not {form} under 14 (always)"
+            )
         for suffix, flags in (("z0", Z_CLEAR), ("z1", Z_SET)):
             cases.append(
                 conditional_case(context, f"{form}/permanent.{index}.{suffix}", form, isa, word,

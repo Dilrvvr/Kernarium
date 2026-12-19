@@ -504,6 +504,11 @@ void test_thumb_it()
 	/* BKPT executes whatever the block's condition. */
 	const Instruction bkpt = decode_thumb(0xbe010000, ItState::from_it(1, 8), complete);
 	require(bkpt.status == Status::ok && bkpt.cond == 14);
+	/* UDF is undefined whatever the block's condition, as on a Cortex-A72. */
+	const Instruction udf16 = decode_thumb(0xde000000, ItState::from_it(1, 8), complete);
+	require(udf16.status == Status::ok && udf16.form == Form::UDF_T1 && udf16.cond == 14);
+	const Instruction udf32 = decode_thumb(0xf7f1a001, ItState::from_it(1, 8), complete);
+	require(udf32.status == Status::ok && udf32.form == Form::UDF_T2 && udf32.cond == 14);
 	/* Thumb lengths. */
 	require(thumb_length(0xE7FE) == 2 && thumb_length(0xE800) == 4 && thumb_length(0xF000) == 4);
 }
