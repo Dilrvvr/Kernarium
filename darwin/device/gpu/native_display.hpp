@@ -67,6 +67,8 @@ public:
         std::uint32_t width,
         std::uint32_t height) noexcept override;
     void resetGuestSession() noexcept override;
+    [[nodiscard]] bool settleFrames(
+        std::chrono::milliseconds timeout) noexcept override;
     [[nodiscard]] bool claimResizeNotification() noexcept override;
     void releaseResizeNotification() noexcept override;
     void clear() noexcept override;

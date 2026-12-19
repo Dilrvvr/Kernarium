@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <functional>
 #include <new>
 #include <optional>
 #include <source_location>
@@ -249,6 +250,10 @@ public:
             return static_cast<std::uint32_t>(entry.first >> 8U) == contextId;
         });
         ++destroyContextCount;
+        /* Only a request to the render server: the worker's own teardown
+         * runs on after this returns. */
+        if (holdTeardown)
+            ++heldWorkers;
     }
 
     [[nodiscard]] int submit(
@@ -614,9 +619,65 @@ public:
     {
         ++quiesceCount;
         quiesceTimeouts.push_back(timeout);
+        std::this_thread::sleep_for(quiesceDelay);
         unrefsAtQuiesce = unrefResourceCount;
         destroysAtQuiesce = destroyContextCount;
         return quiesceResult;
+    }
+
+    [[nodiscard]] int quiesceVenus(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++quiesceVenusCount;
+        quiesceVenusTimeouts.push_back(timeout);
+        glQuiescesAtVenus = quiesceCount;
+        unrefsAtQuiesceVenus = unrefResourceCount;
+        destroysAtQuiesceVenus = destroyContextCount;
+        return quiesceVenusResult;
+    }
+
+    void setVenusTeardownDeadline(
+        std::chrono::milliseconds limit) noexcept override
+    {
+        if (limit > std::chrono::milliseconds::zero()) {
+            quiescesAtArming = quiesceCount + quiesceVenusCount;
+            teardownArmed = true;
+            teardownDeadline = std::chrono::steady_clock::now() + limit;
+        } else {
+            destroysAtDeadline = destroyContextCount;
+            waitsAtDisarm = teardownWaitCount;
+            teardownArmed = false;
+        }
+        teardownDeadlines.push_back(limit);
+    }
+
+    /* The render server's answer: the workers of the contexts destroyed end
+     * when the test lets them, and a worker that honours the deadline ends
+     * when the one that is armed passes, as a Venus device's teardown gives
+     * up its wait for its queues. */
+    [[nodiscard]] int waitContextTeardown(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++teardownWaitCount;
+        teardownWaitBudgets.push_back(timeout);
+        armedAtTeardownWait = teardownArmed;
+        destroysAtTeardownWait = destroyContextCount;
+        if (teardownWaitResult != 0)
+            return teardownWaitResult;
+        const auto end = std::chrono::steady_clock::now() + timeout;
+        while (heldWorkers != 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (workersReleased ||
+                (workersHonourDeadline && teardownArmed &&
+                    now >= teardownDeadline)) {
+                heldWorkers = 0;
+                break;
+            }
+            if (now >= end)
+                return ETIMEDOUT;
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
+        return 0;
     }
 
     [[nodiscard]] std::uint64_t resourceStorageBytes(
@@ -734,6 +795,38 @@ public:
     unsigned unrefsAtQuiesce {};
     unsigned destroysAtQuiesce {};
     int quiesceResult {};
+    std::chrono::milliseconds quiesceDelay {};
+    /* The same for the Venus contexts' fenced work, and how often the GL
+     * settling had been asked for by then. */
+    unsigned quiesceVenusCount {};
+    /* The teardown deadline of the Venus devices: each arming or disarming
+     * (zero), and what had been done by then. */
+    std::vector<std::chrono::milliseconds> teardownDeadlines;
+    unsigned destroysAtDeadline {};
+    /* The wait for the render server to have ended the destroyed contexts:
+     * how often, for how long, whether the deadline was armed and what had
+     * been destroyed by then, how many waits had been made when it was
+     * disarmed, and the answer when the test forces one. */
+    unsigned teardownWaitCount {};
+    std::vector<std::chrono::milliseconds> teardownWaitBudgets;
+    bool armedAtTeardownWait {};
+    unsigned destroysAtTeardownWait {};
+    unsigned waitsAtDisarm {};
+    int teardownWaitResult {};
+    /* Workers left by destroyed contexts (holdTeardown): they end when
+     * released, or, if they honour the deadline, when it passes. */
+    bool holdTeardown {};
+    bool workersHonourDeadline {};
+    bool workersReleased {};
+    unsigned heldWorkers {};
+    bool teardownArmed {};
+    std::chrono::steady_clock::time_point teardownDeadline {};
+    unsigned quiescesAtArming {};
+    std::vector<std::chrono::milliseconds> quiesceVenusTimeouts;
+    unsigned unrefsAtQuiesceVenus {};
+    unsigned destroysAtQuiesceVenus {};
+    unsigned glQuiescesAtVenus {};
+    int quiesceVenusResult {};
     unsigned submitCount {};
     unsigned createResourceCount {};
     unsigned transferCount {};
@@ -3120,6 +3213,286 @@ void resetLetsTheContextsWorkFinishBeforeReleasingResources()
             "a renderer that did not settle kept the reset from releasing");
 }
 
+/* A Venus context's queues are the host GPU's as much as a GL context's, and
+ * the reset waits for the guest's fenced work on them as it does for GL work,
+ * with what time is left of the bound, and before it releases a resource or
+ * destroys a context. A device with no Venus context asks the renderer
+ * nothing of the kind. Work that does not finish does not keep the guest's
+ * contexts: the reset goes on.
+ * Mutant: the reset does not settle the Venus contexts, or does it before the
+ * GL ones or after the releases, or asks when it has no Venus context, or
+ * gives the wait more than the time left, or takes the answer of only one of
+ * the two. */
+[[nodiscard]] std::string standardErrorOf(const std::function<void()>& body)
+{
+    int pipes[2];
+    require(::pipe(pipes) == 0, "no pipe to read the standard error from");
+    (void)std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    require(saved >= 0 && ::dup2(pipes[1], STDERR_FILENO) >= 0,
+            "the standard error could not be redirected");
+    body();
+    (void)std::fflush(stderr);
+    require(::dup2(saved, STDERR_FILENO) >= 0, "the standard error was lost");
+    ::close(saved);
+    ::close(pipes[1]);
+    std::string text;
+    char buffer[512];
+    ssize_t count = 0;
+    while ((count = ::read(pipes[0], buffer, sizeof(buffer))) > 0)
+        text.append(buffer, static_cast<std::size_t>(count));
+    ::close(pipes[0]);
+    return text;
+}
+
+void resetLetsTheVenusContextsWorkFinishBeforeDestroyingThem()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+
+    /* No Venus context: nothing to ask. */
+    const auto plain = createContext(821);
+    requireOk(device, requestBytes(plain));
+    device.reset();
+    require(dependencies.quiesceCount == 1 && dependencies.quiesceVenusCount == 0,
+            "a reset with no Venus context asked the renderer to settle Venus");
+    require(dependencies.teardownWaitCount == 0,
+            "a reset with no Venus context waited for the render server");
+
+    const auto venus = createContext(822, protocol::venusCapsetId);
+    const auto first = create3d(823);
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto unrefsBefore = dependencies.unrefResourceCount;
+    const auto destroysBefore = dependencies.destroyContextCount;
+    const auto glBefore = dependencies.quiesceCount;
+    dependencies.quiesceDelay = std::chrono::milliseconds {40};
+    const auto settledText = standardErrorOf([&] { device.reset(); });
+    require(settledText.find("still had work") == std::string::npos,
+            "a reset that settled everything said it had not");
+    require(dependencies.quiesceVenusCount == 1,
+            "the reset did not settle the Venus contexts");
+    require(dependencies.glQuiescesAtVenus == glBefore + 1 &&
+                dependencies.quiesceCount == glBefore + 1,
+            "the Venus settling was not asked for beside the GL one");
+    require(dependencies.unrefsAtQuiesceVenus == unrefsBefore &&
+                dependencies.destroysAtQuiesceVenus == destroysBefore,
+            "the reset released resources or contexts before the Venus "
+            "contexts' work was settled");
+    require(dependencies.unrefResourceCount == unrefsBefore + 1 &&
+                dependencies.destroyContextCount == destroysBefore + 1,
+            "the reset did not go on to release after settling");
+    require(dependencies.quiesceVenusTimeouts.front() <=
+                    dependencies.quiesceTimeouts.back() -
+                        dependencies.quiesceDelay &&
+                dependencies.quiesceVenusTimeouts.front() > std::chrono::seconds {1},
+            "the Venus wait was not given what time the reset had left");
+    require(dependencies.contexts.empty() && dependencies.resources.empty());
+
+    /* One deadline covers the whole of the reset: armed before the settling,
+     * disarmed after the contexts are destroyed, the settling's own time
+     * inside it. */
+    require(dependencies.teardownDeadlines.size() == 4 &&
+                dependencies.teardownDeadlines[2] > std::chrono::seconds {10} &&
+                dependencies.teardownDeadlines[3] == std::chrono::milliseconds::zero(),
+            "a reset did not arm and then disarm the teardown deadline");
+    require(dependencies.quiescesAtArming == glBefore &&
+                dependencies.quiesceVenusCount == 1,
+            "the teardown deadline was armed after the settling began");
+    require(dependencies.destroysAtDeadline == destroysBefore + 1,
+            "the teardown deadline was disarmed before the contexts were "
+            "destroyed");
+
+    /* Destroying a context only asks the render server to end it, so the
+     * deadline stays armed until the server has said that the workers ended,
+     * for as long as the deadline has left and a moment more. */
+    require(dependencies.teardownWaitCount == 1 &&
+                dependencies.armedAtTeardownWait &&
+                dependencies.destroysAtTeardownWait == destroysBefore + 1,
+            "the reset did not wait for the render server to end the "
+            "destroyed contexts with the deadline armed");
+    require(dependencies.waitsAtDisarm == 1,
+            "the teardown deadline was disarmed before the render server "
+            "ended the destroyed contexts");
+    require(dependencies.teardownWaitBudgets.front() > std::chrono::seconds {18} &&
+                dependencies.teardownWaitBudgets.front() <=
+                    std::chrono::seconds {20},
+            "the wait for the render server was not what the deadline had left "
+            "and a grace more");
+
+    /* A Venus context that does not settle does not keep the guest's. */
+    dependencies.quiesceVenusResult = ETIMEDOUT;
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto unsettledText = standardErrorOf([&] { device.reset(); });
+    require(unsettledText.find("still had work") != std::string::npos,
+            "a reset whose Venus contexts did not settle did not say so");
+    require(dependencies.quiesceVenusCount == 2 &&
+                dependencies.contexts.empty() && dependencies.resources.empty(),
+            "a Venus context that did not settle kept the reset from releasing");
+
+    /* A render server that does not answer in time is said so, and the reset
+     * goes on and disarms the deadline. */
+    dependencies.quiesceVenusResult = 0;
+    dependencies.teardownWaitResult = ETIMEDOUT;
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto unendedText = standardErrorOf([&] { device.reset(); });
+    require(unendedText.find("teardown had not ended") != std::string::npos,
+            "a reset whose contexts did not end said nothing");
+    require(dependencies.contexts.empty() && dependencies.resources.empty() &&
+                dependencies.teardownDeadlines.back() ==
+                    std::chrono::milliseconds::zero(),
+            "a context that did not end kept the reset from going on");
+    dependencies.teardownWaitResult = 0;
+
+    /* The GL contexts that did not settle are not forgiven because the Venus
+     * ones did. */
+    dependencies.quiesceVenusResult = 0;
+    dependencies.quiesceResult = ETIMEDOUT;
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto glUnsettledText = standardErrorOf([&] { device.reset(); });
+    require(glUnsettledText.find("still had work") != std::string::npos,
+            "a reset whose GL contexts did not settle did not say so");
+    require(dependencies.quiesceVenusCount == 4,
+            "the Venus contexts were not settled after the GL ones timed out");
+}
+
+/* A guest with one Venus context whose teardown the render server has not
+ * finished when the context is destroyed. The bounds are short so that a held
+ * teardown can be waited out. */
+constexpr std::chrono::milliseconds heldLimit {300};
+constexpr std::chrono::milliseconds heldGrace {200};
+
+void createVenusContextFor(
+    VirtioGpuDevice& device, std::uint32_t contextId, std::uint32_t resourceId)
+{
+    const auto venus = createContext(contextId, protocol::venusCapsetId);
+    const auto first = create3d(resourceId);
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+}
+
+[[nodiscard]] std::chrono::milliseconds sinceOf(
+    std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+}
+
+/* A teardown that ends at the deadline ends the reset at the deadline: the
+ * deadline has to still be armed when the worker's own teardown runs, which
+ * is after the contexts are destroyed. */
+void resetEndsWhenAHeldTeardownGivesUpAtTheDeadline()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    dependencies.holdTeardown = true;
+    dependencies.workersHonourDeadline = true;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    device.setTeardownBoundsForTesting(heldLimit, heldGrace);
+    createVenusContextFor(device, 831, 832);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto text = standardErrorOf([&] { device.reset(); });
+    const auto took = sinceOf(start);
+    require(dependencies.heldWorkers == 0,
+            "a reset ended before the destroyed context's teardown had");
+    require(text.find("teardown had not ended") == std::string::npos,
+            "a teardown that ended at the deadline was reported as not ended");
+    require(took >= heldLimit - std::chrono::milliseconds {20} &&
+                took < heldLimit + heldGrace,
+            "a reset did not end when the held teardown gave up at the "
+            "deadline");
+    require(dependencies.armedAtTeardownWait && dependencies.waitsAtDisarm == 1 &&
+                dependencies.teardownDeadlines.back() ==
+                    std::chrono::milliseconds::zero(),
+            "the deadline was not armed while the render server ended the "
+            "context, or was never disarmed");
+
+    /* The guest after it starts with the deadline disarmed, and is not
+     * refused for it. */
+    createVenusContextFor(device, 833, 834);
+    dependencies.holdTeardown = false;
+    device.reset();
+    require(dependencies.contexts.empty());
+}
+
+/* A teardown that does not end at all costs the deadline and a grace, and
+ * not more: the reset says so and goes on. */
+void resetEndsAtItsBoundWhenAHeldTeardownNeverEnds()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    dependencies.holdTeardown = true;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    device.setTeardownBoundsForTesting(heldLimit, heldGrace);
+    createVenusContextFor(device, 841, 842);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto text = standardErrorOf([&] { device.reset(); });
+    const auto took = sinceOf(start);
+    require(text.find("teardown had not ended") != std::string::npos,
+            "a reset whose held teardown never ended did not say so");
+    require(took >= heldLimit + heldGrace - std::chrono::milliseconds {20} &&
+                took < heldLimit + heldGrace + std::chrono::milliseconds {1500},
+            "a reset did not end at the deadline and its grace for a "
+            "teardown that never ends");
+    require(dependencies.contexts.empty() && dependencies.resources.empty() &&
+                dependencies.teardownDeadlines.back() ==
+                    std::chrono::milliseconds::zero(),
+            "a teardown that never ended kept the reset from going on");
+    dependencies.workersReleased = true;
+}
+
+/* The same when the device is destroyed with a guest's contexts: the
+ * destructor's reset waits for the render server before the renderer's own
+ * cleanup begins, and ends by the bound. */
+void destructionEndsWhenAHeldTeardownGivesUpOrNeverEnds()
+{
+    for (const bool honoursTheDeadline : {true, false}) {
+        std::array<std::uint8_t, 64> guestMemory {};
+        FakeGpuDependencies dependencies;
+        dependencies.holdTeardown = true;
+        dependencies.workersHonourDeadline = honoursTheDeadline;
+        std::chrono::steady_clock::time_point start;
+        const auto text = standardErrorOf([&] {
+            VirtioGpuDevice device {
+                dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+            device.setTeardownBoundsForTesting(heldLimit, heldGrace);
+            createVenusContextFor(device, 851, 852);
+            start = std::chrono::steady_clock::now();
+        });
+        const auto took = sinceOf(start);
+        require((text.find("teardown had not ended") != std::string::npos) !=
+                    honoursTheDeadline,
+                "the destroyed device's report of a teardown that had not "
+                "ended was not what the teardown was");
+        require(dependencies.armedAtTeardownWait &&
+                    dependencies.teardownWaitCount == 1 &&
+                    dependencies.waitsAtDisarm == 1,
+                "the destroyed device did not wait for the render server with "
+                "the deadline armed");
+        if (honoursTheDeadline) {
+            require(dependencies.heldWorkers == 0 && took < heldLimit + heldGrace,
+                    "a device whose held teardown gave up at the deadline was "
+                    "not destroyed by it");
+        } else {
+            require(took >= heldLimit + heldGrace - std::chrono::milliseconds {20} &&
+                        took < heldLimit + heldGrace +
+                            std::chrono::milliseconds {1500},
+                    "a device whose held teardown never ended was not "
+                    "destroyed at its bound");
+        }
+        dependencies.workersReleased = true;
+    }
+}
+
 void resetIsPristineAndAllocationRetryIsAtomic()
 {
     FakeGpuDependencies dependencies;
@@ -5078,6 +5451,10 @@ int main()
     theFenceTimerKeepsItsKnote();
     resetRetiresEachExternalOwnerExactlyOnce();
     resetLetsTheContextsWorkFinishBeforeReleasingResources();
+    resetLetsTheVenusContextsWorkFinishBeforeDestroyingThem();
+    resetEndsWhenAHeldTeardownGivesUpAtTheDeadline();
+    resetEndsAtItsBoundWhenAHeldTeardownNeverEnds();
+    destructionEndsWhenAHeldTeardownGivesUpOrNeverEnds();
     resetIsPristineAndAllocationRetryIsAtomic();
     rendererBackingAttachIsRetryableAfterAllocationFailure();
     backingRangesAndAttachStateAreValidated();

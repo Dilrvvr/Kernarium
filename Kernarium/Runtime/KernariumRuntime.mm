@@ -32,7 +32,9 @@
 #include "KernariumStatistics.hpp"
 #include "KernariumStylus.hpp"
 #include "KernariumVcpuQos.hpp"
+#include "exit_drain.hpp"
 #include "guest_end.hpp"
+#include "host_fault.hpp"
 #if KERNARIUM_AUTOMATION_HARNESS
 #include "KernariumHarness.hpp"
 #endif
@@ -46,9 +48,11 @@
 #include "audio/audio_background.hpp"
 #include "audio/in_process_service.hpp"
 #include "audio/microphone_switch.hpp"
+#include "platform/apple/autorelease_scope.hpp"
 #include "platform/background_figures.hpp"
 #include "platform/host_environment.hpp"
 #include "platform/microphone_authorization.hpp"
+#include "video/encoder_discovery_exit.hpp"
 #include "video/in_process_service.hpp"
 #include "video/virtio_video_device.hpp"
 #include "video/virtio_video_encoder_device.hpp"
@@ -158,6 +162,7 @@ namespace {
     static constexpr char message[] =
         "Kernarium: unable to isolate the UML timer signal\n";
     (void)::write(STDERR_FILENO, message, sizeof(message) - 1U);
+    (void)uml::device::drain_before_exit(uml::device::exit_drain_fault_bound);
     _exit(127);
 }
 
@@ -2984,6 +2989,27 @@ int runtimeRun(
          * the first. */
         lifecycle.begin();
         ignoreBrokenPipes();
+        /* The guest kernel's exit ends the process without unwinding this
+         * function. The thread that settles the GPU's work before it does is
+         * started before the GPU service registers with it; a process that
+         * cannot start it ends as it always did. */
+        (void)uml::device::start_exit_drain();
+        /* A fault of the host, and an abort, end the process with the host's
+         * GPU work possibly open; the application has no handler of its own
+         * for them. The system's crash report is still the one it would have
+         * been: the handler hands the signal on. */
+        try {
+            uml::device::install_host_faults(
+                uml::device::HostFaultEnd::default_action);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "Kernarium: %s\n", error.what());
+        }
+        /* The video encoder's capability discovery opens hardware sessions
+         * on a thread of its own, and an end that unwinds nothing leaves it
+         * there. It is not ended when a run ends: the process goes on, and
+         * the next run finds the answer. Registered before the GPU service,
+         * so it settles first. */
+        const uml::video::EncoderDiscoveryExitDrain encoderDiscoveryExit;
         (void)setvbuf(stdout, nullptr, _IONBF, 0);
         const auto bootingAt = std::chrono::steady_clock::now();
         std::printf(
@@ -3098,6 +3124,10 @@ int runtimeRun(
                     static_cast<unsigned long long>(cameraReserve >> 20),
                     static_cast<unsigned long long>(deviceMemoryLimit >> 20));
 #endif
+            /* Declared before the GPU service, so it ends after it: what Metal
+             * and the display autoreleased on this thread while the service
+             * stopped is released with this scope, not left to the thread. */
+            const uml::platform::apple::AutoreleaseScope gpuPool;
             /* The display outlives the guest: the GPU service keeps the view and
              * the frame mirror, and hands each boot its own connection. */
             uml::gpu::InProcessGpuService gpuService(
@@ -3718,6 +3748,24 @@ int runtimeSetGpuHold(int held)
 #else
     return gpuGate.set(held, nullptr, [](const std::string&) {});
 #endif
+}
+
+int runtimeSettleForTermination(int boundMilliseconds)
+{
+    constexpr int shortest = 100;
+    constexpr int longest = 5000;
+    const auto bound = std::chrono::milliseconds {
+        std::clamp(boundMilliseconds, shortest, longest)};
+    switch (uml::device::drain_before_exit(bound)) {
+    case uml::device::ExitDrainOutcome::settled:
+        return 1;
+    case uml::device::ExitDrainOutcome::not_started:
+        return -1;
+    case uml::device::ExitDrainOutcome::already_under_way:
+    case uml::device::ExitDrainOutcome::timed_out:
+        return 0;
+    }
+    return 0;
 }
 
 static_assert(
@@ -4419,6 +4467,7 @@ const kernarium_runtime_api runtimeApi {
     .port_forward_states = runtimePortForwardStates,
     .check_port_forwards = runtimeCheckPortForwards,
     .capture_guest_frame = runtimeCaptureGuestFrame,
+    .settle_for_termination = runtimeSettleForTermination,
 };
 
 } // namespace

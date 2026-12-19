@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#version 450
+
+// The word that each of the two elements of one binding points at, written to
+// a buffer of its own, so that a test sees which buffer every element holds.
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer Source { uint word; } source[2];
+layout(std430, set = 0, binding = 1) buffer Seen { uint words[2]; } seen;
+
+void main()
+{
+    seen.words[0] = source[0].word;
+    seen.words[1] = source[1].word;
+}

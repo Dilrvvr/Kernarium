@@ -48,6 +48,17 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The order in which the macOS launcher ends a run (Launch::finish), read from
+# its source: the host's GPU and video work is settled before the process
+# leaves through _Exit. No emulator starts.
+uml_add_tooling_test(
+    NAME launcher-end-order
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/emulator/launcher_end_order_tests.py
+    LABELS emulator
+    TIMEOUT 60
+)
+
 if(UML_BUILD_KERNEL_RUNNER)
     add_executable(
         uml_embedded_kernel_serialization_tests

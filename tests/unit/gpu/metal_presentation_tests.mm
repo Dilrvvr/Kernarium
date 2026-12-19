@@ -343,6 +343,12 @@ public:
         [view_ draw];
     }
 
+    /* Whether the last draw had a drawable to draw into. */
+    [[nodiscard]] bool drewIntoADrawable() const
+    {
+        return delegate_.drawable != nil;
+    }
+
     /* The drawable the last draw drew into, whose surface carries the colour
      * space the layer had when it was handed out (-1: it says none). */
     [[nodiscard]] int drawableSpace() const
@@ -1483,12 +1489,53 @@ void checkShutdownGivesTheLayerBack()
     CFRelease(displayP3);
 }
 
+/* A presentation that stops does not leave its frame on the GPU: the process
+ * may end soon after, and a command buffer still queued then is work the
+ * host's kernel has to finish. The frame is drawn and the presentation stopped
+ * at once, with nothing in between that waits for the GPU; the frame's own
+ * completion has been counted by the time the stop returns. A stop that does
+ * not wait finds the frame in flight in most rounds, which is what the rounds
+ * are for. A draw after the stop starts no frame. */
+void checkShutdownWaitsForTheFrameOnTheGpu()
+{
+    constexpr int rounds = 40;
+    for (int round = 0; round < rounds; ++round) {
+        MetalPresentation presentation(framebufferWidth, framebufferHeight);
+        id<MTLDevice> device = (__bridge id<MTLDevice>)presentation.device();
+        const Quadrants wide {wideOrange, wideGreen, wideBlue, wideGrey};
+        Harness harness {presentation, makeQuadrantTexture(device, wide)};
+        require(accepted(harness.present({
+                    .width = sourceWidth, .height = sourceHeight})),
+            "a scanout was refused");
+        harness.drawOnce();
+        if (!harness.drewIntoADrawable()) {
+            std::fputs(
+                "metal-presentation: skipped the shutdown wait check: no "
+                "offscreen drawable\n",
+                stderr);
+            return;
+        }
+        presentation.shutdown();
+        require(presentation.statistics().presentedFrames == 1,
+            "a presentation that stopped left its frame on the GPU");
+
+        /* Nothing is drawn after the stop, and a settle finds nothing out. */
+        harness.drawOnce();
+        require(presentation.statistics().presentedFrames == 1,
+            "a presentation that stopped drew a frame");
+        require(presentation.settle(std::chrono::milliseconds {100}),
+            "a presentation that stopped has a frame on the GPU");
+    }
+}
+
 /* A presentation that stops while a draw is turning the layer to Display P3
  * does not leave it so: on iOS the draw runs on the main thread and the stop
  * on the runtime's. The draw is held at the one point where a stop can do
  * harm, where it has found the presentation running and has not yet taken the
  * lock under which it tags, and the stop runs to its end there. The draw then
- * finds the presentation stopped and writes nothing. */
+ * finds the presentation stopped and writes nothing. The held draw has the
+ * frame, so the stop waits for it for the whole of its bound (shutdownFrameWait)
+ * and says so on stderr: that line, and the two seconds, belong to this case. */
 void checkStopBetweenTheCheckAndTheTag()
 {
     auto presentation = std::make_unique<MetalPresentation>(
@@ -1522,6 +1569,12 @@ void checkStopBetweenTheCheckAndTheTag()
         "P3 after the presentation stopped");
     require(presentation->statistics().colourLayerWrites == 0,
         "a draw wrote the layer's colour space after the presentation stopped");
+    /* The stop gave up on the held frame at its bound and returned; the draw
+     * that went on after it commits nothing (a frame that was committed would
+     * be counted when the GPU finishes it, which a short wait lets it do). */
+    std::this_thread::sleep_for(std::chrono::milliseconds {300});
+    require(presentation->statistics().presentedFrames == 0,
+        "a draw committed a frame after the presentation stopped");
     CFRelease(original);
 }
 
@@ -1819,6 +1872,7 @@ int run()
     presentation->shutdown();
     presentation.reset();
     checkShutdownGivesTheLayerBack();
+    checkShutdownWaitsForTheFrameOnTheGpu();
     checkStopBetweenTheCheckAndTheTag();
     checkStopDuringTheTag();
     checkConcurrentCpuFrames();

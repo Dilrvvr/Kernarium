@@ -555,6 +555,32 @@ void captureTests()
     selectedApi.store(nullptr);
 }
 
+/* The loader hands the runtime the bound a termination settles in, and the
+ * runtime's answer back; with no runtime loaded it answers -1 and asks nothing. */
+void settleForTerminationTests()
+{
+    static int boundAsked;
+    static unsigned calls;
+    static int answer;
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.settle_for_termination = [](int bound) {
+        boundAsked = bound;
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_settle_for_termination(1500) == -1 && calls == 0,
+        "an unloaded runtime was asked to settle for the termination");
+    selectedApi.store(&api);
+    answer = 1;
+    check(kernarium_runtime_loader_settle_for_termination(1500) == 1 && calls == 1 && boundAsked == 1500,
+        "the settle for the termination did not reach the runtime as asked");
+    answer = 0;
+    check(kernarium_runtime_loader_settle_for_termination(250) == 0 && calls == 2 && boundAsked == 250,
+        "the runtime's answer to the termination settle was not reported");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
@@ -720,9 +746,17 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no capture entry is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a capture entry was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, settle_for_termination);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the termination entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.settle_for_termination = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no termination entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a termination entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
+    settleForTerminationTests();
     gpuIdleHoldTests();
     displayEdgesTests();
     backgroundQosTests();

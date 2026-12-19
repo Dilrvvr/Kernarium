@@ -12,10 +12,12 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <fcntl.h>
 #include <limits>
 #include <mutex>
@@ -3085,49 +3087,79 @@ InProcessVhostUserService::InProcessVhostUserService(std::string label, std::str
           }),
           std::move(sharedMemoryRegions), std::move(requestGate)) {}
 
+struct InProcessVhostUserService::ThreadState {
+    std::string threadName;
+    ServerFactory makeServer;
+    std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions;
+    std::shared_ptr<RequestGate> requestGate;
+    UniqueDescriptor serverEnd;
+    std::atomic_bool stopRequested {};
+    std::atomic<std::uintptr_t> threadToken {};
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool ready {};
+    bool finished {};
+    std::exception_ptr failure;
+};
+
 InProcessVhostUserService::InProcessVhostUserService(std::string label, std::string threadName,
     ServerFactory makeServer, std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions,
     std::shared_ptr<RequestGate> requestGate)
-    : label_(std::move(label)), threadName_(std::move(threadName)),
-      makeServer_(std::move(makeServer)), sharedMemoryRegions_(std::move(sharedMemoryRegions)),
-      requestGate_(std::move(requestGate)) {
-    /* The service thread inherits this mask. The timer stays blocked here
-     * too until the service has started, as it always has. */
+    : label_(std::move(label)), state_(std::make_shared<ThreadState>()) {
+    state_->threadName = std::move(threadName);
+    state_->makeServer = std::move(makeServer);
+    state_->sharedMemoryRegions = std::move(sharedMemoryRegions);
+    state_->requestGate = std::move(requestGate);
+    /* The timer stays blocked on this thread until the service has started,
+     * as it always has. */
     const uml::platform::ScopedGuestTimerBlock timerBlock(
         "blocking the UML timer around an in-process device thread");
-    std::array<int, 2> descriptors{-1, -1};
-    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors.data()) != 0) {
-        throw std::runtime_error(
-            "in-process " + label_ + " socketpair failed: " + std::string(std::strerror(errno)));
-    }
-    descriptors_[0].reset(descriptors[0]);
-    descriptors_[1].reset(descriptors[1]);
-    setCloseOnExec(descriptors_[0].get());
-    setCloseOnExec(descriptors_[1].get());
+    {
+        /* The service thread inherits this mask, which also holds back the
+         * signals that end the process: its handler waits for the devices to
+         * settle, which that thread does, and it would not run them there.
+         * This thread takes them again once the thread exists. The wait below
+         * lasts as long as the device's factory does (the encoder's waits for
+         * its capability discovery), and a signal in that time is answered at
+         * once. */
+        const uml::platform::ScopedServiceThreadMask threadMask(
+            "blocking the termination signals around the start of an "
+            "in-process device thread");
+        std::array<int, 2> descriptors{-1, -1};
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors.data()) != 0) {
+            throw std::runtime_error("in-process " + label_ +
+                " socketpair failed: " + std::string(std::strerror(errno)));
+        }
+        state_->serverEnd.reset(descriptors[0]);
+        descriptors_[1].reset(descriptors[1]);
+        setCloseOnExec(state_->serverEnd.get());
+        setCloseOnExec(descriptors_[1].get());
 #if UML_GPU_STARTUP_TESTING
-    testing::startupCheckpoint(testing::StartupFailure::afterTransportSocketPair);
+        testing::startupCheckpoint(testing::StartupFailure::afterTransportSocketPair);
 #endif
-    stopDescriptor_.reset(::fcntl(descriptors_[0].get(), F_DUPFD_CLOEXEC, 0));
-    if (stopDescriptor_.get() < 0) {
-        throw std::runtime_error("duplicating in-process " + label_ +
-            " stop descriptor failed: " + std::string(std::strerror(errno)));
+        stopDescriptor_.reset(::fcntl(state_->serverEnd.get(), F_DUPFD_CLOEXEC, 0));
+        if (stopDescriptor_.get() < 0) {
+            throw std::runtime_error("duplicating in-process " + label_ +
+                " stop descriptor failed: " + std::string(std::strerror(errno)));
+        }
+        connectionName_ = "fd=" + std::to_string(descriptors_[1].get());
+        thread_ = std::thread([state = state_] { run(state); });
     }
-    connectionName_ = "fd=" + std::to_string(descriptors_[1].get());
-    thread_ = std::thread([this] { run(); });
 
-    std::unique_lock lock(stateMutex_);
+    std::unique_lock lock(state_->mutex);
     const auto interval = startupReportInterval();
     auto waited = std::chrono::seconds::zero();
-    while (!stateChanged_.wait_for(lock, interval, [this] { return ready_ || failure_; })) {
+    while (!state_->changed.wait_for(
+        lock, interval, [this] { return state_->ready || state_->failure; })) {
         waited += startupReportPeriod;
         lock.unlock();
-        reportStartupWait(label_, threadName_, waited);
+        reportStartupWait(label_, state_->threadName, waited);
         lock.lock();
     }
-    if (failure_) {
+    if (state_->failure) {
         lock.unlock();
         thread_.join();
-        std::rethrow_exception(failure_);
+        std::rethrow_exception(state_->failure);
     }
 }
 
@@ -3149,39 +3181,71 @@ std::string InProcessVhostUserService::takeConnectionName() {
     return name;
 }
 
-void InProcessVhostUserService::stop() noexcept {
-    stopRequested_.store(true, std::memory_order_release);
+std::uintptr_t InProcessVhostUserService::threadToken() const noexcept {
+    return state_->threadToken.load(std::memory_order_acquire);
+}
+
+void InProcessVhostUserService::requestStop() noexcept {
+    state_->stopRequested.store(true, std::memory_order_release);
     if (stopDescriptor_.get() >= 0)
         (void)::shutdown(stopDescriptor_.get(), SHUT_RDWR);
+}
+
+void InProcessVhostUserService::stop() noexcept {
+    requestStop();
     if (thread_.joinable())
         thread_.join();
 }
 
-void InProcessVhostUserService::run() noexcept {
-    (void)::pthread_setname_np(threadName_.c_str());
+bool InProcessVhostUserService::joinBefore(std::chrono::steady_clock::time_point deadline) noexcept {
+    requestStop();
+    if (!thread_.joinable())
+        return true;
+    bool ended = false;
     try {
-        const auto server = makeServer_();
-        if (sharedMemoryRegions_)
-            server->setSharedMemoryRegions(sharedMemoryRegions_);
-        if (requestGate_)
-            server->setRequestGate(requestGate_);
+        std::unique_lock lock(state_->mutex);
+        ended = state_->changed.wait_until(lock, deadline, [this] { return state_->finished; });
+    } catch (...) {
+    }
+    if (ended)
+        thread_.join();
+    else
+        thread_.detach();
+    return ended;
+}
+
+void InProcessVhostUserService::run(const std::shared_ptr<ThreadState>& state) noexcept {
+    (void)::pthread_setname_np(state->threadName.c_str());
+    state->threadToken.store(
+        reinterpret_cast<std::uintptr_t>(::pthread_self()), std::memory_order_release);
+    try {
+        const auto server = state->makeServer();
+        if (state->sharedMemoryRegions)
+            server->setSharedMemoryRegions(state->sharedMemoryRegions);
+        if (state->requestGate)
+            server->setRequestGate(state->requestGate);
         // stop() shuts the connection down, which wakes the server wherever
         // it polls the main socket.
         server->setStopShutsDownConnection();
-        server->runConnected(descriptors_[0].release(), stopRequested_, [this] {
+        server->runConnected(state->serverEnd.release(), state->stopRequested, [&state] {
             {
-                std::lock_guard lock(stateMutex_);
-                ready_ = true;
+                std::lock_guard lock(state->mutex);
+                state->ready = true;
             }
-            stateChanged_.notify_one();
+            state->changed.notify_one();
         });
     } catch (...) {
         {
-            std::lock_guard lock(stateMutex_);
-            failure_ = std::current_exception();
+            std::lock_guard lock(state->mutex);
+            state->failure = std::current_exception();
         }
-        stateChanged_.notify_one();
+        state->changed.notify_one();
     }
+    {
+        std::lock_guard lock(state->mutex);
+        state->finished = true;
+    }
+    state->changed.notify_all();
 }
 
 } // namespace uml::gpu

@@ -648,7 +648,12 @@ VirglRenderer::~VirglRenderer()
     if (deviceMemoryPool)
         deviceMemoryPool->setReclaim({});
     uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
+    // A context the cleanup destroys ends its worker in the cleanup, and a
+    // Venus device waits for its queues' work there: that wait has a bound,
+    // which holds until the render server's threads have ended.
+    setVenusTeardownDeadline(venusTeardownLimit);
     virgl_renderer_cleanup(this);
+    setVenusTeardownDeadline(std::chrono::milliseconds::zero());
     /* The pool is the renderer's: nothing the cleanup left can reach it, and
      * the guest that comes after this one starts with nothing reserved. */
     virgl_renderer_set_device_memory_pool(nullptr);
@@ -1463,6 +1468,48 @@ int VirglRenderer::quiesce(std::chrono::milliseconds timeout) noexcept
     if (checkGlDispatchResult(0) != 0)
         return EIO;
     return result;
+}
+
+int VirglRenderer::quiesceVenus(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce_venus(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0 ||
+        fenceCallbackFailed_.load(std::memory_order_acquire)) {
+        return EIO;
+    }
+    return result;
+}
+
+int VirglRenderer::stopVenusForExit(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    return virgl_renderer_stop_venus(static_cast<unsigned>(bounded.count()));
+}
+
+void VirglRenderer::setVenusTeardownDeadline(
+    std::chrono::milliseconds limit) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        limit, std::chrono::milliseconds::zero(), longest);
+    virgl_renderer_set_venus_teardown_deadline(
+        static_cast<unsigned>(bounded.count()));
+}
+
+int VirglRenderer::waitContextTeardown(
+    std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    return virgl_renderer_wait_context_teardown(
+        static_cast<unsigned>(bounded.count()));
 }
 
 void VirglRenderer::noteResourceReleased() noexcept

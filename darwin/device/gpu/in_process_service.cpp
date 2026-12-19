@@ -3,6 +3,7 @@
 #include "in_process_service.hpp"
 
 #include "capture_admission.hpp"
+#include "exit_drain.hpp"
 #include "gpu_vhost_user_server.hpp"
 #include "guest_end.hpp"
 #include "held_waiters.hpp"
@@ -24,6 +25,8 @@
 #include <atomic>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -257,6 +260,7 @@ public:
     {
         std::lock_guard connectionLock(connectionMutex_);
         service_.reset();
+        serviceThreadToken_.store(0, std::memory_order_release);
         std::lock_guard inputLock(inputMutex_);
         input_ = {};
     }
@@ -292,6 +296,7 @@ public:
         if (service_) {
             service_->stop();
             service_.reset();
+            serviceThreadToken_.store(0, std::memory_order_release);
         }
         /* The guest is gone, and a hold that discarded its requests is a
          * plain hold for the next one: that guest waits behind the gate as
@@ -322,8 +327,10 @@ public:
         {
             std::lock_guard lock(connectionMutex_);
             stopped_ = true;
-            if (service_)
+            if (service_) {
                 service_->stop();
+                serviceThreadToken_.store(0, std::memory_order_release);
+            }
         }
         /* The next service starts with its gate open. */
         setBackgroundHeld(false);
@@ -358,6 +365,78 @@ private:
         auto& self = *static_cast<Implementation*>(implementation);
         self.guestEnded_.store(true);
         (void)self.requestGate_->discard();
+    }
+
+    /* The process is about to end with nothing unwound (exit_drain.hpp): a
+     * signal, the guest kernel's exit, a fault. Nothing more of the guest's
+     * reaches the host GPU: the driver's queues are closed to every later
+     * submission first, whatever ring or socket it comes from, and the work
+     * they already took is waited for; then the requests are held, the
+     * renderer's GL and fenced work is waited for (holdRequests()), and so is
+     * the frame the display has on the GPU, all by the deadline. Runs on the
+     * drain thread, with the teardown of a clean stop possibly running beside
+     * it: it takes no lock of the connection, which a restart holds while it
+     * replaces the service, and calls nothing that destroys. */
+    static void settleForExit(
+        void* implementation,
+        std::chrono::steady_clock::time_point deadline) noexcept
+    {
+        static_cast<Implementation*>(implementation)->settleForExit(deadline);
+    }
+
+    /* Closes the Venus queues for good and waits for what they hold: true when
+     * nothing is left. It needs neither the renderer's thread nor the
+     * service's, so it is made wherever the exit began. */
+    [[nodiscard]] static bool stopGuestVenusWork(
+        std::chrono::milliseconds budget) noexcept
+    {
+#if UML_GPU_SERVICE_TRANSPORT_TESTING
+        return testing::transportTestExitStop(budget) == 0;
+#else
+        return VirglRenderer::stopVenusForExit(budget) == 0;
+#endif
+    }
+
+    void settleForExit(
+        std::chrono::steady_clock::time_point deadline) noexcept
+    {
+        const auto left = [deadline] {
+            const auto now = std::chrono::steady_clock::now();
+            return deadline > now ?
+                std::chrono::ceil<std::chrono::milliseconds>(deadline - now) :
+                std::chrono::milliseconds {0};
+        };
+        /* The guest may keep submitting over its shared ring while the
+         * requests are held: intake stops first, for good, and gets half of
+         * the time, so that the hold and the display keep the rest. */
+        const bool venusStopped = stopGuestVenusWork(left() / 2);
+        /* The exit began on the service's own thread: a fault in the
+         * renderer or the driver, which stands in its handler. The gate's
+         * hold waits for that thread to leave its request and to run the
+         * device's notice, and the renderer's quiesce is for that thread to
+         * run, so none of it can finish: only the display, which no
+         * service-thread call is needed for, is settled, in the whole of the
+         * time. */
+        const std::uintptr_t serviceThread =
+            serviceThreadToken_.load(std::memory_order_acquire);
+        const bool onServiceThread = serviceThread != 0 &&
+            serviceThread == uml::device::exit_drain_caller();
+        const bool quiet = onServiceThread ? false : holdRequests(left());
+        std::shared_ptr<Display> display;
+        {
+            std::lock_guard lock(displayMutex_);
+            display = display_;
+        }
+        const bool framesSettled = !display || display->settleFrames(left());
+        if (!venusStopped || !quiet || !framesSettled) {
+            std::fprintf(
+                stderr,
+                "GPU: the host's work was not settled at exit (%s)\n",
+                !venusStopped ? "the Venus queues still held work" :
+                onServiceThread ? "the exit began on the GPU thread" :
+                !quiet ? "requests or renderer still running" :
+                         "a presented frame still on the GPU");
+        }
     }
 
     struct InputChannel {
@@ -396,6 +475,11 @@ private:
      */
     std::unique_ptr<VhostUserServer> makeServer()
     {
+        /* Published first, for the exit drain, which learns from it that its
+         * own thread is the service's without touching the service that a
+         * restart may be replacing (settleForExit). */
+        serviceThreadToken_.store(
+            uml::device::exit_drain_thread_token(), std::memory_order_release);
 #if UML_GPU_STARTUP_TESTING
         testing::startupCheckpoint(testing::StartupFailure::workerEntry);
 #endif
@@ -491,9 +575,19 @@ private:
     std::shared_ptr<Display> display_;
     std::mutex connectionMutex_;
     bool stopped_ {};
+    /* The service thread's identity (exit_drain_thread_token), from the
+     * moment it makes its server until its service is gone: 0 between. Set
+     * by that thread and cleared, under connectionMutex_, after the service
+     * that ran it has ended and before the next one is made, so a reader
+     * needs no lock and never reaches the service through service_. */
+    std::atomic<std::uintptr_t> serviceThreadToken_ {};
     /* Last, so the service thread, which forwards input through the members
      * above, is stopped before any of them goes. */
     std::unique_ptr<InProcessVhostUserService> service_;
+    /* After the service, so it is unregistered first: a settling that is
+     * running ends before anything it reaches goes. */
+    uml::device::ExitDrainRegistration exitDrainRegistration_ {
+        &Implementation::settleForExit, this};
 };
 
 InProcessGpuService::InProcessGpuService(InProcessGpuOptions options)

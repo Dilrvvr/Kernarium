@@ -84,9 +84,13 @@ void remove_directory_slot(const DirectorySlot &slot) noexcept
 	(void)::rmdir(slot.path.data());
 }
 
+std::atomic<void (*)(int) noexcept> before_ending_hook{nullptr};
+
 void handle_termination(int signal) noexcept
 {
 	remove_registered_socket_paths();
+	if (const auto hook = before_ending_hook.load(std::memory_order_acquire))
+		hook(signal);
 	struct sigaction action {};
 	action.sa_handler = SIG_DFL;
 	sigemptyset(&action.sa_mask);
@@ -211,8 +215,9 @@ void remove_registered_socket_paths() noexcept
 			remove_directory_slot(slot);
 }
 
-void install_socket_path_signal_cleanup()
+void install_socket_path_signal_cleanup(void (*before_ending)(int) noexcept)
 {
+	before_ending_hook.store(before_ending, std::memory_order_release);
 	constexpr std::array signals{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 	for (const int signal : signals) {
 		struct sigaction existing {};
@@ -226,7 +231,7 @@ void install_socket_path_signal_cleanup()
 		struct sigaction action {};
 		action.sa_handler = handle_termination;
 		sigemptyset(&action.sa_mask);
-		action.sa_flags = 0;
+		action.sa_flags = SA_NODEFER;
 		if (::sigaction(signal, &action, nullptr) != 0)
 			throw std::runtime_error(
 				"installing socket-path cleanup failed");
