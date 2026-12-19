@@ -213,13 +213,17 @@ the host builds compile its assertions out: the fixed-size arrays of command
 buffer state (transform feedback buffers and counters, per-attachment blend
 state, viewports, scissors, sample locations, vertex bindings, colour
 attachments, descriptor sets, dynamic buffers, push constants), the bindings
-and elements of a descriptor write, the layers of a clear, the queries a
-command names in a pool, and the attachments and subpasses of a render pass. A
+and elements of a descriptor write or copy, the layers of a clear, the queries
+a command names in a pool, and the attachments and subpasses of a render pass.
+A descriptor write that carries no array of its descriptors writes none. A
 buffer that is the null handle in an indirect draw or dispatch, a buffer
-marker, a copy, a fill or an update fails the command buffer. The iOS
-Simulator's software driver records commands for later and does not pass
-through these paths. The create-info of a pipeline and `vkGetQueryPoolResults`
-are not covered.
+marker, a copy, a fill or an update fails the command buffer; the counter
+buffer of a byte-count draw is the exception, which reaches the driver as the
+address zero. The iOS Simulator's software driver records commands for later
+and does not pass through these paths. Object creation (the create-info of
+pipelines, pipeline layouts, descriptor set layouts, render passes, image
+views, query pools and descriptor update templates) and the `vkGet*` commands,
+`vkGetQueryPoolResults` among them, are not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
