@@ -75,11 +75,30 @@ they name:
   draw or dispatch, and a buffer marker. The stride of an indirect
   draw by address is 64 bits, and a sum past them is no range.
 - An address that a command names has to lie in a memory object of the
-  device, and a command buffer keeps the last eight objects it found an
-  address in, valid until any memory is freed (kk_address_cache), so the
-  lookup of an address in one of them is a few compares and not a lock
-  and a walk of every allocation, and the address zero is refused with a
-  compare.
+  device, or the range has no bytes, which lies anywhere. A command
+  buffer keeps the last eight objects it found an address in, valid
+  until any memory is freed (kk_address_cache), so the lookup of an
+  address in one of them is a few compares and not a lock and a walk of
+  every allocation, and the address zero is refused with a compare.
+  The index and vertex buffers bound by address are held to it too.
+- The count forms of an indirect draw read the lesser of the maximum
+  and a count the GPU finds, so the draws that do not fit the buffer or
+  the memory object are cut from the maximum and the others still draw;
+  none that fit leaves the command out with no error. The GPU then
+  reads no draw past the object, whatever count it finds.
+- A command buffer that failed recording, or that names memory freed
+  since a command found it there, is not submitted: the queue is lost
+  as it is when the replay of a command buffer fails. The device's
+  count of freed memory says whether any was, so a submit with none
+  freed since does no work.
+- A copy between a buffer and an image takes the bytes the region
+  reaches in the buffer as the specification lays them out, in 64 bits
+  and block by block, and a region that does not fit the buffer, or the
+  range and the memory object of an address, is left out and fails the
+  command buffer. The row and slice sizes of Metal's copy no longer wrap
+  in 32 bits. The update and the copy of memory by address take the
+  size they write from the data and the source, not from a range the
+  destination claims.
 - vkGetQueryPoolResults reads the queries the pool has, and writes the
   results that fit in the data.
 - The index check of an indexed draw is formed in 64 bits.
@@ -88,62 +107,195 @@ A call whose range lies inside the arrays does what it did before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 102 ++++++++-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   7 +
- src/kosmickrisp/vulkan/kk_cmd_copy.c          |  30 ++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 213 +++++++++++++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  24 ++
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          | 154 +++++++++--
  src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |   5 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 108 +++++++++-
- src/kosmickrisp/vulkan/kk_descriptor_set.c    | 197 ++++++++++++++----
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 138 +++++++++-
+ src/kosmickrisp/vulkan/kk_descriptor_set.c    | 197 ++++++++++---
  src/kosmickrisp/vulkan/kk_device.h            |   4 +
- src/kosmickrisp/vulkan/kk_device_address.h    |  59 ++++++
- src/kosmickrisp/vulkan/kk_device_memory.c     |  32 +++
- src/kosmickrisp/vulkan/kk_device_memory.h     |   8 +
- src/kosmickrisp/vulkan/kk_query_pool.c        | 115 +++++++++-
+ src/kosmickrisp/vulkan/kk_device_address.h    |  84 +++++-
+ src/kosmickrisp/vulkan/kk_device_memory.c     |  58 +++-
+ src/kosmickrisp/vulkan/kk_device_memory.h     |  15 +
+ src/kosmickrisp/vulkan/kk_query_pool.c        | 115 +++++++-
+ src/kosmickrisp/vulkan/kk_queue.c             |  20 ++
  src/kosmickrisp/vulkan/kk_rendering_defer.h   |   5 +-
- .../vulkan/tests/test_device_address.c        | 139 ++++++++++++
+ .../vulkan/tests/test_device_address.c        | 259 ++++++++++++++++++
  src/vulkan/runtime/vk_buffer.h                |  18 +-
- src/vulkan/runtime/vk_command_buffer.c        | 169 +++++++++++++--
- src/vulkan/runtime/vk_graphics_state.c        |  90 +++++---
- src/vulkan/runtime/vk_limits.h                |  55 +++++
- src/vulkan/runtime/vk_meta_clear.c            | 113 +++++++---
+ src/vulkan/runtime/vk_command_buffer.c        | 213 ++++++++++++--
+ src/vulkan/runtime/vk_graphics_state.c        |  90 ++++--
+ src/vulkan/runtime/vk_limits.h                | 141 ++++++++++
+ src/vulkan/runtime/vk_meta_clear.c            | 113 ++++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
- 19 files changed, 1113 insertions(+), 159 deletions(-)
+ 20 files changed, 1688 insertions(+), 194 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc2189b58a92 100644
+index 723da62a701d5773d8853f5eb64c6797a9ab2545..2d78b2f8b09b5940bcf1c324efc2c64cca7b159c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -1058,6 +1058,29 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
+@@ -88,6 +88,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    }
+    util_dynarray_clear(&cmd->large_bos);
+    util_dynarray_clear(&cmd->post_render_writes);
++   util_dynarray_clear(&cmd->checked_memory);
++   cmd->address_cache = (struct kk_address_cache){0};
+    clear_post_render_timestamps(cmd);
+    clear_timestamp_resolves(cmd);
+    util_dynarray_clear(&cmd->ts_stage_map);
+@@ -402,6 +404,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+    util_dynarray_fini(&cmd->statistics_queries);
+    util_dynarray_fini(&cmd->statistics_ends);
+    util_dynarray_fini(&cmd->large_bos);
++   util_dynarray_fini(&cmd->checked_memory);
+    util_dynarray_fini(&cmd->post_render_writes);
+    util_dynarray_fini(&cmd->post_render_timestamps);
+    for (unsigned i = 0; i < ARRAY_SIZE(cmd->ts_fences); ++i) {
+@@ -471,6 +474,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+ 
+    cmd->statistics_queries = UTIL_DYNARRAY_INIT;
+    cmd->large_bos = UTIL_DYNARRAY_INIT;
++   cmd->checked_memory = UTIL_DYNARRAY_INIT;
+    cmd->pinned_heaps = UTIL_DYNARRAY_INIT;
+    cmd->retained_as = UTIL_DYNARRAY_INIT;
+    cmd->retained_storage = UTIL_DYNARRAY_INIT;
+@@ -1058,6 +1062,136 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
     return false;
  }
  
++/* Notes a memory object that a command found an address in, once. The first
++ * one fixes the count of frees that the recording's objects are known to have
++ * been there at. */
++static void
++kk_cmd_note_memory(struct kk_cmd_buffer *cmd,
++                   const struct kk_memory_extent *found, uint64_t generation)
++{
++   util_dynarray_foreach(&cmd->checked_memory, struct kk_memory_extent, known) {
++      if (known->address == found->address && known->size == found->size)
++         return;
++   }
++
++   if (util_dynarray_num_elements(&cmd->checked_memory,
++                                  struct kk_memory_extent) == 0)
++      cmd->checked_frees = generation;
++
++   struct kk_memory_extent *slot =
++      util_dynarray_grow(&cmd->checked_memory, struct kk_memory_extent, 1);
++   if (slot == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++      return;
++   }
++   *slot = *found;
++}
++
++/* Finds the memory object that holds the range, without failing the command
++ * buffer when none does. The commands that name an address, and the commands
++ * of the Vulkan runtime that take a buffer, reach the driver with one, and a
++ * guest can send the command that names the address itself, so every command
++ * that reads or writes one comes through here. A lookup that lands in a memory
++ * object this command buffer found before is a few compares (kk_address_cache);
++ * only the first use of a memory object, and the first after any memory is
++ * freed, takes the lock and searches the allocations. */
++bool
++kk_cmd_find_memory(struct kk_cmd_buffer *cmd, uint64_t address, uint64_t size,
++                   struct kk_memory_extent *found)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   const uint64_t frees = p_atomic_read(&dev->address_space.frees);
++
++   const struct kk_memory_extent *cached =
++      kk_address_cache_find(&cmd->address_cache, frees, address, size);
++   if (likely(cached != NULL)) {
++      *found = *cached;
++      return true;
++   }
++
++   uint64_t generation;
++   if (!kk_device_find_memory(dev, address, size, found, &generation))
++      return false;
++
++   kk_address_cache_insert(&cmd->address_cache, generation, found->address,
++                           found->size);
++   kk_cmd_note_memory(cmd, found, generation);
++   return true;
++}
++
 +/* Whether the GPU may read or write `size` bytes at `address`, a range that
 + * comes from the application. The range lies inside a memory object, or is
-+ * none at all (address 0 and no bytes). The command buffer fails when it does
-+ * not.
-+ *
-+ * The commands of the Vulkan runtime that take a buffer reach the driver with
-+ * the address of that buffer, and a guest can also send the command that names
-+ * the address itself, so every command that does comes through here. A lookup
-+ * that lands in a memory object this command buffer found before is a few
-+ * compares (kk_address_cache); only the first use of a memory object, and the
-+ * first after any memory is freed, takes the lock and walks the allocations. */
++ * empty: a range of no bytes reaches nothing, wherever it starts. The command
++ * buffer fails when it does not. The address 0 is no memory, which a compare
++ * finds out. */
 +bool
 +kk_cmd_range_is_memory(struct kk_cmd_buffer *cmd, uint64_t address,
 +                       uint64_t size)
 +{
-+   if (likely(kk_device_range_in_memory(kk_cmd_buffer_device(cmd),
-+                                        &cmd->address_cache, address, size)))
++   if (size == 0)
++      return true;
++
++   struct kk_memory_extent found;
++   if (likely(address != 0 && kk_cmd_find_memory(cmd, address, size, &found)))
 +      return true;
 +
 +   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
 +   return false;
 +}
 +
++/* How many of the `max_count` draws that start at `address`, `stride` bytes
++ * apart, lie inside the memory object that holds the first. The draws of an
++ * indirect draw that reads its count on the GPU are the lesser of the maximum
++ * and the count it finds, so the ones past the object are left out and the
++ * rest is what the GPU can reach, whatever count it finds. A memory object
++ * that holds none of them, with the address at its end or too near it, leaves
++ * the command out and is not an error: the count may be zero. An address that
++ * is in no memory object fails the command buffer. */
++uint32_t
++kk_cmd_fitting_draws(struct kk_cmd_buffer *cmd, uint64_t address,
++                     uint64_t stride, uint32_t element, uint32_t max_count)
++{
++   struct kk_memory_extent found;
++   if (max_count == 0)
++      return 0;
++
++   if (address != 0 && kk_cmd_find_memory(cmd, address, element, &found))
++      return vk_strided_count_fitting(kk_memory_extent_room(&found, address),
++                                      stride, element, max_count);
++
++   /* None fits; whether the address is a place in memory (a range of no bytes
++    * fits at the end of an object) decides whether that is an error. */
++   if (address == 0 || !kk_cmd_find_memory(cmd, address, 0, &found))
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++
++   return 0;
++}
++
++/* Whether the memory objects the recording found addresses in are all still
++ * there. Called when the recording is about to be submitted: a memory object
++ * freed since leaves the GPU an address that is no memory. The device's count
++ * of frees says whether any was, so a recording submitted when no memory has
++ * been freed since the first one it found does no work here. */
++bool
++kk_cmd_memory_is_held(struct kk_cmd_buffer *cmd)
++{
++   const uint32_t count = util_dynarray_num_elements(&cmd->checked_memory,
++                                                     struct kk_memory_extent);
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   if (count == 0 ||
++       cmd->checked_frees == p_atomic_read(&dev->address_space.frees))
++      return true;
++
++   uint64_t generation;
++   if (!kk_device_holds_memory(dev, cmd->checked_memory.data, count,
++                               &generation))
++      return false;
++
++   cmd->checked_frees = generation;
++   return true;
++}
++
  /* Whether the dependency lets an index or indirect read see earlier writes,
   * which compute that runs ahead of current would not run after. */
  static bool
-@@ -1133,6 +1156,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1133,6 +1267,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
  {
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
  
@@ -157,7 +309,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
     /* From the Vulkan 1.3.275 spec:
      *
      *    "When binding a descriptor set (see Descriptor Set Binding) to
-@@ -1146,12 +1176,19 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1146,12 +1287,19 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
      * This means that, if some earlier set gets bound in such a way that
      * it changes set_dynamic_buffer_start[s], this binding is implicitly
      * invalidated.
@@ -180,7 +332,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
        unsigned s = i + info->firstSet;
        VK_FROM_HANDLE(kk_descriptor_set, set, info->pDescriptorSets[i]);
  
-@@ -1174,13 +1211,30 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1174,13 +1322,30 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
              vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[s]);
  
           if (set != NULL && set_layout->vk.dynamic_descriptor_count > 0) {
@@ -214,7 +366,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
           }
  
           dyn_buffer_start += set_layout->vk.dynamic_descriptor_count;
-@@ -1188,8 +1242,6 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1188,8 +1353,6 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
           assert(set == NULL);
        }
     }
@@ -223,7 +375,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
  
     desc->root_dirty = true;
  }
-@@ -1244,6 +1296,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
+@@ -1244,6 +1407,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
  {
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
  
@@ -235,7 +387,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
     struct kk_descriptor_set_layout *set_layout =
        vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[info->set]);
  
-@@ -1279,7 +1336,16 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
+@@ -1279,7 +1447,16 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
                    struct kk_descriptor_state *desc,
                    const VkPushConstantsInfoKHR *info)
  {
@@ -253,7 +405,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
     desc->root_dirty = true;
  }
  
-@@ -1531,6 +1597,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
+@@ -1531,6 +1708,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout,
                    pPushDescriptorSetWithTemplateInfo->layout);
  
@@ -266,7 +418,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
     struct kk_descriptor_state *desc =
        kk_get_descriptors_state(cmd, template->bind_point);
     struct kk_descriptor_set_layout *set_layout = vk_to_kk_descriptor_set_layout(
-@@ -1552,6 +1624,13 @@ kk_CmdBeginConditionalRendering2EXT(
+@@ -1552,6 +1735,13 @@ kk_CmdBeginConditionalRendering2EXT(
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -280,7 +432,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
     cmd->state.cond_render.address =
        pConditionalRenderingBegin->addressRange.address;
     cmd->state.cond_render.inverted = pConditionalRenderingBegin->flags &
-@@ -1729,6 +1808,11 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
+@@ -1729,6 +1919,11 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd_buffer, commandBuffer);
     struct libkk_imm_write write;
  
@@ -293,32 +445,49 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..751c7697e52bccc7d96a0b25e98ffc21
      * we need the barrier. If we are mid render, we will queue it for when it is
      * closed. */
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 9bd5dbe4391280db9707550c94be5f4f9057212c..b9445d339cd7511f882580a4176de2f299c51c29 100644
+index 9bd5dbe4391280db9707550c94be5f4f9057212c..15b5aa7b2964afd6e325c086c05acb0fb27840ef 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -415,6 +415,10 @@ struct kk_pre_render_dispatch {
+@@ -415,6 +415,18 @@ struct kk_pre_render_dispatch {
  struct kk_cmd_buffer {
     struct vk_command_buffer vk;
  
 +   /* The memory objects that the addresses a command took from the application
-+    * were last found in (kk_cmd_range_is_memory). */
++    * were last found in (kk_cmd_find_memory). */
 +   struct kk_address_cache address_cache;
++   /* Every memory object the recording found such an address in, as it was
++    * when it was found (struct kk_memory_extent). A memory object freed before
++    * the recording is submitted leaves the GPU an address that is no memory,
++    * so a submit finds out (kk_cmd_memory_is_held). `checked_frees` is the
++    * device's count of frees when the first of them was found: while the
++    * device has freed no more, they are all still there. */
++   struct util_dynarray checked_memory;
++   uint64_t checked_frees;
 +
     /* The recording's Metal objects. Nothing is taken until the first encoder
      * opens (kk_cmd_buffer_open), and a commit takes all of it over: after one,
      * allocator, cmd_buf and extras are empty and begun is false, and the next
-@@ -695,6 +699,9 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
+@@ -695,6 +707,18 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
                              VkDeviceAddressRangeKHR range,
                              struct kk_device_address *resolved);
  
 +bool kk_cmd_range_is_memory(struct kk_cmd_buffer *cmd, uint64_t address,
 +                            uint64_t size);
 +
++bool kk_cmd_find_memory(struct kk_cmd_buffer *cmd, uint64_t address,
++                        uint64_t size, struct kk_memory_extent *found);
++
++uint32_t kk_cmd_fitting_draws(struct kk_cmd_buffer *cmd, uint64_t address,
++                              uint64_t stride, uint32_t element,
++                              uint32_t max_count);
++
++bool kk_cmd_memory_is_held(struct kk_cmd_buffer *cmd);
++
  uint64_t kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
                                     VkPipelineBindPoint bind_point);
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index a15a6360723b527b0bcc2e7315155b9bf56736a2..ce356ea69b8a868dbb60cdf41034efd4c109a554 100644
+index a15a6360723b527b0bcc2e7315155b9bf56736a2..7450b5aebc95d144490a3d1c32984491a5778723 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
 @@ -24,12 +24,13 @@
@@ -353,7 +522,189 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..ce356ea69b8a868dbb60cdf41034efd4
        mtl_copy_from_buffer_to_buffer(
           encoder, src->metal.handle,
           kk_buffer_mtl_offset(src, region->srcOffset), dst->metal.handle,
-@@ -352,13 +362,17 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+@@ -90,8 +100,14 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+ 
+       struct kk_device_address src, dst;
+ 
++      /* The copy writes as many bytes as it reads, so the destination holds
++       * as many from its address, whatever size its range claims. */
+       if (!kk_cmd_resolve_address(cmd, region->srcRange, &src) ||
+-          !kk_cmd_resolve_address(cmd, region->dstRange, &dst))
++          !kk_cmd_resolve_address(
++             cmd,
++             (VkDeviceAddressRangeKHR){region->dstRange.address,
++                                       region->srcRange.size},
++             &dst))
+          return;
+ 
+       mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset,
+@@ -103,13 +119,23 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+ struct kk_buffer_image_copy_info {
+    struct mtl_buffer_image_copy mtl_data;
+    size_t buffer_slice_size_B;
++   /* The bytes from the first one of the region that the copy reaches in the
++    * buffer, laid out as the specification does. */
++   uint64_t buffer_bytes_B;
+ };
+ 
+-static struct kk_buffer_image_copy_info
++/* What Metal is told about a region of a copy between a buffer and an image,
++ * with the bytes it reaches in the buffer. The row length, the image height,
++ * the extent and the layers come from the application, so the sizes are
++ * computed in 64 bits. A region that Metal cannot be told of, because a row or
++ * a slice of a 3D image takes more than 32 bits of the buffer, or that nothing
++ * can hold, is false. */
++static bool
+ vk_buffer_image_copy_to_mtl_buffer_image_copy(
+-   const VkBufferImageCopy2 *region, const struct kk_image_plane *plane)
++   const struct kk_image *image, const VkBufferImageCopy2 *region,
++   const struct kk_image_plane *plane, struct kk_buffer_image_copy_info *out)
+ {
+-   struct kk_buffer_image_copy_info copy;
++   struct kk_buffer_image_copy_info copy = {0};
+    enum pipe_format p_format = plane->layout.format.pipe;
+    if (region->imageSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) {
+       copy.mtl_data.options = MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL;
+@@ -128,23 +154,54 @@ vk_buffer_image_copy_to_mtl_buffer_image_copy(
+                                      ? region->bufferImageHeight
+                                      : region->imageExtent.height;
+ 
+-   const uint32_t buffer_stride_B =
+-      util_format_get_stride(p_format, buffer_width);
+-   const uint32_t buffer_size_2d_B =
+-      util_format_get_2d_size(p_format, buffer_stride_B, buffer_height);
++   struct vk_buffer_image_footprint footprint;
++   if (!vk_buffer_image_footprint(
++          util_format_get_blockwidth(p_format),
++          util_format_get_blockheight(p_format),
++          util_format_get_blocksize(p_format), buffer_width, buffer_height,
++          region->imageExtent.width, region->imageExtent.height,
++          region->imageExtent.depth,
++          vk_image_subresource_layer_count(&image->vk,
++                                           &region->imageSubresource),
++          &footprint))
++      return false;
++
++   const bool is_3d = plane->layout.depth_px != 1u;
++   if (footprint.row_stride_B > UINT32_MAX ||
++       (is_3d && footprint.slice_stride_B > UINT32_MAX))
++      return false;
+ 
+    /* Metal requires this value to be 0 for 2D images, otherwise the number of
+     * bytes between each 2D image of a 3D texture */
+    copy.mtl_data.buffer_2d_image_size_B =
+-      plane->layout.depth_px == 1u ? 0u : buffer_size_2d_B;
+-   copy.mtl_data.buffer_stride_B = buffer_stride_B;
++      is_3d ? (uint32_t)footprint.slice_stride_B : 0u;
++   copy.mtl_data.buffer_stride_B = (uint32_t)footprint.row_stride_B;
+    copy.mtl_data.image_size = vk_extent_3d_to_mtl_size(&region->imageExtent);
+    copy.mtl_data.image_origin =
+       vk_offset_3d_to_mtl_origin(&region->imageOffset);
+    copy.mtl_data.image_level = region->imageSubresource.mipLevel;
+-   copy.buffer_slice_size_B = buffer_size_2d_B;
++   copy.buffer_slice_size_B = footprint.slice_stride_B;
++   copy.buffer_bytes_B = footprint.bytes;
+ 
+-   return copy;
++   *out = copy;
++   return true;
++}
++
++/* Whether a region of a copy between the buffer and an image lies inside the
++ * buffer. A region that does not leaves the command out for that region and
++ * fails the command buffer, as a region of a copy of buffers does. */
++static bool
++kk_buffer_image_region_fits(struct kk_cmd_buffer *cmd,
++                            const struct kk_buffer *buffer,
++                            const VkBufferImageCopy2 *region,
++                            const struct kk_buffer_image_copy_info *info)
++{
++   if (likely(vk_range_fits(buffer->vk.size, region->bufferOffset,
++                            info->buffer_bytes_B)))
++      return true;
++
++   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++   return false;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -168,8 +225,13 @@ kk_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+       struct kk_image_plane *plane = &image->planes[plane_index];
+       if (!kk_cmd_buffer_has_metal_texture(cmd, plane))
+          return;
+-      struct kk_buffer_image_copy_info info =
+-         vk_buffer_image_copy_to_mtl_buffer_image_copy(region, plane);
++      struct kk_buffer_image_copy_info info;
++      if (!vk_buffer_image_copy_to_mtl_buffer_image_copy(image, region, plane,
++                                                         &info) ||
++          !kk_buffer_image_region_fits(cmd, buffer, region, &info))
++         continue;
++      if (info.buffer_bytes_B == 0)
++         continue;
+       info.mtl_data.buffer = buffer->metal.handle;
+       info.mtl_data.image = plane->mtl_handle;
+       size_t buffer_offset = kk_buffer_mtl_offset(buffer, region->bufferOffset);
+@@ -205,8 +267,13 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+       struct kk_image_plane *plane = &image->planes[plane_index];
+       if (!kk_cmd_buffer_has_metal_texture(cmd, plane))
+          return;
+-      struct kk_buffer_image_copy_info info =
+-         vk_buffer_image_copy_to_mtl_buffer_image_copy(region, plane);
++      struct kk_buffer_image_copy_info info;
++      if (!vk_buffer_image_copy_to_mtl_buffer_image_copy(image, region, plane,
++                                                         &info) ||
++          !kk_buffer_image_region_fits(cmd, buffer, region, &info))
++         continue;
++      if (info.buffer_bytes_B == 0)
++         continue;
+       info.mtl_data.buffer = buffer->metal.handle;
+       info.mtl_data.image = plane->mtl_handle;
+       size_t buffer_offset = kk_buffer_mtl_offset(buffer, region->bufferOffset);
+@@ -254,10 +321,6 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+    for (uint32_t r = 0; r < pCopyMemoryInfo->regionCount; r++) {
+       const VkDeviceMemoryImageCopyKHR *region =
+          &pCopyMemoryInfo->pRegions[r];
+-      struct kk_device_address address;
+-      if (!kk_cmd_resolve_address(cmd, region->addressRange, &address))
+-         return;
+-
+       const VkBufferImageCopy2 buffer_region =
+          kk_memory_image_copy_region(region);
+       const uint8_t plane_index = kk_image_memory_aspects_to_plane(
+@@ -265,8 +328,30 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+       struct kk_image_plane *plane = &image->planes[plane_index];
+       if (!kk_cmd_buffer_has_metal_texture(cmd, plane))
+          return;
+-      struct kk_buffer_image_copy_info info =
+-         vk_buffer_image_copy_to_mtl_buffer_image_copy(&buffer_region, plane);
++      struct kk_buffer_image_copy_info info;
++      if (!vk_buffer_image_copy_to_mtl_buffer_image_copy(
++             image, &buffer_region, plane, &info)) {
++         vk_command_buffer_set_error(&cmd->vk,
++                                     VK_ERROR_VALIDATION_FAILED_EXT);
++         continue;
++      }
++      if (info.buffer_bytes_B == 0)
++         continue;
++
++      /* The copy reaches the bytes of the region, which the range the
++       * application claims holds and a memory object holds from its address. */
++      struct kk_device_address address;
++      if (info.buffer_bytes_B > region->addressRange.size) {
++         vk_command_buffer_set_error(&cmd->vk,
++                                     VK_ERROR_VALIDATION_FAILED_EXT);
++         continue;
++      }
++      if (!kk_cmd_resolve_address(
++             cmd,
++             (VkDeviceAddressRangeKHR){region->addressRange.address,
++                                       info.buffer_bytes_B},
++             &address))
++         return;
+       info.mtl_data.buffer = address.buffer;
+       info.mtl_data.image = plane->mtl_handle;
+       size_t buffer_offset = address.offset;
+@@ -352,13 +437,17 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
  
  /* Use the Metal buffer view for buffer commands. It can have a different GPU
   * address from the allocation's backing buffer, especially under validation.
@@ -372,7 +723,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..ce356ea69b8a868dbb60cdf41034efd4
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
        return false;
     }
-@@ -377,7 +391,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -377,7 +466,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
     struct kk_device_address address;
@@ -382,7 +733,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..ce356ea69b8a868dbb60cdf41034efd4
        kk_cmd_update_buffer(cmd, address, dataSize, pData);
  }
  
-@@ -387,9 +402,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -387,9 +477,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
@@ -398,6 +749,19 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..ce356ea69b8a868dbb60cdf41034efd4
        kk_cmd_fill_buffer(cmd, address, bytes, data);
  }
  
+@@ -403,8 +498,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
+       return;
+ 
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   /* The update writes dataSize bytes from the address, whatever size the
++    * range claims. */
+    struct kk_device_address dst;
+-   if (!kk_cmd_resolve_address(cmd, *pDstRange, &dst))
++   if (!kk_cmd_resolve_address(
++          cmd, (VkDeviceAddressRangeKHR){pDstRange->address, dataSize}, &dst))
+       return;
+ 
+    kk_cmd_update_buffer(cmd, dst, dataSize, pData);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 index 61cf547f2ddbbf2831c1b68d89870a04038d931a..f7e922538c6c49eff3823593f7d31e14f4d02628 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
@@ -415,7 +779,7 @@ index 61cf547f2ddbbf2831c1b68d89870a04038d931a..f7e922538c6c49eff3823593f7d31e14
     desc->root_dirty |= desc->root.cs.base_group[0] != 0;
     desc->root_dirty |= desc->root.cs.base_group[1] != 0;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d80568fed8 100644
+index fb1fa94744c617dcc264eb0bc5e1abd63405150d..ef898c920949464fef805eab213e0a5bd0187e62 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -426,7 +426,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
@@ -449,7 +813,20 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
        const VkRenderingAttachmentInfo *att_info =
           &pRenderingInfo->pColorAttachments[i];
        if (att_info->imageView == VK_NULL_HANDLE ||
-@@ -848,6 +852,10 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
+@@ -831,6 +835,12 @@ kk_CmdBindIndexBuffer3KHR(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ 
++   /* The GPU fetches the indices from the range, so it lies inside memory, or
++    * is none at all. The binding stays as it was when it does not. */
++   if (!kk_cmd_range_is_memory(cmd, pInfo->addressRange.address,
++                               pInfo->addressRange.size))
++      return;
++
+    cmd->state.gfx.index.gpu.addr = pInfo->addressRange.address;
+    cmd->state.gfx.index.gpu.range = pInfo->addressRange.size;
+    cmd->state.gfx.index.bytes_per_index =
+@@ -848,6 +858,18 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
     vk_cmd_set_vertex_binding_strides2(&cmd->vk, firstBinding, bindingCount,
                                        pBindingInfos);
  
@@ -457,10 +834,18 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
 +    * out. */
 +   bindingCount = vk_clipped_count(ARRAY_SIZE(cmd->state.gfx.vb.addr_range),
 +                                   firstBinding, bindingCount);
++   /* The GPU fetches the vertices from the ranges, so each lies inside memory,
++    * or is none at all. The bindings stay as they were when one does not. */
++   for (uint32_t i = 0; i < bindingCount; i++) {
++      const VkStridedDeviceAddressRangeKHR range =
++         pBindingInfos[i].addressRange;
++      if (!kk_cmd_range_is_memory(cmd, range.address, range.size))
++         return;
++   }
     for (uint32_t i = 0; i < bindingCount; i++) {
        const VkStridedDeviceAddressRangeKHR range =
           pBindingInfos[i].addressRange;
-@@ -1013,9 +1021,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1013,9 +1035,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           struct vk_sample_locations_state *sample_locations =
              dyn->ms.sample_locations;
  
@@ -486,7 +871,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
           needs_update |= render->sample_locations_count != count;
           needs_update |= memcmp(render->sample_locations,
                                  dyn->ms.sample_locations->locations,
-@@ -1064,8 +1085,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1064,8 +1099,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           static const struct mtl_sample_position center = {0.5f, 0.5f};
           static const struct mtl_sample_position center_all[KK_MAX_SAMPLES] = {
              center, center, center, center, center, center, center, center};
@@ -499,7 +884,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
        } else {
           /* If custom sample locations are not needed, reset them */
           mtl_render_pass_descriptor_set_sample_positions(
-@@ -3163,7 +3187,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
+@@ -3163,7 +3201,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
     /* For direct draws, we can check now if any over-read the index buffer */
     for (uint32_t i = 0; i < data->draw_count; i++) {
        const VkDrawIndexedIndirectCommand *draw = &data->indexed_draws[i];
@@ -509,7 +894,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
            data->index_buffer.range)
           return true;
     }
-@@ -4817,6 +4842,13 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4817,6 +4856,13 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -523,7 +908,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4845,6 +4877,13 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4845,6 +4891,13 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -537,39 +922,65 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4876,6 +4915,15 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4876,6 +4929,19 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
-+   /* The GPU reads the count and the commands, so each lies in memory. */
++   /* The GPU reads the count, which lies in memory, and then the lesser of
++    * it and the maximum of the commands: the draws that lie inside the memory
++    * object of the first are all it can reach, whatever count it finds. */
 +   if (!kk_cmd_range_is_memory(cmd, pInfo->countAddressRange.address,
-+                               sizeof(uint32_t)) ||
-+       !kk_cmd_range_is_memory(
-+          cmd, pInfo->addressRange.address,
-+          vk_strided_bytes(pInfo->maxDrawCount, pInfo->addressRange.stride,
-+                           sizeof(VkDrawIndirectCommand))))
++                               sizeof(uint32_t)))
++      return;
++
++   const uint32_t draws = kk_cmd_fitting_draws(
++      cmd, pInfo->addressRange.address, pInfo->addressRange.stride,
++      sizeof(VkDrawIndirectCommand), pInfo->maxDrawCount);
++   if (draws == 0)
 +      return;
 +
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4906,6 +4954,15 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4887,7 +4953,7 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
+       .predicate_op[1] = cmd->state.cond_render.inverted
+                             ? KK_PREDICATE_EQ_ZERO
+                             : KK_PREDICATE_NEQ_ZERO,
+-      .draw_count = pInfo->maxDrawCount,
++      .draw_count = draws,
+       .predicate_addr[0] = pInfo->countAddressRange.address,
+       .predicate_addr[1] = cmd->state.cond_render.address,
+       .indirect_command.addr = pInfo->addressRange.address,
+@@ -4906,6 +4972,19 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
-+   /* The GPU reads the count and the commands, so each lies in memory. */
++   /* The GPU reads the count, which lies in memory, and then the lesser of
++    * it and the maximum of the commands: the draws that lie inside the memory
++    * object of the first are all it can reach, whatever count it finds. */
 +   if (!kk_cmd_range_is_memory(cmd, pInfo->countAddressRange.address,
-+                               sizeof(uint32_t)) ||
-+       !kk_cmd_range_is_memory(
-+          cmd, pInfo->addressRange.address,
-+          vk_strided_bytes(pInfo->maxDrawCount, pInfo->addressRange.stride,
-+                           sizeof(VkDrawIndexedIndirectCommand))))
++                               sizeof(uint32_t)))
++      return;
++
++   const uint32_t draws = kk_cmd_fitting_draws(
++      cmd, pInfo->addressRange.address, pInfo->addressRange.stride,
++      sizeof(VkDrawIndexedIndirectCommand), pInfo->maxDrawCount);
++   if (draws == 0)
 +      return;
 +
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4939,6 +4996,16 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
+@@ -4920,7 +4999,7 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+       .predicate_op[1] = cmd->state.cond_render.inverted
+                             ? KK_PREDICATE_EQ_ZERO
+                             : KK_PREDICATE_NEQ_ZERO,
+-      .draw_count = pInfo->maxDrawCount,
++      .draw_count = draws,
+       .predicate_addr[0] = pInfo->countAddressRange.address,
+       .predicate_addr[1] = cmd->state.cond_render.address,
+       .indirect_command.addr = pInfo->addressRange.address,
+@@ -4939,10 +5018,22 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     struct kk_graphics_state *gfx = &cmd->state.gfx;
  
@@ -585,8 +996,15 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
 +   }
     for (uint32_t i = 0; i < bindingCount; ++i) {
        const VkDeviceAddressRangeKHR range = pBindingInfos[i].addressRange;
++      /* A range of no bytes takes no capture, and the unbound binding is
++       * what holds none, so the address of one the GPU is never handed. */
        gfx->xfb.buffers[firstBinding + i] = (struct kk_addr_range){
-@@ -4959,6 +5026,19 @@ kk_begin_end_transform_feedback(
+-         .addr = range.address,
++         .addr = range.size ? range.address : 0,
+          .range = range.size,
+       };
+    }
+@@ -4959,6 +5050,19 @@ kk_begin_end_transform_feedback(
     if (!offsets)
        return;
  
@@ -606,7 +1024,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..68f8fc23e46c37c6ca20a66ae8d178d8
     struct libkk_xfb_counter_copy copy = {0};
     uint32_t copies = 0;
  
-@@ -5025,6 +5105,18 @@ kk_CmdDrawIndirectByteCount2EXT(
+@@ -5025,6 +5129,18 @@ kk_CmdDrawIndirectByteCount2EXT(
        return;
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
@@ -1053,21 +1471,56 @@ index ea1cf0c4a8bda18e63517943d8d66497107aa778..794905b179d3cf83d6c33d449ddb3537
  
  struct mtl_sampler_packed {
 diff --git a/src/kosmickrisp/vulkan/kk_device_address.h b/src/kosmickrisp/vulkan/kk_device_address.h
-index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..531eff46ef60550737370bca25642ce7121019a2 100644
+index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..6ab731997fda0e9847037709b79e57526e85a2d0 100644
 --- a/src/kosmickrisp/vulkan/kk_device_address.h
 +++ b/src/kosmickrisp/vulkan/kk_device_address.h
-@@ -25,4 +25,63 @@ kk_device_address_range_contains(uint64_t allocation_address,
-           size <= allocation_size - (address - allocation_address);
- }
+@@ -11,18 +11,92 @@
+ #include <stdbool.h>
+ #include <stdint.h>
  
++/* Whether the bytes from `address` to `address + size` lie inside the
++ * allocation. None of the sums can wrap. A range of no bytes reaches nothing,
++ * so it lies inside an allocation from the first byte to the end of it. */
+ static inline bool
+ kk_device_address_range_contains(uint64_t allocation_address,
+                                  uint64_t allocation_size,
+                                  VkDeviceAddress address, VkDeviceSize size)
+ {
++   if (address < allocation_address)
++      return false;
++
++   const uint64_t offset = address - allocation_address;
+    if (size == 0)
+-      return address >= allocation_address &&
+-             address - allocation_address <= allocation_size;
++      return offset <= allocation_size;
++
++   return offset < allocation_size && size <= allocation_size - offset;
++}
++
++/* The range of one memory object of the device. */
++struct kk_memory_extent {
++   uint64_t address;
++   uint64_t size;
++};
++
++/* How many bytes of the memory object lie from `address` to its end, for an
++ * address inside it (or at its end). */
++static inline uint64_t
++kk_memory_extent_room(const struct kk_memory_extent *extent, uint64_t address)
++{
++   return extent->size - (address - extent->address);
++}
++
 +/* The memory objects whose range a command buffer last found an address in.
 + *
 + * A range that a command takes from the application has to lie inside a
-+ * memory object, and finding the object takes a lock and a walk of every
-+ * allocation of the device. A command buffer uses a few memory objects over
-+ * and over (the arguments of its indirect draws, its counters), so it keeps
-+ * the last few it found, and a lookup that lands in one is a few compares. A
-+ * command buffer that goes round more objects than it keeps finds none of them.
++ * memory object, and finding the object takes a lock and a search of the
++ * allocations of the device. A command buffer uses a few memory objects over
++ * and over (the arguments of its indirect draws, its counters, its vertex
++ * buffers), so it keeps the last few it found, and a lookup that lands in one
++ * is a few compares. A command buffer that goes round more objects than it
++ * keeps finds none of them.
 + *
 + * The entries are valid while no memory object has been freed: `generation`
 + * is the device's count of those frees when the entries were taken. Memory
@@ -1079,30 +1532,26 @@ index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..531eff46ef60550737370bca25642ce7
 +   uint64_t generation;
 +   uint32_t next;
 +   /* A range of size 0 is an empty entry: no memory object is empty. */
-+   struct {
-+      uint64_t address;
-+      uint64_t size;
-+   } entry[KK_ADDRESS_CACHE_ENTRIES];
++   struct kk_memory_extent entry[KK_ADDRESS_CACHE_ENTRIES];
 +};
 +
-+/* Whether the range lies inside an entry, with the device's count of frees
-+ * being `generation`. */
-+static inline bool
-+kk_address_cache_contains(const struct kk_address_cache *cache,
-+                          uint64_t generation, VkDeviceAddress address,
-+                          VkDeviceSize size)
++/* The entry that holds the range, with the device's count of frees being
++ * `generation`, or NULL. */
++static inline const struct kk_memory_extent *
++kk_address_cache_find(const struct kk_address_cache *cache, uint64_t generation,
++                      VkDeviceAddress address, VkDeviceSize size)
 +{
 +   if (cache->generation != generation)
-+      return false;
++      return NULL;
 +
 +   for (uint32_t i = 0; i < KK_ADDRESS_CACHE_ENTRIES; i++) {
 +      if (cache->entry[i].size != 0 &&
 +          kk_device_address_range_contains(cache->entry[i].address,
 +                                           cache->entry[i].size, address, size))
-+         return true;
++         return &cache->entry[i];
 +   }
 +
-+   return false;
++   return NULL;
 +}
 +
 +/* Remember a memory object that was in the address space when the count of
@@ -1113,15 +1562,18 @@ index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..531eff46ef60550737370bca25642ce7
 +{
 +   if (cache->generation != generation)
 +      *cache = (struct kk_address_cache){.generation = generation};
-+
+ 
+-   return address >= allocation_address &&
+-          address - allocation_address < allocation_size &&
+-          size <= allocation_size - (address - allocation_address);
 +   cache->entry[cache->next].address = allocation_address;
 +   cache->entry[cache->next].size = allocation_size;
 +   cache->next = (cache->next + 1) % KK_ADDRESS_CACHE_ENTRIES;
-+}
-+
+ }
+ 
  #endif /* KK_DEVICE_ADDRESS_H */
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index 0b6a7aeb971ce03ed95c25c6ec0a56cbf58fc4a9..4c53e1b95b5cbe2a2888022c580aa3ec00087555 100644
+index 0b6a7aeb971ce03ed95c25c6ec0a56cbf58fc4a9..6074402522017f61cbfcf1856fc2e8607fa17fda 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
 @@ -207,6 +207,7 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
@@ -1132,59 +1584,99 @@ index 0b6a7aeb971ce03ed95c25c6ec0a56cbf58fc4a9..4c53e1b95b5cbe2a2888022c580aa3ec
     simple_mtx_unlock(&dev->address_space.mutex);
  
     /* According to spec, memory is implicitly unmapped upon free */
-@@ -251,6 +252,37 @@ kk_device_resolve_address(struct kk_device *dev,
+@@ -231,7 +232,9 @@ kk_device_resolve_address(struct kk_device *dev,
+ {
+    *resolved = (struct kk_device_address){0};
+ 
+-   if (range.size == 0 && range.address == 0)
++   /* A range of no bytes reaches nothing, wherever it starts, and resolves to
++    * no buffer: the caller has nothing to copy. */
++   if (range.size == 0)
+       return true;
+ 
+    simple_mtx_lock(&dev->address_space.mutex);
+@@ -251,6 +254,59 @@ kk_device_resolve_address(struct kk_device *dev,
     return false;
  }
  
-+bool
-+kk_device_range_in_memory(struct kk_device *dev, struct kk_address_cache *cache,
-+                          VkDeviceAddress address, VkDeviceSize size)
++/* The memory object that holds the range, with the address space locked. */
++static struct kk_device_memory *
++kk_find_memory_locked(struct kk_device *dev, VkDeviceAddress address,
++                      VkDeviceSize size)
 +{
-+   /* The range of no bytes at the address zero names no memory, and no memory
-+    * object lies at zero, so a range of bytes there is refused with no lookup:
-+    * a compare, for the null address a command would hand the GPU to read. */
-+   if (address == 0)
-+      return size == 0;
-+
-+   const uint64_t frees = p_atomic_read(&dev->address_space.frees);
-+   if (kk_address_cache_contains(cache, frees, address, size))
-+      return true;
-+
-+   simple_mtx_lock(&dev->address_space.mutex);
 +   list_for_each_entry(struct kk_device_memory, mem,
 +                       &dev->address_space.allocations, address_space_link) {
-+      if (!kk_device_address_range_contains(mem->bo->gpu, mem->vk.size, address,
-+                                            size))
-+         continue;
++      if (kk_device_address_range_contains(mem->bo->gpu, mem->vk.size, address,
++                                           size))
++         return mem;
++   }
 +
-+      kk_address_cache_insert(cache, dev->address_space.frees, mem->bo->gpu,
-+                              mem->vk.size);
-+      simple_mtx_unlock(&dev->address_space.mutex);
-+      return true;
++   return NULL;
++}
++
++bool
++kk_device_find_memory(struct kk_device *dev, VkDeviceAddress address,
++                      VkDeviceSize size, struct kk_memory_extent *found,
++                      uint64_t *generation)
++{
++   simple_mtx_lock(&dev->address_space.mutex);
++   const struct kk_device_memory *mem =
++      kk_find_memory_locked(dev, address, size);
++   if (mem != NULL) {
++      *found = (struct kk_memory_extent){
++         .address = mem->bo->gpu,
++         .size = mem->vk.size,
++      };
++      *generation = p_atomic_read(&dev->address_space.frees);
 +   }
 +   simple_mtx_unlock(&dev->address_space.mutex);
 +
-+   return false;
++   return mem != NULL;
++}
++
++bool
++kk_device_holds_memory(struct kk_device *dev,
++                       const struct kk_memory_extent *objects, uint32_t count,
++                       uint64_t *generation)
++{
++   bool all = true;
++
++   simple_mtx_lock(&dev->address_space.mutex);
++   for (uint32_t i = 0; all && i < count; i++) {
++      all = kk_find_memory_locked(dev, objects[i].address, objects[i].size) !=
++            NULL;
++   }
++   *generation = p_atomic_read(&dev->address_space.frees);
++   simple_mtx_unlock(&dev->address_space.mutex);
++
++   return all;
 +}
 +
  VKAPI_ATTR VkResult VKAPI_CALL
  kk_MapMemory2KHR(VkDevice device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
                   void **ppData)
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
-index fe2a317b63e9eef05d2826cb646347663213aa7c..68605ee48b1158abc161f6a87351b9d59ced0a78 100644
+index fe2a317b63e9eef05d2826cb646347663213aa7c..6ad85c94d4843efc1bec6b7dc838adbc5e57acf2 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.h
-@@ -33,6 +33,14 @@ struct kk_device_address {
+@@ -33,6 +33,21 @@ struct kk_device_address {
     size_t offset;
  };
  
-+/* Whether the range lies inside a memory object of the device (or is the null
-+ * range). The lookup takes a lock and walks every allocation, so it keeps the
-+ * objects it finds in `cache`, which belongs to one thread, and the next
-+ * lookup that lands in one of them does not. */
-+bool kk_device_range_in_memory(struct kk_device *dev,
-+                               struct kk_address_cache *cache,
-+                               VkDeviceAddress address, VkDeviceSize size);
++/* Finds the memory object of the device that holds the range, which takes the
++ * lock of the address space and a search of its allocations. `generation` is
++ * the device's count of freed memory objects when it was found. A command
++ * buffer keeps what it finds (kk_cmd_find_memory), so this is for the first
++ * use of an object. */
++bool kk_device_find_memory(struct kk_device *dev, VkDeviceAddress address,
++                           VkDeviceSize size, struct kk_memory_extent *found,
++                           uint64_t *generation);
++
++/* Whether every one of the objects is still held by a memory object of the
++ * device, and the device's count of freed memory objects at that moment. */
++bool kk_device_holds_memory(struct kk_device *dev,
++                            const struct kk_memory_extent *objects,
++                            uint32_t count, uint64_t *generation);
 +
  bool kk_device_resolve_address(struct kk_device *dev,
                                 VkDeviceAddressRangeKHR range,
@@ -1414,6 +1906,37 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..bbcb02028c9399c4a4a6526f7b59ddce
        .stride = stride,
     };
     kk_cmd_copy_query_pool_results(cmd, pool, firstQuery, queryCount, &dst_range,
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 2411b17979695057164b1970701c1b8a1d906bb5..4c8f47b997e733169325c753001bcd69ce1206d7 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -1116,6 +1116,26 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+    if (vk_queue_is_lost(&queue->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
++   /* A command buffer that failed recording, or that names memory freed since
++    * a command found it there, would hand the GPU an address that is no memory
++    * (or a command left out as the application sent it). Neither is
++    * submitted: the queue is lost, as it is when a replay of the commands
++    * fails below. It is found before any command buffer of the submission is
++    * enqueued, so none of them runs. */
++   for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
++      struct kk_cmd_buffer *cmd_buffer =
++         container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
++
++      if (vk_command_buffer_has_error(&cmd_buffer->vk))
++         return vk_queue_set_lost(&queue->vk,
++                                  "A command buffer that failed recording was "
++                                  "submitted");
++      if (!kk_cmd_memory_is_held(cmd_buffer))
++         return vk_queue_set_lost(&queue->vk,
++                                  "A command buffer was submitted after the "
++                                  "memory one of its commands names was freed");
++   }
++
+    /* A queue Metal has already failed accepts work and runs none of it, so it
+     * is replaced before anything is enqueued on it. */
+    if (!kk_queue_replace_retired(queue))
 diff --git a/src/kosmickrisp/vulkan/kk_rendering_defer.h b/src/kosmickrisp/vulkan/kk_rendering_defer.h
 index 6d02281e480b4d152c6feddb7fd0791c6cac2327..a21cf8d74f5a2ad75407cd6265d28dbe4e74b872 100644
 --- a/src/kosmickrisp/vulkan/kk_rendering_defer.h
@@ -1431,11 +1954,14 @@ index 6d02281e480b4d152c6feddb7fd0791c6cac2327..a21cf8d74f5a2ad75407cd6265d28dbe
           return false;
     }
 diff --git a/src/kosmickrisp/vulkan/tests/test_device_address.c b/src/kosmickrisp/vulkan/tests/test_device_address.c
-index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..22a5e40dee456aaff2ca85a61250bf75ff45368a 100644
+index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..2fc52cab26e08b6a7e0057608e8ad4f6dfc6e4a3 100644
 --- a/src/kosmickrisp/vulkan/tests/test_device_address.c
 +++ b/src/kosmickrisp/vulkan/tests/test_device_address.c
-@@ -6,11 +6,150 @@
+@@ -4,13 +4,272 @@
+  */
+ 
  #include "kosmickrisp/vulkan/kk_device_address.h"
++#include "vulkan/runtime/vk_limits.h"
  
  #include <assert.h>
 +#include <stdbool.h>
@@ -1452,15 +1978,18 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..22a5e40dee456aaff2ca85a61250bf75
 +   uint64_t frees;
 +};
 +
-+/* kk_device_range_in_memory(), with the walk over the model's objects. */
++/* kk_cmd_range_is_memory(), with the walk over the model's objects. */
 +static bool
 +model_lookup(const struct model *model, struct kk_address_cache *cache,
 +             uint64_t address, uint64_t size)
 +{
-+   if (size == 0 && address == 0)
++   if (size == 0)
 +      return true;
 +
-+   if (kk_address_cache_contains(cache, model->frees, address, size))
++   if (address == 0)
++      return false;
++
++   if (kk_address_cache_find(cache, model->frees, address, size) != NULL)
 +      return true;
 +
 +   for (uint32_t i = 0; i < MODEL_SLOTS; i++) {
@@ -1479,8 +2008,11 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..22a5e40dee456aaff2ca85a61250bf75
 +static bool
 +model_contains(const struct model *model, uint64_t address, uint64_t size)
 +{
-+   if (size == 0 && address == 0)
++   if (size == 0)
 +      return true;
++
++   if (address == 0)
++      return false;
 +
 +   for (uint32_t i = 0; i < MODEL_SLOTS; i++) {
 +      if (model->live[i] &&
@@ -1499,50 +2031,160 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..22a5e40dee456aaff2ca85a61250bf75
 +   return *state >> 8;
 +}
 +
++static bool
++cache_has(const struct kk_address_cache *cache, uint64_t generation,
++          uint64_t address, uint64_t size)
++{
++   return kk_address_cache_find(cache, generation, address, size) != NULL;
++}
++
++static void
++test_extent_room(void)
++{
++   const struct kk_memory_extent extent = {.address = 0x1000, .size = 0x100};
++
++   assert(kk_memory_extent_room(&extent, 0x1000) == 0x100);
++   assert(kk_memory_extent_room(&extent, 0x10c0) == 0x40);
++   /* At the end of the object nothing is left, and that is not an error. */
++   assert(kk_memory_extent_room(&extent, 0x1100) == 0);
++}
++
++/* The draws that fit, against a loop over the draws of the specification. */
++static void
++test_fitting_draws(void)
++{
++   const uint32_t element = 16;
++
++   assert(vk_strided_count_fitting(0, 16, element, 5) == 0);
++   assert(vk_strided_count_fitting(15, 16, element, 5) == 0);
++   assert(vk_strided_count_fitting(16, 16, element, 5) == 1);
++   assert(vk_strided_count_fitting(160, 16, element, 1024) == 10);
++   assert(vk_strided_count_fitting(160, 16, element, 5) == 5);
++   assert(vk_strided_count_fitting(160, 16, element, 0) == 0);
++   /* A stride of zero puts every draw on the first, and a count of one has
++    * no use for the stride. */
++   assert(vk_strided_count_fitting(16, 0, element, 1024) == 1024);
++   assert(vk_strided_count_fitting(15, 0, element, 1024) == 0);
++   assert(vk_strided_count_fitting(16, UINT64_MAX, element, 1024) == 1);
++   assert(vk_strided_count_fitting(UINT64_MAX, UINT64_MAX, element, 1024) ==
++          1 + (UINT64_MAX - element) / UINT64_MAX);
++   /* The most room there is does not wrap the draws that fit. */
++   assert(vk_strided_count_fitting(UINT64_MAX, 1, 0, 3) == 3);
++   assert(vk_strided_count_fitting(UINT64_MAX, 1, 0, UINT32_MAX) == UINT32_MAX);
++
++   for (uint64_t room = 0; room < 100; room++) {
++      for (uint64_t stride = 0; stride < 40; stride += 4) {
++         for (uint32_t count = 0; count < 12; count++) {
++            uint32_t expect = 0;
++            while (expect < count &&
++                   vk_strided_bytes(expect + 1, stride, element) <= room)
++               expect++;
++            assert(vk_strided_count_fitting(room, stride, element, count) ==
++                   expect);
++         }
++      }
++   }
++}
++
++/* A region of a copy between a buffer and an image. */
++static void
++test_footprint(void)
++{
++   struct vk_buffer_image_footprint f;
++
++   /* 16x16 RGBA8 as one slice: 15 rows of 64 bytes, and 64 in the last. */
++   assert(vk_buffer_image_footprint(1, 1, 4, 16, 16, 16, 16, 1, 1, &f));
++   assert(f.row_stride_B == 64 && f.slice_stride_B == 1024);
++   assert(f.bytes == 1024);
++
++   /* A row length larger than the extent: the last row needs only the
++    * texels of the region. */
++   assert(vk_buffer_image_footprint(1, 1, 4, 32, 16, 16, 16, 1, 1, &f));
++   assert(f.row_stride_B == 128 && f.bytes == 15 * 128 + 64);
++
++   /* An image height larger than the extent, over several layers. */
++   assert(vk_buffer_image_footprint(1, 1, 4, 16, 32, 16, 16, 1, 3, &f));
++   assert(f.slice_stride_B == 32 * 64);
++   assert(f.bytes == 2 * 32 * 64 + 15 * 64 + 64);
++
++   /* A 3D region: slices are the depth. */
++   assert(vk_buffer_image_footprint(1, 1, 4, 16, 16, 16, 16, 5, 1, &f));
++   assert(f.bytes == 4 * 1024 + 15 * 64 + 64);
++
++   /* BC1: 4x4 blocks of 8 bytes; 10x10 texels are 3x3 blocks. */
++   assert(vk_buffer_image_footprint(4, 4, 8, 10, 10, 10, 10, 1, 1, &f));
++   assert(f.row_stride_B == 24 && f.bytes == 2 * 24 + 24);
++   /* The row length counts texels, and rounds up to blocks. */
++   assert(vk_buffer_image_footprint(4, 4, 8, 20, 12, 10, 10, 1, 1, &f));
++   assert(f.row_stride_B == 40 && f.slice_stride_B == 120);
++   assert(f.bytes == 2 * 40 + 24);
++
++   /* A region of no texel reaches no byte, whatever the strides. */
++   assert(vk_buffer_image_footprint(1, 1, 4, 16, 16, 0, 16, 1, 1, &f));
++   assert(f.bytes == 0);
++   assert(vk_buffer_image_footprint(1, 1, 4, 16, 16, 16, 16, 1, 0, &f));
++   assert(f.bytes == 0);
++
++   /* Nothing wraps: the products are taken in 64 bits, and what does not fit
++    * in them is refused. */
++   assert(vk_buffer_image_footprint(1, 1, 16, 0x20000000, 0x20000000,
++                                    0x20000000, 0x20000000, 1, 1, &f));
++   assert(f.row_stride_B == 0x200000000ull);
++   assert(f.slice_stride_B == 1ull << 62);
++   assert(f.bytes == 1ull << 62);
++   assert(!vk_buffer_image_footprint(1, 1, 16, 0xffffffff, 0xffffffff,
++                                     0xffffffff, 0xffffffff, 0xffffffff,
++                                     0xffffffff, &f));
++   assert(f.bytes == UINT64_MAX);
++   /* A format with no block has no footprint. */
++   assert(!vk_buffer_image_footprint(0, 1, 4, 16, 16, 16, 16, 1, 1, &f));
++   assert(f.bytes == UINT64_MAX);
++}
++
 +static void
 +test_cache(void)
 +{
 +   struct kk_address_cache cache = {0};
 +
 +   /* Nothing is in an empty cache, not even an empty range at its start. */
-+   assert(!kk_address_cache_contains(&cache, 0, 0x1000, 1));
-+   assert(!kk_address_cache_contains(&cache, 0, 0, 0));
++   assert(!cache_has(&cache, 0, 0x1000, 1));
++   assert(!cache_has(&cache, 0, 0, 0));
 +
 +   kk_address_cache_insert(&cache, 0, 0x1000, 0x100);
-+   assert(kk_address_cache_contains(&cache, 0, 0x1000, 0x100));
-+   assert(kk_address_cache_contains(&cache, 0, 0x10c0, 0x40));
-+   assert(!kk_address_cache_contains(&cache, 0, 0xfff, 1));
-+   assert(!kk_address_cache_contains(&cache, 0, 0x10c0, 0x41));
-+   assert(!kk_address_cache_contains(&cache, 0, 0x1100, 1));
++   assert(cache_has(&cache, 0, 0x1000, 0x100));
++   assert(cache_has(&cache, 0, 0x10c0, 0x40));
++   assert(!cache_has(&cache, 0, 0xfff, 1));
++   assert(!cache_has(&cache, 0, 0x10c0, 0x41));
++   assert(!cache_has(&cache, 0, 0x1100, 1));
 +
 +   /* After a free the entry is no longer known, and a new object takes the
 +    * cache over without it. */
-+   assert(!kk_address_cache_contains(&cache, 1, 0x1000, 0x10));
++   assert(!cache_has(&cache, 1, 0x1000, 0x10));
 +   kk_address_cache_insert(&cache, 1, 0x2000, 0x100);
-+   assert(!kk_address_cache_contains(&cache, 1, 0x1000, 0x10));
-+   assert(kk_address_cache_contains(&cache, 1, 0x2000, 0x10));
-+   assert(!kk_address_cache_contains(&cache, 0, 0x2000, 0x10));
++   assert(!cache_has(&cache, 1, 0x1000, 0x10));
++   assert(cache_has(&cache, 1, 0x2000, 0x10));
++   assert(!cache_has(&cache, 0, 0x2000, 0x10));
 +
 +   /* It keeps the last KK_ADDRESS_CACHE_ENTRIES objects. */
 +   struct kk_address_cache four = {0};
 +   for (uint32_t i = 0; i < KK_ADDRESS_CACHE_ENTRIES; i++)
 +      kk_address_cache_insert(&four, 7, 0x10000 * (i + 1), 0x100);
 +   for (uint32_t i = 0; i < KK_ADDRESS_CACHE_ENTRIES; i++)
-+      assert(kk_address_cache_contains(&four, 7, 0x10000 * (i + 1), 0x100));
++      assert(cache_has(&four, 7, 0x10000 * (i + 1), 0x100));
 +   kk_address_cache_insert(&four, 7, 0x10000 * (KK_ADDRESS_CACHE_ENTRIES + 1),
 +                           0x100);
-+   assert(!kk_address_cache_contains(&four, 7, 0x10000, 0x100));
++   assert(!cache_has(&four, 7, 0x10000, 0x100));
 +   for (uint32_t i = 1; i < KK_ADDRESS_CACHE_ENTRIES; i++)
-+      assert(kk_address_cache_contains(&four, 7, 0x10000 * (i + 1), 0x100));
-+   assert(kk_address_cache_contains(
++      assert(cache_has(&four, 7, 0x10000 * (i + 1), 0x100));
++   assert(cache_has(
 +      &four, 7, 0x10000 * (KK_ADDRESS_CACHE_ENTRIES + 1), 0x100));
 +
 +   /* An object at the top of the address space. */
 +   struct kk_address_cache top = {0};
 +   kk_address_cache_insert(&top, 0, UINT64_MAX - 0xff, 0x100);
-+   assert(kk_address_cache_contains(&top, 0, UINT64_MAX - 0x7f, 0x80));
-+   assert(!kk_address_cache_contains(&top, 0, UINT64_MAX - 0x7f, 0x81));
-+   assert(!kk_address_cache_contains(&top, 0, 0x10, 0x10));
++   assert(cache_has(&top, 0, UINT64_MAX - 0x7f, 0x80));
++   assert(!cache_has(&top, 0, UINT64_MAX - 0x7f, 0x81));
++   assert(!cache_has(&top, 0, 0x10, 0x10));
 +
 +   /* A device that allocates and frees under a cache that is never cleared:
 +    * every lookup agrees with the walk of the live objects. */
@@ -1580,6 +2222,9 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..22a5e40dee456aaff2ca85a61250bf75
  int
  main(void)
  {
++   test_extent_room();
++   test_fitting_draws();
++   test_footprint();
 +   test_cache();
 +
     const uint64_t allocation = 0x1000;
@@ -1629,10 +2274,10 @@ index 07ba126255ee1ab9fe8f2e40119aec93ab66395b..1ecd65b7db0c0995da3a2e4871901199
  
  static inline VkDeviceAddressRangeKHR
 diff --git a/src/vulkan/runtime/vk_command_buffer.c b/src/vulkan/runtime/vk_command_buffer.c
-index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f12509aff196b 100644
+index 78310761c2026382c0382422fa75fe15bc373d0d..5ec343a75d34a9e990a4bc8551a83317c922bdf4 100644
 --- a/src/vulkan/runtime/vk_command_buffer.c
 +++ b/src/vulkan/runtime/vk_command_buffer.c
-@@ -431,6 +431,54 @@ vk_common_CmdBindVertexBuffers2EXT(
+@@ -431,6 +431,83 @@ vk_common_CmdBindVertexBuffers2EXT(
     STACK_ARRAY_FINISH(bindings);
  }
  
@@ -1684,10 +2329,39 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
 +                                      vk_strided_bytes(count, stride, element));
 +}
 +
++/* How many of the `max_count` draws of an indirect draw that reads its count
++ * on the GPU lie in the buffer from `offset`.  The draws are the lesser of the
++ * maximum and the count the GPU finds, and the buffer need only hold those, so
++ * a maximum that is more than the buffer holds is not an error: the draws past
++ * its end are the ones left out, and a buffer that holds none leaves the
++ * command out. The null handle and a buffer with no memory fail the command
++ * buffer as they do for any command. The driver, handed the number that
++ * fits, reads no more than the buffer holds whatever count the GPU finds. */
++static uint32_t
++vk_command_buffer_fitting_draws(struct vk_command_buffer *cmd_buffer,
++                                const struct vk_buffer *buffer,
++                                uint64_t offset, uint32_t stride,
++                                uint32_t element, uint32_t max_count)
++{
++   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer) || max_count == 0)
++      return 0;
++
++   if (buffer->device_address == 0) {
++      vk_command_buffer_set_error(cmd_buffer, VK_ERROR_VALIDATION_FAILED_EXT);
++      return 0;
++   }
++
++   if (offset > buffer->size)
++      return 0;
++
++   return vk_strided_count_fitting(buffer->size - offset, stride, element,
++                                   max_count);
++}
++
  VKAPI_ATTR void VKAPI_CALL
  vk_common_CmdDrawIndirect(
      VkCommandBuffer                             commandBuffer,
-@@ -442,6 +490,11 @@ vk_common_CmdDrawIndirect(
+@@ -442,6 +519,11 @@ vk_common_CmdDrawIndirect(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
@@ -1699,7 +2373,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndirect2KHR(commandBuffer,
-@@ -465,6 +518,11 @@ vk_common_CmdDrawIndexedIndirect(
+@@ -465,6 +547,11 @@ vk_common_CmdDrawIndexedIndirect(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
@@ -1711,35 +2385,59 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndexedIndirect2KHR(
-@@ -492,6 +550,13 @@ vk_common_CmdDrawIndirectCount(
+@@ -492,6 +579,16 @@ vk_common_CmdDrawIndirectCount(
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
     VK_FROM_HANDLE(vk_buffer, count_buffer, countBuffer);
  
-+   if (!vk_command_buffer_has_strided_range(cmd_buffer, buffer, offset, stride,
-+                                            sizeof(VkDrawIndirectCommand),
-+                                            maxDrawCount) ||
-+       !vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
++   if (!vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
 +                                    sizeof(uint32_t)))
++      return;
++
++   const uint32_t draws = vk_command_buffer_fitting_draws(
++      cmd_buffer, buffer, offset, stride, sizeof(VkDrawIndirectCommand),
++      maxDrawCount);
++   if (draws == 0)
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndirectCount2KHR(
-@@ -522,6 +587,13 @@ vk_common_CmdDrawIndexedIndirectCount(
+@@ -504,7 +601,7 @@ vk_common_CmdDrawIndirectCount(
+          .countAddressRange = vk_device_address_range(
+             count_buffer, countBufferOffset, VK_WHOLE_SIZE),
+          .countAddressFlags = count_buffer->address_flags,
+-         .maxDrawCount = maxDrawCount,
++         .maxDrawCount = draws,
+       });
+ }
+ 
+@@ -522,6 +619,16 @@ vk_common_CmdDrawIndexedIndirectCount(
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
     VK_FROM_HANDLE(vk_buffer, count_buffer, countBuffer);
  
-+   if (!vk_command_buffer_has_strided_range(
-+          cmd_buffer, buffer, offset, stride,
-+          sizeof(VkDrawIndexedIndirectCommand), maxDrawCount) ||
-+       !vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
++   if (!vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
 +                                    sizeof(uint32_t)))
++      return;
++
++   const uint32_t draws = vk_command_buffer_fitting_draws(
++      cmd_buffer, buffer, offset, stride, sizeof(VkDrawIndexedIndirectCommand),
++      maxDrawCount);
++   if (draws == 0)
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndexedIndirectCount2KHR(
-@@ -546,6 +618,12 @@ vk_common_CmdBeginConditionalRenderingEXT(
+@@ -534,7 +641,7 @@ vk_common_CmdDrawIndexedIndirectCount(
+          .countAddressRange = vk_device_address_range(
+             count_buffer, countBufferOffset, VK_WHOLE_SIZE),
+          .countAddressFlags = count_buffer->address_flags,
+-         .maxDrawCount = maxDrawCount,
++         .maxDrawCount = draws,
+       });
+ }
+ 
+@@ -546,6 +653,12 @@ vk_common_CmdBeginConditionalRenderingEXT(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, pConditionalRenderingBegin->buffer);
  
@@ -1752,7 +2450,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdBeginConditionalRendering2EXT(
-@@ -592,6 +670,38 @@ vk_common_CmdBindTransformFeedbackBuffersEXT(
+@@ -592,6 +705,38 @@ vk_common_CmdBindTransformFeedbackBuffersEXT(
     STACK_ARRAY_FINISH(bindings);
  }
  
@@ -1791,7 +2489,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
  VKAPI_ATTR void VKAPI_CALL
  vk_common_CmdBeginTransformFeedbackEXT(
      VkCommandBuffer                             commandBuffer,
-@@ -604,16 +714,11 @@ vk_common_CmdBeginTransformFeedbackEXT(
+@@ -604,16 +749,11 @@ vk_common_CmdBeginTransformFeedbackEXT(
  
     STACK_ARRAY(VkBindTransformFeedbackBuffer2InfoEXT, buffers, counterBufferCount);
  
@@ -1813,7 +2511,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     }
  
     const struct vk_device_dispatch_table *disp =
-@@ -637,16 +742,11 @@ vk_common_CmdEndTransformFeedbackEXT(
+@@ -637,16 +777,11 @@ vk_common_CmdEndTransformFeedbackEXT(
  
     STACK_ARRAY(VkBindTransformFeedbackBuffer2InfoEXT, buffers, counterBufferCount);
  
@@ -1835,7 +2533,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     }
  
     const struct vk_device_dispatch_table *disp =
-@@ -671,6 +771,13 @@ vk_common_CmdDrawIndirectByteCountEXT(
+@@ -671,6 +806,13 @@ vk_common_CmdDrawIndirectByteCountEXT(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, counterBuffer);
  
@@ -1849,7 +2547,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndirectByteCount2EXT(
-@@ -678,7 +785,7 @@ vk_common_CmdDrawIndirectByteCountEXT(
+@@ -678,7 +820,7 @@ vk_common_CmdDrawIndirectByteCountEXT(
        &(VkBindTransformFeedbackBuffer2InfoEXT) {
           .addressRange = vk_device_address_range(
              buffer, counterBufferOffset, VK_WHOLE_SIZE),
@@ -1858,7 +2556,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
        },
        counterOffset,
        vertexStride);
-@@ -695,6 +802,11 @@ vk_common_CmdDrawMeshTasksIndirectEXT(
+@@ -695,6 +837,11 @@ vk_common_CmdDrawMeshTasksIndirectEXT(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
@@ -1870,21 +2568,33 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawMeshTasksIndirect2EXT(
-@@ -721,6 +833,13 @@ vk_common_CmdDrawMeshTasksIndirectCountEXT(
+@@ -721,6 +868,16 @@ vk_common_CmdDrawMeshTasksIndirectCountEXT(
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
     VK_FROM_HANDLE(vk_buffer, count_buffer, countBuffer);
  
-+   if (!vk_command_buffer_has_strided_range(
-+          cmd_buffer, buffer, offset, stride,
-+          sizeof(VkDrawMeshTasksIndirectCommandEXT), maxDrawCount) ||
-+       !vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
++   if (!vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
 +                                    sizeof(uint32_t)))
++      return;
++
++   const uint32_t draws = vk_command_buffer_fitting_draws(
++      cmd_buffer, buffer, offset, stride,
++      sizeof(VkDrawMeshTasksIndirectCommandEXT), maxDrawCount);
++   if (draws == 0)
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawMeshTasksIndirectCount2EXT(
-@@ -747,6 +866,10 @@ vk_common_CmdWriteBufferMarker2AMD(
+@@ -732,7 +889,7 @@ vk_common_CmdDrawMeshTasksIndirectCountEXT(
+          .countAddressRange = vk_device_address_range(
+             count_buffer, countBufferOffset, VK_WHOLE_SIZE),
+          .countAddressFlags = count_buffer->address_flags,
+-         .maxDrawCount = maxDrawCount,
++         .maxDrawCount = draws,
+       });
+ }
+ 
+@@ -747,6 +904,10 @@ vk_common_CmdWriteBufferMarker2AMD(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, dstBuffer);
  
@@ -1895,7 +2605,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdWriteMarkerToMemoryAMD(
-@@ -770,6 +893,10 @@ vk_common_CmdDispatchIndirect(
+@@ -770,6 +931,10 @@ vk_common_CmdDispatchIndirect(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
@@ -1907,7 +2617,7 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f1250
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDispatchIndirect2KHR(
 diff --git a/src/vulkan/runtime/vk_graphics_state.c b/src/vulkan/runtime/vk_graphics_state.c
-index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..26a708eec6fd38334de99b90c1681eaf0b68f72e 100644
+index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561ec3638a0 100644
 --- a/src/vulkan/runtime/vk_graphics_state.c
 +++ b/src/vulkan/runtime/vk_graphics_state.c
 @@ -2182,16 +2182,26 @@ vk_dynamic_graphics_state_fill(struct vk_dynamic_graphics_state *dyn,
@@ -1925,9 +2635,9 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..26a708eec6fd38334de99b90c1681eaf
 -      BITSET_SET(dst->dirty, MESA_VK_DYNAMIC_##STATE);            \
 -   }                                                              \
 +/* The start and the count of a range come from an application, which a
-+ * driver may not trust. A range that starts outside the array sets nothing, and
-+ * one that ends outside it keeps the part inside; a range with no bytes has none
-+ * to compare or copy, whatever pointer it comes with.
++ * driver may not trust. A range that starts outside the array sets nothing,
++ * and one that ends outside it keeps the part inside; a range with no bytes
++ * has none to compare or copy, whatever pointer it comes with.
 + */
 +#define SET_DYN_ARRAY(dst, STATE, state, start, count, src) do {        \
 +   const uint32_t __start = (start);                                    \
@@ -2129,7 +2839,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..26a708eec6fd38334de99b90c1681eaf
  
        if (!pLocationInfo->pColorAttachmentInputIndices) {
 diff --git a/src/vulkan/runtime/vk_limits.h b/src/vulkan/runtime/vk_limits.h
-index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..4a1e9e929517f7eb7b9638079ec02f78918a2f4a 100644
+index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..fba9e09ff9e45bf2c9103a49269d23f525d05622 100644
 --- a/src/vulkan/runtime/vk_limits.h
 +++ b/src/vulkan/runtime/vk_limits.h
 @@ -24,6 +24,9 @@
@@ -2142,7 +2852,7 @@ index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..4a1e9e929517f7eb7b9638079ec02f78
  /* Maximun number of shader stages in a single graphics pipeline */
  #define MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES 5
  
-@@ -98,4 +101,56 @@
+@@ -98,4 +101,142 @@
  
  #define MESA_VK_MAX_CUSTOM_BORDER_COLOR ~0
  
@@ -2196,6 +2906,92 @@ index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..4a1e9e929517f7eb7b9638079ec02f78
 +   if (count > 1 && stride > (UINT64_MAX - element) / (count - 1))
 +      return UINT64_MAX;
 +   return (uint64_t)(count - 1) * stride + element;
++}
++
++/* How many of `count` elements of `element` bytes, each starting `stride`
++ * bytes after the one before it, lie inside `room` bytes from the first.  An
++ * indirect draw that reads its count from the GPU is bound by the number it
++ * finds there and not by the largest it allows, so the draws that do not fit
++ * are the ones left out, and a buffer that holds none is not an error.  A
++ * stride of 0 puts every element on the first.
++ */
++static inline uint32_t
++vk_strided_count_fitting(uint64_t room, uint64_t stride, uint32_t element,
++                         uint32_t count)
++{
++   if (count == 0 || room < element)
++      return 0;
++   if (stride == 0)
++      return count;
++   /* The draws after the first that fit; a sum of that and one could wrap. */
++   const uint64_t after_the_first = (room - element) / stride;
++   return after_the_first < count - 1 ? (uint32_t)after_the_first + 1 : count;
++}
++
++/* How a copy of one region between a buffer and an image lays the texels out
++ * in the buffer, and the bytes from the first it reaches. */
++struct vk_buffer_image_footprint {
++   uint64_t row_stride_B;
++   uint64_t slice_stride_B;
++   uint64_t bytes;
++};
++
++/* The footprint of one region of a copy to or from an image, as the
++ * specification lays it out: rows of `row_length` texels and slices of
++ * `image_height` rows (a block of the format is block_width by block_height
++ * texels and takes block_bytes), and a region of `width` by `height` by
++ * `depth` texels for each of `layers` layers. The farthest byte is the last
++ * block of the last row of the last slice, so a row or a slice needs no more
++ * than the texels of the region. The row length, the image height, the
++ * extent and the layers come from an application, so every product is
++ * checked. False is a footprint that does not fit in 64 bits, which no buffer
++ * has: `bytes` is then UINT64_MAX. A region with no texel reaches no byte.
++ */
++static inline bool
++vk_buffer_image_footprint(uint32_t block_width, uint32_t block_height,
++                          uint32_t block_bytes, uint32_t row_length,
++                          uint32_t image_height, uint32_t width,
++                          uint32_t height, uint32_t depth, uint32_t layers,
++                          struct vk_buffer_image_footprint *out)
++{
++   *out = (struct vk_buffer_image_footprint){0};
++
++   /* A format has blocks. */
++   if (block_width == 0 || block_height == 0 || block_bytes == 0) {
++      out->bytes = UINT64_MAX;
++      return false;
++   }
++
++   const uint64_t blocks_per_row =
++      ((uint64_t)row_length + block_width - 1) / block_width;
++   const uint64_t rows_per_slice =
++      ((uint64_t)image_height + block_height - 1) / block_height;
++   out->row_stride_B = blocks_per_row * block_bytes;
++
++   if (__builtin_mul_overflow(out->row_stride_B, rows_per_slice,
++                              &out->slice_stride_B)) {
++      out->bytes = UINT64_MAX;
++      return false;
++   }
++
++   if (width == 0 || height == 0 || depth == 0 || layers == 0)
++      return true;
++
++   const uint64_t blocks_wide =
++      ((uint64_t)width + block_width - 1) / block_width;
++   const uint64_t rows = ((uint64_t)height + block_height - 1) / block_height;
++   const uint64_t slices = (uint64_t)depth * layers;
++
++   uint64_t past_slices, past_rows;
++   if (__builtin_mul_overflow(slices - 1, out->slice_stride_B, &past_slices) ||
++       __builtin_mul_overflow(rows - 1, out->row_stride_B, &past_rows) ||
++       __builtin_add_overflow(past_slices, past_rows, &out->bytes) ||
++       __builtin_add_overflow(out->bytes, blocks_wide * block_bytes,
++                              &out->bytes)) {
++      out->bytes = UINT64_MAX;
++      return false;
++   }
++   return true;
 +}
 +
  #endif /* VK_LIMITS_H */
