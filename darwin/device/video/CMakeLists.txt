@@ -19,7 +19,9 @@ add_library(
     STATIC
     encoder_capabilities.cpp
     encoder_controls.cpp
+    encoder_discovery_exit.cpp
     in_process_service.cpp
+    streams_exit_drain.cpp
     video_capabilities.cpp
     virtio_video_device.cpp
     virtio_video_encoder_device.cpp
@@ -34,7 +36,7 @@ target_include_directories(
         ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
         ${PROJECT_SOURCE_DIR}/darwin/platform
 )
-target_link_libraries(uml_video_device PUBLIC UML::VideoGuestBuffers)
+target_link_libraries(uml_video_device PUBLIC UML::VideoGuestBuffers UML::DeviceGuestEnd)
 target_link_libraries(
     uml_video_device
     PRIVATE UML::VhostUserTransport UML::VideoDecoder UML::VideoEncoder

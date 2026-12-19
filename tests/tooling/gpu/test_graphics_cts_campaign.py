@@ -34,6 +34,14 @@ import receipt_fixtures  # noqa: E402
 WAIT_SECONDS = 60
 
 
+def stuck_exit_class() -> type[Exception]:
+    """The error the guest support raises for an emulator stuck in the kernel's
+    exit; the campaign runner has put its directory on the path."""
+    import guest as support_guest
+
+    return support_guest.EmulatorExitStuck
+
+
 def setUpModule() -> None:
     receipt_fixtures.bind_vulkan_receipt(campaign.vk)
 
@@ -454,6 +462,61 @@ class GraphicsCampaignTests(unittest.TestCase):
         provider = mock.patch.object(gl, "verify_staged_kosmickrisp", return_value="2" * 64)
         provider.start()
         self.addCleanup(provider.stop)
+        # The tests that start a leaf name the guard they use; the rest leave
+        # the host's process table alone.
+        guard = mock.patch.object(gl.guest_process, "refuse_beside_stuck_exit")
+        self.refuse = guard.start()
+        self.addCleanup(guard.stop)
+
+    def test_a_leaf_does_not_start_beside_a_stuck_exit(self) -> None:
+        self.refuse.side_effect = stuck_exit_class()("emulator 1 is stuck")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            definition = spec(root)
+            with (
+                mock.patch.object(campaign, "check_current_inputs"),
+                mock.patch.object(campaign.subprocess, "Popen") as launch,
+                self.assertRaises(stuck_exit_class()),
+            ):
+                campaign.run_shard(root, definition, campaign.Shard("vulkan", 0), threading.Event())
+            launch.assert_not_called()
+            record = json.loads(
+                (
+                    campaign.attempt_path(root, campaign.Shard("vulkan", 0)) / "attempt.json"
+                ).read_text()
+            )
+            self.assertEqual(record["state"], "failed")
+
+    def test_a_stuck_exit_ends_the_pool_even_with_keep_going(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            definition = spec(Path(temporary))
+            definition["suites"] = ["vulkan"]
+            cancelled = threading.Event()
+            launched = []
+
+            def worker(_root, _spec, key, _cancelled, *_rest):
+                launched.append(key.index)
+                if key.index == 0:
+                    raise stuck_exit_class()("emulator 1 is stuck")
+                return {"cases": 1}
+
+            with (
+                mock.patch.object(campaign, "run_shard", side_effect=worker),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                campaign.run_pending(
+                    Path(temporary),
+                    definition,
+                    list(campaign.shards(definition)),
+                    1,
+                    True,
+                    cancelled,
+                    {},
+                    {},
+                )
+            self.assertEqual(launched, [0])
+            self.assertTrue(cancelled.is_set())
 
     def arguments(self, root: Path) -> list[str]:
         return [

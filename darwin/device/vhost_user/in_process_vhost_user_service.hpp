@@ -6,12 +6,10 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
+#include <chrono>
 #include <cstdint>
-#include <exception>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
 
@@ -79,23 +77,34 @@ public:
      * thread by shutting the connection down, which the idle thread waits on. */
     void stop() noexcept;
 
+    /* stop() in two halves, for the end of a process that stops many services:
+     * requestStop() only asks, so every thread winds down at once, and
+     * joinBefore() waits for this one until `deadline` and says whether it
+     * ended. A thread that has not ended by then (its device is stuck in a
+     * call that does not return) is detached, and later calls to stop() and
+     * the destructor do not wait for it. Its device keeps running on it until
+     * the process ends, so only a process that is ending calls this; a caller
+     * that goes on uses stop(). */
+    void requestStop() noexcept;
+    [[nodiscard]] bool joinBefore(std::chrono::steady_clock::time_point deadline) noexcept;
+
+    /* The service thread, as pthread_self() gives it (the exit drain's
+     * exit_drain_caller() is one), or zero before it runs. An exit that began
+     * on that thread, a fault in the device, finds it in its handler: nothing
+     * the device would have run for the drain will run. */
+    [[nodiscard]] std::uintptr_t threadToken() const noexcept;
 
 private:
-    void run() noexcept;
+    /* What the thread uses, owned by the thread as much as by this object: a
+     * thread detached at the end of a process keeps it alive. */
+    struct ThreadState;
+    static void run(const std::shared_ptr<ThreadState>& state) noexcept;
 
     std::string label_;
-    std::string threadName_;
-    ServerFactory makeServer_;
-    std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions_;
-    std::shared_ptr<RequestGate> requestGate_;
+    std::shared_ptr<ThreadState> state_;
     std::array<UniqueDescriptor, 2> descriptors_;
     UniqueDescriptor stopDescriptor_;
     std::string connectionName_;
-    std::atomic_bool stopRequested_ {};
-    std::mutex stateMutex_;
-    std::condition_variable stateChanged_;
-    bool ready_ {};
-    std::exception_ptr failure_;
     std::thread thread_;
 };
 

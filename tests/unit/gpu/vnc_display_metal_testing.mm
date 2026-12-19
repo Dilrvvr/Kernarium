@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "gpu_metal_test_support.hpp"
+#include "metal_readback.hpp"
 #include "require.hpp"
 #include "ten_bit.hpp"
 #include "vnc_display.hpp"
@@ -10,10 +11,12 @@
 #import <Metal/Metal.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <cstdint>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -229,6 +232,90 @@ void verifyClearDiscardsEarlierReadbacks(VncDisplay& display)
                     display.pixelForTesting(width - 1U, height - 1U) ==
                         copied,
                 "a readback from before a CPU copy painted over it");
+    }
+}
+
+/* A process that ends without unwinding settles the display, and one that
+ * unwinds stops its readback, with a GPU that may not answer: neither waits
+ * past its bound. A readback held on the GPU (the completion handler has not
+ * run) keeps the display unsettled until it lands; a readback stopped while it
+ * is still held returns within its bound, and what lands afterwards publishes
+ * nothing. */
+void verifyReadbackSettleAndShutdownAreBounded(VncDisplay& display)
+{
+    @autoreleasepool {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        require(device != nil, "Metal device unavailable");
+        const auto width = display.width();
+        const auto height = display.height();
+        constexpr std::array<std::uint8_t, 4> pixel {
+            0x2dU, 0x5eU, 0x8fU, 0xffU};
+        constexpr auto bound = std::chrono::milliseconds(200);
+        constexpr auto slack = std::chrono::seconds(3);
+        id<MTLTexture> texture = sharedTexture(device, width, height);
+        fillTexture(texture, pixel);
+        const auto waitUntil = [](auto predicate, const char* message) {
+            require(uml::testing::waitUntil(predicate, std::chrono::seconds(5)),
+                    message);
+        };
+        const auto elapsedSince = [](auto begun) {
+            return std::chrono::steady_clock::now() - begun;
+        };
+
+        require(display.settleFrames(std::chrono::seconds(2)),
+                "an idle display did not settle");
+        holdReadbackCompletions();
+        require(presentAccepted(display.presentMetal(
+                    wholeScanout(texture, width, height))),
+                "the settle test's readback was rejected");
+        waitUntil([] { return heldReadbackCompletions() == 1; },
+                  "the readback did not complete on the GPU");
+        auto begun = std::chrono::steady_clock::now();
+        require(!display.settleFrames(bound),
+                "a settle did not wait for a readback on the GPU");
+        require(elapsedSince(begun) >= bound / 2 && elapsedSince(begun) < slack,
+                "a settle did not end at its bound");
+        releaseReadbackCompletions();
+        waitUntil([&] { return display.readbackIdleForTesting(); },
+                  "the held readback did not finish");
+        require(display.settleFrames(std::chrono::seconds(2)),
+                "a display with no readback out did not settle");
+
+        std::atomic_int published {0};
+        {
+            MetalReadback readback {
+                [&published](const MetalReadbackFrame&) noexcept {
+                    published.fetch_add(1);
+                    return true;
+                },
+                MetalReadback::Options {.name = "Test", .announce = false}};
+            holdReadbackCompletions();
+            require(presentAccepted(readback.present(
+                        wholeScanout(texture, width, height),
+                        ReadbackTarget {
+                            .placement = {.width = width, .height = height},
+                            .epoch = 1},
+                        1)),
+                    "the stopped readback's request was rejected");
+            waitUntil([] { return heldReadbackCompletions() == 1; },
+                      "the stopped readback did not complete on the GPU");
+            require(!readback.settle(bound),
+                    "a readback settle did not wait for the GPU");
+            begun = std::chrono::steady_clock::now();
+            readback.shutdown(bound);
+            require(elapsedSince(begun) >= bound / 2 &&
+                        elapsedSince(begun) < slack,
+                    "a readback's stop did not end at its bound");
+            releaseReadbackCompletions();
+            waitUntil([] { return heldReadbackCompletions() == 0; },
+                      "the held completion did not return");
+            /* The completion ran after the stop: give it time to publish. */
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            require(published.load() == 0,
+                    "a readback that landed after its stop published");
+        }
+        require(published.load() == 0,
+                "a readback published as it was destroyed");
     }
 }
 

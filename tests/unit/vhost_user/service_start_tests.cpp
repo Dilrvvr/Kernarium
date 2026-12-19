@@ -5,11 +5,14 @@
 #include "vhost_user_server_testing.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <fcntl.h>
 #include <future>
 #include <memory>
 #include <poll.h>
+#include <pthread.h>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -93,6 +96,47 @@ void expectFailureWithFullPipe(int fd) {
     starter.join();
 }
 
+std::atomic<int> terminationSignals{0};
+
+void countTermination(int) noexcept {
+    terminationSignals.fetch_add(1, std::memory_order_release);
+}
+
+/* The service thread does not take the signals that end the process, and the
+ * thread that makes the service does, as soon as the service thread exists: the
+ * device's factory may take seconds (the encoder's waits for its capability
+ * discovery), and a signal in that time is not held back until it is done. */
+void aTerminationSignalIsAnsweredWhileTheServiceStarts() {
+    struct sigaction action{};
+    action.sa_handler = countTermination;
+    sigemptyset(&action.sa_mask);
+    struct sigaction previous{};
+    requireSyscall(::sigaction(SIGTERM, &action, &previous) == 0, "installing the handler");
+
+    std::promise<void> entered;
+    auto enteredFuture = entered.get_future();
+    std::atomic<bool> answeredBeforeTheDevice{false};
+    const auto makeSlowDevice = [&] {
+        entered.set_value();
+        const auto until = std::chrono::steady_clock::now() + 3s;
+        while (terminationSignals.load(std::memory_order_acquire) == 0 &&
+            std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(2ms);
+        answeredBeforeTheDevice.store(terminationSignals.load(std::memory_order_acquire) != 0);
+        return makeDevice();
+    };
+    std::thread starter([&] {
+        InProcessVhostUserService service{"signalled", "uml-start-test", makeSlowDevice};
+        require(service.takeConnectionDescriptor().get() >= 0, "signalled service did not start");
+    });
+    require(enteredFuture.wait_for(5s) == std::future_status::ready, "factory did not enter");
+    requireSyscall(::pthread_kill(starter.native_handle(), SIGTERM) == 0, "signalling the starter");
+    starter.join();
+    requireSyscall(::sigaction(SIGTERM, &previous, nullptr) == 0, "restoring the handler");
+    require(answeredBeforeTheDevice.load(), "a termination signal waited for the service to start");
+    require(terminationSignals.load() == 1, "the termination signal was not answered once");
+}
+
 } // namespace
 
 int main() {
@@ -127,5 +171,6 @@ int main() {
     starter.join();
 
     expectFailureWithFullPipe(writeEnd.get());
+    aTerminationSignalIsAnsweredWhileTheServiceStarts();
     requireSyscall(::dup2(saved.get(), STDERR_FILENO) == STDERR_FILENO, "restoring stderr");
 }

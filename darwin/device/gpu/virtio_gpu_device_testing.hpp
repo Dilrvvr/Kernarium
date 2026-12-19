@@ -219,6 +219,25 @@ public:
     {
         return 0;
     }
+    /* Likewise for the fenced work of the Venus contexts. */
+    [[nodiscard]] virtual int quiesceVenus(
+        std::chrono::milliseconds /* timeout */) noexcept
+    {
+        return 0;
+    }
+    /* Arms (nonzero) or disarms (zero) the deadline after which a Venus
+     * device's teardown stops waiting for its queues. */
+    virtual void setVenusTeardownDeadline(
+        std::chrono::milliseconds /* limit */) noexcept
+    {
+    }
+    /* Waits for the contexts destroyed so far to have ended: 0 when they
+     * have, ETIMEDOUT when the time ran out first. */
+    [[nodiscard]] virtual int waitContextTeardown(
+        std::chrono::milliseconds /* timeout */) noexcept
+    {
+        return 0;
+    }
     [[nodiscard]] virtual int contextFenceStatus(
         std::uint32_t contextId,
         std::uint32_t ringIndex,

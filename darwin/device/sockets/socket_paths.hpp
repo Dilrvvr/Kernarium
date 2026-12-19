@@ -84,7 +84,16 @@ void remove_registered_socket_paths() noexcept;
  * paths and directories and then re-raise with the default disposition, leaving
  * the wait status a shell or supervisor observes unchanged.  A signal the caller already
  * ignores keeps that disposition.
+ *
+ * `before_ending`, when given, runs between the removal and the re-raise, with
+ * the signal. It is the caller's chance to settle work the process would leave
+ * open (exit_drain.hpp), and runs in the signal handler: async-signal-safe,
+ * and bounded. The handler does not block its own signal, so a second
+ * termination signal that arrives while the hook runs enters the handler
+ * again and, the hook having nothing left to wait for, ends the process at
+ * once.
  */
-void install_socket_path_signal_cleanup();
+void install_socket_path_signal_cleanup(
+	void (*before_ending)(int signal) noexcept = nullptr);
 
 } // namespace uml::device

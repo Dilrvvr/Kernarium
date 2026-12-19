@@ -45,7 +45,12 @@ import android_provision  # noqa: E402
 _GUEST_SUPPORT = str(REPO_ROOT / "tests/integration/support")
 if _GUEST_SUPPORT not in sys.path:
     sys.path.insert(0, _GUEST_SUPPORT)
-from guest import remove_emulator_run_directories  # noqa: E402
+from guest import (  # noqa: E402
+    EmulatorExitStuck,
+    refuse_beside_stuck_exit,
+    remove_emulator_run_directories,
+    require_not_in_exit,
+)
 
 ACCEPTED_RELEASE = REPO_ROOT / "android/lineage-24/metadata/accepted-release.env"
 RELEASES_ROOT = REPO_ROOT / ".build/android/releases"
@@ -662,6 +667,7 @@ def wait_for_adb(
 def start_guest(command: list[str]) -> subprocess.Popen[bytes]:
     """The emulator leads its own process group, so stopping it reaches the
     helpers it starts."""
+    refuse_beside_stuck_exit()
     return subprocess.Popen(command, start_new_session=True)
 
 
@@ -690,6 +696,14 @@ def stop_guest(guest: subprocess.Popen[bytes]) -> None:
                 guest.wait(timeout=timeout)
                 return
             except subprocess.TimeoutExpired:
+                # One in the kernel's exit takes no signal: it is its own
+                # error, and the kill that follows would only wait out its
+                # bound.
+                try:
+                    require_not_in_exit(guest.pid, f"{timeout} s after it was signalled")
+                except EmulatorExitStuck:
+                    reaped = False
+                    raise
                 continue
         if guest.poll() is not None:
             return
@@ -698,6 +712,7 @@ def stop_guest(guest: subprocess.Popen[bytes]) -> None:
             guest.wait(timeout=GUEST_KILL_SECONDS)
         except subprocess.TimeoutExpired:
             reaped = False
+            require_not_in_exit(guest.pid, f"{GUEST_KILL_SECONDS} s after SIGKILL")
             raise LauncherError(
                 f"the emulator (process {guest.pid}) did not end "
                 f"{GUEST_KILL_SECONDS} s after SIGKILL"

@@ -103,6 +103,11 @@ void NativeDisplay::resetGuestSession() noexcept
     state_->resetGuestSession();
 }
 
+bool NativeDisplay::settleFrames(std::chrono::milliseconds timeout) noexcept
+{
+    return state_->presentation.settle(timeout);
+}
+
 bool NativeDisplay::claimResizeNotification() noexcept
 {
     state_->resizeLifecycleMutex.lock();

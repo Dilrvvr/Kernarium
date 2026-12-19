@@ -351,6 +351,15 @@ void clearDiscardsEarlierReadbacks()
     disconnectClient(client);
 }
 
+void readbackSettleAndShutdownAreBounded()
+{
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    uml::gpu::testing::verifyReadbackSettleAndShutdownAreBounded(display);
+    disconnectClient(client);
+}
+
 void displayP3IsConvertedForRfb()
 {
     uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
@@ -480,6 +489,7 @@ int main()
     colourChangeAsksForTheWholeFrame();
     scaledReadbackIsDamageBounded();
     clearDiscardsEarlierReadbacks();
+    readbackSettleAndShutdownAreBounded();
     displayP3IsConvertedForRfb();
     tenBitFramesAreRoundedOnceForRfb();
     tenBitCpuFramesAreRoundedOnceWhenScaled();

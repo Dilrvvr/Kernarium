@@ -229,6 +229,11 @@ VncDisplay::VncDisplay(
     screenGuard.release();
 }
 
+bool VncDisplay::settleFrames(std::chrono::milliseconds timeout) noexcept
+{
+    return !metalReadback_ || metalReadback_->settle(timeout);
+}
+
 VncDisplay::~VncDisplay()
 {
     if (metalReadback_)
