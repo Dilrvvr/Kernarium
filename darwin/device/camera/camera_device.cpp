@@ -943,7 +943,8 @@ public:
         meta.sequence = sequence;
         meta.exposure_ns = exposure.exposureNanoseconds;
         meta.frame_duration_ns = exposure.frameDurationNanoseconds;
-        meta.iso = exposure.iso;
+        // The range the guest was told is the camera's anchor's; a reading of an exposure may be another's.
+        meta.iso = sensitivityWithinRange(runtime.description.wire, exposure.iso);
         meta.flags = flags;
         const bool continuous = runtime.controls.settings(runtime.values).focusMode == uml::platform::CameraFocusMode::continuousAuto;
         meta.ae_state = aeState(exposure.ae);

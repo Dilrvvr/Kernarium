@@ -30,7 +30,14 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   once calibrated); a picture's metadata states that same focal length, not the
   platform's own. A camera that has no RAW still states a pixel array of the
   area of its largest (limited) photo or video size, in the sensor's shape, and
-  at least as wide and as tall as any photo or video size.
+  at least as wide and as tall as any photo or video size; where that makes the
+  array smaller than the sensor's, the zoom is also stated no higher than the
+  array's shorter side over 32 pixels (`maximumZoomOfPixelArray`), the most a
+  crop of the array stays within the 5 percent the CTS asks of it.
+- **Sensitivity.** A camera is stated with the sensitivity range of its anchor
+  format, widened to hold 100 as the camera HAL states it; every frame's and
+  photo's metadata (`metaOf`) holds its sensitivity within that range
+  (`sensitivityWithinRange`), whatever the platform read.
 - **Tiers and memory.** Small tier caps sessions at 1080p video, 12 MP stills
   and 4 buffers; large tier is 4K, 48 MP and 6 buffers (`camera_tiers.hpp`).
   Hosts are currently capped at `largestOfferedTier` (small); front stills are
