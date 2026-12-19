@@ -2537,6 +2537,25 @@ esac""",
         self.assertTrue(caught.exception.fatal)
         self.assertEqual(len(made), 1)
 
+    def test_the_test_guest_is_launched_in_the_language_the_spec_names(self):
+        launched = []
+        self.patch(
+            cts_device.ios_device,
+            "Console",
+            lambda *arguments, **keywords: launched.append(keywords) or "console",
+        )
+        for spec, expected in (
+            (self.spec, "(en)"),
+            (dataclasses.replace(self.spec, language="zh-Hans"), "(zh-Hans)"),
+        ):
+            control = cts_device.DeviceControl(spec, lambda text: None)
+            control._redact = ios_device.device_pattern("device")
+            self.assertEqual(control.run_device_console({}, self.state / "guest.log"), "console")
+            self.assertEqual(launched[-1]["arguments"], ("-AppleLanguages", expected))
+        for bad in ("", "en US", "en)", "(en", "e", "-AppleLanguages"):
+            with self.assertRaises(ValueError):
+                cts_device.language_arguments(bad)
+
     def test_the_automation_command_is_an_option_of_the_device_run(self):
         full = ["--place", "device:camera", "--output", "x", "--device", "d"]
         full += ["--device-lease", "lease", "--device-thermal", "thermal"]
@@ -3732,12 +3751,53 @@ class DeviceRun(unittest.TestCase):
             ):
                 found = runner.identity_of(options, suite, self.modules, release)
             self.assertEqual(found["platform"], "ios-device")
+            self.assertNotIn("language", found)
+            options.device_language = "zh-Hans"
+            with unittest.mock.patch.object(
+                runner.android_instance,
+                "read_release",
+                return_value=types.SimpleNamespace(release_id="R"),
+            ):
+                self.assertEqual(
+                    runner.identity_of(options, suite, self.modules, release)["language"], "zh-Hans"
+                )
             self.assertEqual(found["emulator_sha256"], runner.digest_file(app / "Andarium"))
             self.assertEqual((found["cpus"], found["memory"]), (6, "1536M"))
             self.assertEqual(
                 found["release_manifest_sha256"],
                 runner.digest_file(release / "release-manifest.json"),
             )
+
+    def test_the_language_of_the_test_guests_is_english_unless_another_is_named(self):
+        base = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        base += ["--device-lease", "lease", "--device-thermal", "thermal", "--device-app", "A.app"]
+        self.assertEqual(runner.parse_arguments(base).device_language, "en")
+        named = runner.parse_arguments([*base, "--device-language", "zh-Hans"])
+        self.assertEqual(named.device_language, "zh-Hans")
+        with contextlib.redirect_stderr(io.StringIO()):
+            for bad in ("", "en US", "e", "en;x"):
+                with self.assertRaises(SystemExit):
+                    runner.parse_arguments([*base, "--device-language", bad])
+
+    def test_a_folder_started_in_another_language_is_not_resumed_in_english(self):
+        english = self.identity("ios-device")
+        english.pop("language")
+        chinese = {**english, "language": "zh-Hans"}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            runner.Campaign(folder, chinese, self.modules, {})
+            runner.Campaign(folder, chinese, self.modules, {})
+            with self.assertRaises(runner.CampaignError) as caught:
+                runner.Campaign(folder, english, self.modules, {})
+            self.assertIn("language", str(caught.exception))
+        # A folder that names none is an English one: it resumes as it is, and
+        # the identity of a default run carries no language.
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            runner.Campaign(folder, english, self.modules, {})
+            runner.Campaign(folder, english, self.modules, {})
+            with self.assertRaises(runner.CampaignError):
+                runner.Campaign(folder, chinese, self.modules, {})
 
     def identity(self, platform):
         base = {key: "x" for key in runner.SAME_RUN}

@@ -576,10 +576,12 @@ test device. A release is qualified with every row of the list except the
   The guest's adb reaches the device through iproxy over USB, or, for a device
   that is not on this Mac's USB, through the program `--device-relay` names (run
   as `PROGRAM DEVICE PORT`, listening on that loopback port itself; the USB-cable
-  refusal is iproxy's and is not made for it). A Mac folder and a device folder
-  merge into the release verdict. A row the device cannot take (lease, locked,
-  too warm, a system alert, a camera that is not shared, a report store without
-  free slots) is
+  refusal is iproxy's and is not made for it). A test guest starts in English
+  (`--device-language` names another), because the product starts a fresh guest
+  in the device's first language and the suite's UI selectors are English text.
+  A Mac folder and a device folder merge into the release verdict. A row the
+  device cannot take (lease, locked, too warm, a system alert, a camera that is
+  not shared, a report store without free slots) is
   reported NOT RUN with the reason, and the release is INCOMPLETE, as it is while
   a test guest is left on the device; when the device refused its erase the
   report says why, and the worker runs no later row. The device report options and the

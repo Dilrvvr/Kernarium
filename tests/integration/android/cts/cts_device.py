@@ -85,6 +85,19 @@ CAMERA_SWITCH = {"on": True, "blocked": False}
 CAMERA_MODE = {"on": "live", "blocked": "blocked"}
 # What the first start of a guest with no data does before Android is up.
 INSTANCE_PREFIX = "ctscts"
+# The language a test guest starts in. Andarium starts a guest that has not
+# finished its first boot in the first language of the device that Android
+# supports, and the suite's UI selectors are English text.
+DEFAULT_LANGUAGE = "en"
+LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+
+
+def language_arguments(tag: str) -> tuple[str, ...]:
+    """The launch arguments that put the application's first language at `tag`,
+    which is an Android language tag such as en or zh-Hans."""
+    if LANGUAGE_TAG.fullmatch(tag) is None:
+        raise ValueError(f"not a language tag: {tag!r}")
+    return ("-AppleLanguages", f"({tag})")
 
 
 class DeviceUnavailable(cts_guest.GuestError):
@@ -122,6 +135,8 @@ class DeviceSpec:
     # The command that reaches the UI automation host, which the check for a
     # system alert asks (ios_device_alert); empty is the repository's own.
     automation: tuple[str, ...] = ()
+    # The language every test guest starts in (`language_arguments`).
+    language: str = DEFAULT_LANGUAGE
     lock_wait_seconds: float = 15 * 60
     # How long a device above nominal is waited for before a guest; after a
     # guest ended, the nominal hold comes on top.
@@ -614,7 +629,12 @@ class DeviceControl:
 
     def run_device_console(self, settings: dict[str, str], log: Path) -> Any:
         return ios_device.Console(
-            self.spec.device, andarium.APPLICATION, settings, log, redact=self.redact
+            self.spec.device,
+            andarium.APPLICATION,
+            settings,
+            log,
+            redact=self.redact,
+            arguments=language_arguments(self.spec.language),
         )
 
     def tunnel(self, port: int, log: Path) -> Tunnel:
