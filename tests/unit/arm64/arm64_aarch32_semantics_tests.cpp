@@ -218,6 +218,17 @@ void test_events() {
     require(result.event == StepEvent::undefined && f.pc() == code_base,
         "a word outside the profile is undefined at the PC");
 
+    /* The condition of an undefined word is not looked at: with Z clear,
+     * MRCEQ p7 and MRCEQ of a privileged register are undefined at once, as
+     * on the JIT. The gadget engine skips them under a failing condition
+     * (arm64_gadget_a32_control_tests.cpp); the pseudocode agrees with it. */
+    f.cpu.nzcv = 0;
+    for (const std::uint32_t word : {0x0e100710U, 0x0e100f10U}) {
+        result = f.step_a32_word(word);
+        require(result.event == StepEvent::undefined && f.pc() == code_base,
+            "an undefined word under a failing condition is undefined");
+    }
+
     /* UDF. */
     result = f.step_a32_word(0xe7f000f0);
     require(result.event == StepEvent::undefined && f.pc() == code_base, "UDF is undefined");
