@@ -28,9 +28,9 @@ bound or updated.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/venus/vkr_descriptor_set.c | 13 ++++-
- src/venus/vkr_validate.c       | 97 ++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.c       | 98 ++++++++++++++++++++++++++++++++++
  src/venus/vkr_validate.h       | 11 ++++
- 3 files changed, 120 insertions(+), 1 deletion(-)
+ 3 files changed, 121 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
 index 7574261e8749f57b64bee89af1cfb94c0ea6376d..7fdce5dd7e00721b7533b3fb14ab9592187594d0 100644
@@ -76,10 +76,10 @@ index 7574261e8749f57b64bee89af1cfb94c0ea6376d..7fdce5dd7e00721b7533b3fb14ab9592
        vkr_descriptor_pool_create_and_add(dispatch->data, args);
     if (!pool)
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 4065b09f28a6baaed644d4e2edea6b41228d51ef..2afaa252ad089b2d0d46af3a5af92db718fd8e2d 100644
+index 4065b09f28a6baaed644d4e2edea6b41228d51ef..9ac7c0b84fa4a792036860470522146f52353d10 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -305,3 +305,100 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+@@ -305,3 +305,101 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
  
     return true;
  }
@@ -160,7 +160,8 @@ index 4065b09f28a6baaed644d4e2edea6b41228d51ef..2afaa252ad089b2d0d46af3a5af92db7
 +      return false;
 +
 +   /* The list of a pool size of the mutable type is the list of its own index,
-+    * and none of the types it names is mutable. */
++    * and none of the types it names is mutable.  The list at the index of a pool
++    * size of another type is not read by the check. */
 +   const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = slot.found;
 +   for (uint32_t i = 0; mutable_info && i < info->poolSizeCount &&
 +                        i < mutable_info->mutableDescriptorTypeListCount;
@@ -181,10 +182,10 @@ index 4065b09f28a6baaed644d4e2edea6b41228d51ef..2afaa252ad089b2d0d46af3a5af92db7
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 5c823d52c3b5ab2692fed76b867bcb519cc871db..6d0ace9e2ae74a40e86c3901bb1def4e078754e8 100644
+index d161055e9f81734a06af93018de6d4573231e0ec..fb81c9284164c55df62b6865540370f206115f56 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -159,4 +159,15 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+@@ -160,4 +160,15 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
                                           const struct vkr_validate_limits *limits,
                                           const VkPipelineLayoutCreateInfo *info);
  

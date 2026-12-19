@@ -114,10 +114,10 @@ index 24ed3fac6fac6f5c5606858378580b54a360ae7b..4065b09f28a6baaed644d4e2edea6b41
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index d5bdb35eafe2ed557adbe51a18c84f4dd8f14c76..5c823d52c3b5ab2692fed76b867bcb519cc871db 100644
+index c174612869485e92749d25fe462b679976d85dad..d161055e9f81734a06af93018de6d4573231e0ec 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -151,4 +151,12 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+@@ -152,4 +152,12 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
                                         VkCommandBufferLevel level,
                                         const VkCommandBufferBeginInfo *info);
  

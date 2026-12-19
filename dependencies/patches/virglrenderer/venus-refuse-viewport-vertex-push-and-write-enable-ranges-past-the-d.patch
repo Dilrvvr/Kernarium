@@ -46,13 +46,13 @@ arguments are added, on arguments and on the limits the device holds.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_command_buffer.c | 173 ++++++++++++++++++++++++++++++---
- src/venus/vkr_validate.c       |  49 ++++++++++
+ src/venus/vkr_command_buffer.c | 176 ++++++++++++++++++++++++++++++---
+ src/venus/vkr_validate.c       |  49 +++++++++
  src/venus/vkr_validate.h       |  17 ++++
- 3 files changed, 223 insertions(+), 16 deletions(-)
+ 3 files changed, 226 insertions(+), 16 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
-index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed7d65fa0f 100644
+index 6619e776c03867aa539c20c6550c83c0f5ae775b..5025b4f40c4cffbdb3c56c73e4742ac5b52630c9 100644
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c
 @@ -23,6 +23,11 @@
@@ -99,7 +99,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdSetScissor, args, args->firstScissor, args->scissorCount,
                  args->pScissors);
  }
-@@ -229,9 +246,17 @@ vkr_dispatch_vkCmdSetStencilReference(UNUSED struct vn_dispatch_context *dispatc
+@@ -229,9 +246,20 @@ vkr_dispatch_vkCmdSetStencilReference(UNUSED struct vn_dispatch_context *dispatc
  }
  
  static void
@@ -107,6 +107,9 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
 +vkr_dispatch_vkCmdBindDescriptorSets(struct vn_dispatch_context *dispatch,
                                       struct vn_command_vkCmdBindDescriptorSets *args)
  {
++   /* The bound is the device's: the most sets any layout has (00286).  The
++    * layout's own set count is the narrower bound, which the layer does not
++    * record. */
 +   if (!VKR_VALIDATE(dispatch->data,
 +                     vkr_validate_range_fits(
 +                        args->firstSet, args->descriptorSetCount,
@@ -118,7 +121,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdBindDescriptorSets, args, args->pipelineBindPoint, args->layout,
                  args->firstSet, args->descriptorSetCount, args->pDescriptorSets,
                  args->dynamicOffsetCount, args->pDynamicOffsets);
-@@ -245,9 +270,16 @@ vkr_dispatch_vkCmdBindIndexBuffer(UNUSED struct vn_dispatch_context *dispatch,
+@@ -245,9 +273,16 @@ vkr_dispatch_vkCmdBindIndexBuffer(UNUSED struct vn_dispatch_context *dispatch,
  }
  
  static void
@@ -136,7 +139,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdBindVertexBuffers, args, args->firstBinding, args->bindingCount,
                  args->pBuffers, args->pOffsets);
  }
-@@ -512,9 +544,24 @@ vkr_dispatch_vkCmdCopyQueryPoolResults(UNUSED struct vn_dispatch_context *dispat
+@@ -512,9 +547,24 @@ vkr_dispatch_vkCmdCopyQueryPoolResults(UNUSED struct vn_dispatch_context *dispat
  }
  
  static void
@@ -162,7 +165,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdPushConstants, args, args->layout, args->stageFlags, args->offset,
                  args->size, args->pValues);
  }
-@@ -707,9 +754,26 @@ vkr_dispatch_vkCmdDrawIndirectByteCountEXT(
+@@ -707,9 +757,26 @@ vkr_dispatch_vkCmdDrawIndirectByteCountEXT(
  }
  
  static void
@@ -190,7 +193,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdBindVertexBuffers2, args, args->firstBinding, args->bindingCount,
                  args->pBuffers, args->pOffsets, args->pSizes, args->pStrides);
  }
-@@ -773,9 +837,14 @@ vkr_dispatch_vkCmdSetPrimitiveTopology(UNUSED struct vn_dispatch_context *dispat
+@@ -773,9 +840,14 @@ vkr_dispatch_vkCmdSetPrimitiveTopology(UNUSED struct vn_dispatch_context *dispat
  }
  
  static void
@@ -206,7 +209,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdSetScissorWithCount, args, args->scissorCount, args->pScissors);
  }
  
-@@ -795,9 +864,15 @@ vkr_dispatch_vkCmdSetStencilTestEnable(UNUSED struct vn_dispatch_context *dispat
+@@ -795,9 +867,15 @@ vkr_dispatch_vkCmdSetStencilTestEnable(UNUSED struct vn_dispatch_context *dispat
  }
  
  static void
@@ -223,7 +226,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdSetViewportWithCount, args, args->viewportCount, args->pViewports);
  }
  
-@@ -941,7 +1016,10 @@ static void
+@@ -941,7 +1019,10 @@ static void
  vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
                                      struct vn_command_vkCmdPushDescriptorSet *args)
  {
@@ -235,7 +238,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
                                              args->descriptorWriteCount,
                                              args->pDescriptorWrites))
        return;
-@@ -952,17 +1030,29 @@ vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
+@@ -952,17 +1033,29 @@ vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
  
  static void
  vkr_dispatch_vkCmdSetColorWriteEnableEXT(
@@ -267,7 +270,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdSetVertexInputEXT, args, args->vertexBindingDescriptionCount,
                  args->pVertexBindingDescriptions, args->vertexAttributeDescriptionCount,
                  args->pVertexAttributeDescriptions);
-@@ -1196,16 +1286,45 @@ vkr_dispatch_vkCmdSetRenderingInputAttachmentIndices(
+@@ -1196,16 +1289,45 @@ vkr_dispatch_vkCmdSetRenderingInputAttachmentIndices(
  }
  
  static void
@@ -315,7 +318,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
     VKR_CMD_CALL(CmdPushConstants2, args, args->pPushConstantsInfo);
  }
  
-@@ -1214,6 +1333,11 @@ vkr_dispatch_vkCmdPushDescriptorSet2(struct vn_dispatch_context *dispatch,
+@@ -1214,6 +1336,11 @@ vkr_dispatch_vkCmdPushDescriptorSet2(struct vn_dispatch_context *dispatch,
                                       struct vn_command_vkCmdPushDescriptorSet2 *args)
  {
     if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pPushDescriptorSetInfo) ||
@@ -327,7 +330,7 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
         vkr_context_refuse_incomplete_writes(
            dispatch->data, "vkCmdPushDescriptorSet2",
            args->pPushDescriptorSetInfo->descriptorWriteCount,
-@@ -1478,10 +1602,27 @@ vkr_dispatch_vkCmdBindIndexBuffer3KHR(
+@@ -1478,10 +1605,27 @@ vkr_dispatch_vkCmdBindIndexBuffer3KHR(
  }
  
  static void
@@ -359,10 +362,10 @@ index 6619e776c03867aa539c20c6550c83c0f5ae775b..2cc3de7462ca568ad334837111c79bed
                  args->bindingCount, args->pBindingInfos);
  }
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index c2bb03b23c4992054dd65dd8fcbae7918ab58f20..2e1a3f14e77eca5652637fdad8921d09d541d625 100644
+index ecaf10bda2a4fe1f382fcbfd01dcd2317219435b..e8dc1a99b13f3495145cc63e2d62be8beff9de03 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -1097,3 +1097,52 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+@@ -1144,3 +1144,52 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
                          "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
                          "pDescriptorCounts-parameter"));
  }
@@ -416,10 +419,10 @@ index c2bb03b23c4992054dd65dd8fcbae7918ab58f20..2e1a3f14e77eca5652637fdad8921d09
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 5ce67fa6eab8289af0dc8b0636e14c37b091570b..f156e87b54e4d43852258a7c79074abf0a17bdc5 100644
+index 460a727414a0cb4f3bf0443f6cbae5916084d09c..ef03a3b65cc0656a07ea97f1e57f39828f5c2609 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -109,6 +109,15 @@ vkr_validate_pnext(struct vkr_context *ctx,
+@@ -110,6 +110,15 @@ vkr_validate_pnext(struct vkr_context *ctx,
            vkr_validate_pnext_scan(ctx, command, rule, pnext, slots, slot_count);
  }
  
@@ -435,7 +438,7 @@ index 5ce67fa6eab8289af0dc8b0636e14c37b091570b..f156e87b54e4d43852258a7c79074abf
  /* Recording commands.  Each takes the decoded arguments and returns false
   * after ending the context. */
  
-@@ -152,6 +161,14 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+@@ -153,6 +162,14 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
                                         VkCommandBufferLevel level,
                                         const VkCommandBufferBeginInfo *info);
  

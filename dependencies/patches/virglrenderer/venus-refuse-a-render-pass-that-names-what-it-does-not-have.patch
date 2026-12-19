@@ -50,9 +50,9 @@ The check runs when a render pass or a framebuffer is made.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/venus/vkr_render_pass.c |  12 +-
- src/venus/vkr_validate.c    | 313 ++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.c    | 328 ++++++++++++++++++++++++++++++++++++
  src/venus/vkr_validate.h    |  19 +++
- 3 files changed, 343 insertions(+), 1 deletion(-)
+ 3 files changed, 358 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_render_pass.c b/src/venus/vkr_render_pass.c
 index 33f74ef5544662e5f010fd70c0c74f0076434a88..a12c089d7876806efb4227d2f2a9aa59e6f49036 100644
@@ -92,10 +92,10 @@ index 33f74ef5544662e5f010fd70c0c74f0076434a88..a12c089d7876806efb4227d2f2a9aa59
  
     struct vkr_framebuffer *fb = vkr_context_alloc_object(
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index c313a97ef5c534fc69f3af84605e88a871cee042..ded43729832ee41d87881371d857a4b6de9f4e78 100644
+index b7e72abdead94ea625886dc584d33557c124a014..828d07f96bf55d81b0aafe2e2727a53c46da97ff 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -636,3 +636,316 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -637,3 +637,331 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
  
     return true;
  }
@@ -212,6 +212,19 @@ index c313a97ef5c534fc69f3af84605e88a871cee042..ded43729832ee41d87881371d857a4b6
 +         return false;
 +   }
 +
++   /* The chain holds the multiview and the input attachment aspect structures:
++    * the renderer exposes no other extension of a render pass, and the generated
++    * decoder ends the context on the type of a structure it does not deliver.
++    * A device that gains VK_EXT_fragment_density_map delivers
++    * VkRenderPassFragmentDensityMapCreateInfoEXT, and then this check has to
++    *  - take the structure into `slots`, so that a repeat is refused;
++    *  - refuse a fragmentDensityMapAttachment that is not VK_ATTACHMENT_UNUSED and
++    *    is not below attachmentCount (VUID-VkRenderPassCreateInfo-
++    *    fragmentDensityMapAttachment-06471), as vkr_validate_attachment_ref does;
++    * and vkr_validate_render_pass_create_info2, which scans no chain of its own
++    * because the decoder delivers none, has to scan one for
++    * VUID-VkRenderPassCreateInfo2-sType-unique and make the same refusal for
++    * VUID-VkRenderPassCreateInfo2-fragmentDensityMapAttachment-06472. */
 +   struct vkr_validate_pnext_slot slots[] = {
 +      { VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO, NULL },
 +      { VK_STRUCTURE_TYPE_RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO, NULL },
@@ -269,6 +282,8 @@ index c313a97ef5c534fc69f3af84605e88a871cee042..ded43729832ee41d87881371d857a4b6
 +{
 +   static const char command[] = "vkCreateRenderPass2";
 +   const uint32_t attachments = info->attachmentCount;
++
++   /* info->pNext is not scanned: see the chain of vkCreateRenderPass. */
 +
 +   if (!VKR_VALIDATE(ctx, info->subpassCount > 0, command,
 +                     "VUID-VkRenderPassCreateInfo2-subpassCount-arraylength") ||
@@ -413,10 +428,10 @@ index c313a97ef5c534fc69f3af84605e88a871cee042..ded43729832ee41d87881371d857a4b6
 +                       "VUID-VkFramebufferCreateInfo-layers-00890");
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 1fef873f86cee4f31ea4e533d042aab17306d236..0e10123f8a85d4cba35ae962658999e1d6899c89 100644
+index efcece747adb9a977ff5286a45a3a40163b96bd5..6c296f8f730768fea337390feec3a6135d5d2400 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -186,4 +186,23 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -187,4 +187,23 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
                                              uint32_t stage_count,
                                              const VkPipelineShaderStageCreateInfo *stages);
  

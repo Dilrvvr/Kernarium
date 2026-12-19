@@ -64,10 +64,10 @@ index 6262ecc43675d13781806dc05d2c4df03d594717..92f6ce3ff724e3642a308628a98de820
  
     if (!vkr_graphics_pipeline_create_array(ctx, args, &arr))
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 2afaa252ad089b2d0d46af3a5af92db718fd8e2d..a3e421a5c6aaef9beea48fbf60bb850b18f8679b 100644
+index 9ac7c0b84fa4a792036860470522146f52353d10..b3f9f0ac2fdd58600d52e33591d03045716a64eb 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -402,3 +402,207 @@ vkr_validate_descriptor_pool_create_info(struct vkr_context *ctx,
+@@ -403,3 +403,207 @@ vkr_validate_descriptor_pool_create_info(struct vkr_context *ctx,
  
     return true;
  }
@@ -276,10 +276,10 @@ index 2afaa252ad089b2d0d46af3a5af92db718fd8e2d..a3e421a5c6aaef9beea48fbf60bb850b
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 6d0ace9e2ae74a40e86c3901bb1def4e078754e8..046a6cf9e5325d2db3a96c6fdee0fb601495c372 100644
+index fb81c9284164c55df62b6865540370f206115f56..5787507a08a8ff495c274fe9a9ed2bc98487e35e 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -170,4 +170,12 @@ bool
+@@ -171,4 +171,12 @@ bool
  vkr_validate_descriptor_pool_create_info(struct vkr_context *ctx,
                                           const VkDescriptorPoolCreateInfo *info);
  

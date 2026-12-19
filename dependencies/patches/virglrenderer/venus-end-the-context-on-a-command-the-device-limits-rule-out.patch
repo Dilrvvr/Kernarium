@@ -40,8 +40,8 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/venus/vkr_device.c         |   1 +
  src/venus/vkr_device.h         |   4 ++
  src/venus/vkr_validate.c       |  56 +++++++++++++++++
- src/venus/vkr_validate.h       | 110 +++++++++++++++++++++++++++++++++
- 8 files changed, 207 insertions(+), 10 deletions(-)
+ src/venus/vkr_validate.h       | 111 +++++++++++++++++++++++++++++++++
+ 8 files changed, 208 insertions(+), 10 deletions(-)
  create mode 100644 src/venus/vkr_validate.c
  create mode 100644 src/venus/vkr_validate.h
 
@@ -279,10 +279,10 @@ index 0000000000000000000000000000000000000000..66a4e2576878336af208eead88c692f8
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6c647b7dd938a4400f5fe031ccd489882270f6f
+index 0000000000000000000000000000000000000000..509a38561a424c57972afd8ed71b91a2d89da052
 --- /dev/null
 +++ b/src/venus/vkr_validate.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,111 @@
 +/*
 + * Copyright 2026 The linux-um-darwin Authors
 + * SPDX-License-Identifier: MIT
@@ -370,7 +370,8 @@ index 0000000000000000000000000000000000000000..b6c647b7dd938a4400f5fe031ccd4898
 + * command's structure), and the driver walks the whole chain: a type met
 + * twice would have its second structure unchecked.  So a type that a slot
 + * names and the chain holds twice ends the context.  The slots' `found` start
-+ * as null. */
++ * as null.  Only the types a slot names are scanned: they are the structures
++ * that the checks of this layer read. */
 +bool
 +vkr_validate_pnext_scan(struct vkr_context *ctx,
 +                        const char *command,

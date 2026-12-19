@@ -503,7 +503,7 @@ index 66a4e2576878336af208eead88c692f8ec18117f..24ed3fac6fac6f5c5606858378580b54
 +                                                           slots[2].found));
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index b6c647b7dd938a4400f5fe031ccd489882270f6f..d5bdb35eafe2ed557adbe51a18c84f4dd8f14c76 100644
+index 509a38561a424c57972afd8ed71b91a2d89da052..c174612869485e92749d25fe462b679976d85dad 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
 @@ -42,6 +42,7 @@ struct vkr_validate_limits {
@@ -514,7 +514,7 @@ index b6c647b7dd938a4400f5fe031ccd489882270f6f..d5bdb35eafe2ed557adbe51a18c84f4d
  };
  
  void
-@@ -107,4 +108,47 @@ vkr_validate_pnext(struct vkr_context *ctx,
+@@ -108,4 +109,47 @@ vkr_validate_pnext(struct vkr_context *ctx,
            vkr_validate_pnext_scan(ctx, command, rule, pnext, slots, slot_count);
  }
  

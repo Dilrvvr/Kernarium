@@ -280,6 +280,24 @@ DeviceExtras slicedViewDevice()
     return extras;
 }
 
+// A device whose images may be made for views of 2D type of a three-dimensional image.
+DeviceExtras view2dOf3dDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_EXT_IMAGE_2D_VIEW_OF_3D_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT};
+    return extras;
+}
+
+// A device that makes a conversion of a multi-planar format to colour.
+DeviceExtras ycbcrConversionDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES};
+    return extras;
+}
+
 DeviceExtras shadingRateDevice()
 {
     DeviceExtras extras;
@@ -336,9 +354,9 @@ struct ImageSpec {
     std::uint32_t aspects = VK_IMAGE_ASPECT_COLOR_BIT;      // of the view imageWithView makes
 };
 
-void encodeImage(Stream& s, std::uint64_t id, const ImageSpec& spec = {})
+void encodeImage(Stream& s, std::uint64_t id, const ImageSpec& spec = {}, bool reply = false)
 {
-    s.command(createImage);
+    s.command(createImage, reply);
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO); s.u64(0);
@@ -350,6 +368,25 @@ void encodeImage(Stream& s, std::uint64_t id, const ImageSpec& spec = {})
     s.u32(spec.usage);
     s.u32(VK_SHARING_MODE_EXCLUSIVE); s.u32(0); s.arraySize(0);
     s.u32(VK_IMAGE_LAYOUT_UNDEFINED);
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
+}
+
+// A conversion of the multi-planar format to colour, which a view of an image of that format names.
+void encodeCreateYcbcrConversion(Stream& s, VkFormat format, std::uint64_t id, bool reply = false)
+{
+    s.command(createSamplerYcbcrConversion, reply);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO); s.u64(0);
+    s.u32(format);
+    s.u32(VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709);
+    s.u32(VK_SAMPLER_YCBCR_RANGE_ITU_FULL);
+    for (int component = 0; component < 4; ++component)
+        s.u32(VK_COMPONENT_SWIZZLE_IDENTITY);
+    s.u32(VK_CHROMA_LOCATION_COSITED_EVEN); s.u32(VK_CHROMA_LOCATION_COSITED_EVEN);
+    s.u32(VK_FILTER_NEAREST);
+    s.u32(VK_FALSE);                    // forceExplicitReconstruction
     s.ptr(false);
     s.ptr(true); s.u64(id);
 }
@@ -432,6 +469,37 @@ Fixture imageWithView(const ImageSpec& spec = {})
             view.type = spec.type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D
                 : spec.arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
             encodeCreateImageView(s, deviceId, imageId, view, viewId);
+        });
+    };
+}
+
+// An image of the multi-planar format, bound to memory, and the conversion that a view of it
+// names. A host that does not make the conversion or the image skips the row.
+Fixture multiPlanarImage(VkFormat format)
+{
+    return [format](Session& session, const Limits&) {
+        const auto madeOrSkip = [](const Answer& answer, const char* what) {
+            require(answer.submitted, what);
+            if (answer.result != VK_SUCCESS) {
+                std::fprintf(stderr, "the host does not make %s (%d); skipping\n", what, answer.result);
+                std::exit(77);
+            }
+        };
+        Stream conversion;
+        encodeCreateYcbcrConversion(conversion, format, conversionId, true);
+        madeOrSkip(session.ask(conversion), "a conversion of the multi-planar format");
+        ImageSpec spec;
+        spec.format = format;
+        spec.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        Stream image;
+        encodeImage(image, imageId, spec, true);
+        madeOrSkip(session.ask(image), "an image of the multi-planar format");
+        const std::uint32_t type = memoryTypeOf(session, getImageMemoryRequirements, imageId);
+        const std::uint64_t size = std::max(memorySize, memorySizeOf(session, getImageMemoryRequirements, imageId));
+        send(session, [type, size](Stream& s) {
+            encodeMemory(s, memoryId, type, size);
+            s.command(bindImageMemory);
+            s.u64(deviceId); s.u64(imageId); s.u64(memoryId); s.u64(0);
         });
     };
 }
@@ -540,6 +608,9 @@ struct Check {
     // The host makes what a valid creation describes: the row asks for the
     // reply and expects VK_SUCCESS.
     bool succeeds = false;
+    // The invalid command is one the generated decoder fails, so the context ends
+    // without the layer's refusal line.
+    bool endsInDecoder = false;
 };
 
 // How many times the renderer has logged a refusal since the row began.
@@ -643,6 +714,12 @@ Row checkRow(const Check& check)
         check.invalid(bad, limits, false);
         const Answer answer = session.ask(bad);
         require(!answer.submitted, "a command that breaks the statement was served");
+        if (check.endsInDecoder) {
+            require(rendererSaid("submit_cmd: vn_dispatch_command failed"), "the decoder did not fail the stream");
+            require(refusalsLogged() == 0, "the layer refused a command that the decoder fails");
+            bystander.requireServed();
+            return;
+        }
         const std::string line = std::string(check.command) + " refused: " + check.rule;
         if (!rendererSaid(line.c_str()))
             std::fprintf(stderr, "  expected: %s\n", line.c_str());
@@ -1709,6 +1786,19 @@ ImageSpec slicedImage(std::uint32_t mips)
     return spec;
 }
 
+// A three-dimensional image of four slices at the first level that is made for views of 2D type
+// alone: it is not made for views of 2D array type.
+ImageSpec viewCompatibleImage(std::uint32_t mips)
+{
+    ImageSpec spec;
+    spec.type = VK_IMAGE_TYPE_3D;
+    spec.depth = 4;
+    spec.mipLevels = mips;
+    spec.flags = VK_IMAGE_CREATE_2D_VIEW_COMPATIBLE_BIT_EXT;
+    spec.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return spec;
+}
+
 Check viewCheck(const char* name, const char* rule, ViewSpec valid, ViewSpec invalid,
     ImageSpec image = layeredImage(), DeviceExtras device = plainDevice())
 {
@@ -1758,7 +1848,7 @@ std::vector<Check> imageViewChecks()
         layers(0, 1, 3, 1), layers(0, 1, 4, 1)));
     checks.push_back(viewCheck("image-view-of-more-layers-than-the-image-has", "VUID-VkImageViewCreateInfo-subresourceRange-06725",
         layers(0, 1, 0, 4), layers(0, 1, 0, 5)));
-    checks.push_back(viewCheck("image-view-of-no-layers", "VUID-VkImageViewCreateInfo-subresourceRange-06725",
+    checks.push_back(viewCheck("image-view-of-no-layers", "VUID-VkImageSubresourceRange-layerCount-01721",
         layers(0, 1, 0, VK_REMAINING_ARRAY_LAYERS), layers(0, 1, 0, 0)));
     checks.push_back(viewCheck("image-view-of-layers-whose-end-wraps", "VUID-VkImageViewCreateInfo-subresourceRange-06725",
         layers(0, 1, 3, 1), layers(0, 1, 3, 0xfffffffeU)));
@@ -1786,6 +1876,17 @@ std::vector<Check> imageViewChecks()
     checks.push_back(viewCheck("image-view-of-no-aspects", "VkImageSubresourceRange aspectMask must not be 0",
         aspects(VK_IMAGE_ASPECT_COLOR_BIT), aspects(0)));
 
+    // The colour aspect is the whole of an image of a multi-planar format, which a view of it names
+    // through a conversion.
+    checks.push_back(controls("image-view-of-colour-of-a-multi-planar-image-is-served", ycbcrConversionDevice(),
+        multiPlanarImage(VK_FORMAT_G8_B8R8_2PLANE_420_UNORM),
+        [](Stream& s, const Limits&, bool reply) {
+            ViewSpec view;
+            view.format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+            view.conversion = conversionId;
+            encodeCreateImageView(s, deviceId, imageId, view, validId, reply);
+        }, true));
+
     // A view of 2D array type of a three-dimensional image counts the depth at its
     // first mip level as layers: the image has two slices at the second level.
     const auto of3d = [](const char* name, const char* rule, ViewSpec valid, ViewSpec invalid, std::uint32_t mips = 1) {
@@ -1795,7 +1896,7 @@ std::vector<Check> imageViewChecks()
         layers(0, 1, 3, 1), layers(0, 1, 4, 1)));
     checks.push_back(of3d("image-view-of-more-layers-than-the-image-has-slices", "VUID-VkImageViewCreateInfo-subresourceRange-02725",
         layers(0, 1, 0, 4), layers(0, 1, 0, 5)));
-    checks.push_back(of3d("image-view-of-no-slices", "VUID-VkImageViewCreateInfo-subresourceRange-02725",
+    checks.push_back(of3d("image-view-of-no-slices", "VUID-VkImageSubresourceRange-layerCount-01721",
         layers(0, 1, 0, VK_REMAINING_ARRAY_LAYERS), layers(0, 1, 0, 0)));
     checks.push_back(of3d("image-view-of-slices-whose-end-wraps", "VUID-VkImageViewCreateInfo-subresourceRange-02725",
         layers(0, 1, 3, 1), layers(0, 1, 3, 0xfffffffeU)));
@@ -1803,6 +1904,59 @@ std::vector<Check> imageViewChecks()
         "VUID-VkImageViewCreateInfo-image-02724", layers(1, 1, 1, 1), layers(1, 1, 2, 1), 2));
     checks.push_back(of3d("image-view-of-more-layers-than-the-slices-of-the-second-mip-level",
         "VUID-VkImageViewCreateInfo-subresourceRange-02725", layers(1, 1, 0, 2), layers(1, 1, 0, 3), 2));
+
+    // A 3D image made for views of 2D type alone has slices a view of 2D type names one of, of the
+    // depth at the level the view starts at; a view of 2D array type of it is not valid.
+    const auto sliceView = [](std::uint32_t baseMip, std::uint32_t levels, std::uint32_t slice, std::uint32_t count) {
+        ViewSpec view;
+        view.type = VK_IMAGE_VIEW_TYPE_2D;
+        view.baseMip = baseMip; view.levels = levels;
+        view.baseLayer = slice; view.layers = count;
+        return view;
+    };
+    const auto of2dView = [](const char* name, const char* rule, ViewSpec valid, ViewSpec invalid,
+                              std::uint32_t mips = 1) {
+        return viewCheck(name, rule, valid, invalid, viewCompatibleImage(mips), view2dOf3dDevice());
+    };
+    constexpr const char* sliceRule =
+        "VkImageViewCreateInfo baseArrayLayer of a 2D view of a 3D image names a slice of the image";
+    checks.push_back(of2dView("2d-view-of-a-3d-image-from-a-slice-past-the-last", sliceRule,
+        sliceView(0, 1, 3, 1), sliceView(0, 1, 4, 1)));
+    checks.push_back(of2dView("2d-view-of-a-3d-image-from-a-slice-past-the-last-of-the-second-mip-level", sliceRule,
+        sliceView(1, 1, 1, 1), sliceView(1, 1, 2, 1), 2));
+    checks.push_back(of2dView("2d-view-of-a-3d-image-of-no-slices", "VUID-VkImageSubresourceRange-layerCount-01721",
+        sliceView(0, 1, 0, 1), sliceView(0, 1, 0, 0)));
+    checks.push_back(of2dView("2d-view-of-a-3d-image-of-two-slices", "VUID-VkImageViewCreateInfo-imageViewType-04973",
+        sliceView(0, 1, 0, 1), sliceView(0, 1, 0, 2)));
+    checks.push_back(of2dView("2d-view-of-a-3d-image-of-more-slices-than-it-has", "VUID-VkImageViewCreateInfo-imageViewType-04973",
+        sliceView(0, 1, 0, 1), sliceView(0, 1, 0, 5)));
+    checks.push_back(of2dView("2d-array-view-of-a-3d-image-made-for-2d-views-alone", "VUID-VkImageViewCreateInfo-image-06723",
+        sliceView(0, 1, 0, 1), layers(0, 1, 0, 1)));
+    checks.push_back(of2dView("2d-view-of-a-3d-image-of-two-mip-levels", "VUID-VkImageViewCreateInfo-image-04970",
+        sliceView(0, 1, 0, 1), sliceView(0, 2, 0, 1), 2));
+    checks.push_back(of2dView("2d-view-of-the-remaining-mip-levels-of-a-3d-image", "VUID-VkImageViewCreateInfo-image-04970",
+        sliceView(1, VK_REMAINING_MIP_LEVELS, 0, 1), sliceView(0, VK_REMAINING_MIP_LEVELS, 0, 1), 2));
+    // The levels of a view of 2D array type of an image made for it are counted the same way.
+    checks.push_back(of3d("2d-array-view-of-a-3d-image-of-two-mip-levels", "VUID-VkImageViewCreateInfo-image-04970",
+        layers(0, 1, 0, 1), layers(0, 2, 0, 1), 2));
+    // A view of the last slice of the first and of the second level is served, and so is one of the
+    // slices that remain from the last slice of the first.
+    checks.push_back(controls("2d-view-of-the-last-slice-of-a-3d-image-is-served", view2dOf3dDevice(),
+        [](Session& session, const Limits& limits) { imageWithView(viewCompatibleImage(2))(session, limits); },
+        [sliceView](Stream& s, const Limits&, bool reply) {
+            encodeCreateImageView(s, deviceId, imageId, sliceView(0, 1, 3, 1), validId, reply);
+        }, true));
+    checks.push_back(controls("2d-view-of-the-last-slice-of-the-second-mip-level-is-served", view2dOf3dDevice(),
+        [](Session& session, const Limits& limits) { imageWithView(viewCompatibleImage(2))(session, limits); },
+        [sliceView](Stream& s, const Limits&, bool reply) {
+            encodeCreateImageView(s, deviceId, imageId, sliceView(1, 1, 1, 1), validId, reply);
+        }, true));
+    checks.push_back(controls("2d-view-of-the-last-slice-through-the-remaining-count-is-served", view2dOf3dDevice(),
+        [](Session& session, const Limits& limits) { imageWithView(viewCompatibleImage(1))(session, limits); },
+        [sliceView](Stream& s, const Limits&, bool reply) {
+            encodeCreateImageView(s, deviceId, imageId, sliceView(0, VK_REMAINING_MIP_LEVELS, 3, VK_REMAINING_ARRAY_LAYERS),
+                validId, reply);
+        }, true));
 
     // A sliced view names slices of the depth at the level it starts at.
     const auto sliceOf = [](std::uint32_t baseMip, std::uint32_t offset, std::uint32_t count) {
@@ -2123,11 +2277,13 @@ std::vector<Check> beginInfoChecks()
         });
 
     // The inheritance info is read by a secondary command buffer that continues
-    // a render pass without naming one, and by no other: what it holds is served.
+    // a render pass without naming one, and by no other: what it holds is served,
+    // counts over the limits and a structure that the chain names twice alike.
     const auto tooMany = [=](const Limits& l) {
         BeginSpec spec = continuing(over(l.maxColorAttachments));
         spec.attachmentLocations = unusedOf(over(l.maxColorAttachments));
         spec.inputIndices = unusedOf(over(l.maxColorAttachments));
+        spec.repeatLast = true;
         return spec;
     };
     // (The render pass continue bit of a primary command buffer is ignored too.)
@@ -2515,6 +2671,256 @@ std::vector<Check> renderPassBeginChecks()
     return checks;
 }
 
+// ---------------------------------------------------------------- what the decoder refuses
+
+// The command with the array that `array` names sent empty, which the command says has elements.
+Call emptied(const char* array, Call call)
+{
+    return [array, call = std::move(call)](Stream& s, const Limits& limits, bool reply) {
+        EmptiedArray::name = array;
+        EmptiedArray::reached = false;
+        call(s, limits, reply);
+        const bool reached = EmptiedArray::reached;
+        EmptiedArray::name = nullptr;
+        require(reached, "the command has no array of that name that it sends");
+    };
+}
+
+// The generated decoder reads each counted array with its count and fails the stream when they
+// disagree, so the layer does not check an array that a count says is there. The row shows it: the
+// valid call is served, and the same call with the one array empty ends the context in the decoder.
+Check decoderCheck(const char* name, const char* command, const char* rule, const char* array,
+    const DeviceExtras& device, Fixture fixture, Call call)
+{
+    Check check {name, command, rule, device, std::move(fixture), call, emptied(array, call), false};
+    check.endsInDecoder = true;
+    return check;
+}
+
+// The same for the pointer to an info structure, which the decoder fails when it is null.
+Check decoderNullCheck(const char* name, const char* command, const char* rule, const DeviceExtras& device,
+    Fixture fixture, Call valid, Call invalid)
+{
+    Check check {name, command, rule, device, std::move(fixture), std::move(valid), std::move(invalid), false};
+    check.endsInDecoder = true;
+    return check;
+}
+
+std::vector<Check> decoderChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras plain = plainDevice();
+
+    // Pipeline layout: its set layouts and push constant ranges.
+    const Call layoutOf = [](Stream& s, const Limits&, bool reply) {
+        encodePipelineLayout(s, deviceId, {{setLayoutId}, {{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}}}, validId, reply);
+    };
+    checks.push_back(decoderCheck("decoder-ends-a-pipeline-layout-with-no-set-layouts-array", "vkCreatePipelineLayout",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-parameter", "VkPipelineLayoutCreateInfo.pSetLayouts",
+        plain, pipelineLayout(), layoutOf));
+    checks.push_back(decoderCheck("decoder-ends-a-pipeline-layout-with-no-push-constant-ranges-array",
+        "vkCreatePipelineLayout", "VUID-VkPipelineLayoutCreateInfo-pPushConstantRanges-parameter",
+        "VkPipelineLayoutCreateInfo.pPushConstantRanges", plain, pipelineLayout(), layoutOf));
+
+    // Descriptor set layout: its bindings, and the binding flags and the mutable lists of its chain.
+    constexpr const char* setLayoutCommand = "vkCreateDescriptorSetLayout";
+    const auto setLayoutOf = [](DescriptorSetLayoutSpec spec) -> Call {
+        return [spec](Stream& s, const Limits&, bool reply) {
+            encodeCreateDescriptorSetLayout(s, deviceId, spec, validId, reply);
+        };
+    };
+    checks.push_back(decoderNullCheck("decoder-ends-a-descriptor-set-layout-with-no-create-info", setLayoutCommand,
+        "VUID-vkCreateDescriptorSetLayout-pCreateInfo-parameter", plain, nullptr,
+        setLayoutOf(bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)),
+        [](Stream& s, const Limits&, bool) {
+            s.command(createDescriptorSetLayout);
+            s.u64(deviceId);
+            s.ptr(false);                       // pCreateInfo
+            s.ptr(false);                       // pAllocator
+            s.ptr(true); s.u64(invalidId);
+        }));
+    checks.push_back(decoderCheck("decoder-ends-a-descriptor-set-layout-with-no-bindings-array", setLayoutCommand,
+        "VUID-VkDescriptorSetLayoutCreateInfo-pBindings-parameter", "VkDescriptorSetLayoutCreateInfo.pBindings",
+        plain, nullptr, setLayoutOf(bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER))));
+    DescriptorSetLayoutSpec flagged = bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+    flagged.bindingFlags = 1;
+    checks.push_back(decoderCheck("decoder-ends-a-descriptor-set-layout-with-no-binding-flags-array", setLayoutCommand,
+        "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-parameter",
+        "VkDescriptorSetLayoutBindingFlagsCreateInfo.pBindingFlags", plain, nullptr, setLayoutOf(flagged)));
+    DescriptorSetLayoutSpec mutableList = bindingOf(VK_DESCRIPTOR_TYPE_MUTABLE_EXT);
+    mutableList.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    checks.push_back(decoderCheck("decoder-ends-a-mutable-descriptor-list-with-no-types-array", setLayoutCommand,
+        "VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04598", "VkMutableDescriptorTypeListEXT.pDescriptorTypes",
+        mutableDescriptorDevice(), nullptr, setLayoutOf(mutableList)));
+
+    // Descriptor sets: the layouts of the allocation, and the counts of descriptors of a variable binding.
+    const Fixture pool = [](Session& session, const Limits&) {
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), setLayoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8);
+        });
+    };
+    const auto allocation = [](std::optional<std::uint32_t> variableCounts) -> Call {
+        return [variableCounts](Stream& s, const Limits&, bool reply) {
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId}, variableCounts}, validSetId, reply);
+        };
+    };
+    checks.push_back(decoderCheck("decoder-ends-a-descriptor-set-allocation-with-no-set-layouts-array",
+        "vkAllocateDescriptorSets", "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-parameter",
+        "VkDescriptorSetAllocateInfo.pSetLayouts", plain, pool, allocation(std::nullopt)));
+    checks.push_back(decoderCheck("decoder-ends-a-descriptor-set-allocation-with-no-descriptor-counts-array",
+        "vkAllocateDescriptorSets",
+        "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-pDescriptorCounts-parameter",
+        "VkDescriptorSetVariableDescriptorCountAllocateInfo.pDescriptorCounts", plain, pool, allocation(1)));
+
+    // Graphics pipeline: the vertex input state, its divisors, and the specialization of a stage.
+    const auto pipelineOf = [](GraphicsSpec spec) -> Call {
+        return [spec](Stream& s, const Limits&, bool reply) {
+            encodeCreateGraphicsPipeline(s, deviceId, spec, validId, reply);
+        };
+    };
+    constexpr const char* pipelineCommand = "vkCreateGraphicsPipelines";
+    checks.push_back(decoderCheck("decoder-ends-a-pipeline-with-no-vertex-bindings-array", pipelineCommand,
+        "VUID-VkPipelineVertexInputStateCreateInfo-pVertexBindingDescriptions-parameter",
+        "VkPipelineVertexInputStateCreateInfo.pVertexBindingDescriptions", plain, pipelineLayout(),
+        pipelineOf(vertexPipeline())));
+    checks.push_back(decoderCheck("decoder-ends-a-pipeline-with-no-vertex-attributes-array", pipelineCommand,
+        "VUID-VkPipelineVertexInputStateCreateInfo-pVertexAttributeDescriptions-parameter",
+        "VkPipelineVertexInputStateCreateInfo.pVertexAttributeDescriptions", plain, pipelineLayout(),
+        pipelineOf(vertexPipeline())));
+    GraphicsSpec divided = vertexPipeline();
+    divided.bindings = {{0, 16, VK_VERTEX_INPUT_RATE_INSTANCE}};
+    divided.divisors = {{0, 1}};
+    checks.push_back(decoderCheck("decoder-ends-a-pipeline-with-no-vertex-divisors-array", pipelineCommand,
+        "VUID-VkPipelineVertexInputDivisorStateCreateInfo-pVertexBindingDivisors-parameter",
+        "VkPipelineVertexInputDivisorStateCreateInfo.pVertexBindingDivisors", divisorDevice(), pipelineLayout(),
+        pipelineOf(divided)));
+    GraphicsSpec specialized = basePipeline();
+    specialized.specialization = SpecializationSpec {{{0, 4}}, 16};
+    checks.push_back(decoderCheck("decoder-ends-a-specialization-with-no-map-entries-array", pipelineCommand,
+        "VUID-VkSpecializationInfo-pMapEntries-parameter", "VkSpecializationInfo.pMapEntries", plain,
+        pipelineLayout(), pipelineOf(specialized)));
+    checks.push_back(decoderCheck("decoder-ends-a-specialization-with-no-data-array", pipelineCommand,
+        "VUID-VkSpecializationInfo-pData-parameter", "VkSpecializationInfo.pData", plain, pipelineLayout(),
+        pipelineOf(specialized)));
+
+    // Render pass, in both versions: its attachments, subpasses and dependencies, what a subpass names, and
+    // what the chain of the first version carries.
+    for (const bool v2 : {false, true}) {
+        const char* command = v2 ? "vkCreateRenderPass2" : "vkCreateRenderPass";
+        const std::string version = v2 ? "render-pass-2" : "render-pass";
+        const std::string info = v2 ? "VkRenderPassCreateInfo2" : "VkRenderPassCreateInfo";
+        const std::string subpass = v2 ? "VkSubpassDescription2" : "VkSubpassDescription";
+        // Three attachments: one the subpass renders to, one it reads and one it preserves.
+        RenderPassSpec spec = passOf(3, subpassOf({1}, {0}, {}, std::nullopt, {2}));
+        spec.dependencies = {{VK_SUBPASS_EXTERNAL, 0, 0}};
+        spec.correlationMasks = 1;
+        if (!v2) {
+            spec.multiview = std::make_pair(1U, 1U);
+            spec.aspect = std::make_pair(0U, 0U);
+        }
+        const Call call = [spec, v2](Stream& s, const Limits&, bool reply) {
+            encodeCreateRenderPass(s, deviceId, spec, v2, validId, reply);
+        };
+        struct Array {
+            const char* what;
+            std::string field;
+        };
+        std::vector<Array> arrays = {
+            {"attachments", info + ".pAttachments"}, {"subpasses", info + ".pSubpasses"},
+            {"dependencies", info + ".pDependencies"},
+            {"input-attachments", subpass + ".pInputAttachments"},
+            {"colour-attachments", subpass + ".pColorAttachments"},
+            {"preserve-attachments", subpass + ".pPreserveAttachments"}};
+        if (v2) {
+            arrays.push_back({"correlated-view-masks", info + ".pCorrelatedViewMasks"});
+        } else {
+            arrays.push_back({"view-masks", "VkRenderPassMultiviewCreateInfo.pViewMasks"});
+            arrays.push_back({"view-offsets", "VkRenderPassMultiviewCreateInfo.pViewOffsets"});
+            arrays.push_back({"correlation-masks", "VkRenderPassMultiviewCreateInfo.pCorrelationMasks"});
+            arrays.push_back({"aspect-references", "VkRenderPassInputAttachmentAspectCreateInfo.pAspectReferences"});
+        }
+        for (const Array& array : arrays) {
+            const std::string field = array.field.substr(array.field.find('.') + 1);
+            const std::string type = array.field.substr(0, array.field.find('.'));
+            checks.push_back(decoderCheck(keep("decoder-ends-a-" + version + "-with-no-" + array.what + "-array"),
+                command, keep("VUID-" + type + "-" + field + "-parameter"), keep(array.field), plain, nullptr, call));
+        }
+    }
+
+    // Recording commands: the vertex input, the clear, the begin of a render pass with sample locations, and
+    // the commands that take a structure by pointer.
+    checks.push_back(decoderCheck("decoder-ends-a-set-vertex-input-with-no-bindings-array", "vkCmdSetVertexInputEXT",
+        "VUID-vkCmdSetVertexInputEXT-pVertexBindingDescriptions-parameter",
+        "vkCmdSetVertexInputEXT.pVertexBindingDescriptions", vertexInputDevice(), recording(),
+        [](Stream& s, const Limits&, bool) { encodeSetVertexInput(s, commandBufferId, {{{0, 16}}, {{0, 0, 0}}}); }));
+    checks.push_back(decoderCheck("decoder-ends-a-set-vertex-input-with-no-attributes-array", "vkCmdSetVertexInputEXT",
+        "VUID-vkCmdSetVertexInputEXT-pVertexAttributeDescriptions-parameter",
+        "vkCmdSetVertexInputEXT.pVertexAttributeDescriptions", vertexInputDevice(), recording(),
+        [](Stream& s, const Limits&, bool) { encodeSetVertexInput(s, commandBufferId, {{{0, 16}}, {{0, 0, 0}}}); }));
+
+    const DeviceExtras rendering = renderingDevice();
+    const Fixture target = all({imageWithView(), recording()});
+    const Fixture begun = [target](Session& session, const Limits& limits) {
+        target(session, limits);
+        send(session, [](Stream& s) { encodeBeginRendering(s, commandBufferId, {1, 1, viewId}); });
+    };
+    const Call clear = [](Stream& s, const Limits&, bool) {
+        encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, 0}}, {{0, 1}});
+    };
+    checks.push_back(decoderCheck("decoder-ends-a-clear-with-no-attachments-array", "vkCmdClearAttachments",
+        "VUID-vkCmdClearAttachments-pAttachments-parameter", "vkCmdClearAttachments.pAttachments", rendering,
+        begun, clear));
+    checks.push_back(decoderCheck("decoder-ends-a-clear-with-no-rects-array", "vkCmdClearAttachments",
+        "VUID-vkCmdClearAttachments-pRects-parameter", "vkCmdClearAttachments.pRects", rendering, begun, clear));
+
+    checks.push_back(decoderCheck("decoder-ends-a-begin-render-pass-with-no-initial-sample-locations-array",
+        "vkCmdBeginRenderPass",
+        "VUID-VkRenderPassSampleLocationsBeginInfoEXT-pAttachmentInitialSampleLocations-parameter",
+        "VkRenderPassSampleLocationsBeginInfoEXT.pAttachmentInitialSampleLocations", sampleLocationsDevice(),
+        all({renderPassTarget(), recording()}),
+        [](Stream& s, const Limits&, bool) {
+            SampleLocationsSpec locations;
+            locations.attachment = 0;
+            encodeBeginRenderPass(s, commandBufferId, false, renderPassId, framebufferId, locations);
+        }));
+
+    // A command that takes an info structure by pointer is failed by the decoder when the pointer is null.
+    const auto withoutInfo = [](Cmd command) -> Call {
+        return [command](Stream& s, const Limits&, bool) {
+            s.command(command);
+            s.u64(commandBufferId);
+            s.ptr(false);
+        };
+    };
+    checks.push_back(decoderNullCheck("decoder-ends-a-begin-rendering-with-no-rendering-info", "vkCmdBeginRendering",
+        "VUID-vkCmdBeginRendering-pRenderingInfo-parameter", rendering, target,
+        [](Stream& s, const Limits&, bool) { encodeBeginRendering(s, commandBufferId, {1, 1, viewId}); },
+        withoutInfo(cmdBeginRendering)));
+    const DeviceExtras localRead = localReadDevice();
+    checks.push_back(decoderNullCheck("decoder-ends-a-set-attachment-locations-with-no-location-info",
+        "vkCmdSetRenderingAttachmentLocations", "VUID-vkCmdSetRenderingAttachmentLocations-pLocationInfo-parameter",
+        localRead, begun,
+        [](Stream& s, const Limits&, bool) { encodeSetAttachmentLocations(s, commandBufferId, {0}); },
+        withoutInfo(cmdSetRenderingAttachmentLocations)));
+    checks.push_back(decoderNullCheck("decoder-ends-a-set-input-attachment-indices-with-no-index-info",
+        "vkCmdSetRenderingInputAttachmentIndices",
+        "VUID-vkCmdSetRenderingInputAttachmentIndices-pInputAttachmentIndexInfo-parameter", localRead, begun,
+        [](Stream& s, const Limits&, bool) {
+            encodeSetInputAttachmentIndices(s, commandBufferId, {VK_ATTACHMENT_UNUSED}, std::nullopt, std::nullopt);
+        },
+        withoutInfo(cmdSetRenderingInputAttachmentIndices)));
+    checks.push_back(decoderNullCheck("decoder-ends-a-push-constants-2-with-no-push-constants-info", "vkCmdPushConstants2",
+        "VUID-vkCmdPushConstants2-pPushConstantsInfo-parameter", pushConstants2Device(),
+        all({pipelineLayout(), recording()}),
+        [](Stream& s, const Limits&, bool) {
+            encodePushConstants(s, commandBufferId, true, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 0, 4);
+        },
+        withoutInfo(cmdPushConstants2)));
+    return checks;
+}
+
 std::vector<Check> colorWriteChecks()
 {
     std::vector<Check> checks;
@@ -2581,6 +2987,7 @@ const std::vector<Row>& rows()
         add(vertexInputChecks());
         add(renderingChecks());
         add(renderPassBeginChecks());
+        add(decoderChecks());
         add(colorWriteChecks());
         add(framebufferChecks());
         add(descriptorSetBindChecks());

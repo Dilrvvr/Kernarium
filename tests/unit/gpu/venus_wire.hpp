@@ -71,6 +71,7 @@ enum Cmd : std::uint32_t {
     cmdEndRenderPass = 135, bindBufferMemory2 = 138, bindImageMemory2 = 139,
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
     enumerateInstanceVersion = 137, getPhysicalDeviceFeatures2 = 147, getDeviceQueue2 = 155,
+    createSamplerYcbcrConversion = 156,
     getDescriptorSetLayoutSupport = 164, createRenderPass2 = 167,
     cmdBeginRenderPass2 = 168, queueSubmit2 = 206,
     cmdBeginRendering = 213, cmdEndRendering = 214, cmdSetViewportWithCount = 218,
@@ -201,6 +202,10 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type, const DeviceExtra
         // rayTracingPipeline on, and capture and replay, mixed use, indirect
         // trace and primitive culling off.
         for (const VkBool32 feature : {1, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT) {
+        // image2DViewOf3D and sampler2DViewOf3D, both on.
+        for (const VkBool32 feature : {1, 1})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
         // globalPriorityQuery to pushDescriptor, in the order the structure has

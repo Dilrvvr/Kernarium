@@ -18,7 +18,7 @@ namespace uml::gpu::testing::venus {
 // The object ids the guest assigns.
 enum Id : std::uint64_t {
     instanceId = 1, physDevId = 2, deviceId = 3,
-    imageId = 10, memoryId = 11, viewId = 12,
+    imageId = 10, memoryId = 11, viewId = 12, conversionId = 13,
     bufferId = 20, bufferMemoryId = 21,
     poolId = 40, commandBufferId = 41, secondaryCommandBufferId = 42,
     otherSecondaryCommandBufferId = 43,
