@@ -1347,15 +1347,17 @@ const std::vector<Plan>& plans() {
                 {{0, 1}, {1, 1}, {31, 1}, {farIndex, 1}, {topIndex, 1}, {0, 1}}});
         // The element of a write sums with the index of each of its descriptors
         // in 32 bits: the calls from the top of the element numbers carry the
-        // sum past it. The element such a sum wraps to is not visible to a
-        // guest, and gpu-kosmickrisp-descriptor-writes reads it back.
+        // sum past it, to element zero and the ones after it. A push descriptor
+        // set cannot be read back through Venus, so this row sends the wrap and
+        // the driver must still end the command buffer; that element zero keeps
+        // its buffer is read back by gpu-kosmickrisp-descriptor-writes.
         p.push_back(
             {"push-descriptor-set-write-element", pushDescriptor, encodePushDescriptorLayout,
                 [](Stream& s, const Call& call) {
                     encodePushDescriptorWrite(s, call, PushWrite::element, 0);
                 },
                 {{0, 1}, {0, 128}, {0, 129}, {0, 1 << 16}, {127, 2}, {farIndex, 1}, {topIndex, 2},
-                    {0, 1}}});
+                    {topIndex - 1, 3}, {0, 1}}});
         p.push_back({"push-descriptor-set-write-to-an-empty-set-number", pushDescriptor,
             [](Stream& s) {
                 encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
@@ -1400,10 +1402,28 @@ const std::vector<Plan>& plans() {
                 encodeUpdateWrite(s, call, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Infos::image);
             },
             pastTheArray});
+        // A write of a combined image sampler whose sampler is the null handle,
+        // to a binding that has no immutable sampler to take its place.
+        p.push_back({"push-descriptor-set-write-sampler-handle-null", pushDescriptor,
+            encodePushDescriptorLayout,
+            [](Stream& s, const Call& call) {
+                encodePushWrite(s, call, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Infos::image);
+            },
+            {{0, 1}, {0, 2}, {1, 1}}});
         // A write that has no array of the infos it needs.
         p.push_back({"push-descriptor-set-write-without-image-infos", pushDescriptor, immutablePush,
             [](Stream& s, const Call& call) {
                 encodePushWrite(s, call, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Infos::none);
+            },
+            {{0, 1}, {0, 2}, {1, 1}}});
+        p.push_back({"update-descriptor-sets-write-without-image-infos", {},
+            [](Stream& s) {
+                encodeSampler(s);
+                encodeImmutableSamplerLayout(s, setLayoutId, 0);
+                encodeDescriptorSet(s, setLayoutId, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1);
+            },
+            [](Stream& s, const Call& call) {
+                encodeUpdateWrite(s, call, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Infos::none);
             },
             {{0, 1}, {0, 2}, {1, 1}}});
         p.push_back({"push-descriptor-set-write-without-buffer-infos", pushDescriptor,
