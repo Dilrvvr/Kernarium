@@ -753,6 +753,34 @@ void aCachedCountBelowTheCapRisesInTheProcessAndInTheFile()
     require(next.sessionCalls == 1, "a later query measures nothing");
 }
 
+// A test that waits for the sessions a hit measures ends before they are opened or after they
+// are closed, never in between: settling waits for the measurement, within its bound, and what it
+// measured is in the answer and in the file when it returns.
+void settlingWaitsForTheSessionsAHitMeasures()
+{
+    Host host;
+    host.cache = cachedH264(1);
+    host.sessions = 8;
+    Gate gate;
+    host.onSessions = [&] { gate.wait(); };
+    auto service = makeDiscoveryService(host.hooks());
+    (void)service->query();
+    const auto start = std::chrono::steady_clock::now();
+    require(!settleDiscovery(*service, std::chrono::milliseconds(150)), "a measurement that is still opening sessions is not settled");
+    require(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "and the wait ends at its bound");
+    gate.open();
+    require(settleDiscovery(*service, std::chrono::seconds(20)), "the measurement ended");
+    require(host.sessionCalls == 1 && host.stored.size() == 1 && host.stored[0].codecs[0].capability.concurrentSessions == 8,
+            "and its result is in the file by then");
+    require(sessionsOf(*service) == 8, "and in the answer");
+    require(settleDiscovery(*service, std::chrono::milliseconds(0)), "a settled service stays settled");
+    host.join();
+
+    Host idle;
+    auto unused = makeDiscoveryService(idle.hooks());
+    require(settleDiscovery(*unused, std::chrono::milliseconds(0)), "a service that never started has nothing to wait for");
+}
+
 void aCountAtTheCapIsNotMeasured()
 {
     Host host;
@@ -888,6 +916,7 @@ int main(int argc, char** argv)
         {"aDiscoveryThatNeverGetsAThreadIsTriedABoundedNumberOfTimes", aDiscoveryThatNeverGetsAThreadIsTriedABoundedNumberOfTimes},
         {"aCacheHitOpensNoSessionBeforeTheFirstAnswer", aCacheHitOpensNoSessionBeforeTheFirstAnswer},
         {"aCachedCountBelowTheCapRisesInTheProcessAndInTheFile", aCachedCountBelowTheCapRisesInTheProcessAndInTheFile},
+        {"settlingWaitsForTheSessionsAHitMeasures", settlingWaitsForTheSessionsAHitMeasures},
         {"aCountAtTheCapIsNotMeasured", aCountAtTheCapIsNotMeasured},
         {"aLowerMeasurementChangesNothing", aLowerMeasurementChangesNothing},
         {"aFailedEncoderListIsNoAnswer", aFailedEncoderListIsNoAnswer},
