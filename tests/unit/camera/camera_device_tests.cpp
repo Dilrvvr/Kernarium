@@ -150,6 +150,9 @@ struct RigOptions {
     std::function<std::uint32_t(const uml::platform::CameraInfo&)> sensorOrientation;
     /* The synthetic front camera is mounted at 90 and states 270 with a half turn (SyntheticCameraOptions). */
     bool frontPresentedAt90 {};
+    /* Changes what the host lists of its cameras before the device describes them, where a test is to state a camera the
+     * synthetic profiles have none of. */
+    std::function<void(std::vector<uml::platform::CameraInfo>&)> alterCameras;
 };
 
 class Recorder final : public CameraSessionDelegate {
@@ -218,10 +221,12 @@ public:
     }
 
     std::optional<uml::platform::CameraStillSize> rawStillSize;
+    std::function<void(std::vector<CameraInfo>&)> alterCameras;
     std::vector<CameraInfo> cameras() const override
     {
         auto infos = host->cameras();
         if (rawStillSize && !infos.empty()) infos[0].rawStillSize = *rawStillSize;
+        if (alterCameras) alterCameras(infos);
         return infos;
     }
     std::vector<std::vector<std::size_t>> concurrentSets() const override { return host->concurrentSets(); }
@@ -370,6 +375,7 @@ struct Rig final {
         watched->workingBytes = rigOptions.workingBytes;
         watched->turnedWorkingBytes = rigOptions.turnedWorkingBytes;
         watched->rawStillSize = rigOptions.rawStillSize;
+        watched->alterCameras = rigOptions.alterCameras;
         device = std::make_unique<VirtioCameraDevice>(watched, std::move(options));
         device->setGuestMapper([this](std::uint64_t offset, std::size_t size) {
             if (offset > memory.size() || size > memory.size() - offset) return std::span<std::uint8_t> {};
@@ -4507,6 +4513,58 @@ RawAndJpeg askForRawAndJpeg(Rig& rig)
     return {raw, jpeg};
 }
 
+/* The zoom the guest is told of a camera whose array was fitted is the zoom its array honours, in the camera's description and in
+ * the V4L2 zoom controls it sets the zoom with (the guest's V4L2 limits are the controls' own): the iPhone's front camera states
+ * 94.5 on a 4032x3024 sensor of which the device states the 2016x1512 of its photos, and the guest zooms it to 47.25. */
+void testTheZoomOfAFittedCameraIsToldInItsDescriptionAndItsControls()
+{
+    constexpr std::int64_t q16One = 65536;
+    RigOptions options;
+    options.alterCameras = [](std::vector<uml::platform::CameraInfo>& infos) {
+        infos[1].pixelArrayWidth = 4032;
+        infos[1].pixelArrayHeight = 3024;
+        infos[1].zoomMaximum = 94.5f;
+    };
+    Rig rig(options);
+    require(rig.device->cameras().size() == 2 && rig.device->cameras()[1].info.position == uml::platform::CameraPosition::front,
+            "the front camera is camera 1");
+    const auto query = rig.send(virtio_video_camera_query {{VIRTIO_VIDEO_CMD_CAMERA_QUERY, 0}, 0, {}}, 4096);
+    const auto header = load<virtio_video_camera_query_resp>(query.response);
+    require(header.num_descs == 2, "both cameras are listed");
+    const auto front = load<virtio_video_camera_desc>(query.response, sizeof(header) + sizeof(virtio_video_camera_desc));
+    require(front.pixel_array_width == 2016 && front.pixel_array_height == 1512, "the front camera is told the array of its photos");
+    require(front.zoom_min_q16 == q16One && front.zoom_max_q16 == 47 * q16One + q16One / 4, "and a zoom of 1 to 47.25, not the platform's 94.5");
+
+    std::vector<virtio_video_v4l2_control_desc> records;
+    std::uint32_t start = 0;
+    for (int guard = 0; guard < 100; ++guard) {
+        const auto answer = rig.send(virtio_video_camera_query_controls {{VIRTIO_VIDEO_CMD_CAMERA_QUERY_CONTROLS, 0}, 1, start}, 8192);
+        const auto page = load<virtio_video_query_v4l2_controls_resp>(answer.response);
+        for (std::uint32_t index = 0; index < page.num_descs; ++index)
+            records.push_back(load<virtio_video_v4l2_control_desc>(answer.response, sizeof(page) + index * sizeof(virtio_video_v4l2_control_desc)));
+        if (page.next_index == 0) break;
+        start = page.next_index;
+    }
+    const auto record = [&](std::uint32_t id) {
+        const auto found = std::find_if(records.begin(), records.end(), [&](const auto& control) { return control.id == id; });
+        require(found != records.end(), "the front camera publishes the zoom controls");
+        return *found;
+    };
+    require(std::int64_t(record(VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16).maximum) == 47 * q16One + q16One / 4 &&
+                std::int64_t(record(UML_V4L2_CID_ZOOM_ABSOLUTE).maximum) == 4725,
+            "and its zoom controls end at 47.25");
+
+    // The guest cannot set what the camera does not take, and what it sets reaches the platform as it is.
+    rig.create(1, 1, videoKind);
+    rig.setVideo(1, 640, 480);
+    rig.attach(1, 1, nv12Size(640, 480));
+    rig.queue(1, 1);
+    require(rig.set(1, {{VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 94 * q16One + q16One / 2, {}}}) == VIRTIO_VIDEO_RESP_ERR_INVALID_PARAMETER,
+            "the platform's 94.5 is refused");
+    rig.setOk(1, {{VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 47 * q16One + q16One / 4, {}}});
+    require(rig.camera->appliedSettings(1).zoomRatio == 47.25f, "47.25 reaches the platform");
+}
+
 /* Which captures `onStillFailure` is told of: each one the guest asked for that did not end in a picture, once. A whole
  * capture that waited for the host's budget until its time ran out is one, as the capture the platform held is; one that an
  * interruption of its camera ended is not, whether its time ran out or the platform ended it; a group the guest did not
@@ -4757,6 +4815,7 @@ int main()
     testLiveNeverReportsBlockedUse();
     testInterruption();
     testACaptureThatOnlyStartsGivesNoStandInPicture();
+    testTheZoomOfAFittedCameraIsToldInItsDescriptionAndItsControls();
     testATorchTheSystemRefusesIsNotWaitedFor();
     testASensitivityOutsideTheCamerasRangeIsStatedWithinIt();
     testAStillTakenWithTheTorchLitIsFired();

@@ -1593,6 +1593,111 @@ void testAnArrayThatWasNotFittedKeepsThePlatformsZoom()
             "a ceiling under the range's own minimum leaves the minimum");
 }
 
+// A camera that lists no capture formats, of a sensor of the size given, that offers the photo and video sizes given and whose
+// platform zoom is far beyond any array's (200).
+CameraInfo cameraOfASensor(CameraPosition position, std::uint32_t width, std::uint32_t height, std::vector<CameraStillSize> stills,
+                           std::vector<CameraVideoFormat> video, float zoomMaximum = 200.0f)
+{
+    CameraInfo info;
+    info.identifier = "sensor";
+    info.position = position;
+    info.lens = CameraLensKind::wide;
+    info.pixelArrayWidth = width;
+    info.pixelArrayHeight = height;
+    info.zoomMaximum = zoomMaximum;
+    info.stillSizes = std::move(stills);
+    info.videoFormats = std::move(video);
+    return info;
+}
+
+CameraDescription describedAlone(const CameraInfo& info, CameraTier tier, const CalibrationStore& store = CalibrationStore())
+{
+    ArrangementOptions options;
+    options.tier = tier;
+    const auto cameras = arrangeCameras(std::vector<CameraInfo> {info}, {}, "sensor", store, options);
+    require(cameras.size() == 1, "the camera is described");
+    return cameras[0];
+}
+
+// The cap engages where the platform's zoom is beyond what the array honours, which no synthetic camera's is: a front camera
+// of a 48 MP sensor takes the array of its largest photo or its largest video, whichever the tier lets be larger, and its zoom
+// ends at the shorter side of that array over 32, in the tier that makes the array larger as in the one that makes it smaller.
+// A portrait array is cropped by its shorter side, which is its width. Neither the platform's zoom nor the sensor's array states
+// any of it.
+void testAFittedArrayIsCappedInEveryTierAndShape()
+{
+    constexpr std::uint32_t one = 65536;
+    const auto front = cameraOfASensor(CameraPosition::front, 8064, 6048, {{8064, 6048}, {2016, 1512}, {1008, 756}},
+                                       {{640, 480, 1, 30, false}, {1920, 1080, 1, 60, false}, {3840, 2160, 1, 30, false}});
+    struct Row {
+        CameraTier tier;
+        std::uint32_t width, height;
+        float zoom;
+    };
+    for (const auto& row : {Row {CameraTier::small, 2016, 1512, 47.25f}, Row {CameraTier::large, 3840, 2880, 90.0f}}) {
+        const auto camera = describedAlone(front, row.tier);
+        const std::string which = row.tier == CameraTier::small ? "small tier: " : "large tier: ";
+        require(camera.wire.pixel_array_width == row.width && camera.wire.pixel_array_height == row.height, which + "the array is fitted");
+        require(camera.wire.zoom_max_q16 == std::uint32_t(row.zoom * float(one)) && camera.info.zoomMaximum == row.zoom,
+                which + "the zoom ends at the shorter side of the array over 32, and not at the platform's 200");
+        require(sweepOf(camera).total() == 0, which + "and the sweep holds: " + sweepOf(camera).steps);
+        require(zoom::digital_zoom_sweep({0, 0, std::int32_t(row.width), std::int32_t(row.height)}, 200.0f).total() > 0,
+                which + "the platform's 200 would fail it");
+    }
+
+    // A portrait array: the same photos and video turned, from a sensor that is taller than it is wide.
+    const auto portrait = cameraOfASensor(CameraPosition::back, 3024, 4032, {{1512, 2016}, {756, 1008}}, {{640, 480, 1, 30, false}}, 94.5f);
+    for (const auto tier : {CameraTier::small, CameraTier::large}) {
+        const auto camera = describedAlone(portrait, tier);
+        require(camera.wire.pixel_array_width == 1512 && camera.wire.pixel_array_height == 2016, "the portrait array is fitted");
+        require(camera.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+                "a portrait array zooms as far as its width, the shorter side, honours: 47.25, and not its height's 63");
+        require(sweepOf(camera).total() == 0 && zoom::digital_zoom_sweep({0, 0, 1512, 2016}, 94.5f).total() > 0,
+                "the sweep holds at 47.25 and fails at the platform's 94.5");
+    }
+    // A square one, whose sides are the same.
+    const auto square = describedAlone(cameraOfASensor(CameraPosition::back, 4032, 4032, {{1512, 1512}}, {{640, 480, 1, 30, false}}),
+                                       CameraTier::small);
+    require(square.wire.pixel_array_width == 1512 && square.wire.pixel_array_height == 1512 &&
+                square.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "a square array's shorter side is either");
+
+    // A camera that lists its formats, in the large tier: the formats of the phone's front camera.
+    const auto infos = frontCamerasWithTheFormatsZoom(uml::testing::phoneFrontFormats(), 94.5f);
+    ArrangementOptions options;
+    options.tier = CameraTier::large;
+    const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "phone", CalibrationStore(), options);
+    const auto& anchored = ofPlatformCamera(cameras, 1);
+    require(anchored.anchor && anchored.wire.pixel_array_width == 2016 && anchored.wire.pixel_array_height == 1512 &&
+                anchored.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "an anchored front camera of the large tier is fitted and capped as well");
+    require(sweepOf(anchored).total() == 0, "and the sweep holds: " + sweepOf(anchored).steps);
+}
+
+// A camera whose RAW is advertised keeps the sensor's array (the Bayer still's own size states it), and so the platform's
+// zoom, even where the zoom is beyond what the array of its photos would honour: the same camera without RAW is fitted and
+// capped.
+void testACalibratedRawCameraKeepsItsZoom()
+{
+    constexpr std::uint32_t one = 65536;
+    auto back = cameraOfASensor(CameraPosition::back, 8064, 6048, {{8064, 6048}, {4032, 3024}, {2016, 1512}}, {{640, 480, 1, 30, false}},
+                                128.875f);
+    back.rawStills = true;
+    back.rawStillSize = {2016, 1512};
+    CalibrationStore store;
+    const auto uncalibrated = describedAlone(back, CameraTier::small, store);
+    require(!uncalibrated.raw() && uncalibrated.wire.pixel_array_width == 4032 && uncalibrated.wire.pixel_array_height == 3024 &&
+                uncalibrated.wire.zoom_max_q16 == std::uint32_t(94.5f * float(one)),
+            "without RAW the array is fitted to the largest photo of the tier, and the zoom is capped to 94.5");
+    require(store.save("sensor", CalibrationStore::lensKey(back), colorOf(2016, 1512)), "calibrate the camera");
+    const auto calibrated = describedAlone(back, CameraTier::small, store);
+    require(calibrated.raw() && calibrated.wire.pixel_array_width == 8064 && calibrated.wire.pixel_array_height == 6048,
+            "with RAW the sensor's array is left as it is");
+    require(calibrated.wire.zoom_max_q16 == std::uint32_t(128.875f * float(one)) && calibrated.info.zoomMaximum == 128.875f,
+            "and so is the platform's zoom, which is more than the same camera's fitted array honours");
+    require(sweepOf(calibrated).total() == 0, "which the sweep of the sensor's array holds: " + sweepOf(calibrated).steps);
+}
+
 // Every synthetic host: whatever zoom a described camera is stated up to, the sweep of the CTS holds on the array it is
 // stated with, with the tier's caps on the photos and on the array.
 void testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours()
@@ -1729,6 +1834,8 @@ int main()
     testTheZoomOfAFittedArrayIsWhatTheArrayHonours();
     testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape();
     testAnArrayThatWasNotFittedKeepsThePlatformsZoom();
+    testAFittedArrayIsCappedInEveryTierAndShape();
+    testACalibratedRawCameraKeepsItsZoom();
     testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours();
     testASensitivityIsStatedWithinTheRangeTheGuestWasTold();
     return 0;
