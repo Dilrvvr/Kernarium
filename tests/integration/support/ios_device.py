@@ -340,15 +340,28 @@ WIRED = "wired"
 TRANSPORT_WORDS = {"localNetwork": "reached over the network"}
 
 
+class NotOnCable(DeviceError):
+    """A USB-only tool was refused for a device that is not on this Mac's USB
+    cable. The message names no device, so a caller may repeat it."""
+
+
 def transport_of(details: bytes | str) -> str | None:
     """The transport devicectl reports in the JSON of ``device info details``,
-    or None when the text does not say."""
+    or None when the text does not say. devicectl deprecates the
+    ``connectionProperties`` key for the ``properties`` dictionary (and
+    ``--omit-deprecated-fields-in-json`` leaves it out), so both are read."""
     try:
         result = json.loads(details)["result"]
-        transport = (result.get("connectionProperties") or {}).get("transportType")
+        for node in (
+            result.get("connectionProperties"),
+            (result.get("properties") or {}).get("connection"),
+        ):
+            transport = (node or {}).get("transportType")
+            if isinstance(transport, str) and transport:
+                return transport
     except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-    return transport if isinstance(transport, str) and transport else None
+        pass
+    return None
 
 
 def device_transport(device: str, timeout: int = 30) -> str | None:
@@ -395,7 +408,7 @@ def require_usb_cable(
         reason = "the device's transport could not be read"
     else:
         reason = f"this device is {TRANSPORT_WORDS.get(found, 'not connected by it')}"
-    raise DeviceError(
+    raise NotOnCable(
         f"{tool} reaches a device only over this Mac's USB cable, and {reason}; "
         f"{tool} was not started"
     )
