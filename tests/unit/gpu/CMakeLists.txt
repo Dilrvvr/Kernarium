@@ -681,6 +681,21 @@ if(TARGET uml_gpu_service)
     )
     set_tests_properties(gpu-venus-guest-validation PROPERTIES SKIP_RETURN_CODE 77)
 
+    # What the renderer's checks cost a recording command: tight batches of the
+    # commands that carry one, timed in the renderer. This run is a smoke test
+    # of the program; a measurement links it against two renderers and runs them
+    # in alternating blocks (venus_validation_bench.cpp).
+    uml_add_gpu_unit_test(
+        gpu-venus-validation-bench
+        uml_gpu_venus_validation_bench
+        venus_validation_bench.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-validation-bench PROPERTIES SKIP_RETURN_CODE 77)
+
     # A host with a device-only memory type, which a GPU with hardware ray
     # tracing has behind its unified one, shows the guest that type, a
     # device-local type and a host-visible type; a host with one type shows
