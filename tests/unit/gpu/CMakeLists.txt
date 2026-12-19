@@ -319,6 +319,8 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_typed_alias
         kosmickrisp_multi_draw_unroll
         kosmickrisp_pre_render_heap
+        kosmickrisp_guest_state
+        kosmickrisp_descriptor_writes
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
         uml_add_gpu_unit_test(
@@ -329,6 +331,9 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
             VULKAN
         )
     endforeach()
+    # A case that cannot run on the device says SKIPPED; a run in which none
+    # could is skipped as a whole.
+    set_tests_properties(gpu-kosmickrisp-guest-state PROPERTIES SKIP_RETURN_CODE 77)
     # The command storage guard counts Metal command allocators, so it is
     # Objective-C++ and links Metal.
     uml_add_gpu_unit_test(
@@ -616,6 +621,25 @@ if(TARGET uml_gpu_service)
         TIMEOUT 600
     )
     set_tests_properties(gpu-venus-pipeline-cache-bytes PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A guest chooses the first, the count and the index of the commands that
+    # fill the fixed-size arrays of a command buffer's state (transform
+    # feedback buffers, the blend of colour attachments, viewports and
+    # scissors, vertex bindings, descriptor sets, push constants), and the
+    # host builds compile the driver's own assertions out, so the driver
+    # clips each to its array and a row sends every kind of out-of-range call.
+    # The faults lie past the end of a heap block, so the test runs each row
+    # in a child under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-guest-index-bounds
+        uml_gpu_venus_guest_index_bounds_tests
+        venus_guest_index_bounds_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-guest-index-bounds PROPERTIES SKIP_RETURN_CODE 77)
 
     # A handle the specification does not allow to be VK_NULL_HANDLE reaches its
     # handler as a null pointer when the guest sends object id 0, because the
