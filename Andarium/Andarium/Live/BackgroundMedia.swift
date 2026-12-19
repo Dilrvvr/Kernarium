@@ -169,6 +169,21 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// Android's screen is polled this often while the edge waits for it.
     private static let displayPoll: TimeInterval = 0.02
 
+    #if NO_BACKGROUND_MODES
+    // No sound plays behind the screen in this build, so the vCPUs are never
+    // raised for one and the output is told no cushion: what it plays in front
+    // is what it always played.
+    nonisolated static var launchRaisesQoS: Bool { false }
+    nonisolated static var launchCushionMilliseconds: Int { 0 }
+    #else
+    nonisolated static var launchRaisesQoS: Bool {
+        BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment)
+    }
+    nonisolated static var launchCushionMilliseconds: Int {
+        AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment)
+    }
+    #endif
+
     private let queue: DispatchQueue
     private let bound: GuestGPUHoldBound
     /// The runtime's hold that waits for the guest's GPU requests to be quiet,
@@ -221,8 +236,8 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
         raising: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_background_qos($0 ? 1 : 0) },
-        raisesQoS: Bool = BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment),
-        cushionMilliseconds: Int = AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment),
+        raisesQoS: Bool = LiveMediaEffects.launchRaisesQoS,
+        cushionMilliseconds: Int = LiveMediaEffects.launchCushionMilliseconds,
         settingCushion: @escaping @Sendable (UInt32) -> Int32 = { kernarium_runtime_loader_set_audio_cushion($0) },
         commandingCushion: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_audio_cushion_command($0) },
         gpuHoldWhenIdle: @escaping @Sendable (UInt32, UInt32) -> GuestGPUIdleHold = {
@@ -434,6 +449,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     #endif
 }
 
+#if !NO_BACKGROUND_MODES
 /// The guest's sound, as the runtime reports it, for the policy. The runtime's
 /// events are hints and its state is one query away: each hint, and each edge
 /// the policy decides at, reads the state and gives the policy what changed
@@ -582,3 +598,5 @@ final class AudioSessionObserver {
         }
     }
 }
+
+#endif

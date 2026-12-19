@@ -13,7 +13,8 @@ the way Xcode does) carries no stikdebug, altstore or sidestore URL scheme and n
 key, while Release still declares stikdebug and, where it names an update source, the rest.
 It has no background mode either: the NO_BACKGROUND_MODES condition leaves out the choice of what Android does
 behind the screen (Keep media playing and Picture in Picture), the window and the Now Playing card with their
-frameworks, their string tables and notes, and Info.plist declares no UIBackgroundModes where Release and Debug do.
+frameworks, the call probe and the sound observers that only they serve, their string tables and notes, and
+Info.plist declares no UIBackgroundModes where Release and Debug do.
 The Swift files that hold the JIT surfaces leave their code out under NO_JIT, and a
 structural scan of the sources as the AltStore build sees them (NO_JIT and ALTSTORE
 defined, DEBUG not) finds no other surface that names the JIT: a new button, row or text
@@ -130,15 +131,25 @@ BACKGROUND_FILES = (
     "Andarium/Andarium/Shared/BackgroundRows.swift",
     "Andarium/Andarium/Shared/BackgroundSection.swift",
     "Andarium/Andarium/Shared/BackgroundWords.swift",
+    "Andarium/Andarium/Live/LiveCallProbe.swift",
     "Andarium/Andarium/Live/MediaBridgeChannel.swift",
     "Andarium/Andarium/Live/MediaChannel.swift",
     "Andarium/Andarium/Live/NowPlayingCenter.swift",
     "GuestHost/Sources/GuestPictureInPicture.swift",
 )
+# The types of those paths that sit in files the build compiles for other reasons: the sound observers and the
+# launch settings of the background QoS and the sound cushion, each guarded where it is declared.
+BACKGROUND_TYPES_IN_SHARED_FILES = (
+    "AudioActivityBridge",
+    "AudioCushionLaunch",
+    "AudioSessionObserver",
+    "BackgroundModesLaunch",
+    "BackgroundQoSLaunch",
+)
 # The frameworks and system types of those paths: no source the AltStore build compiles may name one.
 BACKGROUND_SYSTEM_WORDS = re.compile(
-    r"\b(?:import\s+(?:AVKit|MediaPlayer)|AVPictureInPicture\w*|AVSampleBufferDisplayLayer|MPNowPlaying\w*|"
-    r"MPRemoteCommand\w*|MPMediaItem\w*)\b"
+    r"\b(?:import\s+(?:AVKit|MediaPlayer|CallKit|BackgroundTasks)|AVPictureInPicture\w*|"
+    r"AVSampleBufferDisplayLayer|MPNowPlaying\w*|MPRemoteCommand\w*|MPMediaItem\w*|CXCall\w*|BGTask\w*)\b"
 )
 # The words of the two modes in a resource a person can read: a choice, a note, a release note.
 BACKGROUND_RESOURCE_WORDS = re.compile(
@@ -254,7 +265,8 @@ def condition_value(text: str) -> bool | None:
 def as_the_altstore_build_sees(text: str) -> str:
     """The source with the branches of `#if` the AltStore build compiles out removed.
 
-    A condition that depends on more than NO_JIT, ALTSTORE and DEBUG keeps both branches.
+    A condition that depends on more than NO_JIT, NO_BACKGROUND_MODES, ALTSTORE and DEBUG keeps both
+    branches.
     """
     kept: list[str] = []
     chain: list[tuple[bool, bool]] = []  # (the enclosing code is compiled, a branch was taken)
@@ -333,6 +345,7 @@ def background_type_names() -> set[str]:
                 r"^(?:\w+\s+)*?(?:struct|enum|class|actor|protocol)\s+(\w+)", text, re.MULTILINE
             )
         )
+    names.update(BACKGROUND_TYPES_IN_SHARED_FILES)
     return names
 
 
@@ -502,7 +515,9 @@ class AltStoreConfiguration(unittest.TestCase):
                     [],
                 )
 
-    def test_the_files_with_the_jits_words_are_left_out_of_altstore_alone(self) -> None:
+    def test_the_files_with_the_words_of_the_jit_and_the_modes_are_left_out_of_altstore_alone(
+        self,
+    ) -> None:
         for target, configuration, left_out in (
             ("Andarium", "Debug", False),
             ("Andarium", "Release", False),
@@ -648,9 +663,11 @@ class AltStoreConfiguration(unittest.TestCase):
                 "BackgroundWords",
                 "GuestPictureInPicture",
                 "GuestPictureInPictureAnchor",
+                "LiveCallProbe",
                 "MediaChannel",
                 "MediaBridgeChannel",
                 "NowPlayingCenter",
+                *BACKGROUND_TYPES_IN_SHARED_FILES,
             }
             <= types
         )
@@ -678,6 +695,10 @@ class AltStoreConfiguration(unittest.TestCase):
             "let controller: AVPictureInPictureController?\n",
             "MPRemoteCommandCenter.shared()\n",
             "info[MPMediaItemPropertyTitle] = title\n",
+            "import CallKit\n",
+            "let observer = CXCallObserver()\n",
+            "import BackgroundTasks\n",
+            "BGTaskScheduler.shared.register()\n",
         ):
             with self.subTest(source):
                 self.assertNotEqual(unguarded_background_surfaces("Run.swift", source, types), [])

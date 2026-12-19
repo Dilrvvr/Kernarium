@@ -15,7 +15,9 @@
 //   Picture in Picture with their code (the window, the Now Playing card and
 //   its commands) and strings (Background.xcstrings,
 //   WhatsNewBackground.xcstrings, WhatsNewBackground.json), and Info.plist
-//   declares no UIBackgroundModes. Android pauses when Andarium leaves the
+//   declares no UIBackgroundModes. The code that only those modes serve (the
+//   call probe, the audio session observer, the audio activity bridge and the
+//   sound cushion) is left out too. Android pauses when Andarium leaves the
 //   front.
 // - The feedback sheet does not ask how Andarium was installed: the ALTSTORE
 //   condition makes every report say "AltStore PAL" and name this

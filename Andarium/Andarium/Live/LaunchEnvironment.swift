@@ -122,6 +122,7 @@ nonisolated enum TranslatedLibrariesLaunch {
     }
 }
 
+#if !NO_BACKGROUND_MODES
 /// A harness launch's choice of the vCPU threads' quality of service while a
 /// sound plays behind the screen (`ANDARIUM_BACKGROUND_QOS`): `user-initiated`
 /// raises them for as long as the throttle is lifted for the sound, and
@@ -160,7 +161,6 @@ nonisolated enum AudioCushionLaunch {
     }
 }
 
-#if !NO_BACKGROUND_MODES
 /// Whether a launch turns the two background modes that keep Android running
 /// behind the screen off (`ANDARIUM_BACKGROUND_MODES=off`;
 /// `BackgroundModeAvailability`). Anything else, and no setting, leaves them

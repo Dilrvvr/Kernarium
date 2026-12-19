@@ -90,18 +90,36 @@ AltStore has no background mode of the application either, and the build phase
 says which configuration it checks (--configuration "$CONFIGURATION"): an
 archive of it must
 
-  - declare no UIBackgroundModes at all in Info.plist: the key itself, with
-    any value, is refused;
-  - load neither AVKit (the Picture in Picture window) nor MediaPlayer (the
-    Now Playing card and the remote commands) in the executable of the
-    application, its debug dylib or an embedded framework, by a load command;
-  - carry in the code of its executable (and its debug dylib) the name of none
+  - declare none of the keys that keep an application running or waking behind
+    the screen (UIBackgroundModes, WKBackgroundModes,
+    BGTaskSchedulerPermittedIdentifiers), and ask for no location always
+    (NSLocationAlwaysAndWhenInUseUsageDescription,
+    NSLocationAlwaysUsageDescription), in any Info.plist of the bundle, the
+    application's own, a nested bundle's and an extension's, whatever the key
+    holds;
+  - load none of AVKit (the Picture in Picture window), MediaPlayer (the Now
+    Playing card and the remote commands), CallKit (the call probe of a guest
+    kept behind the screen) and BackgroundTasks, by a load command of any
+    slice of any Mach-O file of the bundle (the executable, its debug dylib,
+    every embedded framework and every other library, found by walking the
+    bundle);
+  - carry in the host code of any slice of any of those files the name of none
     of the types that make the choice of what Android does behind the screen,
-    its window and its card (BACKGROUND_CODE_NAMES: the Swift type names the
-    binary holds as strings, whatever the build strips of its symbols); and
-  - carry none of the string tables and the release-note file of those
-    surfaces (Background.strings, WhatsNewBackground.strings and
-    WhatsNewBackground.json), which the build leaves out of the bundle.
+    its window, its card and its call probe (BACKGROUND_CODE_NAMES: the Swift
+    type names the binary holds as strings, whatever the build strips of its
+    symbols), and none of the system's types a binary names that uses them
+    (BACKGROUND_API_NAMES: the Picture in Picture controller, the Now Playing
+    center, the remote command center, the remote control events and the
+    background task scheduler); and
+  - carry none of the words of those surfaces in any string table or
+    release-note file of the bundle, whatever the file is called and however
+    it is compiled (a property list, or text): the words are the keys of
+    Localization/Background.xcstrings and Localization/WhatsNewBackground.xcstrings
+    and the ids of Andarium/Shared/WhatsNewBackground.json (--sources names
+    another Andarium directory), read from the source tree this script is in,
+    and a bundle is refused when they cannot be read. The tables and the file
+    that carry them (Background and WhatsNewBackground, as .strings,
+    .stringsdict, .loctable, .xcstrings or .json) are refused by name too.
 
 Release carries them, and its Info.plist declares the audio mode: nothing of
 this applies to it or to Debug.
@@ -148,27 +166,70 @@ LOCAL_AUTHENTICATION_INSTALL_NAMES = (
     "/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication",
     "/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication",
 )
-# What an AltStore archive carries of the background modes: none (see the docstring). The key of the
-# modes, the system frameworks only the window (AVKit) and the card and its remote commands (MediaPlayer)
-# load, the Swift types of those surfaces as the code of the executable spells them, and the compiled string
-# tables and the release-note file of their words.
-BACKGROUND_MODES_KEY = "UIBackgroundModes"
-BACKGROUND_FRAMEWORKS = ("AVKit.framework", "MediaPlayer.framework")
+# What an AltStore archive carries of the background modes: none (see the docstring). The keys of an Info.plist
+# that keep an application running or waking behind the screen or ask for the location always; the system
+# frameworks only the window (AVKit), the card and its remote commands (MediaPlayer), the call probe (CallKit)
+# and the task scheduler (BackgroundTasks) load; the Swift types of the surfaces as the code spells them, and the
+# system's types a binary that uses them names; and the tables and the release-note file of their words.
+BACKGROUND_KEYS = (
+    "UIBackgroundModes",
+    "WKBackgroundModes",
+    "BGTaskSchedulerPermittedIdentifiers",
+    "NSLocationAlwaysAndWhenInUseUsageDescription",
+    "NSLocationAlwaysUsageDescription",
+)
+BACKGROUND_FRAMEWORKS = (
+    "AVKit.framework",
+    "MediaPlayer.framework",
+    "CallKit.framework",
+    "BackgroundTasks.framework",
+)
 BACKGROUND_CODE_NAMES = (
+    b"AlbumArtImage",
+    b"AudioActivityBridge",
+    b"AudioCushionLaunch",
+    b"AudioSessionObserver",
     b"BackgroundModeRow",
+    b"BackgroundModesLaunch",
+    b"BackgroundQoSLaunch",
     b"BackgroundSection",
+    b"BackgroundWords",
     b"GuestPictureInPicture",
+    b"LiveCallProbe",
     b"MediaBridgeChannel",
     b"MediaChannel",
+    b"MediaMinuteSync",
     b"NowPlayingCenter",
     b"PictureInPictureFeed",
     b"PictureInPictureWindow",
     b"RemoteCommandSurface",
+    b"StoredMediaApps",
     b"SystemNowPlayingInfo",
+    b"SystemRemoteCommands",
 )
+# A binary that uses the system's side of those surfaces names its types and selectors whatever the build strips.
+BACKGROUND_API_NAMES = (
+    b"AVPictureInPictureController",
+    b"BGTaskScheduler",
+    b"CXCallObserver",
+    b"MPNowPlayingInfoCenter",
+    b"MPRemoteCommandCenter",
+    b"beginReceivingRemoteControlEvents",
+)
+# The tables and the release-note file of the surfaces' words, by name, in each form the build or a person may
+# leave them in: the catalogs, their compiled tables, the plural tables and the release notes.
 BACKGROUND_TABLES = re.compile(
-    r"(?:Background\.strings(?:dict)?|WhatsNewBackground\.(?:strings(?:dict)?|json|xcstrings))\Z"
+    r"(?:Background\.(?:strings(?:dict)?|xcstrings|loctable)"
+    r"|WhatsNewBackground\.(?:strings(?:dict)?|xcstrings|loctable|json))\Z"
 )
+# The files that hold words, whatever they are called: the words of the surfaces are looked for in these.
+BACKGROUND_WORD_FILES = (".strings", ".stringsdict", ".loctable", ".xcstrings", ".json")
+# Where the words of the surfaces are kept, below the Andarium directory (the one this script is in).
+BACKGROUND_CATALOGS = (
+    "Localization/Background.xcstrings",
+    "Localization/WhatsNewBackground.xcstrings",
+)
+BACKGROUND_NOTES = "Andarium/Shared/WhatsNewBackground.json"
 CONFIGURATIONS = ("Debug", "Release", "AltStore")
 
 # The Info.plist key the build writes the handle to
@@ -609,11 +670,11 @@ def guest_ranges(data: bytes, base: int, end: int | None = None) -> list[tuple[i
     return found
 
 
-def host_code(path: Path) -> tuple[bytes, int] | None:
+def host_image(path: Path) -> tuple[bytes, int, list[tuple[int, int]]] | None:
     """The bytes of one Mach-O file with the guest's sections of every slice
-    blanked, and the offset of the slice that is checked as the code; None for
-    a file that is not a Mach-O. Raises UnsupportedContainer for a file this
-    check cannot read as a whole."""
+    blanked, the offset of the slice that is checked as the code, and the
+    offset and end of every slice; None for a file that is not a Mach-O.
+    Raises UnsupportedContainer for a file this check cannot read as a whole."""
     data = path.read_bytes()
     found = mach_o_slices(data)
     if found is None:
@@ -629,7 +690,16 @@ def host_code(path: Path) -> tuple[bytes, int] | None:
             ) from error
         for start, end in ranges:
             buffer[start:end] = bytes(end - start)
-    return bytes(buffer), base
+    return bytes(buffer), base, slices
+
+
+def host_code(path: Path) -> tuple[bytes, int] | None:
+    """The bytes of one Mach-O file with the guest's sections of every slice
+    blanked, and the offset of the slice that is checked as the code; None for
+    a file that is not a Mach-O. Raises UnsupportedContainer for a file this
+    check cannot read as a whole."""
+    image = host_image(path)
+    return None if image is None else image[:2]
 
 
 def symbol_table(data: bytes, base: int) -> tuple[int, int, int, int] | None:
@@ -875,41 +945,103 @@ def application_problems(app: Path, info: dict) -> list[str]:
     return []
 
 
-def background_mode_problems(info: dict) -> list[str]:
-    """What an AltStore Info.plist declares of the background modes: the key itself, whatever it lists."""
-    if BACKGROUND_MODES_KEY not in info:
-        return []
+def background_key_problems(relative: Path, info: dict) -> list[str]:
+    """What one AltStore Info.plist declares of the background modes and of the location always: each of
+    BACKGROUND_KEYS, whatever it holds."""
     return [
-        f"declares {BACKGROUND_MODES_KEY} ({info[BACKGROUND_MODES_KEY]!r}), but the AltStore build has no background "
-        "mode (the NO_BACKGROUND_MODES condition of Andarium/Config/AltStore.xcconfig leaves it out of Info.plist)"
+        f"{relative}: declares {key} ({info[key]!r}), but the AltStore build has no background mode "
+        "(the NO_BACKGROUND_MODES condition of Andarium/Config/AltStore.xcconfig leaves it out of Info.plist)"
+        for key in BACKGROUND_KEYS
+        if key in info
     ]
 
 
-def background_framework_loads(path: Path) -> list[str]:
-    """The load commands of one Mach-O file that name AVKit or MediaPlayer, by the framework's name in the
-    install name (strong, weak or re-exported); an empty list for a file that is no Mach-O."""
-    code = host_code(path)
-    if code is None:
-        return []
-    data, base = code
+def background_plist_problems(app: Path) -> list[str]:
+    """The background keys of every Info.plist of the bundle: the application's own, those of its frameworks,
+    nested bundles and extensions. One that cannot be read as a property list is a finding."""
+    problems = []
+    for directory, directories, files in os.walk(app):
+        directories.sort()
+        if "Info.plist" not in files or Path(directory, "Info.plist").is_symlink():
+            continue
+        path = Path(directory, "Info.plist")
+        relative = path.relative_to(app)
+        try:
+            with path.open("rb") as handle:
+                info = plistlib.load(handle)
+        except (OSError, plistlib.InvalidFileException, ValueError, struct.error) as error:
+            problems.append(
+                f"{relative}: cannot be read as a property list ({getattr(error, 'strerror', None) or error})"
+            )
+            continue
+        if isinstance(info, dict):
+            problems.extend(background_key_problems(relative, info))
+    return problems
+
+
+def bundle_binaries(app: Path) -> list[Path]:
+    """Every file of the bundle that begins like a Mach-O or a container of them (a universal binary, a static
+    archive, and the other forms of UNREAD_CONTAINERS), found by walking the bundle and reading the first bytes
+    of each file, so that a library in a nested bundle, an extension or a folder of no name this check knows is
+    found. A file that cannot be read is listed too, and reported when it is read."""
     found = []
-    for name in loaded_libraries(data, base):
-        framework = next((part for part in name.split("/") if part in BACKGROUND_FRAMEWORKS), None)
-        if framework:
-            found.append(f"loads {name}, which only the background modes need")
+    for directory, directories, files in os.walk(app):
+        directories.sort()
+        for name in sorted(files):
+            path = Path(directory, name)
+            if path.is_symlink():
+                continue
+            try:
+                with path.open("rb") as handle:
+                    head = handle.read(8)
+            except OSError:
+                found.append(path)
+                continue
+            if (
+                struct.unpack_from(">I", head.ljust(4, b"\0"))[0] in (FAT_MAGIC, FAT_MAGIC_64)
+                or struct.unpack_from("<I", head.ljust(4, b"\0"))[0] == MACHO_64
+                or head[:4] in UNREAD_CONTAINERS
+                or head == b"!<arch>\n"
+            ):
+                found.append(path)
     return found
 
 
-def background_code_names(path: Path) -> list[str]:
-    """The types of the background modes' surfaces that the code of one Mach-O file names."""
-    return [
+def background_binary_findings(path: Path) -> list[str]:
+    """What one Mach-O file of an AltStore bundle carries of the background modes: a load command, in any slice,
+    for a framework of BACKGROUND_FRAMEWORKS (by the framework's name in the install name, strong, weak or
+    re-exported), and the names of BACKGROUND_CODE_NAMES and BACKGROUND_API_NAMES in its host code (the guest's
+    sections and a debug map's paths are not, in any slice); an empty list for a file that is no Mach-O."""
+    image = host_image(path)
+    if image is None:
+        return []
+    data, _base, slices = image
+    found = []
+    for base, _end in slices:
+        for name in loaded_libraries(data, base):
+            if any(part in BACKGROUND_FRAMEWORKS for part in name.split("/")):
+                found.append(
+                    f"loads {name}{where(data, base, slices)}, which only the background modes need"
+                )
+    # The debug map of every slice, not of the first one alone: its paths are no evidence of a name.
+    for base, _end in slices:
+        data = without_debug_map(data, base, keep=SYMBOL_STABS)
+    found.extend(
         f"carries the type {name.decode()} of the background modes"
-        for name in names_in_host_code(path, BACKGROUND_CODE_NAMES) or []
-    ]
+        for name in BACKGROUND_CODE_NAMES
+        if name in data
+    )
+    found.extend(
+        f"carries {name.decode()}, the system's side of the background modes"
+        for name in BACKGROUND_API_NAMES
+        if name in data
+    )
+    return found
 
 
 def background_tables(app: Path) -> list[str]:
-    """The string tables and the release-note file of the background modes' words anywhere in the bundle."""
+    """The string tables and the release-note file of the background modes' words anywhere in the bundle, by
+    their names."""
     return sorted(
         str(path.relative_to(app))
         for path in app.rglob("*")
@@ -917,25 +1049,135 @@ def background_tables(app: Path) -> list[str]:
     )
 
 
-def background_problems(app: Path, info: dict) -> list[str]:
+def background_words(sources: Path) -> tuple[set[str], list[str]]:
+    """The words of the background modes: the keys of their two string catalogs and the ids and texts of their
+    release-note file, read below the Andarium directory `sources`; and what could not be read of them (each
+    file of them must be)."""
+    import json  # a module-level import after the bytecode setting above would be one more E402 finding
+
+    words: set[str] = set()
+    problems = []
+    for relative in (*BACKGROUND_CATALOGS, BACKGROUND_NOTES):
+        path = sources / relative
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            problems.append(
+                f"{relative}: cannot be read ({getattr(error, 'strerror', None) or error}), so the words of the "
+                "background modes cannot be looked for in the bundle's tables"
+            )
+            continue
+        if relative.endswith(".xcstrings"):
+            table = document.get("strings") if isinstance(document, dict) else None
+            if not isinstance(table, dict) or not table:
+                problems.append(
+                    f"{relative}: holds no strings, so the words of the background modes are not known"
+                )
+                continue
+            words.update(key for key in table if isinstance(key, str) and key)
+        else:
+            entries = [
+                entry
+                for release in document
+                if isinstance(document, list) and isinstance(release, dict)
+                for entry in release.get("entries", [])
+                if isinstance(entry, dict)
+            ]
+            # The words of an entry: its id, its title and its text. The other fields (the build it joins and the
+            # entry it follows) are the release notes' own.
+            before = len(words)
+            words.update(
+                entry[field]
+                for entry in entries
+                for field in ("id", "title", "text")
+                if isinstance(entry.get(field), str) and entry[field]
+            )
+            if len(words) == before:
+                problems.append(
+                    f"{relative}: holds no entries, so the words of the background modes are not known"
+                )
+    # The two keys a table of an Info.plist may carry, to ask for the location always.
+    words.update(key for key in BACKGROUND_KEYS if key.startswith("NSLocation"))
+    return words, problems
+
+
+def strings_in(value: object, keys: bool = True) -> Iterator[str]:
+    """Every string of a parsed table at any depth: the values, and the keys unless `keys` is False (a table of
+    words keys its entries by their words; the keys of a JSON document are its fields)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if keys:
+                yield from strings_in(key, keys)
+            yield from strings_in(item, keys)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from strings_in(item, keys)
+
+
+QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def table_strings(data: bytes) -> set[str]:
+    """The strings of one table of words, whatever form it is in: a property list (the compiled .strings,
+    .stringsdict and .loctable), JSON, or text (a .strings source, in UTF-8 or UTF-16): the quoted strings of
+    the text are its strings."""
+    import json
+
+    try:
+        return set(strings_in(plistlib.loads(data)))
+    except Exception:  # noqa: BLE001 - whatever a table that is no property list makes the parser say
+        pass
+    for encoding in ("utf-8-sig", "utf-16"):
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        try:
+            return set(strings_in(json.loads(text), keys=False))
+        except (ValueError, RecursionError):
+            return set(QUOTED.findall(text))
+    return set()
+
+
+def background_word_problems(app: Path, words: set[str]) -> list[str]:
+    """The tables and release-note files of the bundle (BACKGROUND_WORD_FILES) that hold one of `words` as a
+    whole string, by their contents and not by their names."""
+    problems = []
+    for directory, directories, files in os.walk(app):
+        directories.sort()
+        for name in sorted(files):
+            path = Path(directory, name)
+            if path.suffix not in BACKGROUND_WORD_FILES or path.is_symlink():
+                continue
+            relative = path.relative_to(app)
+            try:
+                data = path.read_bytes()
+            except OSError as error:
+                problems.append(f"{relative}: cannot be read ({error.strerror or error})")
+                continue
+            held = sorted(table_strings(data) & words)
+            if held:
+                problems.append(
+                    f"{relative}: holds words of the background modes ({held[0][:48]!r}"
+                    f"{f' and {len(held) - 1} more' if len(held) > 1 else ''}), which the AltStore build leaves out"
+                )
+    return problems
+
+
+def background_problems(app: Path, sources: Path) -> list[str]:
     """What an AltStore archive carries of the background modes (see the module docstring)."""
-    problems = [f"Info.plist: {problem}" for problem in background_mode_problems(info)]
-    own = []
-    name = info.get("CFBundleExecutable")
-    if isinstance(name, str) and name and "/" not in name:
-        own = [app / name, app / f"{name}.debug.dylib"]
-    loading = executables(app) + [
-        path for path in sorted(app.glob("*.dylib")) if path not in executables(app)
-    ]
-    for binary in loading:
-        problems.extend(_guard(binary, app, background_framework_loads))
-    for binary in own:
-        if binary.is_file():
-            problems.extend(_guard(binary, app, background_code_names))
+    problems = background_plist_problems(app)
+    for binary in bundle_binaries(app):
+        problems.extend(_guard(binary, app, background_binary_findings))
     problems.extend(
         f"{path}: a string table or release-note file of the background modes, which the AltStore build leaves out"
         for path in background_tables(app)
     )
+    words, unread = background_words(sources)
+    problems.extend(unread)
+    problems.extend(background_word_problems(app, words))
     return problems
 
 
@@ -1029,6 +1271,13 @@ def main() -> int:
         default="Release",
         help="the configuration the bundle was built with (default Release): AltStore has no background mode",
     )
+    parser.add_argument(
+        "--sources",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="the Andarium directory whose catalogs hold the words of the background modes, which an AltStore "
+        "bundle's tables must not carry (default: the one this script is in)",
+    )
     options = parser.parse_args()
     app = options.app
 
@@ -1069,7 +1318,9 @@ def main() -> int:
         f"{app.name}: {problem}" for problem in local_authentication_problems(app, info)
     )
     if options.configuration == "AltStore":
-        problems.extend(f"{app.name}: {problem}" for problem in background_problems(app, info))
+        problems.extend(
+            f"{app.name}: {problem}" for problem in background_problems(app, options.sources)
+        )
     # A debug build keeps the application's code in a dylib beside the executable, which loads what the code uses.
     for binary in sorted(app.glob("*.dylib")):
         try:

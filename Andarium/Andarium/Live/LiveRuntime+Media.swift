@@ -15,16 +15,19 @@ final class LiveMediaSettings {
 
 /// What the runtime keeps while Android's media is passed through: the one
 /// guest run's reader, observers and card, which exist only for an image that
-/// offers the passthrough.
+/// offers the passthrough. A build without background modes
+/// (`NO_BACKGROUND_MODES`) keeps only the effects: nothing observes the
+/// guest's sound or the audio session for a policy that never keeps a guest
+/// behind the screen.
 @MainActor
 final class LiveMedia {
     var effects: LiveMediaEffects?
+    #if !NO_BACKGROUND_MODES
     var audio: AudioActivityBridge?
     /// Where the output's state is read from: the runtime, unless a test says
     /// otherwise.
     var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = AudioActivityBridge.runtimeState
     var session: AudioSessionObserver?
-    #if !NO_BACKGROUND_MODES
     var channel: MediaChannel?
     /// The card and the commands belong to the process: iOS keeps the handlers
     /// it was given, so one center serves every run.
@@ -33,10 +36,10 @@ final class LiveMedia {
     let minute = MediaMinuteSync()
     /// Looks at a paused card again, which expires by itself.
     var cardTimer: (any PauseTimerHandle)?
-    #endif
     var active = false
     /// How often a guest kept behind its screen is written back.
     nonisolated static let syncInterval: Duration = .seconds(60)
+    #endif
 }
 
 #if !NO_BACKGROUND_MODES
@@ -110,17 +113,19 @@ extension LiveRuntime {
     /// keeps it. iOS's interruptions and route changes, and the guest's sound,
     /// are observed on every image (`beginSessionObserver`,
     /// `beginSoundObserver`): a window that is kept for a guest that plays
-    /// needs the sound whether or not the image has a reader.
+    /// needs the sound whether or not the image has a reader. A build without
+    /// background modes has no window and no reader: it observes neither (the
+    /// sound that plays in front is the output's own, and the policy has no
+    /// use for what the output says of it), and the run still owns the work it
+    /// asks of the runtime.
     func beginMedia() {
+        #if NO_BACKGROUND_MODES
+        pauseEffects.owner.advance()
+        #else
         beginSessionObserver()
         // After the channel, where there is one, so that it hears what the
         // output already is.
         defer { beginSoundObserver() }
-        #if NO_BACKGROUND_MODES
-        // No media is passed through in this build: no channel, no card and no
-        // commands. The run still owns the work it asks of the runtime.
-        pauseEffects.owner.advance()
-        #else
         guard let model, model.mediaPassthroughOffered, !media.active,
               let source = makeMediaSource(operations)
         else { return }
@@ -140,15 +145,14 @@ extension LiveRuntime {
         #endif
     }
 
+    #if !NO_BACKGROUND_MODES
     /// The guest's sound, as the runtime reports it, reaches the policy (and
     /// the reader's channel where there is one) on every image.
     private func beginSoundObserver() {
         guard media.audio == nil else { return }
         let audio = AudioActivityBridge(query: media.audioState) { [weak self] event in
             self?.pause.audioEvent(event)
-            #if !NO_BACKGROUND_MODES
             self?.media.channel?.audio(event)
-            #endif
         }
         media.audio = audio
         audio.install()
@@ -163,16 +167,17 @@ extension LiveRuntime {
         media.session = session
         session.start()
     }
+    #endif
 
     /// The run ended: what it showed goes, and what it held.
     func endMedia() {
+        #if NO_BACKGROUND_MODES
+        pauseEffects.owner.advance()
+        #else
         media.session?.stop()
         media.session = nil
         media.audio?.uninstall()
         media.audio = nil
-        #if NO_BACKGROUND_MODES
-        pauseEffects.owner.advance()
-        #else
         guard media.active else { return }
         media.active = false
         // Work still waiting on the runtime's queue was asked for this run.
@@ -196,9 +201,9 @@ extension LiveRuntime {
         pause.guestDidRestart()
         #if !NO_BACKGROUND_MODES
         media.channel?.reset()
-        #endif
         media.audio?.reset()
         media.audio?.sync()
+        #endif
     }
 
     // MARK: What the host shows

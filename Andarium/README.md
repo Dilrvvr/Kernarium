@@ -239,10 +239,17 @@ Background section on Home or in Settings, no Picture in Picture window, no
 Now Playing card or remote commands, no AVKit or MediaPlayer), `Info.plist`
 declares no `UIBackgroundModes`, and the files that hold the modes' words
 (`Background.xcstrings`, `WhatsNewBackground.xcstrings`,
-`WhatsNewBackground.json`) are not in the bundle. The runtime frameworks are
-Release's: the JIT engine inside them, GuestHostCore's `Jit/` sources, the
-loader's JIT entry points and its background-mode entry points remain, and
-nothing in the application turns them on.
+`WhatsNewBackground.json`) are not in the bundle, nor is the code that serves
+them (CallKit's call probe, the audio session observer and the audio activity
+bridge): the build does not load AVKit, MediaPlayer, CallKit or
+BackgroundTasks. The runtime frameworks are Release's: the JIT engine inside
+them, GuestHostCore's `Jit/` sources and the loader's JIT, sound cushion, audio
+activity and background QoS entry points remain, and nothing in the application
+calls them. The application still tells the loader's sound output whether the
+guest is in front or paused (`kernarium_runtime_loader_set_audio_background`),
+closes the microphone and holds the GPU while the guest is away, and turns
+Android's background audio hardening off at each boot (`AudioHardeningOff`,
+which runs in every background setting).
 
 On Release and AltStore install/archive actions, two gates run:
 
@@ -454,8 +461,11 @@ show the end screen and require reopening the app.
   `ANDARIUM_BACKGROUND_MODES=off`. Limits: `SILENT` detection (~60 s) is
   guest-wide and counts periods discarded while output is unavailable. Opt-in
   guest coverage: `MediaBackgroundGuestTests`. The AltStore configuration
-  has none of this (`NO_BACKGROUND_MODES`): its backgrounded guests always
-  pause.
+  has none of the modes or what serves them (`NO_BACKGROUND_MODES`): its
+  backgrounded guests always pause, and it has no call probe, audio session
+  observer, audio activity bridge or sound cushion. The disabling of Android's
+  background audio hardening runs at each boot in every background setting,
+  so the AltStore build has it too.
 - **No Google apps, on purpose.** First-boot screen and every Send feedback
   sheet state that Android ships without Google apps; these are the sole
   strings permitted to name Google (`scripts/localization.py`).
