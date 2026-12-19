@@ -12,6 +12,16 @@ compares the guest's value with it. A command that breaks a rule is
 refused: the renderer logs the command and the rule once, with nothing
 the guest sent, and ends the context through vkr_context_set_fatal.
 
+The flag that ends a context is atomic: the rings of one context run
+on their own threads and may refuse at once, and the first refusal is
+the one that logs.
+
+A pNext chain is walked once, by vkr_validate_pnext. A command names
+the structure types it looks for, and gets the first structure of each
+back; a chain that holds one of those types twice is refused, which is
+what the specification's sType-unique statement of the parent structure
+says, so no later check sees a structure that an earlier one did not.
+
 A check refuses only what a valid-usage statement rules out, reads no
 state of the host driver, and costs a valid recording command a few
 integer compares on data its handler already reads.
@@ -23,13 +33,15 @@ maxFramebufferLayers (VUID-VkRenderingInfo-layerCount-07817).
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/meson.build                |  1 +
- src/venus/vkr_command_buffer.c | 17 +++++++-
- src/venus/vkr_device.c         |  1 +
- src/venus/vkr_device.h         |  4 ++
- src/venus/vkr_validate.c       | 34 +++++++++++++++
- src/venus/vkr_validate.h       | 76 ++++++++++++++++++++++++++++++++++
- 6 files changed, 132 insertions(+), 1 deletion(-)
+ src/meson.build                |   1 +
+ src/venus/vkr_command_buffer.c |  17 ++++-
+ src/venus/vkr_context.h        |  16 ++++-
+ src/venus/vkr_cs.h             |  12 ++--
+ src/venus/vkr_device.c         |   1 +
+ src/venus/vkr_device.h         |   4 ++
+ src/venus/vkr_validate.c       |  56 +++++++++++++++++
+ src/venus/vkr_validate.h       | 110 +++++++++++++++++++++++++++++++++
+ 8 files changed, 207 insertions(+), 10 deletions(-)
  create mode 100644 src/venus/vkr_validate.c
  create mode 100644 src/venus/vkr_validate.h
 
@@ -75,6 +87,101 @@ index 6953d70987fa69ba0779991e17a3c3ca1fe16856..f732f7062b4b1f20f38b34da44e0f2c0
     VKR_CMD_CALL(CmdBeginRendering, args, args->pRenderingInfo);
  }
  
+diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+index b672ac1faf41bb0e1b4c78f86c7a4c44f13e7a21..680be8d38ec8d603b863f94acbce5554ad7f24ce 100644
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -119,7 +119,9 @@ struct vkr_context {
+    mtx_t resource_mutex;
+    struct hash_table *resource_table;
+ 
+-   bool cs_fatal_error;
++   /* Set by the decoder, the encoder, a ring thread or a refusal, and never
++    * cleared; the rings of one context set it at the same time. */
++   atomic_bool cs_fatal_error;
+    struct vkr_cs_encoder encoder;
+    struct vkr_cs_decoder decoder;
+    struct vn_dispatch_context dispatch;
+@@ -188,13 +190,21 @@ vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
+ static inline void
+ vkr_context_set_fatal(struct vkr_context *ctx)
+ {
+-   ctx->cs_fatal_error = true;
++   atomic_store_explicit(&ctx->cs_fatal_error, true, memory_order_relaxed);
++}
++
++/* Sets the flag, and says whether it was set already: of the threads that end
++ * the context at once, exactly one is told it was first. */
++static inline bool
++vkr_context_exchange_fatal(struct vkr_context *ctx)
++{
++   return atomic_exchange_explicit(&ctx->cs_fatal_error, true, memory_order_relaxed);
+ }
+ 
+ static inline bool
+ vkr_context_get_fatal(struct vkr_context *ctx)
+ {
+-   return ctx->cs_fatal_error;
++   return atomic_load_explicit(&ctx->cs_fatal_error, memory_order_relaxed);
+ }
+ 
+ /* The codec yields NULL for a non-dispatchable handle that the guest sends as
+diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
+index 5e7d4b1db5f05d00e564b1bf1410d2f3c1446a16..e7b6c0d3958211677cdba169867733da7031cced 100644
+--- a/src/venus/vkr_cs.h
++++ b/src/venus/vkr_cs.h
+@@ -16,7 +16,7 @@
+ #define VKR_CS_DECODER_TEMP_POOL_MAX_SIZE (1u * 1024 * 1024 * 1024)
+ 
+ struct vkr_cs_encoder {
+-   bool *fatal_error;
++   atomic_bool *fatal_error;
+ 
+    /* protect stream resource */
+    mtx_t mutex;
+@@ -64,7 +64,7 @@ struct vkr_cs_decoder {
+    const struct hash_table *object_table;
+    mtx_t *object_mutex;
+ 
+-   bool *fatal_error;
++   atomic_bool *fatal_error;
+    struct vkr_cs_decoder_temp_pool temp_pool;
+ 
+    /* Support vkExecuteCommandStreamsMESA for command buffer recording and indirect
+@@ -83,7 +83,7 @@ struct vkr_cs_decoder {
+ };
+ 
+ static inline int
+-vkr_cs_encoder_init(struct vkr_cs_encoder *enc, bool *fatal_error)
++vkr_cs_encoder_init(struct vkr_cs_encoder *enc, atomic_bool *fatal_error)
+ {
+    memset(enc, 0, sizeof(*enc));
+    enc->fatal_error = fatal_error;
+@@ -100,7 +100,7 @@ vkr_cs_encoder_fini(struct vkr_cs_encoder *enc)
+ static inline void
+ vkr_cs_encoder_set_fatal(const struct vkr_cs_encoder *enc)
+ {
+-   *enc->fatal_error = true;
++   atomic_store_explicit(enc->fatal_error, true, memory_order_relaxed);
+ }
+ 
+ void
+@@ -209,13 +209,13 @@ vkr_cs_decoder_reset(struct vkr_cs_decoder *dec);
+ static inline void
+ vkr_cs_decoder_set_fatal(const struct vkr_cs_decoder *dec)
+ {
+-   *((struct vkr_cs_decoder *)dec)->fatal_error = true;
++   atomic_store_explicit(dec->fatal_error, true, memory_order_relaxed);
+ }
+ 
+ static inline bool
+ vkr_cs_decoder_get_fatal(const struct vkr_cs_decoder *dec)
+ {
+-   return *dec->fatal_error;
++   return atomic_load_explicit(dec->fatal_error, memory_order_relaxed);
+ }
+ 
+ static inline void
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
 index b6bb7e28035062198276c339707681b0f96c88ac..5a90acd31622d227d79001933f49bcff292dd7a3 100644
 --- a/src/venus/vkr_device.c
@@ -110,10 +217,10 @@ index 16e07b305b02bc165b1e44535297503f36c260f2..3bf72ea66886f7b756aff620b6c560b0
     struct list_head queues;
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e40a53aefe08c02c397e95a76ab7ecfebddcaea5
+index 0000000000000000000000000000000000000000..66a4e2576878336af208eead88c692f8ec18117f
 --- /dev/null
 +++ b/src/venus/vkr_validate.c
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,56 @@
 +/*
 + * Copyright 2026 The linux-um-darwin Authors
 + * SPDX-License-Identifier: MIT
@@ -144,16 +251,38 @@ index 0000000000000000000000000000000000000000..e40a53aefe08c02c397e95a76ab7ecfe
 +{
 +   /* One line per context: what follows the first refusal is the context
 +    * winding down. */
-+   if (!vkr_context_get_fatal(ctx))
++   if (!vkr_context_exchange_fatal(ctx))
 +      vkr_log("%s refused: %s", command, rule);
-+   vkr_context_set_fatal(ctx);
++}
++
++bool
++vkr_validate_pnext_scan(struct vkr_context *ctx,
++                        const char *command,
++                        const char *rule,
++                        const void *pnext,
++                        struct vkr_validate_pnext_slot *slots,
++                        uint32_t slot_count)
++{
++   for (const void *s = pnext; s; s = vkr_pnext_get_next(s)) {
++      const VkStructureType type = vkr_pnext_get_stype(s);
++
++      for (uint32_t i = 0; i < slot_count; i++) {
++         if (slots[i].type != type)
++            continue;
++         if (!VKR_VALIDATE(ctx, !slots[i].found, command, rule))
++            return false;
++         slots[i].found = s;
++      }
++   }
++
++   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..fc1e678cfe81e963bb0856f5ef8eadbda2a7c3e7
+index 0000000000000000000000000000000000000000..b6c647b7dd938a4400f5fe031ccd489882270f6f
 --- /dev/null
 +++ b/src/venus/vkr_validate.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,110 @@
 +/*
 + * Copyright 2026 The linux-um-darwin Authors
 + * SPDX-License-Identifier: MIT
@@ -228,5 +357,39 @@ index 0000000000000000000000000000000000000000..fc1e678cfe81e963bb0856f5ef8eadbd
 + * line and cold, so that the valid path is the compare and a branch. */
 +#define VKR_VALIDATE(ctx, ok, command, rule)                                             \
 +   (likely(ok) || vkr_validate_refuse((ctx), (command), (rule)))
++
++/* A structure type that a check looks for in a pNext chain, and the first
++ * structure of that type the chain holds. */
++struct vkr_validate_pnext_slot {
++   VkStructureType type;
++   const void *found;
++};
++
++/* Walks a pNext chain once, and fills the slots.  The specification gives
++ * every structure of a chain its own sType (`rule` is that statement of the
++ * command's structure), and the driver walks the whole chain: a type met
++ * twice would have its second structure unchecked.  So a type that a slot
++ * names and the chain holds twice ends the context.  The slots' `found` start
++ * as null. */
++bool
++vkr_validate_pnext_scan(struct vkr_context *ctx,
++                        const char *command,
++                        const char *rule,
++                        const void *pnext,
++                        struct vkr_validate_pnext_slot *slots,
++                        uint32_t slot_count);
++
++/* The common case, a chain of none, costs a test. */
++static inline bool
++vkr_validate_pnext(struct vkr_context *ctx,
++                   const char *command,
++                   const char *rule,
++                   const void *pnext,
++                   struct vkr_validate_pnext_slot *slots,
++                   uint32_t slot_count)
++{
++   return likely(!pnext) ||
++          vkr_validate_pnext_scan(ctx, command, rule, pnext, slots, slot_count);
++}
 +
 +#endif /* VKR_VALIDATE_H */

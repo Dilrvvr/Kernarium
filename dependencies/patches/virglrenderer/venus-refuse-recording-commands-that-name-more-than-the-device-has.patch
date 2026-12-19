@@ -4,16 +4,29 @@ Date: Sat, 19 Dec 2026 12:03:17 +0900
 Subject: [PATCH] venus: refuse recording commands that name more than the
  device has
 
-Check four more recording commands against the cached limits and the
+Check more recording commands against the cached limits and the
 rules of the specification, before the driver sees them:
 
 - vkCmdClearAttachments refuses a colour attachment index at or above
   maxColorAttachments (VUID-vkCmdClearAttachments-aspectMask-07271), a
   rectangle of no layers (-layerCount-01934) and one whose layers reach
-  past maxFramebufferLayers (-pRects-06937).
+  past maxFramebufferLayers (-pRects-06937). The unused index names an
+  attachment the clear skips, and is served.
 - vkCmdBeginRenderPass and vkCmdBeginRenderPass2 refuse an attachment
   sample location whose index is not an attachment of the render pass
-  (VUID-VkAttachmentSampleLocationsEXT-attachmentIndex-01531).
+  (VUID-VkAttachmentSampleLocationsEXT-attachmentIndex-01531) and a
+  post-subpass sample location whose index is not a subpass of it
+  (VUID-VkSubpassSampleLocationsEXT-subpassIndex-01532). The chain of
+  the begin info is walked once, and a repeated structure type is
+  refused (VUID-VkRenderPassBeginInfo-sType-unique).
+- vkBeginCommandBuffer checks the colour attachment count, the
+  attachment locations and the input attachment indices that the
+  inheritance info of a secondary command buffer continuing a render
+  pass chains, as the commands that set them do, and refuses a repeated
+  type there (VUID-VkCommandBufferInheritanceInfo-sType-unique). A
+  primary command buffer, one that does not continue a render pass and
+  one whose inheritance info names a render pass ignore the chain, and
+  are served. The renderer keeps the level of each command buffer.
 - vkCmdSetRenderingAttachmentLocations refuses a count above
   maxColorAttachments and a location that is neither unused nor below it
   (VUID-VkRenderingAttachmentLocationInfo-colorAttachmentCount-09514,
@@ -30,16 +43,50 @@ pass walks the pNext chain it already walks.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_command_buffer.c |  60 +++++++++++---
- src/venus/vkr_validate.c       | 138 +++++++++++++++++++++++++++++++++
- src/venus/vkr_validate.h       |  33 ++++++++
- 3 files changed, 221 insertions(+), 10 deletions(-)
+ src/venus/vkr_command_buffer.c |  82 ++++++++++++--
+ src/venus/vkr_command_buffer.h |   3 +
+ src/venus/vkr_render_pass.c    |  10 +-
+ src/venus/vkr_render_pass.h    |  10 +-
+ src/venus/vkr_validate.c       | 193 +++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h       |  44 ++++++++
+ 6 files changed, 324 insertions(+), 18 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
-index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732c0db9d27 100644
+index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..6619e776c03867aa539c20c6550c83c0f5ae775b 100644
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c
-@@ -399,9 +399,17 @@ vkr_dispatch_vkCmdClearDepthStencilImage(
+@@ -88,6 +88,11 @@ vkr_dispatch_vkAllocateCommandBuffers(struct vn_dispatch_context *dispatch,
+    if (vkr_command_buffer_create_array(ctx, args, &arr) != VK_SUCCESS)
+       return;
+ 
++   for (uint32_t i = 0; i < arr.count; i++) {
++      struct vkr_command_buffer *cmd = arr.objects[i];
++      cmd->level = args->pAllocateInfo->level;
++   }
++
+    vkr_command_buffer_add_array(ctx, dev, pool, &arr);
+ }
+ 
+@@ -123,13 +128,17 @@ vkr_dispatch_vkResetCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkBeginCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkBeginCommandBuffer(struct vn_dispatch_context *dispatch,
+                                   struct vn_command_vkBeginCommandBuffer *args)
+ {
+    TRACE_FUNC();
+    struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+    struct vn_device_proc_table *vk = &cmd->device->proc_table;
+ 
++   if (!vkr_validate_command_buffer_begin_info(dispatch->data, &cmd->device->limits,
++                                               cmd->level, args->pBeginInfo))
++      return;
++
+    vn_replace_vkBeginCommandBuffer_args_handle(args);
+    args->ret = vk->BeginCommandBuffer(args->commandBuffer, args->pBeginInfo);
+ }
+@@ -399,9 +408,17 @@ vkr_dispatch_vkCmdClearDepthStencilImage(
  }
  
  static void
@@ -58,7 +105,7 @@ index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732
     VKR_CMD_CALL(CmdClearAttachments, args, args->attachmentCount, args->pAttachments,
                  args->rectCount, args->pRects);
  }
-@@ -507,22 +515,28 @@ vkr_dispatch_vkCmdPushConstants(UNUSED struct vn_dispatch_context *dispatch,
+@@ -507,22 +524,39 @@ vkr_dispatch_vkCmdPushConstants(UNUSED struct vn_dispatch_context *dispatch,
   * context rather than the host. */
  static bool
  vkr_command_buffer_begin_render_pass_is_valid(struct vn_dispatch_context *dispatch,
@@ -68,19 +115,30 @@ index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732
     struct vkr_context *ctx = dispatch->data;
 -   if (vkr_render_pass_begin_is_valid(ctx, info))
 -      return true;
-+   if (!vkr_render_pass_begin_is_valid(ctx, info)) {
-+      vkr_log("render pass begin names a destroyed or missing attachment");
-+      vkr_context_set_fatal(ctx);
-+      return false;
-+   }
  
 -   vkr_log("render pass begin names a destroyed or missing attachment");
 -   vkr_context_set_fatal(ctx);
 -   return false;
++   /* One walk of the chain finds what both checks look for. */
++   struct vkr_validate_pnext_slot slots[] = {
++      { VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO, NULL },
++      { VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT, NULL },
++   };
++   if (!vkr_validate_pnext(ctx, command, "VUID-VkRenderPassBeginInfo-sType-unique",
++                           info->pNext, slots, ARRAY_SIZE(slots)))
++      return false;
++
++   if (!vkr_render_pass_begin_is_valid(ctx, info, slots[0].found)) {
++      vkr_log("render pass begin names a destroyed or missing attachment");
++      vkr_context_set_fatal(ctx);
++      return false;
++   }
++
 +   /* The pass exists: the check above found it. */
 +   const struct vkr_render_pass *pass = vkr_render_pass_from_handle(info->renderPass);
-+   return vkr_validate_render_pass_begin_sample_locations(ctx, command,
-+                                                          pass->attachment_count, info);
++   return !slots[1].found ||
++          vkr_validate_render_pass_begin_sample_locations(
++             ctx, command, pass->attachment_count, pass->subpass_count, slots[1].found);
  }
  
  static void
@@ -93,7 +151,7 @@ index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732
        return;
  
     VKR_CMD_CALL(CmdBeginRenderPass, args, args->pRenderPassBegin, args->contents);
-@@ -570,7 +584,8 @@ static void
+@@ -570,7 +604,8 @@ static void
  vkr_dispatch_vkCmdBeginRenderPass2(struct vn_dispatch_context *dispatch,
                                     struct vn_command_vkCmdBeginRenderPass2 *args)
  {
@@ -103,7 +161,7 @@ index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732
        return;
  
     VKR_CMD_CALL(CmdBeginRenderPass2, args, args->pRenderPassBegin,
-@@ -1120,17 +1135,42 @@ vkr_dispatch_vkCmdSetSampleLocationsEXT(UNUSED struct vn_dispatch_context *dispa
+@@ -1120,17 +1155,42 @@ vkr_dispatch_vkCmdSetSampleLocationsEXT(UNUSED struct vn_dispatch_context *dispa
  
  static void
  vkr_dispatch_vkCmdSetRenderingAttachmentLocations(
@@ -148,8 +206,96 @@ index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732
     VKR_CMD_CALL(CmdSetRenderingInputAttachmentIndices, args,
                  args->pInputAttachmentIndexInfo);
  }
+diff --git a/src/venus/vkr_command_buffer.h b/src/venus/vkr_command_buffer.h
+index 90b6d384b16f9035ad08f4c30284bb213edcc115..ca841902759773b1f853d8b549aeed192a14a70d 100644
+--- a/src/venus/vkr_command_buffer.h
++++ b/src/venus/vkr_command_buffer.h
+@@ -21,6 +21,9 @@ struct vkr_command_buffer {
+    struct vkr_object base;
+ 
+    struct vkr_device *device;
++
++   /* The driver reads the inheritance info of a secondary command buffer only. */
++   VkCommandBufferLevel level;
+ };
+ VKR_DEFINE_OBJECT_CAST(command_buffer, VK_OBJECT_TYPE_COMMAND_BUFFER, VkCommandBuffer)
+ 
+diff --git a/src/venus/vkr_render_pass.c b/src/venus/vkr_render_pass.c
+index d40ea2829396dfb8ef63e692f065868a22bd0ba9..33f74ef5544662e5f010fd70c0c74f0076434a88 100644
+--- a/src/venus/vkr_render_pass.c
++++ b/src/venus/vkr_render_pass.c
+@@ -14,8 +14,10 @@ vkr_dispatch_vkCreateRenderPass(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkCreateRenderPass *args)
+ {
+    struct vkr_render_pass *pass = vkr_render_pass_create_and_add(dispatch->data, args);
+-   if (pass)
++   if (pass) {
+       pass->attachment_count = args->pCreateInfo->attachmentCount;
++      pass->subpass_count = args->pCreateInfo->subpassCount;
++   }
+ }
+ 
+ static void
+@@ -42,6 +44,7 @@ vkr_dispatch_vkCreateRenderPass2(struct vn_dispatch_context *dispatch,
+    }
+ 
+    pass->attachment_count = args->pCreateInfo->attachmentCount;
++   pass->subpass_count = args->pCreateInfo->subpassCount;
+    vkr_device_add_object(ctx, dev, &pass->base);
+ }
+ 
+@@ -144,7 +147,8 @@ vkr_image_view_is_usable(struct vkr_context *ctx, const struct vkr_image_view *v
+ 
+ bool
+ vkr_render_pass_begin_is_valid(struct vkr_context *ctx,
+-                               const VkRenderPassBeginInfo *info)
++                               const VkRenderPassBeginInfo *info,
++                               const VkRenderPassAttachmentBeginInfo *begin_views)
+ {
+    const struct vkr_render_pass *pass = vkr_render_pass_from_handle(info->renderPass);
+    const struct vkr_framebuffer *fb = vkr_framebuffer_from_handle(info->framebuffer);
+@@ -153,8 +157,6 @@ vkr_render_pass_begin_is_valid(struct vkr_context *ctx,
+ 
+    /* The driver takes the views from the begin info when it names any, and
+     * from the framebuffer otherwise, and reads one per pass attachment. */
+-   const VkRenderPassAttachmentBeginInfo *begin_views =
+-      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO);
+    if (begin_views && begin_views->attachmentCount) {
+       if (!begin_views->pAttachments ||
+           begin_views->attachmentCount < pass->attachment_count)
+diff --git a/src/venus/vkr_render_pass.h b/src/venus/vkr_render_pass.h
+index b2eeb32f63d372cf5ac35bbf2e045e83498034fc..c0b635ea4ccc67a895280b2c7f5a2fb0507ffcfc 100644
+--- a/src/venus/vkr_render_pass.h
++++ b/src/venus/vkr_render_pass.h
+@@ -10,8 +10,10 @@
+ 
+ struct vkr_render_pass {
+    struct vkr_object base;
+-   /* How many views a render pass begin hands the driver. */
++   /* How many views a render pass begin hands the driver, and how many
++    * subpasses its sample locations may name. */
+    uint32_t attachment_count;
++   uint32_t subpass_count;
+ };
+ VKR_DEFINE_OBJECT_CAST(render_pass, VK_OBJECT_TYPE_RENDER_PASS, VkRenderPass)
+ 
+@@ -32,10 +34,12 @@ VKR_DEFINE_OBJECT_CAST(framebuffer, VK_OBJECT_TYPE_FRAMEBUFFER, VkFramebuffer)
+ 
+ /* Whether every view a render pass begin hands the driver, and the image of
+  * each, still exists. Called on the decoded command, before its handles are
+- * replaced by the driver's. */
++ * replaced by the driver's.  `begin_views` is the attachment begin info the
++ * chain holds, or null. */
+ bool
+ vkr_render_pass_begin_is_valid(struct vkr_context *ctx,
+-                               const VkRenderPassBeginInfo *info);
++                               const VkRenderPassBeginInfo *info,
++                               const VkRenderPassAttachmentBeginInfo *begin_views);
+ 
+ void
+ vkr_context_init_render_pass_dispatch(struct vkr_context *ctx);
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index e40a53aefe08c02c397e95a76ab7ecfebddcaea5..8dc8881a6950259999dd0d4d54e7c61f1cd85bc7 100644
+index 66a4e2576878336af208eead88c692f8ec18117f..24ed3fac6fac6f5c5606858378580b54a360ae7b 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -21,6 +21,8 @@ vkr_validate_limits_init(struct vkr_validate_limits *limits,
@@ -161,9 +307,9 @@ index e40a53aefe08c02c397e95a76ab7ecfebddcaea5..8dc8881a6950259999dd0d4d54e7c61f
  }
  
  void
-@@ -32,3 +34,139 @@ vkr_validate_end_context(struct vkr_context *ctx, const char *command, const cha
-       vkr_log("%s refused: %s", command, rule);
-    vkr_context_set_fatal(ctx);
+@@ -54,3 +56,194 @@ vkr_validate_pnext_scan(struct vkr_context *ctx,
+ 
+    return true;
  }
 +
 +bool
@@ -182,9 +328,13 @@ index e40a53aefe08c02c397e95a76ab7ecfebddcaea5..8dc8881a6950259999dd0d4d54e7c61f
 +                     "VUID-vkCmdClearAttachments-pRects-parameter"))
 +      return false;
 +
++   /* A colour attachment index is below the colour attachments of the render
++    * pass instance, and the unused index names an attachment that the clear
++    * skips. */
 +   for (uint32_t i = 0; i < attachment_count; i++) {
 +      if (!VKR_VALIDATE(ctx,
 +                        !(attachments[i].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) ||
++                           attachments[i].colorAttachment == VK_ATTACHMENT_UNUSED ||
 +                           attachments[i].colorAttachment < limits->max_color_attachments,
 +                        command, "VUID-vkCmdClearAttachments-aspectMask-07271"))
 +         return false;
@@ -272,16 +422,13 @@ index e40a53aefe08c02c397e95a76ab7ecfebddcaea5..8dc8881a6950259999dd0d4d54e7c61f
 +}
 +
 +bool
-+vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
-+                                                const char *command,
-+                                                uint32_t pass_attachment_count,
-+                                                const VkRenderPassBeginInfo *info)
++vkr_validate_render_pass_begin_sample_locations(
++   struct vkr_context *ctx,
++   const char *command,
++   uint32_t pass_attachment_count,
++   uint32_t pass_subpass_count,
++   const VkRenderPassSampleLocationsBeginInfoEXT *locations)
 +{
-+   const VkRenderPassSampleLocationsBeginInfoEXT *locations = vkr_find_struct(
-+      info->pNext, VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT);
-+   if (likely(!locations))
-+      return true;
-+
 +   if (!VKR_VALIDATE(ctx,
 +                     !locations->attachmentInitialSampleLocationsCount ||
 +                        locations->pAttachmentInitialSampleLocations,
@@ -299,10 +446,64 @@ index e40a53aefe08c02c397e95a76ab7ecfebddcaea5..8dc8881a6950259999dd0d4d54e7c61f
 +         return false;
 +   }
 +
++   for (uint32_t i = 0; i < locations->postSubpassSampleLocationsCount; i++) {
++      if (!VKR_VALIDATE(ctx,
++                        locations->pPostSubpassSampleLocations[i].subpassIndex <
++                           pass_subpass_count,
++                        command, "VUID-VkSubpassSampleLocationsEXT-subpassIndex-01532"))
++         return false;
++   }
++
 +   return true;
 +}
++
++bool
++vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
++                                       const struct vkr_validate_limits *limits,
++                                       VkCommandBufferLevel level,
++                                       const VkCommandBufferBeginInfo *info)
++{
++   static const char command[] = "vkBeginCommandBuffer";
++
++   /* The inheritance info is ignored by a primary command buffer, without the
++    * render-pass-continue bit, and when it names a render pass. */
++   const VkCommandBufferInheritanceInfo *inheritance = info->pInheritanceInfo;
++   if (likely(!inheritance || !inheritance->pNext) ||
++       level != VK_COMMAND_BUFFER_LEVEL_SECONDARY ||
++       !(info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) ||
++       inheritance->renderPass != VK_NULL_HANDLE)
++      return true;
++
++   struct vkr_validate_pnext_slot slots[] = {
++      { VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO, NULL },
++      { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO, NULL },
++      { VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO, NULL },
++   };
++   if (!vkr_validate_pnext_scan(ctx, command,
++                                "VUID-VkCommandBufferInheritanceInfo-sType-unique",
++                                inheritance->pNext, slots, ARRAY_SIZE(slots)))
++      return false;
++
++   /* The count has to equal that of the rendering it is executed within
++    * (vkCmdExecuteCommands-colorAttachmentCount-06027), which is at most
++    * maxColorAttachments. */
++   const VkCommandBufferInheritanceRenderingInfo *rendering = slots[0].found;
++   if (rendering &&
++       !VKR_VALIDATE(ctx, rendering->colorAttachmentCount <= limits->max_color_attachments,
++                     command,
++                     "VkCommandBufferInheritanceRenderingInfo colorAttachmentCount must "
++                     "not exceed maxColorAttachments"))
++      return false;
++
++   return (!slots[1].found ||
++           vkr_validate_rendering_attachment_locations(ctx, limits, command,
++                                                       slots[1].found)) &&
++          (!slots[2].found ||
++           vkr_validate_rendering_input_attachment_indices(ctx, limits, command,
++                                                           slots[2].found));
++}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index fc1e678cfe81e963bb0856f5ef8eadbda2a7c3e7..16b339f15418366ae75b75d41a4d2e1a08b96690 100644
+index b6c647b7dd938a4400f5fe031ccd489882270f6f..d5bdb35eafe2ed557adbe51a18c84f4dd8f14c76 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
 @@ -42,6 +42,7 @@ struct vkr_validate_limits {
@@ -313,9 +514,9 @@ index fc1e678cfe81e963bb0856f5ef8eadbda2a7c3e7..16b339f15418366ae75b75d41a4d2e1a
  };
  
  void
-@@ -73,4 +74,36 @@ vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *ru
- #define VKR_VALIDATE(ctx, ok, command, rule)                                             \
-    (likely(ok) || vkr_validate_refuse((ctx), (command), (rule)))
+@@ -107,4 +108,47 @@ vkr_validate_pnext(struct vkr_context *ctx,
+           vkr_validate_pnext_scan(ctx, command, rule, pnext, slots, slot_count);
+ }
  
 +/* Recording commands.  Each takes the decoded arguments and returns false
 + * after ending the context. */
@@ -341,12 +542,23 @@ index fc1e678cfe81e963bb0856f5ef8eadbda2a7c3e7..16b339f15418366ae75b75d41a4d2e1a
 +   const char *command,
 +   const VkRenderingInputAttachmentIndexInfo *info);
 +
-+/* The sample locations a render pass begin carries for the attachments of the
-+ * pass, whose count the caller knows. */
++/* The sample locations a render pass begin carries for the attachments and
++ * the subpasses of the pass, whose counts the caller knows. */
 +bool
-+vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
-+                                                const char *command,
-+                                                uint32_t pass_attachment_count,
-+                                                const VkRenderPassBeginInfo *info);
++vkr_validate_render_pass_begin_sample_locations(
++   struct vkr_context *ctx,
++   const char *command,
++   uint32_t pass_attachment_count,
++   uint32_t pass_subpass_count,
++   const VkRenderPassSampleLocationsBeginInfoEXT *locations);
++
++/* The colour attachment count, the attachment locations and the input
++ * attachment indices that the inheritance info of a secondary command buffer
++ * continuing a render pass chains. */
++bool
++vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
++                                       const struct vkr_validate_limits *limits,
++                                       VkCommandBufferLevel level,
++                                       const VkCommandBufferBeginInfo *info);
 +
  #endif /* VKR_VALIDATE_H */

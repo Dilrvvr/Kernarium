@@ -3,31 +3,41 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 12:14:21 +0900
 Subject: [PATCH] venus: refuse an image view of what its image does not have
 
-vkCreateImageView refuses a view whose aspect mask the image's format
-cannot have (VUID-VkImageViewCreateInfo-subresourceRange-09594: a
-depth aspect on a colour format, a plane of a single-plane format, the
-metadata or a memory plane aspect), a colour aspect together with a
-plane (VUID-VkImageSubresourceRange-aspectMask-01670), more than one
-plane (VUID-VkImageViewCreateInfo-subresourceRange-07818), and a mip
-level or array layer range that reaches past the image's own
-(VUID-VkImageViewCreateInfo-subresourceRange-01478, -01718,
-VUID-VkImageViewCreateInfo-image-06724, -subresourceRange-06725).
+vkCreateImageView refuses a view whose aspect mask is empty or that the
+image's format cannot have (VUID-VkImageViewCreateInfo-subresourceRange-
+09594: a depth aspect on a colour format, a plane of a single-plane
+format, the metadata or a memory plane aspect), a colour aspect
+together with a plane (VUID-VkImageSubresourceRange-aspectMask-01670),
+more than one plane (VUID-VkImageViewCreateInfo-subresourceRange-
+07818), and a mip level or array layer range that reaches past the
+image's own (VUID-VkImageViewCreateInfo-subresourceRange-01478,
+VUID-VkImageSubresourceRange-levelCount-01720, -layerCount-01721,
+VUID-VkImageViewCreateInfo-subresourceRange-01718, -image-06724,
+-subresourceRange-06725).
+
+A two-dimensional view of a three-dimensional image that was made for
+it counts the depth at the view's base mip level as layers (-image-
+02724, -subresourceRange-02725); a view with a slice range counts them
+as slices (VUID-VkImageViewSlicedCreateInfoEXT-sliceOffset-07867,
+-sliceCount-07868). Any other view counts the array layers of the image,
+which is one for a three-dimensional image. The image keeps its type
+and create flags for this. A chain that repeats the slice structure is
+refused (VUID-VkImageViewCreateInfo-sType-unique).
 
 The aspects of a format come from the table the host image copy already
 keeps; a format it cannot describe leaves the aspect mask to the driver.
-The layer range is checked for an image of depth one, where a
-three-dimensional image counts depth as layers the same way.
 
 The check runs when a view is made.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_host_copy.c |  2 +-
- src/venus/vkr_host_copy.h |  5 ++++
- src/venus/vkr_image.c     |  3 ++
- src/venus/vkr_validate.c  | 60 +++++++++++++++++++++++++++++++++++++++
- src/venus/vkr_validate.h  |  8 ++++++
- 5 files changed, 77 insertions(+), 1 deletion(-)
+ src/venus/vkr_host_copy.c |   2 +-
+ src/venus/vkr_host_copy.h |   5 ++
+ src/venus/vkr_image.c     |   7 +++
+ src/venus/vkr_image.h     |   2 +
+ src/venus/vkr_validate.c  | 117 ++++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h  |   8 +++
+ 6 files changed, 140 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_host_copy.c b/src/venus/vkr_host_copy.c
 index b63c322b539080b2305144b4ed3ef4fc87cf0dfc..cf9198037a6ad68954a6c114568e1fdb9c7052f0 100644
@@ -59,10 +69,26 @@ index 04dbd9e015639a4d50073a7ec40b1e8b37c57b53..b01c485638c7241165e9720044984efd
  vkr_context_init_host_copy_dispatch(struct vkr_context *ctx);
  
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index 490e97e45fdc8a5087ac0a6866add59728a669ff..cec9fdcfacfc2fa07dfc5863df528bb28e1662cd 100644
+index 490e97e45fdc8a5087ac0a6866add59728a669ff..524bf17bd44c743a87a83b96477d8e263e7edcc9 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
-@@ -409,6 +409,9 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
+@@ -152,11 +152,15 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+     */
+ 
+    const VkFormat format = args->pCreateInfo->format;
++   const VkImageType type = args->pCreateInfo->imageType;
++   const VkImageCreateFlags flags = args->pCreateInfo->flags;
+    const uint32_t mip_levels = args->pCreateInfo->mipLevels;
+    const uint32_t array_layers = args->pCreateInfo->arrayLayers;
+    struct vkr_image *image = vkr_image_create_and_add(dispatch->data, args);
+    if (image) {
+       image->format = format;
++      image->type = type;
++      image->flags = flags;
+       image->mip_levels = mip_levels;
+       image->array_layers = array_layers;
+       image->tiling = tiling;
+@@ -409,6 +413,9 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
     if (ycbcr && VKR_REFUSE_NULL_HANDLE(ctx, ycbcr->conversion))
        return;
  
@@ -72,8 +98,21 @@ index 490e97e45fdc8a5087ac0a6866add59728a669ff..cec9fdcfacfc2fa07dfc5863df528bb2
     struct vkr_image_view *view = vkr_image_view_create_and_add(ctx, args);
     if (view) {
        view->image_id = image->base.id;
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index d3215468a16b78ffca4357d46daeda0710d296cc..994bdd0db7fd3caa89ea3f3b50eb9082f8f93d7e 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -12,6 +12,8 @@ struct vkr_image {
+    struct vkr_object base;
+    /* What a host image copy needs to know how far its region reaches. */
+    VkFormat format;
++   VkImageType type;
++   VkImageCreateFlags flags;
+    uint32_t mip_levels;
+    uint32_t array_layers;
+    VkImageTiling tiling;
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2..d2b52efc2bd96d78ef54da3a349d9b2630c2c50a 100644
+index ded43729832ee41d87881371d857a4b6de9f4e78..6d24e43ecd11caddf320d323e19ffa72933a1fab 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -6,6 +6,8 @@
@@ -85,14 +124,41 @@ index 8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2..d2b52efc2bd96d78ef54da3a349d9b26
  
  void
  vkr_validate_limits_init(struct vkr_validate_limits *limits,
-@@ -745,3 +747,61 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
- 
-    return true;
+@@ -949,3 +951,118 @@ vkr_validate_framebuffer_create_info(struct vkr_context *ctx,
+           VKR_VALIDATE(ctx, info->layers <= limits->max_framebuffer_layers, command,
+                        "VUID-VkFramebufferCreateInfo-layers-00890");
  }
 +
 +#define VKR_VALIDATE_PLANE_ASPECTS                                                       \
 +   (VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT |                          \
 +    VK_IMAGE_ASPECT_PLANE_2_BIT)
++
++/* The depth of the image at the mip level a view starts at, which a view of
++ * layers of the depth counts in layers and a sliced view in slices. */
++static inline uint32_t
++vkr_validate_view_depth(const struct vkr_image *image, uint32_t base_mip_level)
++{
++   return base_mip_level >= 32 ? 1 : MAX2(image->extent.depth >> base_mip_level, 1);
++}
++
++/* The layers a view names lie within the `layers` there are: the base layer
++ * is one of them, and the count is none, or all that remain, or as many as
++ * fit. */
++static bool
++vkr_validate_view_layers(struct vkr_context *ctx,
++                         const VkImageSubresourceRange *range,
++                         uint32_t layers,
++                         const char *base_rule,
++                         const char *count_rule)
++{
++   return VKR_VALIDATE(ctx, range->baseArrayLayer < layers, "vkCreateImageView",
++                       base_rule) &&
++          VKR_VALIDATE(ctx, range->layerCount == VK_REMAINING_ARRAY_LAYERS ||
++                               (range->layerCount > 0 &&
++                                (uint64_t)range->baseArrayLayer + range->layerCount <=
++                                   layers),
++                       "vkCreateImageView", count_rule);
++}
 +
 +bool
 +vkr_validate_image_view_create_info(struct vkr_context *ctx,
@@ -104,6 +170,13 @@ index 8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2..d2b52efc2bd96d78ef54da3a349d9b26
 +   const VkImageAspectFlags aspects = range->aspectMask;
 +   const VkImageAspectFlags planes = aspects & VKR_VALIDATE_PLANE_ASPECTS;
 +
++   struct vkr_validate_pnext_slot sliced = {
++      VK_STRUCTURE_TYPE_IMAGE_VIEW_SLICED_CREATE_INFO_EXT, NULL
++   };
++   if (!vkr_validate_pnext(ctx, command, "VUID-VkImageViewCreateInfo-sType-unique",
++                           info->pNext, &sliced, 1))
++      return false;
++
 +   /* Nothing but the aspects of a format is valid, and a format the tables
 +    * cannot describe is left to the driver. */
 +   VkImageAspectFlags allowed = vkr_host_copy_format_aspects(image->format);
@@ -113,7 +186,10 @@ index 8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2..d2b52efc2bd96d78ef54da3a349d9b26
 +      allowed = VK_IMAGE_ASPECT_COLOR_BIT | VKR_VALIDATE_PLANE_ASPECTS |
 +                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
 +
-+   if (!VKR_VALIDATE(ctx,
++   const bool remaining_levels = range->levelCount == VK_REMAINING_MIP_LEVELS;
++   if (!VKR_VALIDATE(ctx, aspects != 0, command,
++                     "VkImageSubresourceRange aspectMask must not be 0") ||
++       !VKR_VALIDATE(ctx,
 +                     !(aspects & VK_IMAGE_ASPECT_COLOR_BIT) ||
 +                        !(aspects & VKR_VALIDATE_PLANE_ASPECTS),
 +                     command, "VUID-VkImageSubresourceRange-aspectMask-01670") ||
@@ -123,32 +199,52 @@ index 8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2..d2b52efc2bd96d78ef54da3a349d9b26
 +                     "VUID-VkImageViewCreateInfo-subresourceRange-09594") ||
 +       !VKR_VALIDATE(ctx, range->baseMipLevel < image->mip_levels, command,
 +                     "VUID-VkImageViewCreateInfo-subresourceRange-01478") ||
-+       !VKR_VALIDATE(
-+          ctx,
-+          range->levelCount == VK_REMAINING_MIP_LEVELS ||
-+             (range->levelCount > 0 &&
-+              (uint64_t)range->baseMipLevel + range->levelCount <= image->mip_levels),
-+          command, "VUID-VkImageViewCreateInfo-subresourceRange-01718"))
++       !VKR_VALIDATE(ctx, remaining_levels || range->levelCount > 0, command,
++                     "VUID-VkImageSubresourceRange-levelCount-01720") ||
++       !VKR_VALIDATE(ctx,
++                     remaining_levels || (uint64_t)range->baseMipLevel +
++                                               range->levelCount <= image->mip_levels,
++                     command, "VUID-VkImageViewCreateInfo-subresourceRange-01718"))
 +      return false;
 +
-+   /* A three-dimensional image has a view that counts its depth as layers,
-+    * and an image of depth one counts the same either way. */
-+   if (image->extent.depth == 1) {
-+      if (!VKR_VALIDATE(ctx, range->baseArrayLayer < image->array_layers, command,
-+                        "VUID-VkImageViewCreateInfo-image-06724") ||
++   /* A two-dimensional view of a three-dimensional image made for it counts
++    * the depth as layers; any other view counts the array layers of the image,
++    * which a three-dimensional image has one of. */
++   const bool is_2d_view = info->viewType == VK_IMAGE_VIEW_TYPE_2D ||
++                           info->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
++   const bool of_3d = image->type == VK_IMAGE_TYPE_3D && is_2d_view;
++   if (!of_3d || !(image->flags & (VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT |
++                                   VK_IMAGE_CREATE_2D_VIEW_COMPATIBLE_BIT_EXT))) {
++      if (!vkr_validate_view_layers(ctx, range, image->array_layers,
++                                    "VUID-VkImageViewCreateInfo-image-06724",
++                                    "VUID-VkImageViewCreateInfo-subresourceRange-06725"))
++         return false;
++   } else if (image->flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) {
++      if (!vkr_validate_view_layers(ctx, range,
++                                    vkr_validate_view_depth(image, range->baseMipLevel),
++                                    "VUID-VkImageViewCreateInfo-image-02724",
++                                    "VUID-VkImageViewCreateInfo-subresourceRange-02725"))
++         return false;
++   }
++
++   /* A sliced view names slices of the depth at the level it starts at. */
++   const VkImageViewSlicedCreateInfoEXT *slices = sliced.found;
++   if (slices) {
++      const uint32_t depth = vkr_validate_view_depth(image, range->baseMipLevel);
++      if (!VKR_VALIDATE(ctx, slices->sliceOffset < depth, command,
++                        "VUID-VkImageViewSlicedCreateInfoEXT-sliceOffset-07867") ||
 +          !VKR_VALIDATE(ctx,
-+                        range->layerCount == VK_REMAINING_ARRAY_LAYERS ||
-+                           (range->layerCount > 0 &&
-+                            (uint64_t)range->baseArrayLayer + range->layerCount <=
-+                               image->array_layers),
-+                        command, "VUID-VkImageViewCreateInfo-subresourceRange-06725"))
++                        slices->sliceCount == VK_REMAINING_3D_SLICES_EXT ||
++                           (slices->sliceCount > 0 &&
++                            (uint64_t)slices->sliceOffset + slices->sliceCount <= depth),
++                        command, "VUID-VkImageViewSlicedCreateInfoEXT-sliceCount-07868"))
 +         return false;
 +   }
 +
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 8311dc3f91ee4dde105a43c15dbc3f0368b2041b..45ae7e68a69b2ac78a479e23d3ee369d2a5446e5 100644
+index 0e10123f8a85d4cba35ae962658999e1d6899c89..a46ec49d8a065a55d7b38739129228eeb98624bf 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
 @@ -9,6 +9,7 @@
@@ -159,9 +255,9 @@ index 8311dc3f91ee4dde105a43c15dbc3f0368b2041b..45ae7e68a69b2ac78a479e23d3ee369d
  
  /* The checks of what a guest hands the renderer.
   *
-@@ -148,4 +149,11 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
-                                       const struct vkr_validate_limits *limits,
-                                       const VkRenderPassCreateInfo2 *info);
+@@ -205,4 +206,11 @@ vkr_validate_framebuffer_create_info(struct vkr_context *ctx,
+                                      const struct vkr_validate_limits *limits,
+                                      const VkFramebufferCreateInfo *info);
  
 +/* The part of an image the view looks at lies within the image, and its
 + * aspects are the aspects the image has. */

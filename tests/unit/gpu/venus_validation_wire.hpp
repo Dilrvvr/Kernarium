@@ -47,13 +47,62 @@ inline void encodeHead(Stream& s, std::uint32_t type, const Chain& chain = {})
         chain[i].fields(s);
 }
 
-// A counted array of 32-bit values, with its count.
-inline void encodeCountedU32(Stream& s, const std::vector<std::uint32_t>& values)
+// A counted array of 32-bit values, with its count; the pointer to the array
+// is null when `null` is true, and the count is what the values would be.
+inline void encodeCountedU32(Stream& s, const std::vector<std::uint32_t>& values, bool null = false)
 {
     s.u32(static_cast<std::uint32_t>(values.size()));
-    s.arraySize(values.size());
+    s.arraySize(null ? 0 : values.size());
+    if (null)
+        return;
     for (const std::uint32_t value : values)
         s.u32(value);
+}
+
+// The chain with its last structure named twice, which no chain does.
+inline Chain repeatedLast(Chain chain, bool repeat)
+{
+    if (repeat && !chain.empty())
+        chain.push_back(chain.back());
+    return chain;
+}
+
+// A VkMutableDescriptorTypeCreateInfoEXT whose lists are these types.
+inline Link mutableLink(const std::vector<std::vector<VkDescriptorType>>& lists)
+{
+    return {VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT, [lists](Stream& f) {
+        f.u32(static_cast<std::uint32_t>(lists.size()));
+        f.arraySize(lists.size());
+        for (const auto& list : lists) {
+            f.u32(static_cast<std::uint32_t>(list.size()));
+            f.arraySize(list.size());
+            for (const VkDescriptorType type : list)
+                f.u32(type);
+        }
+    }};
+}
+
+// The structures of rendering that reads attachments back: the locations of the
+// colour attachments, and the attachments the shaders read as inputs.
+inline Link attachmentLocationsLink(std::vector<std::uint32_t> locations)
+{
+    return {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO,
+        [locations = std::move(locations)](Stream& f) { encodeCountedU32(f, locations); }};
+}
+
+inline Link inputIndicesLink(std::vector<std::uint32_t> indices, std::optional<std::uint32_t> depth,
+    std::optional<std::uint32_t> stencil)
+{
+    return {VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO,
+        [indices = std::move(indices), depth, stencil](Stream& f) {
+            encodeCountedU32(f, indices);
+            f.ptr(depth.has_value());
+            if (depth)
+                f.u32(*depth);
+            f.ptr(stencil.has_value());
+            if (stencil)
+                f.u32(*stencil);
+        }};
 }
 
 // ---------------------------------------------------------------- shared structures
@@ -137,10 +186,13 @@ struct Binding {
 
 struct DescriptorSetLayoutSpec {
     std::vector<Binding> bindings;
+    std::uint32_t flags = 0;
     // A VkDescriptorSetLayoutBindingFlagsCreateInfo of this many flags.
     std::optional<std::uint32_t> bindingFlags;
     // A VkMutableDescriptorTypeCreateInfoEXT whose lists are these types.
     std::optional<std::vector<std::vector<VkDescriptorType>>> mutableLists;
+    // The last structure of the chain, twice.
+    bool repeatLast = false;
 };
 
 inline void encodeDescriptorSetLayoutInfo(Stream& s, const DescriptorSetLayoutSpec& spec)
@@ -156,22 +208,11 @@ inline void encodeDescriptorSetLayoutInfo(Stream& s, const DescriptorSetLayoutSp
                     f.u32(0);
             }});
     }
-    if (spec.mutableLists) {
-        const auto lists = *spec.mutableLists;
-        chain.push_back({VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT,
-            [lists](Stream& f) {
-                f.u32(static_cast<std::uint32_t>(lists.size()));
-                f.arraySize(lists.size());
-                for (const auto& list : lists) {
-                    f.u32(static_cast<std::uint32_t>(list.size()));
-                    f.arraySize(list.size());
-                    for (const VkDescriptorType type : list)
-                        f.u32(type);
-                }
-            }});
-    }
-    encodeHead(s, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, chain);
-    s.u32(0);                                   // flags
+    if (spec.mutableLists)
+        chain.push_back(mutableLink(*spec.mutableLists));
+    encodeHead(s, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        repeatedLast(chain, spec.repeatLast));
+    s.u32(spec.flags);
     s.u32(static_cast<std::uint32_t>(spec.bindings.size()));
     s.arraySize(spec.bindings.size());
     for (const Binding& binding : spec.bindings) {
@@ -203,19 +244,46 @@ inline void encodeGetDescriptorSetLayoutSupport(Stream& s, std::uint64_t deviceI
     s.u32(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT); s.ptr(false);
 }
 
+struct PoolSize {
+    VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    std::uint32_t count = 8;
+};
+
+struct DescriptorPoolSpec {
+    std::uint32_t maxSets = 8;
+    std::vector<PoolSize> sizes = {PoolSize {}};
+    // A VkMutableDescriptorTypeCreateInfoEXT whose lists are these types, the
+    // list of each pool size at its own index.
+    std::optional<std::vector<std::vector<VkDescriptorType>>> mutableLists;
+    // The structure of the chain, twice.
+    bool repeatLast = false;
+};
+
+inline void encodeCreateDescriptorPool(Stream& s, std::uint64_t deviceId, const DescriptorPoolSpec& spec,
+    std::uint64_t id, bool reply = false)
+{
+    Chain chain;
+    if (spec.mutableLists)
+        chain.push_back(mutableLink(*spec.mutableLists));
+    s.command(createDescriptorPool, reply);
+    s.u64(deviceId);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, repeatedLast(chain, spec.repeatLast));
+    s.u32(0);                                   // flags
+    s.u32(spec.maxSets);
+    s.u32(static_cast<std::uint32_t>(spec.sizes.size()));
+    s.arraySize(spec.sizes.size());
+    for (const PoolSize& size : spec.sizes) {
+        s.u32(size.type); s.u32(size.count);
+    }
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
+}
+
 inline void encodeDescriptorPool(Stream& s, std::uint64_t deviceId, std::uint64_t id,
     std::uint32_t maxSets, VkDescriptorType type, std::uint32_t descriptorCount)
 {
-    s.command(createDescriptorPool);
-    s.u64(deviceId);
-    s.ptr(true);
-    encodeHead(s, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-    s.u32(0);                                   // flags
-    s.u32(maxSets);
-    s.u32(1); s.arraySize(1);
-    s.u32(type); s.u32(descriptorCount);
-    s.ptr(false);
-    s.ptr(true); s.u64(id);
+    encodeCreateDescriptorPool(s, deviceId, {maxSets, {{type, descriptorCount}}, std::nullopt, false}, id);
 }
 
 struct AllocateSpec {
@@ -223,6 +291,8 @@ struct AllocateSpec {
     std::vector<std::uint64_t> layouts;
     // A VkDescriptorSetVariableDescriptorCountAllocateInfo of this many counts.
     std::optional<std::uint32_t> variableCounts;
+    // The structure of the chain, twice.
+    bool repeatChain = false;
 };
 
 inline void encodeAllocateDescriptorSets(Stream& s, std::uint64_t deviceId,
@@ -242,7 +312,7 @@ inline void encodeAllocateDescriptorSets(Stream& s, std::uint64_t deviceId,
     s.command(allocateDescriptorSets, reply);
     s.u64(deviceId);
     s.ptr(true);
-    encodeHead(s, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, chain);
+    encodeHead(s, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, repeatedLast(chain, spec.repeatChain));
     s.u64(spec.pool);
     s.u32(static_cast<std::uint32_t>(spec.layouts.size()));
     s.arraySize(spec.layouts.size());
@@ -258,6 +328,7 @@ inline void encodeAllocateDescriptorSets(Stream& s, std::uint64_t deviceId,
 struct VertexBinding {
     std::uint32_t binding = 0;
     std::uint32_t stride = 16;
+    std::uint32_t inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 };
 struct VertexAttribute {
     std::uint32_t location = 0;
@@ -277,8 +348,10 @@ struct SpecializationSpec {
 
 struct GraphicsSpec {
     std::uint64_t layout = 0;
-    // The vertex input state, with its divisors when there are any.
-    bool vertexInput = false;
+    // The vertex input state, with its divisors when there are any: it names
+    // nothing unless the spec gives bindings and attributes, and the pipeline
+    // has none when this is false.
+    bool vertexInput = true;
     std::vector<VertexBinding> bindings;
     std::vector<VertexAttribute> attributes;
     std::vector<VertexDivisor> divisors;
@@ -302,8 +375,22 @@ struct GraphicsSpec {
     // bit among the pipeline's own.
     std::optional<std::uint32_t> libraryFlags;
     std::uint32_t flags = 0;
+    // A VkPipelineCreateFlags2CreateInfo of these flags.
+    std::optional<std::uint64_t> flags2;
+    // A VkPipelineLibraryCreateInfoKHR of these libraries, and the stage the
+    // pipeline has of its own unless it has none.
+    std::vector<std::uint64_t> linkedLibraries;
+    bool noStages = false;
+    // The rasterization is discarded, and the state of the fragment output
+    // there is when it is not.
+    bool rasterizerDiscard = true;
+    bool multisample = false;
     // The vertex stage's specialization.
     std::optional<SpecializationSpec> specialization;
+    // The last structure of these chains, twice.
+    bool repeatRendering = false;
+    bool repeatDivisors = false;
+    bool repeatColorWrite = false;
 };
 
 inline void encodeSpecialization(Stream& s, const SpecializationSpec& spec)
@@ -351,37 +438,37 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
         chain.push_back({VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
             [flags](Stream& f) { f.u32(flags); }});
     }
+    if (!spec.linkedLibraries.empty()) {
+        const auto libraries = spec.linkedLibraries;
+        chain.push_back({VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR, [libraries](Stream& f) {
+            f.u32(static_cast<std::uint32_t>(libraries.size()));
+            f.arraySize(libraries.size());
+            for (const std::uint64_t library : libraries)
+                f.u64(library);
+        }});
+    }
+    if (spec.flags2) {
+        const std::uint64_t flags = *spec.flags2;
+        chain.push_back({VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO,
+            [flags](Stream& f) { f.u64(flags); }});
+    }
     if (spec.renderingColorCount) {
         const std::uint32_t count = *spec.renderingColorCount;
-        chain.push_back({VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, [count](Stream& f) {
+        Chain rendering = {{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, [count](Stream& f) {
             f.u32(0);                           // viewMask
             f.u32(count);
             f.arraySize(count);
             for (std::uint32_t i = 0; i < count; ++i)
                 f.u32(VK_FORMAT_UNDEFINED);
             f.u32(VK_FORMAT_UNDEFINED); f.u32(VK_FORMAT_UNDEFINED);
-        }});
+        }}};
+        for (const Link& link : repeatedLast(rendering, spec.repeatRendering))
+            chain.push_back(link);
     }
-    if (spec.attachmentLocations) {
-        const auto locations = *spec.attachmentLocations;
-        chain.push_back({VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO,
-            [locations](Stream& f) { encodeCountedU32(f, locations); }});
-    }
-    if (spec.inputIndices) {
-        const auto indices = *spec.inputIndices;
-        const auto depth = spec.depthInputIndex;
-        const auto stencil = spec.stencilInputIndex;
-        chain.push_back({VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO,
-            [indices, depth, stencil](Stream& f) {
-                encodeCountedU32(f, indices);
-                f.ptr(depth.has_value());
-                if (depth)
-                    f.u32(*depth);
-                f.ptr(stencil.has_value());
-                if (stencil)
-                    f.u32(*stencil);
-            }});
-    }
+    if (spec.attachmentLocations)
+        chain.push_back(attachmentLocationsLink(*spec.attachmentLocations));
+    if (spec.inputIndices)
+        chain.push_back(inputIndicesLink(*spec.inputIndices, spec.depthInputIndex, spec.stencilInputIndex));
 
     s.command(createGraphicsPipelines, reply);
     s.u64(deviceId);
@@ -389,9 +476,13 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
     s.u32(1); s.arraySize(1);
     encodeHead(s, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, chain);
     s.u32(spec.flags);
-    s.u32(1); s.arraySize(1);
-    encodeShaderStage(s, VK_SHADER_STAGE_VERTEX_BIT, emptyVertexSpirv, emptyVertexSpirvWords,
-        spec.specialization);
+    if (spec.noStages) {
+        s.u32(0); s.arraySize(0);
+    } else {
+        s.u32(1); s.arraySize(1);
+        encodeShaderStage(s, VK_SHADER_STAGE_VERTEX_BIT, emptyVertexSpirv, emptyVertexSpirvWords,
+            spec.specialization);
+    }
 
     s.ptr(spec.vertexInput);
     if (spec.vertexInput) {
@@ -407,12 +498,13 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
                     }
                 }});
         }
-        encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, input);
+        encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+            repeatedLast(input, spec.repeatDivisors));
         s.u32(0);                               // flags
         s.u32(static_cast<std::uint32_t>(spec.bindings.size()));
         s.arraySize(spec.bindings.size());
         for (const VertexBinding& binding : spec.bindings) {
-            s.u32(binding.binding); s.u32(binding.stride); s.u32(VK_VERTEX_INPUT_RATE_VERTEX);
+            s.u32(binding.binding); s.u32(binding.stride); s.u32(binding.inputRate);
         }
         s.u32(static_cast<std::uint32_t>(spec.attributes.size()));
         s.arraySize(spec.attributes.size());
@@ -421,7 +513,9 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
             s.u32(VK_FORMAT_R32_SFLOAT); s.u32(attribute.offset);
         }
     }
-    s.ptr(false);                               // pInputAssemblyState
+    s.ptr(true);                                // pInputAssemblyState
+    encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+    s.u32(0); s.u32(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST); s.u32(VK_FALSE);
     s.ptr(false);                               // pTessellationState
     s.ptr(spec.viewportState);
     if (spec.viewportState) {
@@ -436,13 +530,19 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
         for (std::uint32_t i = 0; i < spec.scissorCount; ++i)
             encodeRect(s, 16, 16);
     }
-    s.ptr(true);                                // pRasterizationState, discarding
+    s.ptr(true);                                // pRasterizationState
     encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
-    s.u32(0); s.u32(VK_FALSE); s.u32(VK_TRUE);
+    s.u32(0); s.u32(VK_FALSE); s.u32(spec.rasterizerDiscard ? VK_TRUE : VK_FALSE);
     s.u32(VK_POLYGON_MODE_FILL); s.u32(VK_CULL_MODE_NONE);
     s.u32(VK_FRONT_FACE_COUNTER_CLOCKWISE); s.u32(VK_FALSE);
     s.f32(0.0F); s.f32(0.0F); s.f32(0.0F); s.f32(1.0F);
-    s.ptr(false);                               // pMultisampleState
+    s.ptr(spec.multisample);
+    if (spec.multisample) {
+        encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+        s.u32(0); s.u32(VK_SAMPLE_COUNT_1_BIT); s.u32(VK_FALSE); s.f32(0.0F);
+        s.arraySize(0);                         // no sample mask
+        s.u32(VK_FALSE); s.u32(VK_FALSE);
+    }
     s.ptr(false);                               // pDepthStencilState
     s.ptr(spec.blendState);
     if (spec.blendState) {
@@ -457,7 +557,8 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
                         f.u32(VK_TRUE);
                 }});
         }
-        encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, blend);
+        encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            repeatedLast(blend, spec.repeatColorWrite));
         s.u32(0); s.u32(VK_FALSE); s.u32(VK_LOGIC_OP_COPY);
         s.u32(spec.blendAttachments);
         s.arraySize(spec.blendAttachments);
@@ -506,6 +607,52 @@ inline void encodeCreateComputePipeline(Stream& s, std::uint64_t deviceId,
     s.arraySize(1); s.u64(id);
 }
 
+// A ray generation shader whose main does nothing.
+inline constexpr std::uint32_t emptyRayGenerationSpirv[] = {
+    0x07230203, 0x00010400, 0, 5, 0,   // SPIR-V 1.4, ids below 5
+    0x00020011, 4479,                  // OpCapability RayTracingKHR
+    0x0006000a, 0x5f565053, 0x5f52484b, 0x5f796172, 0x63617274, 0x00676e69,
+                                       // OpExtension "SPV_KHR_ray_tracing"
+    0x0003000e, 0, 1,                  // OpMemoryModel Logical GLSL450
+    0x0005000f, 5313, 4, 0x6e69616d, 0, // OpEntryPoint RayGenerationKHR %4 "main"
+    0x00020013, 2,                     // %2 = OpTypeVoid
+    0x00030021, 3, 2,                  // %3 = OpTypeFunction %2
+    0x00050036, 2, 4, 0, 3,            // %4 = OpFunction %2 None %3
+    0x000200f8, 1,                     // %1 = OpLabel
+    0x000100fd,                        // OpReturn
+    0x00010038,                        // OpFunctionEnd
+};
+inline constexpr std::size_t emptyRayGenerationSpirvWords = sizeof(emptyRayGenerationSpirv) / 4;
+
+// A ray tracing pipeline of one general group, whose one stage has this
+// specialization.
+inline void encodeCreateRayTracingPipeline(Stream& s, std::uint64_t deviceId,
+    const SpecializationSpec& spec, std::uint64_t layout, std::uint64_t id, bool reply = false)
+{
+    s.command(createRayTracingPipelinesKHR, reply);
+    s.u64(deviceId);
+    s.u64(0);                                   // deferredOperation
+    s.u64(0);                                   // pipelineCache
+    s.u32(1); s.arraySize(1);
+    encodeHead(s, VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR);
+    s.u32(0);                                   // flags
+    s.u32(1); s.arraySize(1);
+    encodeShaderStage(s, VK_SHADER_STAGE_RAYGEN_BIT_KHR, emptyRayGenerationSpirv,
+        emptyRayGenerationSpirvWords, spec);
+    s.u32(1); s.arraySize(1);
+    encodeHead(s, VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR);
+    s.u32(VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR);
+    s.u32(0);                                   // generalShader
+    s.u32(VK_SHADER_UNUSED_KHR); s.u32(VK_SHADER_UNUSED_KHR); s.u32(VK_SHADER_UNUSED_KHR);
+    s.ptr(false);                               // pShaderGroupCaptureReplayHandle
+    s.u32(1);                                   // maxPipelineRayRecursionDepth
+    s.ptr(false); s.ptr(false); s.ptr(false);   // library info, interface, dynamic state
+    s.u64(layout);
+    s.u64(0); s.u32(0xffffffffU);               // base pipeline
+    s.ptr(false);
+    s.arraySize(1); s.u64(id);
+}
+
 // ---------------------------------------------------------------- render pass
 
 struct SubpassSpec {
@@ -514,8 +661,14 @@ struct SubpassSpec {
     std::vector<std::uint32_t> resolves;        // as many as the colours, or none
     std::vector<std::uint32_t> preserves;
     std::optional<std::uint32_t> depth;
-    // A VkSubpassDescriptionDepthStencilResolve naming this attachment.
+    // A VkSubpassDescriptionDepthStencilResolve naming this attachment (version
+    // 2 only), and a VkFragmentShadingRateAttachmentInfoKHR naming this one.
     std::optional<std::uint32_t> depthResolve;
+    std::optional<std::uint32_t> shadingRate;
+    // The shading rate structure that names no attachment.
+    bool shadingRateNone = false;
+    // The depth and stencil resolve, twice.
+    bool repeatDepthResolve = false;
 };
 
 struct DependencySpec {
@@ -534,6 +687,8 @@ struct RenderPassSpec {
     // A VkRenderPassInputAttachmentAspectCreateInfo of one reference, to this
     // subpass and input attachment (version 1 only).
     std::optional<std::pair<std::uint32_t, std::uint32_t>> aspect;
+    // The multiview structure, twice.
+    bool repeatMultiview = false;
     // The format and the sample count of each attachment, where they are not
     // the colour format and one sample.
     std::vector<VkFormat> formats;
@@ -558,13 +713,32 @@ inline void encodeSubpass(Stream& s, const SubpassSpec& subpass, bool version2)
     Chain chain;
     if (version2 && subpass.depthResolve) {
         const std::uint32_t resolve = *subpass.depthResolve;
-        chain.push_back({VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
+        Chain resolveChain = {{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
             [resolve](Stream& f) {
                 f.u32(VK_RESOLVE_MODE_SAMPLE_ZERO_BIT); f.u32(VK_RESOLVE_MODE_NONE);
                 f.ptr(true);
                 encodeHead(f, VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2);
                 f.u32(resolve); f.u32(VK_IMAGE_LAYOUT_GENERAL);
                 f.u32(VK_IMAGE_ASPECT_DEPTH_BIT);
+            }}};
+        for (const Link& link : repeatedLast(resolveChain, subpass.repeatDepthResolve))
+            chain.push_back(link);
+    }
+    if (version2 && subpass.shadingRate) {
+        const std::uint32_t attachment = *subpass.shadingRate;
+        chain.push_back({VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR,
+            [attachment](Stream& f) {
+                f.ptr(true);
+                encodeHead(f, VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2);
+                f.u32(attachment); f.u32(VK_IMAGE_LAYOUT_GENERAL);
+                f.u32(VK_IMAGE_ASPECT_COLOR_BIT);
+                f.u32(8); f.u32(8);             // the texel size
+            }});
+    } else if (version2 && subpass.shadingRateNone) {
+        chain.push_back({VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR,
+            [](Stream& f) {
+                f.ptr(false);
+                f.u32(0); f.u32(0);             // the texel size
             }});
     }
     if (version2)
@@ -596,7 +770,7 @@ inline void encodeCreateRenderPass(Stream& s, std::uint64_t deviceId, const Rend
     if (!version2 && spec.multiview) {
         const std::uint32_t subpasses = spec.multiview->first;
         const std::uint32_t dependencies = spec.multiview->second;
-        chain.push_back({VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
+        Chain multiview = {{VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
             [subpasses, dependencies](Stream& f) {
                 f.u32(subpasses); f.arraySize(subpasses);
                 for (std::uint32_t i = 0; i < subpasses; ++i)
@@ -605,7 +779,9 @@ inline void encodeCreateRenderPass(Stream& s, std::uint64_t deviceId, const Rend
                 for (std::uint32_t i = 0; i < dependencies; ++i)
                     f.u32(0);
                 f.u32(0); f.arraySize(0);       // no correlation masks
-            }});
+            }}};
+        for (const Link& link : repeatedLast(multiview, spec.repeatMultiview))
+            chain.push_back(link);
     }
     if (!version2 && spec.aspect) {
         const std::uint32_t subpass = spec.aspect->first;
@@ -668,15 +844,25 @@ struct ViewSpec {
     std::uint32_t levels = 1;
     std::uint32_t baseLayer = 0;
     std::uint32_t layers = 1;
+    // A VkImageViewSlicedCreateInfoEXT of these slices, which may be twice.
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> sliced;
+    bool repeatSliced = false;
 };
 
 inline void encodeCreateImageView(Stream& s, std::uint64_t deviceId, std::uint64_t image,
     const ViewSpec& spec, std::uint64_t id, bool reply = false)
 {
+    Chain chain;
+    if (spec.sliced) {
+        const std::uint32_t offset = spec.sliced->first;
+        const std::uint32_t count = spec.sliced->second;
+        chain.push_back({VK_STRUCTURE_TYPE_IMAGE_VIEW_SLICED_CREATE_INFO_EXT,
+            [offset, count](Stream& f) { f.u32(offset); f.u32(count); }});
+    }
     s.command(createImageView, reply);
     s.u64(deviceId);
     s.ptr(true);
-    encodeHead(s, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
+    encodeHead(s, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, repeatedLast(chain, spec.repeatSliced));
     s.u32(0); s.u64(image);
     s.u32(spec.type); s.u32(spec.format);
     for (int component = 0; component < 4; ++component)
@@ -718,11 +904,13 @@ inline void encodeSetScissors(Stream& s, std::uint64_t commandBuffer, bool withC
 }
 
 // vkCmdBindVertexBuffers (form 1), vkCmdBindVertexBuffers2 (2, which adds no
-// sizes and no strides) and vkCmdBindVertexBuffers3KHR (3, which binds device
-// address ranges, of the null address) of `count` bindings from `first`, all of
-// the one buffer.
+// sizes, and strides when `stride` is given) and vkCmdBindVertexBuffers3KHR (3,
+// which binds device address ranges, of the null address, and sets the stride
+// of each when `stride` is given and `setStride` is true) of `count` bindings
+// from `first`, all of the one buffer.
 inline void encodeBindVertexBuffers(Stream& s, std::uint64_t commandBuffer, int form,
-    std::uint32_t first, std::uint32_t count, std::uint64_t buffer)
+    std::uint32_t first, std::uint32_t count, std::uint64_t buffer,
+    std::optional<std::uint64_t> stride = std::nullopt, bool setStride = true)
 {
     s.command(form == 1 ? cmdBindVertexBuffers
                         : form == 2 ? cmdBindVertexBuffers2 : cmdBindVertexBuffers3KHR);
@@ -733,8 +921,8 @@ inline void encodeBindVertexBuffers(Stream& s, std::uint64_t commandBuffer, int 
         s.arraySize(count);
         for (std::uint32_t i = 0; i < count; ++i) {
             encodeHead(s, VK_STRUCTURE_TYPE_BIND_VERTEX_BUFFER_3_INFO_KHR);
-            s.u32(VK_FALSE);
-            s.u64(0); s.u64(0); s.u64(0);       // the address range
+            s.u32(stride && setStride ? VK_TRUE : VK_FALSE);
+            s.u64(0); s.u64(0); s.u64(stride.value_or(0));  // the address range
             s.u32(0);                           // addressFlags
         }
         return;
@@ -747,8 +935,64 @@ inline void encodeBindVertexBuffers(Stream& s, std::uint64_t commandBuffer, int 
         s.u64(0);
     if (form == 2) {
         s.arraySize(0);                         // sizes
-        s.arraySize(0);                         // strides
+        s.arraySize(stride ? count : 0);        // strides
+        if (stride) {
+            for (std::uint32_t i = 0; i < count; ++i)
+                s.u64(*stride);
+        }
     }
+}
+
+// vkCmdBindDescriptorSets (version 1) or vkCmdBindDescriptorSets2 of these sets
+// from the set `first`, to the graphics bind point, with no dynamic offsets.
+inline void encodeBindDescriptorSets(Stream& s, std::uint64_t commandBuffer, bool version2,
+    std::uint64_t layout, std::uint32_t first, const std::vector<std::uint64_t>& sets)
+{
+    s.command(version2 ? cmdBindDescriptorSets2 : cmdBindDescriptorSets);
+    s.u64(commandBuffer);
+    if (version2) {
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO);
+        s.u32(VK_SHADER_STAGE_VERTEX_BIT);
+    } else {
+        s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
+    }
+    s.u64(layout);
+    s.u32(first);
+    s.u32(static_cast<std::uint32_t>(sets.size()));
+    s.arraySize(sets.size());
+    for (const std::uint64_t set : sets)
+        s.u64(set);
+    s.u32(0); s.arraySize(0);                   // no dynamic offsets
+}
+
+// vkCmdPushDescriptorSet (version 1) or vkCmdPushDescriptorSet2 of one write of
+// the first 256 bytes of the buffer to the uniform buffer at binding 0 of the
+// set, to the graphics bind point.
+inline void encodePushDescriptorSet(Stream& s, std::uint64_t commandBuffer, bool version2,
+    std::uint64_t layout, std::uint32_t set, std::uint64_t buffer)
+{
+    s.command(version2 ? cmdPushDescriptorSet2 : cmdPushDescriptorSet);
+    s.u64(commandBuffer);
+    if (version2) {
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO);
+        s.u32(VK_SHADER_STAGE_VERTEX_BIT);
+    } else {
+        s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
+    }
+    s.u64(layout);
+    s.u32(set);
+    s.u32(1); s.arraySize(1);
+    encodeHead(s, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    s.u64(0);                                   // dstSet, which a push ignores
+    s.u32(0); s.u32(0);                         // binding and array element
+    s.u32(1);                                   // descriptorCount
+    s.u32(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+    s.arraySize(0);                             // pImageInfo
+    s.arraySize(1);                             // pBufferInfo
+    s.u64(buffer); s.u64(0); s.u64(256);
+    s.arraySize(0);                             // pTexelBufferView
 }
 
 inline void encodePushConstants(Stream& s, std::uint64_t commandBuffer, bool version2,
@@ -805,6 +1049,7 @@ struct RenderingSpec {
     std::uint32_t colorCount = 1;               // as many attachments, the first of the view
     std::uint32_t layerCount = 1;
     std::uint64_t view = 0;
+    std::uint64_t depthView = 0;                // a depth attachment of this view, when not 0
 };
 
 inline void encodeBeginRendering(Stream& s, std::uint64_t commandBuffer, const RenderingSpec& spec)
@@ -819,17 +1064,21 @@ inline void encodeBeginRendering(Stream& s, std::uint64_t commandBuffer, const R
     s.u32(0);                                   // viewMask
     s.u32(spec.colorCount);
     s.arraySize(spec.colorCount);
-    for (std::uint32_t i = 0; i < spec.colorCount; ++i) {
+    const auto attachment = [&s](std::uint64_t view) {
         encodeHead(s, VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
-        s.u64(i == 0 ? spec.view : 0);
+        s.u64(view);
         s.u32(VK_IMAGE_LAYOUT_GENERAL);
         s.u32(VK_RESOLVE_MODE_NONE);
         s.u64(0);                               // resolveImageView
         s.u32(VK_IMAGE_LAYOUT_UNDEFINED);
         s.u32(VK_ATTACHMENT_LOAD_OP_CLEAR); s.u32(VK_ATTACHMENT_STORE_OP_STORE);
         encodeClearValue(s);
-    }
-    s.ptr(false);                               // pDepthAttachment
+    };
+    for (std::uint32_t i = 0; i < spec.colorCount; ++i)
+        attachment(i == 0 ? spec.view : 0);
+    s.ptr(spec.depthView != 0);                 // pDepthAttachment
+    if (spec.depthView)
+        attachment(spec.depthView);
     s.ptr(false);                               // pStencilAttachment
 }
 
@@ -862,24 +1111,78 @@ inline void encodeClearAttachments(Stream& s, std::uint64_t commandBuffer,
 }
 
 inline void encodeSetAttachmentLocations(Stream& s, std::uint64_t commandBuffer,
-    const std::vector<std::uint32_t>& locations)
+    const std::vector<std::uint32_t>& locations, bool nullArray = false)
 {
     s.command(cmdSetRenderingAttachmentLocations);
     s.u64(commandBuffer);
     s.ptr(true);
     encodeHead(s, VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO);
-    encodeCountedU32(s, locations);
+    encodeCountedU32(s, locations, nullArray);
+}
+
+// The begin info of a command buffer: its usage flags, and the inheritance info
+// that a secondary command buffer reads, when there is one.
+struct BeginSpec {
+    std::uint32_t flags = 0;
+    bool inheritance = false;
+    std::uint64_t renderPass = 0;
+    // A VkCommandBufferInheritanceRenderingInfo of this many colour attachments
+    // that have no format, and the structures of reading attachments back.
+    std::optional<std::uint32_t> colorCount;
+    std::optional<std::vector<std::uint32_t>> attachmentLocations;
+    std::optional<std::vector<std::uint32_t>> inputIndices;
+    // The last structure of the chain, twice.
+    bool repeatLast = false;
+};
+
+inline void encodeBeginCommandBuffer(Stream& s, std::uint64_t commandBuffer, const BeginSpec& spec,
+    bool reply = false)
+{
+    Chain chain;
+    if (spec.colorCount) {
+        const std::uint32_t count = *spec.colorCount;
+        chain.push_back({VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO,
+            [count](Stream& f) {
+                f.u32(0);                       // flags
+                f.u32(0);                       // viewMask
+                f.u32(count);
+                f.arraySize(count);
+                for (std::uint32_t i = 0; i < count; ++i)
+                    f.u32(VK_FORMAT_UNDEFINED);
+                f.u32(VK_FORMAT_UNDEFINED); f.u32(VK_FORMAT_UNDEFINED);
+                f.u32(VK_SAMPLE_COUNT_1_BIT);
+            }});
+    }
+    if (spec.attachmentLocations)
+        chain.push_back(attachmentLocationsLink(*spec.attachmentLocations));
+    if (spec.inputIndices)
+        chain.push_back(inputIndicesLink(*spec.inputIndices, std::nullopt, std::nullopt));
+
+    s.command(beginCommandBuffer, reply);
+    s.u64(commandBuffer);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+    s.u32(spec.flags);
+    s.ptr(spec.inheritance);
+    if (spec.inheritance) {
+        encodeHead(s, VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+            repeatedLast(chain, spec.repeatLast));
+        s.u64(spec.renderPass);
+        s.u32(0);                               // subpass
+        s.u64(0);                               // framebuffer
+        s.u32(VK_FALSE); s.u32(0); s.u32(0);    // occlusion queries and statistics
+    }
 }
 
 inline void encodeSetInputAttachmentIndices(Stream& s, std::uint64_t commandBuffer,
     const std::vector<std::uint32_t>& colors, std::optional<std::uint32_t> depth,
-    std::optional<std::uint32_t> stencil)
+    std::optional<std::uint32_t> stencil, bool nullArray = false)
 {
     s.command(cmdSetRenderingInputAttachmentIndices);
     s.u64(commandBuffer);
     s.ptr(true);
     encodeHead(s, VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO);
-    encodeCountedU32(s, colors);
+    encodeCountedU32(s, colors, nullArray);
     s.ptr(depth.has_value());
     if (depth)
         s.u32(*depth);
@@ -888,28 +1191,49 @@ inline void encodeSetInputAttachmentIndices(Stream& s, std::uint64_t commandBuff
         s.u32(*stencil);
 }
 
+// The sample locations of a render pass begin: those of one attachment's initial
+// locations and of one subpass's, when they are given.
+struct SampleLocationsSpec {
+    std::optional<std::uint32_t> attachment;
+    std::optional<std::uint32_t> subpass;
+    // The structure of the chain, twice.
+    bool repeat = false;
+};
+
+// One sample at the middle of the pixel.
+inline void encodeSampleLocationsInfo(Stream& f)
+{
+    encodeHead(f, VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
+    f.u32(VK_SAMPLE_COUNT_1_BIT);
+    f.u32(1); f.u32(1);                         // the grid
+    f.u32(1); f.arraySize(1);
+    f.f32(0.5F); f.f32(0.5F);
+}
+
 // vkCmdBeginRenderPass (version 1) or vkCmdBeginRenderPass2 of the pass and
-// framebuffer, with a VkRenderPassSampleLocationsBeginInfoEXT that names one
-// attachment's initial sample locations.
+// framebuffer, with a VkRenderPassSampleLocationsBeginInfoEXT of these sample
+// locations.
 inline void encodeBeginRenderPass(Stream& s, std::uint64_t commandBuffer, bool version2,
-    std::uint64_t renderPass, std::uint64_t framebuffer, std::uint32_t sampleLocationsAttachment)
+    std::uint64_t renderPass, std::uint64_t framebuffer, const SampleLocationsSpec& locations)
 {
     s.command(version2 ? cmdBeginRenderPass2 : cmdBeginRenderPass);
     s.u64(commandBuffer);
     s.ptr(true);
     Chain chain;
     chain.push_back({VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT,
-        [sampleLocationsAttachment](Stream& f) {
-            f.u32(1); f.arraySize(1);
-            f.u32(sampleLocationsAttachment);
-            encodeHead(f, VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
-            f.u32(VK_SAMPLE_COUNT_1_BIT);
-            f.u32(1); f.u32(1);                 // the grid
-            f.u32(1); f.arraySize(1);
-            f.f32(0.5F); f.f32(0.5F);
-            f.u32(0); f.arraySize(0);           // no post-subpass locations
+        [locations](Stream& f) {
+            f.u32(locations.attachment ? 1 : 0); f.arraySize(locations.attachment ? 1 : 0);
+            if (locations.attachment) {
+                f.u32(*locations.attachment);
+                encodeSampleLocationsInfo(f);
+            }
+            f.u32(locations.subpass ? 1 : 0); f.arraySize(locations.subpass ? 1 : 0);
+            if (locations.subpass) {
+                f.u32(*locations.subpass);
+                encodeSampleLocationsInfo(f);
+            }
         }});
-    encodeHead(s, VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, chain);
+    encodeHead(s, VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, repeatedLast(chain, locations.repeat));
     s.u64(renderPass); s.u64(framebuffer);
     encodeRect(s, 16, 16);
     s.u32(1); s.arraySize(1);

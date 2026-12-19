@@ -25,31 +25,36 @@ info:
   attachmentCount-06655, VUID-VkPipelineRenderingCreateInfo-
   colorAttachmentCount-09533);
 - attachment locations and input attachment indices the commands of the
-  same names refuse.
+  same names refuse;
+- a pNext chain that repeats a structure type (VUID-VkGraphicsPipeline
+  CreateInfo-sType-unique, and the same statement of the vertex input,
+  colour blend and divisor structures).
 
-The vertex input state is checked only when the pipeline uses it: the
-specification includes it in a pipeline that has a vertex stage and in
-a library that asks for it, and a pipeline that sets it dynamically, a
-pipeline of linked libraries and a library made without the vertex
-input interface ignore it, so any value is allowed there. The blend
-state's attachment count has no bound here: the rule that bounds it
-holds only when the subpass or the rendering uses colour attachments,
-which the renderer cannot tell without the subpass description.
+The vertex input state is checked only when the pipeline uses it, which
+is what the Mesa runtime that both host drivers share reads: a pipeline
+made of graphics pipeline library flags uses it when they name the
+vertex input interface; any other pipeline made as a library, or of
+linked libraries, does not; a complete pipeline uses it when it has a
+vertex stage. A pipeline that sets it dynamically ignores it. So any
+value is allowed where it is not used. The blend state's attachment
+count has no bound here: the rule that bounds it holds only when the
+subpass or the rendering uses colour attachments, which the renderer
+cannot tell without the subpass description.
 
 The check runs when a pipeline is made.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/venus/vkr_pipeline.c |   2 +
- src/venus/vkr_validate.c | 163 +++++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.c | 204 +++++++++++++++++++++++++++++++++++++++
  src/venus/vkr_validate.h |   8 ++
- 3 files changed, 173 insertions(+)
+ 3 files changed, 214 insertions(+)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 738e3574109dddfc5c2872a0f06e7c41c2a0dfcb..b7a7af1ba974fddca93da406b11d6e81b8deb5fb 100644
+index 6262ecc43675d13781806dc05d2c4df03d594717..92f6ce3ff724e3642a308628a98de8207ecb6148 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
-@@ -256,6 +256,8 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+@@ -237,6 +237,8 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
           vkr_context_set_fatal(ctx);
           return;
        }
@@ -59,10 +64,10 @@ index 738e3574109dddfc5c2872a0f06e7c41c2a0dfcb..b7a7af1ba974fddca93da406b11d6e81
  
     if (!vkr_graphics_pipeline_create_array(ctx, args, &arr))
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 389b35514dd4acd3710ac9af0001e49016242c9c..bdf2fa3d167dab245c3a3e914680af670d0cde73 100644
+index 2afaa252ad089b2d0d46af3a5af92db718fd8e2d..a3e421a5c6aaef9beea48fbf60bb850b18f8679b 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -282,3 +282,166 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
+@@ -402,3 +402,207 @@ vkr_validate_descriptor_pool_create_info(struct vkr_context *ctx,
  
     return true;
  }
@@ -122,8 +127,15 @@ index 389b35514dd4acd3710ac9af0001e49016242c9c..bdf2fa3d167dab245c3a3e914680af67
 +         return false;
 +   }
 +
-+   const VkPipelineVertexInputDivisorStateCreateInfo *divisors = vkr_find_struct(
-+      state->pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO);
++   struct vkr_validate_pnext_slot slot = {
++      VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO, NULL
++   };
++   if (!vkr_validate_pnext(ctx, command,
++                           "VUID-VkPipelineVertexInputStateCreateInfo-sType-unique",
++                           state->pNext, &slot, 1))
++      return false;
++
++   const VkPipelineVertexInputDivisorStateCreateInfo *divisors = slot.found;
 +   if (divisors) {
 +      if (!VKR_VALIDATE(
 +             ctx,
@@ -146,12 +158,17 @@ index 389b35514dd4acd3710ac9af0001e49016242c9c..bdf2fa3d167dab245c3a3e914680af67
 +}
 +
 +/* Whether the vertex input state a graphics pipeline names is the state it
-+ * uses.  The specification includes the state in a complete pipeline that has
-+ * a vertex stage and in a library that asks for it, and a pipeline that sets
-+ * it dynamically ignores it.  A pipeline made of linked libraries, and a
-+ * library made without the flag, has none of its own. */
++ * uses.  The graphics pipeline library structure, when the chain has one, names
++ * the subsets the pipeline has.  Without it a pipeline of linked libraries and
++ * a library have none of their own, and a complete pipeline has the vertex
++ * input state when it has a vertex stage.  A pipeline that sets the state
++ * dynamically ignores it. */
 +static bool
-+vkr_validate_vertex_input_state_is_used(const VkGraphicsPipelineCreateInfo *info)
++vkr_validate_vertex_input_state_is_used(
++   const VkGraphicsPipelineCreateInfo *info,
++   const VkGraphicsPipelineLibraryCreateInfoEXT *library_flags,
++   const VkPipelineLibraryCreateInfoKHR *linked,
++   const VkPipelineCreateFlags2CreateInfo *flags2)
 +{
 +   if (info->pDynamicState && info->pDynamicState->pDynamicStates) {
 +      for (uint32_t i = 0; i < info->pDynamicState->dynamicStateCount; i++) {
@@ -160,19 +177,18 @@ index 389b35514dd4acd3710ac9af0001e49016242c9c..bdf2fa3d167dab245c3a3e914680af67
 +      }
 +   }
 +
-+   const VkGraphicsPipelineLibraryCreateInfoEXT *library_flags = vkr_find_struct(
-+      info->pNext, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT);
 +   if (library_flags)
 +      return library_flags->flags &
 +             VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT;
 +
-+   const VkPipelineLibraryCreateInfoKHR *linked =
-+      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR);
-+   if (linked && linked->libraryCount > 0)
++   /* The flags of the flags structure stand in for the flags member. */
++   const VkPipelineCreateFlags2 flags = flags2 ? flags2->flags : info->flags;
++   if ((linked && linked->libraryCount > 0) ||
++       (flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR))
 +      return false;
 +
 +   for (uint32_t i = 0; i < info->stageCount; i++) {
-+      if (info->pStages[i].stage == VK_SHADER_STAGE_VERTEX_BIT)
++      if (info->pStages[i].stage & VK_SHADER_STAGE_VERTEX_BIT)
 +         return true;
 +   }
 +   return false;
@@ -185,57 +201,87 @@ index 389b35514dd4acd3710ac9af0001e49016242c9c..bdf2fa3d167dab245c3a3e914680af67
 +{
 +   static const char command[] = "vkCreateGraphicsPipelines";
 +
-+   if (info->pVertexInputState && vkr_validate_vertex_input_state_is_used(info) &&
++   enum {
++      SLOT_LIBRARY_FLAGS,
++      SLOT_LINKED,
++      SLOT_FLAGS2,
++      SLOT_RENDERING,
++      SLOT_LOCATIONS,
++      SLOT_INDICES,
++      SLOT_COUNT,
++   };
++   struct vkr_validate_pnext_slot slots[SLOT_COUNT] = {
++      [SLOT_LIBRARY_FLAGS] = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
++                               NULL },
++      [SLOT_LINKED] = { VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR, NULL },
++      [SLOT_FLAGS2] = { VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO, NULL },
++      [SLOT_RENDERING] = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL },
++      [SLOT_LOCATIONS] = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO, NULL },
++      [SLOT_INDICES] = { VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO, NULL },
++   };
++   if (!vkr_validate_pnext(ctx, command, "VUID-VkGraphicsPipelineCreateInfo-sType-unique",
++                           info->pNext, slots, SLOT_COUNT))
++      return false;
++
++   if (info->pVertexInputState &&
++       vkr_validate_vertex_input_state_is_used(info, slots[SLOT_LIBRARY_FLAGS].found,
++                                               slots[SLOT_LINKED].found,
++                                               slots[SLOT_FLAGS2].found) &&
 +       !vkr_validate_vertex_input_state(ctx, limits, command, info->pVertexInputState))
 +      return false;
 +
++   /* A state that is not null is a valid structure whatever the subsets the
++    * pipeline has (09025, 09038), so its counts hold. */
 +   if (info->pViewportState &&
 +       (!VKR_VALIDATE(ctx, info->pViewportState->viewportCount <= limits->max_viewports,
-+                      command,
-+                      "VUID-VkPipelineViewportStateCreateInfo-viewportCount-01218") ||
++                      command, "VUID-VkPipelineViewportStateCreateInfo-viewportCount-01218") ||
 +        !VKR_VALIDATE(ctx, info->pViewportState->scissorCount <= limits->max_viewports,
-+                      command,
-+                      "VUID-VkPipelineViewportStateCreateInfo-scissorCount-01219")))
++                      command, "VUID-VkPipelineViewportStateCreateInfo-scissorCount-01219")))
 +      return false;
 +
-+   const VkPipelineColorWriteCreateInfoEXT *color_write =
-+      vkr_find_struct(info->pColorBlendState ? info->pColorBlendState->pNext : NULL,
-+                      VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT);
-+   if (color_write &&
-+       !VKR_VALIDATE(ctx, color_write->attachmentCount <= limits->max_color_attachments,
-+                     command,
-+                     "VUID-VkPipelineColorWriteCreateInfoEXT-attachmentCount-06655"))
-+      return false;
++   if (info->pColorBlendState && info->pColorBlendState->pNext) {
++      struct vkr_validate_pnext_slot color_write = {
++         VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT, NULL
++      };
++      if (!vkr_validate_pnext(ctx, command,
++                              "VUID-VkPipelineColorBlendStateCreateInfo-sType-unique",
++                              info->pColorBlendState->pNext, &color_write, 1))
++         return false;
++      if (color_write.found &&
++          !VKR_VALIDATE(
++             ctx,
++             ((const VkPipelineColorWriteCreateInfoEXT *)color_write.found)
++                   ->attachmentCount <= limits->max_color_attachments,
++             command, "VUID-VkPipelineColorWriteCreateInfoEXT-attachmentCount-06655"))
++         return false;
++   }
 +
-+   const VkPipelineRenderingCreateInfo *rendering =
-+      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
++   const VkPipelineRenderingCreateInfo *rendering = slots[SLOT_RENDERING].found;
 +   if (rendering &&
 +       !VKR_VALIDATE(
 +          ctx, rendering->colorAttachmentCount <= limits->max_color_attachments, command,
 +          "VUID-VkPipelineRenderingCreateInfo-colorAttachmentCount-09533"))
 +      return false;
 +
-+   const VkRenderingAttachmentLocationInfo *locations =
-+      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO);
-+   if (locations &&
-+       !vkr_validate_rendering_attachment_locations(ctx, limits, command, locations))
++   if (slots[SLOT_LOCATIONS].found &&
++       !vkr_validate_rendering_attachment_locations(ctx, limits, command,
++                                                    slots[SLOT_LOCATIONS].found))
 +      return false;
 +
-+   const VkRenderingInputAttachmentIndexInfo *indices = vkr_find_struct(
-+      info->pNext, VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO);
-+   if (indices &&
-+       !vkr_validate_rendering_input_attachment_indices(ctx, limits, command, indices))
++   if (slots[SLOT_INDICES].found &&
++       !vkr_validate_rendering_input_attachment_indices(ctx, limits, command,
++                                                        slots[SLOT_INDICES].found))
 +      return false;
 +
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 36042bf516cf255f1a073fe5d9c9882b73cacf73..d17dc5e2eb6df48fe518d3f28d0cc7a138a357f6 100644
+index 6d0ace9e2ae74a40e86c3901bb1def4e078754e8..046a6cf9e5325d2db3a96c6fdee0fb601495c372 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -120,4 +120,12 @@ vkr_validate_descriptor_set_layout_create_info(
-    const char *command,
-    const VkDescriptorSetLayoutCreateInfo *info);
+@@ -170,4 +170,12 @@ bool
+ vkr_validate_descriptor_pool_create_info(struct vkr_context *ctx,
+                                          const VkDescriptorPoolCreateInfo *info);
  
 +/* The state a graphics pipeline names.  A pointer that is not null must point
 + * to a valid structure, so the viewport counts hold; the vertex input state

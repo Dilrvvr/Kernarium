@@ -18,18 +18,24 @@
 //    controls sit at the limit.
 //
 // The creation commands are the pipeline layout, the descriptor set layout and
-// its support query, the allocation of descriptor sets, the graphics and compute
-// pipelines (vertex input, viewport counts, rendering and colour write counts,
-// attachment locations and input indices, and specialization data), the render
-// pass (both versions), and the image view. The recording commands are the
-// viewport and scissor, the vertex buffer binds, the push constants, the colour
-// write enables, the vertex input, dynamic rendering, the clear of attachments,
-// the attachment locations and input indices, and the sample locations of a
-// render pass begin.
+// its support query, the descriptor pool and the allocation of descriptor sets,
+// the graphics, compute and ray tracing pipelines (vertex input, viewport
+// counts, rendering and colour write counts, attachment locations and input
+// indices, and specialization data), the render pass (both versions), the
+// framebuffer, and the image view. The recording commands are the begin of a
+// secondary command buffer, the viewport and scissor, the vertex buffer binds
+// and their strides, the descriptor set binds and pushes, the push constants,
+// the colour write enables, the vertex input, dynamic rendering, the clear of
+// attachments, the attachment locations and input indices, and the sample
+// locations of a render pass begin. A structure that a chain names twice is
+// refused, which a row of each chain shows.
 //
-// A state a pipeline ignores is not checked: the vertex input state of a
-// pipeline that sets it dynamically, or of a library that is made without it,
-// is served whatever it holds.
+// A state a command ignores is not checked, and a row of each such case is
+// served whatever the state holds: the vertex input state of a pipeline that
+// sets it dynamically, of a library made without it, and of a pipeline that
+// takes it from libraries; the inheritance info of a command buffer that is
+// primary, does not continue a render pass, or names one; a list of mutable
+// descriptor types of a pool size that is not mutable.
 //
 // Every row only records and creates: nothing is submitted to the queue, so a
 // row never runs on the GPU. The test drives the real vkr renderer in-process
@@ -39,11 +45,13 @@
 // offer is added when the environment asks for it.
 
 #include "require.hpp"
+#include "venus_ring.hpp"
 #include "venus_row_runner.hpp"
 #include "venus_validation_objects.hpp"
 #include "venus_validation_wire.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +60,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -247,6 +256,57 @@ DeviceExtras colorWriteDevice()
     return extras;
 }
 
+DeviceExtras pushDescriptorDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    return extras;
+}
+
+// vkCmdBindDescriptorSets2 and vkCmdPushDescriptorSet2.
+DeviceExtras descriptorSets2Device()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_MAINTENANCE_6_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES};
+    return extras;
+}
+
+DeviceExtras slicedViewDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_EXT_IMAGE_SLICED_VIEW_OF_3D_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_SLICED_VIEW_OF_3D_FEATURES_EXT};
+    return extras;
+}
+
+DeviceExtras shadingRateDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    return extras;
+}
+
+// A library of a pipeline's flags2 is a flag of maintenance5.
+DeviceExtras libraryFlags2Device()
+{
+    DeviceExtras extras = libraryDevice();
+    extras.extensions.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+    extras.features.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES);
+    return extras;
+}
+
+DeviceExtras rayTracingDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+        VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+    return extras;
+}
+
 std::function<void(Stream&)> setupOf(const DeviceExtras& extras)
 {
     return [extras](Stream& s) {
@@ -264,6 +324,7 @@ struct ImageSpec {
     VkImageType type = VK_IMAGE_TYPE_2D;
     std::uint32_t depth = 1;
     VkImageCreateFlags flags = 0;
+    std::uint32_t aspects = VK_IMAGE_ASPECT_COLOR_BIT;      // of the view imageWithView makes
 };
 
 void encodeImage(Stream& s, std::uint64_t id, const ImageSpec& spec = {})
@@ -284,17 +345,17 @@ void encodeImage(Stream& s, std::uint64_t id, const ImageSpec& spec = {})
     s.ptr(true); s.u64(id);
 }
 
-void encodeFramebuffer(Stream& s)
+void encodeFramebuffer(Stream& s, std::uint32_t layers = 1, std::uint64_t id = framebufferId, bool reply = false)
 {
-    s.command(createFramebuffer);
+    s.command(createFramebuffer, reply);
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO); s.u64(0);
     s.u32(0); s.u64(renderPassId);
     s.u32(1); s.arraySize(1); s.u64(viewId);
-    s.u32(extent); s.u32(extent); s.u32(1);
+    s.u32(extent); s.u32(extent); s.u32(layers);
     s.ptr(false);
-    s.ptr(true); s.u64(framebufferId);
+    s.ptr(true); s.u64(id);
 }
 
 // ---------------------------------------------------------------- fixtures
@@ -326,11 +387,11 @@ Fixture pipelineLayout()
     };
 }
 
-// A buffer for vertices, bound to memory.
-Fixture vertexBuffer()
+// A buffer of the usage, bound to memory.
+Fixture bufferOf(VkBufferUsageFlags usage)
 {
-    return [](Session& session, const Limits&) {
-        send(session, [](Stream& s) { encodeBuffer(s, bufferId, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); });
+    return [usage](Session& session, const Limits&) {
+        send(session, [usage](Stream& s) { encodeBuffer(s, bufferId, usage); });
         const std::uint32_t type = memoryTypeOf(session, getBufferMemoryRequirements, bufferId);
         send(session, [type](Stream& s) {
             encodeMemory(s, bufferMemoryId, type);
@@ -340,18 +401,23 @@ Fixture vertexBuffer()
     };
 }
 
+// A buffer for vertices.
+Fixture vertexBuffer() { return bufferOf(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); }
+
 // An image of the spec, bound to memory, with a view of all of it.
 Fixture imageWithView(const ImageSpec& spec = {})
 {
     return [spec](Session& session, const Limits&) {
         send(session, [&spec](Stream& s) { encodeImage(s, imageId, spec); });
         const std::uint32_t type = memoryTypeOf(session, getImageMemoryRequirements, imageId);
-        send(session, [type, &spec](Stream& s) {
-            encodeMemory(s, memoryId, type);
+        const std::uint64_t size = std::max(memorySize, memorySizeOf(session, getImageMemoryRequirements, imageId));
+        send(session, [type, size, &spec](Stream& s) {
+            encodeMemory(s, memoryId, type, size);
             s.command(bindImageMemory);
             s.u64(deviceId); s.u64(imageId); s.u64(memoryId); s.u64(0);
             ViewSpec view;
             view.format = spec.format;
+            view.aspects = spec.aspects;
             view.levels = spec.mipLevels;
             view.layers = spec.arrayLayers;
             view.type = spec.type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D
@@ -378,6 +444,77 @@ Fixture all(std::vector<Fixture> parts)
     return [parts = std::move(parts)](Session& session, const Limits& limits) {
         for (const Fixture& part : parts)
             part(session, limits);
+    };
+}
+
+// A set layout of one binding of the type.
+DescriptorSetLayoutSpec bindingOf(VkDescriptorType type)
+{
+    DescriptorSetLayoutSpec spec;
+    spec.bindings.push_back({0, type, 1, VK_SHADER_STAGE_ALL});
+    return spec;
+}
+
+// The pool, and a primary and two secondary command buffers, none of which has
+// begun: a begin names one buffer, so the call that is valid and the one that
+// is not each name their own.
+Fixture unbegun()
+{
+    return [](Session& session, const Limits&) {
+        send(session, [](Stream& s) {
+            encodePool(s);
+            encodeAllocateCommandBuffer(s, commandBufferId, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+            encodeAllocateCommandBuffer(s, secondaryCommandBufferId, VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+            encodeAllocateCommandBuffer(s, otherSecondaryCommandBufferId, VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+        });
+    };
+}
+
+// A render pass of one colour attachment.
+Fixture renderPassOnly()
+{
+    return [](Session& session, const Limits&) {
+        send(session, [](Stream& s) { encodeCreateRenderPass(s, deviceId, {}, false, renderPassId); });
+    };
+}
+
+// A pipeline layout of as many set layouts as the device binds, the last two of
+// one uniform buffer each, two sets of that layout, and a command buffer that
+// is recording.
+Fixture setsToBind()
+{
+    return [](Session& session, const Limits& limits) {
+        send(session, [&limits](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, {}, emptySetLayoutId);
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), setLayoutId);
+            std::vector<std::uint64_t> layouts(limits.maxBoundDescriptorSets - 2, emptySetLayoutId);
+            layouts.push_back(setLayoutId);
+            layouts.push_back(setLayoutId);
+            encodePipelineLayout(s, deviceId, {layouts, {}}, layoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId}, std::nullopt}, validSetId);
+        });
+        recording()(session, limits);
+    };
+}
+
+// A pipeline layout of as many set layouts as the device binds, the last of
+// them the layout of a push descriptor set of one uniform buffer, the buffer
+// that a push writes, and a command buffer that is recording.
+Fixture setToPush()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)(session, limits);
+        send(session, [&limits](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, {}, emptySetLayoutId);
+            DescriptorSetLayoutSpec push = bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+            push.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+            encodeCreateDescriptorSetLayout(s, deviceId, push, pushSetLayoutId);
+            std::vector<std::uint64_t> layouts(limits.maxBoundDescriptorSets - 1, emptySetLayoutId);
+            layouts.push_back(pushSetLayoutId);
+            encodePipelineLayout(s, deviceId, {layouts, {}}, layoutId);
+        });
+        recording()(session, limits);
     };
 }
 
@@ -589,13 +726,20 @@ std::vector<Check> pipelineLayoutChecks()
         [](const Limits& l) { return PipelineLayoutSpec {{}, {{VK_SHADER_STAGE_VERTEX_BIT, 4, l.maxPushConstantsSize - 4}}}; },
         [](const Limits& l) { return PipelineLayoutSpec {{}, {{VK_SHADER_STAGE_VERTEX_BIT, 4, l.maxPushConstantsSize}}}; }));
 
-    // The specification lets a range name no stage, and the renderer passes the
-    // layout on without it.
-    checks.push_back(controls("pipeline-layout-with-ranges-of-no-stage-is-served", plainDevice(), nullptr,
-        [](Stream& s, const Limits&, bool reply) {
-            encodePipelineLayout(s, deviceId, {{}, {{0, 0, 4}, {0, 4, 4}, {0, 8, 4}, {VK_SHADER_STAGE_VERTEX_BIT, 12, 4}}},
-                validId, reply);
-        }, true));
+    // A range names a stage: the statement is that of the range's own definition,
+    // which the registry's valid-usage list does not carry as an identifier.
+    checks.push_back(layoutCheck("pipeline-layout-with-a-range-of-no-stage",
+        "VkPushConstantRange stageFlags must not be 0",
+        [](const Limits&) { return PipelineLayoutSpec {{}, {{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}}}; },
+        [](const Limits&) { return PipelineLayoutSpec {{}, {{0, 0, 4}}}; }));
+    checks.push_back(layoutCheck("pipeline-layout-with-a-range-of-no-stage-among-others",
+        "VkPushConstantRange stageFlags must not be 0",
+        [](const Limits&) {
+            return PipelineLayoutSpec {{}, {{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}, {VK_SHADER_STAGE_FRAGMENT_BIT, 4, 4}}};
+        },
+        [](const Limits&) {
+            return PipelineLayoutSpec {{}, {{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}, {0, 4, 4}, {VK_SHADER_STAGE_FRAGMENT_BIT, 8, 4}}};
+        }));
     // A range that names every stage and covers every push constant.
     checks.push_back(controls("pipeline-layout-with-the-whole-range-of-all-stages-is-served", plainDevice(), nullptr,
         [](Stream& s, const Limits& l, bool reply) {
@@ -623,14 +767,6 @@ Check descriptorLayoutCheck(const char* name, const char* command, const char* r
                 encodeCreateDescriptorSetLayout(s, deviceId, invalid, invalidId);
         },
         !support};
-}
-
-// A set layout of one binding of the type.
-DescriptorSetLayoutSpec bindingOf(VkDescriptorType type)
-{
-    DescriptorSetLayoutSpec spec;
-    spec.bindings.push_back({0, type, 1, VK_SHADER_STAGE_ALL});
-    return spec;
 }
 
 std::vector<Check> descriptorChecks()
@@ -678,6 +814,50 @@ std::vector<Check> descriptorChecks()
         "vkGetDescriptorSetLayoutSupport", "VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04600",
         mutableDescriptorDevice(), mutableOk, mutableInMutable, true));
 
+    checks.push_back(descriptorLayoutCheck("descriptor-set-layout-support-with-a-mutable-binding-of-no-types",
+        "vkGetDescriptorSetLayoutSupport", "VUID-VkMutableDescriptorTypeListEXT-descriptorTypeCount-04597",
+        mutableDescriptorDevice(), mutableOk, mutableEmptyList, true));
+
+    // A structure that the chain names twice.
+    DescriptorSetLayoutSpec flagsTwice = flagsMatch;
+    flagsTwice.repeatLast = true;
+    DescriptorSetLayoutSpec mutableTwice = mutableOk;
+    mutableTwice.repeatLast = true;
+    checks.push_back(descriptorLayoutCheck("descriptor-set-layout-with-two-binding-flags-structures",
+        "vkCreateDescriptorSetLayout", "VUID-VkDescriptorSetLayoutCreateInfo-sType-unique",
+        plainDevice(), flagsMatch, flagsTwice, false));
+    checks.push_back(descriptorLayoutCheck("descriptor-set-layout-support-with-two-binding-flags-structures",
+        "vkGetDescriptorSetLayoutSupport", "VUID-VkDescriptorSetLayoutCreateInfo-sType-unique",
+        plainDevice(), flagsMatch, flagsTwice, true));
+    checks.push_back(descriptorLayoutCheck("descriptor-set-layout-with-two-mutable-structures",
+        "vkCreateDescriptorSetLayout", "VUID-VkDescriptorSetLayoutCreateInfo-sType-unique",
+        mutableDescriptorDevice(), mutableOk, mutableTwice, false));
+
+    // The descriptor pool names the list of each mutable pool size by the size's own index.
+    DescriptorPoolSpec mutablePool;
+    mutablePool.sizes = {{VK_DESCRIPTOR_TYPE_MUTABLE_EXT, 8}};
+    mutablePool.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    DescriptorPoolSpec mutableInPool = mutablePool;
+    mutableInPool.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_MUTABLE_EXT}};
+    DescriptorPoolSpec poolTwice = mutablePool;
+    poolTwice.repeatLast = true;
+    const auto createPool = [](DescriptorPoolSpec spec, std::uint64_t id) -> Call {
+        return [spec, id](Stream& s, const Limits&, bool reply) { encodeCreateDescriptorPool(s, deviceId, spec, id, reply); };
+    };
+    checks.push_back({"descriptor-pool-with-a-mutable-pool-size-that-holds-a-mutable-type", "vkCreateDescriptorPool",
+        "VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04600", mutableDescriptorDevice(), nullptr,
+        createPool(mutablePool, validId), createPool(mutableInPool, invalidId), true});
+    checks.push_back({"descriptor-pool-with-two-mutable-structures", "vkCreateDescriptorPool",
+        "VUID-VkDescriptorPoolCreateInfo-sType-unique", mutableDescriptorDevice(), nullptr,
+        createPool(mutablePool, validId), createPool(poolTwice, invalidId), true});
+    // A pool size that is not mutable has a list of no types, and one that is has its own.
+    DescriptorPoolSpec emptyList;
+    emptyList.mutableLists = std::vector<std::vector<VkDescriptorType>> {{}};
+    checks.push_back(controls("descriptor-pool-with-an-empty-list-for-a-pool-size-that-is-not-mutable-is-served",
+        mutableDescriptorDevice(), nullptr, createPool(emptyList, validId), true));
+
     // Binding flags of none are served: the specification allows no flags at all.
     DescriptorSetLayoutSpec noFlags = oneBinding;
     noFlags.bindingFlags = 0;
@@ -714,6 +894,19 @@ std::vector<Check> descriptorChecks()
             encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId}, 1}, invalidSetId);
         },
         true});
+    checks.push_back({"descriptor-set-allocation-with-two-variable-count-structures",
+        "vkAllocateDescriptorSets", "VUID-VkDescriptorSetAllocateInfo-sType-unique", plainDevice(), pool,
+        [](Stream& s, const Limits&, bool reply) {
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId}, 2}, validSetId, reply);
+        },
+        [](Stream& s, const Limits&, bool) {
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId}, 2, true}, invalidSetId);
+        },
+        true});
+    checks.push_back(controls("descriptor-set-allocation-with-no-variable-counts-is-served", plainDevice(), pool,
+        [](Stream& s, const Limits&, bool reply) {
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId}, 0}, validSetId, reply);
+        }, true));
     return checks;
 }
 
@@ -730,7 +923,8 @@ GraphicsSpec basePipeline()
 }
 
 Check pipelineCheck(const char* name, const char* rule, const DeviceExtras& device,
-    std::function<GraphicsSpec(const Limits&)> valid, std::function<GraphicsSpec(const Limits&)> invalid)
+    std::function<GraphicsSpec(const Limits&)> valid, std::function<GraphicsSpec(const Limits&)> invalid,
+    bool succeeds = true)
 {
     return {name, graphicsCommand, rule, device, pipelineLayout(),
         [valid](Stream& s, const Limits& l, bool reply) {
@@ -739,7 +933,7 @@ Check pipelineCheck(const char* name, const char* rule, const DeviceExtras& devi
         [invalid](Stream& s, const Limits& l, bool) {
             encodeCreateGraphicsPipeline(s, deviceId, invalid(l), invalidId);
         },
-        false};
+        succeeds};
 }
 
 std::vector<VertexBinding> bindingsOf(std::uint32_t count)
@@ -767,6 +961,33 @@ GraphicsSpec vertexPipeline()
     spec.bindings = {{0, 16}};
     spec.attributes = {{0, 0, 0}};
     return spec;
+}
+
+// A graphics pipeline library of all four subsets, which a pipeline of the same
+// layout links. A host that cannot make it skips the row.
+Fixture libraryOfAllSubsets()
+{
+    return [](Session& session, const Limits& limits) {
+        pipelineLayout()(session, limits);
+        GraphicsSpec spec = basePipeline();
+        spec.libraryFlags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
+            VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT |
+            VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT |
+            VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
+        spec.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+        spec.rasterizerDiscard = false;
+        spec.viewportState = true;
+        spec.multisample = true;
+        spec.renderingColorCount = 0;
+        Stream s;
+        encodeCreateGraphicsPipeline(s, deviceId, spec, libraryId, true);
+        const Answer answer = session.ask(s);
+        require(answer.submitted, "the renderer refused a library of all four subsets");
+        if (answer.result != VK_SUCCESS) {
+            std::fprintf(stderr, "the host does not make a library of all four subsets (%d); skipping\n", answer.result);
+            std::exit(77);
+        }
+    };
 }
 
 std::vector<Check> graphicsChecks()
@@ -863,15 +1084,18 @@ std::vector<Check> graphicsChecks()
             spec.attributes = {{0, 0, over(l.maxVertexInputAttributeOffset)}};
             return spec;
         }));
+    // The binding of a divisor is an instance binding of the pipeline, the last the device has.
+    const auto divided = [](const Limits& l) {
+        GraphicsSpec spec = vertexPipeline();
+        spec.bindings = {{l.maxVertexInputBindings - 1, 16, VK_VERTEX_INPUT_RATE_INSTANCE}};
+        spec.attributes = {{0, l.maxVertexInputBindings - 1, 0}};
+        spec.divisors = {{l.maxVertexInputBindings - 1, 1}};
+        return spec;
+    };
     checks.push_back(pipelineCheck("pipeline-with-a-vertex-divisor-of-a-binding-past-the-last",
-        "VUID-VkVertexInputBindingDivisorDescription-binding-01869", divisorDevice(),
-        [](const Limits&) {
-            GraphicsSpec spec = vertexPipeline();
-            spec.divisors = {{0, 1}};
-            return spec;
-        },
-        [](const Limits& l) {
-            GraphicsSpec spec = vertexPipeline();
+        "VUID-VkVertexInputBindingDivisorDescription-binding-01869", divisorDevice(), divided,
+        [divided](const Limits& l) {
+            GraphicsSpec spec = divided(l);
             spec.divisors = {{l.maxVertexInputBindings, 1}};
             return spec;
         }));
@@ -1042,6 +1266,64 @@ std::vector<Check> graphicsChecks()
             spec.attachmentLocations = Indices {VK_ATTACHMENT_UNUSED};
             encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
         }));
+
+    // A structure that the chain names twice.
+    checks.push_back(pipelineCheck("pipeline-with-two-rendering-infos",
+        "VUID-VkGraphicsPipelineCreateInfo-sType-unique", rendering,
+        [renders](const Limits&) { return renders(1); },
+        [renders](const Limits&) {
+            GraphicsSpec spec = renders(1);
+            spec.repeatRendering = true;
+            return spec;
+        }));
+    checks.push_back(pipelineCheck("pipeline-with-two-vertex-divisor-structures",
+        "VUID-VkPipelineVertexInputStateCreateInfo-sType-unique", divisorDevice(), divided,
+        [divided](const Limits& l) {
+            GraphicsSpec spec = divided(l);
+            spec.repeatDivisors = true;
+            return spec;
+        }));
+
+    // The vertex input state is read only by a pipeline whose subsets include the
+    // vertex input interface. A pipeline that names no subset, that is a library
+    // without naming one, that links libraries, or whose flags2 make a library
+    // names it by no structure of its own, and its state is served whatever it holds.
+    const auto outOfLimits = [](const Limits& l) {
+        GraphicsSpec spec = basePipeline();
+        spec.bindings = bindingsOf(over(l.maxVertexInputBindings));
+        spec.attributes = {{l.maxVertexInputAttributes, l.maxVertexInputBindings, over(l.maxVertexInputAttributeOffset)}};
+        return spec;
+    };
+    checks.push_back(controls("pipeline-library-of-no-subsets-ignores-its-vertex-input-state", libraryDevice(),
+        pipelineLayout(),
+        [outOfLimits](Stream& s, const Limits& l, bool) {
+            GraphicsSpec spec = outOfLimits(l);
+            spec.libraryFlags = 0;
+            spec.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+            encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
+        }));
+    checks.push_back(controls("pipeline-library-that-names-no-subset-ignores-its-vertex-input-state", libraryDevice(),
+        pipelineLayout(),
+        [outOfLimits](Stream& s, const Limits& l, bool) {
+            GraphicsSpec spec = outOfLimits(l);
+            spec.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+            encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
+        }));
+    checks.push_back(controls("pipeline-library-of-flags2-that-names-no-subset-ignores-its-vertex-input-state",
+        libraryFlags2Device(), pipelineLayout(),
+        [outOfLimits](Stream& s, const Limits& l, bool) {
+            GraphicsSpec spec = outOfLimits(l);
+            spec.flags2 = VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR;
+            encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
+        }));
+    checks.push_back(controls("pipeline-linked-from-libraries-ignores-its-vertex-input-state", libraryDevice(),
+        libraryOfAllSubsets(),
+        [outOfLimits](Stream& s, const Limits& l, bool) {
+            GraphicsSpec spec = outOfLimits(l);
+            spec.linkedLibraries = {libraryId};
+            spec.noStages = true;
+            encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
+        }));
     return checks;
 }
 
@@ -1092,10 +1374,10 @@ std::vector<Check> specializationChecks()
         const auto name = [&suffix](const char* stage) {
             return keep(std::string(stage) + "-with-" + suffix);
         };
-        checks.push_back({name("graphics-pipeline"), graphicsCommand, c.rule, plainDevice(), pipelineLayout(),
-            graphics(fits), invalidGraphics(c.invalid), false});
+        checks.push_back({name("graphics-pipeline"), graphicsCommand, c.rule, renderingDevice(), pipelineLayout(),
+            graphics(fits), invalidGraphics(c.invalid), true});
         checks.push_back({name("compute-pipeline"), "vkCreateComputePipelines", c.rule, plainDevice(), pipelineLayout(),
-            compute(fits), invalidCompute(c.invalid), false});
+            compute(fits), invalidCompute(c.invalid), true});
     }
     // An entry that fills the data to its last byte is served.
     checks.push_back(controls("compute-pipeline-with-an-entry-to-the-last-byte-of-the-data-is-served", plainDevice(),
@@ -1153,8 +1435,8 @@ std::vector<Check> renderPassChecks()
         const auto named = [&version](const char* what) { return keep(version + "-" + what); };
         const char* attachmentRule = v2 ? "VUID-VkRenderPassCreateInfo2-attachment-03051"
                                         : "VUID-VkRenderPassCreateInfo-attachment-00834";
-        const char* preserveRule = v2 ? "VUID-VkSubpassDescription2-attachment-03073"
-                                      : "VUID-VkSubpassDescription-attachment-00853";
+        const char* unusedPreserveRule = v2 ? "VUID-VkSubpassDescription2-attachment-03073"
+                                            : "VUID-VkSubpassDescription-attachment-00853";
         const char* inputsRule = v2 ? "VUID-VkSubpassDescription2-inputAttachmentCount-12293"
                                     : "VUID-VkSubpassDescription-inputAttachmentCount-12293";
         const char* colorsRule = v2 ? "VUID-VkSubpassDescription2-colorAttachmentCount-00845"
@@ -1184,7 +1466,7 @@ std::vector<Check> renderPassChecks()
             [](const Limits& l) { return passOf(1, subpassOf({}, std::vector<std::uint32_t>(l.maxColorAttachments, VK_ATTACHMENT_UNUSED))); },
             [](const Limits& l) { return passOf(1, subpassOf({}, std::vector<std::uint32_t>(over(l.maxColorAttachments), VK_ATTACHMENT_UNUSED))); }));
         checks.push_back(renderPassCheck(named("with-an-input-attachment-past-the-last"), v2, attachmentRule, plain,
-            [](const Limits&) { return passOf(2, subpassOf({VK_ATTACHMENT_UNUSED}, {0})); },
+            [](const Limits&) { return passOf(2, subpassOf({1}, {0})); },
             [](const Limits&) { return passOf(2, subpassOf({2}, {0})); }));
         checks.push_back(renderPassCheck(named("with-a-colour-attachment-past-the-last"), v2, attachmentRule, plain,
             [](const Limits&) { return passOf(2, subpassOf({}, {1})); },
@@ -1199,9 +1481,13 @@ std::vector<Check> renderPassChecks()
                 return spec;
             },
             [](const Limits&) { return passOf(2, subpassOf({}, {0}, {}, 2)); }));
-        checks.push_back(renderPassCheck(named("with-a-preserve-attachment-past-the-last"), v2, preserveRule, plain,
+        checks.push_back(renderPassCheck(named("with-a-preserve-attachment-past-the-last"), v2, attachmentRule, plain,
             [](const Limits&) { return passOf(2, subpassOf({}, {0}, {}, std::nullopt, {1})); },
             [](const Limits&) { return passOf(2, subpassOf({}, {0}, {}, std::nullopt, {2})); }));
+        // A preserve attachment names an attachment: the unused value is not one.
+        checks.push_back(renderPassCheck(named("with-an-unused-preserve-attachment"), v2, unusedPreserveRule, plain,
+            [](const Limits&) { return passOf(2, subpassOf({}, {0}, {}, std::nullopt, {1})); },
+            [](const Limits&) { return passOf(2, subpassOf({}, {0}, {}, std::nullopt, {VK_ATTACHMENT_UNUSED})); }));
         checks.push_back(renderPassCheck(named("with-a-dependency-from-a-subpass-past-the-last"), v2, srcRule, plain,
             [](const Limits&) { RenderPassSpec spec; spec.dependencies = {{VK_SUBPASS_EXTERNAL, 0, 0}}; return spec; },
             [](const Limits&) { RenderPassSpec spec; spec.dependencies = {{1, 0, 0}}; return spec; }));
@@ -1224,8 +1510,32 @@ std::vector<Check> renderPassChecks()
             }));
     }
 
-    // A dependency of a subpass on itself, which names no external subpass: the
-    // dependency of the control reaches the driver unchanged.
+    // A dependency of a subpass on itself names no external subpass, and is view
+    // local without a multiview chain: the specification allows it, and the
+    // dependency reaches the driver unchanged.
+    for (const bool v2 : {false, true}) {
+        checks.push_back(controls(v2 ? "render-pass-2-with-a-view-local-dependency-of-a-subpass-on-itself-is-served"
+                                     : "render-pass-with-a-view-local-dependency-of-a-subpass-on-itself-is-served",
+            plain, nullptr,
+            [v2](Stream& s, const Limits&, bool reply) {
+                RenderPassSpec spec;
+                spec.dependencies = {{0, 0, VK_DEPENDENCY_VIEW_LOCAL_BIT | VK_DEPENDENCY_BY_REGION_BIT}};
+                encodeCreateRenderPass(s, deviceId, spec, v2, validId, reply);
+            }, true));
+    }
+
+    // The unused value names no attachment in any array that takes it.
+    for (const bool v2 : {false, true}) {
+        checks.push_back(controls(v2 ? "render-pass-2-with-an-unused-reference-in-every-array-is-served"
+                                     : "render-pass-with-an-unused-reference-in-every-array-is-served",
+            plain, nullptr,
+            [v2](Stream& s, const Limits&, bool reply) {
+                const std::uint32_t none = VK_ATTACHMENT_UNUSED;
+                encodeCreateRenderPass(s, deviceId, passOf(1, subpassOf({none}, {none}, {none}, none, {0})), v2,
+                    validId, reply);
+            }, true));
+    }
+
     // Depth and stencil resolve, which only version 2 has.
     const auto resolvePass = [](std::optional<std::uint32_t> depth, std::uint32_t resolve) {
         RenderPassSpec spec = passOf(2, subpassOf({}, {}, {}, depth));
@@ -1255,6 +1565,14 @@ std::vector<Check> renderPassChecks()
         "VUID-VkRenderPassCreateInfo-pNext-01928", plainDevice(),
         [](const Limits&) { RenderPassSpec spec; spec.multiview = std::make_pair(1U, 0U); return spec; },
         [](const Limits&) { RenderPassSpec spec; spec.multiview = std::make_pair(2U, 0U); return spec; }));
+    // A multiview structure that names no subpasses or no dependencies names as many as the pass has.
+    checks.push_back(controls("render-pass-with-a-multiview-structure-of-no-dependencies-is-served", plainDevice(), nullptr,
+        [](Stream& s, const Limits&, bool reply) {
+            RenderPassSpec spec;
+            spec.dependencies = {{VK_SUBPASS_EXTERNAL, 0, 0}};
+            spec.multiview = std::make_pair(1U, 0U);
+            encodeCreateRenderPass(s, deviceId, spec, false, validId, reply);
+        }));
     checks.push_back(renderPassCheck("render-pass-with-multiview-view-offsets-for-other-dependencies", false,
         "VUID-VkRenderPassCreateInfo-pNext-01929", plainDevice(),
         [](const Limits&) {
@@ -1293,21 +1611,91 @@ std::vector<Check> renderPassChecks()
             spec.aspect = std::make_pair(0U, 1U);
             return spec;
         }));
+
+    // A structure that the chain names twice.
+    checks.push_back(renderPassCheck("render-pass-with-two-multiview-structures", false,
+        "VUID-VkRenderPassCreateInfo-sType-unique", plainDevice(),
+        [](const Limits&) { RenderPassSpec spec; spec.multiview = std::make_pair(1U, 0U); return spec; },
+        [](const Limits&) {
+            RenderPassSpec spec;
+            spec.multiview = std::make_pair(1U, 0U);
+            spec.repeatMultiview = true;
+            return spec;
+        }));
+    checks.push_back(renderPassCheck("render-pass-2-with-two-depth-resolve-structures", true,
+        "VUID-VkSubpassDescription2-sType-unique", plainDevice(),
+        [resolvePass](const Limits&) { return resolvePass(0, 1); },
+        [resolvePass](const Limits&) {
+            RenderPassSpec spec = resolvePass(0, 1);
+            spec.subpasses[0].repeatDepthResolve = true;
+            return spec;
+        }, false));
+
+    // The shading rate attachment is a reference to an attachment of the pass, or none.
+    const auto shadingPass = [](std::uint32_t attachment) {
+        RenderPassSpec spec = passOf(2, subpassOf({}, {0}));
+        spec.formats = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8_UINT};
+        spec.subpasses[0].shadingRate = attachment;
+        return spec;
+    };
+    checks.push_back(renderPassCheck("render-pass-2-with-a-shading-rate-attachment-past-the-last", true,
+        "VkAttachmentReference2 attachment names an attachment of the render pass, or none", shadingRateDevice(),
+        [shadingPass](const Limits&) { return shadingPass(1); },
+        [shadingPass](const Limits&) { return shadingPass(2); }, false));
+    checks.push_back(controls("render-pass-2-with-an-unused-shading-rate-attachment-is-served", shadingRateDevice(), nullptr,
+        [shadingPass](Stream& s, const Limits&, bool reply) {
+            encodeCreateRenderPass(s, deviceId, shadingPass(VK_ATTACHMENT_UNUSED), true, validId, reply);
+        }));
+    checks.push_back(controls("render-pass-2-with-a-shading-rate-structure-of-no-attachment-is-served", shadingRateDevice(), nullptr,
+        [](Stream& s, const Limits&, bool reply) {
+            RenderPassSpec spec = passOf(1, subpassOf({}, {0}));
+            spec.subpasses[0].shadingRateNone = true;
+            encodeCreateRenderPass(s, deviceId, spec, true, validId, reply);
+        }));
     return checks;
 }
 
 // ---------------------------------------------------------------- image view
 
-Check viewCheck(const char* name, const char* rule, ViewSpec valid, ViewSpec invalid)
+// An image of four mip levels and four layers.
+ImageSpec layeredImage()
 {
-    return {name, "vkCreateImageView", rule, plainDevice(),
-        // An image of four mip levels and four layers, bound to memory.
-        [](Session& session, const Limits& limits) {
-            ImageSpec spec;
-            spec.mipLevels = 4;
-            spec.arrayLayers = 4;
-            imageWithView(spec)(session, limits);
-        },
+    ImageSpec spec;
+    spec.mipLevels = 4;
+    spec.arrayLayers = 4;
+    return spec;
+}
+
+// A three-dimensional image of four slices at the first level, which views of 2D
+// array type may name as layers.
+ImageSpec sliceableImage(std::uint32_t mips)
+{
+    ImageSpec spec;
+    spec.type = VK_IMAGE_TYPE_3D;
+    spec.depth = 4;
+    spec.mipLevels = mips;
+    spec.flags = VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+    spec.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return spec;
+}
+
+// A three-dimensional image of four slices that a sliced view names.
+ImageSpec slicedImage(std::uint32_t mips)
+{
+    ImageSpec spec;
+    spec.type = VK_IMAGE_TYPE_3D;
+    spec.depth = 4;
+    spec.mipLevels = mips;
+    spec.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    return spec;
+}
+
+Check viewCheck(const char* name, const char* rule, ViewSpec valid, ViewSpec invalid,
+    ImageSpec image = layeredImage(), DeviceExtras device = plainDevice())
+{
+    return {name, "vkCreateImageView", rule, std::move(device),
+        // An image, bound to memory.
+        [image](Session& session, const Limits& limits) { imageWithView(image)(session, limits); },
         [valid](Stream& s, const Limits&, bool reply) {
             encodeCreateImageView(s, deviceId, imageId, valid, validId, reply);
         },
@@ -1343,7 +1731,7 @@ std::vector<Check> imageViewChecks()
         layers(3, 1, 0, 1), layers(4, 1, 0, 1)));
     checks.push_back(viewCheck("image-view-of-more-mip-levels-than-the-image-has", "VUID-VkImageViewCreateInfo-subresourceRange-01718",
         layers(0, 4, 0, 1), layers(0, 5, 0, 1)));
-    checks.push_back(viewCheck("image-view-of-no-mip-levels", "VUID-VkImageViewCreateInfo-subresourceRange-01718",
+    checks.push_back(viewCheck("image-view-of-no-mip-levels", "VUID-VkImageSubresourceRange-levelCount-01720",
         layers(0, VK_REMAINING_MIP_LEVELS, 0, 1), layers(0, 0, 0, 1)));
     checks.push_back(viewCheck("image-view-of-mip-levels-whose-end-wraps", "VUID-VkImageViewCreateInfo-subresourceRange-01718",
         layers(3, 1, 0, 1), layers(3, 0xfffffffeU, 0, 1)));
@@ -1374,6 +1762,89 @@ std::vector<Check> imageViewChecks()
             },
             true));
     }
+
+    // A view of no aspect.
+    checks.push_back(viewCheck("image-view-of-no-aspects", "VkImageSubresourceRange aspectMask must not be 0",
+        aspects(VK_IMAGE_ASPECT_COLOR_BIT), aspects(0)));
+
+    // A view of 2D array type of a three-dimensional image counts the depth at its
+    // first mip level as layers: the image has two slices at the second level.
+    const auto of3d = [](const char* name, const char* rule, ViewSpec valid, ViewSpec invalid, std::uint32_t mips = 1) {
+        return viewCheck(name, rule, valid, invalid, sliceableImage(mips));
+    };
+    checks.push_back(of3d("image-view-from-a-slice-past-the-last", "VUID-VkImageViewCreateInfo-image-02724",
+        layers(0, 1, 3, 1), layers(0, 1, 4, 1)));
+    checks.push_back(of3d("image-view-of-more-layers-than-the-image-has-slices", "VUID-VkImageViewCreateInfo-subresourceRange-02725",
+        layers(0, 1, 0, 4), layers(0, 1, 0, 5)));
+    checks.push_back(of3d("image-view-of-no-slices", "VUID-VkImageViewCreateInfo-subresourceRange-02725",
+        layers(0, 1, 0, VK_REMAINING_ARRAY_LAYERS), layers(0, 1, 0, 0)));
+    checks.push_back(of3d("image-view-of-slices-whose-end-wraps", "VUID-VkImageViewCreateInfo-subresourceRange-02725",
+        layers(0, 1, 3, 1), layers(0, 1, 3, 0xfffffffeU)));
+    checks.push_back(of3d("image-view-from-a-slice-past-the-last-of-the-second-mip-level",
+        "VUID-VkImageViewCreateInfo-image-02724", layers(1, 1, 1, 1), layers(1, 1, 2, 1), 2));
+    checks.push_back(of3d("image-view-of-more-layers-than-the-slices-of-the-second-mip-level",
+        "VUID-VkImageViewCreateInfo-subresourceRange-02725", layers(1, 1, 0, 2), layers(1, 1, 0, 3), 2));
+
+    // A sliced view names slices of the depth at the level it starts at.
+    const auto sliceOf = [](std::uint32_t baseMip, std::uint32_t offset, std::uint32_t count) {
+        ViewSpec view;
+        view.type = VK_IMAGE_VIEW_TYPE_3D;
+        view.baseMip = baseMip;
+        view.sliced = std::make_pair(offset, count);
+        return view;
+    };
+    const auto sliced = [](const char* name, const char* rule, ViewSpec valid, ViewSpec invalid,
+                            std::uint32_t mips = 1) {
+        return viewCheck(name, rule, valid, invalid, slicedImage(mips), slicedViewDevice());
+    };
+    checks.push_back(sliced("sliced-image-view-from-a-slice-past-the-last",
+        "VUID-VkImageViewSlicedCreateInfoEXT-sliceOffset-07867", sliceOf(0, 3, 1), sliceOf(0, 4, 1)));
+    checks.push_back(sliced("sliced-image-view-from-a-slice-past-the-last-of-the-second-mip-level",
+        "VUID-VkImageViewSlicedCreateInfoEXT-sliceOffset-07867", sliceOf(1, 1, 1), sliceOf(1, 2, 1), 2));
+    checks.push_back(sliced("sliced-image-view-of-more-slices-than-the-image-has",
+        "VUID-VkImageViewSlicedCreateInfoEXT-sliceCount-07868", sliceOf(0, 0, 4), sliceOf(0, 0, 5)));
+    checks.push_back(sliced("sliced-image-view-of-slices-that-end-past-the-image",
+        "VUID-VkImageViewSlicedCreateInfoEXT-sliceCount-07868", sliceOf(0, 3, 1), sliceOf(0, 3, 2)));
+    checks.push_back(sliced("sliced-image-view-of-no-slices",
+        "VUID-VkImageViewSlicedCreateInfoEXT-sliceCount-07868", sliceOf(0, 0, 1), sliceOf(0, 0, 0)));
+    checks.push_back(sliced("sliced-image-view-of-slices-whose-end-wraps",
+        "VUID-VkImageViewSlicedCreateInfoEXT-sliceCount-07868", sliceOf(0, 3, 1), sliceOf(0, 3, 0xfffffffeU)));
+    checks.push_back(sliced("image-view-with-two-sliced-structures", "VUID-VkImageViewCreateInfo-sType-unique",
+        sliceOf(0, 0, 4), [sliceOf]() { ViewSpec view = sliceOf(0, 0, 4); view.repeatSliced = true; return view; }()));
+    // The remaining slices are the ones from the offset on.
+    checks.push_back(controls("sliced-image-view-of-the-remaining-slices-is-served", slicedViewDevice(),
+        [](Session& session, const Limits& limits) { imageWithView(slicedImage(1))(session, limits); },
+        [sliceOf](Stream& s, const Limits&, bool reply) {
+            encodeCreateImageView(s, deviceId, imageId, sliceOf(0, 1, VK_REMAINING_3D_SLICES_EXT), validId, reply);
+        }, true));
+    return checks;
+}
+
+// ---------------------------------------------------------------- framebuffer
+
+std::vector<Check> framebufferChecks()
+{
+    std::vector<Check> checks;
+    // An image of as many layers as the device renders to, with a view of them all, and a render pass.
+    const Fixture target = [](Session& session, const Limits& limits) {
+        ImageSpec spec;
+        spec.arrayLayers = std::min(limits.maxFramebufferLayers, limits.maxImageArrayLayers);
+        imageWithView(spec)(session, limits);
+        renderPassOnly()(session, limits);
+    };
+    constexpr const char* command = "vkCreateFramebuffer";
+    checks.push_back({"framebuffer-of-no-layers", command, "VUID-VkFramebufferCreateInfo-layers-00889", plainDevice(),
+        target,
+        [](Stream& s, const Limits&, bool reply) { encodeFramebuffer(s, 1, validId, reply); },
+        [](Stream& s, const Limits&, bool) { encodeFramebuffer(s, 0, invalidId); },
+        true});
+    checks.push_back({"framebuffer-of-more-layers-than-the-device-has", command,
+        "VUID-VkFramebufferCreateInfo-layers-00890", plainDevice(), target,
+        [](Stream& s, const Limits& l, bool reply) {
+            encodeFramebuffer(s, std::min(l.maxFramebufferLayers, l.maxImageArrayLayers), validId, reply);
+        },
+        [](Stream& s, const Limits& l, bool) { encodeFramebuffer(s, over(l.maxFramebufferLayers), invalidId); },
+        true});
     return checks;
 }
 
@@ -1416,12 +1887,11 @@ std::vector<Check> viewportChecks()
         "VUID-vkCmdSetScissorWithCount-scissorCount-03397", counted, recording(),
         [](Stream& s, const Limits& l, bool) { encodeSetScissors(s, commandBufferId, true, 0, l.maxViewports); },
         [](Stream& s, const Limits& l, bool) { encodeSetScissors(s, commandBufferId, true, 0, over(l.maxViewports)); }));
-    // A count of none is the one no application sends, and nothing in the
-    // renderer's checks stops it: the statement the checks hold to is the upper bound.
-    checks.push_back(controls("set-viewport-of-no-viewports-is-served", multi, recording(),
-        [](Stream& s, const Limits&, bool) { encodeSetViewports(s, commandBufferId, false, 0, 0); }));
-    checks.push_back(controls("set-viewport-with-count-of-no-viewports-is-served", counted, recording(),
-        [](Stream& s, const Limits&, bool) { encodeSetViewports(s, commandBufferId, true, 0, 0); }));
+    // The first viewport alone is served, with and without a count.
+    checks.push_back(controls("set-the-first-viewport-is-served", multi, recording(),
+        [](Stream& s, const Limits&, bool) { encodeSetViewports(s, commandBufferId, false, 0, 1); }));
+    checks.push_back(controls("set-viewport-with-count-of-the-first-viewport-is-served", counted, recording(),
+        [](Stream& s, const Limits&, bool) { encodeSetViewports(s, commandBufferId, true, 0, 1); }));
     return checks;
 }
 
@@ -1462,8 +1932,282 @@ std::vector<Check> vertexBufferChecks()
                 encodeBindVertexBuffers(s, commandBufferId, kind, 0xffffffffU, 2, bufferId);
             }));
     }
+
+    // The strides of the binds that carry them: the second form names them in an
+    // array that it may leave out, and the third sets the stride of a binding
+    // only when it says so.
+    checks.push_back(recordingCheck("bind-vertex-buffers-2-with-a-stride-past-the-largest", "vkCmdBindVertexBuffers2",
+        "VUID-vkCmdBindVertexBuffers2-pStrides-03362", vertexBuffers2Device(), fixture,
+        [](Stream& s, const Limits& l, bool) {
+            encodeBindVertexBuffers(s, commandBufferId, 2, 0, 1, bufferId, l.maxVertexInputBindingStride);
+        },
+        [](Stream& s, const Limits& l, bool) {
+            encodeBindVertexBuffers(s, commandBufferId, 2, 0, 1, bufferId, over(l.maxVertexInputBindingStride));
+        }));
+    checks.push_back(recordingCheck("bind-vertex-buffers-3-with-a-stride-past-the-largest", "vkCmdBindVertexBuffers3KHR",
+        "VUID-VkBindVertexBuffer3InfoKHR-setStride-13126", vertexBuffers3Device(), fixture,
+        [](Stream& s, const Limits& l, bool) {
+            encodeBindVertexBuffers(s, commandBufferId, 3, 0, 1, bufferId, l.maxVertexInputBindingStride);
+        },
+        [](Stream& s, const Limits& l, bool) {
+            encodeBindVertexBuffers(s, commandBufferId, 3, 0, 1, bufferId, over(l.maxVertexInputBindingStride));
+        }));
+    checks.push_back(controls("bind-vertex-buffers-2-without-strides-is-served", vertexBuffers2Device(), fixture,
+        [](Stream& s, const Limits&, bool) { encodeBindVertexBuffers(s, commandBufferId, 2, 0, 1, bufferId); }));
+    checks.push_back(controls("bind-vertex-buffers-3-with-a-stride-it-does-not-set-is-served", vertexBuffers3Device(),
+        fixture,
+        [](Stream& s, const Limits&, bool) {
+            encodeBindVertexBuffers(s, commandBufferId, 3, 0, 1, bufferId, 0xffffffffffffffffULL, false);
+        }));
     return checks;
 }
+
+// ---------------------------------------------------------------- descriptor set binds and pushes
+
+std::vector<Check> descriptorSetBindChecks()
+{
+    std::vector<Check> checks;
+    const auto bindSets = [](Stream& s, bool version2, std::uint32_t first, std::uint32_t count) {
+        std::vector<std::uint64_t> sets;
+        for (std::uint32_t i = 0; i < count; ++i)
+            sets.push_back(validSetId + (i & 1));
+        encodeBindDescriptorSets(s, commandBufferId, version2, layoutId, first, sets);
+    };
+    for (const bool v2 : {false, true}) {
+        const DeviceExtras bindDevice = v2 ? descriptorSets2Device() : plainDevice();
+        const DeviceExtras pushDevice = v2 ? descriptorSets2Device() : pushDescriptorDevice();
+        const char* bindCommand = v2 ? "vkCmdBindDescriptorSets2" : "vkCmdBindDescriptorSets";
+        const char* pushCommand = v2 ? "vkCmdPushDescriptorSet2" : "vkCmdPushDescriptorSet";
+        const char* bindRule = v2 ? "VUID-VkBindDescriptorSetsInfo-firstSet-00360"
+                                  : "VUID-vkCmdBindDescriptorSets-firstSet-00360";
+        const char* pushRule = v2 ? "VUID-VkPushDescriptorSetInfo-set-00364" : "VUID-vkCmdPushDescriptorSet-set-00364";
+        const std::string version = v2 ? "bind-descriptor-sets-2" : "bind-descriptor-sets";
+        // The last two sets the device binds.
+        const Call atLimit = [v2, bindSets](Stream& s, const Limits& l, bool) {
+            bindSets(s, v2, l.maxBoundDescriptorSets - 2, 2);
+        };
+        checks.push_back(recordingCheck(keep(version + "-past-the-last-set"), bindCommand, bindRule, bindDevice,
+            setsToBind(), atLimit,
+            [v2, bindSets](Stream& s, const Limits& l, bool) { bindSets(s, v2, l.maxBoundDescriptorSets - 2, 3); }));
+        checks.push_back(recordingCheck(keep(version + "-from-a-first-set-whose-end-wraps"), bindCommand, bindRule,
+            bindDevice, setsToBind(), atLimit,
+            [v2, bindSets](Stream& s, const Limits&, bool) { bindSets(s, v2, 0xffffffffU, 2); }));
+        checks.push_back(recordingCheck(v2 ? "push-descriptor-set-2-of-a-set-past-the-last" : "push-descriptor-set-of-a-set-past-the-last",
+            pushCommand, pushRule, pushDevice, setToPush(),
+            [v2](Stream& s, const Limits& l, bool) {
+                encodePushDescriptorSet(s, commandBufferId, v2, layoutId, l.maxBoundDescriptorSets - 1, bufferId);
+            },
+            [v2](Stream& s, const Limits& l, bool) {
+                encodePushDescriptorSet(s, commandBufferId, v2, layoutId, l.maxBoundDescriptorSets, bufferId);
+            }));
+    }
+    return checks;
+}
+
+// ---------------------------------------------------------------- begin of a command buffer
+
+std::vector<Check> beginInfoChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras device = localReadDevice();
+    constexpr const char* command = "vkBeginCommandBuffer";
+    using Indices = std::vector<std::uint32_t>;
+    const auto unusedOf = [](std::uint32_t count) { return Indices(count, VK_ATTACHMENT_UNUSED); };
+    // A secondary command buffer that continues a render pass the rendering names.
+    const auto continuing = [](std::uint32_t colors) {
+        BeginSpec spec;
+        spec.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+        spec.inheritance = true;
+        spec.colorCount = colors;
+        return spec;
+    };
+    using Spec = std::function<BeginSpec(const Limits&)>;
+    const auto row = [&](const char* name, const char* rule, Spec valid, Spec invalid) {
+        checks.push_back(recordingCheck(name, command, rule, device, unbegun(),
+            [valid](Stream& s, const Limits& l, bool) { encodeBeginCommandBuffer(s, secondaryCommandBufferId, valid(l)); },
+            [invalid](Stream& s, const Limits& l, bool) {
+                encodeBeginCommandBuffer(s, otherSecondaryCommandBufferId, invalid(l));
+            }));
+    };
+    row("begin-secondary-command-buffer-of-more-colour-attachments-than-the-device-has",
+        "VkCommandBufferInheritanceRenderingInfo colorAttachmentCount must not exceed maxColorAttachments",
+        [=](const Limits& l) { return continuing(l.maxColorAttachments); },
+        [=](const Limits& l) { return continuing(over(l.maxColorAttachments)); });
+    row("begin-secondary-command-buffer-of-more-attachment-locations-than-the-device-has-attachments",
+        "VUID-VkRenderingAttachmentLocationInfo-colorAttachmentCount-09514",
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(l.maxColorAttachments);
+            spec.attachmentLocations = unusedOf(l.maxColorAttachments);
+            return spec;
+        },
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(l.maxColorAttachments);
+            spec.attachmentLocations = unusedOf(over(l.maxColorAttachments));
+            return spec;
+        });
+    row("begin-secondary-command-buffer-of-an-attachment-location-past-the-last",
+        "VUID-VkRenderingAttachmentLocationInfo-pColorAttachmentLocations-09515",
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(1);
+            spec.attachmentLocations = Indices {l.maxColorAttachments - 1};
+            return spec;
+        },
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(1);
+            spec.attachmentLocations = Indices {l.maxColorAttachments};
+            return spec;
+        });
+    row("begin-secondary-command-buffer-of-more-input-indices-than-the-device-has-attachments",
+        "VUID-VkRenderingInputAttachmentIndexInfo-colorAttachmentCount-09525",
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(l.maxColorAttachments);
+            spec.inputIndices = unusedOf(l.maxColorAttachments);
+            return spec;
+        },
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(l.maxColorAttachments);
+            spec.inputIndices = unusedOf(over(l.maxColorAttachments));
+            return spec;
+        });
+    row("begin-secondary-command-buffer-of-a-colour-input-index-past-the-last",
+        "VUID-VkRenderingInputAttachmentIndexInfo-pDepthInputAttachmentIndex-12274",
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(1);
+            spec.inputIndices = Indices {l.maxPerStageDescriptorInputAttachments - 1};
+            return spec;
+        },
+        [=](const Limits& l) {
+            BeginSpec spec = continuing(1);
+            spec.inputIndices = Indices {l.maxPerStageDescriptorInputAttachments};
+            return spec;
+        });
+    // A structure that the chain names twice.
+    row("begin-secondary-command-buffer-with-two-rendering-infos", "VUID-VkCommandBufferInheritanceInfo-sType-unique",
+        [=](const Limits&) { return continuing(1); },
+        [=](const Limits&) {
+            BeginSpec spec = continuing(1);
+            spec.repeatLast = true;
+            return spec;
+        });
+    row("begin-secondary-command-buffer-with-two-attachment-location-structures",
+        "VUID-VkCommandBufferInheritanceInfo-sType-unique",
+        [=](const Limits&) {
+            BeginSpec spec = continuing(1);
+            spec.attachmentLocations = unusedOf(1);
+            return spec;
+        },
+        [=](const Limits&) {
+            BeginSpec spec = continuing(1);
+            spec.attachmentLocations = unusedOf(1);
+            spec.repeatLast = true;
+            return spec;
+        });
+
+    // The inheritance info is read by a secondary command buffer that continues
+    // a render pass without naming one, and by no other: what it holds is served.
+    const auto tooMany = [=](const Limits& l) {
+        BeginSpec spec = continuing(over(l.maxColorAttachments));
+        spec.attachmentLocations = unusedOf(over(l.maxColorAttachments));
+        spec.inputIndices = unusedOf(over(l.maxColorAttachments));
+        return spec;
+    };
+    // (The render pass continue bit of a primary command buffer is ignored too.)
+    checks.push_back(controls("begin-primary-command-buffer-ignores-the-inheritance-info", device, unbegun(),
+        [tooMany](Stream& s, const Limits& l, bool) {
+            const BeginSpec spec = tooMany(l);
+            encodeBeginCommandBuffer(s, commandBufferId, spec);
+        }));
+    checks.push_back(controls("begin-secondary-command-buffer-that-does-not-continue-a-render-pass-ignores-the-inheritance-info",
+        device, unbegun(),
+        [tooMany](Stream& s, const Limits& l, bool) {
+            BeginSpec spec = tooMany(l);
+            spec.flags = 0;
+            encodeBeginCommandBuffer(s, secondaryCommandBufferId, spec);
+        }));
+    checks.push_back(controls("begin-secondary-command-buffer-that-names-a-render-pass-ignores-the-rendering-infos",
+        device, all({renderPassOnly(), unbegun()}),
+        [tooMany](Stream& s, const Limits& l, bool) {
+            BeginSpec spec = tooMany(l);
+            spec.renderPass = renderPassId;
+            encodeBeginCommandBuffer(s, secondaryCommandBufferId, spec);
+        }));
+    return checks;
+}
+
+// ---------------------------------------------------------------- ray tracing
+
+// Whether the host is asked for ray tracing, which a device with ray tracing
+// pipelines needs.
+bool rayTracingAsked()
+{
+    const char* allowed = std::getenv("UML_TEST_RAY_TRACING_ALLOWED");
+    if (allowed != nullptr && std::strcmp(allowed, "1") == 0)
+        return true;
+    const char* experimental = std::getenv("MESA_KK_EXPERIMENTAL");
+    return experimental != nullptr && std::strstr(experimental, "ray_tracing") != nullptr;
+}
+
+std::vector<Check> rayTracingChecks()
+{
+    std::vector<Check> checks;
+    const SpecializationSpec fits {{{0, 4}, {12, 4}}, 16};
+    const auto row = [&](const char* name, const char* rule, SpecializationSpec invalid) {
+        checks.push_back({name, "vkCreateRayTracingPipelinesKHR", rule, rayTracingDevice(), pipelineLayout(),
+            [fits](Stream& s, const Limits&, bool reply) {
+                encodeCreateRayTracingPipeline(s, deviceId, fits, layoutId, validId, reply);
+            },
+            [invalid](Stream& s, const Limits&, bool) {
+                encodeCreateRayTracingPipeline(s, deviceId, invalid, layoutId, invalidId);
+            },
+            false});
+    };
+    row("ray-tracing-pipeline-with-an-entry-from-past-the-data", "VUID-VkSpecializationInfo-offset-00773", {{{16, 4}}, 16});
+    row("ray-tracing-pipeline-with-an-entry-that-ends-past-the-data", "VUID-VkSpecializationInfo-pMapEntries-00774",
+        {{{12, 8}}, 16});
+    return checks;
+}
+
+// ---------------------------------------------------------------- a command that a ring carries
+
+// A command that a ring carries is refused as one the context sends is: the
+// ring's thread ends with its fatal status, the renderer says so once, and a
+// context of its own is served.
+Row ringRefusalRow()
+{
+    Row row {"refusal-on-a-ring-ends-the-ring-and-the-context", [](Session& session) {
+        const Limits limits = learnLimits(session);
+        recording()(session, limits);
+        Bystander bystander(plainDevice());
+        Ring::Region region(1, replyResourceId + 2, 1);
+        Ring ring(1, region, 0, 7);
+
+        // The nearest valid command runs and leaves the ring well.
+        Stream good;
+        encodeSetViewports(good, commandBufferId, false, 0, 1);
+        ring.submit(good);
+        require(ring.drained(), "the ring did not run a valid command");
+        require(refusalsLogged() == 0, "the renderer refused the nearest valid command on a ring");
+        require((ring.status() & Ring::fatalBit) == 0, "the ring failed on a valid command");
+
+        Stream bad;
+        encodeSetViewports(bad, commandBufferId, false, 0xffffffffU, 2);
+        ring.submit(bad, true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while ((ring.status() & Ring::fatalBit) == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        require((ring.status() & Ring::fatalBit) != 0, "the ring did not end on a command that breaks the statement");
+        // The ring thread has ended and the context has failed with it: the
+        // context's destruction takes the ring.
+        ring.abandon();
+        require(rendererSaid("vkCmdSetViewport refused: VUID-vkCmdSetViewport-firstViewport-01223"),
+            "the renderer did not refuse the command on the ring for the statement");
+        require(refusalsLogged() == 1, "the renderer did not log the refusal once");
+        bystander.requireServed();
+    }, false, setupOf(plainDevice())};
+    return row;
+}
+
+// ---------------------------------------------------------------- end of the recording checks
 
 std::vector<Check> pushConstantChecks()
 {
@@ -1489,6 +2233,31 @@ std::vector<Check> pushConstantChecks()
             },
             [v2](Stream& s, const Limits& l, bool) {
                 encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 4, l.maxPushConstantsSize);
+            }));
+        // The offset and the size are each a multiple of four, and the size is not zero.
+        checks.push_back(recordingCheck(v2 ? "push-constants-2-at-an-offset-that-is-not-a-multiple-of-four" : "push-constants-at-an-offset-that-is-not-a-multiple-of-four",
+            command, v2 ? "VUID-VkPushConstantsInfo-offset-00368" : "VUID-vkCmdPushConstants-offset-00368", device, fixture,
+            [v2](Stream& s, const Limits&, bool) {
+                encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 4, 4);
+            },
+            [v2](Stream& s, const Limits&, bool) {
+                encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 2, 4);
+            }));
+        checks.push_back(recordingCheck(v2 ? "push-constants-2-of-a-size-that-is-not-a-multiple-of-four" : "push-constants-of-a-size-that-is-not-a-multiple-of-four",
+            command, v2 ? "VUID-VkPushConstantsInfo-size-00369" : "VUID-vkCmdPushConstants-size-00369", device, fixture,
+            [v2](Stream& s, const Limits&, bool) {
+                encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 0, 4);
+            },
+            [v2](Stream& s, const Limits&, bool) {
+                encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 0, 6);
+            }));
+        checks.push_back(recordingCheck(v2 ? "push-constants-2-of-no-size" : "push-constants-of-no-size",
+            command, v2 ? "VUID-VkPushConstantsInfo-size-arraylength" : "VUID-vkCmdPushConstants-size-arraylength", device, fixture,
+            [v2](Stream& s, const Limits&, bool) {
+                encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 0, 4);
+            },
+            [v2](Stream& s, const Limits&, bool) {
+                encodePushConstants(s, commandBufferId, v2, layoutId, VK_SHADER_STAGE_VERTEX_BIT, 0, 0);
             }));
     }
     return checks;
@@ -1574,10 +2343,32 @@ std::vector<Check> renderingChecks()
         [](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {1, over(l.maxFramebufferLayers), viewId}); }));
 
     checks.push_back(recordingCheck("clear-attachments-of-a-colour-attachment-past-the-last", "vkCmdClearAttachments",
-        "VUID-vkCmdClearAttachments-aspectMask-07271", device, begun,
-        [](Stream& s, const Limits&, bool) { encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, 0}}, {{0, 1}}); },
+        "VUID-vkCmdClearAttachments-aspectMask-07271", device, begunFull,
+        [](Stream& s, const Limits& l, bool) {
+            encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, l.maxColorAttachments - 1}}, {{0, 1}});
+        },
         [](Stream& s, const Limits& l, bool) {
             encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, l.maxColorAttachments}}, {{0, 1}});
+        }));
+    // The attachment index of a clear of the depth is not read: a rendering of a depth attachment alone has
+    // no colour attachment for it to name.
+    const Fixture depthRendering = [](Session& session, const Limits& limits) {
+        ImageSpec spec;
+        spec.format = VK_FORMAT_D32_SFLOAT;
+        spec.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        spec.aspects = VK_IMAGE_ASPECT_DEPTH_BIT;
+        imageWithView(spec)(session, limits);
+        recording()(session, limits);
+        send(session, [](Stream& s) { encodeBeginRendering(s, commandBufferId, {0, 1, 0, viewId}); });
+    };
+    checks.push_back(controls("clear-attachments-of-the-depth-ignores-the-colour-attachment-index-is-served", device, depthRendering,
+        [](Stream& s, const Limits& l, bool) {
+            encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_DEPTH_BIT, over(l.maxColorAttachments)}}, {{0, 1}});
+        }));
+    // The unused attachment is one a clear skips.
+    checks.push_back(controls("clear-attachments-of-the-unused-attachment-is-served", device, begun,
+        [](Stream& s, const Limits&, bool) {
+            encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, VK_ATTACHMENT_UNUSED}}, {{0, 1}});
         }));
     checks.push_back(recordingCheck("clear-attachments-of-no-layers", "vkCmdClearAttachments",
         "VUID-vkCmdClearAttachments-layerCount-01934", device, begun,
@@ -1616,6 +2407,17 @@ std::vector<Check> renderingChecks()
             encodeSetAttachmentLocations(s, commandBufferId, {l.maxColorAttachments - 1});
         },
         [](Stream& s, const Limits& l, bool) { encodeSetAttachmentLocations(s, commandBufferId, {l.maxColorAttachments}); }));
+    // A location or an input index that the guest leaves out is one the renderer has nothing to read of.
+    checks.push_back(controls("set-attachment-locations-without-the-locations-is-served", localRead, begunFull,
+        [](Stream& s, const Limits& l, bool) {
+            encodeSetAttachmentLocations(s, commandBufferId,
+                std::vector<std::uint32_t>(l.maxColorAttachments, VK_ATTACHMENT_UNUSED), true);
+        }));
+    checks.push_back(controls("set-input-attachment-indices-without-the-indices-is-served", localRead, begunFull,
+        [](Stream& s, const Limits& l, bool) {
+            encodeSetInputAttachmentIndices(s, commandBufferId,
+                std::vector<std::uint32_t>(l.maxColorAttachments, VK_ATTACHMENT_UNUSED), std::nullopt, std::nullopt, true);
+        }));
     checks.push_back(recordingCheck("set-input-attachment-indices-of-more-attachments-than-the-device-has",
         "vkCmdSetRenderingInputAttachmentIndices", "VUID-VkRenderingInputAttachmentIndexInfo-colorAttachmentCount-09525",
         localRead, begunFull,
@@ -1664,13 +2466,32 @@ std::vector<Check> renderPassBeginChecks()
     std::vector<Check> checks;
     const DeviceExtras device = sampleLocationsDevice();
     const Fixture target = all({renderPassTarget(), recording()});
+    // The sample locations of one attachment's initial locations, of one subpass's, or both.
+    const auto locationsOf = [](std::optional<std::uint32_t> attachment, std::optional<std::uint32_t> subpass,
+                                 bool repeat = false) {
+        SampleLocationsSpec spec;
+        spec.attachment = attachment;
+        spec.subpass = subpass;
+        spec.repeat = repeat;
+        return spec;
+    };
     for (const bool v2 : {false, true}) {
-        checks.push_back(recordingCheck(v2 ? "begin-render-pass-2-with-sample-locations-of-an-attachment-past-the-last"
-                                           : "begin-render-pass-with-sample-locations-of-an-attachment-past-the-last",
-            v2 ? "vkCmdBeginRenderPass2" : "vkCmdBeginRenderPass",
+        const char* command = v2 ? "vkCmdBeginRenderPass2" : "vkCmdBeginRenderPass";
+        const std::string version = v2 ? "begin-render-pass-2" : "begin-render-pass";
+        const auto begin = [v2](SampleLocationsSpec spec) -> Call {
+            return [v2, spec](Stream& s, const Limits&, bool) {
+                encodeBeginRenderPass(s, commandBufferId, v2, renderPassId, framebufferId, spec);
+            };
+        };
+        checks.push_back(recordingCheck(keep(version + "-with-sample-locations-of-an-attachment-past-the-last"), command,
             "VUID-VkAttachmentSampleLocationsEXT-attachmentIndex-01531", device, target,
-            [v2](Stream& s, const Limits&, bool) { encodeBeginRenderPass(s, commandBufferId, v2, renderPassId, framebufferId, 0); },
-            [v2](Stream& s, const Limits&, bool) { encodeBeginRenderPass(s, commandBufferId, v2, renderPassId, framebufferId, 1); }));
+            begin(locationsOf(0, std::nullopt)), begin(locationsOf(1, std::nullopt))));
+        checks.push_back(recordingCheck(keep(version + "-with-sample-locations-of-a-subpass-past-the-last"), command,
+            "VUID-VkSubpassSampleLocationsEXT-subpassIndex-01532", device, target,
+            begin(locationsOf(std::nullopt, 0)), begin(locationsOf(std::nullopt, 1))));
+        checks.push_back(recordingCheck(keep(version + "-with-two-sample-locations-structures"), command,
+            "VUID-VkRenderPassBeginInfo-sType-unique", device, target,
+            begin(locationsOf(0, 0)), begin(locationsOf(0, 0, true))));
     }
     return checks;
 }
@@ -1693,6 +2514,23 @@ std::vector<Check> colorWriteChecks()
             spec.blendState = true;
             spec.blendAttachments = over(l.maxColorAttachments);
             spec.colorWriteCount = over(l.maxColorAttachments);
+            return spec;
+        }));
+    checks.push_back(pipelineCheck("pipeline-with-two-colour-write-structures",
+        "VUID-VkPipelineColorBlendStateCreateInfo-sType-unique", device,
+        [](const Limits&) {
+            GraphicsSpec spec = basePipeline();
+            spec.blendState = true;
+            spec.blendAttachments = 1;
+            spec.colorWriteCount = 1;
+            return spec;
+        },
+        [](const Limits&) {
+            GraphicsSpec spec = basePipeline();
+            spec.blendState = true;
+            spec.blendAttachments = 1;
+            spec.colorWriteCount = 1;
+            spec.repeatColorWrite = true;
             return spec;
         }));
     checks.push_back(recordingCheck("set-color-write-enable-of-more-attachments-than-the-device-has",
@@ -1725,11 +2563,19 @@ const std::vector<Row>& rows()
         add(renderingChecks());
         add(renderPassBeginChecks());
         add(colorWriteChecks());
+        add(framebufferChecks());
+        add(descriptorSetBindChecks());
+        add(beginInfoChecks());
+        // The device with ray tracing pipelines exists where the host is asked
+        // for ray tracing; the test names each of these rows alone.
+        if (rayTracingAsked())
+            add(rayTracingChecks());
 
         // A row whose device only some hosts offer skips on a host without it.
         std::vector<Row> table;
         for (const Check& check : checks)
             table.push_back(checkRow(check));
+        table.push_back(ringRefusalRow());
         return table;
     }();
     return all;

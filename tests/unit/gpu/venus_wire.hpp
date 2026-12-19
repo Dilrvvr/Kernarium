@@ -64,7 +64,7 @@ enum Cmd : std::uint32_t {
     createRenderPass = 82,
     createCommandPool = 85, resetCommandPool = 87, allocateCommandBuffers = 88,
     freeCommandBuffers = 89, beginCommandBuffer = 90, endCommandBuffer = 91,
-    cmdSetViewport = 94, cmdSetScissor = 95, cmdBindVertexBuffers = 105,
+    cmdSetViewport = 94, cmdSetScissor = 95, cmdBindDescriptorSets = 103, cmdBindVertexBuffers = 105,
     cmdClearAttachments = 121, cmdPushConstants = 132,
     cmdCopyBuffer = 112,
     cmdCopyBufferToImage = 115, cmdBeginRenderPass = 133,
@@ -75,9 +75,11 @@ enum Cmd : std::uint32_t {
     cmdBeginRenderPass2 = 168, queueSubmit2 = 206,
     cmdBeginRendering = 213, cmdEndRendering = 214, cmdSetViewportWithCount = 218,
     cmdSetScissorWithCount = 219, cmdBindVertexBuffers2 = 220,
-    cmdSetColorWriteEnableEXT = 254, cmdSetVertexInputEXT = 255, cmdSetDepthClampEnableEXT = 257,
+    cmdPushDescriptorSet = 249, cmdSetColorWriteEnableEXT = 254, cmdSetVertexInputEXT = 255,
+    cmdSetDepthClampEnableEXT = 257,
     cmdSetRenderingAttachmentLocations = 287, cmdSetRenderingInputAttachmentIndices = 288,
-    cmdPushConstants2 = 290, cmdBindVertexBuffers3KHR = 351,
+    cmdBindDescriptorSets2 = 289, cmdPushConstants2 = 290, cmdPushDescriptorSet2 = 291,
+    createRayTracingPipelinesKHR = 321, cmdBindVertexBuffers3KHR = 351,
     getRenderingAreaGranularity = 280,
     getPhysicalDeviceCalibrateableTimeDomainsKHR = 235, getCalibratedTimestampsKHR = 236,
     getPhysicalDeviceFragmentShadingRatesKHR = 277, getPhysicalDeviceMultisamplePropertiesEXT = 284,
@@ -184,6 +186,15 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type, const DeviceExtra
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
         // accelerationStructure on, and capture and replay, indirect build, host
         // commands and update after bind off.
+        for (const VkBool32 feature : {1, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR) {
+        // attachmentFragmentShadingRate on, and the pipeline and primitive rates off.
+        for (const VkBool32 feature : {0, 0, 1})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR) {
+        // rayTracingPipeline on, and capture and replay, mixed use, indirect
+        // trace and primitive culling off.
         for (const VkBool32 feature : {1, 0, 0, 0, 0})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {

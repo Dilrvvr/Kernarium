@@ -13,8 +13,11 @@ reads the create info:
   attachments than maxPerStageDescriptorInputAttachments (-12293);
 - an input, colour, resolve, depth/stencil or preserve reference to an
   attachment the render pass does not have (VUID-VkRenderPassCreateInfo-
-  attachment-00834, VUID-VkRenderPassCreateInfo2-attachment-03051,
-  VUID-VkSubpassDescription-attachment-00853);
+  attachment-00834, VUID-VkRenderPassCreateInfo2-attachment-03051), and
+  the same for the fragment shading rate attachment of a subpass;
+- a preserve reference that is the unused value (VUID-VkSubpass
+  Description-attachment-00853, VUID-VkSubpassDescription2-attachment-
+  03073);
 - a depth/stencil resolve reference without a depth/stencil attachment
   (VUID-VkSubpassDescriptionDepthStencilResolve-
   pDepthStencilResolveAttachment-03177);
@@ -25,23 +28,34 @@ reads the create info:
 - multiview counts that differ from the subpasses and dependencies, and
   input attachment aspects that name a subpass or an input the render
   pass does not have (VUID-VkRenderPassCreateInfo-pNext-01926, -01927,
-  -01928, -01929).
+  -01928, -01929);
+- a pNext chain that repeats a structure type (VUID-VkRenderPassCreate
+  Info-sType-unique, VUID-VkSubpassDescription2-sType-unique).
+
+The generated decoder ends the context on any pNext structure of a
+VkRenderPassCreateInfo2 and on any of a VkRenderPassCreateInfo but the
+multiview and input attachment aspect ones, so no fragment density map
+attachment reaches these checks.
 
 The external subpass is accepted on either end of a dependency, as
 VUID-VkSubpassDependency2-srcSubpass-03085 allows; the text of
 VUID-VkRenderPassCreateInfo2-srcSubpass-02526 leaves it out.
 
-The check runs when a render pass is made.
+vkCreateFramebuffer refuses no layers and more layers than
+maxFramebufferLayers (VUID-VkFramebufferCreateInfo-layers-00889,
+-00890).
+
+The check runs when a render pass or a framebuffer is made.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_render_pass.c |   9 ++
- src/venus/vkr_validate.c    | 270 ++++++++++++++++++++++++++++++++++++
- src/venus/vkr_validate.h    |  12 ++
- 3 files changed, 291 insertions(+)
+ src/venus/vkr_render_pass.c |  12 +-
+ src/venus/vkr_validate.c    | 313 ++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h    |  19 +++
+ 3 files changed, 343 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_render_pass.c b/src/venus/vkr_render_pass.c
-index d40ea2829396dfb8ef63e692f065868a22bd0ba9..4b57c3ddd157f3cea460a29f54c040ba6fdc8884 100644
+index 33f74ef5544662e5f010fd70c0c74f0076434a88..a12c089d7876806efb4227d2f2a9aa59e6f49036 100644
 --- a/src/venus/vkr_render_pass.c
 +++ b/src/venus/vkr_render_pass.c
 @@ -13,6 +13,12 @@ static void
@@ -55,9 +69,9 @@ index d40ea2829396dfb8ef63e692f065868a22bd0ba9..4b57c3ddd157f3cea460a29f54c040ba
 +      return;
 +
     struct vkr_render_pass *pass = vkr_render_pass_create_and_add(dispatch->data, args);
-    if (pass)
+    if (pass) {
        pass->attachment_count = args->pCreateInfo->attachmentCount;
-@@ -26,6 +32,9 @@ vkr_dispatch_vkCreateRenderPass2(struct vn_dispatch_context *dispatch,
+@@ -28,6 +34,9 @@ vkr_dispatch_vkCreateRenderPass2(struct vn_dispatch_context *dispatch,
     struct vkr_device *dev = vkr_device_from_handle(args->device);
     struct vn_device_proc_table *vk = &dev->proc_table;
  
@@ -67,11 +81,21 @@ index d40ea2829396dfb8ef63e692f065868a22bd0ba9..4b57c3ddd157f3cea460a29f54c040ba
     struct vkr_render_pass *pass = vkr_context_alloc_object(
        ctx, sizeof(*pass), VK_OBJECT_TYPE_RENDER_PASS, args->pRenderPass);
     if (!pass) {
+@@ -89,7 +98,8 @@ vkr_dispatch_vkCreateFramebuffer(struct vn_dispatch_context *dispatch,
+    const bool imageless = info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
+    const uint32_t count = imageless || !info->pAttachments ? 0 : info->attachmentCount;
+ 
+-   if (VKR_REFUSE_NULL_HANDLE(ctx, info->renderPass))
++   if (VKR_REFUSE_NULL_HANDLE(ctx, info->renderPass) ||
++       !vkr_validate_framebuffer_create_info(ctx, &dev->limits, info))
+       return;
+ 
+    struct vkr_framebuffer *fb = vkr_context_alloc_object(
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2 100644
+index c313a97ef5c534fc69f3af84605e88a871cee042..ded43729832ee41d87881371d857a4b6de9f4e78 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -475,3 +475,273 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -636,3 +636,316 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
  
     return true;
  }
@@ -160,8 +184,10 @@ index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b784
 +                        command, "VUID-VkRenderPassCreateInfo-attachment-00834"))
 +         return false;
 +      for (uint32_t a = 0; a < desc->preserveAttachmentCount; a++) {
-+         if (!VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] < attachments, command,
-+                           "VUID-VkSubpassDescription-attachment-00853"))
++         if (!VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] != VK_ATTACHMENT_UNUSED,
++                           command, "VUID-VkSubpassDescription-attachment-00853") ||
++             !VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] < attachments, command,
++                           "VUID-VkRenderPassCreateInfo-attachment-00834"))
 +            return false;
 +      }
 +   }
@@ -186,9 +212,16 @@ index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b784
 +         return false;
 +   }
 +
++   struct vkr_validate_pnext_slot slots[] = {
++      { VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO, NULL },
++      { VK_STRUCTURE_TYPE_RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO, NULL },
++   };
++   if (!vkr_validate_pnext(ctx, command, "VUID-VkRenderPassCreateInfo-sType-unique",
++                           info->pNext, slots, ARRAY_SIZE(slots)))
++      return false;
++
 +   /* The chain's own arrays are indexed by the subpass and the dependency. */
-+   const VkRenderPassMultiviewCreateInfo *multiview =
-+      vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO);
++   const VkRenderPassMultiviewCreateInfo *multiview = slots[0].found;
 +   if (multiview &&
 +       (!VKR_VALIDATE(
 +           ctx, !multiview->subpassCount || multiview->subpassCount == info->subpassCount,
@@ -207,8 +240,7 @@ index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b784
 +           "VUID-VkRenderPassMultiviewCreateInfo-pCorrelationMasks-parameter")))
 +      return false;
 +
-+   const VkRenderPassInputAttachmentAspectCreateInfo *aspects = vkr_find_struct(
-+      info->pNext, VK_STRUCTURE_TYPE_RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO);
++   const VkRenderPassInputAttachmentAspectCreateInfo *aspects = slots[1].found;
 +   if (aspects) {
 +      if (!VKR_VALIDATE(ctx, !aspects->aspectReferenceCount || aspects->pAspectReferences,
 +                        command,
@@ -299,13 +331,35 @@ index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b784
 +                        command, "VUID-VkRenderPassCreateInfo2-attachment-03051"))
 +         return false;
 +      for (uint32_t a = 0; a < desc->preserveAttachmentCount; a++) {
-+         if (!VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] < attachments, command,
-+                           "VUID-VkSubpassDescription2-attachment-03073"))
++         if (!VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] != VK_ATTACHMENT_UNUSED,
++                           command, "VUID-VkSubpassDescription2-attachment-03073") ||
++             !VKR_VALIDATE(ctx, desc->pPreserveAttachments[a] < attachments, command,
++                           "VUID-VkRenderPassCreateInfo2-attachment-03051"))
 +            return false;
 +      }
 +
-+      const VkSubpassDescriptionDepthStencilResolve *resolve = vkr_find_struct(
-+         desc->pNext, VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
++      struct vkr_validate_pnext_slot slots[] = {
++         { VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE, NULL },
++         { VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR, NULL },
++      };
++      if (!vkr_validate_pnext(ctx, command, "VUID-VkSubpassDescription2-sType-unique",
++                              desc->pNext, slots, ARRAY_SIZE(slots)))
++         return false;
++
++      /* The shading rate attachment is a reference to an attachment of the pass
++       * as the others are; the registry states the bound of no other. */
++      const VkFragmentShadingRateAttachmentInfoKHR *shading_rate = slots[1].found;
++      if (shading_rate && shading_rate->pFragmentShadingRateAttachment &&
++          !VKR_VALIDATE(ctx,
++                        vkr_validate_attachment_ref(
++                           shading_rate->pFragmentShadingRateAttachment->attachment,
++                           attachments),
++                        command,
++                        "VkAttachmentReference2 attachment names an attachment of the "
++                        "render pass, or none"))
++         return false;
++
++      const VkSubpassDescriptionDepthStencilResolve *resolve = slots[0].found;
 +      if (resolve && resolve->pDepthStencilResolveAttachment &&
 +          resolve->pDepthStencilResolveAttachment->attachment != VK_ATTACHMENT_UNUSED &&
 +          (!VKR_VALIDATE(
@@ -345,11 +399,24 @@ index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b784
 +
 +   return true;
 +}
++
++bool
++vkr_validate_framebuffer_create_info(struct vkr_context *ctx,
++                                     const struct vkr_validate_limits *limits,
++                                     const VkFramebufferCreateInfo *info)
++{
++   static const char command[] = "vkCreateFramebuffer";
++
++   return VKR_VALIDATE(ctx, info->layers > 0, command,
++                       "VUID-VkFramebufferCreateInfo-layers-00889") &&
++          VKR_VALIDATE(ctx, info->layers <= limits->max_framebuffer_layers, command,
++                       "VUID-VkFramebufferCreateInfo-layers-00890");
++}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index dddc3fd3875282f241b8f0a0dbd02333ba843719..8311dc3f91ee4dde105a43c15dbc3f0368b2041b 100644
+index 1fef873f86cee4f31ea4e533d042aab17306d236..0e10123f8a85d4cba35ae962658999e1d6899c89 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -136,4 +136,16 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -186,4 +186,23 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
                                              uint32_t stage_count,
                                              const VkPipelineShaderStageCreateInfo *stages);
  
@@ -364,5 +431,12 @@ index dddc3fd3875282f241b8f0a0dbd02333ba843719..8311dc3f91ee4dde105a43c15dbc3f03
 +vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
 +                                      const struct vkr_validate_limits *limits,
 +                                      const VkRenderPassCreateInfo2 *info);
++
++/* A framebuffer has as many layers as the device renders to, and at least
++ * one. */
++bool
++vkr_validate_framebuffer_create_info(struct vkr_context *ctx,
++                                     const struct vkr_validate_limits *limits,
++                                     const VkFramebufferCreateInfo *info);
 +
  #endif /* VKR_VALIDATE_H */

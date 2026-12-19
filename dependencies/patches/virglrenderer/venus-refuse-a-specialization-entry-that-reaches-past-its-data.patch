@@ -22,10 +22,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 47 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index b7a7af1ba974fddca93da406b11d6e81b8deb5fb..1455be56ad2e4f9eae494cd432a2e1fa66e55d16 100644
+index 92f6ce3ff724e3642a308628a98de8207ecb6148..fee068880b6d04357128883ccb6765ed9f15420a 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
-@@ -256,7 +256,9 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+@@ -237,7 +237,9 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
           vkr_context_set_fatal(ctx);
           return;
        }
@@ -36,7 +36,7 @@ index b7a7af1ba974fddca93da406b11d6e81b8deb5fb..1455be56ad2e4f9eae494cd432a2e1fa
           return;
     }
  
-@@ -282,6 +284,9 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+@@ -263,6 +265,9 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
           vkr_context_set_fatal(ctx);
           return;
        }
@@ -46,7 +46,7 @@ index b7a7af1ba974fddca93da406b11d6e81b8deb5fb..1455be56ad2e4f9eae494cd432a2e1fa
     }
  
     if (!vkr_compute_pipeline_create_array(ctx, args, &arr))
-@@ -314,6 +319,9 @@ vkr_dispatch_vkCreateRayTracingPipelinesKHR(
+@@ -295,6 +300,9 @@ vkr_dispatch_vkCreateRayTracingPipelinesKHR(
           vkr_context_set_fatal(ctx);
           return;
        }
@@ -57,10 +57,10 @@ index b7a7af1ba974fddca93da406b11d6e81b8deb5fb..1455be56ad2e4f9eae494cd432a2e1fa
  
     if (!vkr_ray_tracing_pipeline_create_array(ctx, args, &arr))
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index bdf2fa3d167dab245c3a3e914680af670d0cde73..7bd7f17679097d6e58ff9cec003ecabbfffc9e70 100644
+index a3e421a5c6aaef9beea48fbf60bb850b18f8679b..c313a97ef5c534fc69f3af84605e88a871cee042 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -445,3 +445,33 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+@@ -606,3 +606,33 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
  
     return true;
  }
@@ -95,10 +95,10 @@ index bdf2fa3d167dab245c3a3e914680af670d0cde73..7bd7f17679097d6e58ff9cec003ecabb
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index d17dc5e2eb6df48fe518d3f28d0cc7a138a357f6..dddc3fd3875282f241b8f0a0dbd02333ba843719 100644
+index 046a6cf9e5325d2db3a96c6fdee0fb601495c372..1fef873f86cee4f31ea4e533d042aab17306d236 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -128,4 +128,12 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+@@ -178,4 +178,12 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
                                             const struct vkr_validate_limits *limits,
                                             const VkGraphicsPipelineCreateInfo *info);
  
