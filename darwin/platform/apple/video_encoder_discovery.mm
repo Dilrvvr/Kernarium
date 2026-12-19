@@ -1185,6 +1185,16 @@ public:
         return capabilities;
     }
 
+#if UML_VIDEO_ENCODER_TESTING
+    // Whether no discovery runs, waiting for the one that does for at most `bound`: the
+    // sessions a cache hit measures afterwards are opened by it.
+    bool settle(std::chrono::milliseconds bound)
+    {
+        std::unique_lock lock(state_->mutex);
+        return state_->condition.wait_for(lock, bound, [&] { return !state_->running; });
+    }
+#endif
+
 private:
     struct State : std::enable_shared_from_this<State> {
         explicit State(DiscoveryHooks given) : hooks(std::move(given)) {}
@@ -1328,6 +1338,11 @@ std::unique_ptr<DiscoveryService> makeDiscoveryService(DiscoveryHooks hooks)
 DiscoveryHooks productionDiscoveryHooks()
 {
     return productionHooks();
+}
+
+bool settleDiscovery(std::chrono::milliseconds bound)
+{
+    return static_cast<ServiceImpl&>(service()).settle(bound);
 }
 #endif
 
