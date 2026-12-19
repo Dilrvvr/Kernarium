@@ -441,7 +441,7 @@ def build_image(root: Path) -> None:
     write_elf(root / "usr/bin/sh", AMD64)
     write_elf(root / "usr/bin/pkexec", AMD64)
     for unit in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines():
-        if unit == "kernarium-steam-progress.path":
+        if unit.endswith(".path"):
             link = root / "etc/systemd/system/paths.target.wants" / unit
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(f"/etc/systemd/system/{unit}")

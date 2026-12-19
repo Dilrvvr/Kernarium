@@ -3,7 +3,7 @@
 """Steam's Time zone page names a zone each time one is shown: keep it for the next start.
 
 The session user may run this. It checks the name against the zones the image has and stores it
-on the data disk; `kernarium-system.service` then switches the running system to it within a second.
+on the data disk; `kernarium-system.path` then has `kernarium-system.service` switch the running system to it.
 """
 
 __import__("sys").dont_write_bytecode = True

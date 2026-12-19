@@ -88,18 +88,6 @@
         }
       },
       {
-        "id": "keep-media-playing",
-        "title": "Keep media playing",
-        "text": "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home.",
-        "symbol": "music.note"
-      },
-      {
-        "id": "picture-in-picture",
-        "title": "Picture in Picture",
-        "text": "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home.",
-        "symbol": "pip.fill"
-      },
-      {
         "id": "send-feedback",
         "title": "Send feedback",
         "text": "Email the developer from the Info menu on Home, or from Settings while the virtual machine runs, with screenshots and a bug report if you like.",

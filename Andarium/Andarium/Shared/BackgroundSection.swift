@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import AndariumCore
 import SwiftUI
 
@@ -16,7 +18,7 @@ struct BackgroundSection: View {
     var body: some View {
         if let guest = model.guest, model.backgroundOffer.isChoice {
             let inForce = model.backgroundOffer.effective(guest.background)
-            HomeSection(title: BackgroundWords.sectionTitle) {
+            HomeSection(heading: BackgroundWords.sectionTitle) {
                 BackgroundModeRow(inForce: inForce)
             } footer: {
                 SectionNote(BackgroundWords.note(inForce))
@@ -25,3 +27,5 @@ struct BackgroundSection: View {
         }
     }
 }
+
+#endif
