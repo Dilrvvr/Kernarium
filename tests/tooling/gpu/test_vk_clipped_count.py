@@ -2519,7 +2519,11 @@ META_COMMANDS = (
     "vk_meta_resolve_rendering",
 )
 # The calls of the runtime that map no buffer.
-META_CALLS_WITHOUT_A_MAP = ("vk_meta_create_image_view", "vk_meta_device_init", "vk_meta_device_finish")
+META_CALLS_WITHOUT_A_MAP = (
+    "vk_meta_create_image_view",
+    "vk_meta_device_init",
+    "vk_meta_device_finish",
+)
 
 
 def meta_range_scope_problems(meta: str) -> list[str]:
