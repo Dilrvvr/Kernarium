@@ -132,3 +132,11 @@ uml_add_tooling_test(
     LABELS gpu
     TIMEOUT 60
 )
+
+uml_add_tooling_test(
+    NAME vulkan-clipped-count
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_clipped_count.py
+    LABELS gpu;vulkan
+    TIMEOUT 120
+)

@@ -26,6 +26,14 @@ SPEC.loader.exec_module(boot_android)
 
 
 class BootAndroidTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # The tests that start or stop an emulator name the guard they use; the
+        # rest leave the host's process table alone.
+        for name in ("refuse_beside_stuck_exit", "require_not_in_exit"):
+            patch = mock.patch.object(boot_android, name)
+            setattr(self, name, patch.start())
+            self.addCleanup(patch.stop)
+
     def installed_release(
         self,
         root: Path,
@@ -1089,6 +1097,50 @@ class BootAndroidTests(unittest.TestCase):
         with mock.patch.object(boot_android.subprocess, "Popen") as popen:
             boot_android.start_guest(["emulator"])
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+    def test_an_emulator_does_not_start_beside_a_stuck_exit(self) -> None:
+        self.refuse_beside_stuck_exit.side_effect = boot_android.EmulatorExitStuck("stuck")
+        with mock.patch.object(boot_android.subprocess, "Popen") as popen:
+            with self.assertRaises(boot_android.EmulatorExitStuck):
+                boot_android.start_guest(["emulator"])
+        popen.assert_not_called()
+
+    def test_a_guest_in_the_kernels_exit_is_reported_and_not_killed(self) -> None:
+        # A process in the exit takes no signal, and its directories stay.
+        guest = mock.Mock()
+        guest.pid = 123
+        guest.poll.return_value = None
+        guest.wait.side_effect = subprocess.TimeoutExpired("guest", 10)
+        self.require_not_in_exit.side_effect = boot_android.EmulatorExitStuck("stuck")
+        with (
+            mock.patch.object(boot_android.os, "killpg") as killpg,
+            mock.patch.object(boot_android, "remove_emulator_run_directories") as remove,
+            self.assertRaises(boot_android.EmulatorExitStuck),
+        ):
+            boot_android.stop_guest(guest)
+        killpg.assert_called_once_with(123, boot_android.signal.SIGINT)
+        self.assertEqual(guest.wait.call_count, 1)
+        remove.assert_not_called()
+
+    def test_a_guest_in_the_kernels_exit_after_sigkill_is_reported_as_stuck(self) -> None:
+        guest = mock.Mock()
+        guest.pid = 123
+        guest.poll.return_value = None
+        guest.wait.side_effect = subprocess.TimeoutExpired("guest", 1)
+        # The first two stages find it still running, and only the third finds
+        # it in the exit.
+        self.require_not_in_exit.side_effect = (
+            None,
+            None,
+            boot_android.EmulatorExitStuck("stuck"),
+        )
+        with (
+            mock.patch.object(boot_android.os, "killpg"),
+            mock.patch.object(boot_android, "remove_emulator_run_directories") as remove,
+            self.assertRaises(boot_android.EmulatorExitStuck),
+        ):
+            boot_android.stop_guest(guest)
+        remove.assert_not_called()
 
     def test_guest_that_leads_no_group_is_still_stopped(self) -> None:
         # No group has the emulator's ID, or (macOS) the group holds only the

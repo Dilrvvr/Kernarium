@@ -246,7 +246,12 @@ add_library(UML::RuntimeHibernation ALIAS uml_runtime_hibernation)
 uml_declare_architecture_target(uml_runtime_hibernation runtime)
 target_link_libraries(
     uml_runtime_hibernation
-    PUBLIC UML::MemorySharedBacking UML::RuntimeSessionRecord UML::RuntimeThreadFence
+    PUBLIC
+        UML::DeviceGuestEnd
+        UML::DeviceSocketPaths
+        UML::MemorySharedBacking
+        UML::RuntimeSessionRecord
+        UML::RuntimeThreadFence
 )
 target_include_directories(
     uml_runtime_hibernation

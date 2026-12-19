@@ -61,6 +61,7 @@ private final class PolicyEffects: PauseEffects, MediaBackgroundEffects {
     func releaseGuestGPU() { calls.entries.append("release") }
     func flushGuest(until deadline: DispatchTime?) { calls.entries.append("flush") }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) { calls.entries.append("quiesce \(reason)") }
+    func settleHostForTermination(until deadline: DispatchTime?) { calls.entries.append("settle-host") }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         calls.entries.append("resume")
         finished()

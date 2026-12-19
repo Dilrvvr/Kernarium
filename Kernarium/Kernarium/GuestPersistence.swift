@@ -26,8 +26,19 @@ final class GuestPersistence {
         qos: .userInitiated
     )
     private var observers: [NSObjectProtocol] = []
+    /// The runtime's write-back (false) or quiesce (true) of the guest.
+    private let guestSettle: @Sendable (Bool) -> GuestSettle
+    /// The host's GPU and video work settled for the termination, with the
+    /// time the edge's wait leaves.
+    private let hostSettle: @Sendable (DispatchTime?) -> Int32
 
-    private init() {}
+    init(
+        guestSettle: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() },
+        hostSettle: @escaping @Sendable (DispatchTime?) -> Int32 = { GuestSettle.settleHostForTermination(until: $0) }
+    ) {
+        self.guestSettle = guestSettle
+        self.hostSettle = hostSettle
+    }
 
     /// What the application does about the background: the policy and the
     /// facilities it acts through. Created by `startObserving`.
@@ -43,6 +54,15 @@ final class GuestPersistence {
         /// point after which iOS may never schedule this process again, and a
         /// guest left running would dirty what was just written back.
         case quiesce
+        /// A `.quiesce` for the process the system is about to end: the host's
+        /// GPU and video work settles after the guest is written back, within
+        /// what is left of the wait.
+        case terminate
+        /// The process the system is about to end holds a guest that is
+        /// suspended already, paused for space: its storage is written back,
+        /// and a quiesce would write its RAM to a device short of space. Only
+        /// the host's GPU and video work settles, within the edge's wait.
+        case terminateSuspended
     }
 
     /// - Parameter guest: the name the running guest's background mode is
@@ -93,14 +113,7 @@ final class GuestPersistence {
                 UIApplication.willTerminateNotification,
                 {
                     BackgroundSession.shared.willTerminate()
-                    // A guest paused for space has written everything back, and
-                    // a quiesce would write its RAM to a device short of space.
-                    guard self.background?.spaceHeld != true else { return }
-                    self.flush(
-                        reason: "terminating",
-                        departure: .quiesce,
-                        waitingUntil: .now() + Self.terminationBudget
-                    )
+                    self.settleForTermination(spaceHeld: self.background?.spaceHeld == true)
                 }
             ),
             (
@@ -122,6 +135,18 @@ final class GuestPersistence {
                 MainActor.assumeIsolated(edge)
             }
         }
+    }
+
+    /// The process is about to end. A guest paused for space has written
+    /// everything back, and a quiesce would write its RAM to a device short of
+    /// space; the host's GPU and video work is settled either way, within the
+    /// same wait.
+    func settleForTermination(spaceHeld: Bool) {
+        flush(
+            reason: "terminating",
+            departure: spaceHeld ? .terminateSuspended : .terminate,
+            waitingUntil: .now() + Self.terminationBudget
+        )
     }
 
     /// Resumes on the flush queue, behind any quiesce still in flight. A quick
@@ -233,15 +258,26 @@ final class GuestPersistence {
     ) {
         let assertion = BackgroundTaskAssertion(named: "guest-sync")
         let finished = DispatchSemaphore(value: 0)
+        let guestSettle = guestSettle
+        let hostSettle = hostSettle
         queue.async {
-            let settle =
+            var host: Int32?
+            let settle: GuestSettle? =
                 switch departure {
-                case .flush: GuestSettle.sync()
-                case .quiesce: GuestSettle.quiesce()
+                case .flush: guestSettle(false)
+                case .quiesce, .terminate: guestSettle(true)
+                case .terminateSuspended: nil
                 }
+            switch departure {
+            case .terminate, .terminateSuspended: host = hostSettle(deadline)
+            case .flush, .quiesce: break
+            }
             finished.signal()
             Task { @MainActor in
-                print("Kernarium: " + settle.logLine(reason: reason))
+                if let settle { print("Kernarium: " + settle.logLine(reason: reason)) }
+                if let host {
+                    print("Kernarium: the host's GPU and video work settled on \(reason) (\(host))")
+                }
                 assertion.end()
             }
         }

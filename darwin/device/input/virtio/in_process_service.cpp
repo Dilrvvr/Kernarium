@@ -70,4 +70,15 @@ void InProcessInputService::stop() noexcept
     service_->stop();
 }
 
+void InProcessInputService::requestStop() noexcept
+{
+    service_->requestStop();
+}
+
+bool InProcessInputService::joinBefore(
+    std::chrono::steady_clock::time_point deadline) noexcept
+{
+    return service_->joinBefore(deadline);
+}
+
 } // namespace uml::input::virtio

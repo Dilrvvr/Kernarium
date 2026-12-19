@@ -47,6 +47,7 @@ tests/perf/shaders/rgb32_texel_spirv.hpp
 tests/unit/arm64/aarch32_corpus/source/**
 tests/unit/arm64/aarch32_decoder/operands_digest.hpp
 tests/unit/arm64/corpus/source/**
+tests/unit/gpu/shaders/descriptor_writes_spirv.hpp
 tests/unit/gpu/shaders/geometry_invocations_spirv.hpp
 tests/unit/gpu/shaders/geometry_side_effects_spirv.hpp
 tests/unit/gpu/shaders/layered_storage_spirv.hpp

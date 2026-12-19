@@ -237,6 +237,17 @@ public:
     /* A new guest boot seeds presentation from the latest settled host
      * geometry while retaining the configured host-to-guest policy. */
     virtual void resetGuestSession() noexcept {}
+    /* Waits, for at most `timeout`, until the display has no frame on the
+     * host GPU; whether it has none. It stops nothing. The process's end that
+     * unwinds no destructor calls it so that the host's kernel has no
+     * presentation command buffer left to finish; a display that presents
+     * through no queue of its own has none. */
+    [[nodiscard]] virtual bool settleFrames(
+        std::chrono::milliseconds timeout) noexcept
+    {
+        (void)timeout;
+        return true;
+    }
     /* Serialize a guest config notification against the beginning of an
      * interactive host transition. A successful claim remains held until the
      * transport calls releaseResizeNotification(). */
