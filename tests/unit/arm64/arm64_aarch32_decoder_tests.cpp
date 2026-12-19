@@ -6,8 +6,10 @@
  * independently (tests/tooling/arm64/a32_expected.py) and against what LLVM
  * MC decodes. Thumb words are also decoded against the trees alone, every
  * 16-bit one and 32-bit ones at the edges of rows and prefixes and at random,
- * so the prefix tables read first cannot change an answer. The data directory
- * is the first argument. */
+ * so the prefix tables read first cannot change an answer. The UNPREDICTABLE
+ * encodings the decoder refuses are pinned by kind, each with the nearest word
+ * that executes (unpredictable_pins.tsv, which the corpus's absent suite reads
+ * too). The data directory is the first argument. */
 #include "aarch32_decoder/operands_digest.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/decode_reference.hpp"
@@ -671,6 +673,70 @@ void test_samples(const std::string& directory) {
     require(count > 5000, "the sample table is missing rows");
 }
 
+/* Every kind of UNPREDICTABLE encoding the decoder refuses has a pinned word
+ * that it still refuses (undefined, unconditional) and the nearest word, one
+ * field away, that still executes, in the IT state the row names. The corpus's
+ * absent suite runs the refused rows on every engine. */
+void test_unpredictable_pins(const std::string& directory) {
+    const char* const kinds[] = {
+        "cps",
+        "block-transfer",
+        "store-exclusive-status",
+        "writeback-overlap",
+        "long-multiply",
+        "register-pair",
+        "duplicated-source",
+        "it-instruction",
+        "conditional-branch",
+        "conditional-armv8",
+        "field-bounds",
+        "register-bank",
+        "pc-operand",
+        "it-last",
+        "exception-return",
+        "should-bits",
+        "decode-hole",
+    };
+    struct Seen {
+        unsigned refused = 0;
+        unsigned executing = 0;
+    };
+    std::map<std::string, Seen> seen;
+    for (const char* kind : kinds)
+        seen[kind];
+    unsigned count = 0;
+    for (const Row& row : read_tsv(directory + "/unpredictable_pins.tsv")) {
+        require(row.size() == 8, "a pinned encoding has eight columns");
+        require(seen.count(row[0]) == 1, "a pinned encoding names a kind the test lacks");
+        const Isa isa = isa_named(row[1]);
+        const std::uint32_t word = static_cast<std::uint32_t>(std::stoul(row[2], nullptr, 16));
+        const ItState it{static_cast<std::uint8_t>(std::stoul(row[3], nullptr, 16))};
+        const Instruction result = decode(isa, word, complete, it);
+        ++count;
+        if (std::string(result.info().name) != row[4] || status_name(result.status) != row[5] ||
+            reason_name(result.reason) != row[6]) {
+            std::fprintf(stderr,
+                "pinned %s (%s): %s word %s it %s wants %s %s %s, decoded %s %s %s\n",
+                row[0].c_str(), row[7].c_str(), row[1].c_str(), row[2].c_str(), row[3].c_str(),
+                row[4].c_str(), row[5].c_str(), row[6].c_str(), result.info().name,
+                status_name(result.status), reason_name(result.reason));
+            std::abort();
+        }
+        if (result.status == Status::undefined) {
+            /* An undefined word faults whatever its condition or IT state. */
+            require(result.cond == 14, "a refused pinned encoding is unconditional");
+            ++seen[row[0]].refused;
+        } else {
+            ++seen[row[0]].executing;
+        }
+        require(result.length == (isa == Isa::t16 ? 2U : 4U));
+    }
+    for (const auto& [kind, found] : seen)
+        require(found.refused != 0 && found.executing != 0,
+            "a kind of UNPREDICTABLE encoding lacks a refused or an executing pin");
+    require(count > 300, "the pinned encodings are missing rows");
+}
+
 void test_t16_space(const std::string& directory) {
     std::uint32_t next = 0;
     for (const Row& row : read_tsv(directory + "/t16_reference.tsv")) {
@@ -709,6 +775,7 @@ int main(int argc, char** argv) {
     test_operands();
     test_thumb_it();
     test_samples(argv[1]);
+    test_unpredictable_pins(argv[1]);
     test_t16_space(argv[1]);
     test_t16_table_against_tree();
     test_t32_starts_against_tree();

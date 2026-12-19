@@ -23,7 +23,10 @@ files back, without the Arm XML or LLVM, and requires:
 - the inventory's engine statuses to survive a regeneration (the rules the
   generator applies to the checked-in inventory's statuses); and
 - the expected-result model to refuse VMULL (integer) T1 for the feature, not
-  as UNPREDICTABLE, when the profile lacks FEAT_PMULL.
+  as UNPREDICTABLE, when the profile lacks FEAT_PMULL; and
+- every pinned UNPREDICTABLE encoding (unpredictable_pins.tsv) to be unique,
+  to walk to the form it names, and to come with both a refused word and one
+  that executes for each kind.
 
 The freshness test (arm64-a32-encoding-table-freshness) compares the files
 with a regeneration from the pinned release.
@@ -286,6 +289,46 @@ def check_unpredictable_reason() -> None:
         )
 
 
+def check_unpredictable_pins(tables: Tables) -> None:
+    columns = ("class", "isa", "word", "it", "form", "status", "reason", "note")
+    rows = read_tsv(DATA / "unpredictable_pins.tsv", columns)
+    seen: set[tuple[str, str, str]] = set()
+    kinds: dict[str, set[bool]] = {}
+    for row in rows:
+        key = (row["isa"], row["word"], row["it"])
+        require(row["isa"] in ISAS, f"pin {key} has an unknown instruction set")
+        require(key not in seen, f"pin {key} is stored twice")
+        seen.add(key)
+        require(re.fullmatch(r"[0-9a-f]{8}", row["word"]) is not None, f"pin {key} word")
+        require(re.fullmatch(r"[0-9a-f]{2}", row["it"]) is not None, f"pin {key} IT state")
+        require(
+            row["isa"] == "A32" or int(row["it"], 16) == 0 or int(row["it"], 16) & 0xF != 0,
+            f"pin {key} has an IT state with no mask",
+        )
+        require(
+            row["isa"] != "A32" or row["it"] == "00",
+            f"pin {key} is A32 and has an IT state",
+        )
+        require(
+            row["status"] in STATUSES and row["reason"] in REASONS,
+            f"pin {key} has status {row['status']}/{row['reason']}",
+        )
+        require(
+            (row["status"] == "undefined") == (row["reason"] != "none"),
+            f"pin {key} status and reason disagree",
+        )
+        require(
+            row["status"] == "undefined" or row["reason"] == "none",
+            f"pin {key} executes with a reason",
+        )
+        found = tables.form_of(row["isa"], int(row["word"], 16))
+        require(found == row["form"], f"pin {key} walks to {found}, not {row['form']}")
+        kinds.setdefault(row["class"], set()).add(row["status"] == "undefined")
+    require(len(kinds) >= 17, f"only {len(kinds)} kinds of UNPREDICTABLE encoding are pinned")
+    for kind, refused in kinds.items():
+        require(refused == {True, False}, f"{kind} lacks a refused or an executing pin")
+
+
 def main() -> int:
     tables = Tables()
     tables.check_structure()
@@ -297,6 +340,7 @@ def main() -> int:
     check_digest_header(tables)
     check_inventory_statuses()
     check_unpredictable_reason()
+    check_unpredictable_pins(tables)
     counts = tables.counts
     print(
         f"AArch32 encoding table is consistent: {counts['kFormCount']} forms, "

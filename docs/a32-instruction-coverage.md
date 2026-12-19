@@ -32,6 +32,9 @@ exclusions:
   because Arm cores run them and code in use holds them: `CMP` (register, T2)
   of two low registers (`0x4500`..`0x453f`) is the compare, and T32 `STM`,
   `STMDB`, `LDM` and `LDMDB` of one register move that one word.
+  `tests/unit/arm64/aarch32_decoder/unpredictable_pins.tsv` pins a refused word
+  of each kind with the nearest word that executes; the decoder test and the
+  corpus's absent suite run them.
 - System and coprocessor instructions (`MRC`/`MCR`/`MRRC`, `MRS`/`MSR`,
   `VMRS`/`VMSR`) reach only the EL0 registers checked in
   `darwin/cpu/arm64/aarch32/decode.cpp`.
