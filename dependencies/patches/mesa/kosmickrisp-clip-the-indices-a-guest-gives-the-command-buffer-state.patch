@@ -120,7 +120,8 @@ they name:
   for the host pointer memory too, which gives the buffer all of its
   Metal buffer from the offset; every plane fits before one is bound,
   and a disjoint bind that has no plane or names one the image has not
-  is refused.
+  is refused. Each refusal logs the one line that a bind Metal refuses
+  logs, because a Venus guest does not see the result.
 - vkGetQueryPoolResults reads the queries the pool has, and writes the
   results that fit in the data.
 - The index check of an indexed draw is formed in 64 bits.
@@ -138,7 +139,7 @@ A call whose range lies inside the arrays does what it did before.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../vulkan/kk_acceleration_structure.c        |  14 +-
- src/kosmickrisp/vulkan/kk_buffer.c            |  10 +
+ src/kosmickrisp/vulkan/kk_buffer.c            |  37 ++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 280 +++++++++++++++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  38 +++
  src/kosmickrisp/vulkan/kk_cmd_copy.c          | 209 ++++++++++--
@@ -150,7 +151,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_device_address.h    | 129 +++++++-
  src/kosmickrisp/vulkan/kk_device_memory.c     |  82 ++++-
  src/kosmickrisp/vulkan/kk_device_memory.h     |  23 +-
- src/kosmickrisp/vulkan/kk_image.c             |  36 +++
+ src/kosmickrisp/vulkan/kk_image.c             |  45 +++
  src/kosmickrisp/vulkan/kk_physical_device.c   |   2 +-
  src/kosmickrisp/vulkan/kk_private.h           |   3 +
  src/kosmickrisp/vulkan/kk_query_pool.c        | 115 ++++++-
@@ -164,7 +165,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/vulkan/runtime/vk_meta_clear.c            | 113 +++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 27 files changed, 2059 insertions(+), 229 deletions(-)
+ 27 files changed, 2087 insertions(+), 237 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613ca47d1ef7 100644
@@ -195,10 +196,34 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613c
     struct kk_copy_args args = {
        .blob = pInfo->src.deviceAddress,
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index 81375e10ad2ce64c3a40c2d45320478f8b079b58..187a8534b77de46a3062abf9289073fc08526839 100644
+index 81375e10ad2ce64c3a40c2d45320478f8b079b58..32acd140f48eb765656e7f772fcd8bc5d5cee074 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
-@@ -241,6 +241,16 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+@@ -234,6 +234,23 @@ unsupported:
+       };
+ }
+ 
++/* A Venus guest binds without waiting for the result, and vk_errorf prints
++ * nothing in a release build, so a bind that fails is otherwise invisible. One
++ * line says which path refused the bind and what it was asked to bind, in
++ * numbers only. */
++static VkResult
++kk_buffer_bind_failed(struct kk_device *dev, const struct kk_buffer *buffer,
++                      const struct kk_device_memory *mem, uint64_t offset_B,
++                      const char *reason)
++{
++   mesa_loge("kosmickrisp: buffer bind failed: %s (size %" PRIu64
++             ", offset %" PRIu64 ", memory size %" PRIu64 ", %s)",
++             reason, (uint64_t)buffer->vk.size, offset_B,
++             (uint64_t)mem->bo->size_B,
++             mem->bo->mtl_handle ? "heap" : "host pointer");
++   return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%s", reason);
++}
++
+ static VkResult
+ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+ {
+@@ -241,6 +258,16 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
     VK_FROM_HANDLE(kk_device_memory, mem, info->memory);
     VK_FROM_HANDLE(kk_buffer, buffer, info->buffer);
  
@@ -208,13 +233,31 @@ index 81375e10ad2ce64c3a40c2d45320478f8b079b58..187a8534b77de46a3062abf9289073fc
 +    * pointer gives the buffer the whole of its Metal buffer from the offset. */
 +   if (info->memoryOffset > mem->vk.size ||
 +       buffer->vk.size > mem->vk.size - info->memoryOffset) {
-+      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-+                       "the buffer does not fit the memory it is bound to");
++      return kk_buffer_bind_failed(dev, buffer, mem, info->memoryOffset,
++                                   "the buffer does not fit the memory");
 +   }
 +
     if (mem->bo->mtl_handle) {
        buffer->metal.handle = mtl_new_buffer_with_length(
           mem->bo->mtl_handle, buffer->vk.size, info->memoryOffset);
+@@ -259,15 +286,9 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+     * Apple's GPU drivers dereference, so a buffer with none is a failed bind
+     * and not a bound one. */
+    if (!buffer->metal.handle) {
+-      mesa_loge("kosmickrisp: buffer bind failed: Metal gave no buffer (size "
+-                "%" PRIu64 ", offset %" PRIu64 ", memory size %" PRIu64
+-                ", %s)",
+-                (uint64_t)buffer->vk.size, (uint64_t)info->memoryOffset,
+-                (uint64_t)mem->bo->size_B,
+-                mem->bo->mtl_handle ? "heap" : "host pointer");
+       buffer->metal.offset = 0u;
+-      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+-                       "Metal gave no buffer for the bound memory");
++      return kk_buffer_bind_failed(dev, buffer, mem, info->memoryOffset,
++                                   "Metal gave no buffer");
+    }
+ 
+    if (buffer->vk.base.object_name)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 723da62a701d5773d8853f5eb64c6797a9ab2545..f89218dc54acbf2ec84a4760b2e8efc2994628ca 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
@@ -2160,7 +2203,7 @@ index fe2a317b63e9eef05d2826cb646347663213aa7c..2089eaf0471e7631dcd0050079c3206f
  VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY)
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index d15b03f321b8cee734a214ace36d1215ee4c4774..2dd8b8816eee7de380a315e8a71dd58726fa23e8 100644
+index d15b03f321b8cee734a214ace36d1215ee4c4774..57c9e158550d595b70e72ffdb19a4dfba7555b4e 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
 @@ -1234,6 +1234,22 @@ kk_image_report_address_binding(struct kk_device *dev,
@@ -2186,21 +2229,28 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..2dd8b8816eee7de380a315e8a71dd587
  static VkResult
  kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
  {
-@@ -1277,14 +1293,34 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
+@@ -1277,14 +1293,43 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
     if (image->disjoint) {
        const VkBindImagePlaneMemoryInfo *plane_info =
           vk_find_struct_const(info->pNext, BIND_IMAGE_PLANE_MEMORY_INFO);
 +      if (plane_info == NULL) {
-+         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-+                          "a disjoint image is bound with no plane named");
++         return kk_image_plane_bind_failed(
++            dev, &image->planes[0], mem, info->memoryOffset,
++            "a disjoint image is bound with no plane named");
 +      }
        const uint8_t plane =
           kk_image_memory_aspects_to_plane(image, plane_info->planeAspect);
-+      if (plane >= image->plane_count ||
-+          !kk_image_plane_fits(&image->planes[plane], mem,
++      if (plane >= image->plane_count) {
++         return kk_image_plane_bind_failed(
++            dev, &image->planes[0], mem, info->memoryOffset,
++            "the image has no plane of that aspect");
++      }
++      if (!kk_image_plane_fits(&image->planes[plane], mem,
 +                               info->memoryOffset)) {
-+         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-+                          "the image plane does not fit the memory");
++         return kk_image_plane_bind_failed(
++            dev, &image->planes[plane], mem,
++            info->memoryOffset + image->planes[plane].offset_B,
++            "the image plane does not fit the memory");
 +      }
        result = kk_image_plane_bind(dev, image, &image->planes[plane], mem,
                                     info->memoryOffset +
@@ -2213,8 +2263,10 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..2dd8b8816eee7de380a315e8a71dd587
 +      for (unsigned plane = 0; plane < image->plane_count; plane++) {
 +         if (!kk_image_plane_fits(&image->planes[plane], mem,
 +                                  info->memoryOffset)) {
-+            return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-+                             "the image does not fit the memory");
++            return kk_image_plane_bind_failed(
++               dev, &image->planes[plane], mem,
++               info->memoryOffset + image->planes[plane].offset_B,
++               "the image does not fit the memory");
 +         }
 +      }
 +
