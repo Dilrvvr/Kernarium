@@ -37,9 +37,9 @@ ignored `Signing.local.xcconfig`
   Designed for iPad mode), embedding the Android runtime frameworks and bundled
   system image. Runs one scene and one guest per process (`AndariumProcess`),
   pauses when backgrounded except during active background media or Picture in
-  Picture ([Runtime](#runtime)), and requires the Increased Memory Limit
-  entitlement (Extended Virtual Addressing is optional;
-  `Config/Andarium.entitlements`).
+  Picture, which its AltStore configuration lacks ([Runtime](#runtime)), and
+  requires the Increased Memory Limit entitlement (Extended Virtual Addressing
+  is optional; `Config/Andarium.entitlements`).
 - `AndariumUITests`: UI tests of `Andarium`, never shipped in the app.
 - `AndariumPreview` and `AndariumPreviewUITests`: Simulator-only mock target
   (`Shared` + `Preview` + `GuestHost/UI`, no runtime) driven by launch
@@ -273,9 +273,12 @@ On Release and AltStore install/archive actions, two gates run:
   requires what Face ID in Android needs: `NSFaceIDUsageDescription` with the
   project's text, and a `LocalAuthentication` load command in the
   application's code. For an AltStore archive (`--configuration
-  "$CONFIGURATION"`) it also refuses any `UIBackgroundModes` key, a load
-  command for AVKit or MediaPlayer, the names of the background modes' types
-  in the executable, and their string tables and release-note file.
+  "$CONFIGURATION"`) it also refuses a `UIBackgroundModes`, `WKBackgroundModes`,
+  `BGTaskSchedulerPermittedIdentifiers` or always-location key in any
+  `Info.plist` of the bundle; a load command for AVKit, MediaPlayer, CallKit or
+  BackgroundTasks in any slice of any Mach-O file; the names of the background
+  modes' types, and the system's side of them, in the host code; and their
+  string tables and release-note file, by name and by their words.
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.

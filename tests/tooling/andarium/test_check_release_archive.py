@@ -27,6 +27,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import os
 import plistlib
 import shutil
 import struct
@@ -1770,13 +1771,15 @@ class BackgroundModes(Libraries):
 
     def test_the_system_names_of_the_surfaces_are_refused_for_altstore(self) -> None:
         for name in self.SYSTEM_NAMES:
-            code = minimal.executable() + f"\0{name}\0".encode()
-            with self.subTest(name=name):
-                app = self.app_with(code)
-                self.altstore_refuses(
-                    app, f"Andarium: carries {name}, the system's side of the background modes"
-                )
-                self.release_and_debug_pass(app)
+            # As a string or a selector, and as the symbol of the class the Objective-C runtime links.
+            for carried in (f"\0{name}\0", f"\0_OBJC_CLASS_$_{name}\0"):
+                code = minimal.executable() + carried.encode()
+                with self.subTest(name=name, carried=carried):
+                    app = self.app_with(code)
+                    self.altstore_refuses(
+                        app, f"Andarium: carries {name}, the system's side of the background modes"
+                    )
+                    self.release_and_debug_pass(app)
 
     def test_a_name_inside_a_longer_word_is_refused_and_a_near_miss_is_not(self) -> None:
         self.altstore_refuses(
@@ -1808,6 +1811,66 @@ class BackgroundModes(Libraries):
             "Runtime.framework/Runtime: carries the type NowPlayingCenter of the background modes",
         )
         self.release_and_debug_pass(app)
+
+    def mixed_with_debug_map(self, name: str, work_name: str) -> Path:
+        """A universal library of an arm64 and an arm64e slice, each linked from an object compiled with -g in
+        `work_name` below the fixtures' directory, so that the debug map of each slice names the object there."""
+        output = self.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            work = self.libraries / work_name
+            work.mkdir(parents=True, exist_ok=True)
+            slices = []
+            for arch, compiler in (("arm64", SDK), ("arm64e", SDK_ARM64E)):
+                source = work / f"{name}-{arch}.c"
+                source.write_text(CLEAN, encoding="utf-8")
+                tool([*compiler, "-g", "-c", str(source), "-o", str(work / f"{name}-{arch}.o")])
+                part = self.libraries / f"lib{name}-{arch}.dylib"
+                tool(
+                    [
+                        *compiler,
+                        "-dynamiclib",
+                        str(work / f"{name}-{arch}.o"),
+                        "-o",
+                        str(part),
+                        f"-Wl,-install_name,@rpath/{output.name}",
+                        *LINK_LOCAL_AUTHENTICATION,
+                    ]
+                )
+                slices.append(str(part))
+            tool(["xcrun", "lipo", "-create", *slices, "-output", str(output)])
+            assert output.read_bytes().count(f"/{work_name}/".encode()) >= 2, (
+                "the debug map of each slice names its object under the directory"
+            )
+        return output
+
+    def test_a_name_in_a_debug_map_only_is_no_trace_of_the_surfaces(self) -> None:
+        # A build with a debug map names the object files of the sources that compile to nothing (a Debug
+        # build's GuestPictureInPicture.o), and Xcode strips the map when it archives: only a name that the
+        # code itself carries counts.
+        mapped = self.build_with_debug_map(
+            "mapped-types", "/derived/NowPlayingCenter-build/src", "derived/NowPlayingCenter-build"
+        )
+        self.assertIn(b"NowPlayingCenter-build", mapped.read_bytes())
+        self.altstore_passes(self.bundle(mapped))
+        carried = self.build_with_debug_map(
+            "mapped-types-code",
+            None,
+            "derived/Other-build",
+            source='const char *fixture(void) { return "NowPlayingCenter"; }\n',
+        )
+        self.altstore_refuses(
+            self.bundle(carried),
+            "Andarium: carries the type NowPlayingCenter of the background modes",
+        )
+
+    def test_the_debug_map_of_every_slice_is_no_trace_of_the_surfaces(self) -> None:
+        universal = self.mixed_with_debug_map("mapped-universal", "derived/NowPlayingCenter-build")
+        # The check's other rules find the build directory in the second slice's map (an application's
+        # executable is a thin file, and Xcode strips its map); the types of the surfaces are not found there.
+        done = run(self.bundle(universal), *self.ALTSTORE)
+        self.assertNotIn("carries the type", done.stderr)
+        self.assertNotIn("the system's side", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
 
     def test_the_string_tables_and_the_release_notes_of_the_surfaces_are_refused_for_altstore(
         self,
@@ -1974,6 +2037,20 @@ class BackgroundModes(Libraries):
                 path.write_bytes(head)
                 self.altstore_refuses(app, f"{relative}: is ")
                 self.altstore_refuses(app, "which this check does not read")
+                self.release_and_debug_pass(app)
+
+    @unittest.skipIf(os.geteuid() == 0, "a file the owner cannot read is readable to root")
+    def test_a_file_that_cannot_be_read_is_refused_for_altstore_wherever_it_is(self) -> None:
+        for relative in ("Frameworks/Locked.framework/Locked", "Resources/locked.bin"):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Its first bytes cannot be read, so nothing says whether it is a Mach-O: it is a finding.
+                path.write_bytes(minimal.executable())
+                path.chmod(0)
+                self.addCleanup(path.chmod, 0o600)
+                self.altstore_refuses(app, f"{relative}: cannot be read")
                 self.release_and_debug_pass(app)
 
     def mixed(
@@ -2174,6 +2251,68 @@ class BackgroundModes(Libraries):
         }.items():
             self.table(app, relative, content)
         self.altstore_passes(app, "--sources", str(sources))
+
+    @unittest.skipIf(os.geteuid() == 0, "a file the owner cannot read is readable to root")
+    def test_a_table_that_cannot_be_read_is_refused_for_altstore_only(self) -> None:
+        app = self.app()
+        self.table(app, "en.lproj/Locked.strings", '"Anything" = "x";\n')
+        locked = app / "en.lproj" / "Locked.strings"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o600)
+        self.altstore_refuses(
+            app, "en.lproj/Locked.strings: cannot be read", "--sources", str(self.sources())
+        )
+        self.release_and_debug_pass(app)
+
+    def test_a_link_to_a_table_is_not_read_through_and_the_table_is_read_where_it_is(self) -> None:
+        sources = self.sources()
+        app = self.app()
+        (app / "en.lproj").mkdir()
+        (app / "en.lproj" / "Gone.strings").symlink_to(self.root / "nowhere.strings")
+        self.altstore_passes(app, "--sources", str(sources))
+        outside = self.root / "outside.strings"
+        outside.write_text(f'"{self.WORDS[0]}" = "x";\n', encoding="utf-8")
+        (app / "en.lproj" / "Outside.strings").symlink_to(outside)
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_a_catalog_left_in_the_bundle_is_read_by_what_it_holds(self) -> None:
+        import json
+
+        # Xcode compiles a catalog to its tables, but a file of the form that stays is held to the same words:
+        # the texts it holds for a language, as the parser reads them.
+        app = self.app()
+        catalog = {
+            "sourceLanguage": "en",
+            "strings": {"key": {"localizations": {"en": {"stringUnit": {"value": self.WORDS[0]}}}}},
+            "version": "1.0",
+        }
+        self.table(app, "Resources/Other.xcstrings", json.dumps(catalog))
+        self.altstore_refuses(
+            app,
+            "Resources/Other.xcstrings: holds words of the background modes",
+            "--sources",
+            str(self.sources()),
+        )
+        self.release_and_debug_pass(app)
+
+    def test_the_words_of_a_json_table_are_its_values_as_the_parser_reads_them(self) -> None:
+        import json
+
+        sources = self.sources(words=("Caf\u00e9 setting",))
+        # The escapes of a JSON text are read, so that a word with an accent or in another script is found.
+        app = self.app()
+        self.table(app, "Resources/Notes.json", json.dumps({"text": "Caf\u00e9 setting"}))
+        self.assertIn("\\u00e9", (app / "Resources" / "Notes.json").read_text(encoding="utf-8"))
+        self.altstore_refuses(
+            app,
+            "Resources/Notes.json: holds words of the background modes",
+            "--sources",
+            str(sources),
+        )
+        # A field of a document is named, not worded: it is no word of the surfaces when it spells one.
+        app = self.app()
+        self.table(app, "Resources/Notes.json", json.dumps({"Fixture title": "Another sentence"}))
+        self.altstore_passes(app, "--sources", str(self.sources()))
 
     def test_the_words_of_the_real_catalogs_are_read_without_an_option(self) -> None:
         import json
