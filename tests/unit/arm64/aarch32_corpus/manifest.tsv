@@ -7,6 +7,7 @@ armv8-memory-qemu	qemu	69
 armv8-qemu	qemu	4324
 armv8-system-qemu	qemu	4
 branch-qemu	qemu	484
+conditional-pi4	pi4	266
 conditions-qemu	qemu	1856
 exclusive-qemu	qemu	256
 exclusive-retry-qemu	qemu	14
