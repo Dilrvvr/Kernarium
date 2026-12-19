@@ -91,6 +91,7 @@ enum Cmd : std::uint32_t {
     // The commands of a command buffer that carry an index, a first and a count,
     // or an attachment or set number, which a guest chooses.
     createDescriptorSetLayout = 72, createDescriptorPool = 74, allocateDescriptorSets = 77,
+    createSampler = 70, resetQueryPool = 171,
     cmdSetViewport = 94, cmdSetScissor = 95, cmdBindDescriptorSets = 103,
     cmdBindVertexBuffers = 105, cmdClearAttachments = 121, cmdPushConstants = 132,
     cmdBindTransformFeedbackBuffersEXT = 181, cmdBeginTransformFeedbackEXT = 182,
