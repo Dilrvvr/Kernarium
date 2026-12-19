@@ -106,6 +106,8 @@ enum Cmd : std::uint32_t {
     cmdBeginQuery = 127, cmdEndQuery = 128, cmdResetQueryPool = 129,
     cmdCopyQueryPoolResults = 131, cmdNextSubpass = 134, cmdWriteTimestamp2 = 205,
     cmdDrawIndirect = 108, cmdDrawIndexedIndirect = 109, cmdDispatchIndirect = 111,
+    cmdDrawIndirect2KHR = 352, cmdDrawIndexedIndirect2KHR = 353, cmdDispatchIndirect2KHR = 354,
+    cmdDrawIndirectCount2KHR = 361, cmdDrawIndexedIndirectCount2KHR = 362,
     cmdUpdateBuffer = 117, cmdFillBuffer = 118, cmdDrawIndirectCount = 165,
     cmdCopyBuffer2 = 207,
     cmdSetColorBlendEnableEXT = 264, cmdSetColorBlendEquationEXT = 265,

@@ -661,6 +661,39 @@ void encodeByteCountDrawByAddress(Stream& s, std::uint64_t address) {
     s.u32(16);
 }
 
+// The indirect draws and the dispatch that name their commands by address: the
+// one draw (or `count`) at `address`, with a count at the same address for the
+// forms that read one, and the dispatch of one.
+void encodeAddressDraw(Stream& s, Cmd command, std::uint64_t address) {
+    const bool counted =
+        command == cmdDrawIndirectCount2KHR || command == cmdDrawIndexedIndirectCount2KHR;
+    s.command(command);
+    s.u64(cmdBufId);
+    if (command == cmdDispatchIndirect2KHR) {
+        s.ptr(true);
+        s.u32(VK_STRUCTURE_TYPE_DISPATCH_INDIRECT_2_INFO_KHR);
+        s.u64(0);
+        s.u64(address);
+        s.u64(12);
+        s.u32(0);   // the address flags
+        return;
+    }
+    s.ptr(true);
+    s.u32(counted ? VK_STRUCTURE_TYPE_DRAW_INDIRECT_COUNT_2_INFO_KHR
+                  : VK_STRUCTURE_TYPE_DRAW_INDIRECT_2_INFO_KHR);
+    s.u64(0);
+    s.u64(address);
+    s.u64(0x1000);
+    s.u64(32);  // the stride
+    s.u32(0);   // the address flags
+    if (counted) {
+        s.u64(address);
+        s.u64(4);
+        s.u32(0);  // the flags of the count
+    }
+    s.u32(1);   // the draw count
+}
+
 // A transform feedback begun or ended with one counter, at `offset` of
 // `buffer`.
 void encodeFeedbackCounter(Stream& s, Cmd command, std::uint64_t buffer, std::uint64_t offset) {
@@ -1597,6 +1630,26 @@ const std::vector<Plan>& plans() {
                 },
                 {{0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}},
                 VK_ERROR_VALIDATION_FAILED_EXT});
+        }
+        // The commands that name an address, with one no memory holds: zero, one
+        // in the first page, and two at the top of the address space. The
+        // driver without the check records the command with it, and the host
+        // faults on the pipeline the command does not have.
+        const DeviceExtras addressed = addressCommandsWith({});
+        const std::vector<Call> addressesOutside = {
+            {0, 0}, {0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}};
+        for (const auto& [name, command] :
+            {std::pair{"indirect-draw-address-outside-memory", cmdDrawIndirect2KHR},
+                std::pair{
+                    "indirect-draw-indexed-address-outside-memory", cmdDrawIndexedIndirect2KHR},
+                std::pair{"indirect-draw-count-address-outside-memory", cmdDrawIndirectCount2KHR},
+                std::pair{"indirect-draw-indexed-count-address-outside-memory",
+                    cmdDrawIndexedIndirectCount2KHR},
+                std::pair{"indirect-dispatch-address-outside-memory", cmdDispatchIndirect2KHR}}) {
+            p.push_back({name, addressed, {},
+                [command](
+                    Stream& s, const Call& call) { encodeAddressDraw(s, command, wideOf(call)); },
+                addressesOutside, VK_ERROR_VALIDATION_FAILED_EXT});
         }
         // The buffers a shader writes: a range no memory holds fails the
         // command buffer, as a counter does. A buffer that is bound, whole or

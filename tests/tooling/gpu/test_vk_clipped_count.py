@@ -115,14 +115,16 @@ int main(void)
       }
    }
    for (unsigned c = 0; c < nn; c++) {
-      for (unsigned t = 0; t < nn; t++) {
+      for (unsigned t = 0; t < nw; t++) {
          for (unsigned e = 0; e < nn; e++) {
-            const uint32_t count = narrow[c], stride = narrow[t], element = narrow[e];
-            const u128 expected =
-               count == 0 ? 0 : (u128)(count - 1) * stride + element;
+            const uint32_t count = narrow[c], element = narrow[e];
+            const uint64_t stride = wide[t];
+            u128 expected = count == 0 ? 0 : (u128)(count - 1) * stride + element;
+            if (expected > UINT64_MAX)
+               expected = UINT64_MAX;
             if (vk_strided_bytes(count, stride, element) != expected && bad++ < 4)
-               printf("strided: count %%u stride %%u element %%u\n", count, stride,
-                      element);
+               printf("strided: count %%u stride %%llu element %%u\n", count,
+                      (unsigned long long)stride, element);
          }
       }
    }
@@ -175,6 +177,26 @@ SITES = {
         3,
     ),
     "the predicate of a conditional rendering": ("pConditionalRenderingBegin->offset,", 1),
+    "the commands of an indirect draw by address": (
+        "vk_strided_bytes(pInfo->drawCount, pInfo->addressRange.stride,",
+        2,
+    ),
+    "the commands and the count of an indirect draw by address": (
+        "vk_strided_bytes(pInfo->maxDrawCount, pInfo->addressRange.stride,",
+        2,
+    ),
+    "the count of an indirect draw by address": (
+        "if (!kk_cmd_range_is_memory(cmd, pInfo->countAddressRange.address,",
+        2,
+    ),
+    "the dimensions of an indirect dispatch by address": (
+        "if (!kk_cmd_range_is_memory(cmd, pInfo->addressRange.address,",
+        1,
+    ),
+    "the word of a buffer marker by address": (
+        "if (!kk_cmd_range_is_memory(cmd_buffer, pInfo->dstRange.address,",
+        1,
+    ),
     "the word of a buffer marker": (
         "if (!vk_command_buffer_has_range(cmd_buffer, buffer, dstOffset,",
         1,
@@ -327,18 +349,30 @@ RANGE_MUTANTS = {
         "return size - offset;",
     ),
     "the strides add up in 32 bits": (
-        "(uint64_t)(count - 1) * stride + element",
-        "(count - 1) * stride + element",
+        "return (uint64_t)(count - 1) * stride + element;",
+        "return (uint32_t)((count - 1) * stride + element);",
     ),
     "the last element takes a stride": (
-        "(uint64_t)(count - 1) * stride + element",
-        "(uint64_t)count * stride + element",
+        "return (uint64_t)(count - 1) * stride + element;",
+        "return (uint64_t)count * stride + element;",
     ),
     "the first element takes a stride": (
-        "(uint64_t)(count - 1) * stride + element",
-        "(uint64_t)(count - 1) * stride",
+        "return (uint64_t)(count - 1) * stride + element;",
+        "return (uint64_t)(count - 1) * stride;",
     ),
-    "none is more than none": ("count == 0 ? 0 :", "count == 0 ? element :"),
+    "a sum past 64 bits wraps": (
+        "   if (count > 1 && stride > (UINT64_MAX - element) / (count - 1))\n"
+        "      return UINT64_MAX;\n",
+        "",
+    ),
+    "the sum that just overflows is let through": (
+        "(UINT64_MAX - element) / (count - 1)",
+        "UINT64_MAX / (count - 1)",
+    ),
+    "none is more than none": (
+        "if (count == 0)\n      return 0;",
+        "if (count == 0)\n      return element;",
+    ),
 }
 
 
