@@ -154,6 +154,11 @@ public:
 #if UML_VIDEO_ENCODER_TESTING
 [[nodiscard]] Discovery runDiscovery(const DiscoveryHooks& hooks);
 [[nodiscard]] std::unique_ptr<DiscoveryService> makeDiscoveryService(DiscoveryHooks hooks);
+// The hooks of the product: the VideoToolbox sessions, the clock and the JSON cache file that
+// UML_VIDEO_ENCODE_CACHE names. A test replaces the ones it scripts and keeps the rest, to run the
+// product's cache reader and writer against a scripted host, or to run the product's own discovery
+// on a service whose thread (`spawn`) it can join.
+[[nodiscard]] DiscoveryHooks productionDiscoveryHooks();
 #endif
 
 } // namespace uml::platform::apple_encoder

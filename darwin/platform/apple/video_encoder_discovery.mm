@@ -1324,6 +1324,11 @@ std::unique_ptr<DiscoveryService> makeDiscoveryService(DiscoveryHooks hooks)
 {
     return std::make_unique<ServiceImpl>(std::move(hooks));
 }
+
+DiscoveryHooks productionDiscoveryHooks()
+{
+    return productionHooks();
+}
 #endif
 
 std::shared_ptr<const Discovery> discovery()
