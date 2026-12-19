@@ -458,6 +458,13 @@ Run-time guarantees of the patched host KosmicKrisp driver
   accurate to Vulkan's bounds for them, not exact, and `pow` of a NaN
   exponent or a NaN with a zero exponent is the library's, which Vulkan leaves
   undefined.
+- Destroying a queue answers every commit it ever made first, replays and
+  first submissions alike, on the live Metal queue and on every one it retired
+  before. The wait ends when nothing has been answered for 5 s, or after 30 s
+  if answers keep arriving a few at a time. What is still unanswered then is
+  given up: the device is lost, one line says how much was left, and no commit
+  record keeps a native Metal queue referenced. A record outlives its queue as
+  before, so a late report from Metal finds it whole and releases nothing twice.
 - Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
   family 9 or newer that traces from every shader stage, and either the host
   process allowing it (`virgl_renderer_set_ray_tracing_allowed`, which the

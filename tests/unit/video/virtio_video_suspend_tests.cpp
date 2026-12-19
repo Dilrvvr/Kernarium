@@ -6,6 +6,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -22,7 +23,7 @@
  * device: the stream was closed and no event ever reached the guest again. A
  * device that leaves the buffer in the ring is not reset, and the event raised
  * after the resume is written into the buffer the guest posted before the
- * suspend. */
+ * suspend. The exit's hold, which ends the stream, is the second case. */
 
 namespace {
 using namespace uml::gpu::testing;
@@ -95,6 +96,17 @@ public:
     }
     [[nodiscard]] int eventDescriptor() const noexcept override { return device_->eventDescriptor(); }
     void drainEventSource() override { device_->drainEventSource(); }
+    [[nodiscard]] bool wantsHoldNotice() const noexcept override { return device_->wantsHoldNotice(); }
+    /* The notice of a closing gate, on the transport's thread: what the stream
+     * answers just before and just after the device settles. */
+    [[nodiscard]] bool holdBegun(std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        streamBeforeHold_.store(streamAnswer(), std::memory_order_release);
+        const bool settled = device_->holdBegun(deadline);
+        streamAfterHold_.store(streamAnswer(), std::memory_order_release);
+        holds_.fetch_add(1, std::memory_order_release);
+        return settled;
+    }
     void configurationRead(std::uint32_t, std::uint32_t) noexcept override
     {
         std::lock_guard lock(mutex_);
@@ -113,6 +125,9 @@ public:
 
     [[nodiscard]] unsigned runs(std::size_t queue) const noexcept { return runs_[queue].load(std::memory_order_acquire); }
     [[nodiscard]] unsigned resets() const noexcept { return resets_.load(std::memory_order_acquire); }
+    [[nodiscard]] unsigned holds() const noexcept { return holds_.load(std::memory_order_acquire); }
+    [[nodiscard]] std::uint32_t streamBeforeHold() const noexcept { return streamBeforeHold_.load(std::memory_order_acquire); }
+    [[nodiscard]] std::uint32_t streamAfterHold() const noexcept { return streamAfterHold_.load(std::memory_order_acquire); }
     [[nodiscard]] std::string failure() const
     {
         std::lock_guard lock(mutex_);
@@ -120,10 +135,27 @@ public:
     }
 
 private:
+    /* The type of the device's answer to a question about the stream the
+     * script opened, from the transport's thread: ok while it is open. */
+    [[nodiscard]] std::uint32_t streamAnswer() noexcept
+    {
+        try {
+            std::vector<std::uint8_t> request;
+            append(request, virtio_video_get_params {{VIRTIO_VIDEO_CMD_GET_PARAMS, streamId}, VIRTIO_VIDEO_QUEUE_TYPE_INPUT, {}});
+            const auto result = device_->processQueue(0, ++requestId_, request, 4096);
+            return load<virtio_video_cmd_hdr>(result.response).type;
+        } catch (const std::exception&) {
+            return 0;
+        }
+    }
+
     std::unique_ptr<VirtioVideoDevice> device_;
     std::vector<std::vector<std::uint8_t>> script_;
     std::array<std::atomic<unsigned>, 2> runs_ {};
     std::atomic<unsigned> resets_ {};
+    std::atomic<unsigned> holds_ {};
+    std::atomic<std::uint32_t> streamBeforeHold_ {};
+    std::atomic<std::uint32_t> streamAfterHold_ {};
     mutable std::mutex mutex_;
     std::uint64_t requestId_ {};
     bool scripted_ {};
@@ -205,12 +237,51 @@ void eventQueueBufferSurvivesASuspend()
         require(recorder->resets() == resets, "the device was reset");
     });
 }
+
+/* The exit's hold, behind the real transport: closing the request gate has the
+ * transport's own thread tell the device, which ends the stream the guest had
+ * open, and the closing waits for it. The stream is open until then. */
+void theHoldEndsTheStreamOnTheTransportThread()
+{
+    using namespace std::chrono_literals;
+    SplitRing ring;
+    const std::uint8_t packet[5] = {1, 2, 3, 4, 5};
+    std::memcpy(ring.memory().data() + packetOffset, packet, sizeof(packet));
+    auto inner = std::make_unique<VirtioVideoDevice>(
+        std::vector<VideoDecodeCapability> {{VideoCodec::h264, VideoProfile::h264High, 4096, 2304, 51, 8}},
+        [](auto) { return std::make_unique<IdleDecoder>(); });
+    auto device = std::make_unique<RecordingDevice>(std::move(inner), firstPacket());
+    auto* recorder = device.get();
+    VhostUserServer server {std::move(device)};
+    const auto gate = std::make_shared<uml::gpu::RequestGate>();
+    server.setRequestGate(gate);
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck | protocol::protocolFeatureConfig);
+        configureMemory(socket, ring.descriptor());
+        // The channels stay open for the connection's life.
+        [[maybe_unused]] const auto channels = startQueue(socket, ring, 1);
+        // The script opens the stream, on the transport's thread, before the
+        // guest's read of the configuration is answered.
+        (void)readConfig(socket, 0, sizeof(virtio_video_config));
+        require(recorder->failure().empty(), recorder->failure().c_str());
+        require(recorder->holds() == 0, "the device was told of a closing that did not happen");
+
+        require(gate->hold(5s), "the closing was not answered by the transport's thread");
+        require(recorder->holds() == 1, "the device was not told of the closing");
+        require(recorder->streamBeforeHold() == VIRTIO_VIDEO_RESP_OK_GET_PARAMS,
+                "the stream was not open when the closing began");
+        require(recorder->streamAfterHold() == VIRTIO_VIDEO_RESP_ERR_INVALID_STREAM_ID,
+                "the stream was still open when the closing was answered");
+    });
+}
 } // namespace
 
 int main()
 {
     try {
         eventQueueBufferSurvivesASuspend();
+        theHoldEndsTheStreamOnTheTransportThread();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -348,6 +348,20 @@ class OwnedLauncherDeadlineTests(unittest.TestCase):
     def test_boot_just_inside_the_row_budget_passes(self) -> None:
         self.check_launch(replacement_boot=False, boot_within_budget=True)
 
+    def test_a_launch_beside_a_stuck_emulator_exit_starts_nothing(self) -> None:
+        support = runner.android_test_launcher
+        stuck = [(4242, 1, "?E", "(uml-darwin-android17)")]
+        with (
+            mock.patch.object(support.guest, "process_states", return_value=stuck),
+            mock.patch.object(support.guest, "EXIT_STUCK_SECONDS", 0.2),
+            mock.patch.object(support.boot_android.subprocess, "Popen") as started,
+            mock.patch.object(support.boot_android, "parse_arguments") as parsed,
+        ):
+            with self.assertRaises(support.guest.EmulatorExitStuck):
+                support.launch(["--instance", "unused"], Path("unused.log"), mock.Mock())
+        started.assert_not_called()
+        parsed.assert_not_called()
+
     def check_launch(self, replacement_boot: bool, *, boot_within_budget: bool = False) -> None:
         support = runner.android_test_launcher
         boot = support.boot_android
@@ -386,6 +400,10 @@ class OwnedLauncherDeadlineTests(unittest.TestCase):
             if boot_within_budget
             else None
         )
+        # What the host holds is not under test.
+        processes = mock.patch.object(support.guest, "process_states", return_value=[])
+        processes.start()
+        self.addCleanup(processes.stop)
         with tempfile.TemporaryDirectory() as scratch:
             instance = Path(scratch) / "instance"
             log = Path(scratch) / "launcher.log"

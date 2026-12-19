@@ -1237,6 +1237,11 @@ void VirtioVideoEncoderDevice::reset() noexcept
     impl.events.clear();
     impl.completions.clear();
 }
+bool VirtioVideoEncoderDevice::holdBegun(std::chrono::steady_clock::time_point) noexcept
+{
+    reset();
+    return true;
+}
 int VirtioVideoEncoderDevice::eventDescriptor() const noexcept { return implementation_->queue.get(); }
 void VirtioVideoEncoderDevice::drainEventSource() { implementation_->drainEvents(); }
 

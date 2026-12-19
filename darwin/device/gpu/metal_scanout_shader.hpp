@@ -62,6 +62,21 @@ inline void awaitScheduled(
     }
 }
 
+/* Waits until the GPU has finished a committed command buffer (or the system
+ * has turned it away) or `limit` has passed; whether it has. waitUntilCompleted
+ * has no bound, and a buffer that never completes keeps a process's exit from
+ * finishing, so a caller that ends polls. */
+inline bool awaitCompleted(
+    id<MTLCommandBuffer> commands, std::chrono::milliseconds limit) noexcept
+{
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (commands.status < MTLCommandBufferStatusCompleted &&
+           std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return commands.status >= MTLCommandBufferStatusCompleted;
+}
+
 /* Draws a scanout in the pass: its pipeline for the texture's kind, the
  * viewport the guest's unit square covers, the texture, how it is sampled and
  * turned, and the covering triangle. Any scissor is set beforehand. The

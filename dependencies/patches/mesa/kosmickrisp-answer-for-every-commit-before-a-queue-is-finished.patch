@@ -1,0 +1,2757 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 09:11:53 +0900
+Subject: [PATCH] kosmickrisp: answer for every commit before a queue is
+ finished
+
+Every commit record holds a reference to the native Metal queue it was
+committed to, and releases it only when the record is freed. The record
+is freed when Metal reports the commit, and a report that never comes
+keeps the native queue open for as long as the process lives, on the
+live queue and on a queue a failure retired. A command buffer's last
+submission pins its record too. kk_queue_finish waited only for the
+replays, so a process that exits behind such a commit leaves a native
+queue open to the GPU driver.
+
+Finish a queue in two steps. First wait until the queue has answered for
+every commit it was ever given, first submissions and replays alike, for
+as long as it keeps answering and no longer than the stopped-queue bound
+in all. Once it has answered for nothing for KK_QUEUE_TEARDOWN_STALL_NS,
+half of the bound for work a failure destroyed, give up: the device is
+lost and a line says how many submissions were left. Then release the
+native queue every record still holds, answered or not. The record
+stays, whole, for a report that comes later, and the hold it gave up is
+not released a second time. The holds live in one list on the queue's
+feedback, so one lock covers every native queue the queue has had.
+
+A host that ends the process behind work it never fenced needs the same
+answer without destroying the device. kk_stop_for_exit closes every
+queue to new submissions for good, from the one entry that ring and
+socket submissions share, and waits, for no longer than it is given, for
+the submissions in progress and for what every queue has not answered.
+It returns what was left. kk_set_teardown_deadline caps the waits of a
+teardown (the queue's drain, a timeline wait, a query wait) at one
+overall deadline, after which the device is lost, so a guest that keeps
+a queue busy cannot hold a clean stop past it. Neither changes a live
+queue that is not asked.
+
+Count the live records and the native queues they hold, for tests.
+Drop the helper that took one hold and had no caller in the driver, and
+the reference count the give-up sweep never read. Add tests with no
+device for the list, the bound, the sweep and the exit gate, and tests
+on a device for a commit that is never answered on the live queue and
+on one that replaced a retired queue, for the stop, and for the
+deadline. A device test that held a report past vkDestroyDevice now
+expects destroy to give up at the stall bound instead of returning at
+once.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../vulkan/kk_device_memory_pool.h            |  21 +
+ src/kosmickrisp/vulkan/kk_exit_quiesce.c      | 128 +++++++
+ src/kosmickrisp/vulkan/kk_exit_quiesce.h      |  66 ++++
+ src/kosmickrisp/vulkan/kk_query_pool.c        |   9 +
+ src/kosmickrisp/vulkan/kk_queue.c             | 202 +++++++---
+ src/kosmickrisp/vulkan/kk_queue.h             |  91 ++++-
+ src/kosmickrisp/vulkan/kk_queue_holds.c       |  95 +++++
+ src/kosmickrisp/vulkan/kk_queue_holds.h       |  73 ++++
+ src/kosmickrisp/vulkan/kk_sync.c              |  11 +
+ src/kosmickrisp/vulkan/meson.build            |  82 +++-
+ .../vulkan/tests/test_command_completion.m    | 100 +++--
+ .../vulkan/tests/test_commit_accounting.m     | 356 ++++++++++++++++-
+ .../vulkan/tests/test_exit_quiesce.c          | 328 ++++++++++++++++
+ .../vulkan/tests/test_queue_drain.m           | 358 ++++++++++++++++++
+ .../vulkan/tests/test_queue_holds.c           | 263 +++++++++++++
+ .../vulkan/tests/test_timeline_wait_loss.c    |  62 ++-
+ 16 files changed, 2150 insertions(+), 95 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_exit_quiesce.c
+ create mode 100644 src/kosmickrisp/vulkan/kk_exit_quiesce.h
+ create mode 100644 src/kosmickrisp/vulkan/kk_queue_holds.c
+ create mode 100644 src/kosmickrisp/vulkan/kk_queue_holds.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_exit_quiesce.c
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_queue_drain.m
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_queue_holds.c
+
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.h b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
+index 44b2ae4e15ee0ba15547ea2374bd6d9159057594..e129f68e26018b8a4ef2d18aeafe64252af6fd19 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory_pool.h
++++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
+@@ -143,6 +143,27 @@ uint64_t kk_release_cached_memory(void);
+  * library. */
+ uint64_t kk_release_idle_cached_memory(uint64_t min_idle_ns);
+ 
++/* Closes every queue of this process to new submissions, for good, and waits
++ * up to timeout_ms for the commits the queues have already handed to Metal to
++ * be answered for. A submission made after the call fails with
++ * VK_ERROR_DEVICE_LOST. Returns how many commits, and submissions in the
++ * middle of being made, were still not accounted for when it returned: zero
++ * when the host GPU holds nothing of this driver's.
++ *
++ * There is no way back: the caller is a process that is ending and wants its
++ * GPU work finished first, work that needs no fence to be there. A caller
++ * that stops a guest and carries on uses kk_set_teardown_deadline() instead.
++ * Exported by the driver library. */
++uint64_t kk_stop_for_exit(uint64_t timeout_ms);
++
++/* Arms, with a nonzero timeout_ms, a deadline that far from now, or disarms
++ * it with zero. Once the deadline has passed, every wait the teardown of a
++ * device makes on a queue's work gives up and loses the device, so a queue
++ * that does not answer, or a client that keeps submitting, cannot hold the
++ * teardown past it. Nothing else changes, and disarming restores the waits.
++ * Exported by the driver library. */
++void kk_set_teardown_deadline(uint64_t timeout_ms);
++
+ /* Allows the devices this process creates from now on to advertise ray
+  * tracing (VK_KHR_acceleration_structure and VK_KHR_ray_query), where the GPU
+  * has the hardware. A process that never calls this, or calls it with false,
+diff --git a/src/kosmickrisp/vulkan/kk_exit_quiesce.c b/src/kosmickrisp/vulkan/kk_exit_quiesce.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..be2bd788c53afab081bd47f837674f3ac078a392
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_exit_quiesce.c
+@@ -0,0 +1,128 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kk_exit_quiesce.h"
++
++#include "kk_device_memory_pool.h"
++
++#include "util/macros.h"
++#include "util/os_time.h"
++#include "util/simple_mtx.h"
++
++#include <stdatomic.h>
++#include <time.h>
++
++/* How often the wait of kk_stop_for_exit() looks at what it waits for. A
++ * commit's report wakes nothing here, and the wait is the one thing an ending
++ * process is doing, so it looks often. */
++#define KK_EXIT_POLL_NS 1000000ull
++
++static simple_mtx_t kk_exit_members_mutex = SIMPLE_MTX_INITIALIZER;
++static struct list_head kk_exit_members = {
++   .prev = &kk_exit_members,
++   .next = &kk_exit_members,
++};
++
++static atomic_bool kk_exit_closed;
++/* Submissions between kk_exit_submit_begin() and kk_exit_submit_end(). The
++ * count goes up before the gate is read and the gate goes down before the
++ * count is read, so a submission is either refused or counted by whoever
++ * closes the gate. */
++static atomic_uint_fast32_t kk_exit_in_submit;
++/* The armed deadline, in os_time_get_nano() terms, or zero. */
++static atomic_uint_fast64_t kk_exit_deadline_ns;
++
++void
++kk_exit_member_add(struct kk_exit_member *member,
++                   uint64_t (*unanswered)(void *user), void *user)
++{
++   member->unanswered = unanswered;
++   member->user = user;
++   simple_mtx_lock(&kk_exit_members_mutex);
++   list_addtail(&member->link, &kk_exit_members);
++   simple_mtx_unlock(&kk_exit_members_mutex);
++}
++
++void
++kk_exit_member_remove(struct kk_exit_member *member)
++{
++   simple_mtx_lock(&kk_exit_members_mutex);
++   list_del(&member->link);
++   simple_mtx_unlock(&kk_exit_members_mutex);
++}
++
++bool
++kk_exit_submit_begin(void)
++{
++   atomic_fetch_add(&kk_exit_in_submit, 1u);
++   if (atomic_load(&kk_exit_closed)) {
++      atomic_fetch_sub(&kk_exit_in_submit, 1u);
++      return false;
++   }
++   return true;
++}
++
++void
++kk_exit_submit_end(void)
++{
++   atomic_fetch_sub(&kk_exit_in_submit, 1u);
++}
++
++bool
++kk_exit_intake_closed(void)
++{
++   return atomic_load(&kk_exit_closed);
++}
++
++static uint64_t
++kk_exit_unanswered(void)
++{
++   uint64_t left = atomic_load(&kk_exit_in_submit);
++
++   simple_mtx_lock(&kk_exit_members_mutex);
++   list_for_each_entry(struct kk_exit_member, member, &kk_exit_members, link)
++      left += member->unanswered(member->user);
++   simple_mtx_unlock(&kk_exit_members_mutex);
++   return left;
++}
++
++PUBLIC uint64_t
++kk_stop_for_exit(uint64_t timeout_ms)
++{
++   atomic_store(&kk_exit_closed, true);
++
++   const uint64_t start = os_time_get_nano();
++   /* A bound too large to add is no bound the caller can have meant. */
++   const uint64_t bound_ns = timeout_ms > UINT64_MAX / 1000000ull / 2u ?
++                                UINT64_MAX / 2u :
++                                timeout_ms * 1000000ull;
++   for (;;) {
++      const uint64_t left = kk_exit_unanswered();
++      if (left == 0u || os_time_get_nano() - start >= bound_ns)
++         return left;
++
++      const struct timespec pause = {.tv_sec = 0, .tv_nsec = KK_EXIT_POLL_NS};
++      nanosleep(&pause, NULL);
++   }
++}
++
++PUBLIC void
++kk_set_teardown_deadline(uint64_t timeout_ms)
++{
++   uint64_t deadline = 0u;
++   if (timeout_ms)
++      deadline = os_time_get_nano() + timeout_ms * 1000000ull;
++   atomic_store(&kk_exit_deadline_ns, deadline);
++}
++
++bool
++kk_exit_teardown_deadline_passed(void)
++{
++   /* Polled by every iteration of a wait. The deadline is a number and nothing
++    * else is published with it, so no ordering is needed. */
++   const uint64_t deadline =
++      atomic_load_explicit(&kk_exit_deadline_ns, memory_order_relaxed);
++   return deadline != 0u && os_time_get_nano() >= deadline;
++}
+diff --git a/src/kosmickrisp/vulkan/kk_exit_quiesce.h b/src/kosmickrisp/vulkan/kk_exit_quiesce.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7260a330db1f8e6f2fb16036d97d3becfdf33145
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_exit_quiesce.h
+@@ -0,0 +1,66 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_EXIT_QUIESCE_H
++#define KK_EXIT_QUIESCE_H 1
++
++#include "util/list.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* What the driver offers a process that hosts it and is about to end, and a
++ * teardown that must not wait for ever.
++ *
++ * Both are about the commits the driver's queues have handed to Metal. A
++ * submission needs no fence of its own to be work the host GPU still has, so
++ * the host that ends cannot learn that it is done from the fences it handed
++ * out: the driver has to say.
++ *
++ * - The intake gate. kk_stop_for_exit() closes every queue to new
++ *   submissions, for good, and waits for what the queues already took. A
++ *   submission that comes after it fails with VK_ERROR_DEVICE_LOST, which is
++ *   what a device whose process is ending is.
++ * - The teardown deadline. A wait the teardown of a device makes on a queue's
++ *   work gives up, and the device is lost, once an armed deadline has passed;
++ *   a queue that is not answering, or a guest that keeps submitting, cannot
++ *   hold the teardown past it. It is a plain deadline: arming and disarming
++ *   it change nothing else, so a host may use it for a stop that is not the
++ *   end of the process.
++ *
++ * The queue members and the gate are process-global because the host
++ * creates the devices and the exit is the process's. Nothing here calls
++ * Metal. */
++
++/* A queue's side of the registry: how many commits it has taken and not had
++ * answered for. The callback runs with the registry's lock held, so it takes
++ * no lock the caller of the registry's functions may hold, and calls nothing
++ * that adds or removes a member. */
++struct kk_exit_member {
++   struct list_head link;
++   uint64_t (*unanswered)(void *user);
++   void *user;
++};
++
++void kk_exit_member_add(struct kk_exit_member *member,
++                        uint64_t (*unanswered)(void *user), void *user);
++
++/* Once this returns the registry no longer calls the member's callback, and
++ * none is running. */
++void kk_exit_member_remove(struct kk_exit_member *member);
++
++/* A submission begins: false when the gate is closed and the submission is to
++ * be refused. A true answer is paired with kk_exit_submit_end(). */
++bool kk_exit_submit_begin(void);
++void kk_exit_submit_end(void);
++
++/* Whether the gate is closed, for a caller that begins no submission of its
++ * own but would commit (the queue's probe). */
++bool kk_exit_intake_closed(void);
++
++/* Whether an armed teardown deadline has passed. */
++bool kk_exit_teardown_deadline_passed(void);
++
++#endif /* KK_EXIT_QUIESCE_H */
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index bbcb02028c9399c4a4a6526f7b59ddce48570b83..cb4fb26e8d06622da3b48454d3de4188e8273bab 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -14,6 +14,7 @@
+ #include "kk_cmd_buffer.h"
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
++#include "kk_exit_quiesce.h"
+ #include "kk_physical_device.h"
+ #include "kk_query_retire.h"
+ #include "kk_query_table.h"
+@@ -861,6 +862,14 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+       if (status != VK_SUCCESS)
+          return status;
+ 
++      /* A teardown deadline the host armed ends the wait as the others on the
++       * queue's work end. */
++      if (kk_exit_teardown_deadline_passed()) {
++         return vk_device_set_lost(
++            &dev->vk, "the teardown deadline passed while a query was "
++                      "still unavailable");
++      }
++
+       if (dev->has_queue) {
+          const struct kk_queue_progress progress =
+             kk_queue_get_progress(&dev->queue);
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 4c8f47b997e733169325c753001bcd69ce1206d7..63dffc621857a76b299bbe9d75950458d0e9c5c9 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -11,6 +11,7 @@
+ #include "kk_debug.h"
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
++#include "kk_exit_quiesce.h"
+ #include "kk_physical_device.h"
+ #include "kk_queue_error.h"
+ #include "kk_sync.h"
+@@ -86,8 +87,11 @@ struct kk_commit {
+    /* Dereferenced only by the completion action, under feedback->gate while
+     * queue_detached is false. */
+    struct kk_queue *queue;
+-   /* Retained, so that Metal's feedback service outlives Vulkan teardown. */
+-   mtl_command_queue *mtl_queue;
++   /* The reference to the native queue this was committed to, retained so that
++    * Metal's feedback service outlives Vulkan teardown. It is released when the
++    * record is freed, or earlier by teardown if the queue never answers for
++    * the commit (see kk_queue_give_up_holds). Never read for anything else. */
++   struct kk_queue_hold hold;
+    struct kk_queue_feedback *feedback;
+    struct kk_command_allocator_cache *allocator_cache;
+ 
+@@ -251,13 +255,14 @@ kk_queue_complete_owed_signals(struct kk_queue *queue, mtl_shared_event *event)
+    return owed;
+ }
+ 
+-static void
++void
+ kk_queue_feedback_unref(struct kk_queue_feedback *feedback)
+ {
+    if (p_atomic_dec_zero(&feedback->refcount)) {
+       util_dynarray_foreach(&feedback->signals, struct kk_queue_signal, record)
+          mtl_release(record->event);
+       util_dynarray_fini(&feedback->signals);
++      kk_queue_holds_fini(&feedback->holds);
+       simple_mtx_destroy(&feedback->signal_mutex);
+       simple_mtx_destroy(&feedback->gate);
+       simple_mtx_destroy(&feedback->mutex);
+@@ -265,14 +270,14 @@ kk_queue_feedback_unref(struct kk_queue_feedback *feedback)
+    }
+ }
+ 
+-static struct kk_queue_feedback *
++struct kk_queue_feedback *
+ kk_queue_feedback_ref(struct kk_queue_feedback *feedback)
+ {
+    p_atomic_inc(&feedback->refcount);
+    return feedback;
+ }
+ 
+-static struct kk_queue_feedback *
++struct kk_queue_feedback *
+ kk_queue_feedback_new(struct kk_device *dev)
+ {
+    struct kk_queue_feedback *feedback = calloc(1, sizeof(*feedback));
+@@ -280,6 +285,7 @@ kk_queue_feedback_new(struct kk_device *dev)
+       return NULL;
+ 
+    feedback->refcount = 1;
++   kk_queue_holds_init(&feedback->holds);
+    simple_mtx_init(&feedback->mutex, mtx_plain);
+    simple_mtx_init(&feedback->gate, mtx_plain);
+    simple_mtx_init(&feedback->signal_mutex, mtx_plain);
+@@ -486,7 +492,12 @@ kk_commit_unref(struct kk_commit *commit)
+    if (!commit || !p_atomic_dec_zero(&commit->refcount))
+       return;
+ 
+-   mtl_release(commit->mtl_queue);
++   /* Teardown may have given the reference up already, and then there is none
++    * to release. The feedback outlives the record: the record holds one. */
++   void *native_queue =
++      kk_queue_hold_end(&commit->feedback->holds, &commit->hold);
++   if (native_queue)
++      mtl_release(native_queue);
+    kk_queue_feedback_unref(commit->feedback);
+    kk_command_allocator_cache_unref(commit->allocator_cache);
+    u_cnd_monotonic_destroy(&commit->reported);
+@@ -494,51 +505,98 @@ kk_commit_unref(struct kk_commit *commit)
+    free(commit);
+ }
+ 
+-/* Waits for the replays the queue has in flight. A queue that has stopped
+- * reports none of them, and nothing else would end this wait: it loses the
+- * device, as every other wait on the queue does, and stops waiting. What is
+- * still in flight then is left to the handshake, which leaks it. */
+-static void
+-kk_queue_wait_for_commits(struct kk_queue *queue)
++/* How often the wait at the finish of a queue looks at what it waits for. A
++ * replay's report wakes it and a first submission's does not, and the wait is
++ * the one thing an exiting process is doing, so it looks often. */
++static const uint64_t kk_queue_drain_slice_ns = 1ull * 1000000ull;
++
++/* Waits until the queue has answered for every commit it was given: first
++ * submissions and replays alike, and on every native queue this queue has had,
++ * for the commits of a retired one are counted with the rest. Only a replay
++ * keeps anything of the queue's own, which its report returns, so only a
++ * replay is counted besides; a first submission's record needs no queue and
++ * outlives it, which is what keeps it safe.
++ *
++ * A queue that has stopped reports none of them, and nothing else would end
++ * this wait: it ends once the queue has answered for nothing for
++ * KK_QUEUE_TEARDOWN_STALL_NS, and the device is lost, as every other wait on a
++ * queue that stopped loses it, so a thread that waits on the device's work
++ * wakes. What is still unanswered then is left to kk_queue_give_up_holds. */
++struct kk_queue_drain
++kk_queue_drain_commits(struct kk_queue *queue)
+ {
+-   struct kk_device *dev = kk_queue_device(queue);
+    struct kk_queue_stall_clock stall = {0};
++   struct kk_queue_drain drain = {0};
++   const uint64_t start = os_time_get_nano();
+ 
+    mtx_lock(&queue->mutex);
+-   while (queue->commits_in_flight > 0u) {
+-      struct timespec deadline;
+-      timespec_from_nsec(&deadline,
+-                         os_time_get_nano() + kk_queue_wait_slice_ns);
+-      u_cnd_monotonic_timedwait(&queue->cond, &queue->mutex, &deadline);
+-      if (queue->commits_in_flight == 0u)
+-         break;
+-
++   for (;;) {
+       /* signal_mutex sits below the queue's mutex, so the read may stay
+        * inside. */
+       const struct kk_queue_progress progress = kk_queue_get_progress(queue);
+-      if (kk_queue_has_stopped(&progress, &stall, os_time_get_nano())) {
+-         const uint32_t in_flight = queue->commits_in_flight;
+-         mtx_unlock(&queue->mutex);
+-         fprintf(stderr,
+-                 "KosmicKrisp the Metal command queue stopped making "
+-                 "progress: %" PRIu32
+-                 " replay(s) were still in flight at teardown after %" PRIu64
+-                 " s while the queue answered for none of the %" PRIu64
+-                 " submission(s) it holds. Losing the device\n",
+-                 in_flight, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
+-                 progress.unreported);
+-         vk_device_set_lost(
+-            &dev->vk,
+-            "the Metal command queue stopped making progress: %" PRIu32
+-            " replay(s) were still in flight at teardown after %" PRIu64
+-            " s while the queue answered for none of the %" PRIu64
+-            " submission(s) it holds",
+-            in_flight, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
+-            progress.unreported);
+-         return;
++      const uint64_t now = os_time_get_nano();
++
++      drain.replays = queue->commits_in_flight;
++      drain.unanswered = progress.unreported;
++      drain.waited_ns = now - start;
++      if (drain.replays == 0u && drain.unanswered == 0u)
++         break;
++      if (kk_queue_teardown_gives_up(&progress, &stall, start, now) ||
++          kk_exit_teardown_deadline_passed()) {
++         /* An answer that came while this looked is one more thing the queue
++          * answered for. A host that armed a teardown deadline
++          * (kk_set_teardown_deadline) does not wait past it, whatever the
++          * queue is doing. */
++         break;
+       }
++
++      struct timespec deadline;
++      timespec_from_nsec(&deadline, now + kk_queue_drain_slice_ns);
++      u_cnd_monotonic_timedwait(&queue->cond, &queue->mutex, &deadline);
+    }
+    mtx_unlock(&queue->mutex);
++
++   return drain;
++}
++
++/* Gives up on what the wait at the finish of a queue left.
++ *
++ * Every record that still holds a native queue lets go of it here, answered or
++ * not, so that when the queue is finished nothing a record holds keeps a
++ * native queue open. Answered ones are safe to release: Metal has nothing more
++ * to deliver for them, and they are only still there because a command buffer
++ * keeps its last submission. An unanswered one is safe for the reason its
++ * record is not freed: Metal may still report it, and the report reaches the
++ * record, which is whole, and nothing it holds can be used without a lock.
++ * What Metal itself holds for a command buffer that is running is Metal's, and
++ * is not touched.
++ *
++ * Nothing is released under the lock the holds take (see kk_queue_holds.h). */
++uint32_t
++kk_queue_give_up_holds(struct kk_queue_feedback *feedback,
++                       const struct kk_queue_drain *drain)
++{
++   uint32_t released = 0u;
++   uint32_t records;
++   void *native_queue;
++
++   kk_queue_holds_counts(&feedback->holds, &records, NULL);
++   while ((native_queue = kk_queue_holds_take_any(&feedback->holds))) {
++      mtl_release(native_queue);
++      ++released;
++   }
++
++   if (drain->unanswered || drain->replays)
++      fprintf(stderr,
++              "KosmicKrisp the Metal command queue left %" PRIu64
++              " submission(s) unanswered and %" PRIu32
++              " replay(s) in flight after %" PRIu64
++              " ms at teardown; %" PRIu32 " of %" PRIu32
++              " commit record(s) held a native queue, which was released "
++              "with the commit left to Metal\n",
++              drain->unanswered, drain->replays, drain->waited_ns / 1000000ull,
++              released, records);
++   return released;
+ }
+ 
+ static void
+@@ -806,8 +864,9 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    commit->refcount = 2;
+    commit->holds = (int)part_count + 1;
+    commit->queue = queue;
+-   commit->mtl_queue = mtl_retain(queue->mtl_handle);
+    commit->feedback = kk_queue_feedback_ref(queue->feedback);
++   kk_queue_hold_begin(&commit->feedback->holds, &commit->hold,
++                       mtl_retain(queue->mtl_handle));
+    commit->allocator_cache =
+       kk_command_allocator_cache_ref(dev->allocator_cache);
+    commit->replay = replay ? recording : NULL;
+@@ -897,14 +956,19 @@ bool
+ kk_queue_probe(struct kk_queue *queue)
+ {
+    struct kk_queue_feedback *feedback = queue->feedback;
+-   if (!feedback)
++   /* The probe commits like a submission does, so a host that is ending
++    * (kk_stop_for_exit) either refuses it here or waits for it: it is counted
++    * from before the gate is read until its commit is made. */
++   if (!feedback || !kk_exit_submit_begin())
+       return false;
+ 
+    /* The submit thread owns the queue while it submits, and a submission has a
+     * commit to report on, so there is nothing to ask. Taken for the whole
+     * probe, this also keeps the queue from being replaced under it. */
+-   if (mtx_trylock(&queue->submit_mutex) != thrd_success)
++   if (mtx_trylock(&queue->submit_mutex) != thrd_success) {
++      kk_exit_submit_end();
+       return false;
++   }
+ 
+    bool probed = false;
+    struct kk_device *dev = kk_queue_device(queue);
+@@ -948,8 +1012,9 @@ kk_queue_probe(struct kk_queue *queue)
+    commit->refcount = 1;
+    commit->holds = 1;
+    commit->queue = queue;
+-   commit->mtl_queue = mtl_retain(queue->mtl_handle);
+    commit->feedback = kk_queue_feedback_ref(feedback);
++   kk_queue_hold_begin(&feedback->holds, &commit->hold,
++                       mtl_retain(queue->mtl_handle));
+    commit->allocator_cache =
+       kk_command_allocator_cache_ref(dev->allocator_cache);
+    commit->part_count = 1u;
+@@ -976,6 +1041,7 @@ kk_queue_probe(struct kk_queue *queue)
+ 
+ out:
+    mtx_unlock(&queue->submit_mutex);
++   kk_exit_submit_end();
+    return probed;
+ }
+ 
+@@ -1236,12 +1302,28 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+ {
+    struct kk_queue *queue = container_of(vk_queue, struct kk_queue, vk);
+ 
++   /* A host that is ending (kk_stop_for_exit) has closed every queue to new
++    * work, and counts a submission already begun until it returns, so that
++    * nothing is committed to Metal behind the wait it makes. The submission
++    * is refused as work for a device that is gone. */
++   if (!kk_exit_submit_begin())
++      return VK_ERROR_DEVICE_LOST;
++
+    mtx_lock(&queue->submit_mutex);
+    VkResult result = kk_queue_submit_locked(queue, submit);
+    mtx_unlock(&queue->submit_mutex);
++   kk_exit_submit_end();
+    return result;
+ }
+ 
++/* What the registry of a host that is ending asks of each queue: the commits
++ * it has taken and not had answered for. */
++static uint64_t
++kk_queue_unanswered(void *user)
++{
++   return kk_queue_get_progress(user).unreported;
++}
++
+ VkResult
+ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+               const VkDeviceQueueCreateInfo *pCreateInfo,
+@@ -1317,6 +1399,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+                                        dev->residency_set.handle);
+ 
+    queue->vk.driver_submit = kk_queue_submit;
++   kk_exit_member_add(&queue->exit_member, kk_queue_unanswered, queue);
+ 
+    return VK_SUCCESS;
+ }
+@@ -1330,10 +1413,20 @@ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
+     * wait below. */
+    vk_queue_finish(&queue->vk);
+ 
+-   /* There may be in-flight replays, wait for them to finish. First
+-    * submissions are not counted: the commit records outlive the queue, which
+-    * is what keeps them safe. */
+-   kk_queue_wait_for_commits(queue);
++   /* There may be commits in flight. A replay's report returns its buffer to
++    * the queue, and a first submission's does nothing but free its own record:
++    * wait for both, for as long as the queue is answering and no more than the
++    * bound, so that when this returns the GPU has finished with everything the
++    * device is about to free, or the queue has stopped. */
++   const struct kk_queue_drain drain = kk_queue_drain_commits(queue);
++   if (drain.unanswered || drain.replays) {
++      vk_device_set_lost(
++         &dev->vk,
++         "the Metal command queue stopped making progress: %" PRIu64
++         " submission(s) and %" PRIu32
++         " replay(s) were still unanswered at teardown after %" PRIu64 " ms",
++         drain.unanswered, drain.replays, drain.waited_ns / 1000000ull);
++   }
+ 
+    /* A completion action that took the gate earlier has finished with the
+     * queue, because it holds the gate through its queue steps; one that comes
+@@ -1365,6 +1458,17 @@ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
+    /* A record of a signal on it keeps its own reference. */
+    mtl_release(queue->layer_order_event);
+ 
++   /* The queue's own reference to the native queue is gone, and so is every
++    * reference a commit record held, on this queue and on each one it retired:
++    * a record that is still there is a commit Metal never answered for, or the
++    * last submission of a command buffer that outlives this. Neither keeps a
++    * native queue open any more. */
++   kk_queue_give_up_holds(feedback, &drain);
++
++   /* The registry reads the queue until this returns, so it leaves before
++    * anything it reads goes. */
++   kk_exit_member_remove(&queue->exit_member);
++
+    u_cnd_monotonic_destroy(&queue->cond);
+    mtx_destroy(&queue->mutex);
+    mtx_destroy(&queue->handle_mutex);
+diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
+index c3d3bf3511122cb480766748bf6a55775ec9a1ee..1cc89d55f6ab9e29c3d74aea8479f31bac67fb0a 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.h
++++ b/src/kosmickrisp/vulkan/kk_queue.h
+@@ -11,6 +11,8 @@
+ #include "kk_private.h"
+ 
+ #include "kk_cmd_pool.h"
++#include "kk_exit_quiesce.h"
++#include "kk_queue_holds.h"
+ 
+ #include "kosmickrisp/bridge/mtl_types.h"
+ 
+@@ -39,7 +41,8 @@ struct kk_queue_signal {
+  * queue only in a commit's completion action, under gate while
+  * queue_detached is false (see kk_queue.c, "Teardown"). The lock order is
+  * the queue's submit_mutex, then gate, then the queue's mutex, then
+- * signal_mutex or mutex; signal_mutex and mutex are never held together. */
++ * signal_mutex or mutex; signal_mutex and mutex are never held together.
++ * The holds' own lock is a leaf below all of them. */
+ struct kk_queue_feedback {
+    int refcount;
+    simple_mtx_t mutex;
+@@ -78,8 +81,18 @@ struct kk_queue_feedback {
+    bool ever_failed;
+    /* When the queue was last probed (see kk_queue_probe), zero for never. */
+    uint64_t probed_at;
++   /* The native queue every live commit record holds a reference to, across
++    * every native queue this queue has had (see kk_queue_holds.h). */
++   struct kk_queue_holds holds;
+ };
+ 
++/* The feedback's reference count. A reference keeps the feedback, and the
++ * counts of its holds, readable after the queue is gone. */
++struct kk_queue_feedback *kk_queue_feedback_new(struct kk_device *dev);
++struct kk_queue_feedback *kk_queue_feedback_ref(
++   struct kk_queue_feedback *feedback);
++void kk_queue_feedback_unref(struct kk_queue_feedback *feedback);
++
+ /* The native storage of one recording's commit, and what a replay of it
+  * waits for; see kk_queue.c. Reference counted. */
+ struct kk_commit;
+@@ -110,6 +123,9 @@ struct kk_queue {
+    uint32_t commits_in_flight;
+    mtx_t mutex;
+    struct u_cnd_monotonic cond;
++   /* How a host that is ending finds the commits this queue has not had
++    * answered for (kk_stop_for_exit). */
++   struct kk_exit_member exit_member;
+ };
+ 
+ static inline struct kk_device *
+@@ -228,11 +244,12 @@ struct kk_queue_stall_clock {
+ };
+ 
+ /* Whether, as of now, the queue has held work it has not answered for and
+- * answered for none of it for KK_STOPPED_QUEUE_TIMEOUT_NS. Any answer, or a
+- * queue holding nothing, restarts the clock. */
++ * answered for none of it for `bound` nanoseconds. Any answer, or a queue
++ * holding nothing, restarts the clock. */
+ static inline bool
+-kk_queue_has_stopped(const struct kk_queue_progress *progress,
+-                     struct kk_queue_stall_clock *clock, uint64_t now)
++kk_queue_has_stalled(const struct kk_queue_progress *progress,
++                     struct kk_queue_stall_clock *clock, uint64_t now,
++                     uint64_t bound)
+ {
+    if (progress->unreported == 0u) {
+       clock->since = 0u;
+@@ -243,9 +260,71 @@ kk_queue_has_stopped(const struct kk_queue_progress *progress,
+       clock->reported = progress->reported;
+       return false;
+    }
+-   return now - clock->since >= KK_STOPPED_QUEUE_TIMEOUT_NS;
++   return now - clock->since >= bound;
++}
++
++/* The same for the bound of a queue that has stopped. */
++static inline bool
++kk_queue_has_stopped(const struct kk_queue_progress *progress,
++                     struct kk_queue_stall_clock *clock, uint64_t now)
++{
++   return kk_queue_has_stalled(progress, clock, now,
++                               KK_STOPPED_QUEUE_TIMEOUT_NS);
+ }
+ 
++/* How long, when the queue is finished, it may answer for nothing it holds
++ * before it is given up on. Nothing submits at that point, so what the queue
++ * holds is the tail of what it was given, and a healthy queue answers for it
++ * as fast as the GPU runs it: KK_LOST_WORK_TIMEOUT_NS is already over two
++ * orders of magnitude above a submission that runs to completion on the
++ * tightest device this driver targets. This is half of that bound, because the
++ * exit of a process waits behind this call and each queue that has stopped
++ * costs it the whole of it, and it is not the bound of a queue that has
++ * stopped: that one judges a waiter whose work may sit behind a long line of
++ * other work, and here nothing sits behind anything. A queue that keeps
++ * answering is never given up on before KK_STOPPED_QUEUE_TIMEOUT_NS in all, so
++ * a busy one is waited for as long as the waits on its work are. */
++#define KK_QUEUE_TEARDOWN_STALL_NS (5ull * 1000000000ull)
++
++/* Whether the wait at the finish of a queue, begun at `start`, ends with
++ * work still unanswered. */
++static inline bool
++kk_queue_teardown_gives_up(const struct kk_queue_progress *progress,
++                           struct kk_queue_stall_clock *clock, uint64_t start,
++                           uint64_t now)
++{
++   return kk_queue_has_stalled(progress, clock, now,
++                               KK_QUEUE_TEARDOWN_STALL_NS) ||
++          now - start >= KK_STOPPED_QUEUE_TIMEOUT_NS;
++}
++
++/* What the wait at the finish of a queue found. */
++struct kk_queue_drain {
++   /* What was still there when the wait ended: replays in flight, and the
++    * submissions the queue had not answered for. Both zero when the queue
++    * answered for everything. */
++   uint32_t replays;
++   uint64_t unanswered;
++   uint64_t waited_ns;
++};
++
++/* Waits, with no lock held by the caller and nothing submitting, until the
++ * queue has answered for every commit it was ever given, replays and first
++ * submissions alike, and the replays are back on its free list. The wait ends
++ * early, with what is left in the result, once the queue has answered for
++ * nothing for KK_QUEUE_TEARDOWN_STALL_NS, or for KK_STOPPED_QUEUE_TIMEOUT_NS
++ * in all. Commits made on a native queue the queue retired are among them: a
++ * retired queue answered for all of its own before it was replaced, so what
++ * is left is what the one that replaced it holds. */
++struct kk_queue_drain kk_queue_drain_commits(struct kk_queue *queue);
++
++/* Gives up the reference every commit record still holds to a native queue and
++ * says, on one line, what was left when the wait ended. The records stay: a
++ * report that comes later finds them whole and releases nothing a second time.
++ * Returns how many references it released. */
++uint32_t kk_queue_give_up_holds(struct kk_queue_feedback *feedback,
++                                const struct kk_queue_drain *drain);
++
+ VkResult kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+                        const VkDeviceQueueCreateInfo *pCreateInfo,
+                        uint32_t index_in_family);
+diff --git a/src/kosmickrisp/vulkan/kk_queue_holds.c b/src/kosmickrisp/vulkan/kk_queue_holds.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebf7b788582ece3614124c3f014429b494a792f9
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_queue_holds.c
+@@ -0,0 +1,95 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kk_queue_holds.h"
++
++#include <assert.h>
++
++void
++kk_queue_holds_init(struct kk_queue_holds *holds)
++{
++   simple_mtx_init(&holds->mutex, mtx_plain);
++   list_inithead(&holds->holding);
++   holds->records = 0u;
++   holds->queue_refs = 0u;
++}
++
++void
++kk_queue_holds_fini(struct kk_queue_holds *holds)
++{
++   /* Every record holds a reference to what holds it, so the last of them is
++    * gone before the holds are. */
++   assert(holds->records == 0u && holds->queue_refs == 0u);
++   assert(list_is_empty(&holds->holding));
++   simple_mtx_destroy(&holds->mutex);
++}
++
++void
++kk_queue_hold_begin(struct kk_queue_holds *holds, struct kk_queue_hold *hold,
++                    void *native_queue)
++{
++   assert(native_queue != NULL);
++   hold->native_queue = native_queue;
++
++   simple_mtx_lock(&holds->mutex);
++   list_addtail(&hold->link, &holds->holding);
++   ++holds->records;
++   ++holds->queue_refs;
++   simple_mtx_unlock(&holds->mutex);
++}
++
++/* The reference is out of the hold and the hold is off the list, under the
++ * lock. */
++static void *
++kk_queue_hold_take_locked(struct kk_queue_holds *holds,
++                          struct kk_queue_hold *hold)
++{
++   void *native_queue = hold->native_queue;
++
++   if (native_queue) {
++      hold->native_queue = NULL;
++      list_del(&hold->link);
++      assert(holds->queue_refs > 0u);
++      --holds->queue_refs;
++   }
++   return native_queue;
++}
++
++void *
++kk_queue_hold_end(struct kk_queue_holds *holds, struct kk_queue_hold *hold)
++{
++   simple_mtx_lock(&holds->mutex);
++   void *native_queue = kk_queue_hold_take_locked(holds, hold);
++   assert(holds->records > 0u);
++   --holds->records;
++   simple_mtx_unlock(&holds->mutex);
++   return native_queue;
++}
++
++void *
++kk_queue_holds_take_any(struct kk_queue_holds *holds)
++{
++   void *native_queue = NULL;
++
++   simple_mtx_lock(&holds->mutex);
++   if (!list_is_empty(&holds->holding)) {
++      struct kk_queue_hold *hold =
++         list_first_entry(&holds->holding, struct kk_queue_hold, link);
++      native_queue = kk_queue_hold_take_locked(holds, hold);
++   }
++   simple_mtx_unlock(&holds->mutex);
++   return native_queue;
++}
++
++void
++kk_queue_holds_counts(struct kk_queue_holds *holds, uint32_t *records,
++                      uint32_t *queue_refs)
++{
++   simple_mtx_lock(&holds->mutex);
++   *records = holds->records;
++   if (queue_refs)
++      *queue_refs = holds->queue_refs;
++   simple_mtx_unlock(&holds->mutex);
++}
+diff --git a/src/kosmickrisp/vulkan/kk_queue_holds.h b/src/kosmickrisp/vulkan/kk_queue_holds.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b210f51827dabccef46ab347eae11b74ef60c71
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_queue_holds.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_QUEUE_HOLDS_H
++#define KK_QUEUE_HOLDS_H 1
++
++#include "util/list.h"
++#include "util/simple_mtx.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* What a queue's commit records still pin in Metal, kept in one place so that
++ * teardown can count it and let go of it.
++ *
++ * Every commit record holds a reference to the native command queue it was
++ * committed to: Metal's feedback service, which delivers the report, belongs to
++ * that queue, and the report arrives after Vulkan's device is gone. The
++ * reference is the record's to release, which it does when the record is freed.
++ * A record the queue never answers for is never freed, and the reference it
++ * holds keeps a native queue open for as long as the process lives, so
++ * teardown gives such a reference up (kk_queue_give_up_holds) once the queue
++ * has had its chance to answer. The record itself stays, with everything else
++ * it holds, because Metal may still report it: it carries no pointer a report
++ * may use without a lock.
++ *
++ * A hold is the record's side of the reference: the native queue, or NULL once
++ * somebody took it out. Whoever takes a reference out releases it, and
++ * releases it after the call that took it has returned. Releasing a queue can
++ * wait for its feedback service, whose handlers end by taking the lock these
++ * calls hold, so nothing here calls Metal. The lock is a leaf: nothing is
++ * acquired, and nothing called, while it is held. */
++struct kk_queue_hold {
++   struct list_head link;
++   void *native_queue;
++};
++
++struct kk_queue_holds {
++   simple_mtx_t mutex;
++   /* The holds that still carry a native queue. */
++   struct list_head holding;
++   /* Commit records alive: begun and not yet ended. */
++   uint32_t records;
++   /* How many of them still carry a native queue. */
++   uint32_t queue_refs;
++};
++
++void kk_queue_holds_init(struct kk_queue_holds *holds);
++void kk_queue_holds_fini(struct kk_queue_holds *holds);
++
++/* A record begins, carrying a reference to native_queue that the caller took
++ * for it. */
++void kk_queue_hold_begin(struct kk_queue_holds *holds,
++                         struct kk_queue_hold *hold, void *native_queue);
++
++/* The record ends, which is the last use of the hold's memory. Returns the
++ * reference it still carried, for the caller to release, or NULL when there is
++ * none left: the sweep below took it. */
++void *kk_queue_hold_end(struct kk_queue_holds *holds,
++                        struct kk_queue_hold *hold);
++
++/* Takes the reference of any record that still carries one, or NULL when none
++ * does. Call it until it answers NULL to take them all. */
++void *kk_queue_holds_take_any(struct kk_queue_holds *holds);
++
++/* How many records are alive and how many of them carry a native queue
++ * (queue_refs may be NULL). */
++void kk_queue_holds_counts(struct kk_queue_holds *holds, uint32_t *records,
++                           uint32_t *queue_refs);
++
++#endif
+diff --git a/src/kosmickrisp/vulkan/kk_sync.c b/src/kosmickrisp/vulkan/kk_sync.c
+index 112af4803dc85107503b322c66e37ae06b39a164..3bce702f214dee8545f9f1df47c6abc980b522e5 100644
+--- a/src/kosmickrisp/vulkan/kk_sync.c
++++ b/src/kosmickrisp/vulkan/kk_sync.c
+@@ -7,6 +7,7 @@
+ #include "kk_sync.h"
+ 
+ #include "kk_device.h"
++#include "kk_exit_quiesce.h"
+ #include "kk_queue.h"
+ #include "vk_sync_binary.h"
+ 
+@@ -254,6 +255,16 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
+       if (vk_device_is_lost_no_report(device))
+          return VK_ERROR_DEVICE_LOST;
+ 
++      /* A host that armed a teardown deadline (kk_set_teardown_deadline) does
++       * not wait past it, on a queue that answers or not: the device is lost,
++       * which is how every other wait that gives up on a queue ends. */
++      if (kk_exit_teardown_deadline_passed()) {
++         vk_device_set_lost(
++            device, "the teardown deadline passed while a timeline wait "
++                    "was still waiting for the queue");
++         return VK_ERROR_DEVICE_LOST;
++      }
++
+       /* The common runtime uses VK_SYNC_WAIT_PENDING to learn whether a
+        * signal operation has been submitted, never to wait for one to
+        * complete: it decides there whether a queue needs its assisted
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 0fb71ac32859b027e981f620403649c5a03aab74..31b7e2cf1dad01b80e67d76a315d2204c830cf7d 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -130,6 +130,10 @@ kk_files = files(
+   'kk_rendering_defer.h',
+   'kk_queue.h',
+   'kk_queue.c',
++  'kk_exit_quiesce.h',
++  'kk_exit_quiesce.c',
++  'kk_queue_holds.h',
++  'kk_queue_holds.c',
+   'kk_queue_error.h',
+   'kk_queue_error.c',
+   'kk_sampler.h',
+@@ -1119,9 +1123,34 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 120,
+     )
++    # The wait at the finish of a queue and the sweep after it, with no device.
++    test(
++      'kosmickrisp_queue_drain',
++      executable(
++        'test_kosmickrisp_queue_drain',
++        files('tests/test_queue_drain.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dep_thread,
++          dependency('appleframeworks', modules : ['Foundation']),
++        ],
++        link_whole : libkk,
++        link_args : ['-Wl,-undefined,dynamic_lookup'],
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 90,
++    )
+     # A queue that stopped, one that is busy, and one that answered for its last
+     # commit as the bound ran out, waited on past the 30 s stopped-queue bound.
+-    foreach queue_mode : ['stopped', 'busy', 'drained']
++    # Destroying the device behind a commit that is never answered waits out
++    # the teardown stall bound, on the live queue and after a retirement.
++    foreach queue_mode : ['stopped', 'busy', 'drained', 'teardown', 'deadline', 'exit', 'probe-exit']
+       test(
+         'kosmickrisp_commit_accounting_' + queue_mode,
+         commit_accounting_test,
+@@ -1172,7 +1201,7 @@ if with_tests
+       link_whole : libkk,
+       link_args : ['-Wl,-undefined,dynamic_lookup'],
+     )
+-    foreach wait_mode : ['pending', 'idle', 'drain']
++    foreach wait_mode : ['pending', 'idle', 'drain', 'deadline', 'deadline-query']
+       test(
+         'kosmickrisp_timeline_wait_loss_' + wait_mode,
+         timeline_wait_loss_test,
+@@ -1855,6 +1884,55 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  # The commit records' hold on the native queue, and the bound on the wait for
++  # the queue's answers at its finish, without a device.
++  test(
++    'kosmickrisp_queue_holds',
++    executable(
++      'test_kosmickrisp_queue_holds',
++      files(
++        'tests/test_queue_holds.c',
++        'kk_queue_holds.c',
++      ),
++      include_directories : kk_test_include_directories,
++      dependencies : [
++        idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++        idep_vulkan_runtime_headers,
++        idep_vulkan_util_headers,
++        idep_vulkan_wsi_headers,
++        idep_libkk_shaders_h,
++        dep_thread,
++      ],
++    ),
++    suite : ['kosmickrisp'],
++    timeout : 60,
++  )
++
++  # The intake gate, the registry and the teardown deadline of a host that is
++  # ending, without a device: each case runs in a process of its own because
++  # the gate has no way back.
++  test(
++    'kosmickrisp_exit_quiesce',
++    executable(
++      'test_kosmickrisp_exit_quiesce',
++      files(
++        'tests/test_exit_quiesce.c',
++        'kk_exit_quiesce.c',
++      ),
++      include_directories : kk_test_include_directories,
++      dependencies : [
++        idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++        idep_vulkan_runtime_headers,
++        idep_vulkan_util_headers,
++        idep_vulkan_wsi_headers,
++        idep_libkk_shaders_h,
++        dep_thread,
++      ],
++    ),
++    suite : ['kosmickrisp'],
++    timeout : 60,
++  )
++
+   test(
+     'kosmickrisp_image_extent',
+     executable(
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_completion.m b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+index a8f37915ca2243d1831f417f0792afb8df3e49e1..3a1cdcf87474da972cd07363ec9963d718017caf 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_completion.m
++++ b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+@@ -16,16 +16,18 @@
+  *   Vulkan command buffer records into the same allocator and into a command
+  *   buffer of its own;
+  * - a report that arrives after vkDestroyDevice finds everything it touches
+- *   alive. A first submission's report is not waited for; a replay's is, and
+- *   the replay's completion action runs while every device resource it resets
+- *   is alive (destroy returns only after it). Each commit record is freed
+- *   once: the allocator cache it references is left with the one reference
+- *   the test holds;
+- * - a replay whose report never comes while the device is destroyed does not
+- *   hold destroy for ever: the queue has stopped, destroy loses the device
+- *   at the stopped-queue bound and returns, and a report that arrives after
+- *   that finds the queue detached, leaves it and the device alone, leaves the
+- *   replay's buffer with the queue's pool and frees its record once;
++ *   alive. Destroy waits for the replay's report, and the replay's completion
++ *   action runs while every device resource it resets is alive (destroy
++ *   returns only after it). Each commit record is freed once: the allocator
++ *   cache it references is left with the one reference the test holds;
++ * - a commit whose report never comes while the device is destroyed, a first
++ *   submission or a replay, does not hold destroy for ever: the queue has
++ *   stopped, destroy gives up on it once the queue has answered for nothing
++ *   for KK_QUEUE_TEARDOWN_STALL_NS and returns, the device lost, and every
++ *   commit record that is left has let go of the native queue it held. A
++ *   report that arrives after that finds the queue detached, leaves it and the
++ *   device alone, leaves a replay's buffer with the queue's pool and frees
++ *   its record once;
+  * - both replay cases again with a triangle fan in the recording, which the
+  *   driver unrolls through the device's geometry heap: the recording pins the
+  *   heap, so the replay's reset releases the pin under the device's heap lock
+@@ -166,8 +168,25 @@
+    }
+ }
+ 
+-/* A first submission's report arrives after vkDestroyDevice. The queue does
+- * not count first submissions, so destroy does not wait for it. */
++struct destroyer {
++   struct kk_test_device *t;
++   int done;
++};
++
++static void *
++destroy_device_thread(void *data)
++{
++   struct destroyer *destroyer = data;
++   kk_test_destroy_device(destroyer->t);
++   p_atomic_set(&destroyer->done, 1);
++   return NULL;
++}
++
++/* A first submission's report is held past vkDestroyDevice. Destroy waits for
++ * the queue to answer for it, as long as the queue answers at all, and gives
++ * up on it at the stall bound with the device lost; the record it leaves lets
++ * go of the native queue, and the report that arrives afterwards finds
++ * everything it touches alive and frees the record once. */
+ static void
+ run_first_submission_held_past_destroy(void)
+ {
+@@ -189,18 +208,41 @@
+       kk_fixture_wait_fence(&f, fence);
+       kk_fixture_check_filled(&f, 0x2468ace0u);
+       CHECK(kk_in_flight(f.dev) == 0);
++      /* The queue holds one commit it has not answered for, and the record
++       * holds a native queue. */
++      uint32_t records, refs;
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(records == 1 && refs == 1);
+ 
+       kk_fixture_destroy(&f);
++      struct destroyer destroyer = {.t = &f.t};
++      pthread_t thread;
++      const uint64_t start = kk_monotonic_ns();
++      CHECK(pthread_create(&thread, NULL, destroy_device_thread, &destroyer) ==
++            0);
++      usleep(150000);
++      CHECK(!p_atomic_read(&destroyer.done));
++      const uint64_t deadline = start + 45000000000ull;
++      while (!p_atomic_read(&destroyer.done) && kk_monotonic_ns() < deadline)
++         usleep(10000);
++      CHECK(p_atomic_read(&destroyer.done));
++      CHECK(pthread_join(thread, NULL) == 0);
++      const uint64_t elapsed = kk_monotonic_ns() - start;
++      /* At the stall bound, and well before the stopped-queue one. */
++      CHECK(elapsed >= KK_QUEUE_TEARDOWN_STALL_NS);
++      CHECK(elapsed < KK_STOPPED_QUEUE_TIMEOUT_NS);
+       kk_test_destroy(&f.t);
+ 
+       /* Teardown left the report's side of the queue alone, and the commit
+-       * still owns what it was given. */
++       * still owns what it was given, but for the native queue: the record is
++       * alive and no longer holds it. */
+       simple_mtx_lock(&feedback->mutex);
+       CHECK(feedback->device == NULL);
+       simple_mtx_unlock(&feedback->mutex);
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(records == 1 && refs == 0);
+       CHECK(live_objects(watch.primary) == 1);
+       CHECK(live_objects(watch.allocator) == 1);
+-      CHECK(live_objects(f.held.weak_native) == 1);
+       CHECK(kk_cache_count(cache) == 0);
+       CHECK(p_atomic_read(&cache->refcount) == 2);
+ 
+@@ -223,20 +265,6 @@
+    }
+ }
+ 
+-struct destroyer {
+-   struct kk_test_device *t;
+-   int done;
+-};
+-
+-static void *
+-destroy_device_thread(void *data)
+-{
+-   struct destroyer *destroyer = data;
+-   kk_test_destroy_device(destroyer->t);
+-   p_atomic_set(&destroyer->done, 1);
+-   return NULL;
+-}
+-
+ /* A fixture that can record a fan, and the fan. */
+ static void
+ create_fixture(struct kk_fixture *f, struct kk_fan_draw *fan, bool draw)
+@@ -367,9 +395,9 @@
+ }
+ 
+ /* A replay's report is held past vkDestroyDevice, which waits for it only as
+- * long as the queue answers: the 30 s stopped-queue bound ends the wait, the
+- * device is lost and destroy returns with the replay in flight. The report
+- * arrives afterwards. */
++ * long as the queue answers: the queue answering for nothing for the stall
++ * bound ends the wait, the device is lost and destroy returns with the replay
++ * in flight. The report arrives afterwards. */
+ static void
+ run_replay_destroy_stalls(bool draw)
+ {
+@@ -424,18 +452,22 @@
+       CHECK(p_atomic_read(&destroyer.done));
+       CHECK(pthread_join(thread, NULL) == 0);
+       const uint64_t elapsed = kk_monotonic_ns() - start;
+-      CHECK(elapsed >= KK_STOPPED_QUEUE_TIMEOUT_NS);
++      CHECK(elapsed >= KK_QUEUE_TEARDOWN_STALL_NS);
++      CHECK(elapsed < KK_STOPPED_QUEUE_TIMEOUT_NS);
+       kk_test_destroy(&f.t);
+ 
+       /* The queue is detached and the report is still to come: the commit
+-       * owns what it was given, and the device is gone. */
++       * owns what it was given but for the native queue, and the device is
++       * gone. */
+       simple_mtx_lock(&feedback->mutex);
+       CHECK(feedback->device == NULL);
+       simple_mtx_unlock(&feedback->mutex);
+       simple_mtx_lock(&feedback->gate);
+       CHECK(feedback->queue_detached);
+       simple_mtx_unlock(&feedback->gate);
+-      CHECK(live_objects(f.held.weak_native) == 1);
++      uint32_t records, refs;
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(records >= 1 && refs == 0);
+       CHECK(p_atomic_read(&cache->refcount) == 2);
+ 
+       kk_held_queue_release(&f.held);
+diff --git a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+index da21e79f6334836f25515898a9b2b069b80d5509..e199229c2b569f9989cdf9794375536496618c45 100644
+--- a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
++++ b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+@@ -42,6 +42,9 @@
+  *   reports once, counts for nothing in flight, and a probe the queue fails
+  *   retires the queue at the next submission. At most one is made per second,
+  *   none while a commit is unreported or the submit thread is submitting.
++ *   A host that is ending waits for a probe in the middle of its commit, as
++ *   it does for a submission, and refuses the one that comes after
++ *   ("probe-exit", its own test).
+  *
+  * - A recording of layered passes commits one part for every Metal command
+  *   buffer that began a layered encoder, each behind a queue-level signal of,
+@@ -1923,7 +1926,19 @@ - (CFTimeInterval)GPUEndTime
+       KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
+       for (unsigned i = 0; i < 2; i++)
+          vkDestroySemaphore(device, timeline[i], NULL);
++
++      /* Two native queues were retired and a third is in use. Every commit
++       * record that is alive holds a native queue, and when the queue is
++       * finished none does: what a retired queue's records still pinned is
++       * given up with the live queue's. */
++      uint32_t records, refs;
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(refs == records);
++      struct kk_queue_feedback *kept = kk_queue_feedback_ref(feedback);
+       kk_fixture_finish(&f);
++      kk_queue_holds_counts(&kept->holds, &records, &refs);
++      CHECK(refs == 0);
++      kk_queue_feedback_unref(kept);
+    }
+ }
+ 
+@@ -2137,11 +2152,318 @@ - (CFTimeInterval)GPUEndTime
+    }
+ }
+ 
++/* The device is destroyed while the queue holds a commit it never answers
++ * for, the GPU long done with it and its report held back, as the report of a
++ * queue that has stopped is. Destroy waits for the queue to answer, as long as
++ * it answers at all, and gives up on the commit once it has answered for
++ * nothing for KK_QUEUE_TEARDOWN_STALL_NS: the record is alive, as a report
++ * that comes later needs it to be, and it no longer holds a native queue. The
++ * late report frees it once. With `after_retirement` the queue has been
++ * retired before the commit: a failure was reported and the next submission
++ * replaced the queue, so the records of two native queues are the queue's to
++ * answer for. */
++static void
++case_teardown_gives_up(bool after_retirement, uint64_t deadline_ms)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      struct kk_queue_feedback *feedback =
++         kk_queue_feedback_ref(f.dev->queue.feedback);
++      uint64_t last, reported;
++
++      VkCommandBuffer command[2] = {f.command, VK_NULL_HANDLE};
++      VkCommandBufferAllocateInfo command_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = f.pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 1,
++      };
++      CHECK(vkAllocateCommandBuffers(device, &command_info, &command[1]) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 2; i++) {
++         VkCommandBufferBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++         };
++         CHECK(vkBeginCommandBuffer(command[i], &begin) == VK_SUCCESS);
++         f.fill(command[i], f.buffer, 0, 4096, 0x6000u + i);
++         CHECK(vkEndCommandBuffer(command[i]) == VK_SUCCESS);
++      }
++
++      atomic_store(&deferred_count, 0);
++      atomic_store(&deferring, true);
++      unsigned submitted = 0;
++#define SUBMIT_ONE(cmd)                                                        \
++   do {                                                                        \
++      VkSubmitInfo submit = {                                                  \
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,                               \
++         .commandBufferCount = 1,                                              \
++         .pCommandBuffers = &(cmd),                                            \
++      };                                                                       \
++      CHECK(vkQueueSubmit(f.t.queue, 1, &submit, VK_NULL_HANDLE) ==            \
++            VK_SUCCESS);                                                       \
++      ++submitted;                                                             \
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported),                   \
++                     last == submitted));                                      \
++      wait_gpu_idle(&f);                                                       \
++   } while (0)
++
++      if (after_retirement) {
++         /* A commit that fails and is reported, and a second one on the
++          * queue that replaces the first. */
++         SUBMIT_ONE(command[0]);
++         deliver_report(0, true);
++         kk_serials(feedback, &last, &reported);
++         CHECK(last == 1 && reported == 1);
++         CHECK(p_atomic_read(&feedback->failures) == 1);
++         mtl_command_queue *first_queue = f.dev->queue.mtl_handle;
++         SUBMIT_ONE(command[1]);
++         CHECK(f.dev->queue.mtl_handle != first_queue);
++      } else {
++         SUBMIT_ONE(command[0]);
++      }
++#undef SUBMIT_ONE
++      const unsigned held_report = submitted - 1u;
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == submitted && reported == submitted - 1u);
++
++      /* Every record that is alive holds a native queue, and the one that is
++       * left has had no answer. */
++      uint32_t records, refs;
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(records >= 1 && refs == records);
++
++      kk_fixture_destroy(&f);
++      if (deadline_ms)
++         kk_set_teardown_deadline(deadline_ms);
++      const uint64_t start = now_ns();
++      kk_test_destroy_device(&f.t);
++      const uint64_t elapsed = now_ns() - start;
++      kk_set_teardown_deadline(0);
++      if (deadline_ms) {
++         /* An armed deadline ends the wait far before the stall bound would,
++          * and at it. */
++         CHECK(elapsed >= deadline_ms * 1000000ull);
++         CHECK(elapsed < KK_QUEUE_TEARDOWN_STALL_NS / 2);
++      } else {
++         CHECK(elapsed >= KK_QUEUE_TEARDOWN_STALL_NS);
++         CHECK(elapsed < KK_STOPPED_QUEUE_TIMEOUT_NS);
++      }
++
++      /* Given up on: alive, unanswered, and holding no native queue. */
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == submitted && reported == submitted - 1u);
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(records == 1 && refs == 0);
++
++      /* The report that comes late finds the record whole and ends it. */
++      deliver_report(held_report, false);
++      kk_queue_holds_counts(&feedback->holds, &records, &refs);
++      CHECK(records == 0 && refs == 0);
++      atomic_store(&deferring, false);
++      kk_queue_feedback_unref(feedback);
++
++      kk_held_queue_finish(&f.held);
++      kk_test_destroy(&f.t);
++      wait_released(f.held.weak_native, "native queue");
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&f.held);
++   }
++}
++
++/* A host that is ending stops the queue: the commit the queue took and has
++ * not answered for is what the stop waits for, a stop with no answer costs the
++ * bound and says what was left, and a submission after it fails as work for a
++ * device that is gone, taking no serial. The report that comes later lets a
++ * second stop through at once. This closes the queue for good, so it is a
++ * process of its own. */
++static void
++case_exit_stop(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      struct kk_queue_feedback *feedback =
++         kk_queue_feedback_ref(f.dev->queue.feedback);
++      uint64_t last, reported;
++
++      VkCommandBuffer command[2] = {f.command, VK_NULL_HANDLE};
++      VkCommandBufferAllocateInfo command_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = f.pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 1,
++      };
++      CHECK(vkAllocateCommandBuffers(device, &command_info, &command[1]) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 2; i++) {
++         VkCommandBufferBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++         };
++         CHECK(vkBeginCommandBuffer(command[i], &begin) == VK_SUCCESS);
++         f.fill(command[i], f.buffer, 0, 4096, 0x7000u + i);
++         CHECK(vkEndCommandBuffer(command[i]) == VK_SUCCESS);
++      }
++
++      atomic_store(&deferred_count, 0);
++      atomic_store(&deferring, true);
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &command[0],
++      };
++      CHECK(vkQueueSubmit(f.t.queue, 1, &submit, VK_NULL_HANDLE) ==
++            VK_SUCCESS);
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported), last == 1));
++      wait_gpu_idle(&f);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++
++      /* The stop waits for the commit nobody has answered for, for the bound
++       * it was given and no longer, and reports it. */
++      const uint64_t start = now_ns();
++      CHECK(kk_stop_for_exit(300) == 1u);
++      const uint64_t waited = now_ns() - start;
++      CHECK(waited >= 290ull * 1000000ull);
++      CHECK(waited < 3ull * 1000000000ull);
++
++      /* A submission now is refused and takes no serial. */
++      submit.pCommandBuffers = &command[1];
++      CHECK(vkQueueSubmit(f.t.queue, 1, &submit, VK_NULL_HANDLE) ==
++            VK_ERROR_DEVICE_LOST);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++
++      /* The report arrives: nothing is left to wait for. */
++      deliver_report(0, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++      const uint64_t again = now_ns();
++      CHECK(kk_stop_for_exit(5000) == 0u);
++      CHECK(now_ns() - again < 1ull * 1000000000ull);
++
++      /* An idle queue is probed with an empty commit, and the closed gate
++       * lets none through. */
++      CHECK(!kk_queue_probe(&f.dev->queue));
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++
++      atomic_store(&deferring, false);
++      kk_queue_feedback_unref(feedback);
++      kk_fixture_destroy(&f);
++      kk_test_destroy_device(&f.t);
++      kk_held_queue_finish(&f.held);
++      kk_test_destroy(&f.t);
++      wait_released(f.held.weak_native, "native queue");
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&f.held);
++   }
++}
++
++struct probe_run {
++   struct kk_queue *queue;
++   atomic_bool started;
++   bool probed;
++};
++
++static void *
++probe_in_a_thread(void *arg)
++{
++   struct probe_run *run = arg;
++   atomic_store(&run->started, true);
++   run->probed = kk_queue_probe(run->queue);
++   return NULL;
++}
++
++/* The probe commits like a submission does, so a host that is ending waits for
++ * the probe it finds in the middle of its commit, and refuses the one that
++ * comes after. The probe is held where it has taken the queue and has not
++ * committed (on the lock of the command allocator cache, which the test holds,
++ * and which the stop does not use), and the stop is asked for while it is
++ * there. This closes the queue for good, so it is a
++ * process of its own. */
++static void
++case_probe_in_exit(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      struct kk_queue_feedback *feedback =
++         kk_queue_feedback_ref(f.dev->queue.feedback);
++      uint64_t last, reported;
++
++      atomic_store(&deferred_count, 0);
++      atomic_store(&deferring, true);
++
++      /* A probe that finds the submit thread submitting is refused, and is no
++       * submission the stop would wait for. */
++      mtx_lock(&f.dev->queue.submit_mutex);
++      CHECK(!kk_queue_probe(&f.dev->queue));
++      mtx_unlock(&f.dev->queue.submit_mutex);
++
++      struct probe_run run = {.queue = &f.dev->queue};
++      pthread_t thread;
++      struct kk_command_allocator_cache *cache = f.dev->allocator_cache;
++      simple_mtx_lock(&cache->mutex);
++      CHECK(pthread_create(&thread, NULL, probe_in_a_thread, &run) == 0);
++      KK_WAIT_UNTIL(atomic_load(&run.started));
++      /* Long enough for the thread to be on the lock: it has passed the gate
++       * and holds the queue, and has the commit still to make. */
++      usleep(300000);
++
++      const uint64_t start = now_ns();
++      CHECK(kk_stop_for_exit(400) == 1u);
++      const uint64_t waited = now_ns() - start;
++      CHECK(waited >= 350ull * 1000000ull);
++      CHECK(waited < 3ull * 1000000000ull);
++
++      /* The probe goes on and commits: the stop reported it, it did not
++       * refuse it. */
++      simple_mtx_unlock(&cache->mutex);
++      pthread_join(thread, NULL);
++      CHECK(run.probed);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++
++      /* Its report answers for it, and the stop has nothing left to wait for;
++       * a probe that comes after the stop is refused. */
++      wait_gpu_idle(&f);
++      deliver_report(0, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++      const uint64_t again = now_ns();
++      CHECK(kk_stop_for_exit(5000) == 0u);
++      CHECK(now_ns() - again < 1ull * 1000000000ull);
++      /* The queue is quiet and the second since the last probe has passed, so
++       * it is due: only the closed gate refuses it. */
++      usleep(1100000);
++      CHECK(!kk_queue_probe(&f.dev->queue));
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++
++      atomic_store(&deferring, false);
++      kk_queue_feedback_unref(feedback);
++      kk_fixture_destroy(&f);
++      kk_test_destroy_device(&f.t);
++      kk_held_queue_finish(&f.held);
++      kk_test_destroy(&f.t);
++      wait_released(f.held.weak_native, "native queue");
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&f.held);
++   }
++}
++
+ int
+ main(int argc, char **argv)
+ {
+-   /* The two cases that wait out the stopped-queue bound are tests of their
+-    * own. */
++   /* The cases that wait out a bound are tests of their own. */
+    if (argc == 2 && strcmp(argv[1], "stopped") == 0) {
+       alarm(80);
+       case_stopped_queue();
+@@ -2156,6 +2478,36 @@ - (CFTimeInterval)GPUEndTime
+       printf("a queue answered for its last commit and kept the device\n");
+       return 0;
+    }
++   if (argc == 2 && strcmp(argv[1], "teardown") == 0) {
++      alarm(100);
++      case_teardown_gives_up(false, 0);
++      case_teardown_gives_up(true, 0);
++      alarm(0);
++      printf("teardown gave up on an unanswered commit\n");
++      return 0;
++   }
++   if (argc == 2 && strcmp(argv[1], "deadline") == 0) {
++      alarm(60);
++      case_teardown_gives_up(false, 400);
++      case_teardown_gives_up(true, 400);
++      alarm(0);
++      printf("teardown gave up at the deadline\n");
++      return 0;
++   }
++   if (argc == 2 && strcmp(argv[1], "exit") == 0) {
++      alarm(60);
++      case_exit_stop();
++      alarm(0);
++      printf("an ending host stopped the queue\n");
++      return 0;
++   }
++   if (argc == 2 && strcmp(argv[1], "probe-exit") == 0) {
++      alarm(60);
++      case_probe_in_exit();
++      alarm(0);
++      printf("an ending host waited for the probe it found committing\n");
++      return 0;
++   }
+    if (argc == 2 && strcmp(argv[1], "busy") == 0) {
+       alarm(80);
+       case_busy_queue();
+diff --git a/src/kosmickrisp/vulkan/tests/test_exit_quiesce.c b/src/kosmickrisp/vulkan/tests/test_exit_quiesce.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..940659b6b2db4ba69b5efcf74047fb66a6331def
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_exit_quiesce.c
+@@ -0,0 +1,328 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* What a host that is ending asks of the driver, without a device: the queues
++ * are numbers with a count of what they have not answered for, and nothing
++ * here calls Metal. The intake gate has no way back, so each case runs in a
++ * process of its own.
++ *
++ * - Once kk_stop_for_exit() has run, a submission is refused, and the
++ *   refusal leaves nothing counted behind it.
++ * - A submission that began before the stop is waited for, and one that
++ *   comes while it waits is refused.
++ * - Every registered queue is waited for until it has answered for all it
++ *   took; one that never answers costs the bound and no more, and the stop
++ *   says how many were left. A queue that left the registry is not asked.
++ * - A stop with no time still closes the gate.
++ * - The teardown deadline is off until armed, passes once, and is off again
++ *   when disarmed; arming it closes nothing. */
++
++#include "kosmickrisp/vulkan/kk_device_memory_pool.h"
++#include "kosmickrisp/vulkan/kk_exit_quiesce.h"
++
++#include "util/os_time.h"
++
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define CHECK(x)                                                               \
++   do {                                                                        \
++      if (!(x)) {                                                              \
++         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x);               \
++         _exit(1);                                                             \
++      }                                                                        \
++   } while (0)
++
++#define MS 1000000ull
++
++struct fake_queue {
++   struct kk_exit_member member;
++   atomic_uint_fast64_t unanswered;
++};
++
++static uint64_t
++fake_unanswered(void *user)
++{
++   return atomic_load(&((struct fake_queue *)user)->unanswered);
++}
++
++static void
++fake_add(struct fake_queue *queue, uint64_t unanswered)
++{
++   atomic_store(&queue->unanswered, unanswered);
++   kk_exit_member_add(&queue->member, fake_unanswered, queue);
++}
++
++static void
++sleep_ms(unsigned ms)
++{
++   os_time_sleep((int64_t)ms * 1000);
++}
++
++static void
++check_gate_refuses_after_the_stop(void)
++{
++   CHECK(!kk_exit_intake_closed());
++   CHECK(kk_exit_submit_begin());
++   kk_exit_submit_end();
++
++   CHECK(kk_stop_for_exit(100) == 0u);
++   CHECK(kk_exit_intake_closed());
++   for (unsigned i = 0; i < 4; i++)
++      CHECK(!kk_exit_submit_begin());
++   /* The refusals left nothing counted: a stop that comes later is not held
++    * by them. */
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(5000) == 0u);
++   CHECK(os_time_get_nano() - before < 1000 * MS);
++}
++
++static void
++check_stop_with_no_time_still_closes(void)
++{
++   struct fake_queue queue;
++   fake_add(&queue, 3u);
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(0) == 3u);
++   CHECK(os_time_get_nano() - before < 500 * MS);
++   CHECK(!kk_exit_submit_begin());
++   kk_exit_member_remove(&queue.member);
++}
++
++struct late_answer {
++   struct fake_queue *queue;
++   unsigned after_ms;
++};
++
++static void *
++answer_later(void *arg)
++{
++   struct late_answer *answer = arg;
++   sleep_ms(answer->after_ms);
++   atomic_store(&answer->queue->unanswered, 0u);
++   return NULL;
++}
++
++static void
++check_stop_waits_for_every_queue(void)
++{
++   struct fake_queue a, b;
++   fake_add(&a, 2u);
++   fake_add(&b, 5u);
++   struct late_answer first = {&a, 40}, second = {&b, 90};
++   pthread_t t1, t2;
++   CHECK(pthread_create(&t1, NULL, answer_later, &first) == 0);
++   CHECK(pthread_create(&t2, NULL, answer_later, &second) == 0);
++
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(5000) == 0u);
++   const uint64_t waited = os_time_get_nano() - before;
++   /* The slower queue is waited for, and not much past it. */
++   CHECK(waited >= 80 * MS);
++   CHECK(waited < 2000 * MS);
++   pthread_join(t1, NULL);
++   pthread_join(t2, NULL);
++   kk_exit_member_remove(&a.member);
++   kk_exit_member_remove(&b.member);
++}
++
++static void
++check_a_queue_that_never_answers_costs_the_bound(void)
++{
++   struct fake_queue quiet, silent;
++   fake_add(&quiet, 0u);
++   fake_add(&silent, 4u);
++
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(150) == 4u);
++   const uint64_t waited = os_time_get_nano() - before;
++   CHECK(waited >= 140 * MS);
++   CHECK(waited < 2000 * MS);
++   kk_exit_member_remove(&quiet.member);
++   kk_exit_member_remove(&silent.member);
++}
++
++static void
++check_a_removed_queue_is_not_asked(void)
++{
++   struct fake_queue gone, kept;
++   fake_add(&gone, 7u);
++   fake_add(&kept, 0u);
++   kk_exit_member_remove(&gone.member);
++   /* If it were asked, the stop would wait for the 7. */
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(5000) == 0u);
++   CHECK(os_time_get_nano() - before < 1000 * MS);
++   kk_exit_member_remove(&kept.member);
++}
++
++struct in_flight {
++   unsigned hold_ms;
++   atomic_bool began;
++};
++
++static void *
++submit_for_a_while(void *arg)
++{
++   struct in_flight *flight = arg;
++   if (kk_exit_submit_begin()) {
++      atomic_store(&flight->began, true);
++      sleep_ms(flight->hold_ms);
++      kk_exit_submit_end();
++   }
++   return NULL;
++}
++
++static void
++check_stop_waits_for_a_submission_in_flight(void)
++{
++   struct in_flight flight = {.hold_ms = 120};
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, submit_for_a_while, &flight) == 0);
++   while (!atomic_load(&flight.began))
++      sleep_ms(1);
++
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(5000) == 0u);
++   const uint64_t waited = os_time_get_nano() - before;
++   CHECK(waited >= 80 * MS);
++   CHECK(waited < 3000 * MS);
++   /* And one that comes after is refused. */
++   CHECK(!kk_exit_submit_begin());
++   pthread_join(thread, NULL);
++}
++
++static void
++check_a_submission_in_flight_that_does_not_end_costs_the_bound(void)
++{
++   struct in_flight flight = {.hold_ms = 600};
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, submit_for_a_while, &flight) == 0);
++   while (!atomic_load(&flight.began))
++      sleep_ms(1);
++
++   const uint64_t before = os_time_get_nano();
++   CHECK(kk_stop_for_exit(100) == 1u);
++   CHECK(os_time_get_nano() - before < 500 * MS);
++   pthread_join(thread, NULL);
++}
++
++static void
++check_deadline_arms_passes_and_disarms(void)
++{
++   CHECK(!kk_exit_teardown_deadline_passed());
++
++   kk_set_teardown_deadline(60);
++   CHECK(!kk_exit_teardown_deadline_passed());
++   sleep_ms(90);
++   CHECK(kk_exit_teardown_deadline_passed());
++   kk_set_teardown_deadline(0);
++   CHECK(!kk_exit_teardown_deadline_passed());
++
++   /* Armed far ahead, then disarmed before it comes. */
++   kk_set_teardown_deadline(3600u * 1000u);
++   CHECK(!kk_exit_teardown_deadline_passed());
++   kk_set_teardown_deadline(0);
++   sleep_ms(5);
++   CHECK(!kk_exit_teardown_deadline_passed());
++
++   /* It is a deadline and nothing more: the gate stays open. */
++   kk_set_teardown_deadline(1);
++   sleep_ms(10);
++   CHECK(kk_exit_submit_begin());
++   kk_exit_submit_end();
++   CHECK(!kk_exit_intake_closed());
++   kk_set_teardown_deadline(0);
++}
++
++static void
++check_stop_does_not_arm_the_deadline(void)
++{
++   CHECK(kk_stop_for_exit(10) == 0u);
++   sleep_ms(20);
++   CHECK(!kk_exit_teardown_deadline_passed());
++}
++
++struct churn {
++   atomic_bool stop;
++};
++
++static void *
++churn_members(void *arg)
++{
++   struct churn *churn = arg;
++   while (!atomic_load(&churn->stop)) {
++      struct fake_queue queue;
++      fake_add(&queue, 0u);
++      kk_exit_member_remove(&queue.member);
++   }
++   return NULL;
++}
++
++/* Queues that come and go while a stop walks the registry are never read
++ * after they leave: the walk runs under the registry's lock, and a member
++ * is gone from it before its memory is. */
++static void
++check_members_leave_while_a_stop_walks(void)
++{
++   struct churn churn = {0};
++   pthread_t threads[3];
++   for (unsigned i = 0; i < 3; i++)
++      CHECK(pthread_create(&threads[i], NULL, churn_members, &churn) == 0);
++   for (unsigned i = 0; i < 200; i++)
++      CHECK(kk_stop_for_exit(10) == 0u);
++   atomic_store(&churn.stop, true);
++   for (unsigned i = 0; i < 3; i++)
++      pthread_join(threads[i], NULL);
++}
++
++static const struct {
++   const char *name;
++   void (*run)(void);
++} cases[] = {
++   {"gate_refuses_after_the_stop", check_gate_refuses_after_the_stop},
++   {"stop_with_no_time_still_closes", check_stop_with_no_time_still_closes},
++   {"stop_waits_for_every_queue", check_stop_waits_for_every_queue},
++   {"a_queue_that_never_answers_costs_the_bound",
++    check_a_queue_that_never_answers_costs_the_bound},
++   {"a_removed_queue_is_not_asked", check_a_removed_queue_is_not_asked},
++   {"stop_waits_for_a_submission_in_flight",
++    check_stop_waits_for_a_submission_in_flight},
++   {"a_submission_in_flight_that_does_not_end_costs_the_bound",
++    check_a_submission_in_flight_that_does_not_end_costs_the_bound},
++   {"deadline_arms_passes_and_disarms", check_deadline_arms_passes_and_disarms},
++   {"stop_does_not_arm_the_deadline", check_stop_does_not_arm_the_deadline},
++   {"members_leave_while_a_stop_walks",
++    check_members_leave_while_a_stop_walks},
++};
++
++int
++main(void)
++{
++   int failed = 0;
++   for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++      fflush(NULL);
++      const pid_t child = fork();
++      if (child < 0) {
++         perror("fork");
++         return 1;
++      }
++      if (child == 0) {
++         cases[i].run();
++         _exit(0);
++      }
++      int status = 0;
++      waitpid(child, &status, 0);
++      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++         fprintf(stderr, "FAILED: %s\n", cases[i].name);
++         failed = 1;
++      }
++   }
++   return failed;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_queue_drain.m b/src/kosmickrisp/vulkan/tests/test_queue_drain.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..d614fa2817314d78674e39bc0eecaf88917f5873
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_queue_drain.m
+@@ -0,0 +1,358 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* The wait at the finish of a queue, and the sweep that follows it, on a queue
++ * with no device: the commits it was given are numbers on its feedback, the
++ * native queues are objects that count their deallocation, and nothing here
++ * calls Metal.
++ *
++ * - A queue that has answered for everything is not waited for.
++ * - Answers that arrive while it waits end the wait as the last one comes, a
++ *   replay's included, and a queue that answers slower than the stall bound
++ *   but never for longer is waited for until it is done.
++ * - A queue that answers for nothing is given up on at the stall bound, with
++ *   the submissions it held in the result, and sooner at a teardown deadline
++ *   the host armed, whatever the queue is doing.
++ * - The sweep releases the native queue of every record once, on a queue that
++ *   was retired as on the one in use; the line it logs is one, and only when
++ *   something was unanswered; a report that comes afterwards releases nothing
++ *   a second time. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_device_memory_pool.h"
++#include "kk_queue.h"
++#include "kosmickrisp/bridge/mtl_bridge.h"
++#include "util/os_time.h"
++
++#import <Foundation/Foundation.h>
++
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define CHECK(x)                                                               \
++   do {                                                                        \
++      if (!(x)) {                                                              \
++         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x);               \
++         abort();                                                              \
++      }                                                                        \
++   } while (0)
++
++static atomic_uint native_deallocs;
++
++@interface FakeNative : NSObject
++@end
++
++@implementation FakeNative
++- (void)dealloc
++{
++   atomic_fetch_add(&native_deallocs, 1u);
++   [super dealloc];
++}
++@end
++
++static struct kk_queue queue;
++
++static void
++queue_create(void)
++{
++   memset(&queue, 0, sizeof(queue));
++   CHECK(mtx_init(&queue.mutex, mtx_plain) == thrd_success);
++   CHECK(u_cnd_monotonic_init(&queue.cond) == thrd_success);
++   queue.feedback = kk_queue_feedback_new(NULL);
++   CHECK(queue.feedback != NULL);
++}
++
++static void
++queue_destroy(void)
++{
++   u_cnd_monotonic_destroy(&queue.cond);
++   mtx_destroy(&queue.mutex);
++   kk_queue_feedback_unref(queue.feedback);
++   queue.feedback = NULL;
++}
++
++/* The queue takes and answers for commits, as Metal's reports do. */
++static void
++take(uint64_t count)
++{
++   simple_mtx_lock(&queue.feedback->signal_mutex);
++   queue.feedback->last_serial += count;
++   simple_mtx_unlock(&queue.feedback->signal_mutex);
++}
++
++static void
++answer(uint64_t count)
++{
++   simple_mtx_lock(&queue.feedback->signal_mutex);
++   queue.feedback->reported += count;
++   simple_mtx_unlock(&queue.feedback->signal_mutex);
++}
++
++struct answering {
++   unsigned answers;
++   uint64_t interval_ns;
++   /* The answer that is a replay's: it returns the replay's buffer and wakes
++    * the wait. */
++   bool replay;
++};
++
++static void *
++answering_main(void *data)
++{
++   struct answering *work = data;
++   for (unsigned i = 0; i < work->answers; i++) {
++      usleep(work->interval_ns / 1000u);
++      answer(1);
++      if (work->replay) {
++         mtx_lock(&queue.mutex);
++         --queue.commits_in_flight;
++         u_cnd_monotonic_broadcast(&queue.cond);
++         mtx_unlock(&queue.mutex);
++      }
++   }
++   return NULL;
++}
++
++static uint64_t
++now_ns(void)
++{
++   return os_time_get_nano();
++}
++
++static void
++case_answered(void)
++{
++   queue_create();
++   take(3);
++   answer(3);
++   const uint64_t start = now_ns();
++   const struct kk_queue_drain drain = kk_queue_drain_commits(&queue);
++   CHECK(now_ns() - start < 200ull * 1000000ull);
++   CHECK(drain.unanswered == 0 && drain.replays == 0);
++   queue_destroy();
++}
++
++static void
++case_answers_arrive(void)
++{
++   queue_create();
++   take(3);
++   struct answering work = {.answers = 3, .interval_ns = 100ull * 1000000ull};
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, answering_main, &work) == 0);
++   const uint64_t start = now_ns();
++   const struct kk_queue_drain drain = kk_queue_drain_commits(&queue);
++   const uint64_t elapsed = now_ns() - start;
++   CHECK(pthread_join(thread, NULL) == 0);
++   CHECK(drain.unanswered == 0 && drain.replays == 0);
++   CHECK(elapsed >= 280ull * 1000000ull && elapsed < 2ull * 1000000000ull);
++   queue_destroy();
++}
++
++/* A replay in flight is waited for, and its report wakes the wait. */
++static void
++case_replay(void)
++{
++   queue_create();
++   take(1);
++   queue.commits_in_flight = 1;
++   struct answering work = {
++      .answers = 1, .interval_ns = 300ull * 1000000ull, .replay = true};
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, answering_main, &work) == 0);
++   const uint64_t start = now_ns();
++   const struct kk_queue_drain drain = kk_queue_drain_commits(&queue);
++   const uint64_t elapsed = now_ns() - start;
++   CHECK(pthread_join(thread, NULL) == 0);
++   CHECK(drain.unanswered == 0 && drain.replays == 0);
++   CHECK(elapsed >= 280ull * 1000000ull && elapsed < 2ull * 1000000000ull);
++   queue_destroy();
++}
++
++/* Slower than the stall bound for the queue as a whole, never silent for as
++ * long: three answers, two thirds of the bound apart, for three commits. */
++static void
++case_busy(void)
++{
++   queue_create();
++   take(3);
++   struct answering work = {
++      .answers = 3, .interval_ns = KK_QUEUE_TEARDOWN_STALL_NS * 2 / 3};
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, answering_main, &work) == 0);
++   const uint64_t start = now_ns();
++   const struct kk_queue_drain drain = kk_queue_drain_commits(&queue);
++   const uint64_t elapsed = now_ns() - start;
++   CHECK(pthread_join(thread, NULL) == 0);
++   CHECK(drain.unanswered == 0 && drain.replays == 0);
++   CHECK(elapsed > KK_QUEUE_TEARDOWN_STALL_NS);
++   queue_destroy();
++}
++
++/* Nothing answers: the wait ends at the stall bound, with what it held. */
++static void
++case_nothing_answers(void)
++{
++   queue_create();
++   take(2);
++   const uint64_t start = now_ns();
++   const struct kk_queue_drain drain = kk_queue_drain_commits(&queue);
++   const uint64_t elapsed = now_ns() - start;
++   CHECK(drain.unanswered == 2 && drain.replays == 0);
++   CHECK(elapsed >= KK_QUEUE_TEARDOWN_STALL_NS);
++   CHECK(elapsed < KK_QUEUE_TEARDOWN_STALL_NS + 1ull * 1000000000ull);
++   CHECK(drain.waited_ns >= KK_QUEUE_TEARDOWN_STALL_NS);
++   queue_destroy();
++}
++
++/* A host that armed a teardown deadline does not wait past it for a queue that
++ * answers for nothing, nor for one that answers slowly; a deadline that has
++ * passed ends the wait at once, and disarming it gives the stall bound back. */
++static void
++case_deadline(void)
++{
++   queue_create();
++   take(2);
++   kk_set_teardown_deadline(250);
++   uint64_t start = now_ns();
++   struct kk_queue_drain drain = kk_queue_drain_commits(&queue);
++   uint64_t elapsed = now_ns() - start;
++   CHECK(drain.unanswered == 2 && drain.replays == 0);
++   CHECK(elapsed >= 240ull * 1000000ull);
++   CHECK(elapsed < KK_QUEUE_TEARDOWN_STALL_NS / 2);
++
++   /* Already passed: the wait looks once. */
++   start = now_ns();
++   drain = kk_queue_drain_commits(&queue);
++   elapsed = now_ns() - start;
++   CHECK(drain.unanswered == 2);
++   CHECK(elapsed < 100ull * 1000000ull);
++
++   /* A queue that is answering is cut off by the deadline too. */
++   kk_set_teardown_deadline(0);
++   queue.feedback->reported = queue.feedback->last_serial;
++   take(3);
++   struct answering work = {.answers = 3, .interval_ns = 1000ull * 1000000ull};
++   kk_set_teardown_deadline(300);
++   pthread_t thread;
++   CHECK(pthread_create(&thread, NULL, answering_main, &work) == 0);
++   start = now_ns();
++   drain = kk_queue_drain_commits(&queue);
++   elapsed = now_ns() - start;
++   CHECK(drain.unanswered >= 1 && elapsed < 900ull * 1000000ull);
++   CHECK(pthread_join(thread, NULL) == 0);
++   kk_set_teardown_deadline(0);
++
++   /* Disarmed, the queue's own bound applies again: all answered, no wait. */
++   answer(queue.feedback->last_serial - queue.feedback->reported);
++   start = now_ns();
++   drain = kk_queue_drain_commits(&queue);
++   CHECK(drain.unanswered == 0 && now_ns() - start < 200ull * 1000000ull);
++   queue_destroy();
++}
++
++/* What stderr got while `body` ran. */
++static NSString *
++capture_stderr(void (^body)(void))
++{
++   int fds[2];
++   CHECK(pipe(fds) == 0);
++   fflush(stderr);
++   const int saved = dup(STDERR_FILENO);
++   CHECK(saved >= 0);
++   CHECK(dup2(fds[1], STDERR_FILENO) >= 0);
++   body();
++   fflush(stderr);
++   CHECK(dup2(saved, STDERR_FILENO) >= 0);
++   close(saved);
++   close(fds[1]);
++   char text[1024];
++   const ssize_t length = read(fds[0], text, sizeof(text) - 1);
++   close(fds[0]);
++   CHECK(length >= 0);
++   text[length] = '\0';
++   return [NSString stringWithUTF8String:text];
++}
++
++/* Three records on two native queues, one of them retired, are swept: each
++ * queue is released as often as it was taken, one line says what was left,
++ * and the reports that come later release nothing. */
++static void
++case_sweep(bool unanswered)
++{
++   queue_create();
++   struct kk_queue_holds *holds = &queue.feedback->holds;
++   struct kk_queue_hold hold[3];
++   atomic_store(&native_deallocs, 0u);
++
++   FakeNative *retired = [FakeNative new];
++   FakeNative *live = [FakeNative new];
++   void *queues[3] = {retired, retired, live};
++   for (unsigned i = 0; i < 3; i++)
++      kk_queue_hold_begin(holds, &hold[i], mtl_retain(queues[i]));
++   /* The queue's own references are the test's. */
++   [retired release];
++   [live release];
++   CHECK(atomic_load(&native_deallocs) == 0);
++
++   /* One record is answered for and ends before the sweep. */
++   void *own = kk_queue_hold_end(holds, &hold[1]);
++   CHECK(own == retired);
++   mtl_release(own);
++   CHECK(atomic_load(&native_deallocs) == 0);
++
++   const struct kk_queue_drain drain = {
++      .unanswered = unanswered ? 2 : 0,
++      .replays = 0,
++      .waited_ns = 5ull * 1000000000ull,
++   };
++   __block uint32_t released = 0;
++   NSString *line = capture_stderr(^{
++      released = kk_queue_give_up_holds(queue.feedback, &drain);
++   });
++   /* The two that were left. */
++   CHECK(released == 2);
++   CHECK(atomic_load(&native_deallocs) == 2);
++   uint32_t records, refs;
++   kk_queue_holds_counts(holds, &records, &refs);
++   CHECK(records == 2 && refs == 0);
++
++   if (unanswered) {
++      CHECK([line containsString:@"2 submission(s) unanswered"]);
++      CHECK([line containsString:@"2 of 2 commit record(s)"]);
++      CHECK([[line componentsSeparatedByString:@"\n"] count] == 2);
++   } else {
++      CHECK([line length] == 0);
++   }
++
++   /* The reports that come later find nothing to release. */
++   CHECK(kk_queue_hold_end(holds, &hold[0]) == NULL);
++   CHECK(kk_queue_hold_end(holds, &hold[2]) == NULL);
++   kk_queue_holds_counts(holds, &records, &refs);
++   CHECK(records == 0 && refs == 0);
++   CHECK(atomic_load(&native_deallocs) == 2);
++   queue_destroy();
++}
++
++int
++main(void)
++{
++   @autoreleasepool {
++      case_answered();
++      case_answers_arrive();
++      case_replay();
++      case_sweep(false);
++      case_sweep(true);
++      case_nothing_answers();
++      case_deadline();
++      case_busy();
++   }
++   printf("queue drain ok\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_queue_holds.c b/src/kosmickrisp/vulkan/tests/test_queue_holds.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8ddf0c21f34a6f003c2f97bc72bc96f10902d33
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_queue_holds.c
+@@ -0,0 +1,263 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* What a queue's commit records pin in Metal, and when teardown gives up on
++ * waiting for them. No device is made: the native queues are numbers, the
++ * clock is a parameter, and nothing here calls Metal.
++ *
++ * - Every reference a record carries is taken out once, by whoever gets there
++ *   first: the record's end, the completion, or the sweep teardown makes, and a
++ *   record whose reference was swept ends holding none.
++ * - The sweep takes every reference, of the native queue in use and of the
++ *   ones the queue retired, and counts what is alive.
++ * - The wait at the finish of a queue gives up once the queue has answered for
++ *   nothing for the stall bound, and not before; an answer restarts the clock;
++ *   a queue that answers for nothing and one that holds nothing differ; and a
++ *   queue that answers a little at a time is still given up on at the overall
++ *   bound. */
++
++#include "kosmickrisp/vulkan/kk_queue.h"
++#include "kosmickrisp/vulkan/kk_queue_holds.h"
++
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#define CHECK(x)                                                               \
++   do {                                                                        \
++      if (!(x)) {                                                              \
++         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x);               \
++         abort();                                                              \
++      }                                                                        \
++   } while (0)
++
++#define NATIVE_QUEUES 4u
++static char natives[NATIVE_QUEUES];
++
++static void
++expect_counts(struct kk_queue_holds *holds, uint32_t records, uint32_t refs)
++{
++   uint32_t found_records, found_refs;
++   kk_queue_holds_counts(holds, &found_records, &found_refs);
++   CHECK(found_records == records);
++   CHECK(found_refs == refs);
++}
++
++/* Each reference leaves its record once, whoever takes it. */
++static void
++check_references_leave_once(void)
++{
++   struct kk_queue_holds holds;
++   struct kk_queue_hold a, b, c;
++   kk_queue_holds_init(&holds);
++
++   kk_queue_hold_begin(&holds, &a, &natives[0]);
++   kk_queue_hold_begin(&holds, &b, &natives[0]);
++   kk_queue_hold_begin(&holds, &c, &natives[1]);
++   expect_counts(&holds, 3, 3);
++
++   /* The oldest record's reference is the first the sweep takes. */
++   CHECK(kk_queue_holds_take_any(&holds) == &natives[0]);
++   expect_counts(&holds, 3, 2);
++   /* Taken, so there is none when the record ends. */
++   CHECK(kk_queue_hold_end(&holds, &a) == NULL);
++   expect_counts(&holds, 2, 2);
++
++   /* A record that ends with its reference hands it back. */
++   CHECK(kk_queue_hold_end(&holds, &b) == &natives[0]);
++   expect_counts(&holds, 1, 1);
++
++   CHECK(kk_queue_holds_take_any(&holds) == &natives[1]);
++   CHECK(kk_queue_holds_take_any(&holds) == NULL);
++   expect_counts(&holds, 1, 0);
++   CHECK(kk_queue_hold_end(&holds, &c) == NULL);
++   expect_counts(&holds, 0, 0);
++
++   kk_queue_holds_fini(&holds);
++}
++
++/* Records on a retired native queue and on the one in use are all swept, and
++ * the references leave exactly as often as they were taken. */
++static void
++check_sweep_takes_every_queue(void)
++{
++   struct kk_queue_holds holds;
++   struct kk_queue_hold hold[5];
++   unsigned released[NATIVE_QUEUES] = {0};
++   kk_queue_holds_init(&holds);
++
++   /* Three records on the queue that was retired, two on its replacement. */
++   for (unsigned i = 0; i < 5; i++)
++      kk_queue_hold_begin(&holds, &hold[i], &natives[i < 3 ? 0 : 1]);
++   expect_counts(&holds, 5, 5);
++
++   /* One of the retired queue's records is answered for before the sweep and
++    * ends by itself. */
++   void *own = kk_queue_hold_end(&holds, &hold[2]);
++   CHECK(own == &natives[0]);
++   ++released[0];
++   expect_counts(&holds, 4, 4);
++
++   void *native;
++   while ((native = kk_queue_holds_take_any(&holds)))
++      ++released[(char *)native - natives];
++   CHECK(released[0] == 3 && released[1] == 2);
++   /* The records are alive, and nothing they hold keeps a native queue. */
++   expect_counts(&holds, 4, 0);
++
++   /* The report that comes after releases nothing. */
++   for (unsigned i = 0; i < 5; i++) {
++      if (i != 2)
++         CHECK(kk_queue_hold_end(&holds, &hold[i]) == NULL);
++   }
++   expect_counts(&holds, 0, 0);
++   kk_queue_holds_fini(&holds);
++}
++
++/* The completion thread and the sweep race for every reference, and each is
++ * given to exactly one of them. */
++#define RACED 20000u
++static struct kk_queue_holds raced_holds;
++static struct kk_queue_hold raced[RACED];
++static atomic_uint raced_taken[NATIVE_QUEUES];
++static atomic_uint raced_ended;
++
++static void *
++end_records(void *data)
++{
++   (void)data;
++   for (unsigned i = 0; i < RACED; i++) {
++      void *native = kk_queue_hold_end(&raced_holds, &raced[i]);
++      if (native)
++         atomic_fetch_add(&raced_taken[(char *)native - natives], 1u);
++      atomic_fetch_add(&raced_ended, 1u);
++   }
++   return NULL;
++}
++
++static void *
++sweep(void *data)
++{
++   (void)data;
++   while (atomic_load(&raced_ended) < RACED) {
++      void *native;
++      while ((native = kk_queue_holds_take_any(&raced_holds)))
++         atomic_fetch_add(&raced_taken[(char *)native - natives], 1u);
++   }
++   return NULL;
++}
++
++static void
++check_every_reference_is_taken_once(void)
++{
++   unsigned begun[NATIVE_QUEUES] = {0};
++   kk_queue_holds_init(&raced_holds);
++   for (unsigned i = 0; i < RACED; i++) {
++      kk_queue_hold_begin(&raced_holds, &raced[i], &natives[i % NATIVE_QUEUES]);
++      ++begun[i % NATIVE_QUEUES];
++   }
++
++   pthread_t ender, sweeper;
++   CHECK(pthread_create(&ender, NULL, end_records, NULL) == 0);
++   CHECK(pthread_create(&sweeper, NULL, sweep, NULL) == 0);
++   CHECK(pthread_join(ender, NULL) == 0);
++   CHECK(pthread_join(sweeper, NULL) == 0);
++
++   for (unsigned q = 0; q < NATIVE_QUEUES; q++)
++      CHECK(atomic_load(&raced_taken[q]) == begun[q]);
++   expect_counts(&raced_holds, 0, 0);
++   kk_queue_holds_fini(&raced_holds);
++}
++
++static struct kk_queue_progress
++progress(uint64_t reported, uint64_t unreported)
++{
++   return (struct kk_queue_progress){
++      .reported = reported,
++      .unreported = unreported,
++   };
++}
++
++#define SECOND 1000000000ull
++
++/* A queue that answers for nothing it holds is given up on at the stall bound
++ * and not before. */
++static void
++check_gives_up_when_nothing_answers(void)
++{
++   struct kk_queue_stall_clock clock = {0};
++   const uint64_t start = 100 * SECOND;
++   const struct kk_queue_progress held = progress(7, 2);
++
++   CHECK(!kk_queue_teardown_gives_up(&held, &clock, start, start));
++   CHECK(!kk_queue_teardown_gives_up(&held, &clock, start,
++                                     start + KK_QUEUE_TEARDOWN_STALL_NS - 1));
++   CHECK(kk_queue_teardown_gives_up(&held, &clock, start,
++                                    start + KK_QUEUE_TEARDOWN_STALL_NS));
++   /* A few seconds, as the exit of a process cannot wait much longer. */
++   CHECK(KK_QUEUE_TEARDOWN_STALL_NS >= 2 * SECOND &&
++         KK_QUEUE_TEARDOWN_STALL_NS <= 10 * SECOND);
++}
++
++/* A queue that holds nothing, and one that keeps answering, are not. */
++static void
++check_waits_for_a_queue_that_answers(void)
++{
++   struct kk_queue_stall_clock clock = {0};
++   const uint64_t start = 100 * SECOND;
++
++   /* Nothing unanswered: nothing to give up on, however long it has been. */
++   const struct kk_queue_progress idle = progress(7, 0);
++   CHECK(!kk_queue_teardown_gives_up(&idle, &clock, start,
++                                     start + 20 * SECOND));
++
++   /* One answer every four seconds restarts the clock each time. */
++   uint64_t now = start;
++   for (uint64_t reported = 1; reported <= 6; reported++) {
++      now += 4 * SECOND;
++      const struct kk_queue_progress busy = progress(reported, 7 - reported);
++      CHECK(!kk_queue_teardown_gives_up(&busy, &clock, start, now));
++   }
++   /* Then it stops. */
++   const struct kk_queue_progress stopped = progress(6, 1);
++   CHECK(!kk_queue_teardown_gives_up(&stopped, &clock, start,
++                                     now + KK_QUEUE_TEARDOWN_STALL_NS - 1));
++   CHECK(kk_queue_teardown_gives_up(&stopped, &clock, start,
++                                    now + KK_QUEUE_TEARDOWN_STALL_NS));
++}
++
++/* A queue that answers a little at a time for ever is given up on at the
++ * overall bound: the exit of a process does not wait for ever. */
++static void
++check_gives_up_at_the_overall_bound(void)
++{
++   struct kk_queue_stall_clock clock = {0};
++   const uint64_t start = 100 * SECOND;
++   uint64_t now = start;
++   uint64_t reported = 0;
++
++   while (now - start < KK_STOPPED_QUEUE_TIMEOUT_NS - 4 * SECOND) {
++      now += 4 * SECOND;
++      const struct kk_queue_progress busy = progress(++reported, 1000);
++      CHECK(!kk_queue_teardown_gives_up(&busy, &clock, start, now));
++   }
++   now = start + KK_STOPPED_QUEUE_TIMEOUT_NS;
++   const struct kk_queue_progress busy = progress(++reported, 1000);
++   CHECK(kk_queue_teardown_gives_up(&busy, &clock, start, now));
++}
++
++int
++main(void)
++{
++   check_references_leave_once();
++   check_sweep_takes_every_queue();
++   check_every_reference_is_taken_once();
++   check_gives_up_when_nothing_answers();
++   check_waits_for_a_queue_that_answers();
++   check_gives_up_at_the_overall_bound();
++   printf("queue holds ok\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c b/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
+index da72ae4a70466af5758b21d94ea02a2f3410701c..2f17b488e114886f7217b30d58e4fc12e5440d48 100644
+--- a/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
++++ b/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
+@@ -64,8 +64,10 @@ main(int argc, char **argv)
+    bool failed = strcmp(argv[1], "failed") == 0;
+    bool stall = strcmp(argv[1], "stall") == 0;
+    bool query = strcmp(argv[1], "query") == 0;
+-   CHECK(idle || drain || failed || stall || query ||
+-         strcmp(argv[1], "pending") == 0);
++   bool deadline = strcmp(argv[1], "deadline") == 0;
++   bool deadline_query = strcmp(argv[1], "deadline-query") == 0;
++   CHECK(idle || drain || failed || stall || query || deadline ||
++         deadline_query || strcmp(argv[1], "pending") == 0);
+    /* In particular, a failed worker join must not strand the test runner. */
+    alarm(stall || query ? 60 : failed ? 40 : 10);
+    struct kk_test_device t;
+@@ -137,6 +139,62 @@ main(int argc, char **argv)
+    CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_PENDING, 0) == VK_SUCCESS);
+    CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE, 0) == VK_SUCCESS);
+ 
++   if (deadline) {
++      /* A wait for a value nothing signals, with no limit of its own, ends at
++       * a teardown deadline the host armed, and loses the device as the other
++       * waits that give up on a queue do. */
++      uint64_t start = os_time_get_nano();
++      kk_set_teardown_deadline(300);
++      CHECK(vk_sync_wait(&dev->vk, sync, 2, VK_SYNC_WAIT_COMPLETE,
++                         OS_TIMEOUT_INFINITE) == VK_ERROR_DEVICE_LOST);
++      uint64_t elapsed = os_time_get_nano() - start;
++      kk_set_teardown_deadline(0);
++      CHECK(vk_device_is_lost(&dev->vk));
++      CHECK(elapsed >= 290000000ull);
++      CHECK(elapsed < 3000000000ull);
++      kk_queue_finish(dev, &dev->queue);
++      dev->has_queue = false;
++      vkDestroySemaphore(device, semaphore, NULL);
++      kk_test_destroy(&t);
++      alarm(0);
++      printf("deadline: a timeline wait ended at the teardown deadline\n");
++      return 0;
++   }
++
++   if (deadline_query) {
++      /* The same for a query wait on a queue that holds nothing, which would
++       * otherwise wait for as long as it takes. */
++      VkQueryPoolCreateInfo pool_info = {
++         .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++         .queryType = VK_QUERY_TYPE_OCCLUSION,
++         .queryCount = 1,
++      };
++      VkQueryPool pool = VK_NULL_HANDLE;
++      CHECK(vkCreateQueryPool(device, &pool_info, NULL, &pool) == VK_SUCCESS);
++      vkResetQueryPool(device, pool, 0, 1);
++      uint64_t result = 0;
++      uint64_t start = os_time_get_nano();
++      kk_set_teardown_deadline(300);
++      CHECK(vkGetQueryPoolResults(device, pool, 0, 1, sizeof(result), &result,
++                                  sizeof(result),
++                                  VK_QUERY_RESULT_64_BIT |
++                                     VK_QUERY_RESULT_WAIT_BIT) ==
++            VK_ERROR_DEVICE_LOST);
++      uint64_t elapsed = os_time_get_nano() - start;
++      kk_set_teardown_deadline(0);
++      CHECK(vk_device_is_lost(&dev->vk));
++      CHECK(elapsed >= 290000000ull);
++      CHECK(elapsed < 3000000000ull);
++      vkDestroyQueryPool(device, pool, NULL);
++      kk_queue_finish(dev, &dev->queue);
++      dev->has_queue = false;
++      vkDestroySemaphore(device, semaphore, NULL);
++      kk_test_destroy(&t);
++      alarm(0);
++      printf("deadline-query: a query wait ended at the teardown deadline\n");
++      return 0;
++   }
++
+    if (failed) {
+       /* A query no submission has made available, on a queue Metal has
+        * failed: the write that would have made it available may be the one the

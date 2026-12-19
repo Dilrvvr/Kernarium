@@ -2977,17 +2977,25 @@ final class LivePauseEffects: PauseEffects {
     var launchHold: LaunchHold?
     /// The runtime's write-back (false) or quiesce (true) of the guest.
     private let settleCall: @Sendable (Bool) -> GuestSettle
+    /// The host's GPU and video work settled for the termination, with the
+    /// time the edge's wait leaves, after the guest was quiesced for it.
+    private let hostSettleCall: @Sendable (DispatchTime?) -> Int32
+
+    /// The reason of the quiesce that precedes the process's end.
+    static let terminatingReason = "terminating"
 
     init(
         bound: GuestGPUHoldBound = GuestGPUHoldBound(),
         owner: GuestRunOwner = GuestRunOwner(),
         gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) },
-        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() }
+        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() },
+        hostSettleCall: @escaping @Sendable (DispatchTime?) -> Int32 = { GuestSettle.settleHostForTermination(until: $0) }
     ) {
         self.bound = bound
         self.owner = owner
         self.gpuHold = gpuHold
         self.settleCall = settleCall
+        self.hostSettleCall = hostSettleCall
     }
 
     func holdGuestGPU() {
@@ -3076,6 +3084,14 @@ final class LivePauseEffects: PauseEffects {
         }
     }
 
+    /// Settles the host's GPU and video work for the termination of a guest
+    /// that is suspended already, paused for space or in the background: its
+    /// storage is written back, and a quiesce would write its RAM to a device
+    /// that may be short of space.
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        settle(reason: Self.terminatingReason, quiesce: false, hostOnly: true, until: deadline)
+    }
+
     /// Set by the runtime that owns this: where the guest's statistics come
     /// from, on their own queue.
     var statistics: (@MainActor () async -> StatsSample?)?
@@ -3086,21 +3102,31 @@ final class LivePauseEffects: PauseEffects {
 
     /// Writes the guest's storage back, and suspends the guest when asked,
     /// under an assertion that keeps the process scheduled until it is done.
-    private func settle(reason: String, quiesce: Bool, until deadline: DispatchTime?, ownedBy run: Int? = nil) {
+    private func settle(
+        reason: String, quiesce: Bool, hostOnly: Bool = false, until deadline: DispatchTime?, ownedBy run: Int? = nil
+    ) {
         let assertion = PauseTaskAssertion(named: "guest-sync")
         let finished = DispatchSemaphore(value: 0)
         let owner = owner
         let call = settleCall
+        let hostSettle = hostSettleCall
+        let terminating = hostOnly || (quiesce && reason == Self.terminatingReason)
         queue.async {
             if let run, !owner.owns(run) {
                 finished.signal()
                 Task { @MainActor in assertion.end() }
                 return
             }
-            let settle = call(quiesce)
+            let settle = hostOnly ? nil : call(quiesce)
+            // The process ends after this: what the host's GPU and video work
+            // holds is settled while the edge still waits.
+            let host = terminating ? hostSettle(deadline) : nil
             finished.signal()
             Task { @MainActor in
-                print("Andarium: " + settle.logLine(reason: reason))
+                if let settle { print("Andarium: " + settle.logLine(reason: reason)) }
+                if let host {
+                    print("Andarium: the host's GPU and video work settled on \(reason) (\(host))")
+                }
                 assertion.end()
             }
         }

@@ -74,6 +74,66 @@ transport thread retries it every 500 µs for as long as one is pending
 (`pollPendingScanout`) and presents it as a flush would, with no readback. A
 scanout change, a removal of the resource and a reset drop it.
 
+## Leaving the process
+
+A process that ends with GPU work open stays in the host's kernel until that
+work is over, and an open queue there can outlast it. An end the process
+chooses settles the GPU side first, in a bounded order.
+
+A clean stop is in order. The guest's devices stop together, at one 3 s bound
+(`InProcessVhostUserService::requestStop` and `joinBefore`: a service thread
+whose device does not return is left to the process's end).
+`InProcessGpuService::stop` then ends the GPU service thread, whose device reset quiesces the renderer
+(GL and Venus) before it destroys a context, and releases the display, whose
+`MetalPresentation::shutdown` refuses further frames and waits up to 2 s for
+the one on the GPU (`FrameFlight`), for the frame mirror, for the screen
+capture's readback, queue and picture (`shutdownCapture`, 2 s in all), and,
+on the VNC display, for the readback (`MetalReadback::shutdown`, 2 s). A
+completion that lands after a wait gave up publishes nothing and a draw that
+was held past the stop commits nothing. The macOS launcher then destroys the
+service inside an autorelease pool and leaves through `_Exit`.
+
+An end that unwinds nothing settles through the exit drain
+(`device/guest_end/exit_drain.hpp`). A device registers a callback; the guest
+kernel's exit, the macOS launcher's first termination signal (after the socket
+paths are removed), a host fault or guest crash and, on iOS, the application's
+termination (`settle_for_termination` of the runtime API) run the callbacks on
+a thread of their own and wait for them at most 5 s (2 s for a fault or
+crash; the iOS termination asks for at most 1.5 s). Each callback has an equal
+share of the time that is left, in registration order. The GPU service's
+callback first stops the guest's Venus work at the driver (below), then holds
+the guest's requests as a hold does (skipped when the exit began on the
+service thread itself), waits for the renderer's work and for the display's
+frame (`settleFrames`: the native display's flight, mirror and capture, the
+VNC display's readback). The video encoder's capability discovery and the
+streams of each video service register a callback of their own
+([`../video/README.md`](../video/README.md#encoder-device-id-30)). A
+second termination signal, a second caller or the end of the bound ends the
+process as it ended before. The drain is async-signal-safe on the calling
+side. The threads that serve the guest (device services, encoder discovery)
+block the termination signals, so those arrive on another thread; a fault on a
+service thread starts the drain there, which the callbacks know
+(`exit_drain_caller()`) and do not wait for. The iOS runtime starts the drain's
+thread once per process; it installs no termination-signal handler, and a
+process the system ends with SIGKILL cannot be answered.
+
+**Venus work at an exit.** A guest that writes the shared Venus ring, or
+submits without a context fence, reaches the host GPU without a fence the
+renderer waits for. An exit therefore first closes the driver's Venus queues
+for good (`VirglRenderer::stopVenusForExit`, `virgl_renderer_stop_venus`,
+`kk_stop_for_exit`), with half of the drain's time: what the guest submits
+afterwards fails as work for a lost device, and every commit a queue had not
+answered is waited for. It is one way and only an ending process calls it; a
+pause or a hold never does. A clean stop arms the driver's teardown deadline
+for the whole of the device reset (`VirglRenderer::setVenusTeardownDeadline`,
+`kk_set_teardown_deadline`, 15 s), and so does the renderer's destruction
+around its cleanup. The reset disarms it only after the render server has
+acknowledged the context destroys, which end its workers
+(`VirglRenderer::waitContextTeardown`, `virgl_renderer_wait_context_teardown`),
+within the deadline and a short grace, so a queue that cannot finish loses the
+device instead of holding the stop. The renderer destroys a Venus context only
+after the context's fenced work has returned.
+
 ## Holding the host's GPU still
 
 The host holds the GPU still for a suspended or backgrounded app in three
@@ -86,9 +146,12 @@ passed. Leaving a context flushes it, and a flush into a queue with no batch
 left waits for that driver thread, as every context switch of the renderer
 does; that one flush can run past the deadline. A hold that has not drained by
 then reports that the host is not quiet, and the renderer frees and wakes
-nothing after it. A device reset quiesces the renderer the same way
-before it releases a resource, so no context's queue reads memory that has
-gone. Work a context had queued before the hold still reaches the GPU from its
+nothing after it. The quiesce also waits, with the time the GL wait left, for
+the fences the Venus contexts owe the guest (`virgl_renderer_quiesce_venus`,
+which submits nothing, so it is safe on a context whose driver queue is gone).
+A device reset quiesces the renderer the same way before it releases a
+resource or destroys a context, so no context's queue reads memory that has
+gone and no Vulkan device is destroyed with work the guest was owed. Work a context had queued before the hold still reaches the GPU from its
 driver thread; iOS rejects each such commit, which the driver reports and
 replaces the queue for, as it does for a guest that is backgrounded with no
 hold at all.

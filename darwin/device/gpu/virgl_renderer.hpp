@@ -299,6 +299,43 @@ public:
      * the renderer calls it. */
     [[nodiscard]] int quiesce(std::chrono::milliseconds timeout) noexcept;
 
+    /* The same for every Venus context's fenced work: 0 once every fence the
+     * guest was owed has retired, which the host queue it was submitted to
+     * does only after the work before it is done, ETIMEDOUT when one has not
+     * at `timeout`. Retires fences, as pollRenderer does, and submits nothing;
+     * work with no fence behind it is not waited for. */
+    [[nodiscard]] int quiesceVenus(std::chrono::milliseconds timeout) noexcept;
+
+    /* The process is ending without unwinding (exit_drain.hpp): closes the
+     * Venus queues to every later submission, from whichever ring or socket
+     * it comes, and waits up to `timeout` for the commits they already took,
+     * which no fence of the guest's names when it had none. 0 when nothing is
+     * left, ETIMEDOUT when something is. There is no way back: only a process
+     * that is ending calls it. Needs no renderer and no thread of its own. */
+    [[nodiscard]] static int stopVenusForExit(
+        std::chrono::milliseconds timeout) noexcept;
+
+    /* Arms, with a nonzero `limit`, a deadline that far from now after which a
+     * Venus device's teardown stops waiting for its queues' work and loses the
+     * device instead; disarms it with zero. A clean stop of a guest that keeps
+     * its queues busy then ends by the deadline. */
+    static void setVenusTeardownDeadline(
+        std::chrono::milliseconds limit) noexcept;
+
+    /* How long a teardown of Venus devices may take, from the moment it is
+     * armed: a reset's, and the renderer's own cleanup. */
+    static constexpr std::chrono::milliseconds venusTeardownLimit {15'000};
+
+    /* Destroying a context only asks the render server to end it; the
+     * worker's own teardown (a Venus device waits for its queues in it) runs
+     * after destroyContext has returned. Waits up to `timeout` for every
+     * context destroyed so far to have ended: 0 once they have, ETIMEDOUT when
+     * `timeout` passed first, EIO when the render server cannot be reached.
+     * Nothing waits, and 0 is returned, for a renderer with no render server.
+     * Runs on the thread that destroyed the contexts. */
+    [[nodiscard]] int waitContextTeardown(
+        std::chrono::milliseconds timeout) noexcept;
+
 private:
     [[nodiscard]] int metalTexture(
         std::uint32_t resourceId,

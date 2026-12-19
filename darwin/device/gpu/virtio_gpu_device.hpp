@@ -152,6 +152,16 @@ public:
     // registration after process() has returned.
     void setStopRequest(const std::atomic_bool* stopRequested) noexcept;
     void reset() noexcept;
+#if UML_GPU_DEVICE_TESTING
+    /* The bounds of reset()'s teardown wait, for a test that holds one. */
+    void setTeardownBoundsForTesting(
+        std::chrono::milliseconds limit,
+        std::chrono::milliseconds grace) noexcept
+    {
+        teardownLimit_ = limit;
+        teardownGrace_ = grace;
+    }
+#endif
     [[nodiscard]] std::vector<std::uint8_t> process(
         std::span<const std::uint8_t> request,
         bool cursorQueue);
@@ -554,6 +564,15 @@ private:
     GuestReader guestReader_;
     GuestMapper guestMapper_;
     std::uint32_t dotsPerInch_;
+    /* How long the whole of a reset may take, the settling in it included,
+     * before a Venus device's teardown stops waiting for its queues and loses
+     * the device: a guest that keeps the host GPU busy cannot hold a clean
+     * stop past it. The reset then waits a moment more for the render server
+     * to have ended the contexts' workers, which a device that gave up at the
+     * limit needs to finish; one stuck beyond it does not hold the guest's
+     * next session. */
+    std::chrono::milliseconds teardownLimit_ {VirglRenderer::venusTeardownLimit};
+    std::chrono::milliseconds teardownGrace_ {5'000};
 #if !UML_GPU_DEVICE_TESTING
     VirglRenderer renderer_;
 #endif

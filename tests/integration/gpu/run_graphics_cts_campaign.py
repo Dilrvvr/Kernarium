@@ -47,7 +47,8 @@ earlier attempts needs the same checkout path and interpreter: resume by
 updating that checkout in place. The emulator may come from anywhere.
 
 --keep-going finishes other shards after CTS failures, but a host-observed
-emulator stall or a dirty DRM shutdown always cancels the pool and keeps the
+emulator stall, an emulator that cannot leave the kernel's exit, or a dirty DRM
+shutdown always cancels the pool and keeps the
 attempted shards' evidence. A guest that transported and acknowledged its
 final artifact and then missed its shutdown grace cost no coverage: the host
 reaps it, records shutdown_stall, and the pool continues, though its console
@@ -685,6 +686,9 @@ def run_shard(
         with (attempt / "runner.log").open("xb") as log:
             if cancelled.is_set():
                 raise common.CampaignError("campaign cancelled before child creation")
+            # A leaf starts an emulator, which cannot start beside one that is
+            # stuck in the kernel's exit.
+            common.guest_process.refuse_beside_stuck_exit()
             process = subprocess.Popen(
                 command,
                 cwd=common.REPO_ROOT,
@@ -1314,7 +1318,9 @@ def run_pending(
                     except Exception as error:
                         failures[shard.name()] = str(error)
                         print(f"Failed {shard.name()}: {error}", file=sys.stderr, flush=True)
-                        if not keep_going:
+                        # An emulator stuck in the kernel's exit ends the pool,
+                        # as a stall does: nothing else starts on that host.
+                        if not keep_going or common.guest_process.is_stuck_exit(error):
                             cancelled.set()
                 if time.monotonic() >= next_heartbeat:
                     print(

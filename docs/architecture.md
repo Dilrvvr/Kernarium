@@ -453,6 +453,13 @@ two-second dirty-page expiry and flusher period
 (`darwin/device/block/guest_writeback.hpp`); an abrupt end of the application
 then loses only the newest writes, not half a minute of them.
 
+An end of the process settles the host's GPU and video work in a bounded order
+(the exit drain, in [`darwin/device/gpu`](../darwin/device/gpu/README.md)): the
+macOS launcher's clean stop, the guest kernel's exit, a termination signal, a
+fault, and on iOS the application's termination edge, which reaches the drain
+through `settle_for_termination` of the runtime API after the guest is
+quiesced.
+
 Resume reports success after an accepted wake or when no wake was owed.
 Android app forwards close before quiescence and reopen after a successful
 resume.
