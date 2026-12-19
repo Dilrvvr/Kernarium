@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "discovery_settle.hpp"
+#include "hardware_lock.hpp"
 #include "video_encoder_test_support.hpp"
 #include "video_encoder_invariants.hpp"
 #include "apple/video_encoder_levels.hpp"
@@ -96,7 +98,10 @@ void expectOrdered(const Output& output, unsigned count, bool keyFirst = true)
 // The codecs whose discovery left a probe unanswered after every ask there is.
 std::set<VideoCodec> unresolvedCodecs;
 
-void capabilityInvariants()
+// False when the host never answered the H.264 probes: the run is inconclusive, and ends as such by
+// returning to main(), which waits for the discovery that is still running. A call that exits the
+// process here would leave it opening sessions.
+[[nodiscard]] bool capabilityInvariants()
 {
     step("capability invariants");
     auto capabilities = videoEncodeCapabilities();
@@ -127,7 +132,7 @@ void capabilityInvariants()
             return capability.codec == VideoCodec::h264;
         })) {
         std::puts("video encoder inconclusive: the host never answered the H.264 probes in three discoveries");
-        std::exit(77);
+        return false;
     }
     require(!capabilities.empty(), "no hardware video encoder available");
     h264Capability = hevcCapability = jpegCapability = nullptr;
@@ -151,6 +156,7 @@ void capabilityInvariants()
         require(again[i].codec == stored[i].codec && again[i].profiles.size() == stored[i].profiles.size() &&
                 again[i].maximumWidth == stored[i].maximumWidth && again[i].maximumBitrate == stored[i].maximumBitrate,
                 "capabilities changed between queries");
+    return true;
 }
 
 // ---- Every advertised profile and input layout.
@@ -1904,6 +1910,8 @@ int main(int argc, char** argv)
         return 2;
     }
     fixtureDirectory = argv[1];
+    const auto hardware = uml::testing::takeVideoHardwareLock();
+    const uml::testing::DiscoverySettledAtExit discoverySettled;
     try {
         // The capability cache of this run lives in the test's scratch
         // directory, so the run discovers the host itself and leaves nothing in
@@ -1911,7 +1919,8 @@ int main(int argc, char** argv)
         const uml::testing::ScratchSubdirectory cacheDirectory("video-encoder-XXXXXX");
         const auto cachePath = (cacheDirectory.path() / "capabilities.json").string();
         require(::setenv("UML_VIDEO_ENCODE_CACHE", cachePath.c_str(), 1) == 0, "cache path");
-        capabilityInvariants();
+        // The scratch directory goes first, and then the guard waits for the discovery.
+        if (!capabilityInvariants()) return 77;
         if (packedRgbOnly) {
             if (packedRgbColor() == 0 && unresolvedCodecs.empty()) {
                 std::puts("no supported packed RGB encoder and decoder pair; skipped");
