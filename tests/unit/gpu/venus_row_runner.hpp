@@ -226,6 +226,10 @@ struct Suite {
     const std::vector<Row>& rows;
     std::function<void(Stream&)> setup;
     const char* noun;       // "pipeline binary request" in "N pipeline binary request rows failed"
+    // A row that skips ends the run as skipped, unless this is set: then the
+    // rows after it run, and the run is skipped only when every row it ran
+    // was.
+    bool continueAfterSkip = false;
 };
 
 // Names the frames of a fault, so that a row that crashes the host says where.
@@ -467,9 +471,12 @@ inline int main(int argc, char** argv, const Suite& suite)
     }
 
     std::uint32_t failures = 0;
+    std::uint32_t ran = 0;
+    std::uint32_t skipped = 0;
     for (const Row& row : suite.rows) {
         if (only != nullptr && std::strcmp(only, row.name) != 0)
             continue;
+        ++ran;
         const int status = runChildUnderGuardMalloc(row.name, row.fillsMemory);
         if (WIFSIGNALED(status)) {
             std::fprintf(stderr, "row %s: FAILED, the child ended with signal %d\n",
@@ -479,8 +486,13 @@ inline int main(int argc, char** argv, const Suite& suite)
         }
         uml::testing::require(WIFEXITED(status), "the child neither exited nor was signalled");
         const int code = WEXITSTATUS(status);
-        if (code == skippedExitCode)
-            return code;
+        if (code == skippedExitCode) {
+            if (!suite.continueAfterSkip)
+                return code;
+            std::fprintf(stderr, "row %s: skipped\n", row.name);
+            ++skipped;
+            continue;
+        }
         uml::testing::require(code != guardMallocMissingExitCode,
             "the child ran without Guard Malloc, so it cannot show the fault");
         if (code != 0) {
@@ -501,7 +513,9 @@ inline int main(int argc, char** argv, const Suite& suite)
     }
     uml::testing::require(failures == 0,
         std::to_string(failures) + " " + suite.noun + " rows failed");
-    return 0;
+    if (skipped != 0)
+        std::fprintf(stderr, "%u of %u rows skipped\n", skipped, ran);
+    return ran != 0 && skipped == ran ? skippedExitCode : 0;
 #endif
 }
 
