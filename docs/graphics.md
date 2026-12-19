@@ -244,13 +244,17 @@ memory and an image is held to the range claimed as well. A range of no bytes
 is valid at any address. A command buffer remembers the last eight memory
 objects it found an address in, so that check is a compare, and takes the
 device's lock and walks its allocations only for an object it has not used
-since the last free of memory. It also keeps every memory object a command
+since the last free of memory. The vertex buffer of the runtime's own draws (a
+clear of an attachment, a blit) comes out of the command buffer's pool and is
+bound by its address; the command buffer holds a bind inside the last four such
+ranges until it is reset. It also keeps every memory object a command
 names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
 holds only memory that is still there. A submit of a command buffer that failed
 recording, or that names memory freed since it was recorded, loses the queue
 instead of running it; memory freed after the submit, while the GPU still runs
 the work, is not held back.
-`vkGetQueryPoolResults` reads the queries
+A write of a descriptor of a buffer, image or texel buffer type that has no array
+of infos is queued without a copy of the array. `vkGetQueryPoolResults` reads the queries
 of the pool and writes the results that fit in the data it is given.
 The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
