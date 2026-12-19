@@ -1303,53 +1303,11 @@ BuildOutput Translator::run()
 		}
 		next_key_ = key_advance(key_, length);
 		const FormPlan plan = kFormPlans[static_cast<std::size_t>(in.form)];
-		/* A coprocessor access the profile does not accept, and a
-		 * coprocessor instruction of an extension the profile lacks, are
-		 * undefined only when their condition passes (the pseudocode
-		 * tests ConditionPassed first). Every other undefined word is
-		 * undefined whatever the condition: the profile leaves it out at
-		 * decode time, it is unallocated, or it is UNPREDICTABLE, and
-		 * so is a coprocessor word the full profile finds UNPREDICTABLE
-		 * (an encoding that is only valid under AL). The decoder
-		 * reports an undefined word's condition as 14, so a conditional
-		 * one takes the word's own field. */
-		if (in.status == Status::undefined) {
-			unsigned cond = 14;
-			const Profile full;
-			if (thumb_) {
-				if (in.in_it && (in.reason == Reason::profile ||
-						 in.reason == Reason::feature)) {
-					const auto whole = decode_thumb(raw, it_, full);
-					if (whole.status != Status::undefined ||
-					    whole.reason != Reason::unpredictable)
-						cond = in.cond;
-				}
-			} else {
-				const bool coprocessor = (raw >> 25 & 7U) == 6U ||
-							 (raw >> 24 & 15U) == 14U;
-				if (coprocessor && (raw >> 28) < 14U &&
-				    (in.reason == Reason::profile ||
-				     in.reason == Reason::feature ||
-				     in.reason == Reason::unallocated)) {
-					const auto whole = decode_a32(raw, full);
-					if (whole.status != Status::undefined ||
-					    whole.reason != Reason::unpredictable)
-						cond = raw >> 28;
-				}
-			}
-			if (cond < 14) {
-				begin_instruction(cond);
-				push_external(uml_arm64_gadget_illegal);
-				push(key_);
-				it_ = it_.advance();
-				unit_ += length;
-				units_ = unit_;
-				++compiled_;
-				if (input_.single)
-					break;
-				continue;
-			}
-		}
+		/* An undefined word is the illegal-instruction exit whatever its
+		 * condition, as on a Cortex-A72: the profile leaves it out at
+		 * decode time, it is unallocated or UNPREDICTABLE, or its
+		 * extension is absent, and none of these is hidden by a failing
+		 * condition or an IT block. */
 		if (in.status == Status::undefined ||
 		    plan.family == Family::none || plan.family == Family::udf) {
 			units_ = unit_ + length;

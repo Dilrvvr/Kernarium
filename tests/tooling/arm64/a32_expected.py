@@ -187,6 +187,8 @@ class Reference:
     ) -> None:
         if result.status == "undefined" or not form.conditional:
             return
+        if form.name in ("UDF_T1", "UDF_T2"):
+            return  # undefined whatever the IT block's condition
         if form.cond_low is not None:
             result.cond = word >> form.cond_low & 0xF
         elif thumb and it_state & 0xF:

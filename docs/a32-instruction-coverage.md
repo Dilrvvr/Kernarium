@@ -37,6 +37,11 @@ exclusions:
   generator writes it, unlike the other files in that directory. The decoder
   test, the encoding-table tooling test and the corpus generator check every
   row, and the corpus's absent suite runs the refused words on every engine.
+- An UNDEFINED word raises the undefined-instruction exception at its own
+  address whatever its condition field or IT state, and an IT block does not
+  advance past it. All three engines do this for unallocated, profile-excluded
+  and absent-feature words and for `UDF`; it follows a Cortex-A72 measurement
+  (other cores were not measured).
 - System and coprocessor instructions (`MRC`/`MCR`/`MRRC`, `MRS`/`MSR`,
   `VMRS`/`VMSR`) reach only the EL0 registers checked in
   `darwin/cpu/arm64/aarch32/decode.cpp`.

@@ -312,7 +312,9 @@ Instruction decode_row(Isa isa, std::uint32_t word, const Row *row, ItState it,
 		decode_form(result, *row, word, it, profile);
 	}
 	const FormInfo &info = result.info();
-	if (info.conditional && result.status != Status::undefined) {
+	/* UDF in an IT block is undefined whatever the block's condition. */
+	const bool permanently_undefined = result.form == Form::UDF_T1 || result.form == Form::UDF_T2;
+	if (info.conditional && result.status != Status::undefined && !permanently_undefined) {
 		if (info.cond_low != kNoCond)
 			result.cond = static_cast<std::uint8_t>(field(word, info.cond_low, 4));
 		else if (result.in_it)
