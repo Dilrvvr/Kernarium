@@ -1,0 +1,171 @@
+{
+ "cases": 2820,
+ "host": {
+  "description": "an arm64 Linux host with SVE2 (Neoverse V2)",
+  "hwcap": "0xefffffff",
+  "hwcap2": "0x3f3ff",
+  "midr": "0x410fd4f1",
+  "vl": 16
+ },
+ "inputs": {
+  "sme_encodings.hpp": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
+ },
+ "notes": [
+  "RNDR and RNDRRS read a hardware random source: the destination register's value differs on every read, and a read may fail (zero and NZCV 0100); RNDRRS failed on almost every read. The archive keeps the first run's values; a consumer compares such a case by the relation (value nonzero and NZCV 0000, or value zero and NZCV 0100), never by the raw value."
+ ],
+ "request_bytes": 1329290,
+ "request_sha256": "54361f0a6d841cae57e10b17f255c9fd5a1fabb500515a9261f5336b07e135ae",
+ "response_bytes": 186676,
+ "response_sha256": "6fcef55a6aadf44087a3cb105ac19b409a13d7345452988bbcb4d7954823abb6",
+ "runs": 2,
+ "schema": 1,
+ "script": "tools/arm64-tests/a64-cloud-corpus.py",
+ "summary": {
+  "families": {
+   "LDLARB": {
+    "memory-fault": 7,
+    "system-call": 37
+   },
+   "LDLARH": {
+    "memory-fault": 9,
+    "system-call": 39
+   },
+   "LDLARw": {
+    "memory-fault": 9,
+    "system-call": 41
+   },
+   "LDLARx": {
+    "memory-fault": 9,
+    "system-call": 41
+   },
+   "RNDR": {
+    "success": 42,
+    "system-call": 42
+   },
+   "RNDRRS": {
+    "failure": 41,
+    "success": 1,
+    "system-call": 42
+   },
+   "SM3PARTW1": {
+    "system-call": 112
+   },
+   "SM3PARTW2": {
+    "system-call": 112
+   },
+   "SM3SS1": {
+    "system-call": 112
+   },
+   "SM3TT1A": {
+    "system-call": 448
+   },
+   "SM3TT1B": {
+    "system-call": 448
+   },
+   "SM3TT2A": {
+    "system-call": 448
+   },
+   "SM3TT2B": {
+    "system-call": 448
+   },
+   "SM4E": {
+    "system-call": 112
+   },
+   "SM4EKEY": {
+    "system-call": 112
+   },
+   "STLLRB": {
+    "memory-fault": 9,
+    "system-call": 35
+   },
+   "STLLRH": {
+    "memory-fault": 11,
+    "system-call": 37
+   },
+   "STLLRw": {
+    "memory-fault": 11,
+    "system-call": 39
+   },
+   "STLLRx": {
+    "memory-fault": 11,
+    "system-call": 39
+   }
+  },
+  "host_vl": 16
+ },
+ "summary_second_run": {
+  "families": {
+   "LDLARB": {
+    "memory-fault": 7,
+    "system-call": 37
+   },
+   "LDLARH": {
+    "memory-fault": 9,
+    "system-call": 39
+   },
+   "LDLARw": {
+    "memory-fault": 9,
+    "system-call": 41
+   },
+   "LDLARx": {
+    "memory-fault": 9,
+    "system-call": 41
+   },
+   "RNDR": {
+    "success": 42,
+    "system-call": 42
+   },
+   "RNDRRS": {
+    "failure": 41,
+    "success": 1,
+    "system-call": 42
+   },
+   "SM3PARTW1": {
+    "system-call": 112
+   },
+   "SM3PARTW2": {
+    "system-call": 112
+   },
+   "SM3SS1": {
+    "system-call": 112
+   },
+   "SM3TT1A": {
+    "system-call": 448
+   },
+   "SM3TT1B": {
+    "system-call": 448
+   },
+   "SM3TT2A": {
+    "system-call": 448
+   },
+   "SM3TT2B": {
+    "system-call": 448
+   },
+   "SM4E": {
+    "system-call": 112
+   },
+   "SM4EKEY": {
+    "system-call": 112
+   },
+   "STLLRB": {
+    "memory-fault": 9,
+    "system-call": 35
+   },
+   "STLLRH": {
+    "memory-fault": 11,
+    "system-call": 37
+   },
+   "STLLRw": {
+    "memory-fault": 11,
+    "system-call": 39
+   },
+   "STLLRx": {
+    "memory-fault": 11,
+    "system-call": 39
+   }
+  },
+  "host_vl": 16
+ },
+ "unexpected_random_outcomes": [],
+ "unstable_cases": []
+}
