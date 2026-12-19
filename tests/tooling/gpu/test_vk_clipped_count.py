@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""The clip that the guest index bounds of the Mesa patch share.
+"""The clips and the range tests that the guest bounds of the Mesa patch share.
 
 Several guards of the Metal Vulkan driver cut an index range a guest chose to
 the array it indexes with vk_clipped_count(). Some of the faults they prevent
@@ -12,6 +12,13 @@ the function exactly as the patch adds it and checks it against a count made in
 64 bits over a grid of sizes, firsts and counts that includes the top of 32
 bits, then breaks it in the ways a reader would and requires every break to
 fail. It also requires the sites of those guards to call it.
+
+The commands that read a buffer on the GPU (an indirect draw or dispatch, a
+counter, a predicate) fail the command buffer when the range they read does not
+lie in the buffer; the same is done for the functions that decide it,
+vk_range_fits(), vk_clipped_range() and vk_strided_bytes(), against a count made
+in 128 bits over offsets, sizes and strides that include the top of 64 bits,
+where a sum in 64 bits wraps to a small one.
 """
 
 from __future__ import annotations
@@ -65,6 +72,64 @@ int main(void)
 }
 """
 
+RANGE_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+%(functions)s
+
+typedef unsigned __int128 u128;
+
+int main(void)
+{
+   static const uint64_t wide[] = {
+      0, 1, 3, 4, 5, 11, 12, 13, 15, 16, 17, 4093, 4095, 4096, 4097, 0x10000,
+      0xffffffffull, 0x100000000ull, 0x7fffffffffffffffull,
+      0x8000000000000000ull, 0xfffffffffffffff0ull, 0xfffffffffffffffbull,
+      0xfffffffffffffffcull, 0xfffffffffffffffdull, 0xfffffffffffffffeull,
+      0xffffffffffffffffull};
+   static const uint32_t narrow[] = {
+      0, 1, 2, 3, 4, 16, 20, 257, 4096, 0x10000, 0x10001, 0x7fffffff,
+      0x80000000, 0xfffffffe, 0xffffffff};
+   const unsigned nw = sizeof(wide) / sizeof(wide[0]);
+   const unsigned nn = sizeof(narrow) / sizeof(narrow[0]);
+   unsigned bad = 0;
+   for (unsigned s = 0; s < nw; s++) {
+      for (unsigned o = 0; o < nw; o++) {
+         for (unsigned b = 0; b < nw; b++) {
+            const uint64_t size = wide[s], offset = wide[o], bytes = wide[b];
+            const bool fits = bytes == 0 || (u128)offset + bytes <= size;
+            if (vk_range_fits(size, offset, bytes) != fits && bad++ < 4)
+               printf("fits: size %%llu offset %%llu bytes %%llu\n",
+                      (unsigned long long)size, (unsigned long long)offset,
+                      (unsigned long long)bytes);
+            const uint64_t clipped =
+               offset >= size ? 0
+               : (u128)bytes < (u128)size - offset ? bytes : size - offset;
+            if (vk_clipped_range(size, offset, bytes) != clipped && bad++ < 4)
+               printf("clipped: size %%llu offset %%llu range %%llu\n",
+                      (unsigned long long)size, (unsigned long long)offset,
+                      (unsigned long long)bytes);
+         }
+      }
+   }
+   for (unsigned c = 0; c < nn; c++) {
+      for (unsigned t = 0; t < nn; t++) {
+         for (unsigned e = 0; e < nn; e++) {
+            const uint32_t count = narrow[c], stride = narrow[t], element = narrow[e];
+            const u128 expected =
+               count == 0 ? 0 : (u128)(count - 1) * stride + element;
+            if (vk_strided_bytes(count, stride, element) != expected && bad++ < 4)
+               printf("strided: count %%u stride %%u element %%u\n", count, stride,
+                      element);
+         }
+      }
+   }
+   return bad != 0;
+}
+"""
+
 # What each guard of a GPU-only access must call, and at least how often.
 SITES = {
     "a reset of queries, on the host and in a command buffer": (
@@ -75,8 +140,12 @@ SITES = {
         "vk_clipped_count(pool->vk.query_count, query, kk_mv_query_count(cmd))",
         1,
     ),
-    "the copy of the results of queries": (
+    "the copy and the host read of the results of queries": (
         "queryCount = vk_clipped_count(pool->vk.query_count, firstQuery, queryCount);",
+        2,
+    ),
+    "the results of queries that fit in the data": (
+        "MIN2((uint64_t)queryCount, (dataSize - result_B) / stride + 1);",
         1,
     ),
     "the slot a timestamp samples at a render stage": (
@@ -89,6 +158,64 @@ SITES = {
     ),
     "the dynamic buffers a bound set copies": (
         "vk_clipped_count(KK_MAX_DYNAMIC_BUFFERS, start, layout_buffers)",
+        1,
+    ),
+    # A command that reads a buffer on the GPU names the bytes it reads.
+    "the counter of a byte-count draw": (
+        "if (!vk_command_buffer_has_range(cmd_buffer, buffer, counterBufferOffset,",
+        1,
+    ),
+    "the counters of a begin and an end of transform feedback": ("if (buffer != NULL &&", 1),
+    "the arguments of an indirect dispatch": ("sizeof(VkDispatchIndirectCommand)))", 1),
+    "the arguments of the draws": ("sizeof(VkDrawIndirectCommand),", 2),
+    "the arguments of the indexed draws": ("sizeof(VkDrawIndexedIndirectCommand)", 2),
+    "the arguments of the mesh draws": ("sizeof(VkDrawMeshTasksIndirectCommandEXT)", 2),
+    "the count of a draw": (
+        "vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,",
+        3,
+    ),
+    "the predicate of a conditional rendering": ("pConditionalRenderingBegin->offset,", 1),
+    "the word of a buffer marker": (
+        "if (!vk_command_buffer_has_range(cmd_buffer, buffer, dstOffset,",
+        1,
+    ),
+    # A command that names an address is held to one in memory.
+    "the counter of a byte-count draw, by address": (
+        "!kk_cmd_range_is_memory(cmd, pCounterInfo->addressRange.address,",
+        1,
+    ),
+    "the counters of a begin and an end of transform feedback, by address": (
+        "if (address && !kk_cmd_range_is_memory(cmd, address, sizeof(uint32_t)))",
+        1,
+    ),
+    "the buffers of transform feedback, by address": (
+        "if (!kk_cmd_range_is_memory(cmd, range.address, range.size))",
+        1,
+    ),
+    "the predicate of a conditional rendering, by address": (
+        ".address = pConditionalRenderingBegin->addressRange.address,",
+        1,
+    ),
+    # A buffer address and a range that a guest's offset cannot take out of it.
+    "the address of a buffer at an offset": (
+        "return buffer->device_address + MIN2(offset, buffer->size);",
+        1,
+    ),
+    "the range of a buffer from an offset": (
+        "return vk_clipped_range(buffer->size, offset, range);",
+        1,
+    ),
+    "the range of a blit of one buffer": ("!vk_range_fits(buffer->vk.size, offset, bytes)) {", 1),
+    "the regions of a copy of buffers": (
+        "if (!vk_range_fits(src->vk.size, region->srcOffset, region->size) ||",
+        1,
+    ),
+    "the destination of a copy of the results of queries": (
+        "if (written_B > dstRange->size ||",
+        1,
+    ),
+    "the index of an indexed draw whose sum wraps in 32 bits": (
+        "if (((uint64_t)draw->firstIndex + draw->indexCount) *",
         1,
     ),
 }
@@ -108,6 +235,26 @@ def clipped_count_function(patch: str) -> str:
     return match.group(0)
 
 
+def function_of(patch: str, name: str, kind: str) -> str:
+    """A static inline function as the patch adds it to the runtime."""
+    added = added_lines(patch)
+    match = re.search(rf"static inline {kind}\n{name}\(.*?\n\}}\n", added, re.DOTALL)
+    if match is None:
+        raise AssertionError(f"the patch does not add {name}()")
+    return match.group(0)
+
+
+def range_functions(patch: str) -> str:
+    return "\n".join(
+        function_of(patch, name, kind)
+        for name, kind in (
+            ("vk_range_fits", "bool"),
+            ("vk_clipped_range", "uint64_t"),
+            ("vk_strided_bytes", "uint64_t"),
+        )
+    )
+
+
 def missing_sites(patch: str) -> list[str]:
     """The guards whose call the patch does not add, or adds too few times."""
     added = added_lines(patch)
@@ -121,11 +268,11 @@ def compiler() -> str:
     return found
 
 
-def run_harness(function: str) -> subprocess.CompletedProcess[str]:
+def run_harness(function: str, harness: str = HARNESS) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory(prefix="clipped-count-") as directory:
         source = Path(directory) / "clip.cpp"
         binary = Path(directory) / "clip"
-        source.write_text(HARNESS % {"function": function})
+        source.write_text(harness % {"function": function, "functions": function})
         subprocess.run(
             [compiler(), "-std=c++20", "-O1", "-Wall", "-Werror", str(source), "-o", str(binary)],
             check=True,
@@ -152,6 +299,65 @@ MUTANTS = {
     ),
     "a first past the array has one": ("return 0;", "return 1;"),
 }
+
+
+# The breaks of the range functions, each of which a command that reads past a
+# buffer would take for one that does not.
+RANGE_MUTANTS = {
+    "the sum of the offset and the bytes wraps": (
+        "(offset <= size && bytes <= size - offset)",
+        "(offset + bytes <= size)",
+    ),
+    "a range of no bytes is checked": ("return bytes == 0 || (", "return ("),
+    "an offset past the buffer is not checked": ("offset <= size && ", ""),
+    "the bytes may fill the buffer from past its end": (
+        "bytes <= size - offset)",
+        "bytes <= size)",
+    ),
+    "the clip keeps a range that starts past the end": (
+        "if (offset >= size)\n      return 0;",
+        "if (offset >= size)\n      return range;",
+    ),
+    "the clip never cuts": (
+        "return range < size - offset ? range : size - offset;",
+        "return range;",
+    ),
+    "the clip always cuts": (
+        "return range < size - offset ? range : size - offset;",
+        "return size - offset;",
+    ),
+    "the strides add up in 32 bits": (
+        "(uint64_t)(count - 1) * stride + element",
+        "(count - 1) * stride + element",
+    ),
+    "the last element takes a stride": (
+        "(uint64_t)(count - 1) * stride + element",
+        "(uint64_t)count * stride + element",
+    ),
+    "the first element takes a stride": (
+        "(uint64_t)(count - 1) * stride + element",
+        "(uint64_t)(count - 1) * stride",
+    ),
+    "none is more than none": ("count == 0 ? 0 :", "count == 0 ? element :"),
+}
+
+
+class RangeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.patch = PATCH.read_text()
+        cls.functions = range_functions(cls.patch)
+
+    def test_the_functions_are_exact_over_the_grid(self) -> None:
+        result = run_harness(self.functions, RANGE_HARNESS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_every_break_of_the_functions_fails(self) -> None:
+        for name, (old, new) in RANGE_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertIn(old, self.functions, "the mutant does not apply")
+                result = run_harness(self.functions.replace(old, new, 1), RANGE_HARNESS)
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
 
 
 class ClippedCountTests(unittest.TestCase):

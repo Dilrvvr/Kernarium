@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -92,6 +93,12 @@ struct Call {
     std::uint32_t count;
 };
 
+// The command that answers a call, and what it answers.
+struct Reply {
+    Cmd command;
+    VkResult result;
+};
+
 // A row: the device it needs, the objects it makes once the command buffer is
 // recording, and the calls it makes.
 struct Plan {
@@ -103,6 +110,9 @@ struct Plan {
     // What vkEndCommandBuffer answers: the null buffer of a command fails the
     // command buffer, as a buffer without memory does.
     VkResult end = VK_SUCCESS;
+    // The command answers each call (it is encoded with a reply, as
+    // vkGetQueryPoolResults is), and the answer is what the row expects of it.
+    std::optional<Reply> answers = std::nullopt;
 };
 
 // ---------------------------------------------------------------- devices
@@ -335,6 +345,37 @@ void encodeUnboundBuffer(Stream& s, bool reply = false) {
     s.u64(bufferId);
 }
 
+// The buffer of encodeUnboundBuffer with 64 KiB of memory bound to it, which
+// gives it an address.
+void encodeBoundBuffer(Stream& s) {
+    encodeUnboundBuffer(s);
+
+    s.command(getBufferMemoryRequirements);
+    s.u64(deviceId);
+    s.u64(bufferId);
+    s.ptr(true);
+
+    s.command(allocateMemory);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+    s.u64(0);
+    s.u64(64 * 1024);
+    s.u32(0);
+    s.ptr(false);
+    s.ptr(true);
+    s.u64(memoryId);
+
+    s.command(bindBufferMemory);
+    s.u64(deviceId);
+    s.u64(bufferId);
+    s.u64(memoryId);
+    s.u64(0);
+}
+
+// The size of the buffer encodeBoundBuffer makes.
+constexpr std::uint64_t boundBufferSize = 4096;
+
 // A sampler of the default filters, which a set layout below takes as the
 // immutable sampler of its binding.
 void encodeSampler(Stream& s) {
@@ -509,17 +550,138 @@ void words(Stream& s, std::uint64_t count, std::uint32_t word) {
         s.u32(word);
 }
 
-// `count` VkBindTransformFeedbackBuffer2InfoEXT, each a range at an address no
-// memory holds, which the driver only records.
+// One VkBindTransformFeedbackBuffer2InfoEXT of a range.
+void encodeAddressRange(Stream& s, std::uint64_t address, std::uint64_t size) {
+    s.u32(VK_STRUCTURE_TYPE_BIND_TRANSFORM_FEEDBACK_BUFFER_2_INFO_EXT);
+    s.u64(0);
+    s.u64(address);
+    s.u64(size);
+    s.u32(0);
+}
+
+// `count` VkBindTransformFeedbackBuffer2InfoEXT, each the range of no bytes at
+// the address zero, which names no memory and which the driver only records.
 void encodeAddressRanges(Stream& s, std::uint32_t count) {
     s.arraySize(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        s.u32(VK_STRUCTURE_TYPE_BIND_TRANSFORM_FEEDBACK_BUFFER_2_INFO_EXT);
-        s.u64(0);
-        s.u64(0x10000ull * (i + 1));
-        s.u64(0x1000);
-        s.u32(0);
-    }
+    for (std::uint32_t i = 0; i < count; ++i)
+        encodeAddressRange(s, 0, 0);
+}
+
+// The 64-bit value a call carries when its first is the high word and its count
+// the low one: an offset, an address or a stride.
+std::uint64_t wideOf(const Call& call) {
+    return std::uint64_t(call.first) << 32 | call.count;
+}
+
+// An indirect draw of `drawCount` commands that start `stride` bytes apart from
+// `offset` of the buffer, and the same indexed.
+void encodeBufferDrawIndirect(
+    Stream& s, Cmd command, std::uint64_t offset, std::uint32_t drawCount, std::uint32_t stride) {
+    s.command(command);
+    s.u64(cmdBufId);
+    s.u64(bufferId);
+    s.u64(offset);
+    s.u32(drawCount);
+    s.u32(stride);
+}
+
+// An indirect draw whose count is read at `countOffset` of the buffer, of up to
+// `maxDrawCount` commands from `offset`.
+void encodeBufferDrawIndirectCount(Stream& s, std::uint64_t offset, std::uint64_t countOffset,
+    std::uint32_t maxDrawCount, std::uint32_t stride) {
+    s.command(cmdDrawIndirectCount);
+    s.u64(cmdBufId);
+    s.u64(bufferId);
+    s.u64(offset);
+    s.u64(bufferId);
+    s.u64(countOffset);
+    s.u32(maxDrawCount);
+    s.u32(stride);
+}
+
+// vkCmdUpdateBuffer of `size` bytes at `offset` of the bound buffer.
+void encodeBufferUpdate(Stream& s, std::uint64_t offset, std::uint64_t size) {
+    s.command(cmdUpdateBuffer);
+    s.u64(cmdBufId);
+    s.u64(bufferId);
+    s.u64(offset);
+    s.u64(size);
+    s.arraySize(size);
+    const std::vector<std::uint8_t> bytes(size, 0x5a);
+    s.blob(bytes.data(), bytes.size());
+}
+
+// A region of a copy of the bound buffer onto itself.
+struct CopyRegion {
+    std::uint64_t srcOffset;
+    std::uint64_t dstOffset;
+    std::uint64_t size;
+};
+
+void encodeBufferCopy(Stream& s, const CopyRegion& region) {
+    s.command(cmdCopyBuffer2);
+    s.u64(cmdBufId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2);
+    s.u64(0);
+    s.u64(bufferId);
+    s.u64(bufferId);
+    s.u32(1);
+    s.arraySize(1);
+    s.u32(VK_STRUCTURE_TYPE_BUFFER_COPY_2);
+    s.u64(0);
+    s.u64(region.srcOffset);
+    s.u64(region.dstOffset);
+    s.u64(region.size);
+}
+
+// A draw of one instance whose vertex count is the counter at `offset` of
+// `buffer`, divided by `stride`.
+void encodeByteCountDraw(
+    Stream& s, std::uint64_t buffer, std::uint64_t offset, std::uint32_t stride) {
+    s.command(cmdDrawIndirectByteCountEXT);
+    s.u64(cmdBufId);
+    s.u32(1);
+    s.u32(0);                   // the first instance
+    s.u64(buffer);
+    s.u64(offset);
+    s.u32(0);                   // the counter offset
+    s.u32(stride);
+}
+
+// The same draw with the counter named by address.
+void encodeByteCountDrawByAddress(Stream& s, std::uint64_t address) {
+    s.command(cmdDrawIndirectByteCount2EXT);
+    s.u64(cmdBufId);
+    s.u32(1);
+    s.u32(0);
+    s.ptr(true);
+    encodeAddressRange(s, address, 4);
+    s.u32(0);
+    s.u32(16);
+}
+
+// A transform feedback begun or ended with one counter, at `offset` of
+// `buffer`.
+void encodeFeedbackCounter(Stream& s, Cmd command, std::uint64_t buffer, std::uint64_t offset) {
+    s.command(command);
+    s.u64(cmdBufId);
+    s.u32(0);
+    s.u32(1);
+    s.arraySize(1);
+    s.u64(buffer);
+    s.arraySize(1);
+    s.u64(offset);
+}
+
+// The same with the counter named by address.
+void encodeFeedbackCounterByAddress(Stream& s, Cmd command, std::uint64_t address) {
+    s.command(command);
+    s.u64(cmdBufId);
+    s.u32(0);
+    s.u32(1);
+    s.arraySize(1);
+    encodeAddressRange(s, address, 4);
 }
 
 // A command with a first, a count, and an array of `count` elements of `width`
@@ -934,6 +1096,21 @@ void encodeResetQueriesByTheHost(Stream& s, const Call& call) {
     s.u32(call.count);
 }
 
+// vkGetQueryPoolResults of `count` queries from `first`, into the `dataSize`
+// bytes of the reply that the command is given.
+void encodeGetQueryResults(Stream& s, std::uint32_t first, std::uint32_t count,
+    std::uint64_t dataSize, std::uint64_t stride, VkQueryResultFlags flags) {
+    s.command(getQueryPoolResults, true);
+    s.u64(deviceId);
+    s.u64(queryPoolId);
+    s.u32(first);
+    s.u32(count);
+    s.u64(dataSize);
+    s.arraySize(dataSize);
+    s.u64(stride);
+    s.u32(flags);
+}
+
 // A timestamp written to the call's first query, at no stage of the pipeline a
 // pass owns.
 void encodeWriteTimestamp(Stream& s, const Call& call) {
@@ -960,7 +1137,7 @@ void encodeWriteStageTimestamps(Stream& s, const Call&) {
     encodeEndRendering(s);
 }
 
-// The results of the call's queries copied to a buffer that has no memory.
+// The results of the call's queries copied to the start of the bound buffer.
 void encodeCopyQueryResults(Stream& s, const Call& call) {
     s.command(cmdCopyQueryPoolResults);
     s.u64(cmdBufId);
@@ -970,6 +1147,26 @@ void encodeCopyQueryResults(Stream& s, const Call& call) {
     s.u64(bufferId);
     s.u64(0);
     s.u64(8);
+    s.u32(VK_QUERY_RESULT_64_BIT);
+}
+
+// A copy of the results of `count` queries of the pool, from the first, to
+// `offset` of the bound buffer, a `stride` apart.
+struct CopyOfResults {
+    std::uint64_t offset;
+    std::uint64_t stride;
+    std::uint32_t count;
+};
+
+void encodeCopyQueryResultsTo(Stream& s, const CopyOfResults& copy) {
+    s.command(cmdCopyQueryPoolResults);
+    s.u64(cmdBufId);
+    s.u64(queryPoolId);
+    s.u32(0);
+    s.u32(copy.count);
+    s.u64(bufferId);
+    s.u64(copy.offset);
+    s.u64(copy.stride);
     s.u32(VK_QUERY_RESULT_64_BIT);
 }
 
@@ -1197,21 +1394,238 @@ const std::vector<Plan>& plans() {
                 encodeFirstCountHandles(s, cmdBeginTransformFeedbackEXT, call, 2);
             },
             rangeCalls(4)});
-        // A draw whose counter buffer is the null handle, which the
-        // specification does not allow; the instance count of zero draws
-        // nothing.
+        // The counter of a transform feedback and of a byte-count draw. The GPU
+        // reads it when the feedback begins and when the draw runs, and writes
+        // it when the feedback ends, at the address of the buffer and the
+        // offset, so a counter buffer that is the null handle, that has no
+        // memory, or that ends before its counter does fails the command buffer.
+        // On a driver without the check each row records the command with that
+        // address (the null handle is the address zero) and the command buffer
+        // ends VK_SUCCESS; nothing is submitted, so the GPU reads nothing.
         p.push_back({"transform-feedback-draw-by-null-counter-buffer", feedback, {},
-            [](Stream& s, const Call&) {
-                s.command(cmdDrawIndirectByteCountEXT);
+            [](Stream& s, const Call&) { encodeByteCountDraw(s, 0, 0, 16); }, {{0, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"transform-feedback-draw-by-unbound-counter-buffer", feedback,
+            [](Stream& s) { encodeUnboundBuffer(s); },
+            [](Stream& s, const Call&) { encodeByteCountDraw(s, bufferId, 0, 16); }, {{0, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        // The offsets (the call's first and count are their high and low
+        // words) that leave less than the four bytes of the counter in a
+        // buffer of 4096 bytes, the last two of which wrap to a small offset
+        // when four is added to them.
+        const std::vector<Call> beyondTheBuffer = {{0, boundBufferSize}, {0, boundBufferSize - 3},
+            {0, boundBufferSize + 1}, {0x80000000, 0}, {0xffffffff, 0xfffffffc},
+            {0xffffffff, 0xffffffff}};
+        p.push_back({"transform-feedback-draw-by-counter-past-the-buffer", feedback,
+            encodeBoundBuffer,
+            [](Stream& s, const Call& call) { encodeByteCountDraw(s, bufferId, wideOf(call), 16); },
+            beyondTheBuffer, VK_ERROR_VALIDATION_FAILED_EXT});
+        // A stride of zero divides the counter on the GPU by zero; the counter
+        // here is a valid one.
+        p.push_back({"transform-feedback-draw-by-zero-stride", feedback, encodeBoundBuffer,
+            [](Stream& s, const Call&) { encodeByteCountDraw(s, bufferId, 0, 0); }, {{0, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        // The counter named by an address that no memory holds: zero, one in
+        // the first page, and two at the top of the address space.
+        const std::vector<Call> outsideMemory = {
+            {0, 0}, {0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}};
+        p.push_back({"transform-feedback-draw-by-counter-address-outside-memory", ranges, {},
+            [](Stream& s, const Call& call) { encodeByteCountDrawByAddress(s, wideOf(call)); },
+            outsideMemory, VK_ERROR_VALIDATION_FAILED_EXT});
+        for (const auto& [name, command] :
+            {std::pair{
+                 "transform-feedback-begin-counter-past-the-buffer", cmdBeginTransformFeedbackEXT},
+                std::pair{"transform-feedback-end-counter-past-the-buffer",
+                    cmdEndTransformFeedbackEXT}}) {
+            p.push_back({name, feedback, encodeBoundBuffer,
+                [command](Stream& s, const Call& call) {
+                    encodeFeedbackCounter(s, command, bufferId, wideOf(call));
+                },
+                beyondTheBuffer, VK_ERROR_VALIDATION_FAILED_EXT});
+        }
+        // The indirect commands read their arguments from the buffer on the GPU:
+        // 16 bytes (20 for an indexed draw, 12 for a dispatch) at the offset,
+        // and one more at the stride after the one before it. A command that
+        // reaches past the buffer fails the command buffer. On a driver without
+        // the check the command is recorded with the address of the buffer plus
+        // the offset and the command buffer ends VK_SUCCESS, or the host faults
+        // first on the pipeline the draw does not have, as it does for the null
+        // buffer; nothing is submitted.
+        const auto pastOffsets = [](std::uint32_t bytes) {
+            return std::vector<Call>{{0, std::uint32_t(boundBufferSize - bytes + 1)},
+                {0, boundBufferSize}, {0x80000000, 0}, {0xffffffff, 0xfffffff0},
+                {0xffffffff, 0xffffffff}};
+        };
+        p.push_back({"indirect-draw-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirect(s, cmdDrawIndirect, wideOf(call), 1, 16);
+            },
+            pastOffsets(16), VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"indirect-draw-indexed-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirect(s, cmdDrawIndexedIndirect, wideOf(call), 1, 20);
+            },
+            pastOffsets(20), VK_ERROR_VALIDATION_FAILED_EXT});
+        // The call's first is the count and its count the stride: 257 commands
+        // of 16 bytes do not fit in 4096, nor do two a page apart, nor 0x10001
+        // that are 0x10000 apart, whose strides add up to a multiple of 2^32
+        // that a sum in 32 bits would take for none.
+        const std::vector<Call> manyDraws = {{257, 16}, {2, boundBufferSize}, {0x10001, 0x10000},
+            {0xffffffff, 16}, {0xffffffff, 0xffffffff}};
+        p.push_back({"indirect-draws-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirect(s, cmdDrawIndirect, 0, call.first, call.count);
+            },
+            manyDraws, VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"indirect-draws-indexed-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirect(s, cmdDrawIndexedIndirect, 0, call.first, call.count);
+            },
+            manyDraws, VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"indirect-draw-count-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirectCount(s, 0, 0, call.first, call.count);
+            },
+            manyDraws, VK_ERROR_VALIDATION_FAILED_EXT});
+        // The count, four bytes of the buffer, is not where the buffer ends.
+        p.push_back({"indirect-draw-count-buffer-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                encodeBufferDrawIndirectCount(s, 0, wideOf(call), 1, 16);
+            },
+            pastOffsets(4), VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"indirect-dispatch-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                s.command(cmdDispatchIndirect);
+                s.u64(cmdBufId);
+                s.u64(bufferId);
+                s.u64(wideOf(call));
+            },
+            pastOffsets(12), VK_ERROR_VALIDATION_FAILED_EXT});
+        // A blit writes what it is told to: an update past the end of the
+        // buffer, or larger than it, and a copy from or to a range that is not
+        // inside it, fail the command buffer. A driver without the check
+        // records the blit, and the command buffer ends VK_SUCCESS.
+        p.push_back({"buffer-update-past-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) { encodeBufferUpdate(s, wideOf(call), 16); },
+            pastOffsets(16), VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"buffer-update-larger-than-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call&) { encodeBufferUpdate(s, 0, 2 * boundBufferSize); }, {{0, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"buffer-update-in-the-buffer", {}, encodeBoundBuffer,
+            [](Stream& s, const Call& call) { encodeBufferUpdate(s, wideOf(call), 16); },
+            {{0, 0}, {0, boundBufferSize - 16}}});
+        const std::vector<CopyRegion> copiesPast = {{boundBufferSize - 8, 0, 16},
+            {0, boundBufferSize - 8, 16}, {0, 0, boundBufferSize + 1}, {~0ull - 7, 0, 16},
+            {0, ~0ull - 7, 16}, {4000, 0, 0xfffffffffffffff0ull}, {0, 4000, 0x8000000000000000ull}};
+        p.push_back({"buffer-copy-past-the-buffer", {}, encodeBoundBuffer,
+            [copiesPast](
+                Stream& s, const Call& call) { encodeBufferCopy(s, copiesPast[call.first]); },
+            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        const std::vector<CopyRegion> copiesIn = {{0, 2048, 2048}, {2048, 0, 2048},
+            {boundBufferSize - 16, 0, 16}, {0, boundBufferSize - 16, 16}};
+        p.push_back({"buffer-copy-in-the-buffer", {}, encodeBoundBuffer,
+            [copiesIn](Stream& s, const Call& call) { encodeBufferCopy(s, copiesIn[call.first]); },
+            {{0, 0}, {1, 0}, {2, 0}, {3, 0}}});
+        // The predicate of a conditional rendering is read on the GPU too.
+        const DeviceExtras conditional = deviceWith({VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME});
+        p.push_back({"conditional-rendering-past-the-buffer", conditional, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                s.command(cmdBeginConditionalRenderingEXT);
+                s.u64(cmdBufId);
+                s.ptr(true);
+                s.u32(VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT);
+                s.u64(0);
+                s.u64(bufferId);
+                s.u64(wideOf(call));
+                s.u32(0);
+            },
+            pastOffsets(4), VK_ERROR_VALIDATION_FAILED_EXT});
+        // The predicate named by an address that no memory holds.
+        DeviceExtras conditionalRanges =
+            addressCommandsWith({VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME});
+        p.push_back({"conditional-rendering-address-outside-memory", conditionalRanges, {},
+            [](Stream& s, const Call& call) {
+                s.command(cmdBeginConditionalRendering2EXT);
+                s.u64(cmdBufId);
+                s.ptr(true);
+                s.u32(VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_2_EXT);
+                s.u64(0);
+                s.u64(wideOf(call));
+                s.u64(4);
+                s.u32(0);   // the address flags
+                s.u32(0);   // the flags
+            },
+            {{0, 0}, {0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        // A predicate in the first four bytes and in the last four: the command
+        // buffer ends as it did before the check.
+        p.push_back({"conditional-rendering-in-the-buffer", conditional, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                s.command(cmdBeginConditionalRenderingEXT);
+                s.u64(cmdBufId);
+                s.ptr(true);
+                s.u32(VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT);
+                s.u64(0);
+                s.u64(bufferId);
+                s.u64(wideOf(call));
+                s.u32(0);
+            },
+            {{0, 0}, {0, boundBufferSize - 4}}});
+        // The counters that do lie in the buffer: the first four bytes and the
+        // last four. The command buffer ends as it did before the check.
+        for (const auto& [name, command] :
+            {std::pair{
+                 "transform-feedback-begin-counter-in-the-buffer", cmdBeginTransformFeedbackEXT},
+                std::pair{
+                    "transform-feedback-end-counter-in-the-buffer", cmdEndTransformFeedbackEXT}}) {
+            p.push_back({name, feedback, encodeBoundBuffer,
+                [command](Stream& s, const Call& call) {
+                    encodeFeedbackCounter(s, command, bufferId, wideOf(call));
+                },
+                {{0, 0}, {0, boundBufferSize - 4}}});
+        }
+        for (const auto& [name, command] :
+            {std::pair{"transform-feedback-begin-counter-address-outside-memory",
+                 cmdBeginTransformFeedback2EXT},
+                std::pair{"transform-feedback-end-counter-address-outside-memory",
+                    cmdEndTransformFeedback2EXT}}) {
+            // The address zero is no counter, and is not one of the calls.
+            p.push_back({name, ranges, {},
+                [command](Stream& s, const Call& call) {
+                    encodeFeedbackCounterByAddress(s, command, wideOf(call));
+                },
+                {{0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}},
+                VK_ERROR_VALIDATION_FAILED_EXT});
+        }
+        // The buffers a shader writes: a range no memory holds fails the
+        // command buffer, as a counter does. A buffer that is bound, whole or
+        // by its last four bytes, is memory.
+        p.push_back({"transform-feedback-bind-buffers-outside-memory", ranges, {},
+            [](Stream& s, const Call& call) {
+                s.command(cmdBindTransformFeedbackBuffers2EXT);
                 s.u64(cmdBufId);
                 s.u32(0);
-                s.u32(0);                   // no instance, the first
-                s.u64(0);
-                s.u64(0);                   // counter buffer, offset
-                s.u32(0);
-                s.u32(16);
+                s.u32(1);
+                s.arraySize(1);
+                encodeAddressRange(s, wideOf(call), 0x1000);
             },
-            {{0, 0}}});
+            {{0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffffc}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({"transform-feedback-bind-buffers-in-the-buffer", feedback, encodeBoundBuffer,
+            [](Stream& s, const Call& call) {
+                s.command(cmdBindTransformFeedbackBuffersEXT);
+                s.u64(cmdBufId);
+                s.u32(0);
+                s.u32(1);
+                s.arraySize(1);
+                s.u64(bufferId);
+                s.arraySize(1);
+                s.u64(call.first);
+                s.arraySize(1);
+                s.u64(call.count == 0 ? ~0ull : call.count);   // 0 is the whole buffer
+            },
+            {{0, 0}, {0, 4096}, {boundBufferSize - 4, 4}}});
         // The stream of an indexed query.
         p.push_back({"transform-feedback-query-stream", feedback, encodeStreamQueryPool,
             [](Stream& s, const Call& call) {
@@ -1472,12 +1886,77 @@ const std::vector<Plan>& plans() {
         p.push_back({"query-reset-by-the-host-timestamps", hostReset,
             [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_TIMESTAMP, 4); },
             encodeResetQueriesByTheHost, rangeCalls(4)});
-        p.push_back({"query-copy-results-records", {},
-            [](Stream& s) {
-                encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4);
-                encodeUnboundBuffer(s);
+        // vkGetQueryPoolResults reads and writes on the host, so a fault shows
+        // on the host and not on the GPU: a first or a count that reaches past
+        // the pool reads the host mapping of the pool far beyond its end, and
+        // a stride that reaches past the data writes far beyond the reply. On
+        // a driver without the check the host process faults on either; with
+        // it, the queries outside the pool and the ones whose results do not
+        // fit are left out, and the others are written. The results are asked
+        // for with VK_QUERY_RESULT_PARTIAL_BIT, which writes a query that is
+        // not available and answers VK_SUCCESS.
+        const Reply success{getQueryPoolResults, VK_SUCCESS};
+        p.push_back({"query-results-past-the-pool", {}, occlusion,
+            [](Stream& s, const Call& call) {
+                encodeGetQueryResults(
+                    s, call.first, call.count, 1024, 4, VK_QUERY_RESULT_PARTIAL_BIT);
             },
-            encodeCopyQueryResults, rangeCalls(4)});
+            {{4, 1}, {0xfffffff0, 8}, {0x7fffffff, 4}, {0xffffffff, 2}, {2, 100}, {0, 4}},
+            VK_SUCCESS, success});
+        // The call's first is the stride, which no data of 16 bytes holds
+        // more than the first query of.
+        p.push_back({"query-results-stride-past-the-data", {}, occlusion,
+            [](Stream& s, const Call& call) {
+                encodeGetQueryResults(
+                    s, 0, call.count, 16, call.first, VK_QUERY_RESULT_PARTIAL_BIT);
+            },
+            {{0x40000000, 4}, {0xffffffff, 2}, {4, 4}}, VK_SUCCESS, success});
+        // The calls that fit exactly, which the check does not change.
+        p.push_back({"query-results-in-the-pool", {}, occlusion,
+            [](Stream& s, const Call& call) {
+                encodeGetQueryResults(
+                    s, call.first, call.count, 16, 4, VK_QUERY_RESULT_PARTIAL_BIT);
+            },
+            {{0, 4}, {3, 1}, {1, 3}}, VK_SUCCESS, success});
+        p.push_back({"query-results-in-the-pool-64-bit-with-availability", {}, occlusion,
+            [](Stream& s, const Call& call) {
+                encodeGetQueryResults(s, call.first, call.count, 64, 16,
+                    VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_64_BIT |
+                        VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            },
+            {{0, 4}, {3, 1}, {1, 3}}, VK_SUCCESS, success});
+        // A copy of results is a write of the GPU, a stride apart from the
+        // offset, which the buffer must hold to the last (8-byte) result. A
+        // destination whose results end past the buffer fails the command
+        // buffer; a driver without the check records the address, and the
+        // command buffer ends VK_SUCCESS, with nothing submitted.
+        const auto poolAndBuffer = [](Stream& s) {
+            encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4);
+            encodeBoundBuffer(s);
+        };
+        // The queries of the call that lie in the pool are copied to the
+        // start of a buffer that holds all four.
+        p.push_back({"query-copy-results-in-the-pool", {}, poolAndBuffer, encodeCopyQueryResults,
+            rangeCalls(4)});
+        const std::vector<CopyOfResults> insideTheBuffer = {{0, 8, 4}, {boundBufferSize - 32, 8, 4},
+            {boundBufferSize - 8, 8, 1}, {0, 1000, 4}, {0, 0, 4}};
+        p.push_back({"query-copy-results-in-the-buffer", {}, poolAndBuffer,
+            [insideTheBuffer](Stream& s, const Call& call) {
+                encodeCopyQueryResultsTo(s, insideTheBuffer[call.first]);
+            },
+            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}});
+        // From the end, three bytes short of one result, a stride that puts the
+        // second result a page and far on, and sums that wrap to a small one.
+        const std::vector<CopyOfResults> pastTheBuffer = {{boundBufferSize, 8, 1},
+            {boundBufferSize - 7, 8, 1}, {0, boundBufferSize, 2}, {0, 0x10000000000ull, 2},
+            {0, 0x8000000000000000ull, 3}, {0, ~0ull, 2}, {~0ull - 7, 8, 1}, {~0ull, 8, 1},
+            {0, 0x4000000000000000ull, 5}};
+        p.push_back({"query-copy-results-past-the-buffer", {}, poolAndBuffer,
+            [pastTheBuffer](Stream& s, const Call& call) {
+                encodeCopyQueryResultsTo(s, pastTheBuffer[call.first]);
+            },
+            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
 
         // The render pass of a subpass that has no attachment: the sample
         // locations of an attachment it does not have, a next subpass past its
@@ -1551,9 +2030,16 @@ Row rowOf(const Plan& plan) {
             for (const Call& call : plan.calls) {
                 Stream stream;
                 plan.command(stream, call);
-                require(session.send(stream),
-                    std::string(plan.name) + ": the context was lost on a call of first " +
-                        std::to_string(call.first) + " and count " + std::to_string(call.count));
+                const std::string where = std::string(plan.name) +
+                    ": the context was lost on a call of first " + std::to_string(call.first) +
+                    " and count " + std::to_string(call.count);
+                if (plan.answers) {
+                    requireAnswered(session.ask(stream), plan.answers->command,
+                        plan.answers->result,
+                        (where + ", or the command did not answer as the row expects").c_str());
+                } else {
+                    require(session.send(stream), where);
+                }
             }
             Stream end;
             end.command(endCommandBuffer, true);
