@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "hardware_lock.hpp"
 #include "video_decoder.hpp"
 #include "video_decoder_test_support.hpp"
 #include "apple/h264_stream.hpp"
@@ -1005,6 +1006,7 @@ int main(int argc, char** argv)
         return 2;
     }
     fixtureDirectory = argv[1];
+    const auto hardware = uml::testing::takeVideoHardwareLock();
     try {
         const auto capabilities = videoDecodeCapabilities();
         require(!capabilities.empty(), "no hardware video decoder available");
