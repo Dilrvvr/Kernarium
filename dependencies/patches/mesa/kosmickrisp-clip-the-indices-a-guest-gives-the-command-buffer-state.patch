@@ -33,7 +33,11 @@ they name:
   layout, the 64 the state holds and the offsets the command carries
   all have, in sums that cannot wrap; the offsets may be none.
 - A descriptor write to a binding the layout does not have, or past the
-  set, is left out, in a push update and in the shared writers.
+  set, is left out, in a push update and in the shared writers. So is
+  an element that sums past the top of 32 bits, an image write past
+  the array of a binding with immutable samplers, and a write that
+  has not its array of image infos, buffer infos or buffer views. A
+  write that names no sampler keeps the sampler fields it starts with.
 - Clearing attachments batches the rectangles instead of sizing a stack
   array with the sum of their layer counts.
 - A query, or a range of them, that the pool does not have leaves a
@@ -48,7 +52,8 @@ they name:
   buffer marker, fill, update, copy or query copy fails the command
   buffer, as a buffer without memory does.
 - More than eight samples in a line rasterization, a sample location
-  grid whose product wraps to a small count, more colour attachments
+  grid whose product wraps to a small count or holds more locations
+  than the pass has samples, more colour attachments
   than the driver has when a rendering decides whether to defer, and
   an empty range of dynamic state or push constants no longer reach
   past a table or hand memcpy a guest pointer.
@@ -57,18 +62,18 @@ A call whose range lies inside the arrays does what it did before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_cmd_buffer.c      |  67 ++++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c      |  67 ++++++-
  src/kosmickrisp/vulkan/kk_cmd_copy.c        |  11 +-
- src/kosmickrisp/vulkan/kk_cmd_draw.c        |  38 +++++--
- src/kosmickrisp/vulkan/kk_descriptor_set.c  | 108 ++++++++++++++-----
- src/kosmickrisp/vulkan/kk_query_pool.c      |  66 ++++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_draw.c        |  45 ++++-
+ src/kosmickrisp/vulkan/kk_descriptor_set.c  | 197 ++++++++++++++++----
+ src/kosmickrisp/vulkan/kk_query_pool.c      |  66 ++++++-
  src/kosmickrisp/vulkan/kk_rendering_defer.h |   5 +-
- src/vulkan/runtime/vk_command_buffer.c      |  43 +++++++-
- src/vulkan/runtime/vk_graphics_state.c      |  90 +++++++++++-----
- src/vulkan/runtime/vk_limits.h              |  17 +++
- src/vulkan/runtime/vk_meta_clear.c          | 113 ++++++++++++++------
- src/vulkan/runtime/vk_render_pass.c         |  16 ++-
- 11 files changed, 463 insertions(+), 111 deletions(-)
+ src/vulkan/runtime/vk_command_buffer.c      |  43 ++++-
+ src/vulkan/runtime/vk_graphics_state.c      |  90 ++++++---
+ src/vulkan/runtime/vk_limits.h              |  17 ++
+ src/vulkan/runtime/vk_meta_clear.c          | 113 ++++++++---
+ src/vulkan/runtime/vk_render_pass.c         |  16 +-
+ 11 files changed, 546 insertions(+), 124 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 723da62a701d5773d8853f5eb64c6797a9ab2545..ee1c58292107c3ab9afe31f453b2fb03f224c9d9 100644
@@ -238,7 +243,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..c8bf5478c462bed1228b3740939f2037
     struct kk_device_address address;
     if (bytes && kk_cmd_bound_buffer_address(cmd, dst, dstOffset, &address))
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fb1fa94744c617dcc264eb0bc5e1abd63405150d..074f04cb45677a43cf8a75729bb93e50e10f9386 100644
+index fb1fa94744c617dcc264eb0bc5e1abd63405150d..09ddb91d2cc883b1a0676fa12a66179e927d1e80 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -426,7 +426,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
@@ -283,26 +288,33 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..074f04cb45677a43cf8a75729bb93e50
     for (uint32_t i = 0; i < bindingCount; i++) {
        const VkStridedDeviceAddressRangeKHR range =
           pBindingInfos[i].addressRange;
-@@ -1013,9 +1021,15 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1013,9 +1021,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           struct vk_sample_locations_state *sample_locations =
              dyn->ms.sample_locations;
  
 -         uint32_t count = sample_locations->per_pixel *
 -                          sample_locations->grid_size.width *
 -                          sample_locations->grid_size.height;
-+         /* The pixel's samples and the grid come from the application, and
-+          * the state holds KK_MAX_SAMPLES locations. The product is kept in
-+          * 64 bits and cut to the table after the first factor, so that no
++         /* The pixel's samples and the grid come from the application. The
++          * state holds KK_MAX_SAMPLES locations, and Metal takes as many
++          * positions as the pass has samples, which the attachments say, or
++          * for a pass without one the pipeline does. The product is kept in
++          * 64 bits and cut to that limit after the first factor, so that no
 +          * product of three 32-bit values wraps to a small count. */
++         const uint32_t pass_samples =
++            render->samples != 0 ? render->samples : gfx->pipeline_sample_count;
++         const uint64_t limit =
++            pass_samples != 0 ? MIN2(pass_samples, KK_MAX_SAMPLES)
++                              : KK_MAX_SAMPLES;
 +         const uint64_t per_row = (uint64_t)sample_locations->per_pixel *
 +                                  sample_locations->grid_size.width;
-+         const uint64_t total = MIN2(per_row, (uint64_t)KK_MAX_SAMPLES) *
-+                                sample_locations->grid_size.height;
-+         const uint32_t count = MIN2(total, (uint64_t)KK_MAX_SAMPLES);
++         const uint64_t total =
++            MIN2(per_row, limit) * sample_locations->grid_size.height;
++         const uint32_t count = MIN2(total, limit);
           needs_update |= render->sample_locations_count != count;
           needs_update |= memcmp(render->sample_locations,
                                  dyn->ms.sample_locations->locations,
-@@ -1064,8 +1078,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1064,8 +1085,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           static const struct mtl_sample_position center = {0.5f, 0.5f};
           static const struct mtl_sample_position center_all[KK_MAX_SAMPLES] = {
              center, center, center, center, center, center, center, center};
@@ -315,7 +327,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..074f04cb45677a43cf8a75729bb93e50
        } else {
           /* If custom sample locations are not needed, reset them */
           mtl_render_pass_descriptor_set_sample_positions(
-@@ -4939,6 +4956,9 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
+@@ -4939,6 +4963,9 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     struct kk_graphics_state *gfx = &cmd->state.gfx;
  
@@ -325,7 +337,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..074f04cb45677a43cf8a75729bb93e50
     for (uint32_t i = 0; i < bindingCount; ++i) {
        const VkDeviceAddressRangeKHR range = pBindingInfos[i].addressRange;
        gfx->xfb.buffers[firstBinding + i] = (struct kk_addr_range){
-@@ -4959,6 +4979,10 @@ kk_begin_end_transform_feedback(
+@@ -4959,6 +4986,10 @@ kk_begin_end_transform_feedback(
     if (!offsets)
        return;
  
@@ -337,13 +349,31 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..074f04cb45677a43cf8a75729bb93e50
     uint32_t copies = 0;
  
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b99545c0c 100644
+index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..5a05d7a2633b52a6e87de9d60806c1b8f4635546 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-@@ -30,15 +30,26 @@ align_u32(uint32_t v, uint32_t a)
+@@ -19,6 +19,7 @@
+ #include "kk_sampler.h"
+ 
+ #include "vk_acceleration_structure.h"
++#include "vk_limits.h"
+ 
+ #include "util/format/u_format.h"
+ #include "util/half_float.h"
+@@ -30,15 +31,36 @@ align_u32(uint32_t v, uint32_t a)
     return (v + a - 1) & ~(a - 1);
  }
  
++/* The elements a write or a copy of `count` descriptors from element `first`
++ * reaches before the index of an element, a sum of 32 bits, would wrap to a
++ * low one: the descriptors that come after the top are left out, and no sum
++ * of an element and a descriptor is formed that the top does not hold. */
++static inline uint32_t
++elements_below_top(uint32_t first, uint32_t count)
++{
++   return vk_clipped_count(UINT32_MAX, first, count);
++}
++
 +/* Where the descriptor of an element of a binding is, and how many bytes of the
 + * set lie from there on. The binding and the element come from the
 + * application, so a descriptor that does not lie inside the set has no place:
@@ -371,7 +401,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
  
     if (size_out != NULL)
        *size_out = set->size - offset;
-@@ -50,9 +61,10 @@ static void
+@@ -50,9 +72,10 @@ static void
  write_desc(struct kk_descriptor_set *set, uint32_t binding, uint32_t elem,
             const void *desc_data, size_t desc_size)
  {
@@ -384,7 +414,22 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
     memcpy(dst, desc_data, desc_size);
  }
  
-@@ -129,8 +141,8 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
+@@ -93,8 +116,12 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
+       }
+    }
+ 
+-   if (descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
+-       descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
++   /* The write names its sampler unless the binding has immutable ones, and a
++    * guest may name none: such a descriptor keeps the sampler fields it
++    * starts with. */
++   if ((descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
++        descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) &&
++       info != NULL && info->sampler != VK_NULL_HANDLE) {
+       VK_FROM_HANDLE(kk_sampler, sampler, info->sampler);
+ 
+       if (sampler->has_border)
+@@ -129,8 +156,8 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
        }
     }
  
@@ -395,24 +440,42 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
  }
  
  static void
-@@ -141,11 +153,15 @@ write_sampled_image_view_desc(struct kk_descriptor_set *set,
+@@ -139,6 +166,15 @@ write_sampled_image_view_desc(struct kk_descriptor_set *set,
+                               uint32_t binding, uint32_t elem,
+                               VkDescriptorType descriptor_type)
  {
-    VkDescriptorImageInfo info = *_info;
- 
-+   if (binding >= set->layout->binding_count)
++   if (_info == NULL || binding >= set->layout->binding_count)
 +      return;
 +
++   /* An element that has no place in the set has no descriptor to write. */
++   uint32_t dst_size;
++   void *dst = desc_ubo_data(set, binding, elem, &dst_size);
++   if (dst == NULL)
++      return;
++
+    VkDescriptorImageInfo info = *_info;
+ 
     struct kk_descriptor_set_binding_layout *binding_layout =
-       &set->layout->binding[binding];
+@@ -146,13 +182,16 @@ write_sampled_image_view_desc(struct kk_descriptor_set *set,
     if (descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER ||
         descriptor_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
--      if (binding_layout->immutable_samplers != NULL) {
-+      if (binding_layout->immutable_samplers != NULL &&
-+          elem < binding_layout->array_size) {
+       if (binding_layout->immutable_samplers != NULL) {
++         /* The samplers of the binding are the ones the write uses, and the
++          * binding has one for each element of its array and none for another
++          * element. */
++         if (elem >= binding_layout->array_size)
++            return;
           info.sampler =
              kk_sampler_to_handle(binding_layout->immutable_samplers[elem]);
        }
-@@ -176,8 +192,8 @@ get_storage_image_view_desc(
+    }
+ 
+-   uint32_t dst_size;
+-   void *dst = desc_ubo_data(set, binding, elem, &dst_size);
+    get_sampled_image_view_desc(
+       descriptor_type, &info, dst, dst_size,
+       descriptor_type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+@@ -176,8 +215,8 @@ get_storage_image_view_desc(
        desc.image_gpu_resource_id = view->planes[plane].storage_gpu_resource_id;
     }
  
@@ -423,7 +486,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
  }
  
  static void
-@@ -185,6 +201,9 @@ write_storage_image_view_desc(struct kk_descriptor_set *set,
+@@ -185,8 +224,14 @@ write_storage_image_view_desc(struct kk_descriptor_set *set,
                                const VkDescriptorImageInfo *const info,
                                uint32_t binding, uint32_t elem)
  {
@@ -432,8 +495,13 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
 +
     uint32_t dst_size;
     void *dst = desc_ubo_data(set, binding, elem, &dst_size);
++   if (dst == NULL)
++      return;
++
     struct kk_descriptor_set_binding_layout *binding_layout =
-@@ -216,15 +235,21 @@ write_dynamic_buffer_desc(struct kk_descriptor_set *set,
+       &set->layout->binding[binding];
+    get_storage_image_view_desc(binding_layout, info, dst, dst_size);
+@@ -216,15 +261,21 @@ write_dynamic_buffer_desc(struct kk_descriptor_set *set,
                            uint32_t binding, uint32_t elem)
  {
     VK_FROM_HANDLE(kk_buffer, buffer, info->buffer);
@@ -457,7 +525,99 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
     *desc = (struct kk_buffer_address){
        .base_addr = addr_range.addr,
        .size = addr_range.range,
-@@ -359,7 +384,8 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+@@ -279,10 +330,12 @@ write_acceleration_structure_descs(struct kk_descriptor_set *set,
+        write_as->accelerationStructureCount < write->descriptorCount)
+       return;
+ 
+-   for (uint32_t j = 0; j < write->descriptorCount; j++) {
+-      write_acceleration_structure_desc(set, write_as->pAccelerationStructures[j],
+-                                        write->dstBinding,
+-                                        write->dstArrayElement + j);
++   const uint32_t count =
++      elements_below_top(write->dstArrayElement, write->descriptorCount);
++   for (uint32_t j = 0; j < count; j++) {
++      write_acceleration_structure_desc(
++         set, write_as->pAccelerationStructures[j], write->dstBinding,
++         write->dstArrayElement + j);
+    }
+ }
+ 
+@@ -291,6 +344,8 @@ write_inline_uniform_data(struct kk_descriptor_set *set,
+                           const VkWriteDescriptorSetInlineUniformBlock *info,
+                           uint32_t binding, uint32_t offset)
+ {
++   if (info->pData == NULL)
++      return;
+    assert(set->layout->binding[binding].stride == 1);
+    write_desc(set, binding, offset, info->pData, info->dataSize);
+ }
+@@ -305,12 +360,20 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+       const VkWriteDescriptorSet *write = &pDescriptorWrites[w];
+       VK_FROM_HANDLE(kk_descriptor_set, set, write->dstSet);
+ 
++      /* The element and the count come from the application: the
++       * descriptors past the top of the element numbers are left out, and so
++       * is a write that has not the array of its descriptors. */
++      const uint32_t count =
++         elements_below_top(write->dstArrayElement, write->descriptorCount);
++
+       switch (write->descriptorType) {
+       case VK_DESCRIPTOR_TYPE_SAMPLER:
+       case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+       case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+       case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+-         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pImageInfo == NULL)
++            break;
++         for (uint32_t j = 0; j < count; j++) {
+             write_sampled_image_view_desc(
+                set, write->pImageInfo + j, write->dstBinding,
+                write->dstArrayElement + j, write->descriptorType);
+@@ -318,7 +381,9 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+          break;
+ 
+       case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+-         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pImageInfo == NULL)
++            break;
++         for (uint32_t j = 0; j < count; j++) {
+             write_storage_image_view_desc(set, write->pImageInfo + j,
+                                           write->dstBinding,
+                                           write->dstArrayElement + j);
+@@ -327,7 +392,9 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+ 
+       case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+       case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+-         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pTexelBufferView == NULL)
++            break;
++         for (uint32_t j = 0; j < count; j++) {
+             write_buffer_view_desc(set, write->pTexelBufferView[j],
+                                    write->dstBinding,
+                                    write->dstArrayElement + j);
+@@ -336,7 +403,9 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+ 
+       case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+       case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+-         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pBufferInfo == NULL)
++            break;
++         for (uint32_t j = 0; j < count; j++) {
+             write_buffer_desc(set, write->pBufferInfo + j, write->dstBinding,
+                               write->dstArrayElement + j);
+          }
+@@ -344,7 +413,9 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+ 
+       case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+       case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+-         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pBufferInfo == NULL)
++            break;
++         for (uint32_t j = 0; j < count; j++) {
+             write_dynamic_buffer_desc(set, write->pBufferInfo + j,
+                                       write->dstBinding,
+                                       write->dstArrayElement + j);
+@@ -359,7 +430,8 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
           const VkWriteDescriptorSetInlineUniformBlock *write_inline =
              vk_find_struct_const(write->pNext,
                                   WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK);
@@ -467,7 +627,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
           write_inline_uniform_data(set, write_inline, write->dstBinding,
                                     write->dstArrayElement);
           break;
-@@ -375,6 +401,12 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+@@ -375,21 +447,36 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
        VK_FROM_HANDLE(kk_descriptor_set, src, copy->srcSet);
        VK_FROM_HANDLE(kk_descriptor_set, dst, copy->dstSet);
  
@@ -480,11 +640,19 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
        const struct kk_descriptor_set_binding_layout *src_binding_layout =
           &src->layout->binding[copy->srcBinding];
        const struct kk_descriptor_set_binding_layout *dst_binding_layout =
-@@ -382,14 +414,16 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+          &dst->layout->binding[copy->dstBinding];
  
        if (dst_binding_layout->stride > 0 && src_binding_layout->stride > 0) {
-          for (uint32_t j = 0; j < copy->descriptorCount; j++) {
+-         for (uint32_t j = 0; j < copy->descriptorCount; j++) {
 -            ASSERTED uint32_t dst_max_size, src_max_size;
++         /* The elements are sums of 32 bits: a copy stops where either of
++          * them would wrap. */
++         const uint32_t elements =
++            MIN2(elements_below_top(copy->dstArrayElement,
++                                    copy->descriptorCount),
++                 elements_below_top(copy->srcArrayElement,
++                                    copy->descriptorCount));
++         for (uint32_t j = 0; j < elements; j++) {
 +            uint32_t dst_max_size, src_max_size;
              void *dst_map = desc_ubo_data(
                 dst, copy->dstBinding, copy->dstArrayElement + j, &dst_max_size);
@@ -499,7 +667,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
              memcpy(dst_map, src_map, copy_size);
           }
        }
-@@ -397,13 +431,25 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
+@@ -397,13 +484,25 @@ kk_UpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
        switch (src_binding_layout->type) {
        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: {
@@ -531,7 +699,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
           break;
        }
        default:
-@@ -429,12 +475,22 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
+@@ -429,12 +528,26 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
        const VkWriteDescriptorSet *write = &writes[w];
        assert(write->dstSet == VK_NULL_HANDLE);
  
@@ -543,7 +711,9 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
 +      if (write->dstBinding >= layout->binding_count)
 +         continue;
 +      const uint32_t count =
-+         MIN2(write->descriptorCount, (uint32_t)sizeof(push_set->data));
++         MIN2(elements_below_top(write->dstArrayElement,
++                                 write->descriptorCount),
++              (uint32_t)sizeof(push_set->data));
 +
        switch (write->descriptorType) {
        case VK_DESCRIPTOR_TYPE_SAMPLER:
@@ -551,33 +721,41 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..f0d67916db4e9405c6f8692bf97c411b
        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
        case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
 -         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pImageInfo == NULL)
++            break;
 +         for (uint32_t j = 0; j < count; j++) {
              write_sampled_image_view_desc(
                 &set, write->pImageInfo + j, write->dstBinding,
                 write->dstArrayElement + j, write->descriptorType);
-@@ -442,7 +498,7 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
+@@ -442,7 +555,9 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
           break;
  
        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
 -         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pImageInfo == NULL)
++            break;
 +         for (uint32_t j = 0; j < count; j++) {
              write_storage_image_view_desc(&set, write->pImageInfo + j,
                                            write->dstBinding,
                                            write->dstArrayElement + j);
-@@ -451,7 +507,7 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
+@@ -451,7 +566,9 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
  
        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
 -         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pTexelBufferView == NULL)
++            break;
 +         for (uint32_t j = 0; j < count; j++) {
              write_buffer_view_desc(&set, write->pTexelBufferView[j],
                                     write->dstBinding,
                                     write->dstArrayElement + j);
-@@ -460,7 +516,7 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
+@@ -460,7 +577,9 @@ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
  
        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
 -         for (uint32_t j = 0; j < write->descriptorCount; j++) {
++         if (write->pBufferInfo == NULL)
++            break;
 +         for (uint32_t j = 0; j < count; j++) {
              write_buffer_desc(&set, write->pBufferInfo + j, write->dstBinding,
                                write->dstArrayElement + j);
