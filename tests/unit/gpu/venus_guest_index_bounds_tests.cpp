@@ -843,11 +843,11 @@ void encodeBufferAndMippedImage(
     encodeTransferImageAt(s, format, layers, mips, 0);
 }
 
-// The bound buffer and a 3D image of 64 by 64 by 4 RGBA8 texels (64 KiB) made to
-// be seen as an array of four layers, whose array layers are one.
+// The bound buffer and a 3D image of 64 by 64 by 2 RGBA8 texels (32 KiB) made to
+// be seen as an array of two layers, whose array layers are one.
 void encodeBufferAndVolume(Stream& s) {
     encodeBoundBuffer(s);
-    encodeTransferImageAt(s, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 0, 4);
+    encodeTransferImageAt(s, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 0, 2);
 }
 
 // vkCmdFillBuffer of the first 16 bytes of the buffer of encodeBoundBuffer.
@@ -2476,7 +2476,7 @@ const std::vector<Plan>& plans() {
         for (const auto& [name, region, valid] :
             {std::tuple<const char*, ImageRegion, bool>{
                  "inside-3d-first-layer", {0, 0, 1, 8, 8}, true},
-                {"outside-3d-layers-of-the-depth", {0, 0, 4, 8, 8}, false},
+                {"outside-3d-layers-of-the-depth", {0, 0, 2, 8, 8}, false},
                 {"outside-3d-second-layer", {0, 0, 1, 8, 8, 0, 1}, false}}) {
             for (const bool toImage : {true, false}) {
                 p.push_back({.name = strings()
