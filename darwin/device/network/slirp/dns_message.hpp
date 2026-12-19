@@ -18,11 +18,15 @@
 
 namespace uml::network::dns {
 
+inline constexpr std::uint16_t type_a = 1;
 inline constexpr std::uint16_t type_cname = 5;
+inline constexpr std::uint16_t type_aaaa = 28;
 inline constexpr std::uint16_t type_opt = 41;
 inline constexpr std::uint16_t type_ixfr = 251;
 inline constexpr std::uint16_t type_axfr = 252;
 inline constexpr std::uint16_t type_any = 255;
+
+inline constexpr std::uint16_t class_in = 1;
 
 inline constexpr std::uint8_t rcode_noerror = 0;
 inline constexpr std::uint8_t rcode_formerr = 1;
@@ -107,5 +111,17 @@ struct Record final {
 /* The target of a CNAME record's RDATA, which dns_sd passes uncompressed. */
 [[nodiscard]] std::optional<std::vector<std::uint8_t>> cname_target(
 	std::span<const std::uint8_t> data);
+
+/*
+ * The system resolver reports a name that does not exist like a name without
+ * the asked record, so a negative answer (`rcode` with no records, after
+ * `aliases` CNAMEs) to an A or AAAA question in class IN is told apart by
+ * asking for the other address type: the type to ask, or zero for an answer
+ * that needs no such question. An alias leaves it out because the name exists,
+ * and any rcode but NOERROR already says what the name is.
+ */
+[[nodiscard]] std::uint16_t sibling_query_type(const Query &query,
+					       unsigned int aliases,
+					       std::uint16_t rcode) noexcept;
 
 } // namespace uml::network::dns
