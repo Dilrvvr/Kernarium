@@ -20,7 +20,11 @@ uml_add_unit_test(NAME virtio-video-suspend COMMAND uml_virtio_video_suspend_tes
 add_executable(uml_video_encoder_capabilities_tests video_encoder_capabilities_tests.cpp)
 target_link_libraries(
     uml_video_encoder_capabilities_tests
-    PRIVATE uml_video_encoder_test_variant UML::VideoDevice UML::TestVideoHardwareLock
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDevice
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME video-encoder-capabilities COMMAND uml_video_encoder_capabilities_tests LABELS video)
 
@@ -31,6 +35,7 @@ target_link_libraries(
         uml_video_encoder_test_variant
         UML::VideoDevice
         UML::TestSyntheticEncoder
+        UML::TestDiscoverySettle
         UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME virtio-video-encoder-protocol COMMAND uml_virtio_video_encoder_tests LABELS video TIMEOUT 300)

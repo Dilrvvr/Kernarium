@@ -43,12 +43,13 @@ lock for one CTest run and the wait to the test's timeout;
 `virtio-video-encoder-protocol` and `camera-apple-turned-still`.
 
 A test that reaches the encoder's capability discovery also declares
-`DiscoverySettledAtExit` (`discovery_settle.hpp`) after it takes the lock. After
-a cache hit the discovery thread of a process measures the concurrent sessions
-and nothing joins it; the guard waits, within a bound, for the thread to end
-before the process does. It needs the encoder's unit-test variant, which a test
-that reaches the product's encoder through the device or camera library links
-ahead of that library.
+`DiscoverySettledAtExit` (`discovery_settle.hpp`, `UML::TestDiscoverySettle`)
+after it takes the lock. After a cache hit the discovery thread of a process
+measures the concurrent sessions and nothing joins it; the guard waits, within a
+bound, for the thread to end before the process does, so the test ends by
+returning from `main()` (an `exit()` there skips the guard). It needs the
+encoder's unit-test variant, which a test that reaches the product's encoder
+through the device or camera library links ahead of that library.
 
 ## Session counter
 
@@ -58,4 +59,5 @@ a measurement and not a test: run a test binary with
 VideoToolbox compression and decompression sessions the process created. The
 scripted host of the encoder discovery tests
 (`tests/unit/platform/scripted_encoder_host.hpp`) counts the sessions the same
-answers would cost a real host.
+answers would cost a real host. The cache test depends on the interposer, so a
+build of `unit-test-binaries` leaves it beside the test binaries.

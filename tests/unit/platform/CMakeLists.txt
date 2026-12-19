@@ -75,7 +75,11 @@ uml_add_unit_test(NAME platform-video-encoder-bitstream
 add_executable(uml_video_encoder_tests video_encoder_tests.cpp)
 target_link_libraries(
     uml_video_encoder_tests
-    PRIVATE uml_video_encoder_test_variant UML::VideoDecoder UML::TestVideoHardwareLock
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDecoder
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME platform-video-encoder
     COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video
@@ -92,7 +96,11 @@ uml_add_unit_test(NAME platform-video-encoder-packed-rgb-color
 add_executable(uml_video_encoder_recovery_tests video_encoder_recovery_tests.cpp)
 target_link_libraries(
     uml_video_encoder_recovery_tests
-    PRIVATE uml_video_encoder_test_variant UML::VideoDecoder UML::TestVideoHardwareLock
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDecoder
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME platform-video-encoder-recovery
     COMMAND uml_video_encoder_recovery_tests ${PROJECT_SOURCE_DIR}/tests/support/video
@@ -103,7 +111,7 @@ uml_add_unit_test(NAME platform-video-encoder-recovery
 add_executable(uml_video_encoder_jpeg_bound_tests video_encoder_jpeg_bound_tests.cpp)
 target_link_libraries(
     uml_video_encoder_jpeg_bound_tests
-    PRIVATE uml_video_encoder_test_variant UML::TestVideoHardwareLock
+    PRIVATE uml_video_encoder_test_variant UML::TestDiscoverySettle UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME platform-video-encoder-jpeg-bound
     COMMAND uml_video_encoder_jpeg_bound_tests
@@ -117,7 +125,7 @@ uml_add_unit_test(NAME platform-video-encoder-jpeg-bound
 add_executable(uml_video_encoder_discovery_tests video_encoder_discovery_tests.cpp)
 target_link_libraries(
     uml_video_encoder_discovery_tests
-    PRIVATE uml_video_encoder_test_variant UML::TestVideoHardwareLock
+    PRIVATE uml_video_encoder_test_variant UML::TestDiscoverySettle
 )
 uml_add_unit_test(NAME platform-video-encoder-discovery
     COMMAND uml_video_encoder_discovery_tests
@@ -142,6 +150,9 @@ target_link_libraries(
     uml_video_encoder_cache_tests
     PRIVATE uml_video_encoder_test_variant UML::TestVideoHardwareLock
 )
+# A build of this test, and so of unit-test-binaries, also builds the session counter that a run of
+# a hardware test is measured with (tests/support/video/README.md).
+add_dependencies(uml_video_encoder_cache_tests uml_test_video_session_counter)
 uml_add_unit_test(NAME platform-video-encoder-cache
     COMMAND uml_video_encoder_cache_tests
     LABELS video TIMEOUT 600

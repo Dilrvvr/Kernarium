@@ -155,6 +155,7 @@ target_link_libraries(
     PRIVATE
         uml_video_encoder_test_variant
         UML::AppleCamera
+        UML::TestDiscoverySettle
         UML::TestVideoHardwareLock
         "-framework CoreFoundation"
         "-framework CoreGraphics"
