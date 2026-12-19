@@ -328,9 +328,13 @@ def always(form: tm.FormModel) -> bool:
     return form.cond_low == 28 and form.conditional
 
 
-def beyond_the_xml(form: tm.FormModel, operands: dict) -> bool:
+def beyond_the_xml(form: tm.FormModel, operands: dict, word: int) -> bool:
     """An encoding the XML calls UNPREDICTABLE that executes (decode.cpp says why). No draw takes
-    one, so that each suite's cases stay as drawn; the suites add theirs by name."""
+    one, so that each suite's cases stay as drawn; the suites add theirs by name. A draw decodes
+    outside an IT block and with an always-true condition, where only the empty CPS mask of the
+    measured encodings is one."""
+    if form.name in expected.CPS_A32 or form.name in expected.CPS_T32:
+        return expected.empty_cps_mask(word, form.name in expected.CPS_T32, False)
     if form.name == "CMP_r_T2":
         return operands["n"] < 8 and operands["m"] < 8
     if form.name in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
@@ -346,7 +350,7 @@ def usable(context: Context, form: tm.FormModel, word: int, allow_pc_write: bool
     result, operands = decode(context, isa, word)
     if result.status == "undefined" or result.form != form.name:
         return None
-    if beyond_the_xml(form, operands):
+    if beyond_the_xml(form, operands, word):
         return None
     if not allow_pc_write and writes_pc(operands, form):
         return None

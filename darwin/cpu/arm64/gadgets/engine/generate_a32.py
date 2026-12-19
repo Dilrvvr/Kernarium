@@ -148,7 +148,7 @@ FAMILIES = (
         "bkpt",
         "udf",
         "hint",  # NOP and the hints that execute as one
-        "barrier",  # DMB DSB ISB
+        "barrier",  # DMB DSB ISB; sub 3 is SSBB and PSSBB, a DSB SY
         "clrex",
         "mrs",
         "msr",
@@ -470,8 +470,6 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         "ESB",
         "TSB",
         "CLRBHB",
-        "SSBB",
-        "PSSBB",
         "PLD",
         "PLDW",
         "PLI",
@@ -482,6 +480,9 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         return ("hint", 0, 1 if mnemonic in ("YIELD", "WFE", "WFI") else 0)
     if mnemonic in ("DMB", "DSB", "ISB"):
         return ("barrier", {"DMB": 0, "DSB": 1, "ISB": 2}[mnemonic], 0)
+    if mnemonic in ("SSBB", "PSSBB"):
+        # A core without the speculation barriers runs both as DSB SY.
+        return ("barrier", 3, 0)
     if mnemonic == "CLREX":
         return ("clrex", 0, 0)
     if mnemonic == "MRS":
