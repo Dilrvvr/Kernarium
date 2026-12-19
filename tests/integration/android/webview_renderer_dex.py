@@ -40,11 +40,11 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
-import hashlib
-import struct
-import zlib
+import hashlib  # noqa: E402
+import struct  # noqa: E402
+import zlib  # noqa: E402
 
-import property_probe_dex as base
+import property_probe_dex as base  # noqa: E402
 
 PACKAGE_PATH = "org.example.andarium.webviewrenderer"
 MAIN_CLASS = f"{PACKAGE_PATH}.Main"
@@ -78,9 +78,13 @@ class DexClass:
 
     def __init__(self, descriptor: str, superclass: str) -> None:
         self.descriptor, self.superclass = descriptor, superclass
-        self.methods: list[tuple[base.Method, int, base.Code | None, bool]] = []  # (method, access, body, direct)
+        self.methods: list[
+            tuple[base.Method, int, base.Code | None, bool]
+        ] = []  # (method, access, body, direct)
 
-    def add(self, method: base.Method, access: int, body: base.Code | None, direct: bool = False) -> None:
+    def add(
+        self, method: base.Method, access: int, body: base.Code | None, direct: bool = False
+    ) -> None:
         self.methods.append((method, access, body, direct))
 
 
@@ -240,7 +244,9 @@ def build_dex() -> bytes:
                 continue
             align(4)
             code_offsets[pools.method_id(method)] = data_off + len(data)
-            first_code = first_code if first_code is not None else code_offsets[pools.method_id(method)]
+            first_code = (
+                first_code if first_code is not None else code_offsets[pools.method_id(method)]
+            )
             data += base.assemble(body, pools)
     sections.append((base.TYPE_CODE, len(code_offsets), first_code))
 
@@ -266,7 +272,12 @@ def build_dex() -> bytes:
                     if direct == want_direct
                 )
             )
-        data += base.uleb128(0) + base.uleb128(0) + base.uleb128(len(groups[0])) + base.uleb128(len(groups[1]))
+        data += (
+            base.uleb128(0)
+            + base.uleb128(0)
+            + base.uleb128(len(groups[0]))
+            + base.uleb128(len(groups[1]))
+        )
         for group in groups:
             previous = 0
             for index, access, code in group:

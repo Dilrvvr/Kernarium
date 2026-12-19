@@ -19,12 +19,12 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
-import pathlib
+import pathlib  # noqa: E402
 
-import getdents_probe_apk as getdents
-import oldapp_probe_apk
-import orientation_probe_apk as binary_xml
-import webview_renderer_dex
+import getdents_probe_apk as getdents  # noqa: E402
+import oldapp_probe_apk  # noqa: E402
+import orientation_probe_apk as binary_xml  # noqa: E402
+import webview_renderer_dex  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 SOURCE = HERE / "webview_renderer" / "lock_word_log.cpp"
@@ -61,16 +61,17 @@ def manifest_tree(build: str, debuggable: bool = False) -> binary_xml.Element:
             ),
             binary_xml.Element(
                 "application",
-                (("label", "WebView Renderer Probe"), *((("debuggable", True),) if debuggable else ())),
+                (
+                    ("label", "WebView Renderer Probe"),
+                    *((("debuggable", True),) if debuggable else ()),
+                ),
                 (binary_xml.Element("activity", (("name", ACTIVITY), ("exported", True))),),
             ),
         ),
     )
 
 
-def compile_library(
-    build: str, destination: pathlib.Path, *, clang: str, lld: str
-) -> pathlib.Path:
+def compile_library(build: str, destination: pathlib.Path, *, clang: str, lld: str) -> pathlib.Path:
     """The probe's library for the build's ABI, made with the host's tools."""
     return oldapp_probe_apk.compile_library(
         (SOURCE,),

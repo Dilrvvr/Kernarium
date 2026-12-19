@@ -42,7 +42,8 @@ constexpr const char* kTag = "WRLockWord";
 constexpr size_t kMapsBytes = 2u << 20;
 constexpr int kMaxRegions = 1024;
 constexpr size_t kWordBytes = 16;
-constexpr size_t kMinimumRegion = 0x4000;  // a discardable segment is at least a header page and its data
+constexpr size_t kMinimumRegion =
+    0x4000; // a discardable segment is at least a header page and its data
 constexpr long kScanMilliseconds = 100;
 constexpr int kPollsPerClockRead = 20;
 constexpr int kMonotonicClock = 1;
@@ -53,7 +54,7 @@ struct Region {
     uintptr_t end;
     unsigned char bytes[kWordBytes];
     bool readable;
-    bool seen;  // in the scan being made
+    bool seen; // in the scan being made
     bool used;
     char name[64];
 };
@@ -71,14 +72,16 @@ void emit(const char* what, const Region& region) {
     }
     hex[sizeof hex - 1] = '\0';
     char line[256];
-    probe_snprintf(line, sizeof line, "%s ptr=%d map=%lx-%lx name=%s bytes=%s", what, static_cast<int>(sizeof(void*)),
-                   static_cast<unsigned long>(region.start), static_cast<unsigned long>(region.end), region.name, hex);
+    probe_snprintf(line, sizeof line, "%s ptr=%d map=%lx-%lx name=%s bytes=%s", what,
+        static_cast<int>(sizeof(void*)), static_cast<unsigned long>(region.start),
+        static_cast<unsigned long>(region.end), region.name, hex);
     probe_log(kLogInfo, kTag, line);
 }
 
 // The first 16 bytes at `address`, or false when the kernel cannot copy them.
 bool peek(uintptr_t address, unsigned char* out) {
-    if (probe_write(g_pipe[1], reinterpret_cast<const void*>(address), kWordBytes) != static_cast<long>(kWordBytes)) {
+    if (probe_write(g_pipe[1], reinterpret_cast<const void*>(address), kWordBytes) !=
+        static_cast<long>(kWordBytes)) {
         return false;
     }
     size_t have = 0;
@@ -262,4 +265,4 @@ __attribute__((constructor)) void start() {
     }
 }
 
-}  // namespace
+} // namespace

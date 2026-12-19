@@ -13,18 +13,18 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
-import hashlib
-import importlib.util
-import shutil
-import struct
-import subprocess
-import sys
-import tempfile
-import unittest
-import zipfile
-import zlib
-from pathlib import Path
-from unittest import mock
+import hashlib  # noqa: E402
+import importlib.util  # noqa: E402
+import shutil  # noqa: E402
+import struct  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
+import zipfile  # noqa: E402
+import zlib  # noqa: E402
+from pathlib import Path  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import jdk_requirement  # noqa: E402
 
@@ -108,7 +108,9 @@ class ProbePackageTests(unittest.TestCase):
         )
         classes = classes_of(dex)
         self.assertEqual(set(classes[MAIN]), {"<init>", "onCreate"})
-        self.assertEqual(set(classes[CLIENT]), {"<init>", "onRenderProcessGone", "shouldInterceptRequest"})
+        self.assertEqual(
+            set(classes[CLIENT]), {"<init>", "onRenderProcessGone", "shouldInterceptRequest"}
+        )
         self.assertEqual(classes[MAIN]["onCreate"][0], ACC_PROTECTED)
         self.assertEqual(classes[CLIENT]["onRenderProcessGone"][0], ACC_PUBLIC)
         self.assertEqual(classes[CLIENT]["shouldInterceptRequest"][0], ACC_PUBLIC)
@@ -118,7 +120,8 @@ class ProbePackageTests(unittest.TestCase):
         listed = {(owner, name, shorty, ret) for owner, name, shorty, ret in dex.methods}
         self.assertIn((CLIENT, "onRenderProcessGone", "ZLL", "Z"), listed)
         self.assertIn(
-            (CLIENT, "shouldInterceptRequest", "LLL", "Landroid/webkit/WebResourceResponse;"), listed
+            (CLIENT, "shouldInterceptRequest", "LLL", "Landroid/webkit/WebResourceResponse;"),
+            listed,
         )
         self.assertIn((MAIN, "onCreate", "VL", "V"), listed)
 
@@ -146,11 +149,15 @@ class ProbePackageTests(unittest.TestCase):
 
     def test_the_manifests_differ_in_the_package_only_and_ask_for_nothing(self) -> None:
         trees = {
-            build: binary_xml.decode_manifest(binary_xml.encode_manifest(renderer.manifest_tree(build)))
+            build: binary_xml.decode_manifest(
+                binary_xml.encode_manifest(renderer.manifest_tree(build))
+            )
             for build in renderer.BUILDS
         }
         self.assertEqual(trees["arm"].attributes["package"], "org.example.andarium.webviewrenderer")
-        self.assertEqual(trees["arm64"].attributes["package"], "org.example.andarium.webviewrenderer64")
+        self.assertEqual(
+            trees["arm64"].attributes["package"], "org.example.andarium.webviewrenderer64"
+        )
         for tree in trees.values():
             self.assertEqual([child.tag for child in tree.children], ["uses-sdk", "application"])
             application = tree.children[1]
@@ -158,7 +165,9 @@ class ProbePackageTests(unittest.TestCase):
             activity = application.children[0]
             self.assertEqual(activity.attributes["name"], renderer.ACTIVITY)
             self.assertIs(activity.attributes["exported"], True)
-            self.assertEqual(activity.children, [], "no intent filter: only an explicit component starts it")
+            self.assertEqual(
+                activity.children, [], "no intent filter: only an explicit component starts it"
+            )
         debuggable = binary_xml.decode_manifest(
             binary_xml.encode_manifest(renderer.manifest_tree("arm", debuggable=True))
         )
@@ -180,11 +189,18 @@ class ProbePackageTests(unittest.TestCase):
                         {f"{directory}/libkwebviewrenderer.so"},
                     )
                     self.assertEqual(package.read("assets/page.html"), renderer.PAGE.read_bytes())
-                self.assertTrue(any(name.startswith("META-INF/") and name.endswith(".RSA") for name in names))
+                self.assertTrue(
+                    any(name.startswith("META-INF/") and name.endswith(".RSA") for name in names)
+                )
 
     def test_the_page_makes_the_reports_the_runner_waits_for(self) -> None:
         page = renderer.PAGE.read_text()
-        for text in ("report('idle round=", "report('done batches=", "report('batch='", "https://wr.invalid/"):
+        for text in (
+            "report('idle round=",
+            "report('done batches=",
+            "report('batch='",
+            "https://wr.invalid/",
+        ):
             self.assertIn(text, page)
         for name in ("sizes", "batch", "period", "warm", "idle", "resume", "rounds", "view"):
             self.assertIn(f"'{name}'", page)
@@ -198,7 +214,9 @@ class ProbePackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="wvrender-test-") as scratch_name:
             scratch = Path(scratch_name)
             for build, (elf_class, machine) in (("arm", (1, 40)), ("arm64", (2, 183))):
-                path = renderer.compile_library(build, scratch / f"{build}.so", clang=clang, lld=lld)
+                path = renderer.compile_library(
+                    build, scratch / f"{build}.so", clang=clang, lld=lld
+                )
                 data = path.read_bytes()
                 self.assertEqual(data[:4], b"\x7fELF")
                 self.assertEqual(data[4], elf_class)
@@ -274,9 +292,15 @@ class ReadingTests(unittest.TestCase):
         self.assertNotIn("__pthread_start", description, "only the first frames are named")
 
     def test_two_tombstones_keep_their_own_abi(self) -> None:
-        second = TOMBSTONE.replace("arm64", "arm").replace("2861", "2999").replace("sandboxed_process0", "other")
+        second = (
+            TOMBSTONE.replace("arm64", "arm")
+            .replace("2861", "2999")
+            .replace("sandboxed_process0", "other")
+        )
         stones = runner.tombstones(TOMBSTONE + second)
-        self.assertEqual([(stone.pid, stone.abi) for stone in stones], [(2861, "arm64"), (2999, "arm")])
+        self.assertEqual(
+            [(stone.pid, stone.abi) for stone in stones], [(2861, "arm64"), (2999, "arm")]
+        )
         self.assertEqual([stone.is_renderer for stone in stones], [True, False])
 
     def test_the_renderer_chain_goes_up_to_the_zygote(self) -> None:
@@ -293,8 +317,8 @@ class ReadingTests(unittest.TestCase):
         half = lock_line("changed", 4, 0xE4A79000, size, "000000001983" + "5f00" + "00" * 8)
         whole = lock_line("changed", 8, 0x7F37F35F8000, size, "00" * 16)
         locked = lock_line("changed", 4, 0xE4A79000, size, "01000000" + "00" * 12)
-        other = lock_line("changed", 4, 0xE5180000, 0x600000, "00000000" "01000000" + "00" * 8)
-        small = lock_line("changed", 4, 0xE547F000, 0x401000, "00000000" "01000000" + "00" * 8)
+        other = lock_line("changed", 4, 0xE5180000, 0x600000, "0000000001000000" + "00" * 8)
+        small = lock_line("changed", 4, 0xE547F000, 0x401000, "0000000001000000" + "00" * 8)
         gone = lock_line("gone", 4, 0xE4A79000, size, "?" * 32)
         counts = runner.lock_word_residue(half + locked + other + small + gone + half)
         self.assertEqual(dict(counts), {"half (browser pointers of 4 bytes)": 2})
@@ -317,7 +341,9 @@ class ReadingTests(unittest.TestCase):
         self.assertIn("the page did not reach its end (last report: idle round=1)", problems)
         ok, problems = runner.evaluate("")
         self.assertIn("last report: none", problems)
-        ok, problems = runner.evaluate(good + "12-19 05:52:25 1 1 E AndroidRuntime: FATAL EXCEPTION: main\n")
+        ok, problems = runner.evaluate(
+            good + "12-19 05:52:25 1 1 E AndroidRuntime: FATAL EXCEPTION: main\n"
+        )
         self.assertFalse(ok)
         self.assertIn("the application died with an exception", problems)
 
@@ -387,7 +413,8 @@ class CaseTests(unittest.TestCase):
         starts = [command for command in guest.commands if "am start" in command]
         self.assertEqual(len(starts), 1)
         self.assertIn(
-            "-n org.example.andarium.webviewrenderer/org.example.andarium.webviewrenderer.Main", starts[0]
+            "-n org.example.andarium.webviewrenderer/org.example.andarium.webviewrenderer.Main",
+            starts[0],
         )
         self.assertIn("file:///android_asset/page.html?" + runner.PAGE_QUERY, starts[0])
         self.assertIn("shell am force-stop org.example.andarium.webviewrenderer", guest.commands)
@@ -423,7 +450,8 @@ class CaseTests(unittest.TestCase):
 
     def test_a_trim_the_system_refuses_is_a_failure_of_the_run_not_a_pass(self) -> None:
         guest = ScriptedGuest(
-            START + QUIET + DONE, trim_reply="Unable to set a higher trim level than current level\n"
+            START + QUIET + DONE,
+            trim_reply="Unable to set a higher trim level than current level\n",
         )
         with self.assertRaisesRegex(runner.Failure, "the trim of memory was refused"):
             self.run_case(guest)
@@ -442,7 +470,9 @@ class RegistrationTests(unittest.TestCase):
     def test_the_test_is_opt_in_like_the_other_guest_runners(self) -> None:
         integration = (TESTS / "integration/android/CMakeLists.txt").read_text()
         block = integration[integration.index("UML_ANDROID_WEBVIEW_RENDERER_RELEASE") :]
-        self.assertIn("if(UML_ANDROID_WEBVIEW_RENDERER_RELEASE AND TARGET uml-darwin-android17)", block)
+        self.assertIn(
+            "if(UML_ANDROID_WEBVIEW_RENDERER_RELEASE AND TARGET uml-darwin-android17)", block
+        )
         self.assertIn("LABELS guest;boot;android", block)
 
 

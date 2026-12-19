@@ -37,18 +37,18 @@ from __future__ import annotations
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
-import argparse
-import collections
-import dataclasses
-import importlib.util
-import pathlib
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
-import time
-import urllib.parse
+import argparse  # noqa: E402
+import collections  # noqa: E402
+import dataclasses  # noqa: E402
+import importlib.util  # noqa: E402
+import pathlib  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+import urllib.parse  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -125,13 +125,20 @@ class Tombstone:
         return "sandboxed_process" in self.process
 
     def describe(self) -> str:
-        frames = ", ".join(f"#{n} {pc} {where.rsplit('!', 1)[-1]}" for n, pc, where in self.frames[:FRAMES_REPORTED])
+        frames = ", ".join(
+            f"#{n} {pc} {where.rsplit('!', 1)[-1]}"
+            for n, pc, where in self.frames[:FRAMES_REPORTED]
+        )
         return f"{self.process} (pid {self.pid}) ABI {self.abi or '?'}, {self.signal or 'no signal line'}; {frames}"
 
 
 def page_reports(text: str) -> list[str]:
     """The page's reports in the order the application logged them ('batch=1', 'idle round=1', 'done batches=38')."""
-    return [urllib.parse.unquote(match.group(1)) for match in map(PAGE_LINE.search, text.splitlines()) if match]
+    return [
+        urllib.parse.unquote(match.group(1))
+        for match in map(PAGE_LINE.search, text.splitlines())
+        if match
+    ]
 
 
 def renderer_deaths(text: str) -> list[str]:
@@ -241,7 +248,18 @@ def start_logging(guest: Guest, destination: pathlib.Path) -> tuple[subprocess.P
     """Streams the filtered log of the guest to a file; the caller stops the process."""
     stream = destination.open("wb")
     process = subprocess.Popen(
-        [guest.adb, "-s", guest.serial, "logcat", "-b", "all", "-v", "threadtime", "-s", *LOG_FILTER],
+        [
+            guest.adb,
+            "-s",
+            guest.serial,
+            "logcat",
+            "-b",
+            "all",
+            "-v",
+            "threadtime",
+            "-s",
+            *LOG_FILTER,
+        ],
         stdin=subprocess.DEVNULL,
         stdout=stream,
         stderr=subprocess.STDOUT,
@@ -309,7 +327,9 @@ def run_case(guest: Guest, build: str, private: pathlib.Path, label: str) -> str
     seconds = time.monotonic() - start
     ok, problems = evaluate(text)
     if not trimmed:
-        problems = "the page never went quiet, so no memory was trimmed" + (f"; {problems}" if problems else "")
+        problems = "the page never went quiet, so no memory was trimmed" + (
+            f"; {problems}" if problems else ""
+        )
         ok = False
     residue = lock_word_residue(text)
     notes = (
@@ -378,7 +398,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
     )
     parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
-    parser.add_argument("--clang", help="clang++ that builds the probe's library (default: on PATH)")
+    parser.add_argument(
+        "--clang", help="clang++ that builds the probe's library (default: on PATH)"
+    )
     parser.add_argument("--lld", help="ld.lld (default: on PATH)")
     parser.add_argument("--adb", default="adb", help="adb client to use")
     parser.add_argument(
