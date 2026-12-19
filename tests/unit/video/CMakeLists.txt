@@ -20,22 +20,32 @@ uml_add_unit_test(NAME virtio-video-suspend COMMAND uml_virtio_video_suspend_tes
 add_executable(uml_video_encoder_capabilities_tests video_encoder_capabilities_tests.cpp)
 target_link_libraries(
     uml_video_encoder_capabilities_tests
-    PRIVATE UML::VideoDevice UML::VideoEncoder
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDevice
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME video-encoder-capabilities COMMAND uml_video_encoder_capabilities_tests LABELS video)
 
 add_executable(uml_virtio_video_encoder_tests virtio_video_encoder_tests.cpp)
 target_link_libraries(
     uml_virtio_video_encoder_tests
-    PRIVATE UML::VideoDevice UML::TestSyntheticEncoder UML::VideoEncoder
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDevice
+        UML::TestSyntheticEncoder
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME virtio-video-encoder-protocol COMMAND uml_virtio_video_encoder_tests LABELS video TIMEOUT 300)
 
 # These two also run the host's own hardware encoder, and the system limits
 # hardware encoder sessions across every process, so they take turns with the
-# platform encoder tests.
-set_tests_properties(
-    video-encoder-capabilities
-    virtio-video-encoder-protocol
-    PROPERTIES RESOURCE_LOCK video-encoder-hardware
-)
+# platform encoder tests. They link the encoder's unit-test variant themselves.
+# The device library brings the product's encoder in as a dependency, and CMake
+# places a library after every library that needs it, so the linker meets the
+# variant first and takes each symbol from the first archive that has it. The
+# variant's settleDiscovery() (tests/support/video/discovery_settle.hpp) is the
+# only way to end the discovery thread of the process before the process exits.
+uml_video_hardware_tests(video-encoder-capabilities virtio-video-encoder-protocol)
