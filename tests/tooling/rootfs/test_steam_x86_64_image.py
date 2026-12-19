@@ -2552,7 +2552,7 @@ class Overlay(unittest.TestCase):
         script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
         steps = (
             "/usr/local/bin/steam -shutdown",
-            '-lt 30',
+            "-lt 30",
             "kernarium-steam.py --stop",
             "-x gamescope-wl",
             "pkill -KILL -u",
@@ -2624,7 +2624,9 @@ class Overlay(unittest.TestCase):
         )
         self.assertEqual(run_steam_shutdown(self, directory, helper=False, polls=0), top_down)
 
-    def test_shutdown_gives_the_compositor_four_seconds_after_the_client_and_then_ends_it(self) -> None:
+    def test_shutdown_gives_the_compositor_four_seconds_after_the_client_and_then_ends_it(
+        self,
+    ) -> None:
         # The compositor's seat release can wait out a 25 second D-Bus timeout after logind has
         # answered; with the client gone, it is ended 4 seconds after the supervisor stop.
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
