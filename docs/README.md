@@ -24,6 +24,7 @@ investigation date.
 | Android test probes: motion input, location, storage accounting, the WebGL workload and the fingerprint sensor | [`../tests/integration/android/motion/README.md`](../tests/integration/android/motion/README.md), [`../tests/integration/android/location/README.md`](../tests/integration/android/location/README.md), [`../tests/integration/android/storage/README.md`](../tests/integration/android/storage/README.md), [`../tests/integration/android/webgl/README.md`](../tests/integration/android/webgl/README.md) and [`../tests/integration/android/biometric/README.md`](../tests/integration/android/biometric/README.md) |
 | A64 instruction coverage | [`a64-instruction-coverage.md`](a64-instruction-coverage.md) and `tests/unit/arm64/*.tsv` |
 | A64 instruction corpus | [`../tests/unit/arm64/corpus/README.md`](../tests/unit/arm64/corpus/README.md) |
+| Native oracle archives: SVE, SM3, SM4, LOR, RNDR, the SM = 0 words, the corpus replay and an engine comparison on an SVE2 Linux host | [`../tests/unit/arm64/native_oracle/README.md`](../tests/unit/arm64/native_oracle/README.md) |
 | A32 instruction coverage | [`a32-instruction-coverage.md`](a32-instruction-coverage.md) and `tests/unit/arm64/a32_instruction_inventory.tsv` |
 | AArch32 decoder and encoding table | [`../darwin/cpu/arm64/aarch32/README.md`](../darwin/cpu/arm64/aarch32/README.md) |
 | AArch32 instruction corpus and its oracle | [`../tests/unit/arm64/aarch32_corpus/README.md`](../tests/unit/arm64/aarch32_corpus/README.md) |
