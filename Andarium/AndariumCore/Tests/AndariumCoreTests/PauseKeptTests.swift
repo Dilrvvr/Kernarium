@@ -41,6 +41,9 @@ private final class KeptPauseFake: PauseEffects {
         log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
         log.lift.append("quiesce")
     }
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        log.calls.append("settle-host(\(deadline == nil ? "nowait" : "wait"))")
+    }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         log.calls.append("resume")
         pendingResume = finished

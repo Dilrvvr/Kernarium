@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdint>
 #include <functional>
@@ -815,6 +816,7 @@ struct ForeignService final : DiscoveryService {
     void start() override {}
     std::shared_ptr<const Discovery> current() override { return std::make_shared<Discovery>(); }
     std::vector<VideoEncodeCapability> query() override { return {}; }
+    bool stop(std::chrono::milliseconds) override { return true; }
 };
 
 void aServiceThatIsNotTheProductsIsNotSettled()
@@ -928,6 +930,374 @@ void aCachedResultRunsNothing()
     require(host.asked.empty() && host.listedQueries == 0 && host.stored.empty(), "a valid cache is neither probed nor rewritten");
 }
 
+// ---- The end of the process.
+//
+// A process that exits while a discovery opens sessions leaves them half
+// opened, and the system closes them only when the exit has finished. The end
+// of a run stops the discovery first: at the next step, within a bound, and
+// what it found by then is not kept.
+
+// The first probe a discovery has in flight stays there until the test lets it go.
+struct ProbeInFlight {
+    Gate reached;
+    Gate release;
+    std::atomic<unsigned> started {};
+    std::atomic<unsigned> startedAfterStop {};
+    std::atomic<bool> stopAsked {};
+
+    // `held` is what the host says to the fifth probe once it lets it go: a busy answer is the
+    // one a discovery asks again for.
+    void install(Host& host, Answer held = Answer::healthy)
+    {
+        host.answer = [this, held](const Probe&, std::size_t) {
+            if (stopAsked) ++startedAfterStop;
+            if (++started == 5) {
+                reached.open();
+                release.wait();
+                return held;
+            }
+            return Answer::healthy;
+        };
+    }
+};
+
+void endAtTheNextProbe(Answer held)
+{
+    Host host;
+    ProbeInFlight flight;
+    flight.install(host, held);
+    auto service = makeDiscoveryService(host.hooks());
+    service->start();
+    flight.reached.wait();
+    flight.stopAsked = true;
+    require(!service->stop(std::chrono::milliseconds(0)), "the probe in flight is not waited for");
+    auto stopping = std::async(std::launch::async, [&] { return service->stop(std::chrono::seconds(20)); });
+    // The probe in flight is not cut: stop waits for it.
+    require(stopping.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout, "stop waits for the probe in flight");
+    flight.release.open();
+    require(readyWithin(stopping, 10) && stopping.get(), "stop returns once that probe is over");
+    host.join();
+    require(flight.startedAfterStop == 0, "no probe starts after the stop, and the one in flight is not asked again");
+    require(host.pauses == 0, "nor does a retry wait for its turn");
+    require(host.stored.empty(), "what the discovery found before it stopped is not stored");
+    require(host.discoveries == 1 && host.sessionCalls == 0, "and no session is measured");
+    const auto answer = service->current();
+    require(!answer->complete && answer->codecs.empty(), "nor is it served");
+}
+
+void stoppingEndsARunningDiscoveryAtItsNextProbe()
+{
+    endAtTheNextProbe(Answer::healthy);
+}
+
+void stoppingEndsTheRetriesOfAProbeThatGotNoAnswer()
+{
+    endAtTheNextProbe(Answer::busy);
+}
+
+void stoppingKeepsADiscoveryFromStartingAgain()
+{
+    Host host;
+    ProbeInFlight flight;
+    flight.install(host);
+    auto service = makeDiscoveryService(host.hooks());
+    service->start();
+    flight.reached.wait();
+    flight.stopAsked = true;
+    // The stop is in force before the probe is let go, not when a thread gets to run.
+    require(!service->stop(std::chrono::milliseconds(0)), "the probe in flight is not waited for");
+    auto stopping = std::async(std::launch::async, [&] { return service->stop(std::chrono::seconds(20)); });
+    flight.release.open();
+    require(readyWithin(stopping, 10) && stopping.get(), "the discovery ends");
+    host.join();
+    // A later query would start the discovery again, being past the interval and incomplete.
+    host.clock += 10 * kInterval;
+    require(service->query().empty() && service->query().empty(), "a query after the stop offers nothing");
+    service->start();
+    require(host.discoveries == 1 && host.spawnAttempts == 1, "and starts no discovery");
+}
+
+void aServiceThatNeverStartedStopsAtOnceAndStaysStopped()
+{
+    Host host;
+    auto service = makeDiscoveryService(host.hooks());
+    const auto begun = std::chrono::steady_clock::now();
+    require(service->stop(std::chrono::seconds(20)), "nothing runs");
+    require(std::chrono::steady_clock::now() - begun < std::chrono::seconds(5), "and it does not wait");
+    service->start();
+    require(service->query().empty() && host.spawnAttempts == 0 && host.loads == 0 && host.discoveries == 0,
+            "a stopped service never starts a discovery");
+}
+
+void theBoundOfAStopHoldsWhenAProbeDoesNotReturn()
+{
+    Host host;
+    ProbeInFlight flight;
+    flight.install(host);
+    auto service = makeDiscoveryService(host.hooks());
+    service->start();
+    flight.reached.wait();
+    flight.stopAsked = true;
+    const auto begun = std::chrono::steady_clock::now();
+    require(!service->stop(std::chrono::milliseconds(150)), "a probe that does not return is not waited for for ever");
+    const auto waited = std::chrono::steady_clock::now() - begun;
+    require(waited >= std::chrono::milliseconds(150) && waited < std::chrono::seconds(10), "stop waited for its bound");
+    flight.release.open();
+    require(service->stop(std::chrono::seconds(20)), "and the discovery still ends when the probe does");
+    host.join();
+    require(flight.startedAfterStop == 0 && host.stored.empty(), "with nothing started after the stop and nothing stored");
+}
+
+void stoppingEndsTheMeasurementOfTheSessionsOfACacheHit()
+{
+    // The cache says one session; the host has eight, which this process measures once it has
+    // answered: by opening up to sixteen at once.
+    Host host;
+    host.cache = cachedH264(1);
+    host.sessions = 8;
+    Gate reached, release;
+    host.onSessions = [&] {
+        reached.open();
+        release.wait();
+    };
+    auto service = makeDiscoveryService(host.hooks());
+    require(service->query()[0].concurrentSessions == 1, "the cache hit is answered at once");
+    reached.wait();
+    require(!service->stop(std::chrono::milliseconds(100)), "the measurement that is opening sessions is waited for, within the bound");
+    release.open();
+    require(service->stop(std::chrono::seconds(20)), "it ends when its sessions are open");
+    host.join();
+    require(host.sessionCalls == 1, "it was the only one");
+    require(host.stored.empty(), "a count that was cut short is not written to the file");
+    require(sessionsOf(*service) == 1 && service->current()->complete, "nor published");
+}
+
+void aStopDuringOneCodecsMeasurementLeavesTheNextCodecUnopened()
+{
+    // Two codecs cached below the cap, each measured by its own set of sessions.
+    Host host;
+    host.cache = cachedH264(1);
+    CodecDiscovery hevc;
+    hevc.capability.codec = VideoCodec::hevc;
+    hevc.capability.concurrentSessions = 1;
+    hevc.capability.profiles.push_back({VideoEncodeProfile::hevcMain, {RawVideoLayout::nv12}, 120, false});
+    host.cache->codecs.push_back(hevc);
+    host.sessions = 8;
+    Gate reached, release;
+    host.onSessions = [&] {
+        reached.open();
+        release.wait();
+    };
+    auto service = makeDiscoveryService(host.hooks());
+    require(service->query().size() == 2, "both codecs are answered from the cache");
+    reached.wait();
+    require(!service->stop(std::chrono::milliseconds(100)), "the first codec's sessions are still open");
+    release.open();
+    require(service->stop(std::chrono::seconds(20)), "the discovery ends");
+    host.join();
+    require(host.sessionCalls == 1, "the second codec's sessions were not opened after the stop");
+}
+
+void aStopBeforeTheMeasurementBeginsOpensNoSession()
+{
+    // The stop comes while the cache file is being read: the answer is published, and the
+    // measurement that would follow it opens nothing.
+    Host host;
+    host.cache = cachedH264(1);
+    host.sessions = 8;
+    Gate reached, release;
+    host.onLoad = [&] {
+        reached.open();
+        release.wait();
+    };
+    auto service = makeDiscoveryService(host.hooks());
+    service->start();
+    reached.wait();
+    require(!service->stop(std::chrono::milliseconds(100)), "the discovery is reading the file");
+    release.open();
+    require(service->stop(std::chrono::seconds(20)), "it ends");
+    host.join();
+    require(host.sessionCalls == 0 && host.stored.empty(), "a measurement that had not begun never does");
+}
+
+void stoppingEndsTheRetriesOfASessionMeasurement()
+{
+    // A host that gives no session is asked again, a few times; not once the process is ending.
+    Host host;
+    host.sessions = 0;
+    Gate reached, release;
+    host.onSessions = [&] {
+        if (host.sessionCalls == 1) {
+            reached.open();
+            release.wait();
+        }
+    };
+    auto service = makeDiscoveryService(host.hooks());
+    service->start();
+    reached.wait();
+    const auto pausesBefore = host.pauses.load();
+    require(!service->stop(std::chrono::milliseconds(100)), "the measurement is waited for");
+    release.open();
+    require(service->stop(std::chrono::seconds(20)), "and it ends");
+    host.join();
+    require(host.sessionCalls == 1 && host.pauses == pausesBefore, "with no retry of it");
+    require(host.stored.empty(), "and nothing stored");
+}
+
+// The signals that end the process, and the guest's timer, are the ones the thread leaves to
+// others: its handler waits for the discovery to end, which this thread would not do from there.
+unsigned blockedProcessSignals(const sigset_t& mask)
+{
+    unsigned count = 0;
+    for (const int number : {SIGALRM, SIGHUP, SIGINT, SIGQUIT, SIGTERM})
+        count += sigismember(&mask, number) == 1 ? 1U : 0U;
+    return count;
+}
+
+void theDiscoveryThreadTakesNoSignalThatEndsTheProcess()
+{
+    sigset_t before;
+    (void)pthread_sigmask(SIG_BLOCK, nullptr, &before);
+    Host host;
+    std::atomic<unsigned> blocked {99};
+    host.onLoad = [&] {
+        sigset_t mask;
+        (void)pthread_sigmask(SIG_BLOCK, nullptr, &mask);
+        blocked = blockedProcessSignals(mask);
+    };
+    auto service = makeDiscoveryService(host.hooks());
+    service->start();
+    host.join();
+    require(blocked == 5, "the discovery thread leaves a signal that ends the process unblocked");
+    sigset_t after;
+    (void)pthread_sigmask(SIG_BLOCK, nullptr, &after);
+    require(blockedProcessSignals(after) == blockedProcessSignals(before),
+        "and the thread that starts it keeps its own mask");
+}
+
+// A stop that arrives while the discovery pauses between two calls ends it before the next call.
+void aStopDuringARetryPauseAsksNoMoreOfTheList()
+{
+    Host host;
+    host.listFails = true;
+    auto hooks = host.hooks();
+    std::unique_ptr<DiscoveryService> service;
+    const auto pause = hooks.pause;
+    hooks.pause = [&](unsigned milliseconds) {
+        pause(milliseconds);
+        (void)service->stop(std::chrono::milliseconds(0));
+    };
+    service = makeDiscoveryService(std::move(hooks));
+    service->start();
+    host.join();
+    require(host.pauses == 1, "the list is asked again after a pause");
+    require(host.discoveries == 1, "but not once the stop came during it");
+    require(host.stored.empty(), "and nothing is stored");
+}
+
+void aStopDuringASessionMeasurementsRetryPauseMeasuresNoMore()
+{
+    Host host;
+    // The probes are answered; the first measurement of the sessions gets none.
+    host.onSessions = [&] { host.sessions = 0; };
+    auto hooks = host.hooks();
+    std::unique_ptr<DiscoveryService> service;
+    const auto pause = hooks.pause;
+    hooks.pause = [&](unsigned milliseconds) {
+        pause(milliseconds);
+        // The pauses of busy probes come first; the stop is for the one of the measurement.
+        if (host.sessionCalls > 0) (void)service->stop(std::chrono::milliseconds(0));
+    };
+    service = makeDiscoveryService(std::move(hooks));
+    service->start();
+    host.join();
+    require(host.sessionCalls == 1, "the sessions were measured once, and not again after the stop");
+}
+
+// A stop that arrives while the cache file is read ends the discovery before it asks anything.
+void aStopBeforeTheListIsAskedAsksNothing()
+{
+    Host host;
+    auto hooks = host.hooks();
+    std::unique_ptr<DiscoveryService> service;
+    host.onLoad = [&] { (void)service->stop(std::chrono::milliseconds(0)); };
+    service = makeDiscoveryService(std::move(hooks));
+    service->start();
+    host.join();
+    require(host.loads == 1, "the cache file was read");
+    require(host.discoveries == 0, "the list of encoders was not asked for");
+    require(host.asked.empty() && host.sessionCalls == 0, "and nothing was opened");
+}
+
+// A codec whose first probes got no answer before there was a control is discovered again once
+// there is one. A stop that came during the first pass ends the discovery before the second pass
+// asks the list again.
+void aStopDuringTheFirstPassOfACodecAsksTheListNoMore()
+{
+    const auto script = [](Host& host) {
+        host.answer = [](const Probe&, std::size_t call) {
+            return call < 4 ? Answer::busy : Answer::healthy;
+        };
+    };
+    // How many probes the first pass of the first codec asks.
+    std::atomic<std::size_t> firstPass {};
+    {
+        Host host;
+        script(host);
+        host.onListed = [&] {
+            if (host.discoveries == 2 && firstPass == 0) firstPass = host.asked.size();
+        };
+        auto service = makeDiscoveryService(host.hooks());
+        service->start();
+        host.join();
+        require(host.discoveries >= 2 && firstPass > 4, "the first codec is discovered a second time");
+    }
+    Host host;
+    host.answer = [&](const Probe&, std::size_t call) {
+        return call < 4 ? Answer::busy : Answer::healthy;
+    };
+    auto hooks = host.hooks();
+    std::unique_ptr<DiscoveryService> service;
+    const auto run = hooks.run;
+    hooks.run = [&](const Probe& probe) {
+        // The last probe of the first pass is in flight when the stop comes.
+        if (host.asked.size() + 1 == firstPass) (void)service->stop(std::chrono::milliseconds(0));
+        return run(probe);
+    };
+    service = makeDiscoveryService(std::move(hooks));
+    service->start();
+    host.join();
+    require(host.discoveries == 1, "the list was asked once: not again for the second pass");
+}
+
+// A stop while the encoders are listed ends the discovery before it asks which profiles they have.
+void aStopDuringTheListAsksNoProfiles()
+{
+    Host host;
+    auto hooks = host.hooks();
+    std::unique_ptr<DiscoveryService> service;
+    std::atomic<unsigned> profilesAsked {};
+    host.onListed = [&] { (void)service->stop(std::chrono::milliseconds(0)); };
+    hooks.listedProfiles = [&](VideoCodec) {
+        ++profilesAsked;
+        return std::set<std::string> {};
+    };
+    service = makeDiscoveryService(std::move(hooks));
+    service->start();
+    host.join();
+    require(host.discoveries == 1, "the list was asked");
+    require(profilesAsked == 0, "the profiles were not, once the stop came during the list");
+    require(host.asked.empty(), "and no trial encode runs");
+}
+
+void settlingTheProcessIsOneFlagThatCreatesNothing()
+{
+    require(!processDiscoveryCreated() && !productionDiscoveryCancelled(), "a process that started no discovery is not ending");
+    require(settleVideoEncodeDiscovery(std::chrono::milliseconds(10)), "no discovery runs");
+    require(!processDiscoveryCreated(), "settling makes no service");
+    require(productionDiscoveryCancelled(), "and the probes of the product are told that the process is ending");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -973,6 +1343,23 @@ int main(int argc, char** argv)
         {"anEmptyEncoderListIsAnAnswer", anEmptyEncoderListIsAnAnswer},
         {"anUncertainCodecDoesNotExcuseAnother", anUncertainCodecDoesNotExcuseAnother},
         {"aCachedResultRunsNothing", aCachedResultRunsNothing},
+        {"stoppingEndsARunningDiscoveryAtItsNextProbe", stoppingEndsARunningDiscoveryAtItsNextProbe},
+        {"stoppingEndsTheRetriesOfAProbeThatGotNoAnswer", stoppingEndsTheRetriesOfAProbeThatGotNoAnswer},
+        {"stoppingKeepsADiscoveryFromStartingAgain", stoppingKeepsADiscoveryFromStartingAgain},
+        {"aServiceThatNeverStartedStopsAtOnceAndStaysStopped", aServiceThatNeverStartedStopsAtOnceAndStaysStopped},
+        {"theBoundOfAStopHoldsWhenAProbeDoesNotReturn", theBoundOfAStopHoldsWhenAProbeDoesNotReturn},
+        {"stoppingEndsTheMeasurementOfTheSessionsOfACacheHit", stoppingEndsTheMeasurementOfTheSessionsOfACacheHit},
+        {"aStopDuringOneCodecsMeasurementLeavesTheNextCodecUnopened", aStopDuringOneCodecsMeasurementLeavesTheNextCodecUnopened},
+        {"aStopBeforeTheMeasurementBeginsOpensNoSession", aStopBeforeTheMeasurementBeginsOpensNoSession},
+        {"stoppingEndsTheRetriesOfASessionMeasurement", stoppingEndsTheRetriesOfASessionMeasurement},
+        {"theDiscoveryThreadTakesNoSignalThatEndsTheProcess", theDiscoveryThreadTakesNoSignalThatEndsTheProcess},
+        {"aStopDuringARetryPauseAsksNoMoreOfTheList", aStopDuringARetryPauseAsksNoMoreOfTheList},
+        {"aStopDuringASessionMeasurementsRetryPauseMeasuresNoMore", aStopDuringASessionMeasurementsRetryPauseMeasuresNoMore},
+        {"aStopDuringTheFirstPassOfACodecAsksTheListNoMore", aStopDuringTheFirstPassOfACodecAsksTheListNoMore},
+        {"aStopBeforeTheListIsAskedAsksNothing", aStopBeforeTheListIsAskedAsksNothing},
+        {"aStopDuringTheListAsksNoProfiles", aStopDuringTheListAsksNoProfiles},
+        // Process-wide, so the last: nothing after it may rely on the product's discovery.
+        {"settlingTheProcessIsOneFlagThatCreatesNothing", settlingTheProcessIsOneFlagThatCreatesNothing},
     };
     // One case by name, for a run of the test against a changed discovery.
     const char* only = argc == 2 ? argv[1] : nullptr;

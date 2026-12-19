@@ -1061,6 +1061,11 @@ void VirtioVideoDevice::reset() noexcept
     impl.closeAll("reset");
     impl.streams.clear(); impl.events.clear(); impl.completions.clear();
 }
+bool VirtioVideoDevice::holdBegun(std::chrono::steady_clock::time_point) noexcept
+{
+    reset();
+    return true;
+}
 int VirtioVideoDevice::eventDescriptor() const noexcept { return implementation_->queue.get(); }
 void VirtioVideoDevice::drainEventSource() { drainWake(implementation_->queue.get()); }
 } // namespace uml::video

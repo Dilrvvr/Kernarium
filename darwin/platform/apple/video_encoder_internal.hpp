@@ -124,6 +124,9 @@ struct DiscoveryHooks {
     unsigned waitMilliseconds {300'000};
     // Runs a task on a new thread, and throws when it cannot. Empty: a detached thread.
     std::function<void(std::function<void()>)> spawn;
+    // True once the process is ending: discovery opens no session after it, and
+    // what it found is dropped. Empty: never. A service also ends with stop().
+    std::function<bool()> cancelled;
 };
 
 // The result of discovery for a process, and when it is computed again.
@@ -152,11 +155,19 @@ public:
     [[nodiscard]] virtual std::shared_ptr<const Discovery> current() = 0;
     // The capabilities a caller who offers them to a guest is told.
     [[nodiscard]] virtual std::vector<VideoEncodeCapability> query() = 0;
+    // Stops the discovery that runs at its next step, starts none again, and
+    // waits at most `bound` for it to end; true when none runs. The result of
+    // a discovery that was stopped is dropped.
+    virtual bool stop(std::chrono::milliseconds bound) = 0;
 };
 
 #if UML_VIDEO_ENCODER_TESTING
 [[nodiscard]] Discovery runDiscovery(const DiscoveryHooks& hooks);
 [[nodiscard]] std::unique_ptr<DiscoveryService> makeDiscoveryService(DiscoveryHooks hooks);
+// Whether the process's own service exists (ending the process makes none), and
+// whether the product's hooks tell a probe that the process is ending.
+[[nodiscard]] bool processDiscoveryCreated() noexcept;
+[[nodiscard]] bool productionDiscoveryCancelled();
 // The hooks of the product: the VideoToolbox sessions, the clock and the JSON cache file that
 // UML_VIDEO_ENCODE_CACHE names. A test replaces the ones it scripts and keeps the rest, to run the
 // product's cache reader and writer against a scripted host, or to run the product's own discovery
@@ -166,6 +177,10 @@ public:
 // every encoder start on a thread of their own, has ended, waiting at most `bound` for it. After a
 // cache hit that thread goes on to open sessions, and a process that exits meanwhile leaves them
 // half opened. `service` comes from makeDiscoveryService().
+// Makes `service` (from makeDiscoveryService(), kept alive by the caller for the rest of the
+// process) the process's own, as far as ending the process goes: settleVideoEncodeDiscovery() and
+// videoEncodeDiscoveryThread() reach it, and it is not made by a query.
+void adoptAsProcessDiscovery(DiscoveryService& service);
 [[nodiscard]] bool settleDiscovery(DiscoveryService& service, std::chrono::milliseconds bound);
 [[nodiscard]] bool settleDiscovery(std::chrono::milliseconds bound);
 #endif

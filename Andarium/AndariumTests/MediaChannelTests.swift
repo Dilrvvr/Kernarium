@@ -14,6 +14,7 @@ private final class Effects: PauseEffects, MediaBackgroundEffects {
     func releaseGuestGPU() {}
     func flushGuest(until deadline: DispatchTime?) {}
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {}
+    func settleHostForTermination(until deadline: DispatchTime?) {}
     func resumeGuest(finished: @escaping @MainActor () -> Void) { finished() }
     func suspendGuestResident(reason: String, finished: @escaping @MainActor () -> Void) { finished() }
     func guestProcessorTime() async -> UInt64? { 5 }

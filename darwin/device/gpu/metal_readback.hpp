@@ -145,7 +145,20 @@ public:
     void releaseStaging() noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
-    void shutdown() noexcept;
+    /* Waits, for at most `limit`, until no readback is on the host GPU or
+     * being published; whether none is. It stops nothing: the process's end
+     * that unwinds no destructor calls it so that the host's kernel has no
+     * readback's command buffer left to finish. */
+    [[nodiscard]] bool settle(std::chrono::milliseconds limit) noexcept;
+    /* Refuses every later request and waits for the readback in flight, for
+     * at most `limit`: a command buffer that the GPU never completes ends the
+     * wait, with a line on stderr, and a readback that completes later
+     * publishes nothing. */
+    void shutdown(
+        std::chrono::milliseconds limit = defaultShutdownBound) noexcept;
+    /* A readback is a few milliseconds of GPU work; the bound is for a GPU
+     * that has stopped answering. */
+    static constexpr std::chrono::milliseconds defaultShutdownBound {2000};
 #if UML_GPU_VNC_STARTUP_TESTING
     /* No readback is in flight or queued behind one. */
     [[nodiscard]] bool idleForTesting() const noexcept;

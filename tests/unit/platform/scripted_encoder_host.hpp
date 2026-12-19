@@ -53,6 +53,7 @@ struct Host {
     std::atomic<unsigned> loads{};
     std::atomic<unsigned> sessionCalls{}; // measurements of the concurrent sessions
     std::function<void()> onSessions; // runs when sessions are measured
+    std::function<void()> onLoad; // runs when the cache file is read
     std::atomic<bool> listFails{}; // the call that lists the encoders fails
     std::atomic<bool> spawnFails{}; // no thread can be created for a discovery
     std::atomic<unsigned> spawnAttempts{};
@@ -210,6 +211,8 @@ struct Host {
         };
         h.load = [this]() -> std::optional<Discovery> {
             ++loads;
+            if (onLoad)
+                onLoad();
             return cache;
         };
         h.store = [this](const Discovery& discovery) { stored.push_back(discovery); };
