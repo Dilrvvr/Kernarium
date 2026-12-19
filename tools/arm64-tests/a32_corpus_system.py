@@ -259,16 +259,26 @@ def predicted(suite: str, name: str, form: str, isa: str, word: int, event: int,
 
 
 def pinned_refusals(context: Context, suite: str) -> list[Case]:
-    """A case for every word the decoder test pins as refused, which the model
-    must still refuse as the table records. Within an IT block the program
-    opens the block, once for a condition that holds in the starting state
-    (the flags are clear: NE) and once for one that fails (EQ); a refused word
-    raises the event in either, as it does outside a block."""
+    """A case for every word the decoder test pins as refused. The model must
+    give every pinned row, the words that execute as well, the form, status and
+    reason the table records. Within an IT block the program opens the block,
+    once for a condition that holds in the starting state (the flags are clear:
+    NE) and once for one that fails (EQ); a refused word raises the event in
+    either, as it does outside a block."""
     cases = []
     with PINS.open(encoding="utf-8", newline="") as source:
-        rows = [
-            row for row in csv.DictReader(source, delimiter="\t") if row["status"] == "undefined"
-        ]
+        pins = list(csv.DictReader(source, delimiter="\t"))
+    for row in pins:
+        want = (row["form"], row["status"], row["reason"])
+        got = context.reference.decode(
+            row["isa"], int(row["word"], 16), int(row["it"], 16), FEATURES
+        )
+        if (got.form, got.status, got.reason) != want:
+            raise SystemExit(
+                f"{PINS.name}: {row['isa']} {row['word']} (IT {row['it']}) is "
+                f"{got.form} {got.status} {got.reason} in the model, not {' '.join(want)}"
+            )
+    rows = [row for row in pins if row["status"] == "undefined"]
     for index, row in enumerate(rows):
         isa, word, it = row["isa"], int(row["word"], 16), int(row["it"], 16)
         first = 1 if it else 0  # the first slot of the block is the instruction under test

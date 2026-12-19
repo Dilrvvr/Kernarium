@@ -33,8 +33,10 @@ exclusions:
   of two low registers (`0x4500`..`0x453f`) is the compare, and T32 `STM`,
   `STMDB`, `LDM` and `LDMDB` of one register move that one word.
   `tests/unit/arm64/aarch32_decoder/unpredictable_pins.tsv` pins a refused word
-  of each kind with the nearest word that executes; the decoder test and the
-  corpus's absent suite run them.
+  of each kind with the nearest word that executes. It is hand-curated: no
+  generator writes it, unlike the other files in that directory. The decoder
+  test, the encoding-table tooling test and the corpus generator check every
+  row, and the corpus's absent suite runs the refused words on every engine.
 - System and coprocessor instructions (`MRC`/`MCR`/`MRRC`, `MRS`/`MSR`,
   `VMRS`/`VMSR`) reach only the EL0 registers checked in
   `darwin/cpu/arm64/aarch32/decode.cpp`.

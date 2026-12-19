@@ -8,8 +8,8 @@
  * 16-bit one and 32-bit ones at the edges of rows and prefixes and at random,
  * so the prefix tables read first cannot change an answer. The UNPREDICTABLE
  * encodings the decoder refuses are pinned by kind, each with the nearest word
- * that executes (unpredictable_pins.tsv, which the corpus's absent suite reads
- * too). The data directory is the first argument. */
+ * that executes (unpredictable_pins.tsv, hand-curated and read by the corpus's
+ * absent suite too). The data directory is the first argument. */
 #include "aarch32_decoder/operands_digest.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/decode_reference.hpp"

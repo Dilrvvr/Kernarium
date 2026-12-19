@@ -56,12 +56,12 @@ block-transfer	T32	e9000000	00	STMDB_T1	undefined	unpredictable	STMDB t32, empty
 block-transfer	T32	e9000030	00	STMDB_T1	ok	none	STMDB t32, empty list: nearest that executes
 block-transfer	T32	e8bdc000	00	LDM_T2	undefined	unpredictable	LDM t32, LR and PC together
 block-transfer	T32	e8bd4010	00	LDM_T2	ok	none	LDM t32, LR and PC together: nearest that executes
-block-transfer	T32	e8bd2010	00	LDM_T2	undefined	unpredictable	LDM t32, SP in the list
-block-transfer	T32	e8bd0030	00	LDM_T2	ok	none	LDM t32, SP in the list: nearest that executes
+block-transfer	T32	e8b02050	00	LDM_T2	undefined	unpredictable	LDM t32, SP in the list
+block-transfer	T32	e8b00050	00	LDM_T2	ok	none	LDM t32, SP in the list: nearest that executes
 block-transfer	T32	e9202010	00	STMDB_T1	undefined	unpredictable	STMDB t32, SP in the list
 block-transfer	T32	e9200030	00	STMDB_T1	ok	none	STMDB t32, SP in the list: nearest that executes
-block-transfer	T32	e8a08010	00	STM_T2	undefined	unpredictable	STM t32, PC in the list
-block-transfer	T32	e8a00030	00	STM_T2	ok	none	STM t32, PC in the list: nearest that executes
+block-transfer	T32	e8a02050	00	STM_T2	undefined	unpredictable	STM t32, SP in the list
+block-transfer	T32	e8a00050	00	STM_T2	ok	none	STM t32, SP in the list: nearest that executes
 block-transfer	T32	e8b00003	00	LDM_T2	undefined	unpredictable	LDM t32, writeback and the base in the list
 block-transfer	T32	e8b00006	00	LDM_T2	ok	none	LDM t32, writeback and the base in the list: nearest that executes
 block-transfer	T32	e8a00003	00	STM_T2	undefined	unpredictable	STM t32, writeback and the base in the list
@@ -153,9 +153,9 @@ it-instruction	T16	bfe60000	00	IT_T1	undefined	unpredictable	IT AL with two late
 it-instruction	T16	bfe40000	00	IT_T1	ok	none	IT AL with two later slots, one else: nearest that executes
 it-instruction	T16	bf080000	08	IT_T1	undefined	unpredictable	IT inside an IT block
 it-instruction	T16	bf080000	00	IT_T1	ok	none	IT inside an IT block: nearest that executes
-conditional-branch	A32	01200070	00	BKPT_A1	undefined	unpredictable	BKPT a32 with a condition
-conditional-branch	A32	e1200070	00	BKPT_A1	ok	none	BKPT a32 with a condition: nearest that executes
-conditional-branch	A32	11200070	00	BKPT_A1	undefined	unpredictable	BKPT a32 with a condition that fails
+conditional-branch	A32	01200070	00	BKPT_A1	undefined	unpredictable	BKPT a32 with condition EQ
+conditional-branch	A32	e1200070	00	BKPT_A1	ok	none	BKPT a32 with condition EQ: nearest that executes
+conditional-branch	A32	11200070	00	BKPT_A1	undefined	unpredictable	BKPT a32 with condition NE
 conditional-branch	T16	d0fe0000	08	B_T1	undefined	unpredictable	B<cond> t16 in an IT block
 conditional-branch	T16	d0fe0000	00	B_T1	ok	none	B<cond> t16 in an IT block: nearest that executes
 conditional-branch	T32	f0008000	08	B_T3	undefined	unpredictable	B<cond> t32 in an IT block
@@ -164,15 +164,15 @@ conditional-branch	T16	b1000000	08	CBZ_T1	undefined	unpredictable	CBZ in an IT b
 conditional-branch	T16	b1000000	00	CBZ_T1	ok	none	CBZ in an IT block: nearest that executes
 conditional-branch	T16	b9000000	08	CBNZ_T1	undefined	unpredictable	CBNZ in an IT block
 conditional-branch	T16	b9000000	00	CBNZ_T1	ok	none	CBNZ in an IT block: nearest that executes
-conditional-armv8	A32	010e3044	00	CRC32B_A1	undefined	unpredictable	CRC32B a32 with a condition
-conditional-armv8	A32	e10e3044	00	CRC32B_A1	ok	none	CRC32B a32 with a condition: nearest that executes
-conditional-armv8	A32	0eb069eb	00	VABS_A2_H	undefined	unpredictable	VABS half-precision a32 with a condition
-conditional-armv8	A32	eeb069eb	00	VABS_A2_H	ok	none	VABS half-precision a32 with a condition: nearest that executes
-conditional-armv8	A32	0e004910	00	VMOV_toh_A1	undefined	unpredictable	VMOV to half a32 with a condition
-conditional-armv8	A32	ee004910	00	VMOV_toh_A1	ok	none	VMOV to half a32 with a condition: nearest that executes
-conditional-armv8	A32	110e3044	00	CRC32B_A1	undefined	unpredictable	CRC32B a32 with a condition that passes
-conditional-armv8	A32	1eb069eb	00	VABS_A2_H	undefined	unpredictable	VABS half-precision a32 with a condition that passes
-conditional-armv8	A32	1e004910	00	VMOV_toh_A1	undefined	unpredictable	VMOV to half a32 with a condition that passes
+conditional-armv8	A32	010e3044	00	CRC32B_A1	undefined	unpredictable	CRC32B a32 with condition EQ
+conditional-armv8	A32	e10e3044	00	CRC32B_A1	ok	none	CRC32B a32 with condition EQ: nearest that executes
+conditional-armv8	A32	0eb069eb	00	VABS_A2_H	undefined	unpredictable	VABS half-precision a32 with condition EQ
+conditional-armv8	A32	eeb069eb	00	VABS_A2_H	ok	none	VABS half-precision a32 with condition EQ: nearest that executes
+conditional-armv8	A32	0e004910	00	VMOV_toh_A1	undefined	unpredictable	VMOV to half a32 with condition EQ
+conditional-armv8	A32	ee004910	00	VMOV_toh_A1	ok	none	VMOV to half a32 with condition EQ: nearest that executes
+conditional-armv8	A32	110e3044	00	CRC32B_A1	undefined	unpredictable	CRC32B a32 with condition NE
+conditional-armv8	A32	1eb069eb	00	VABS_A2_H	undefined	unpredictable	VABS half-precision a32 with condition NE
+conditional-armv8	A32	1e004910	00	VMOV_toh_A1	undefined	unpredictable	VMOV to half a32 with condition NE
 conditional-armv8	T32	fac1f082	08	CRC32B_T1	undefined	unpredictable	CRC32B t32 in an IT block
 conditional-armv8	T32	fac1f082	00	CRC32B_T1	ok	none	CRC32B t32 in an IT block: nearest that executes
 conditional-armv8	T32	eeb009c0	08	VABS_T2_H	undefined	unpredictable	VABS half-precision t32 in an IT block
@@ -200,15 +200,15 @@ conditional-armv8	T32	fc000d00	00	VDOT_T1_D	ok	none	VDOT t32 in an IT block: nea
 conditional-armv8	T32	f3bf8f70	08	SB_T1	undefined	unpredictable	SB t32 in an IT block
 conditional-armv8	T32	f3bf8f70	00	SB_T1	ok	none	SB t32 in an IT block: nearest that executes
 field-bounds	A32	e7c2021f	00	BFC_A1	undefined	unpredictable	BFC a32, msb below lsb
-field-bounds	A32	e7c4011f	00	BFC_A1	ok	none	BFC a32, msb below lsb: nearest that executes
+field-bounds	A32	e7c4021f	00	BFC_A1	ok	none	BFC a32, msb below lsb: nearest that executes
 field-bounds	A32	e7c2021a	00	BFI_A1	undefined	unpredictable	BFI a32, msb below lsb
-field-bounds	A32	e7c4011a	00	BFI_A1	ok	none	BFI a32, msb below lsb: nearest that executes
+field-bounds	A32	e7c4021a	00	BFI_A1	ok	none	BFI a32, msb below lsb: nearest that executes
 field-bounds	T32	f36f1a01	00	BFC_T1	undefined	unpredictable	BFC t32, msb below lsb
 field-bounds	T32	f36f1a04	00	BFC_T1	ok	none	BFC t32, msb below lsb: nearest that executes
 field-bounds	A32	e7bf0fd0	00	SBFX_A1	undefined	unpredictable	SBFX a32, field past bit 31
 field-bounds	A32	e7a00fd0	00	SBFX_A1	ok	none	SBFX a32, field past bit 31: nearest that executes
-field-bounds	T32	f3c00fdf	00	UBFX_T1	undefined	unpredictable	UBFX t32, field past bit 31
-field-bounds	T32	f3c00900	00	UBFX_T1	ok	none	UBFX t32, field past bit 31: nearest that executes
+field-bounds	T32	f3c0005f	00	UBFX_T1	undefined	unpredictable	UBFX t32, field past bit 31
+field-bounds	T32	f3c0005e	00	UBFX_T1	ok	none	UBFX t32, field past bit 31: nearest that executes
 field-bounds	A32	e120f000	00	MSR_r_A1_AS	undefined	unpredictable	MSR a32 register with an empty field mask
 field-bounds	A32	e128f000	00	MSR_r_A1_AS	ok	none	MSR a32 register with an empty field mask: nearest that executes
 field-bounds	A32	eef40a10	00	VMRS_A1_AS	undefined	unpredictable	VMRS a32 of a register EL0 lacks
@@ -223,7 +223,6 @@ field-bounds	A32	e5bf0004	00	LDR_l_A1	undefined	unpredictable	LDR a32 literal wi
 field-bounds	A32	e59f0004	00	LDR_l_A1	ok	none	LDR a32 literal with writeback: nearest that executes
 field-bounds	A32	eebe0a68	00	VCVT_xv_A1_S	undefined	unpredictable	VCVT a32 to 16-bit fixed point, negative fraction bits
 field-bounds	A32	eebe0a48	00	VCVT_xv_A1_S	ok	none	VCVT a32 to 16-bit fixed point, negative fraction bits: nearest that executes
-field-bounds	T32	f3d08f04	00	SUBS_PC_T5_AS	undefined	unpredictable	SUBS PC t32 with a base other than LR
 register-bank	A32	f46ee20f	00	VLD1_m_A4_nowb	undefined	unpredictable	VLD1 a32, four registers past D31
 register-bank	A32	f42ee20f	00	VLD1_m_A4_nowb	ok	none	VLD1 a32, four registers past D31: nearest that executes
 register-bank	A32	f44ee20f	00	VST1_m_A4_nowb	undefined	unpredictable	VST1 a32, four registers past D31
@@ -243,7 +242,7 @@ register-bank	A32	f3be0b00	00	VTBL_A1	ok	none	VTBL a32, table past D31: nearest 
 register-bank	T32	ffbe0b80	00	VTBL_T1	undefined	unpredictable	VTBL t32, table past D31
 register-bank	T32	ffbe0b00	00	VTBL_T1	ok	none	VTBL t32, table past D31: nearest that executes
 register-bank	A32	ec510a3f	00	VMOV_ss_A1	undefined	unpredictable	VMOV a32 of S31 and the register after it
-register-bank	A32	ec510a1e	00	VMOV_ss_A1	ok	none	VMOV a32 of S31 and the register after it: nearest that executes
+register-bank	A32	ec510a1f	00	VMOV_ss_A1	ok	none	VMOV a32 of S31 and the register after it: nearest that executes
 pc-operand	A32	e00f0291	00	MUL_A1	undefined	unpredictable	MUL a32 into the PC
 pc-operand	A32	e0030291	00	MUL_A1	ok	none	MUL a32 into the PC: nearest that executes
 pc-operand	T32	fb01ff02	00	MUL_T2	undefined	unpredictable	MUL t32 into the PC
@@ -336,7 +335,7 @@ decode-hole	A32	e16e3044	00	Undefined	undefined	unpredictable	CRC32 a32 with a 6
 decode-hole	T32	fac1f0b2	00	Undefined	undefined	unpredictable	CRC32 t32 with a 64-bit size
 decode-hole	T32	fad1f0b2	00	Undefined	undefined	unpredictable	CRC32C t32 with a 64-bit size
 decode-hole	T32	fad1f082	00	CRC32CB_T1	ok	none	CRC32C t32 with a 64-bit size: nearest that executes
-decode-hole	A32	f5700000	00	Undefined	undefined	unpredictable	barrier space, opcode 0000
+decode-hole	A32	f57ff00f	00	Undefined	undefined	unpredictable	barrier space, opcode 0000
 decode-hole	A32	f57ff01f	00	CLREX_A1	ok	none	barrier space, opcode 0000: nearest that executes
 decode-hole	A32	f57ff02f	00	Undefined	undefined	unpredictable	barrier space, opcode 001x
 decode-hole	A32	f57ff04f	00	DSB_A1	ok	none	barrier space, opcode 001x: nearest that executes
