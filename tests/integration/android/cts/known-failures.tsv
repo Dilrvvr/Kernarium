@@ -49,6 +49,10 @@ arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testLo
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeAndAfCausality[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testSimultaneousTriggers[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testAeCompensation[adoptShellPerm=false]	unclassified
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.BurstCaptureTest#testJpegBurst[adoptShellPerm=false]	auto exposure and white balance do not converge within 150 frames; release 39 fails it too
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAfThenAeTrigger[adoptShellPerm=false]	the HAL reports the host's searching state during a precapture sequence; release 39 fails it too; a HAL fix for the next image removes the entry
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeThenAfTrigger[adoptShellPerm=false]	the HAL reports the host's searching state during a precapture sequence; release 39 fails it too; a HAL fix for the next image removes the entry
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testBasicTriggerSequence[adoptShellPerm=false]	the HAL reports the host's searching state during a precapture sequence; release 39 fails it too; a HAL fix for the next image removes the entry
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockDismissAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetTimer	the product ships no app that handles the intent
