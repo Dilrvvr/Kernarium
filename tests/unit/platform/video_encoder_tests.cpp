@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "hardware_lock.hpp"
 #include "video_encoder_test_support.hpp"
 #include "video_encoder_invariants.hpp"
 #include "apple/video_encoder_levels.hpp"
@@ -1904,6 +1905,7 @@ int main(int argc, char** argv)
         return 2;
     }
     fixtureDirectory = argv[1];
+    const auto hardware = uml::testing::takeVideoHardwareLock();
     try {
         // The capability cache of this run lives in the test's scratch
         // directory, so the run discovers the host itself and leaves nothing in

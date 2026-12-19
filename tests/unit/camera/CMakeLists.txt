@@ -155,6 +155,7 @@ target_link_libraries(
     PRIVATE
         UML::AppleCamera
         UML::VideoEncoder
+        UML::TestVideoHardwareLock
         "-framework CoreFoundation"
         "-framework CoreGraphics"
         "-framework CoreVideo"
@@ -163,6 +164,8 @@ target_link_libraries(
 uml_add_unit_test(NAME camera-apple-turned-still COMMAND uml_camera_apple_turned_still_tests
     LABELS "device;camera"
 )
+# It opens hardware JPEG encoder sessions, which the system limits across every process.
+uml_video_hardware_tests(camera-apple-turned-still)
 
 # The synthetic camera is the platform camera that the other camera tests use.
 add_executable(uml_camera_synthetic_tests camera_synthetic_tests.cpp)

@@ -4,6 +4,7 @@
 // none: a reader takes sRGB), and a photo that cannot be turned, or whose colours are not sRGB, is refused with a fixed
 // word. A host without a hardware JPEG encoder skips the encodes.
 #include "apple/turned_still.hpp"
+#include "hardware_lock.hpp"
 #include "require.hpp"
 #include "video_encoder.hpp"
 
@@ -417,6 +418,7 @@ void aPhotoThatCannotBeTurnedIsRefused()
 int main()
 {
     aPhotoThatCannotBeTurnedIsRefused();
+    const auto hardware = uml::testing::takeVideoHardwareLock();
     if (!hasHardwareJpeg()) {
         std::puts("no hardware JPEG encoder on this host; the encodes are skipped");
         return 0;

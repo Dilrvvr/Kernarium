@@ -346,3 +346,41 @@ endfunction()
 function(uml_add_integration_test)
     _uml_add_suite_test(integration ${ARGN})
 endfunction()
+
+# The tests that open hardware video encoder or decoder sessions. The system
+# limits those sessions across every process, so these tests run one at a
+# time: within one CTest run by a resource lock, and across the runs of every
+# worktree on the host by the lock file the tests themselves take
+# (tests/support/video/hardware_lock.hpp). A test that finds the file held
+# waits at most UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS and then fails with the
+# holder named. CTest's TIMEOUT counts that wait, so it grows by the same
+# bound. Call it after the tests are registered, in the directory that
+# registered them.
+set(UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS
+    1200
+    CACHE STRING
+    "Seconds a hardware video test waits for the machine-wide video hardware lock"
+)
+function(uml_video_hardware_tests)
+    foreach(_test IN LISTS ARGN)
+        if(NOT TEST "${_test}")
+            message(FATAL_ERROR "uml_video_hardware_tests: no test ${_test} in this directory")
+        endif()
+        get_test_property("${_test}" TIMEOUT _timeout)
+        if(NOT _timeout)
+            set(_timeout "${UML_UNIT_TEST_DEFAULT_TIMEOUT}")
+        endif()
+        math(EXPR _timeout "${_timeout} + ${UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS}")
+        set_tests_properties(
+            "${_test}"
+            PROPERTIES RESOURCE_LOCK video-encoder-hardware TIMEOUT "${_timeout}"
+        )
+        set_property(
+            TEST "${_test}"
+            APPEND
+            PROPERTY
+                ENVIRONMENT
+                    "UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS=${UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS}"
+        )
+    endforeach()
+endfunction()

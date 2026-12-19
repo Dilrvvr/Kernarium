@@ -20,3 +20,21 @@ stream's codec and feature, and the tests that read them state what each checks.
 `synthetic_encoder.hpp` is a `uml::platform::VideoEncoder` that wraps each raw
 frame in a small Annex B or JFIF unit naming the frame. The Virtio video encoder
 device tests link it as `UML::TestSyntheticEncoder`; no production target does.
+
+## Hardware lock
+
+`hardware_lock.hpp` is the machine-wide lock of the tests that open VideoToolbox
+sessions, which the system limits across every process. A test's `main()` takes
+it before its first session and holds it until the process ends
+(`UML::TestVideoHardwareLock`); the wait is bounded by
+`UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS`, after which the test fails naming the
+holder. The lock is an `flock` on a file in the user's temporary directory, so
+the kernel frees it with its holder. `uml_video_hardware_tests()` in
+`cmake/UmlTesting.cmake` registers the tests that take it and adds the
+resource lock for one CTest run; `platform-video-hardware-lock` tests the lock.
+The hardware users are `platform-video-decoder`,
+`platform-video-decoder-recovery`, `platform-video-encoder`,
+`platform-video-encoder-packed-rgb-color`, `platform-video-encoder-recovery`,
+`platform-video-encoder-jpeg-bound`, `platform-video-encoder-cache`,
+`video-encoder-capabilities`, `virtio-video-encoder-protocol` and
+`camera-apple-turned-still`.

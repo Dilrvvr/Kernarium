@@ -8,6 +8,7 @@
 #include "encoder_capabilities.hpp"
 #include "encoder_controls.hpp"
 #include "encoder_test_capabilities.hpp"
+#include "hardware_lock.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
 #include "shared_memory_regions.hpp"
@@ -2299,6 +2300,7 @@ void platformEncoder()
 
 int main()
 {
+    const auto hardware = uml::testing::takeVideoHardwareLock();
     try {
         identity();
         streamsOutliveASuspend();
