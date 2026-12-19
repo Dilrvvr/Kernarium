@@ -851,6 +851,59 @@ void extensions_decode_only_where_the_host_has_them() {
 }
 
 // ---------------------------------------------------------------------------
+// An undefined word faults whatever its condition: the JIT, like the shared
+// semantics library, does not look at the condition of a word the decoder
+// leaves out. The gadget engine skips a failing A32 coprocessor-space word
+// (arm64_gadget_a32_control_tests.cpp runs these same words and holds it to
+// that), and the pseudocode, which tests the condition first, agrees with
+// it: a guest that runs such a word under a failing condition gets SIGILL
+// here and runs on there. Expected difference, pinned so that fixing it
+// changes this test and the library's with it.
+struct ConditionalWord final {
+    const char* name;
+    bool thumb;
+    std::uint32_t word; // an A32 word, or the T32 halfwords high first
+    bool gadget_skips;  // the gadget engine skips it under a failing condition
+};
+
+constexpr ConditionalWord conditional_words[] = {
+    {"mrceq p7", false, 0x0e10'0710U, true},
+    {"mrceq p15 c0 c0", false, 0x0e10'0f10U, true},
+    {"vmsreq fpsid", false, 0x0ee0'0a10U, true},
+    {"mrseq r0, spsr", false, 0x014f'0000U, false},
+    {"mrc p15 c0 c0 in it eq", true, 0xee10'0f10U, false},
+    {"vmsr fpsid in it eq", true, 0xeee0'0a10U, false},
+    {"mrs r0, spsr in it eq", true, 0xf3ff'8000U, false},
+};
+
+void an_undefined_word_faults_whatever_its_condition() {
+    unsigned long generation = 0x1a32'0e00;
+    for (const auto& entry : conditional_words) {
+        for (const bool pass : {false, true}) {
+            Fixture fixture{generation++};
+            if (entry.thumb)
+                fixture.code16(0,
+                    {0x2800, 0xbf08, static_cast<std::uint16_t>(entry.word >> 16),
+                        static_cast<std::uint16_t>(entry.word), 0xdf00});
+            else
+                fixture.code32(0, {0xe350'0000U, entry.word, 0xef00'0000U});
+            auto cpu = Fixture::task(entry.thumb);
+            cpu.registers[0] = pass ? 0 : 1;
+            const auto result = fixture.run(cpu);
+            // The gadget engine's other outcome, the word skipped, would end at
+            // the system call with the whole program retired.
+            if (result.reason != ExitReason::illegal_instruction ||
+                result.retired_instructions != (entry.thumb ? 2U : 1U)) {
+                std::fprintf(stderr, "%s (condition %s): exit %d after %zu\n", entry.name,
+                    pass ? "passes" : "fails", static_cast<int>(result.reason),
+                    result.retired_instructions);
+                require(false);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // A block goes on past a conditional forward branch (B with a condition, CBZ,
 // CBNZ) and leaves by a side exit when it is taken. Random programs of those
 // branches among data processing, run as the translator forms them and one
@@ -1809,6 +1862,7 @@ int main() {
     neon_float_loop_is_unguarded();
     native_loops();
     extensions_decode_only_where_the_host_has_them();
+    an_undefined_word_faults_whatever_its_condition();
     std::puts("arm64-jit-a32-control: ok");
     return 0;
 }
