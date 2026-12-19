@@ -239,13 +239,26 @@ void check_the_service_model_reproduces_the_logged_residual()
     // The one residual a device's log holds: CTS testDigitalZoom, step 12 of a camera of 4032 x 3024 that states 94.5, whose crop
     // region of 52 x 38 at (1990, 1493) the service sent as ratio 77.5385 and this residual. The model of the service is the
     // arithmetic that gives it (camera_zoom_model.hpp); the join undoes the split to the pixel.
-    const Split split = split_zoom_from_crop({1990, 1493, 52, 38}, array);
+    const Split split = split_zoom_from_crop({1990, 1493, 52, 38}, array, 94.5f);
     require(is(split.residual, 77, 115, 3955, 2870), "the split reproduces the residual the service sent");
     require(std::abs(split.ratio - 77.5385f) < 1e-3f, "and its ratio");
     require(is(join_zoom_and_crop(split.residual, split.ratio, array), 1990, 1493, 52, 38), "the join gives the request back");
     // The sweep's own request at that step, from the test's arithmetic: zoom 75.8 is a region of 52 x 38 at (1990, 1493).
     require(is(crop_region_for_zoom(sweep_zoom(94.5f, 12), 4032, 3024), 1990, 1493, 52, 38), "step 12 of the sweep at 94.5x");
     require(is(crop_region_for_zoom(1.0f, 4032, 3024), 0, 0, 4032, 3024), "and zoom 1 is the array");
+}
+
+void check_the_service_asks_for_no_more_than_the_camera_zooms()
+{
+    using namespace andarium::camera::zoom_model;
+    // Step 14 of a sweep to 57.85x on a square array of 1512 pixels asks for a region of 26 x 26 pixels, which holds the array
+    // 58.15 times, more than the camera zooms.
+    const CropRegion square {0, 0, 1512, 1512};
+    const Rect asked = crop_region_for_zoom(sweep_zoom(57.85f, 14), 1512, 1512);
+    require(asked.width == 26 && asked.height == 26, "step 14 at 57.85x asks for 26 x 26");
+    const Split split = split_zoom_from_crop(asked, square, 57.85f);
+    require(split.ratio == 57.85f, "the ratio the service sends is the camera's maximum, not the region's 58.15");
+    require(split_zoom_from_crop(asked, square, 100.0f).ratio > 58.0f, "where the camera zooms further the region's own ratio");
 }
 
 void check_the_digital_zoom_sweep_through_the_hal()
@@ -285,6 +298,7 @@ int main()
     check_the_round_trip_at_a_ratio_below_one();
     check_the_round_trip_of_the_cts_residual_at_a_high_ratio();
     check_the_service_model_reproduces_the_logged_residual();
+    check_the_service_asks_for_no_more_than_the_camera_zooms();
     check_the_digital_zoom_sweep_through_the_hal();
     return 0;
 }
