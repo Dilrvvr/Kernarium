@@ -775,19 +775,21 @@ void encodeCopyQueryResultsToAddress(
 
 // The image of the copy rows: 64 by 64 texels of `format` in `layers` layers and
 // `mips` mip levels, with 64 KiB of memory of its own bound to it at `offset`.
-void encodeTransferImageAt(
-    Stream& s, VkFormat format, std::uint32_t layers, std::uint32_t mips, std::uint64_t offset) {
+// A `depth` above one makes it a 3D image of that many slices, which is also
+// made to be seen as an array.
+void encodeTransferImageAt(Stream& s, VkFormat format, std::uint32_t layers, std::uint32_t mips,
+    std::uint64_t offset, std::uint32_t depth = 1) {
     s.command(createImage);
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
     s.u64(0);
-    s.u32(0);
-    s.u32(VK_IMAGE_TYPE_2D);
+    s.u32(depth > 1 ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0);
+    s.u32(depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D);
     s.u32(format);
     s.u32(64);
     s.u32(64);
-    s.u32(1);
+    s.u32(depth);
     s.u32(mips);
     s.u32(layers);
     s.u32(VK_SAMPLE_COUNT_1_BIT);
@@ -839,6 +841,13 @@ void encodeBufferAndMippedImage(
     Stream& s, VkFormat format, std::uint32_t layers, std::uint32_t mips) {
     encodeBoundBuffer(s);
     encodeTransferImageAt(s, format, layers, mips, 0);
+}
+
+// The bound buffer and a 3D image of 64 by 64 by 4 RGBA8 texels (64 KiB) made to
+// be seen as an array of four layers, whose array layers are one.
+void encodeBufferAndVolume(Stream& s) {
+    encodeBoundBuffer(s);
+    encodeTransferImageAt(s, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 0, 4);
 }
 
 // vkCmdFillBuffer of the first 16 bytes of the buffer of encodeBoundBuffer.
@@ -2457,6 +2466,32 @@ const std::vector<Plan>& plans() {
                                     session.send(s), "the context was lost on a copy of memory");
                             }
                         }});
+            }
+        }
+
+        // A 3D image made to be seen as an array has one layer for a copy
+        // with a buffer: its slices are the depth of the region, and the layers
+        // of its depth are not layers (a driver that took them hands Metal a
+        // slice of a 3D texture that has none).
+        for (const auto& [name, region, valid] :
+            {std::tuple<const char*, ImageRegion, bool>{
+                 "inside-3d-first-layer", {0, 0, 1, 8, 8}, true},
+                {"outside-3d-layers-of-the-depth", {0, 0, 4, 8, 8}, false},
+                {"outside-3d-second-layer", {0, 0, 1, 8, 8, 0, 1}, false}}) {
+            for (const bool toImage : {true, false}) {
+                p.push_back({.name = strings()
+                                 .emplace_back(std::string("buffer-image-copy-") + name +
+                                     (toImage ? "-to-the-image" : "-to-the-buffer"))
+                                 .c_str(),
+                    .objects = encodeBufferAndVolume,
+                    .command =
+                        [region = region](Stream& s, const Call& call) {
+                            encodeBufferImageCopy(s,
+                                call.first ? cmdCopyImageToBuffer2 : cmdCopyBufferToImage2, region,
+                                0);
+                        },
+                    .calls = {{toImage ? 0u : 1u, 0}},
+                    .end = valid ? VK_SUCCESS : VK_ERROR_VALIDATION_FAILED_EXT});
             }
         }
 

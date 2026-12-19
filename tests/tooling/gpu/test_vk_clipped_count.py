@@ -655,7 +655,7 @@ typedef __int128 i128;
 
 /* The rule, one condition at a time and in 128 bits: the mip level is one of the
  * image's, the texels are inside that level, and the layers are inside the image
- * (inside its depth at the level, for a 3D image that is also an array). */
+ * (a 3D image has one, whatever it is made to be seen as). */
 static bool
 oracle_region(const struct kk_image *image, const struct kk_image_plane *plane,
               const VkBufferImageCopy2 *r)
@@ -672,14 +672,10 @@ oracle_region(const struct kk_image *image, const struct kk_image_plane *plane,
        (i128)r->imageOffset.y + r->imageExtent.height > h ||
        (i128)r->imageOffset.z + r->imageExtent.depth > d)
       return false;
-   i128 layers = image->vk.array_layers;
-   if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
-       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) && d > layers)
-      layers = d;
    const i128 base = r->imageSubresource.baseArrayLayer;
    if (r->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS)
       return base <= (i128)image->vk.array_layers;
-   return base + r->imageSubresource.layerCount <= layers;
+   return base + r->imageSubresource.layerCount <= (i128)image->vk.array_layers;
 }
 
 static bool
@@ -799,21 +795,26 @@ IMAGE_MUTANTS = {
         "",
     ),
     "the depth is not looked at": ("||\n       (uint64_t)offset->z + extent->depth > depth)", ")"),
-    "a 3D image with array layers has only its own": (
-        "layers = MAX2(layers, depth);",
-        "layers = layers;",
+    "a 3D image that can be seen as an array has the layers of its depth": (
+        "subresource->layerCount <=\n          image->vk.array_layers;",
+        "subresource->layerCount <=\n          ((image->vk.image_type == VK_IMAGE_TYPE_3D &&\n"
+        "            (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))\n"
+        "              ? MAX2(image->vk.array_layers, depth)\n"
+        "              : image->vk.array_layers);",
     ),
-    "any 3D image has its depth as layers": (
-        "if (image->vk.image_type == VK_IMAGE_TYPE_3D &&\n       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))",
-        "if (image->vk.image_type == VK_IMAGE_TYPE_3D)",
+    "any 3D image has the layers of its depth": (
+        "subresource->layerCount <=\n          image->vk.array_layers;",
+        "subresource->layerCount <=\n          (image->vk.image_type == VK_IMAGE_TYPE_3D\n"
+        "              ? MAX2(image->vk.array_layers, depth)\n"
+        "              : image->vk.array_layers);",
     ),
     "every image has its depth as layers": (
-        "if (image->vk.image_type == VK_IMAGE_TYPE_3D &&\n       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))",
-        "if (1)",
+        "subresource->layerCount <=\n          image->vk.array_layers;",
+        "subresource->layerCount <=\n          MAX2(image->vk.array_layers, depth);",
     ),
-    "the remaining layers are the layers of the array": (
+    "the remaining layers are the layers of the depth": (
         "return subresource->baseArrayLayer <= image->vk.array_layers;",
-        "return subresource->baseArrayLayer <= layers;",
+        "return subresource->baseArrayLayer <= MAX2(image->vk.array_layers, depth);",
     ),
     "the remaining layers from past the image are in it": (
         "return subresource->baseArrayLayer <= image->vk.array_layers;",
@@ -832,11 +833,12 @@ IMAGE_MUTANTS = {
         "return subresource->baseArrayLayer + subresource->layerCount <=",
     ),
     "the layers up to the count are out": (
-        "subresource->layerCount <=\n          layers;",
-        "subresource->layerCount <\n          layers;",
+        "subresource->layerCount <=\n          image->vk.array_layers;",
+        "subresource->layerCount <\n          image->vk.array_layers;",
     ),
     "the layers are not looked at": (
-        "return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=\n          layers;",
+        "return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=\n"
+        "          image->vk.array_layers;",
         "return true;",
     ),
     "a plane that ends at the memory is out": (

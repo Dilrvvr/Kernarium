@@ -142,7 +142,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_buffer.c            |  37 ++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 288 +++++++++++++++++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  40 +++
- src/kosmickrisp/vulkan/kk_cmd_copy.c          | 209 +++++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          | 207 +++++++++++--
  src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |   5 +
  src/kosmickrisp/vulkan/kk_cmd_draw.c          | 208 +++++++++++--
  src/kosmickrisp/vulkan/kk_cmd_meta.c          |  14 +
@@ -165,7 +165,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/vulkan/runtime/vk_meta_clear.c            | 122 ++++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 27 files changed, 2034 insertions(+), 237 deletions(-)
+ 27 files changed, 2032 insertions(+), 237 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613ca47d1ef7 100644
@@ -721,7 +721,7 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..9eaa3864c1b12130afcc040c5759fed7
                                     VkPipelineBindPoint bind_point);
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a2ad41a2a 100644
+index a15a6360723b527b0bcc2e7315155b9bf56736a2..5fd167e9391d63bbdc076ba6c9542c584c4b0fe8 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
 @@ -24,12 +24,13 @@
@@ -772,7 +772,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
           return;
  
        mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset,
-@@ -103,13 +119,70 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -103,13 +119,68 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
  struct kk_buffer_image_copy_info {
     struct mtl_buffer_image_copy mtl_data;
     size_t buffer_slice_size_B;
@@ -785,9 +785,12 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
 +/* Whether the image has the subresource and the texels a region of a copy
 + * names, which Metal is told as the application gives them: the mip level,
 + * the layers, and the offset and extent inside the level, in texels of the
-+ * plane the aspect names. A 3D image made to be seen as an array has the
-+ * layers of its depth. A layer count of VK_REMAINING_ARRAY_LAYERS is what
-+ * the image has after the base layer, and the base layer is not past it. */
++ * plane the aspect names. A 3D image has one layer, whatever it can be seen
++ * as: the slices of its depth are the z of the offset and the extent, and a
++ * copy of buffer and image names the base layer 0 and one layer
++ * (VUID-VkCopyBufferToImageInfo2-dstImage-07983, and the one for a copy to a
++ * buffer). A layer count of VK_REMAINING_ARRAY_LAYERS is what the image has
++ * after the base layer, and the base layer is not past it. */
 +static bool
 +kk_image_region_in_image(const struct kk_image *image,
 +                         const struct kk_image_plane *plane,
@@ -809,16 +812,11 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
 +       (uint64_t)offset->z + extent->depth > depth)
 +      return false;
 +
-+   uint32_t layers = image->vk.array_layers;
-+   if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
-+       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))
-+      layers = MAX2(layers, depth);
-+
 +   if (subresource->layerCount == VK_REMAINING_ARRAY_LAYERS)
 +      return subresource->baseArrayLayer <= image->vk.array_layers;
 +
 +   return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=
-+          layers;
++          image->vk.array_layers;
 +}
 +
 +/* What Metal is told about a region of a copy between a buffer and an image,
@@ -846,7 +844,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
     enum pipe_format p_format = plane->layout.format.pipe;
     if (region->imageSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) {
        copy.mtl_data.options = MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL;
-@@ -128,23 +201,54 @@ vk_buffer_image_copy_to_mtl_buffer_image_copy(
+@@ -128,23 +199,54 @@ vk_buffer_image_copy_to_mtl_buffer_image_copy(
                                       ? region->bufferImageHeight
                                       : region->imageExtent.height;
  
@@ -885,8 +883,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
 -   copy.buffer_slice_size_B = buffer_size_2d_B;
 +   copy.buffer_slice_size_B = footprint.slice_stride_B;
 +   copy.buffer_bytes_B = footprint.bytes;
- 
--   return copy;
++
 +   *out = copy;
 +   return true;
 +}
@@ -903,13 +900,14 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
 +   if (likely(vk_range_fits(buffer->vk.size, region->bufferOffset,
 +                            info->buffer_bytes_B)))
 +      return true;
-+
+ 
+-   return copy;
 +   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
 +   return false;
  }
  
  VKAPI_ATTR void VKAPI_CALL
-@@ -168,8 +272,17 @@ kk_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+@@ -168,8 +270,17 @@ kk_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
        struct kk_image_plane *plane = &image->planes[plane_index];
        if (!kk_cmd_buffer_has_metal_texture(cmd, plane))
           return;
@@ -929,7 +927,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        info.mtl_data.buffer = buffer->metal.handle;
        info.mtl_data.image = plane->mtl_handle;
        size_t buffer_offset = kk_buffer_mtl_offset(buffer, region->bufferOffset);
-@@ -205,8 +318,17 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+@@ -205,8 +316,17 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
        struct kk_image_plane *plane = &image->planes[plane_index];
        if (!kk_cmd_buffer_has_metal_texture(cmd, plane))
           return;
@@ -949,7 +947,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        info.mtl_data.buffer = buffer->metal.handle;
        info.mtl_data.image = plane->mtl_handle;
        size_t buffer_offset = kk_buffer_mtl_offset(buffer, region->bufferOffset);
-@@ -254,10 +376,6 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+@@ -254,10 +374,6 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
     for (uint32_t r = 0; r < pCopyMemoryInfo->regionCount; r++) {
        const VkDeviceMemoryImageCopyKHR *region =
           &pCopyMemoryInfo->pRegions[r];
@@ -960,7 +958,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        const VkBufferImageCopy2 buffer_region =
           kk_memory_image_copy_region(region);
        const uint8_t plane_index = kk_image_memory_aspects_to_plane(
-@@ -265,8 +383,30 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+@@ -265,8 +381,30 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
        struct kk_image_plane *plane = &image->planes[plane_index];
        if (!kk_cmd_buffer_has_metal_texture(cmd, plane))
           return;
@@ -993,7 +991,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        info.mtl_data.buffer = address.buffer;
        info.mtl_data.image = plane->mtl_handle;
        size_t buffer_offset = address.offset;
-@@ -352,13 +492,17 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+@@ -352,13 +490,17 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
  
  /* Use the Metal buffer view for buffer commands. It can have a different GPU
   * address from the allocation's backing buffer, especially under validation.
@@ -1012,7 +1010,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
        return false;
     }
-@@ -377,7 +521,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -377,7 +519,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
     struct kk_device_address address;
@@ -1022,7 +1020,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        kk_cmd_update_buffer(cmd, address, dataSize, pData);
  }
  
-@@ -387,9 +532,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -387,9 +530,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
@@ -1038,7 +1036,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..50faf1628e6407ad5e7190797ba2c34a
        kk_cmd_fill_buffer(cmd, address, bytes, data);
  }
  
-@@ -403,8 +553,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -403,8 +551,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
        return;
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);

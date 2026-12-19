@@ -225,7 +225,8 @@ predicate of a conditional rendering, a buffer marker, an update or a copy of
 buffers, the destination of a copy of query results, and the bytes a copy between
 a buffer and an image reads or writes (rows of the row length, slices of the
 image height, in the blocks of the format). The mip level, texels and layers a
-region of such a copy names must lie in the image, and a region that cannot be
+region of such a copy names must lie in the image (a 3D image has one layer,
+whatever it is made to be seen as), and a region that cannot be
 converted (a row length or image height below the extent, or one a row cannot
 hold) fails the command buffer. Binding a buffer or an image to memory it does
 not fit is refused. A fill of a bound buffer stops at its end. An indirect draw
