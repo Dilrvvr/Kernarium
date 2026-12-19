@@ -150,10 +150,11 @@ struct LocalizationTests {
     /// shipped now.
     private static let notesJapaneseKeeps: Set<String> = []
 
-    /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewJIT` for the notes
-    /// about the JIT (a build without the JIT leaves that table out).
+    /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewBackground` and
+    /// `WhatsNewJIT` for the notes about the background modes and the JIT (a build without those leaves
+    /// their tables out).
     private func noteWords(_ note: String, in language: String) -> String {
-        for table in ["WhatsNew", "WhatsNewJIT"] {
+        for table in ["WhatsNew", "WhatsNewBackground", "WhatsNewJIT"] {
             let words = text(String.LocalizationValue(note), table: table, in: language)
             if words != note { return words }
         }

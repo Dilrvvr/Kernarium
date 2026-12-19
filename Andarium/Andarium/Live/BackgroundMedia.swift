@@ -169,6 +169,21 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// Android's screen is polled this often while the edge waits for it.
     private static let displayPoll: TimeInterval = 0.02
 
+    #if NO_BACKGROUND_MODES
+    // No sound plays behind the screen in this build, so the vCPUs are never
+    // raised for one and the output is told no cushion: what it plays in front
+    // is what it always played.
+    nonisolated static var launchRaisesQoS: Bool { false }
+    nonisolated static var launchCushionMilliseconds: Int { 0 }
+    #else
+    nonisolated static var launchRaisesQoS: Bool {
+        BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment)
+    }
+    nonisolated static var launchCushionMilliseconds: Int {
+        AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment)
+    }
+    #endif
+
     private let queue: DispatchQueue
     private let bound: GuestGPUHoldBound
     /// The runtime's hold that waits for the guest's GPU requests to be quiet,
@@ -202,6 +217,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// Closes the microphone (true) or gives it back as the person's switch
     /// says (false).
     private let microphone: @MainActor (Bool) -> Void
+    #if !NO_BACKGROUND_MODES
     /// Sends a command through the media channel, which is made after the
     /// controller this serves.
     var dispatch: @MainActor (AndroidMediaOp, String) -> Void = { _, _ in }
@@ -214,13 +230,14 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// The run's freezer, made at its first hold that keeps the guest running
     /// and dropped when the run ends.
     private var freezing: HeldGPUFreezeSession?
+    #endif
 
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
         raising: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_background_qos($0 ? 1 : 0) },
-        raisesQoS: Bool = BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment),
-        cushionMilliseconds: Int = AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment),
+        raisesQoS: Bool = LiveMediaEffects.launchRaisesQoS,
+        cushionMilliseconds: Int = LiveMediaEffects.launchCushionMilliseconds,
         settingCushion: @escaping @Sendable (UInt32) -> Int32 = { kernarium_runtime_loader_set_audio_cushion($0) },
         commandingCushion: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_audio_cushion_command($0) },
         gpuHoldWhenIdle: @escaping @Sendable (UInt32, UInt32) -> GuestGPUIdleHold = {
@@ -246,6 +263,14 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         self.microphone = microphone
     }
 
+    #if NO_BACKGROUND_MODES
+    // No guest runs behind the screen in this build: the policy never keeps
+    // one (`NO_BACKGROUND_MODES`), and the holds that serve a kept guest have
+    // nothing to do.
+    func armGuestGPUHold(after seconds: TimeInterval) {}
+
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {}
+    #else
     func armGuestGPUHold(after seconds: TimeInterval) {
         bound.arm(after: seconds, now: now())
     }
@@ -274,6 +299,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     private static func milliseconds(_ seconds: TimeInterval) -> UInt32 {
         UInt32(min(max((seconds * 1000).rounded(), 0), Double(UInt32.max)))
     }
+    #endif
 
     var guestDisplayActive: Bool? {
         let answer = kernarium_runtime_loader_guest_display_active()
@@ -365,6 +391,13 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         if result != 0 { print("Andarium: guest sound could not be told the media session is \(paused ? "paused" : "playing") (\(result))") }
     }
 
+    #if NO_BACKGROUND_MODES
+    // No window, no media channel and no kept guest to freeze waiters of: the
+    // freezing the policy's defaults leave out.
+    func stopPictureInPicture() {}
+
+    func dispatchMedia(_ op: AndroidMediaOp, package: String) {}
+    #else
     func stopPictureInPicture() {
         stopWindow()
     }
@@ -413,8 +446,10 @@ final class LiveMediaEffects: MediaBackgroundEffects {
             }
         }
     }
+    #endif
 }
 
+#if !NO_BACKGROUND_MODES
 /// The guest's sound, as the runtime reports it, for the policy. The runtime's
 /// events are hints and its state is one query away: each hint, and each edge
 /// the policy decides at, reads the state and gives the policy what changed
@@ -563,3 +598,5 @@ final class AudioSessionObserver {
         }
     }
 }
+
+#endif

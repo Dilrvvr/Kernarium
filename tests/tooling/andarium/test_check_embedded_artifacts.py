@@ -2469,6 +2469,8 @@ class BuildPhaseTests(unittest.TestCase):
 
     def test_the_phase_also_runs_the_release_archive_check(self) -> None:
         self.assertIn('"$SRCROOT/scripts/check-release-archive.py"', self.script)
+        # It says which configuration it checks, so that an AltStore archive is held to having no background mode.
+        self.assertIn('check-release-archive.py" --configuration "$CONFIGURATION"', self.script)
         # And that the archive carries neither FEXCore nor the x86-64 engine.
         self.assertIn("check-no-fexcore.py", self.script)
         self.assertIn("check-no-x86-engine.py", self.script)
@@ -2477,6 +2479,20 @@ class BuildPhaseTests(unittest.TestCase):
         self.assertEqual(len(lines), 5, lines)
         for line in lines[:-1]:
             self.assertTrue(line.rstrip().endswith("&&"), line)
+
+    def test_a_background_mode_in_info_plist_stops_an_altstore_archive_only(self) -> None:
+        # Release and Debug declare the audio mode; the AltStore build declares no mode at all.
+        fixture = Fixture(self.root)
+        fixture.write_info(fixture.app, UIBackgroundModes=["audio"])
+        for build in self.BUILDS:
+            with self.subTest(build):
+                result = self.run_phase(*build, fixture)
+                if build == ("AltStore", "install"):
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("declares UIBackgroundModes", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
 
     def test_the_example_follow_handle_stops_a_release_archive_only(self) -> None:
         # Debug builds, the Preview and an ordinary Release build keep a fixture
