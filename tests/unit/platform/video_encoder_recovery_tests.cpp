@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "discovery_settle.hpp"
+#include "hardware_lock.hpp"
 #include "video_encoder_test_support.hpp"
 #include "video_encoder_testing.hpp"
 
@@ -228,6 +230,8 @@ int main(int argc, char** argv)
         return 2;
     }
     fixtureDirectory = argv[1];
+    const auto hardware = uml::testing::takeVideoHardwareLock();
+    const uml::testing::DiscoverySettledAtExit discoverySettled;
     try {
         oneLossIsRecovered();
         lossInTheMiddle();

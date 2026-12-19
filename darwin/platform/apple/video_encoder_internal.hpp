@@ -7,6 +7,9 @@
 
 #include "video_encoder.hpp"
 
+#if UML_VIDEO_ENCODER_TESTING
+#include <chrono>
+#endif
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -154,6 +157,17 @@ public:
 #if UML_VIDEO_ENCODER_TESTING
 [[nodiscard]] Discovery runDiscovery(const DiscoveryHooks& hooks);
 [[nodiscard]] std::unique_ptr<DiscoveryService> makeDiscoveryService(DiscoveryHooks hooks);
+// The hooks of the product: the VideoToolbox sessions, the clock and the JSON cache file that
+// UML_VIDEO_ENCODE_CACHE names. A test replaces the ones it scripts and keeps the rest, to run the
+// product's cache reader and writer against a scripted host, or to run the product's own discovery
+// on a service whose thread (`spawn`) it can join.
+[[nodiscard]] DiscoveryHooks productionDiscoveryHooks();
+// Whether the discovery of `service`, or of this process, which `videoEncodeCapabilities()` and
+// every encoder start on a thread of their own, has ended, waiting at most `bound` for it. After a
+// cache hit that thread goes on to open sessions, and a process that exits meanwhile leaves them
+// half opened. `service` comes from makeDiscoveryService().
+[[nodiscard]] bool settleDiscovery(DiscoveryService& service, std::chrono::milliseconds bound);
+[[nodiscard]] bool settleDiscovery(std::chrono::milliseconds bound);
 #endif
 
 } // namespace uml::platform::apple_encoder
