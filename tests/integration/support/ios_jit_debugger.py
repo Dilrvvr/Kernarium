@@ -516,12 +516,21 @@ def find_pids(listing: object, process_name: str) -> set[int]:
     return found
 
 
-def device_listing(device: str, subcommand: str, key: str, *options: str) -> list[object]:
+def device_listing(
+    device: str,
+    subcommand: str,
+    key: str,
+    *options: str,
+    before_command: Callable[[], None] | None = None,
+) -> list[object]:
     """The list ``key`` of the result of ``devicectl device info <subcommand>``.
 
     The command has to succeed and its result has to hold the list: a failed
     command that printed ``{}`` is not an empty device. An empty list that the
-    result does hold is returned as it is."""
+    result does hold is returned as it is. ``before_command`` is called right
+    before the device is asked, and what it raises ends the listing there."""
+    if before_command is not None:
+        before_command()
     completed = subprocess.run(
         device_command(
             "device",
@@ -573,7 +582,9 @@ def location(url: object) -> str | None:
     return path[len("/private") :] if path.startswith("/private/var/") else path
 
 
-def installed_application(device: str, bundle_id: str) -> str:
+def installed_application(
+    device: str, bundle_id: str, *, before_command: Callable[[], None] | None = None
+) -> str:
     """The directory of the application the device has installed under
     ``bundle_id``, with a trailing slash.
 
@@ -583,7 +594,9 @@ def installed_application(device: str, bundle_id: str) -> str:
     application is, which raises."""
     found = [
         entry
-        for entry in device_listing(device, "apps", "apps", "--include-all-apps")
+        for entry in device_listing(
+            device, "apps", "apps", "--include-all-apps", before_command=before_command
+        )
         if isinstance(entry, dict) and entry.get("bundleIdentifier") == bundle_id
     ]
     if not found:
@@ -617,14 +630,18 @@ def main_executable_pids(processes: list[object], application: str) -> set[int]:
     return found
 
 
-def bundle_pids(device: str, bundle_id: str) -> set[int]:
+def bundle_pids(
+    device: str, bundle_id: str, *, before_command: Callable[[], None] | None = None
+) -> set[int]:
     """The pids the device lists for the main executable of the application
     installed as ``bundle_id``. It raises when the device does not say which
     application that is or does not list its processes; an empty set is an
-    application with no process."""
-    application = installed_application(device, bundle_id)
+    application with no process. ``before_command`` is called before each of
+    the two device commands."""
+    application = installed_application(device, bundle_id, before_command=before_command)
     return main_executable_pids(
-        device_listing(device, "processes", "runningProcesses"), application
+        device_listing(device, "processes", "runningProcesses", before_command=before_command),
+        application,
     )
 
 

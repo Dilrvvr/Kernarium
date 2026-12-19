@@ -44,6 +44,10 @@ constexpr std::uintptr_t memoryTickTimerIdentifier = 3;
 constexpr std::uintptr_t memoryDeadlineTimerIdentifier = 4;
 constexpr std::int64_t memoryTickMicroseconds = 250'000;
 constexpr std::int64_t memoryRefusalTickMicroseconds = 1'000;
+/* How often a flushed scanout whose texture is not ready is looked at again:
+ * a frame shown within this of its texture's completion is on time at 60 Hz
+ * with room to spare, and each look costs a few atomic reads. */
+constexpr std::intptr_t pendingScanoutPollMicroseconds = 500;
 
 template<typename Value>
 Value loadUnaligned(const void* address)
@@ -327,12 +331,29 @@ public:
             return {.action = uml::virtio::VhostUserQueueAction::complete};
         }
         if (!fences_.empty() && !fences_.orderingRelaxed() &&
+            fences_.gatesQueue() &&
             !gpu_.canProcessWhileFencesPending(request, cursorQueue)) {
             return {.action = uml::virtio::VhostUserQueueAction::retry};
         }
 
         const bool mayDefer = canDeferFence(cursorQueue, request);
-        if (mayDefer && fences_.full())
+        /* A fence on the device's timeline that the host answers at once
+         * would reach the guest before an earlier one that is still held, and
+         * the guest takes the earlier one as done with it. */
+        if (!mayDefer && fences_.holdsDeviceTimeline() &&
+            !fences_.orderingRelaxed() &&
+            fencesDeviceTimeline(cursorQueue, request)) {
+            return {.action = uml::virtio::VhostUserQueueAction::retry};
+        }
+        /* A fenced command answers on its timeline whether or not the
+         * renderer takes its fence, and an answer that goes ahead of an
+         * older held fence on the timeline completes that fence for the
+         * guest. A command that fails has no fence to hold, so its answer is
+         * held in the fence's place. */
+        const auto timeline = fenceTimelineOf(cursorQueue, request);
+        const bool answerOrdered =
+            timeline && fences_.holdsFenceOn(*timeline);
+        if ((mayDefer || answerOrdered) && fences_.full())
             return {.action = uml::virtio::VhostUserQueueAction::retry};
         /* Holding the command once the device has run it must not fail. */
         if (mayDefer)
@@ -374,6 +395,16 @@ public:
                 *result.fence,
                 DeferredFences::Clock::now());
         }
+        bool answerHeld = false;
+        if (!result.fence && answerOrdered && fences_.holdsFenceOn(*timeline)) {
+            fences_.deferAnswered(
+                requestId,
+                loadUnaligned<protocol::GpuControlHeader>(request.data()),
+                std::move(result.response),
+                *timeline,
+                DeferredFences::Clock::now());
+            answerHeld = true;
+        }
         if (handedWork && !fences_.empty()) {
             /* The poll starts once the fence is held: a timer armed before
              * the device ran the command would spend its first interval on
@@ -388,7 +419,7 @@ public:
             else
                 armPoll(fences_.nextPollMicroseconds());
         }
-        if (result.fence) {
+        if (result.fence || answerHeld) {
             armIdleTrimTimer();
             return {.action = uml::virtio::VhostUserQueueAction::defer};
         }
@@ -570,8 +601,12 @@ public:
      * readback or compute data for it), and a layer the job was to draw that
      * iOS dropped stays missing until the guest draws it again. Host memory is
      * safe: the commands that end what the job uses are kept and run after
-     * it, and the host's GPU is idle again when the gate opens. */
-    void holdBegun() noexcept override
+     * it. The job is waited for, with whatever the contexts' driver threads
+     * had queued, within the time the hold has: nothing of the guest's
+     * reaches the host's GPU after the hold is done, and one that cannot be
+     * waited for makes the hold report that it is not. */
+    [[nodiscard]] bool holdBegun(
+        std::chrono::steady_clock::time_point deadline) noexcept override
     {
         const ScopedGraphicsCall call(
             waitFiguresOfGpu(), GraphicsActivity::hold);
@@ -588,7 +623,18 @@ public:
          * owes runs once the gate opens, as the event source is not read
          * before that. */
         gpu_.noteFencesAnswered();
+        /* What the guest's contexts handed to their driver threads has not
+         * all reached the host GPU, and no call of the device is running
+         * that would show it: the hold is not quiet until it has, or says
+         * so when the time it has runs out. A notice that comes after that
+         * time (the server was busy with a request that ran past it) finds
+         * the hold answered already, and runs nothing on the renderer. */
+        const auto now = std::chrono::steady_clock::now();
+        const bool settled = deadline > now &&
+            gpu_.quiesceRenderer(
+                std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
         armIdleTrimTimer();
+        return settled;
     }
 
     [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override
@@ -884,8 +930,9 @@ public:
                 waitFiguresOfGpu(), GraphicsActivity::fencePoll);
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
+            gpu_.pollPendingScanout();
             if (gpu_.rendererHasPendingWork())
-                armPoll(fencePollSchedule.front());
+                armRendererPoll();
             return;
         }
 
@@ -893,7 +940,7 @@ public:
         if (!fences_.empty())
             armPoll(fences_.nextPollMicroseconds());
         else if (gpu_.rendererHasPendingWork())
-            armPoll(fencePollSchedule.front());
+            armRendererPoll();
     }
 
     /* A command is about to run, and it may run for long. If a look at the
@@ -1040,6 +1087,8 @@ private:
     {
         const ScopedGraphicsCall call(
             waitFiguresOfGpu(), GraphicsActivity::fencePoll);
+        /* A flushed scanout whose texture was not ready shares the tick. */
+        gpu_.pollPendingScanout();
         bool polledVirgl = false;
         fences_.forEachContext([this, &polledVirgl](std::uint32_t contextId) {
             if (!gpu_.isVenusContext(contextId)) {
@@ -1050,6 +1099,13 @@ private:
             if (gpu_.pollContextFences(contextId) != 0)
                 throw std::runtime_error("polling GPU fences failed");
         });
+        /* Only a Virgl context's poll goes through the renderer's own, which
+         * is what checks a waiting query: held Venus fences alone would leave
+         * it until a fence of the other kind came. */
+        if (!polledVirgl && gpu_.rendererHasWaitingQueries()) {
+            if (gpu_.pollRenderer() != 0)
+                throw std::runtime_error("polling GPU fences failed");
+        }
         const bool retired = fences_.retire(
             now,
             [this](const DeferredFence& fence) {
@@ -1075,6 +1131,18 @@ private:
             [this](std::intptr_t interval) {
                 armFenceTimer(eventQueue_.get(), interval);
             });
+    }
+
+    /* The renderer has work that only a poll completes, and no fence of the
+     * guest's drives one. A waiting query is a guest that spins on the buffer
+     * the renderer fills, and is polled within the first interval; a flushed
+     * scanout whose texture is not ready is looked at every half
+     * millisecond. */
+    void armRendererPoll()
+    {
+        armPoll(
+            gpu_.rendererHasWaitingQueries() ? fencePollSchedule.front()
+                                             : pendingScanoutPollMicroseconds);
     }
 
     /* Has the poll timer fire within the first interval, unless it is due
@@ -1213,6 +1281,40 @@ private:
             return false;
         std::memcpy(destination.data(), source.data(), destination.size());
         return true;
+    }
+
+    /* The request carries a fence on the device's timeline. */
+    [[nodiscard]] static bool fencesDeviceTimeline(
+        bool cursorQueue,
+        std::span<const std::uint8_t> request) noexcept
+    {
+        if (cursorQueue || request.size() < sizeof(protocol::GpuControlHeader))
+            return false;
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        return (header.flags & protocol::gpuFlagFence) != 0 &&
+            (header.flags & protocol::gpuFlagInfoRingIndex) == 0;
+    }
+
+    /* The timeline the request's fence completes on, from its header: the
+     * device's, or the ring of its context. Empty for a command with no
+     * fence. */
+    [[nodiscard]] static std::optional<DeferredFence> fenceTimelineOf(
+        bool cursorQueue,
+        std::span<const std::uint8_t> request) noexcept
+    {
+        if (cursorQueue || request.size() < sizeof(protocol::GpuControlHeader))
+            return std::nullopt;
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        if ((header.flags & protocol::gpuFlagFence) == 0)
+            return std::nullopt;
+        const bool own = (header.flags & protocol::gpuFlagInfoRingIndex) != 0;
+        return DeferredFence {
+            .contextId = header.contextId,
+            .ringIndex = own ? static_cast<std::uint32_t>(header.ringIndex) : 0U,
+            .ownTimeline = own,
+        };
     }
 
     [[nodiscard]] bool canDeferFence(

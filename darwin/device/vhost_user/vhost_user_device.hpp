@@ -5,6 +5,7 @@
 #include "unique_descriptor.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -208,8 +209,16 @@ public:
     [[nodiscard]] virtual bool wantsHoldNotice() const noexcept { return false; }
     /* The gate has closed (once for each closing, before the device is asked
      * anything while held). What the device completes here is published
-     * (takeQueueCompletion) before the requests that wait. */
-    virtual void holdBegun() noexcept {}
+     * (takeQueueCompletion) before the requests that wait. The device also
+     * settles here what it has handed to threads of its own, so that nothing
+     * it started reaches the host's GPU after the hold: `deadline` is when
+     * the hold stops waiting. False when it could not in time, which the
+     * hold reports as not drained. */
+    [[nodiscard]] virtual bool holdBegun(
+        std::chrono::steady_clock::time_point /* deadline */) noexcept
+    {
+        return true;
+    }
     /* Whether the server parks what the device does not answer while the gate
      * is held, so that later requests can be answered. The requests wait in
      * the server, not in the ring, in the order they came, and run when the

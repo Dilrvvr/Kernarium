@@ -9,9 +9,14 @@ names (tool ``automation``) and prints what ``FAKE_ALERT`` selects: no alert
 Alert), ``local-network`` or ``unknown`` (an Alert), ``untyped-trust`` (the
 trust identifiers with no Alert element), ``unknown-then-trust`` and
 ``trust-then-unknown`` (two alerts), ``nohost`` (the client's status 3),
-``fail`` (status 1), ``slow`` (no answer within a minute) or ``garbage`` (an
-answer that is no element tree). ``FAKE_ALERT_AFTER_INSTALL`` names the mode
-that holds from the first recorded ``devicectl device install app`` on. Every
+``refused`` (status 11: the command named for it refused), ``fail`` (status
+1), ``slow`` (no answer within a minute) or ``garbage`` (an answer that is no
+element tree). ``FAKE_ALERT_AFTER_INSTALL`` names the mode that holds from the
+first recorded ``devicectl device install app`` on, and ``FAKE_ALERT_AFTER_MOVE``
+the one from the first recorded ``idevicecrashreport`` on. The command line
+and the command the caller named to run before each device command
+(``KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND``, empty when none) are
+recorded. Every
 title, label and identifier it prints is invented. Nothing here touches a
 device.
 """
@@ -79,17 +84,27 @@ def main() -> int:
     arguments = sys.argv[1:]
     state = pathlib.Path(os.environ["FAKE_STATE"])
     with (state / "commands.jsonl").open("a") as log:
-        log.write(json.dumps({"tool": "automation", "args": arguments}) + "\n")
+        entry = {"tool": "automation", "args": arguments}
+        entry["before"] = os.environ.get("KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND", "")
+        log.write(json.dumps(entry) + "\n")
     mode = os.environ.get("FAKE_ALERT", "none")
-    later = os.environ.get("FAKE_ALERT_AFTER_INSTALL")
-    if later and any(
-        entry["tool"] == "devicectl" and entry["args"][:3] == ["device", "install", "app"]
-        for entry in map(json.loads, (state / "commands.jsonl").read_text().splitlines())
+    recorded = list(map(json.loads, (state / "commands.jsonl").read_text().splitlines()))
+    for variable, happened in (
+        (
+            "FAKE_ALERT_AFTER_INSTALL",
+            lambda entry: (
+                entry["tool"] == "devicectl" and entry["args"][:3] == ["device", "install", "app"]
+            ),
+        ),
+        ("FAKE_ALERT_AFTER_MOVE", lambda entry: entry["tool"] == "idevicecrashreport"),
     ):
-        mode = later
+        if os.environ.get(variable) and any(map(happened, recorded)):
+            mode = os.environ[variable]
     if mode == "nohost":
         print("ipad-automation: the host is not running", file=sys.stderr)
         return 3
+    if mode == "refused":
+        return 11
     if mode == "fail":
         return 1
     if mode == "slow":

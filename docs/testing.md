@@ -236,10 +236,19 @@ checkouts before starting). A tool that counts ends with exit status 10,
 printed with the refusal, when a kind is short and nothing was moved, and the
 iPad automation watch records it and stops instead of retrying. The Android
 runner and the CTS device worker also ask the UI automation host for a system
-alert before they install and before each launch, and stop when one is up,
-naming only its kind (a host that cannot be asked is said, and the run goes
-on); `iproxy` and the report mover start only for a device on this Mac's USB
-cable ([alert check](../tests/integration/support/ios_device_alert.py)). Android
+alert right before they install and before every launch, a test guest's erase
+included, and stop when one is up, naming only its kind. A question follows
+another only when a wait, an install or a move of the report store separates
+them. A host that cannot be asked is said, and the run goes on; a worker that
+is ending gives its erase's question a few seconds and leaves the guest
+unerased when none comes. The worker renews its lease before each device
+command that question makes, through
+`KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND`, which the automation script
+reads for one-shot commands only (`build`, `start` and `watch` ignore it and
+do not pass it on). `iproxy` and the report mover start only
+for a device on this Mac's USB cable, which the mover's check reads again after
+the reports are copied
+([alert check](../tests/integration/support/ios_device_alert.py)). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.
@@ -564,7 +573,8 @@ test device. A release is qualified with every row of the list except the
   too warm, a system alert, a camera that is not shared, a report store without
   free slots) is
   reported NOT RUN with the reason, and the release is INCOMPLETE, as it is while
-  a test guest is left on the device. The device report options and the
+  a test guest is left on the device; when the device refused its erase the
+  report says why, and the worker runs no later row. The device report options and the
   report-slot exit status are those of the other device runners.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A failure any attempt saw is one,

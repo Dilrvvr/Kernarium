@@ -61,25 +61,33 @@ class ProcessTestCase(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
-    def base(self) -> list[str]:
+    def base(self, device: FakeDevice | None = None) -> list[str]:
+        device = device or self.device
         return [
             sys.executable,
             str(SCRIPT),
             "--device",
-            self.device.udid,
+            device.udid,
             "--state-dir",
-            str(self.device.state_dir),
+            str(device.state_dir),
             "--derived-data",
-            str(self.device.derived),
+            str(device.derived),
         ]
 
     def reports(self) -> list[str]:
         return ["--device-reports-dir", str(self.device.reports), "--leave-device-reports"]
 
-    def run_script(self, *arguments: str, timeout: float = 120):
+    def run_script(
+        self,
+        *arguments: str,
+        timeout: float = 120,
+        device: FakeDevice | None = None,
+        variables: dict[str, str] | None = None,
+    ):
+        device = device or self.device
         return subprocess.run(
-            [*self.base(), *arguments],
-            env=self.device.environment,
+            [*self.base(device), *arguments],
+            env={**device.environment, **(variables or {})},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -295,6 +303,108 @@ class WatchProcessTests(ProcessTestCase):
         self.assertEqual(self.record()["state"], "start-failed")
         self.assertIn("could not start a host", self.text(child))
         self.assertFalse((self.device.state_dir / self.device.udid / "approval.json").exists())
+
+
+class BeforeCommandProcessTests(ProcessTestCase):
+    """The command a caller names to run before each device command of a
+    one-shot command is no business of the commands that live on their own:
+    `start`, `watch` and the supervisor make the device commands they always
+    made, whatever the variable says, and hand it to nothing they start."""
+
+    VARIABLE = "KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"
+
+    def setUp(self) -> None:
+        super().setUp()
+        # A command that says no (a lease that was lost) and counts its runs.
+        self.refusal = self.device.root / "refusal"
+        self.refusal.write_text(f'#!/bin/sh\necho run >> "{self.device.root}/hook.calls"\nexit 1\n')
+        self.refusal.chmod(0o755)
+        self.named = {self.VARIABLE: shlex.join([str(self.refusal)])}
+
+    def hook_runs(self) -> int:
+        path = self.device.root / "hook.calls"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def after_more_device_calls(self, count: int, seconds: float = 60) -> None:
+        """Waits until the script has made `count` more device commands."""
+        wanted = len(self.device.device_calls()) + count
+        self.device.wait(
+            lambda: len(self.device.device_calls()) >= wanted or None,
+            seconds,
+            f"{count} more device commands",
+        )
+
+    def test_start_makes_the_device_commands_it_always_made(self) -> None:
+        other = FakeDevice()
+        self.addCleanup(other.cleanup)
+        arguments = ("start", "--hours", "3", "--wait", "60")
+        reports = ("--device-reports-dir", str(other.reports), "--leave-device-reports")
+        plain = self.run_script(*arguments, *self.reports())
+        named = self.run_script(*arguments, *reports, device=other, variables=self.named)
+        self.assertEqual((plain.returncode, named.returncode), (0, 0), named.stderr)
+        self.assertEqual(self.hook_runs(), 0)
+        self.assertEqual(other.root.joinpath("hook.calls").exists(), False)
+        # The same device commands (the polls make as many as they need), and
+        # the host and its supervisor were not handed the variable.
+        self.assertEqual(set(other.device_calls()), set(self.device.device_calls()))
+        self.assertTrue(other.device_calls())
+        for device in (self.device, other):
+            (host,) = device.invocations()
+            self.assertIsNone(host["before_command"])
+
+    def test_a_watch_keeps_watching_whatever_the_variable_says(self) -> None:
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        child = self.spawn(
+            "watch",
+            "--hours",
+            "3",
+            *self.reports(),
+            environment={**self.device.environment, **self.named},
+        )
+        self.wait_state("watching")
+        # Its polls go on, and none of them asked the command.
+        self.after_more_device_calls(3)
+        self.assertEqual(self.hook_runs(), 0)
+        self.assertEqual(self.record()["state"], "watching")
+        self.assertIsNone(child.poll(), self.text(child))
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.wait(timeout=30), 0, self.text(child))
+
+    def test_a_detached_watch_and_the_host_it_starts_are_not_handed_the_variable(self) -> None:
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        done = self.run_script(
+            "watch",
+            "--detach",
+            "--hours",
+            "3",
+            "--wait",
+            "60",
+            *self.reports(),
+            variables=self.named,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.wait_state("watching")
+        # The host dies: the detached watch starts another, through its own
+        # supervisor, from the environment it was started with.
+        self.device.control(self.device.invocations()[0]["nonce"], "die")
+        self.device.wait(
+            lambda: len(self.device.invocations()) == 2 or None, 120, "the watch replaced the host"
+        )
+        self.assertEqual(self.hook_runs(), 0)
+        self.assertIsNone(self.device.invocations()[1]["before_command"])
+        stopped = self.run_script("stop", "--force", timeout=180)
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
+
+    def test_a_one_shot_command_runs_it(self) -> None:
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        calls = len(self.device.device_calls())
+        done = self.run_script("status", variables=self.named)
+        self.assertEqual(done.returncode, 11, done.stderr)
+        self.assertEqual(self.hook_runs(), 1)
+        self.assertEqual(len(self.device.device_calls()), calls)
 
 
 class KeepAwakeProcessTests(ProcessTestCase):

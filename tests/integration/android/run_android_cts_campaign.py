@@ -317,6 +317,7 @@ class Campaign:
             [(self.identity["platform"], self.jobs, self.records)],
             self.known,
             cts_device.unerased(self.directory / GUESTS_FILE),
+            cts_device.unerased_why(self.directory / GUESTS_FILE),
         )
 
     def write_report(self) -> dict[str, Any]:
@@ -574,6 +575,16 @@ class DeviceWorker(Worker):
     def aborted(self) -> bool:
         return self.control.lease.lost.is_set()
 
+    def stop_guest(self) -> None:
+        guest = self.guest
+        super().stop_guest()
+        # A device that would not take the erase of the guest takes no other
+        # launch: the next row is NOT RUN with that reason, and does not wait
+        # out a hold to be refused for it.
+        refusal = getattr(guest, "refusal", None)
+        if refusal is not None and not self.unavailable:
+            self.unavailable, self.status = refusal.reason, refusal.status or self.status
+
     def describe(self, error: Exception) -> str:
         """A guest's failure is in the worker's words; a tool's can hold the
         device's selector or a path of this Mac."""
@@ -597,6 +608,10 @@ class DeviceWorker(Worker):
         return getattr(guest, "camera", None) == job["camera"]
 
     def new_guest(self, directory: pathlib.Path, job: cts_plan.Job) -> cts_guest.Guest:
+        if self.unavailable:
+            # The guest this job's stop ended was refused its erase: no other
+            # guest is started, and nothing waits for the device's heat first.
+            raise cts_device.DeviceUnavailable(self.unavailable, fatal=True, status=self.status)
         name = f"{cts_device.INSTANCE_PREFIX}-{time.strftime('%m%d%H%M%S')}-{self.sessions}"
         return cts_device.DeviceGuest(
             self.spec,  # type: ignore[arg-type]
@@ -968,6 +983,7 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     platforms = {module.key: cts_verdict.PLATFORMS[module.where] for module in suite.modules}
     ran: dict[str, str] = {}
     unerased: list[str] = []
+    unerased_why: list[str] = []
     for directory in options.merge:
         state = json.loads((directory / "campaign.json").read_text())
         identity = state["identity"]
@@ -981,6 +997,7 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
             if path.is_file() and (record := cts_plan.record_of(json.loads(path.read_text()))):
                 records[job["id"]] = record
         unerased += cts_device.unerased(directory / GUESTS_FILE)
+        unerased_why += cts_device.unerased_why(directory / GUESTS_FILE)
         # A row counts once: two folders' halves of it must not make one whole.
         for key in identity["modules"]:
             if platforms.get(key) != identity["platform"]:
@@ -1002,7 +1019,7 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     }
     result = write_verdict(
         options.output,
-        cts_verdict.evaluate(modules, folders, known, unerased),
+        cts_verdict.evaluate(modules, folders, known, unerased, unerased_why),
         [first, *identities[1:]],
     )
     print(f"{result['verdict']}: {options.output / 'report.md'}")
