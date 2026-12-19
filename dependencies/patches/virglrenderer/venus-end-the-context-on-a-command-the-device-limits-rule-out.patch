@@ -24,12 +24,12 @@ maxFramebufferLayers (VUID-VkRenderingInfo-layerCount-07817).
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/meson.build                |  1 +
- src/venus/vkr_command_buffer.c | 17 ++++++++-
+ src/venus/vkr_command_buffer.c | 17 +++++++-
  src/venus/vkr_device.c         |  1 +
- src/venus/vkr_device.h         |  4 +++
- src/venus/vkr_validate.c       | 35 +++++++++++++++++++
- src/venus/vkr_validate.h       | 63 ++++++++++++++++++++++++++++++++++
- 6 files changed, 120 insertions(+), 1 deletion(-)
+ src/venus/vkr_device.h         |  4 ++
+ src/venus/vkr_validate.c       | 34 +++++++++++++++
+ src/venus/vkr_validate.h       | 76 ++++++++++++++++++++++++++++++++++
+ 6 files changed, 132 insertions(+), 1 deletion(-)
  create mode 100644 src/venus/vkr_validate.c
  create mode 100644 src/venus/vkr_validate.h
 
@@ -110,10 +110,10 @@ index 16e07b305b02bc165b1e44535297503f36c260f2..3bf72ea66886f7b756aff620b6c560b0
     struct list_head queues;
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ba9f9834a5506b4edeeab1ac839272fc182064b
+index 0000000000000000000000000000000000000000..e40a53aefe08c02c397e95a76ab7ecfebddcaea5
 --- /dev/null
 +++ b/src/venus/vkr_validate.c
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,34 @@
 +/*
 + * Copyright 2026 The linux-um-darwin Authors
 + * SPDX-License-Identifier: MIT
@@ -139,22 +139,21 @@ index 0000000000000000000000000000000000000000..6ba9f9834a5506b4edeeab1ac839272f
 +   limits->max_framebuffer_layers = device_limits->maxFramebufferLayers;
 +}
 +
-+bool
-+vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule)
++void
++vkr_validate_end_context(struct vkr_context *ctx, const char *command, const char *rule)
 +{
 +   /* One line per context: what follows the first refusal is the context
 +    * winding down. */
 +   if (!vkr_context_get_fatal(ctx))
 +      vkr_log("%s refused: %s", command, rule);
 +   vkr_context_set_fatal(ctx);
-+   return false;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5d0533c473be0d6dc7eb65761fed4990b818c4c0
+index 0000000000000000000000000000000000000000..fc1e678cfe81e963bb0856f5ef8eadbda2a7c3e7
 --- /dev/null
 +++ b/src/venus/vkr_validate.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,76 @@
 +/*
 + * Copyright 2026 The linux-um-darwin Authors
 + * SPDX-License-Identifier: MIT
@@ -207,10 +206,23 @@ index 0000000000000000000000000000000000000000..5d0533c473be0d6dc7eb65761fed4990
 +
 +/* Ends the context, after saying once which command and which rule did it.
 + * `command` and `rule` are fixed strings: nothing the guest sent is logged.
-+ * Always returns false, so that a caller can return it as its verdict.
-+ */
-+bool
-+vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule);
++ * Out of line and cold. */
++#if defined(__GNUC__)
++__attribute__((cold))
++#endif
++void
++vkr_validate_end_context(struct vkr_context *ctx, const char *command, const char *rule);
++
++/* Ends the context, and is false, so that a caller can return it as its
++ * verdict.  The constant is in view of the compiler: a handler that returns
++ * after a refusal keeps nothing live across the call, so its valid path needs
++ * no stack frame of its own. */
++static inline bool
++vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule)
++{
++   vkr_validate_end_context(ctx, command, rule);
++   return false;
++}
 +
 +/* True when `ok` holds; otherwise refuses the command.  The refusal is out of
 + * line and cold, so that the valid path is the compare and a branch. */

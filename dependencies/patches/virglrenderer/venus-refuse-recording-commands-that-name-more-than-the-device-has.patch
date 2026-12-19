@@ -149,7 +149,7 @@ index f732f7062b4b1f20f38b34da44e0f2c02b0eff90..19cb0b1d8a894162ec49bea196007732
                  args->pInputAttachmentIndexInfo);
  }
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 6ba9f9834a5506b4edeeab1ac839272fc182064b..aec81508a4b96d1a2bf173c472324639fb2689ff 100644
+index e40a53aefe08c02c397e95a76ab7ecfebddcaea5..8dc8881a6950259999dd0d4d54e7c61f1cd85bc7 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -21,6 +21,8 @@ vkr_validate_limits_init(struct vkr_validate_limits *limits,
@@ -160,10 +160,10 @@ index 6ba9f9834a5506b4edeeab1ac839272fc182064b..aec81508a4b96d1a2bf173c472324639
 +      device_limits->maxPerStageDescriptorInputAttachments;
  }
  
- bool
-@@ -33,3 +35,139 @@ vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *ru
+ void
+@@ -32,3 +34,139 @@ vkr_validate_end_context(struct vkr_context *ctx, const char *command, const cha
+       vkr_log("%s refused: %s", command, rule);
     vkr_context_set_fatal(ctx);
-    return false;
  }
 +
 +bool
@@ -302,7 +302,7 @@ index 6ba9f9834a5506b4edeeab1ac839272fc182064b..aec81508a4b96d1a2bf173c472324639
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 5d0533c473be0d6dc7eb65761fed4990b818c4c0..82a7bca4cf48e47ee81bb5dbacde2075736696b3 100644
+index fc1e678cfe81e963bb0856f5ef8eadbda2a7c3e7..16b339f15418366ae75b75d41a4d2e1a08b96690 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
 @@ -42,6 +42,7 @@ struct vkr_validate_limits {
@@ -313,7 +313,7 @@ index 5d0533c473be0d6dc7eb65761fed4990b818c4c0..82a7bca4cf48e47ee81bb5dbacde2075
  };
  
  void
-@@ -60,4 +61,36 @@ vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *ru
+@@ -73,4 +74,36 @@ vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *ru
  #define VKR_VALIDATE(ctx, ok, command, rule)                                             \
     (likely(ok) || vkr_validate_refuse((ctx), (command), (rule)))
  

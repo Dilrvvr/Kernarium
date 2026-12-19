@@ -34,10 +34,10 @@ index 4d4a6f7627aac5381a595b685ce31a593bd77cfe..36df5b7e8fafea02efc01a92792bf6bd
     if (result != VK_SUCCESS) {
        if (!(pool->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT))
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 6bcdc1fbfa8cf4e7390550dc2aac9ec2b2cdcbd8..9355195d43928073b137b6d6aeec9de8ec0fb85c 100644
+index d2b52efc2bd96d78ef54da3a349d9b2630c2c50a..5f4f111b027cadd71e5cd8148dbf8433d6e58664 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -781,3 +781,29 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
+@@ -805,3 +805,29 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
  
     return true;
  }
@@ -68,10 +68,10 @@ index 6bcdc1fbfa8cf4e7390550dc2aac9ec2b2cdcbd8..9355195d43928073b137b6d6aeec9de8
 +                        "pDescriptorCounts-parameter"));
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 8f9b60fd9bc0d8f9dab3ddd27d9bec2c6c72621f..7201cec8ebad1ac9c9c8fc9f351b9d55ee7f099b 100644
+index 45ae7e68a69b2ac78a479e23d3ee369d2a5446e5..4ed8b9cc93c237702a86532782e739eaaddf5465 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -143,4 +143,10 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
+@@ -156,4 +156,10 @@ vkr_validate_image_view_create_info(struct vkr_context *ctx,
                                      const struct vkr_image *image,
                                      const VkImageViewCreateInfo *info);
  

@@ -101,8 +101,4 @@ patch	venus-refuse-a-render-pass-that-names-what-it-does-not-have.patch
 patch	venus-refuse-an-image-view-of-what-its-image-does-not-have.patch
 patch	venus-refuse-a-descriptor-allocation-that-counts-more-sets-than-it-h.patch
 patch	venus-refuse-viewport-vertex-push-and-write-enable-ranges-past-the-d.patch
-patch	venus-leave-the-vertex-input-state-of-a-dynamic-vertex-input-pipelin.patch
 patch	venus-drop-the-pointer-checks-the-generated-decoder-already-makes.patch
-patch	venus-refuse-only-what-the-specification-makes-invalid-in-a-pipeline.patch
-patch	venus-keep-the-refusal-out-of-the-registers-of-the-valid-path.patch
-patch	venus-do-not-look-for-the-library-bit-in-a-pipeline-s-flags.patch

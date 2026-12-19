@@ -73,7 +73,7 @@ index 490e97e45fdc8a5087ac0a6866add59728a669ff..cec9fdcfacfc2fa07dfc5863df528bb2
     if (view) {
        view->image_id = image->base.id;
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 2ab2d99c86970e8c7a36adef8c79377a2a8b39b4..6bcdc1fbfa8cf4e7390550dc2aac9ec2b2cdcbd8 100644
+index 8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2..d2b52efc2bd96d78ef54da3a349d9b2630c2c50a 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -6,6 +6,8 @@
@@ -85,7 +85,7 @@ index 2ab2d99c86970e8c7a36adef8c79377a2a8b39b4..6bcdc1fbfa8cf4e7390550dc2aac9ec2
  
  void
  vkr_validate_limits_init(struct vkr_validate_limits *limits,
-@@ -721,3 +723,61 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+@@ -745,3 +747,61 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
  
     return true;
  }
@@ -148,7 +148,7 @@ index 2ab2d99c86970e8c7a36adef8c79377a2a8b39b4..6bcdc1fbfa8cf4e7390550dc2aac9ec2
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index f64a580b328167d21c1aed63dc6b7c8dc1f93bd6..8f9b60fd9bc0d8f9dab3ddd27d9bec2c6c72621f 100644
+index 8311dc3f91ee4dde105a43c15dbc3f0368b2041b..45ae7e68a69b2ac78a479e23d3ee369d2a5446e5 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
 @@ -9,6 +9,7 @@
@@ -159,7 +159,7 @@ index f64a580b328167d21c1aed63dc6b7c8dc1f93bd6..8f9b60fd9bc0d8f9dab3ddd27d9bec2c
  
  /* The checks of what a guest hands the renderer.
   *
-@@ -135,4 +136,11 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+@@ -148,4 +149,11 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
                                        const struct vkr_validate_limits *limits,
                                        const VkRenderPassCreateInfo2 *info);
  

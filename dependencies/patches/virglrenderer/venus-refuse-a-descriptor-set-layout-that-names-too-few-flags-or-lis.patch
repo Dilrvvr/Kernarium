@@ -59,10 +59,10 @@ index 7574261e8749f57b64bee89af1cfb94c0ea6376d..4d4a6f7627aac5381a595b685ce31a59
  }
  
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 823b35b8cbe9fe5e8d64409c4cda146a2bdec03a..91c5a9d8b29dff7cb0cf9379457430ed7ed875ce 100644
+index 223f6e4bc0ab660c2c0c3debe390a864d400ef60..389b35514dd4acd3710ac9af0001e49016242c9c 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -227,3 +227,59 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+@@ -226,3 +226,59 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
  
     return true;
  }
@@ -123,10 +123,10 @@ index 823b35b8cbe9fe5e8d64409c4cda146a2bdec03a..91c5a9d8b29dff7cb0cf9379457430ed
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index e8f58e582046e8a19cbe4cd41f1ef1d08a8f8571..55c4c9b2031a98563456f75bd77270a889aa5881 100644
+index 21a1ba17775abb0d4f3a882f13ceb47e1c759620..36042bf516cf255f1a073fe5d9c9882b73cacf73 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -101,4 +101,10 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+@@ -114,4 +114,10 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
                                           const struct vkr_validate_limits *limits,
                                           const VkPipelineLayoutCreateInfo *info);
  

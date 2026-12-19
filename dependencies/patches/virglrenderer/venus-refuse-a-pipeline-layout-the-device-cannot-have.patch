@@ -46,10 +46,10 @@ index 29494bd26b7cbb932b6a3496c60a833b27aa7228..6262ecc43675d13781806dc05d2c4df0
  }
  
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index aec81508a4b96d1a2bf173c472324639fb2689ff..823b35b8cbe9fe5e8d64409c4cda146a2bdec03a 100644
+index 8dc8881a6950259999dd0d4d54e7c61f1cd85bc7..223f6e4bc0ab660c2c0c3debe390a864d400ef60 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -171,3 +171,59 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
+@@ -170,3 +170,59 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
  
     return true;
  }
@@ -110,10 +110,10 @@ index aec81508a4b96d1a2bf173c472324639fb2689ff..823b35b8cbe9fe5e8d64409c4cda146a
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 82a7bca4cf48e47ee81bb5dbacde2075736696b3..e8f58e582046e8a19cbe4cd41f1ef1d08a8f8571 100644
+index 16b339f15418366ae75b75d41a4d2e1a08b96690..21a1ba17775abb0d4f3a882f13ceb47e1c759620 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -93,4 +93,12 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
+@@ -106,4 +106,12 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
                                                  uint32_t pass_attachment_count,
                                                  const VkRenderPassBeginInfo *info);
  

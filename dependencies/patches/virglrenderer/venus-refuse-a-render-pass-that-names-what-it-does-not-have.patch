@@ -68,10 +68,10 @@ index d40ea2829396dfb8ef63e692f065868a22bd0ba9..4b57c3ddd157f3cea460a29f54c040ba
        ctx, sizeof(*pass), VK_OBJECT_TYPE_RENDER_PASS, args->pRenderPass);
     if (!pass) {
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 8698d44dad7d93282cee060ef46d13761fcaf20c..2ab2d99c86970e8c7a36adef8c79377a2a8b39b4 100644
+index 7bd7f17679097d6e58ff9cec003ecabbfffc9e70..8dc8d4ef7666b1a1b4ca4ba51575b78486a66da2 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -451,3 +451,273 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -475,3 +475,273 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
  
     return true;
  }
@@ -346,10 +346,10 @@ index 8698d44dad7d93282cee060ef46d13761fcaf20c..2ab2d99c86970e8c7a36adef8c79377a
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index ce3e5596a9fe19aa2d395fde25b7ae8d3fd0b524..f64a580b328167d21c1aed63dc6b7c8dc1f93bd6 100644
+index dddc3fd3875282f241b8f0a0dbd02333ba843719..8311dc3f91ee4dde105a43c15dbc3f0368b2041b 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -123,4 +123,16 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -136,4 +136,16 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
                                              uint32_t stage_count,
                                              const VkPipelineShaderStageCreateInfo *stages);
  

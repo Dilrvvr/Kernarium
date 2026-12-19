@@ -254,10 +254,10 @@ index 19cb0b1d8a894162ec49bea196007732c0db9d27..b7d9627eec7e2667e4ce277304eda040
                  args->bindingCount, args->pBindingInfos);
  }
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 9355195d43928073b137b6d6aeec9de8ec0fb85c..97d197338e61a80aedac850d0c4c0602f76377e5 100644
+index 5f4f111b027cadd71e5cd8148dbf8433d6e58664..cb82b2fcbe756c392ec5a58f625e285d9c9807ab 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -807,3 +807,52 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+@@ -831,3 +831,52 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
                          "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
                          "pDescriptorCounts-parameter"));
  }
@@ -311,10 +311,10 @@ index 9355195d43928073b137b6d6aeec9de8ec0fb85c..97d197338e61a80aedac850d0c4c0602
 +   return true;
 +}
 diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
-index 7201cec8ebad1ac9c9c8fc9f351b9d55ee7f099b..ac2467ab4f7955928e9bf608d6a7179e38653ec0 100644
+index 4ed8b9cc93c237702a86532782e739eaaddf5465..500a3b802e5890f32ba3682fd5edbf26a1e8ff19 100644
 --- a/src/venus/vkr_validate.h
 +++ b/src/venus/vkr_validate.h
-@@ -62,6 +62,15 @@ vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *ru
+@@ -75,6 +75,15 @@ vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *ru
  #define VKR_VALIDATE(ctx, ok, command, rule)                                             \
     (likely(ok) || vkr_validate_refuse((ctx), (command), (rule)))
  
@@ -330,7 +330,7 @@ index 7201cec8ebad1ac9c9c8fc9f351b9d55ee7f099b..ac2467ab4f7955928e9bf608d6a7179e
  /* Recording commands.  Each takes the decoded arguments and returns false
   * after ending the context. */
  
-@@ -94,6 +103,14 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
+@@ -107,6 +116,14 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
                                                  uint32_t pass_attachment_count,
                                                  const VkRenderPassBeginInfo *info);
  

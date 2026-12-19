@@ -70,10 +70,10 @@ index b7d9627eec7e2667e4ce277304eda04017bd585e..cca708324d3658b6d9df7cd19442eea1
     const VkPushConstantsInfo *info = args->pPushConstantsInfo;
  
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87120adcb2 100644
+index cb82b2fcbe756c392ec5a58f625e285d9c9807ab..96eb1139cfec1a47a76c113573a11941bc8feda9 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
-@@ -48,12 +48,6 @@ vkr_validate_clear_attachments(struct vkr_context *ctx,
+@@ -47,12 +47,6 @@ vkr_validate_clear_attachments(struct vkr_context *ctx,
  {
     static const char command[] = "vkCmdClearAttachments";
  
@@ -86,7 +86,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
     for (uint32_t i = 0; i < attachment_count; i++) {
        if (!VKR_VALIDATE(ctx,
                          !(attachments[i].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) ||
-@@ -154,14 +148,6 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
+@@ -153,14 +147,6 @@ vkr_validate_render_pass_begin_sample_locations(struct vkr_context *ctx,
     if (likely(!locations))
        return true;
  
@@ -101,7 +101,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
     for (uint32_t i = 0; i < locations->attachmentInitialSampleLocationsCount; i++) {
        if (!VKR_VALIDATE(ctx,
                          locations->pAttachmentInitialSampleLocations[i].attachmentIndex <
-@@ -191,12 +177,7 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
+@@ -190,12 +176,7 @@ vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
     static const char command[] = "vkCreatePipelineLayout";
  
     if (!VKR_VALIDATE(ctx, info->setLayoutCount <= limits->max_bound_descriptor_sets,
@@ -115,7 +115,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        return false;
  
     /* No stage is named twice, so the ranges that name a stage are at most as
-@@ -235,21 +216,12 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
+@@ -234,21 +215,12 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
                                                 const char *command,
                                                 const VkDescriptorSetLayoutCreateInfo *info)
  {
@@ -140,7 +140,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        return false;
  
     const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = vkr_find_struct(
-@@ -261,19 +233,14 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
+@@ -260,19 +232,14 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
        /* A mutable binding names the types it can hold in the list of its own
         * index, and none of them is mutable. */
        if (!VKR_VALIDATE(ctx,
@@ -163,7 +163,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
           return false;
        for (uint32_t t = 0; t < list->descriptorTypeCount; t++) {
           if (!VKR_VALIDATE(
-@@ -302,18 +269,7 @@ vkr_validate_vertex_input_state(struct vkr_context *ctx,
+@@ -301,18 +268,7 @@ vkr_validate_vertex_input_state(struct vkr_context *ctx,
            state->vertexAttributeDescriptionCount <= limits->max_vertex_input_attributes,
            command,
            "VUID-VkPipelineVertexInputStateCreateInfo-"
@@ -183,7 +183,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        return false;
  
     for (uint32_t i = 0; i < state->vertexBindingDescriptionCount; i++) {
-@@ -344,13 +300,6 @@ vkr_validate_vertex_input_state(struct vkr_context *ctx,
+@@ -343,13 +299,6 @@ vkr_validate_vertex_input_state(struct vkr_context *ctx,
     const VkPipelineVertexInputDivisorStateCreateInfo *divisors = vkr_find_struct(
        state->pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO);
     if (divisors) {
@@ -197,7 +197,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        for (uint32_t i = 0; i < divisors->vertexBindingDivisorCount; i++) {
           if (!VKR_VALIDATE(ctx,
                             divisors->pVertexBindingDivisors[i].binding <
-@@ -444,12 +393,6 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
+@@ -459,12 +408,6 @@ vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
        if (!info)
           continue;
  
@@ -210,7 +210,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        for (uint32_t e = 0; e < info->mapEntryCount; e++) {
           const VkSpecializationMapEntry *entry = &info->pMapEntries[e];
           if (!VKR_VALIDATE(ctx, entry->offset < info->dataSize, command,
-@@ -490,13 +433,7 @@ vkr_validate_render_pass_create_info(struct vkr_context *ctx,
+@@ -505,13 +448,7 @@ vkr_validate_render_pass_create_info(struct vkr_context *ctx,
     const uint32_t attachments = info->attachmentCount;
  
     if (!VKR_VALIDATE(ctx, info->subpassCount > 0, command,
@@ -225,7 +225,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        return false;
  
     for (uint32_t s = 0; s < info->subpassCount; s++) {
-@@ -508,17 +445,7 @@ vkr_validate_render_pass_create_info(struct vkr_context *ctx,
+@@ -523,17 +460,7 @@ vkr_validate_render_pass_create_info(struct vkr_context *ctx,
                          command,
                          "VUID-VkSubpassDescription-inputAttachmentCount-12293") ||
            !VKR_VALIDATE(ctx, desc->colorAttachmentCount <= limits->max_color_attachments,
@@ -244,7 +244,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
           return false;
  
        for (uint32_t a = 0; a < desc->inputAttachmentCount; a++) {
-@@ -583,25 +510,12 @@ vkr_validate_render_pass_create_info(struct vkr_context *ctx,
+@@ -598,25 +525,12 @@ vkr_validate_render_pass_create_info(struct vkr_context *ctx,
          !VKR_VALIDATE(ctx,
                        !multiview->dependencyCount ||
                           multiview->dependencyCount == info->dependencyCount,
@@ -271,7 +271,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        for (uint32_t a = 0; a < aspects->aspectReferenceCount; a++) {
           const VkInputAttachmentAspectReference *ref = &aspects->pAspectReferences[a];
           if (!VKR_VALIDATE(ctx, ref->subpass < info->subpassCount, command,
-@@ -626,16 +540,7 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+@@ -641,16 +555,7 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
     const uint32_t attachments = info->attachmentCount;
  
     if (!VKR_VALIDATE(ctx, info->subpassCount > 0, command,
@@ -289,7 +289,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
        return false;
  
     for (uint32_t s = 0; s < info->subpassCount; s++) {
-@@ -647,17 +552,7 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+@@ -662,17 +567,7 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
                          command,
                          "VUID-VkSubpassDescription2-inputAttachmentCount-12293") ||
            !VKR_VALIDATE(ctx, desc->colorAttachmentCount <= limits->max_color_attachments,
@@ -308,7 +308,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
           return false;
  
        for (uint32_t a = 0; a < desc->inputAttachmentCount; a++) {
-@@ -797,24 +692,16 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+@@ -812,24 +707,16 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
  {
     static const char command[] = "vkAllocateDescriptorSets";
  
@@ -339,7 +339,7 @@ index 4c4df648e749871b55e630f529bb7d33d82fed5f..8818f5c24e2194993c06159bfa4b4d87
  }
  
  bool
-@@ -829,15 +716,8 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
+@@ -844,15 +731,8 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
  
     if (!VKR_VALIDATE(ctx, binding_count <= limits->max_vertex_input_bindings, command,
                       "VUID-vkCmdSetVertexInputEXT-vertexBindingDescriptionCount-04791") ||
