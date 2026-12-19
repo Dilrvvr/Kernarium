@@ -167,9 +167,11 @@ def evaluate(
     folders: Sequence[Folder],
     known: cts_list.KnownFailures,
     unerased: Sequence[str] = (),
+    unerased_why: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The verdict of the folders. `unerased` names the test guests their runs
-    left on a device: the verdict does not pass before they are erased."""
+    left on a device: the verdict does not pass before they are erased.
+    `unerased_why` says why the device would not erase them, when it said."""
     rows = [Row(module) for module in modules]
     # (module row, ABI, tradefed module name, test) -> its entry
     failures: dict[tuple[str, str, str, str], dict[str, Any]] = {}
@@ -262,8 +264,12 @@ def evaluate(
         reasons.append(f"{len(by_state['pending'])} failure(s) not settled by running alone")
     if due:
         reasons.append(f"{due} follow-up job(s) due")
+    why = sorted(set(unerased_why))
     if unerased:
-        reasons.append(f"{len(unerased)} test guest(s) on the device not erased")
+        reasons.append(
+            f"{len(unerased)} test guest(s) on the device not erased"
+            + (f" ({'; '.join(why)})" if why else "")
+        )
     if sigill or by_state["confirmed"]:
         verdict = FAIL
     elif reasons:
@@ -296,6 +302,7 @@ def evaluate(
         "sigill": sigill,
         "incomplete": incomplete,
         "unerased": list(unerased),
+        "unerased_why": why,
         "known_still_failing": expected,
         "known_now_passing": fixed,
         "known_flaky": flaky_known,
@@ -338,6 +345,11 @@ def render(result: Mapping[str, Any]) -> str:
     if result.get("unerased"):
         lines += ["## Test guests not erased on the device", ""]
         lines += [f"- {name}" for name in result["unerased"]] + [""]
+        if result.get("unerased_why"):
+            lines += [
+                "The device would not erase them: " + "; ".join(result["unerased_why"]) + ".",
+                "",
+            ]
     if result["sigill"]:
         lines += ["## Guest illegal instructions", ""] + [f"- {s}" for s in result["sigill"]] + [""]
     if result["confirmed"]:

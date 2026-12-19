@@ -23,6 +23,7 @@ import contextlib
 import importlib.util
 import io
 import json  # noqa: E402
+import os  # noqa: E402
 from pathlib import Path
 import subprocess  # noqa: E402
 import tempfile
@@ -758,6 +759,79 @@ class StateTests(unittest.TestCase):
         text = " ".join(help_text.getvalue().split())
         self.assertIn("--host", text)
         self.assertIn("resumes a suspended process", text)
+
+
+class BeforeCommandScopeTests(unittest.TestCase):
+    """The command a caller names to run before each device command belongs to
+    one-shot commands: the ones that live on their own neither run it nor pass
+    it to what they start (the supervisor, a detached watch, a watch started
+    again in place, xcodebuild), which all take their environment from this
+    process."""
+
+    ONE_SHOT = ("tree", "state", "status", "stop", "launch", "activate", "tap", "screenshot")
+    LONG_RUNNING = ("build", "start", "watch", "_supervise")
+
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, {automation.BEFORE_COMMAND_VARIABLE: "true"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(setattr, automation, "armed_before_command", "")
+
+    def test_the_commands_that_live_on_their_own_are_the_ones_named(self) -> None:
+        self.assertEqual(set(automation.LONG_RUNNING_COMMANDS), set(self.LONG_RUNNING))
+
+    def test_a_one_shot_command_is_armed(self) -> None:
+        for command in self.ONE_SHOT:
+            with self.subTest(command=command):
+                os.environ[automation.BEFORE_COMMAND_VARIABLE] = "true"
+                automation.take_before_command(command)
+                self.assertEqual(automation.armed_before_command, "true")
+                self.assertNotIn(automation.BEFORE_COMMAND_VARIABLE, os.environ)
+
+    def test_a_command_that_lives_on_its_own_is_not_armed_and_hands_on_nothing(self) -> None:
+        for command in self.LONG_RUNNING:
+            with self.subTest(command=command):
+                os.environ[automation.BEFORE_COMMAND_VARIABLE] = "false"
+                automation.take_before_command(command)
+                self.assertEqual(automation.armed_before_command, "")
+                self.assertNotIn(automation.BEFORE_COMMAND_VARIABLE, os.environ)
+                # So that it asks nothing of the caller's command, whatever it is.
+                automation.require_before_command()
+
+    def test_main_takes_the_variable_before_it_runs_any_command(self) -> None:
+        seen: list[dict[str, str]] = []
+
+        def handler(options):
+            seen.append(dict(os.environ))
+            return 0
+
+        for command, armed in (("status", "true"), ("watch", "")):
+            with self.subTest(command=command):
+                seen.clear()
+                with (
+                    mock.patch.object(automation, "command_status", handler),
+                    mock.patch.object(automation, "command_watch", handler),
+                ):
+                    automation.main([*DEVICE, command])
+                (environment,) = seen
+                self.assertNotIn(automation.BEFORE_COMMAND_VARIABLE, environment)
+                self.assertEqual(automation.armed_before_command, armed)
+                os.environ[automation.BEFORE_COMMAND_VARIABLE] = "true"
+
+    def test_a_command_that_does_not_end_in_time_is_a_refusal(self) -> None:
+        automation.armed_before_command = "/bin/sleep 30"
+        with (
+            mock.patch.object(automation, "BEFORE_COMMAND_SECONDS", 0.3),
+            self.assertRaises(automation.CommandRefused),
+        ):
+            automation.require_before_command()
+
+    def test_words_that_cannot_be_split_are_a_refusal_when_a_device_command_is_next(self) -> None:
+        automation.armed_before_command = "'an unclosed quote"
+        with self.assertRaises(automation.CommandRefused):
+            automation.require_before_command()
+        automation.armed_before_command = ""
+        automation.require_before_command()
 
 
 if __name__ == "__main__":
