@@ -258,6 +258,14 @@ pc-operand	T32	f8c0f000	00	STR_i_T3	undefined	unpredictable	STR t32 of the PC
 pc-operand	T32	f8c01000	00	STR_i_T3	ok	none	STR t32 of the PC: nearest that executes
 pc-operand	A32	e16fff10	00	CLZ_A1	undefined	unpredictable	CLZ a32 into the PC
 pc-operand	A32	e16f1f10	00	CLZ_A1	ok	none	CLZ a32 into the PC: nearest that executes
+pc-operand	T32	f3c00f00	00	UBFX_T1	undefined	unpredictable	UBFX t32 into the PC
+pc-operand	T32	f3c00100	00	UBFX_T1	ok	none	UBFX t32 into the PC: nearest that executes
+pc-operand	T32	f3cf0100	00	UBFX_T1	undefined	unpredictable	UBFX t32 of the PC
+pc-operand	T32	f3c10100	00	UBFX_T1	ok	none	UBFX t32 of the PC: nearest that executes
+pc-operand	T32	f3400f00	00	SBFX_T1	undefined	unpredictable	SBFX t32 into the PC
+pc-operand	T32	f3400100	00	SBFX_T1	ok	none	SBFX t32 into the PC: nearest that executes
+pc-operand	T32	f34f0100	00	SBFX_T1	undefined	unpredictable	SBFX t32 of the PC
+pc-operand	T32	f3410100	00	SBFX_T1	ok	none	SBFX t32 of the PC: nearest that executes
 it-last	T16	44870000	04	ADD_r_T2	undefined	unpredictable	ADD t16 into the PC, not last in an IT block
 it-last	T16	44870000	08	ADD_r_T2	ok	none	ADD t16 into the PC, not last in an IT block: nearest that executes
 it-last	T16	46f70000	04	MOV_r_T1	undefined	unpredictable	MOV t16 into the PC, not last in an IT block
@@ -307,6 +315,11 @@ should-bits	A32	e320e000	00	NOP_A1	undefined	unpredictable	hint a32, bits 15:12 
 should-bits	A32	e320f000	00	NOP_A1	ok	none	hint a32, bits 15:12 not ones: nearest that executes
 should-bits	T32	f3a08000	00	NOP_T2	undefined	unpredictable	hint t32, bits 19:16 not ones
 should-bits	T32	f3af8000	00	NOP_T2	ok	none	hint t32, bits 19:16 not ones: nearest that executes
+should-bits	A32	e320e0ef	00	ReservedHint	undefined	unpredictable	reserved hint a32, bits 15:12 not ones
+should-bits	A32	e320f0ef	00	ReservedHint	nop	none	reserved hint a32, bits 15:12 not ones: nearest that executes
+should-bits	T32	f3a080ef	00	ReservedHint	undefined	unpredictable	reserved hint t32, bits 19:16 not ones
+should-bits	T32	f3af80ef	00	ReservedHint	nop	none	reserved hint t32, bits 19:16 not ones: nearest that executes
+should-bits	T32	f3afa0ef	00	ReservedHint	undefined	unpredictable	reserved hint t32, bit 13 set
 should-bits	A32	f57f005f	00	DMB_A1	undefined	unpredictable	DMB a32, bits 15:8 not ones
 should-bits	A32	f57ff05f	00	DMB_A1	ok	none	DMB a32, bits 15:8 not ones: nearest that executes
 should-bits	T16	b66a0000	00	CPSIE_T1_AS	undefined	unpredictable	CPSIE t16, bit 3 set
