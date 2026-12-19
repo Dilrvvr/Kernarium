@@ -6,6 +6,7 @@
  * the exclusive monitor, the IT state of the single-instruction entry, the
  * events, the library-exit counters and the coverage predicate.
  */
+#include "aarch32_conditional_undefined_words.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aarch32/semantics.hpp"
@@ -14,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -27,6 +29,7 @@ using ::uml::memory::MemoryAccess;
 using ::uml::testing::require;
 using namespace ::uml::cpu::arm64;
 using namespace ::uml::cpu::arm64::aarch32;
+namespace conditional = ::uml::emulator::tests::a32_conditional;
 
 constexpr std::uint32_t page = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr std::uint32_t code_base = 0x1000'0000;
@@ -277,6 +280,37 @@ void test_events()
 	require(result.event == StepEvent::memory_fault && result.access == MemoryAccess::execute &&
 			result.fault_address == data_base && f.pc() == data_base,
 		"an unfetchable PC faults for execute at the PC");
+}
+
+/* What the library does with a conditional undefined word under a failing
+ * and a passing condition, for each decode reason: it reports the undefined
+ * event at the word on all of them, the JIT does the same, and the gadget
+ * engine skips the words the table marks under a failing condition (the one
+ * table: aarch32_conditional_undefined_words.hpp). The profile is the bare one,
+ * so the feature words are undefined. */
+void test_undefined_words_ignore_their_condition()
+{
+	Fixture f;
+	for (const auto &entry : conditional::words) {
+		for (const bool pass : {false, true}) {
+			f.cpu.nzcv = pass ? 0x4000'0000 : 0;
+			StepResult result;
+			if (entry.thumb) {
+				f.cpu.a32_itstate = 0x08; /* IT EQ, one slot */
+				result = f.step_t32({static_cast<std::uint16_t>(entry.word >> 16),
+					static_cast<std::uint16_t>(entry.word)});
+			} else {
+				f.cpu.a32_itstate = 0;
+				result = f.step_a32_word(entry.word);
+			}
+			if (result.event != StepEvent::undefined || f.pc() != code_base) {
+				std::fprintf(stderr, "%s (condition %s): event %d\n", entry.name,
+					pass ? "passes" : "fails", static_cast<int>(result.event));
+				require(false, "an undefined word is undefined whatever its condition");
+			}
+		}
+	}
+	f.cpu.a32_itstate = 0;
 }
 
 void test_it_state()
@@ -1295,6 +1329,7 @@ int main()
 {
 	test_coverage();
 	test_events();
+	test_undefined_words_ignore_their_condition();
 	test_it_state();
 	test_load_multiple_writes_last();
 	test_store_multiple_partial();
