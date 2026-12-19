@@ -617,6 +617,17 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The WebView renderer runner without a guest: the probe package (manifest, DEX file, the library built
+# for both ABIs when the host has the tools), the readings of the log (the page's reports, a tombstone,
+# the lock word, the process chain), and a case against scripted guests that differ one way at a time.
+uml_add_tooling_test(
+    NAME android17-webview-renderer-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_webview_renderer_runner.py
+    LABELS android
+    TIMEOUT 120
+)
+
 # The compass runner without a guest: the wire against the golden frames (the
 # magnetic field records and the 20-byte "ANC3" frame), the oracle of the four
 # mounts and the compass points, the parsers of what the guest prints, its host

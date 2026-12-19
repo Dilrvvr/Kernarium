@@ -519,6 +519,12 @@ Qualify a release candidate on its image across every engine that runs Android
   unmodified F-Droid builds (Simon Tatham's Puzzles 9561.1, Gears ES2 7, Gloomy
   Dungeons 2013.03.07.0416) on a physical iPad (`--bypass-low-target-sdk-block`,
   no `--abi`).
+- **WebView renderer.** A 32-bit and a 64-bit application's WebView renderer
+  live on after the browser purges its discardable memory
+  (`android-webview-renderer`, opt-in through
+  `UML_ANDROID_WEBVIEW_RENDERER_RELEASE`). The renderer of a 32-bit application
+  is a 64-bit process in the accepted release, which the purge kills, so the test
+  fails on that release until a release carries the fix.
 - **CTS.** An Andarium release is cut only after the
   [Android CTS campaign](#android-cts-campaign) passed on the Android release it
   embeds.
