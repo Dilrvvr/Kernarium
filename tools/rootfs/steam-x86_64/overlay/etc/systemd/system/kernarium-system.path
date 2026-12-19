@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Watch for a time zone or language chosen on the data disk
+
+[Path]
+# The marker a changed choice leaves (kernarium_system.py). It is checked again whenever the service
+# ends, so a choice written while the service applied the one before is not lost.
+PathExists=/userdata/system/.pending
+# A burst of choices must never leave the watcher rate limited: the last choice would not be applied.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=paths.target

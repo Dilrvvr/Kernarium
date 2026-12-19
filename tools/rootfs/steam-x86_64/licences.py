@@ -18,6 +18,7 @@ import re
 import subprocess
 import tarfile
 
+import omitted
 import steam_inputs
 
 
@@ -102,9 +103,9 @@ EXCEPTION_PAIRS = frozenset({
 CANONICAL_EXCEPTIONS = frozenset(exception for _, exception in EXCEPTION_PAIRS)
 # The `LicenseRef-` names a reviewed row may use: the ones the reader's catalogue names.
 LICENCE_REFERENCES = frozenset("""
-LicenseRef-AMSFonts-2.2 LicenseRef-Arch-licenses-collection LicenseRef-Arev-Fonts
-LicenseRef-BSD-5-clause-Peter-Wemm LicenseRef-KDE-Accepted-LGPL LicenseRef-MIT-SIPB LicenseRef-PublicDomain
-LicenseRef-Qt-Commercial LicenseRef-Sqlite LicenseRef-Tektronix-TekHVC LicenseRef-hidapi-orig
+LicenseRef-AMSFonts-2.2 LicenseRef-AOMPL-1.0 LicenseRef-Arch-licenses-collection LicenseRef-Arev-Fonts
+LicenseRef-BSD-5-clause-Peter-Wemm LicenseRef-KDE-Accepted-LGPL LicenseRef-MIT-SIPB LicenseRef-OCB1
+LicenseRef-PublicDomain LicenseRef-Qt-Commercial LicenseRef-Sqlite LicenseRef-Tektronix-TekHVC LicenseRef-hidapi-orig
 LicenseRef-iana-etc-no-copyright LicenseRef-krb5-NRL-CCS LicenseRef-krb5-UMich-CITI
 LicenseRef-leancrypto-gpl3-unspecified LicenseRef-leancrypto-nordic-bsd2 LicenseRef-libdmtx-alternate
 LicenseRef-libglvnd LicenseRef-libjxl-PATENTS LicenseRef-soxr-examples-exception LicenseRef-sudo-redblack
@@ -112,9 +113,7 @@ LicenseRef-tz LicenseRef-xkeyboard-config-Soos LicenseRef-xkeyboard-config-Zinov
 """.split())
 # Packages whose licence only a row of the reviewed table may settle, whatever their notice declares: the
 # owner decides how each is offered. A package without such a row is pending.
-HELD_PACKAGES = frozenset({
-    "aom", "kdsoap-ws-discovery-client", "libfdk-aac", "libgcrypt", "ripgrep-all", "rav1e", "svt-av1",
-})
+HELD_PACKAGES = frozenset({"aom", "libgcrypt", "rav1e", "svt-av1"})
 # The text of an exception that a package installs among its own licence files, by a line that only that text
 # carries; the other exceptions are read from the SPDX exception text of the notice.
 EXCEPTION_TEXTS = {
@@ -763,6 +762,9 @@ def verify_inventory(packages: Path, licences: Path, archive: Path,
         reviewed = reviewed_licences()
     expected = read_tsv(packages, PACKAGE_HEADER, 3)
     rows = read_tsv(licences, LICENCE_HEADER, 5)
+    left_out = sorted(set(omitted.package_names(omitted.read())) & {name for name, _, _ in expected})
+    if left_out:
+        raise ValueError(f"the package inventory names packages the image leaves out: {', '.join(left_out)}")
     installed = [row[:3] for row in rows if row[2] != "-"]
     if expected != installed or len(set(expected)) != len(expected):
         raise ValueError("licence rows differ from the package inventory")
