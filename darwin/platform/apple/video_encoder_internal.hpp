@@ -162,9 +162,11 @@ public:
 // product's cache reader and writer against a scripted host, or to run the product's own discovery
 // on a service whose thread (`spawn`) it can join.
 [[nodiscard]] DiscoveryHooks productionDiscoveryHooks();
-// Whether the discovery of this process, which `videoEncodeCapabilities()` and every encoder start
-// on a thread of their own, has ended, waiting at most `bound` for it. After a cache hit that
-// thread goes on to open sessions, and a process that exits meanwhile leaves them half opened.
+// Whether the discovery of `service`, or of this process, which `videoEncodeCapabilities()` and
+// every encoder start on a thread of their own, has ended, waiting at most `bound` for it. After a
+// cache hit that thread goes on to open sessions, and a process that exits meanwhile leaves them
+// half opened. `service` comes from makeDiscoveryService().
+[[nodiscard]] bool settleDiscovery(DiscoveryService& service, std::chrono::milliseconds bound);
 [[nodiscard]] bool settleDiscovery(std::chrono::milliseconds bound);
 #endif
 

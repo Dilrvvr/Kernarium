@@ -1340,9 +1340,14 @@ DiscoveryHooks productionDiscoveryHooks()
     return productionHooks();
 }
 
+bool settleDiscovery(DiscoveryService& service, std::chrono::milliseconds bound)
+{
+    return static_cast<ServiceImpl&>(service).settle(bound);
+}
+
 bool settleDiscovery(std::chrono::milliseconds bound)
 {
-    return static_cast<ServiceImpl&>(service()).settle(bound);
+    return settleDiscovery(service(), bound);
 }
 #endif
 
