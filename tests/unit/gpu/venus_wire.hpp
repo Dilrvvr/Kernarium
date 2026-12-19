@@ -192,6 +192,11 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type, const DeviceExtra
         // attachmentFragmentShadingRate on, and the pipeline and primitive rates off.
         for (const VkBool32 feature : {0, 0, 1})
             s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT) {
+        // meshShader on, and the task shader, multiview, primitive rate and
+        // queries off.
+        for (const VkBool32 feature : {0, 1, 0, 0, 0})
+            s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR) {
         // rayTracingPipeline on, and capture and replay, mixed use, indirect
         // trace and primitive culling off.

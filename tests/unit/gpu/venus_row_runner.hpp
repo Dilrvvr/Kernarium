@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -66,22 +67,47 @@ constexpr std::uint64_t replySize = 16384;       // one host page
 constexpr std::size_t replyBytesKept = 1024;
 
 // The renderer says why it refuses a command; the log makes a failure here
-// read as one.
+// read as one. A ring's thread logs while the row reads, so the text is kept
+// under a lock and read as a copy.
+inline std::mutex& rendererLogLock()
+{
+    static std::mutex lock;
+    return lock;
+}
 inline std::string& rendererLog()
 {
     static std::string log;
     return log;
 }
+inline std::string rendererLogText()
+{
+    const std::lock_guard<std::mutex> hold(rendererLogLock());
+    return rendererLog();
+}
 inline void logRenderer(int, const char* message, void*)
 {
     std::fprintf(stderr, "  renderer: %s", message);
+    const std::lock_guard<std::mutex> hold(rendererLogLock());
     rendererLog() += message;
 }
 
 // True when the renderer has logged a line with this text since the row began.
 inline bool rendererSaid(const char* text)
 {
-    return rendererLog().find(text) != std::string::npos;
+    return rendererLogText().find(text) != std::string::npos;
+}
+
+// ... or says it within `limit`, for a line that another thread of the renderer
+// logs.
+inline bool rendererSaidWithin(const char* text, std::chrono::milliseconds limit = std::chrono::seconds(10))
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!rendererSaid(text)) {
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
 }
 
 inline void retireFence(std::uint32_t, std::uint32_t, std::uint64_t) {}

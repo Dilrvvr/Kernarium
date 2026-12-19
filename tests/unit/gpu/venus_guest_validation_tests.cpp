@@ -288,6 +288,15 @@ DeviceExtras shadingRateDevice()
     return extras;
 }
 
+// A pipeline whose pre-rasterization stage is a mesh stage has no vertex input.
+DeviceExtras meshShaderDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_EXT_MESH_SHADER_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    return extras;
+}
+
 // A library of a pipeline's flags2 is a flag of maintenance5.
 DeviceExtras libraryFlags2Device()
 {
@@ -537,7 +546,7 @@ struct Check {
 std::size_t refusalsLogged()
 {
     std::size_t count = 0;
-    const std::string& log = rendererLog();
+    const std::string log = rendererLogText();
     for (std::size_t at = log.find(" refused: "); at != std::string::npos;
          at = log.find(" refused: ", at + 1))
         ++count;
@@ -1322,6 +1331,16 @@ std::vector<Check> graphicsChecks()
             GraphicsSpec spec = outOfLimits(l);
             spec.linkedLibraries = {libraryId};
             spec.noStages = true;
+            encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
+        }));
+    // A pipeline of a mesh stage has no vertex stage, and so no vertex input. The
+    // module is the vertex fixture's: a host that offers mesh shaders only reads
+    // the stage's name here, and one that does not skips the row.
+    checks.push_back(controls("pipeline-of-a-mesh-stage-ignores-its-vertex-input-state", meshShaderDevice(),
+        pipelineLayout(),
+        [outOfLimits](Stream& s, const Limits& l, bool) {
+            GraphicsSpec spec = outOfLimits(l);
+            spec.meshStage = true;
             encodeCreateGraphicsPipeline(s, deviceId, spec, validId);
         }));
     return checks;
@@ -2199,7 +2218,7 @@ Row ringRefusalRow()
         // The ring thread has ended and the context has failed with it: the
         // context's destruction takes the ring.
         ring.abandon();
-        require(rendererSaid("vkCmdSetViewport refused: VUID-vkCmdSetViewport-firstViewport-01223"),
+        require(rendererSaidWithin("vkCmdSetViewport refused: VUID-vkCmdSetViewport-firstViewport-01223"),
             "the renderer did not refuse the command on the ring for the statement");
         require(refusalsLogged() == 1, "the renderer did not log the refusal once");
         bystander.requireServed();

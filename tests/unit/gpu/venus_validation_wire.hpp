@@ -381,6 +381,8 @@ struct GraphicsSpec {
     // pipeline has of its own unless it has none.
     std::vector<std::uint64_t> linkedLibraries;
     bool noStages = false;
+    // The stage the pipeline has of its own is a mesh stage.
+    bool meshStage = false;
     // The rasterization is discarded, and the state of the fragment output
     // there is when it is not.
     bool rasterizerDiscard = true;
@@ -480,8 +482,8 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
         s.u32(0); s.arraySize(0);
     } else {
         s.u32(1); s.arraySize(1);
-        encodeShaderStage(s, VK_SHADER_STAGE_VERTEX_BIT, emptyVertexSpirv, emptyVertexSpirvWords,
-            spec.specialization);
+        encodeShaderStage(s, spec.meshStage ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT,
+            emptyVertexSpirv, emptyVertexSpirvWords, spec.specialization);
     }
 
     s.ptr(spec.vertexInput);
