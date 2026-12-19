@@ -1105,6 +1105,8 @@ Translator::Result Translator::emit_system(const Instruction &in,
 			synchronize_ = true;
 		} else if (plan.sub == 0)
 			push_external(data_barrier[in.word & 15U]);
+		else if (plan.sub == 3)
+			push_external(synchronization_barrier[15]);
 		else
 			push_external(synchronization_barrier[in.word & 15U]);
 		return {};
