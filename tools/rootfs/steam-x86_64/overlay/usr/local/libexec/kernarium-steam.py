@@ -39,6 +39,14 @@ FETCH_REASONS = {
 }
 # The client as Steam's own handheld runs it: its Deck interface, power menu and first-start pages.
 DECK_OPTIONS = ("-steamos3", "-steamdeck", "-gamepadui")
+# The client without the handheld's two options: Big Picture as the desktop client runs it.
+PLAIN_OPTIONS = ("-gamepadui",)
+# Two words of the kernel command line, which the app never passes, let one image be timed both ways:
+# `kernarium.deck=0` starts the client without the handheld's options, and `kernarium.oobe=1` or `=0`
+# shows or leaves out the first-start pages whatever the data disk says. Any other value is no switch.
+CMDLINE = Path("/proc/cmdline")
+DECK_SWITCH = "kernarium.deck"
+OOBE_SWITCH = "kernarium.oobe"
 # The client shows its first-start pages only in its test mode, and in that mode it does not remember
 # having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
 # the record when the client says in its web helper log that the pages are complete.
@@ -804,9 +812,27 @@ def await_departure() -> bool:
     return not remaining
 
 
+def kernel_switch(name: str, cmdline: Path | None = None) -> bool | None:
+    """The `name=0` or `name=1` word of the kernel command line as False or True: the last one counts.
+
+    None when there is no such word, the command line cannot be read, or the value is neither.
+    """
+    try:
+        words = (CMDLINE if cmdline is None else cmdline).read_text().split()
+    except (OSError, UnicodeError):
+        return None
+    value = None
+    for word in words:
+        key, equals, text = word.partition("=")
+        if key == name and equals:
+            value = {"0": False, "1": True}.get(text)
+    return value
+
+
 def launch_options(home: Path, vaapi: bool, pages_complete: bool = False) -> list[str]:
-    options = [*DECK_OPTIONS]
-    if not pages_complete and not first_start_done(home):
+    options = [*(PLAIN_OPTIONS if kernel_switch(DECK_SWITCH) is False else DECK_OPTIONS)]
+    pages = kernel_switch(OOBE_SWITCH)
+    if not pages_complete and (not first_start_done(home) if pages is None else pages):
         options.append(TEST_OOBE)
     if vaapi:
         # Valve's own client option is what turns on the Chromium features that

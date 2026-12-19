@@ -384,7 +384,9 @@ struct AppEntry {
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
+        #endif
 
         // What a run leaves for the next launch to read (the pause and edges
         // markers, the session and start records and their copies) belongs to
@@ -537,7 +539,9 @@ struct AppEntry {
         // The side keys play their feedback here too: a launch that keeps the
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
+        #endif
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session
@@ -685,6 +689,17 @@ struct AppEntry {
         )) ?? FileManager.default.temporaryDirectory
     }
 
+    /// Whether iOS shows a Picture in Picture window for Android. A build
+    /// without background modes (`NO_BACKGROUND_MODES`) carries no window.
+    @MainActor
+    private static var systemSupportsPictureInPicture: Bool {
+        #if NO_BACKGROUND_MODES
+        false
+        #else
+        GuestPictureInPicture.isSupported
+        #endif
+    }
+
     @MainActor
     static func hostDevice(camera: CameraPlatform? = nil) -> HostDevice {
         let info = ProcessInfo.processInfo
@@ -715,7 +730,7 @@ struct AppEntry {
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
             memoryEntitlements: entitlements,
-            supportsPictureInPicture: GuestPictureInPicture.isSupported,
+            supportsPictureInPicture: systemSupportsPictureInPicture,
             // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
             isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )

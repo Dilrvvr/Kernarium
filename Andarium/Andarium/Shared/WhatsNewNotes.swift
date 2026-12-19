@@ -194,7 +194,7 @@ struct WhatsNewPoints: View {
 /// table of the same name, which a build without that file leaves out as well.
 enum WhatsNewWords {
     static func localized(_ note: String) -> String {
-        for table in ["WhatsNew", "WhatsNewJIT"] {
+        for table in ["WhatsNew"] + WhatsNewCatalog.additionNames {
             let words = String(localized: String.LocalizationValue(note), table: table)
             if words != note { return words }
         }

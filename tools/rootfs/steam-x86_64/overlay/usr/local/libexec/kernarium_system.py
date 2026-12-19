@@ -8,9 +8,12 @@ reads it through two entries of `/run/kernarium`: `localtime`, a link to the zon
 systemd starts, and `kernarium-system.service` makes them again when a choice changes. The session user
 writes the two files, so everything read back is checked before it is believed.
 
-The service polls the two files instead of waiting for a path unit: a path unit watches one inode and
-loses a choice that is written again (the page names a zone at every move of its list), and a poll
-that compares what it read before it applied cannot miss the last one.
+Nothing waits for a change. A writer that changed a choice leaves a marker file (`PENDING`) in the same
+directory, after the choice is in place, and `kernarium-system.path` starts the service for as long as the
+marker exists. The service takes the marker away before it reads the two files, so a choice written while
+it applies leaves a new marker, and the path unit starts the service again when it ends: the last choice is
+always the one applied, and the system uses no memory or time between two choices. The path unit watches
+the marker and not a choice file, which a rewrite replaces by name and so by inode.
 """
 
 from __future__ import annotations
@@ -24,7 +27,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-import time
 
 STATE = Path("/userdata/system")
 RUN = Path("/run/kernarium")
@@ -32,12 +34,12 @@ ZONEINFO = Path("/usr/share/zoneinfo")
 ZONE_FILE = "timezone"
 LOCALE_FILE = "locale.conf"
 LOCALTIME = "localtime"
+# Created, after a choice changed, to have the service apply it (kernarium-system.path).
+PENDING = ".pending"
 DEFAULT_ZONE = "UTC"
 DEFAULT_LOCALE = "en_US.UTF-8"
 # A choice is a short line; more than this is not one.
 STATE_LIMIT = 4096
-# How long a new choice waits to take effect.
-POLL_SECONDS = 1.0
 # A zone is a name of one to three parts: `UTC`, `Europe/Berlin`, `America/Argentina/Buenos_Aires`.
 ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}")
 LANG_LINE = re.compile(r"LANG=([A-Za-z_]+\.UTF-8)")
@@ -178,19 +180,41 @@ def locale_for(language: str | None) -> str:
     return LANGUAGES.get(language or "", DEFAULT_LOCALE)
 
 
+def mark_pending(state: Path = STATE) -> None:
+    """Have the service apply the choices: the marker exists until the service has taken it away."""
+    descriptor = os.open(state / PENDING, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    os.close(descriptor)
+
+
+def take_pending(state: Path = STATE) -> None:
+    """Take the marker away, whatever the session user made of it, so that it starts the service no more."""
+    path = state / PENDING
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # A directory (unlink says EISDIR, and EPERM on a kernel of another kind).
+        if path.is_symlink() or not path.is_dir():
+            raise
+        path.rmdir()
+
+
 def store_zone(zone: str, state: Path = STATE, zoneinfo: Path = ZONEINFO) -> bool:
-    """Keep `zone` for the next start; False, and nothing written, when it is not a zone."""
+    """Keep `zone` for the next start and have the system switch to it; False, and nothing written, when it is not a zone."""
     if zone_file(zone, zoneinfo) is None:
         return False
-    write_state(state, ZONE_FILE, zone + "\n")
+    if write_state(state, ZONE_FILE, zone + "\n"):
+        mark_pending(state)
     return True
 
 
 def store_locale(locale: str, state: Path = STATE) -> bool:
-    """Keep `locale` for the next start; False when this system has no such locale."""
+    """Keep `locale` for the next start and have the system switch to it; False when this system has no such locale."""
     if locale not in LOCALES:
         return False
-    write_state(state, LOCALE_FILE, f"LANG={locale}\n")
+    if write_state(state, LOCALE_FILE, f"LANG={locale}\n"):
+        mark_pending(state)
     return True
 
 
@@ -210,17 +234,12 @@ def choices(state: Path = STATE) -> tuple[str | None, ...]:
     return tuple(read_file(state, name) for name in (ZONE_FILE, LOCALE_FILE))
 
 
-def apply(
-    state: Path = STATE,
-    run: Path = RUN,
-    zoneinfo: Path = ZONEINFO,
-    snapshot: tuple[str | None, ...] | None = None,
-) -> tuple[str, str]:
+def apply(state: Path = STATE, run: Path = RUN, zoneinfo: Path = ZONEINFO) -> tuple[str, str]:
     """Point the system at the choices (the defaults for none), and say which: (zone, locale).
 
-    `snapshot` is what `choices` read; the choices are read once, and what is checked is what is applied.
+    The choices are read once, and what is checked is what is applied.
     """
-    zone_text, locale_text = choices(state) if snapshot is None else snapshot
+    zone_text, locale_text = choices(state)
     zone = zone_of(zone_text, zoneinfo) or DEFAULT_ZONE
     locale = locale_of(locale_text) or DEFAULT_LOCALE
     run.mkdir(parents=True, exist_ok=True)
@@ -229,37 +248,14 @@ def apply(
     return zone, locale
 
 
-def watch(
-    state: Path = STATE,
-    run: Path = RUN,
-    zoneinfo: Path = ZONEINFO,
-    interval: float = POLL_SECONDS,
-    sleep=time.sleep,
-    rounds: int | None = None,
-) -> None:
-    """Apply the choices at the start and whenever either file changes; `rounds` polls, forever when None.
+def apply_pending(state: Path = STATE, run: Path = RUN, zoneinfo: Path = ZONEINFO) -> tuple[str, str]:
+    """Apply what the choice files say now, after taking the marker away: (zone, locale).
 
-    What the files said is what is applied, so a choice written while it is applied differs from it at the
-    next poll. What was applied is remembered only once it was: a failed read or apply is tried again at the
-    next poll, and said once for as long as it fails the same way.
+    The marker goes first, so a choice written while this applies leaves another one, and the path unit
+    starts the service again. What the files said is what is applied (`choices` reads them once).
     """
-    seen = None
-    failure = None
-    polled = 0
-    while rounds is None or polled < rounds:
-        try:
-            current = choices(state)
-            if current != seen:
-                zone, locale = apply(state, run, zoneinfo, current)
-                seen = current
-                print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
-            failure = None
-        except OSError as error:
-            if str(error) != failure:
-                print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
-            failure = str(error)
-        polled += 1
-        sleep(interval)
+    take_pending(state)
+    return apply(state, run, zoneinfo)
 
 
 def registry_language(registry: Path) -> str | None:
@@ -313,8 +309,13 @@ def client_locale(registry: Path, state: Path = STATE) -> str | None:
 
 
 def main(argv: list[str]) -> int:
-    if argv == ["--watch"]:
-        watch()
+    if argv == ["--changed"]:
+        try:
+            zone, locale = apply_pending()
+        except OSError as error:
+            print(f"Kernarium: the time zone and language were not set: {error}", file=sys.stderr, flush=True)
+            return 1
+        print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
         return 0
     if len(argv) == 2 and argv[0] == "--client-locale":
         locale = client_locale(Path(argv[1]))
@@ -322,7 +323,7 @@ def main(argv: list[str]) -> int:
             print(f"LANG={locale}")
         return 0
     if argv:
-        print("usage: kernarium_system.py [--watch | --client-locale REGISTRY]", file=sys.stderr)
+        print("usage: kernarium_system.py [--changed | --client-locale REGISTRY]", file=sys.stderr)
         return 2
     zone, locale = apply()
     print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)

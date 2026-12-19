@@ -453,7 +453,9 @@ Instruction semantics belong to the corpora, each owned by its README:
 [`a64-instruction-coverage.md`](a64-instruction-coverage.md), representative
 cases rather than exhaustive variant proof),
 [AArch32](../tests/unit/arm64/aarch32_corpus/README.md) and
-[x86-64](../tests/unit/x86_64/corpus/README.md). Engine behavior the corpus
+[x86-64](../tests/unit/x86_64/corpus/README.md). Instructions no Apple host
+runs (non-streaming SVE, SM3, SM4, LOR, RNDR) have observed results in the
+[native oracle archives](../tests/unit/arm64/native_oracle/README.md). Engine behavior the corpus
 cannot hold has focused tests whose headers say what they check
 (`ctest -N -R '^arm64-'`); AArch32 JIT tests exist only on macOS. A guest
 `SIGILL` is a correctness blocker in every suite.

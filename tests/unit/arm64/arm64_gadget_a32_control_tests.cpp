@@ -52,6 +52,7 @@
  *
  * Everything runs the production loop (run_translated_aarch32_blocks)
  * over the gadget executor. */
+#include "aarch32_conditional_undefined_words.hpp"
 #include "arm64_gadget_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -74,6 +75,7 @@
 namespace {
 
 using namespace ::uml::emulator::tests::a32;
+namespace conditional = ::uml::emulator::tests::a32_conditional;
 
 /* The encodings the programs use, by instruction. */
 namespace a {
@@ -437,6 +439,64 @@ void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
         } else {
             require(result.reason == ExitReason::system_call);
             require(result.retired_instructions == 3);
+        }
+    }
+}
+
+/* What the gadget engine does with a conditional undefined word under a
+ * failing and a passing condition, for each decode reason (the table and the
+ * three engines' records: aarch32_conditional_undefined_words.hpp). It skips
+ * the words the table marks and faults on the rest; the JIT and the semantic
+ * library fault on all of them (arm64_jit_a32_control_tests.cpp,
+ * arm64_aarch32_semantics_tests.cpp). */
+[[nodiscard]] ::uml::cpu::HostCapabilities host_lacking(conditional::Lacks lacks) {
+    namespace platform = ::uml::platform;
+    auto host = ::uml::cpu::host_capabilities();
+    switch (lacks) {
+    case conditional::Lacks::none:
+        break;
+    case conditional::Lacks::bf16:
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::bf16));
+        break;
+    case conditional::Lacks::crc32:
+        host.crc32 = false;
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::crc32));
+        break;
+    case conditional::Lacks::jscvt:
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::jscvt));
+        break;
+    }
+    return host;
+}
+
+void an_undefined_word_follows_its_condition_in_some_places_only() {
+    unsigned long generation = 6000;
+    for (const auto& entry : conditional::words) {
+        for (const bool pass : {false, true}) {
+            Guest guest{generation++, host_lacking(entry.lacks)};
+            if (entry.thumb)
+                guest.t32(0,
+                    {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word >> 16),
+                        static_cast<std::uint16_t>(entry.word), t::svc});
+            else
+                guest.a32(0, {a::cmp_r0_0, entry.word, a::svc});
+            auto cpu = entry.thumb ? t32_state() : a32_state();
+            cpu.registers[0] = pass ? 0 : 1;
+            const auto result = guest.run(cpu);
+            const std::size_t before = entry.thumb ? 2 : 1;
+            if (pass || !entry.gadget_skips) {
+                if (result.reason != ExitReason::illegal_instruction ||
+                    result.retired_instructions != before) {
+                    std::fprintf(stderr, "%s (condition %s): expected the illegal exit\n",
+                        entry.name, pass ? "passes" : "fails");
+                    require(false);
+                }
+            } else if (result.reason != ExitReason::system_call ||
+                result.retired_instructions != before + 2U) {
+                std::fprintf(stderr, "%s (condition fails): expected the word skipped (%d, %zu)\n",
+                    entry.name, static_cast<int>(result.reason), result.retired_instructions);
+                require(false);
+            }
         }
     }
 }
@@ -3729,6 +3789,7 @@ int main() {
     a_supervisor_call_inside_an_it_block_resumes_mid_block();
     an_undefined_instruction_does_not_retire();
     a_conditional_undefined_word_is_skipped_when_its_condition_fails();
+    an_undefined_word_follows_its_condition_in_some_places_only();
     a_breakpoint_reports_its_immediate();
     interworking_branches_switch_state_both_ways();
     a_cached_return_to_the_top_of_memory_leaves_like_a_cold_one();

@@ -37,9 +37,9 @@ ignored `Signing.local.xcconfig`
   Designed for iPad mode), embedding the Android runtime frameworks and bundled
   system image. Runs one scene and one guest per process (`AndariumProcess`),
   pauses when backgrounded except during active background media or Picture in
-  Picture ([Runtime](#runtime)), and requires the Increased Memory Limit
-  entitlement (Extended Virtual Addressing is optional;
-  `Config/Andarium.entitlements`).
+  Picture, which its AltStore configuration lacks ([Runtime](#runtime)), and
+  requires the Increased Memory Limit entitlement (Extended Virtual Addressing
+  is optional; `Config/Andarium.entitlements`).
 - `AndariumUITests`: UI tests of `Andarium`, never shipped in the app.
 - `AndariumPreview` and `AndariumPreviewUITests`: Simulator-only mock target
   (`Shared` + `Preview` + `GuestHost/UI`, no runtime) driven by launch
@@ -233,9 +233,23 @@ scheme of `Info.plist`, the files that hold the JIT's words (`JIT.xcstrings`,
 no update notice (so no `altstore` or `sidestore` scheme), What's New lists
 no entry about a feature the build lacks, and every feedback report names the
 configuration and the install source `AltStore PAL` without the picker. The
-runtime frameworks are Release's: the JIT engine inside them, GuestHostCore's
-`Jit/` sources and the loader's JIT entry points remain, and nothing in the
-application turns JIT on.
+`NO_BACKGROUND_MODES` condition leaves out the background modes: Android
+pauses when the app leaves the front, with no choice of anything else (no
+Background section on Home or in Settings, no Picture in Picture window, no
+Now Playing card or remote commands, no AVKit or MediaPlayer), `Info.plist`
+declares no `UIBackgroundModes`, and the files that hold the modes' words
+(`Background.xcstrings`, `WhatsNewBackground.xcstrings`,
+`WhatsNewBackground.json`) are not in the bundle, nor is the code that serves
+them (CallKit's call probe, the audio session observer and the audio activity
+bridge): the build does not load AVKit, MediaPlayer, CallKit or
+BackgroundTasks. The runtime frameworks are Release's: the JIT engine inside
+them, GuestHostCore's `Jit/` sources and the loader's JIT, sound cushion, audio
+activity and background QoS entry points remain, and nothing in the application
+calls them. The application still tells the loader's sound output whether the
+guest is in front or paused (`kernarium_runtime_loader_set_audio_background`),
+closes the microphone and holds the GPU while the guest is away, and turns
+Android's background audio hardening off at each boot (`AudioHardeningOff`,
+which runs in every background setting).
 
 On Release and AltStore install/archive actions, two gates run:
 
@@ -258,7 +272,13 @@ On Release and AltStore install/archive actions, two gates run:
   executables of its embedded frameworks and the dylibs beside it. It
   requires what Face ID in Android needs: `NSFaceIDUsageDescription` with the
   project's text, and a `LocalAuthentication` load command in the
-  application's code.
+  application's code. For an AltStore archive (`--configuration
+  "$CONFIGURATION"`) it also refuses a `UIBackgroundModes`, `WKBackgroundModes`,
+  `BGTaskSchedulerPermittedIdentifiers` or always-location key in any
+  `Info.plist` of the bundle; a load command for AVKit, MediaPlayer, CallKit or
+  BackgroundTasks in any slice of any Mach-O file; the names of the background
+  modes' types, and the system's side of them, in the host code; and their
+  string tables and release-note file, by name and by their words.
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
@@ -419,9 +439,10 @@ controls are gated on runtime `Capabilities`.
   feature it is about in its `requirement`; Info's history and the ribbon leave
   out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
   the JIT, the update notice, and text to speech, which the Android release
-  carries as `SystemInfo.supportsHostSpeech`). The notes about the JIT are an
-  addition file, `Shared/WhatsNewJIT.json` (`WhatsNewAddition`), with its own
-  table, which the AltStore configuration leaves out; its entries join a
+  carries as `SystemInfo.supportsHostSpeech`). The notes about the JIT and
+  about the background modes are addition files, `Shared/WhatsNewJIT.json` and
+  `Shared/WhatsNewBackground.json` (`WhatsNewAddition`), each with its own
+  table, which the AltStore configuration leaves out; their entries join a
   release or take the place of one of its entries.
 
 ## Runtime
@@ -442,7 +463,12 @@ show the end screen and require reopening the app.
   pause on phone calls (`LiveCallProbe`), and can be disabled for testing with
   `ANDARIUM_BACKGROUND_MODES=off`. Limits: `SILENT` detection (~60 s) is
   guest-wide and counts periods discarded while output is unavailable. Opt-in
-  guest coverage: `MediaBackgroundGuestTests`.
+  guest coverage: `MediaBackgroundGuestTests`. The AltStore configuration
+  has none of the modes or what serves them (`NO_BACKGROUND_MODES`): its
+  backgrounded guests always pause, and it has no call probe, audio session
+  observer, audio activity bridge or sound cushion. The disabling of Android's
+  background audio hardening runs at each boot in every background setting,
+  so the AltStore build has it too.
 - **No Google apps, on purpose.** First-boot screen and every Send feedback
   sheet state that Android ships without Google apps; these are the sole
   strings permitted to name Google (`scripts/localization.py`).
@@ -824,8 +850,9 @@ embedded) and their digest is verified at archive time.
 
 Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
 Japanese, Spanish (Spain) and Arabic via String Catalogs (`Localization/`,
-`AndariumCore`, and conditional `JIT`, `Feedback`, `FollowX` tables excluded
-when their feature is absent). The language set belongs to the application:
+`AndariumCore`, and conditional `JIT`, `Background`, `WhatsNewBackground`,
+`WhatsNewJIT`, `Feedback`, `FollowX` tables excluded when their feature is
+absent). The language set belongs to the application:
 `scripts/localization.py` holds Andarium's catalogs and project to these six
 (a seventh language, or a catalog the script does not list, fails the check), and
 another application's catalogs keep their own; the shared GuestHostCore catalog

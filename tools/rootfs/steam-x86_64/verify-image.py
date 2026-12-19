@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 import steam_inputs as lockfile  # noqa: E402
 import licences  # noqa: E402
+import omitted  # noqa: E402
 import kernarium_system  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
@@ -754,10 +755,20 @@ def check_ownership(root: Path) -> None:
                     raise RuntimeError(f"unexpected owner of link {relative}: {uid}:{gid}")
 
 
+def check_omitted(root: Path, elf_files: list[str]) -> None:
+    """The tree holds nothing the image leaves out (metadata/omitted.tsv): none of its packages or files, and no
+    ELF file that still needs a library of an omitted package."""
+    try:
+        omitted.check_tree(root, licences.installed_database(root), omitted.read(), elf_files)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
+
+
 def inventory(root: Path) -> list[tuple[str, str, str]]:
     """Audit the system tree; return the rows of the binary inventory."""
     observed = walk_elf(root)
     entries = [(relative, "ELF", machine) for relative, machine in observed.items()]
+    check_omitted(root, sorted(observed))
     leaked = valve_files(root)
     if leaked:
         raise RuntimeError(f"the system image holds files of Valve's: {leaked[:5]}")

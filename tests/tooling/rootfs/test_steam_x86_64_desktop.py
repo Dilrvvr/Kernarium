@@ -1537,10 +1537,78 @@ class Units(unittest.TestCase):
         self.assertNotIn("AmbientCapabilities", settings)
 
     def test_each_session_clears_the_seat_before_it_starts(self) -> None:
-        for name in ("steam-gaming.service", "kernarium-desktop.service"):
-            with self.subTest(name=name):
-                starts = unit_settings(UNITS / name)["ExecStartPre"]
-                self.assertEqual(starts[0], "+/usr/local/libexec/kernarium-session clear-seat")
+        self.assertEqual(
+            unit_settings(UNITS / "kernarium-desktop.service")["ExecStartPre"][0],
+            "+/usr/local/libexec/kernarium-session clear-seat",
+        )
+        starts = unit_settings(UNITS / "steam-gaming.service")["ExecStartPre"]
+        self.assertTrue(starts[0].startswith("+/bin/sh -c '"), starts[0])
+        self.assertIn(" exec /usr/local/libexec/kernarium-session clear-seat", starts[0])
+
+    def test_no_start_step_of_the_gaming_unit_opens_a_login_session_of_its_own(self) -> None:
+        # PAMName= opens a session for every command that runs as the unit's user, and a step that
+        # ran as `deck` made logind create one and remove it before the session of the client.
+        for step in unit_settings(UNITS / "steam-gaming.service")["ExecStartPre"]:
+            with self.subTest(step=step[:60]):
+                self.assertIn("+", step.partition("/")[0])
+
+    def gaming_seat_guard(self, directory: Path, script: Path) -> list[str]:
+        """The gaming unit's first start step, with the logind directory and the script put in a sandbox."""
+        step = unit_settings(UNITS / "steam-gaming.service")["ExecStartPre"][0]
+        text = step.removeprefix("+/bin/sh -c '").removesuffix("'")
+        text = text.replace("/run/systemd/sessions", str(directory))
+        text = text.replace("/usr/local/libexec/kernarium-session", str(script))
+        return ["/bin/sh", "-c", text]
+
+    def test_the_gaming_start_skips_the_seat_query_when_logind_holds_no_session(self) -> None:
+        # At boot nobody has a session, and the query (a Python start and a call to logind) is over half
+        # a second of the start: the shell step says there is nothing to clear.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ran = root / "ran"
+        script = root / "kernarium-session"
+        script.write_text(f'#!/bin/sh\necho "$@" > {ran}\nexit ${{SESSION_STATUS:-0}}\n')
+        script.chmod(0o755)
+        sessions = root / "sessions"
+        for existing, status, expected in (
+            (None, "0", False),
+            ([], "0", False),
+            (["c1"], "0", True),
+            (["c2", "c1.ref"], "1", True),
+        ):
+            with self.subTest(sessions=existing, status=status):
+                shutil.rmtree(sessions, ignore_errors=True)
+                ran.unlink(missing_ok=True)
+                if existing is not None:
+                    sessions.mkdir()
+                    for name in existing:
+                        (sessions / name).touch()
+                done = subprocess.run(
+                    self.gaming_seat_guard(sessions, script),
+                    env={**os.environ, "SESSION_STATUS": status},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(ran.exists(), expected)
+                self.assertEqual(done.returncode, int(status) if expected else 0, done.stderr)
+                if expected:
+                    self.assertEqual(ran.read_text(), "clear-seat\n")
+
+    def test_a_login_waits_for_remote_filesystems_and_not_for_the_network(self) -> None:
+        # The gaming session waits for user sessions, and the packaged unit's own order puts network.target,
+        # that is NetworkManager's start, in front of them. An empty After= does not reset that list (systemd
+        # 262 keeps it), so the image carries the unit itself.
+        settings = unit_settings(UNITS / "systemd-user-sessions.service")
+        self.assertEqual(settings["After"], ["remote-fs.target nss-user-lookup.target home.mount"])
+        self.assertEqual(settings["Type"], ["oneshot"])
+        self.assertEqual(settings["RemainAfterExit"], ["yes"])
+        self.assertEqual(settings["ExecStart"], ["/usr/lib/systemd/systemd-user-sessions start"])
+        self.assertEqual(settings["ExecStop"], ["/usr/lib/systemd/systemd-user-sessions stop"])
+        self.assertNotIn(
+            "network", (UNITS / "systemd-user-sessions.service").read_text().split("[Unit]")[1]
+        )
+        gaming = (UNITS / "steam-gaming.service").read_text()
+        self.assertNotIn("network.target", gaming)
+        self.assertIn("After=systemd-user-sessions.service\n", gaming)
 
     def test_steam_and_the_desktop_exclude_each_other(self) -> None:
         gaming = unit_settings(UNITS / "steam-gaming.service")["Conflicts"][0].split()
@@ -1663,6 +1731,41 @@ class Launchers(unittest.TestCase):
         self.assertEqual(
             unit_settings(OVERLAY / "etc/xdg/startkderc").get("systemdBoot"), ["false"]
         )
+
+
+class Autostart(unittest.TestCase):
+    """What the desktop session leaves unstarted, which nothing in the image could use."""
+
+    HIDDEN = {
+        "polkit-kde-authentication-agent-1": "49-deckarium.rules",
+        "gmenudbusmenuproxy": "layout.js",
+    }
+
+    def test_the_entries_the_image_replaces_are_hidden_and_start_nothing(self) -> None:
+        for name in self.HIDDEN:
+            with self.subTest(name=name):
+                text = (OVERLAY / f"etc/xdg/autostart/{name}.desktop").read_text(encoding="utf-8")
+                entry = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+                self.assertEqual(entry["Hidden"], "true")
+                self.assertEqual(entry["Type"], "Application")
+                self.assertNotIn("Exec", entry)
+                self.assertIn("SPDX-License-Identifier: GPL-2.0-or-later", text.splitlines()[0])
+
+    def test_no_prompt_needs_the_polkit_agent_because_the_rule_grants_every_request(self) -> None:
+        rule = (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
+        self.assertIn('subject["local"] && subject.active && subject.isInGroup("wheel")', rule)
+        self.assertIn("return polkit.Result.YES;", rule.split("polkit.addRule")[1])
+
+    def test_the_panel_has_no_global_menu_for_the_proxy_to_feed(self) -> None:
+        layout = (Panel.LAYOUT).read_text()
+        self.assertNotIn("appmenu", layout.lower())
+        self.assertNotIn("globalmenu", layout.lower())
+
+    def test_the_entries_that_stay_are_not_replaced(self) -> None:
+        # The shell, the global shortcuts, the power and sound policy and the tray's proxy are the
+        # desktop; only an entry named in HIDDEN is replaced.
+        names = sorted(path.stem for path in (OVERLAY / "etc/xdg/autostart").glob("*.desktop"))
+        self.assertEqual(names, sorted(self.HIDDEN))
 
 
 class Panel(unittest.TestCase):

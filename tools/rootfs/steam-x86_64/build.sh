@@ -59,6 +59,9 @@ python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
 sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$root"
+# What the image leaves out (metadata/omitted.tsv) goes before anything reads the root, so the package
+# database, the licence inventory and the audits all see the root without it.
+sudo -n python3 -B "$here/omitted.py" --root "$root" --apply
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
@@ -177,6 +180,10 @@ sudo -n ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
+# Nothing here keeps users in a database of its own: every name is in /etc/passwd and /etc/group. The
+# user database daemon is otherwise started by the first name lookup of nsswitch's `systemd` entry, and
+# then answers every later one through helper processes, a second of an emulated guest's start-up.
+sudo -n systemctl --root="$root" mask systemd-userdbd.socket systemd-userdbd.service
 
 # First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.

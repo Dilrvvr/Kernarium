@@ -28,6 +28,15 @@ packages the image (`base.txt`) and its builder root (`builder.txt`) name;
 so the install scripts of the others find systemd and a shell. The Arch Linux
 Archive and the pinned Debian snapshot are the only package sources.
 
+[`metadata/omitted.tsv`](metadata/omitted.tsv) lists what the image leaves out
+of the packages its lists install: a package that only a dependency pulls in,
+a file of another package that needs it, and the libraries nothing left may
+need. `build.sh` removes the packages (files and database entry) and the files
+from the root first, against the versions the list pins; the audit of the tree
+and of the sealed image refuses a package or file that is still there and any
+ELF file that needs a listed library; the package inventory of a release may
+not name an omitted package. [`omitted.py`](omitted.py) is the one reader.
+
 `prepare-inputs.py` fetches the two lists first, checks them against the
 lock, resolves both package lists against them and writes `packages.tsv`
 (name, version, repository, download and installed size, SHA-256, licences and
@@ -299,6 +308,10 @@ Flathub's address and key, and each font file has the glyphs of its script
   suspend and hibernate keys and `AllowSuspend=no`), and the power key keeps
   logind's clean power-off. The client's "Switch to Desktop" runs
   `steamos-session-select` (see [The desktop](#the-desktop)).
+  Two words of the kernel command line, which the app never passes, are
+  timing hooks: `kernarium.deck=0` starts the client without `-steamos3
+  -steamdeck`, and `kernarium.oobe=1` or `=0` shows or leaves out the first-start
+  pages whatever the data disk says. The bench's `--image-extra` hands them over.
 - **Language and time zone.** The root is read-only, so the choices of the
   first-start pages live on the data disk in `/userdata/system`
   (`timezone`, `locale.conf`), a directory of the session user. The client's
@@ -311,8 +324,10 @@ Flathub's address and key, and each font file has the glyphs of its script
   writes it to Plasma's own locale file, which Plasma prefers to the
   environment. The language is Steam's choice: one set in Plasma's settings
   does not stay.
-  `kernarium-system.service` polls the two files and switches the running
-  system when either changes, and the storage stage does so on every boot,
+  A choice that changed leaves a marker in that directory, and
+  `kernarium-system.path` starts `kernarium-system.service` for as long as the
+  marker exists (nothing runs between two choices). The service switches the
+  running system, and the storage stage does so on every boot,
   through `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which
   `/etc/localtime` and `/etc/locale.conf` link. `kernarium_system.py` reads
   both files back as untrusted: a zone must be a plain zone name inside the
@@ -321,6 +336,21 @@ Flathub's address and key, and each font file has the glyphs of its script
   (every script but Chinese, Japanese and Korean, and emoji), Adobe's Source Han
   Sans for those three, and DejaVu and Adwaita; `verify-image.py` requires one
   for each script. `timedatectl` does not show or set the zone.
+- **Idle processes.** Only what a session uses runs, and a service that is
+  used now and then starts when it is used. The Gamescope session's bus
+  (`/etc/dbus-1/gaming-session.conf`) is the distribution's without the
+  accessibility bus, which nothing in that session uses; WirePlumber manages
+  the sound hardware only (the image has no Bluetooth and no camera); the
+  desktop starts neither the polkit agent (the rule grants every request) nor
+  the global menu proxy (the panel has none); and `kernarium-system.service`
+  runs only when a choice changed.
+- **Crashes.** A program that crashes leaves no dump, as on the Debian image:
+  `/etc/sysctl.d/50-coredump.conf` has the name of the file systemd-coredump
+  ships, so it replaces it, and sets the kernel's own `core` pattern instead of
+  the pipe to `systemd-coredump`.
+- **User database.** `systemd-userdbd` is masked: every user and group is in
+  `/etc/passwd` and `/etc/group`, and its socket would start it at the first
+  lookup of nsswitch's `systemd` entry.
 - **Data layout.** `metadata/disk-policy.json` sets `data_layout` to 3: the
   layout of the partition, which the app passes to the runtime and the host
   checks before growth. What the filesystem holds is versioned by two numbers
@@ -376,7 +406,9 @@ Flathub's address and key, and each font file has the glyphs of its script
   (`Steam Big Picture Mode` in English; found by its class in any language)
   becomes viewable. A session that fails, such as
   one whose Gamescope crashed, starts again after two seconds, at most three
-  times in five minutes.
+  times in five minutes. The session does not wait for the network: the image's
+  own `systemd-user-sessions.service` leaves `network.target` out of its order,
+  so NetworkManager starts beside the session, not before it.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
   access to that device. It uses the shared
