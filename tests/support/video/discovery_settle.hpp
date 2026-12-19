@@ -19,15 +19,17 @@ namespace uml::testing {
  * thread of its own that nothing joins, so a test that returns meanwhile exits with sessions half
  * opened, and the system takes long to close those of a process that is gone. A test declares this
  * in `main()` after it takes the hardware lock, so that the wait ends before the lock is given
- * back. A discovery that has not ended within the bound is a failure: the process ends at once
- * with the reason, since no session can be cancelled from outside. */
+ * back, and every end of the test is a return to `main()`: an exit() from deeper down runs no
+ * destructor of `main()`, so it skips this wait. A discovery that has not ended within the bound
+ * is a failure: the process ends at once with the reason, since no session can be cancelled from
+ * outside. */
 class DiscoverySettledAtExit {
 public:
     // `service`: a scripted service to wait for, or null for the one of the process. `failed`
     // is what runs when the bound passes, by default the end of the process.
     explicit DiscoverySettledAtExit(std::chrono::seconds bound = std::chrono::seconds(120),
-                                    platform::apple_encoder::DiscoveryService* service = nullptr,
-                                    void (*failed)() = endOfProcess)
+        platform::apple_encoder::DiscoveryService* service = nullptr,
+        void (*failed)() = endOfProcess)
         : bound_(bound), service_(service), failed_(failed) {}
     DiscoverySettledAtExit(const DiscoverySettledAtExit&) = delete;
     DiscoverySettledAtExit& operator=(const DiscoverySettledAtExit&) = delete;
@@ -36,8 +38,9 @@ public:
                                       : platform::apple_encoder::settleDiscovery(bound_);
         if (settled)
             return;
-        std::fprintf(stderr, "the encoder discovery was still running %lld s after the test ended\n",
-                     static_cast<long long>(bound_.count()));
+        std::fprintf(stderr,
+            "the encoder discovery was still running %lld s after the test ended\n",
+            static_cast<long long>(bound_.count()));
         std::fflush(stderr);
         failed_();
     }
