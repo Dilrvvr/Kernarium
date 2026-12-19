@@ -309,6 +309,73 @@ SLEEP_SETTINGS = BUILT["etc/systemd/sleep.conf.d/10-deckarium.conf"][1]
 LOGIND_SETTINGS = BUILT["etc/systemd/logind.conf.d/10-deckarium.conf"][1]
 
 
+def tree_entry(path: Path) -> tuple | None:
+    """What a tree holds at `path`: the kind, the permission bits, and the bytes or the link target."""
+    if not os.path.lexists(path):
+        return None
+    status = path.lstat()
+    if stat.S_ISLNK(status.st_mode):
+        return ("link", os.readlink(path))
+    if stat.S_ISDIR(status.st_mode):
+        return ("dir", stat.S_IMODE(status.st_mode))
+    if stat.S_ISREG(status.st_mode):
+        return ("file", stat.S_IMODE(status.st_mode), path.read_bytes())
+    return ("other", status.st_mode)
+
+
+def tree_snapshot(root: Path) -> dict[str, tuple]:
+    """Every entry under `root`, by relative path."""
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    return {
+        path.relative_to(root).as_posix(): tree_entry(path)
+        for directory, names, files in os.walk(root, onerror=refuse)
+        for path in (Path(directory, name) for name in (*names, *files))
+    }
+
+
+def restore_tree(root: Path, snapshot: dict[str, tuple]) -> None:
+    """Put the tree under `root` back to `snapshot`, entry by entry, and check that it is.
+
+    Whatever a test added, removed, replaced or changed in the tree is undone, and what is still not
+    as it was fails the test that ran last, so that no test sees what another left behind.
+    """
+    current = tree_snapshot(root)
+    for relative in sorted(current, key=len, reverse=True):
+        if relative in snapshot and snapshot[relative][0] == current[relative][0]:
+            continue
+        path = root / relative
+        if current[relative][0] == "dir":
+            path.rmdir()
+        else:
+            path.unlink()
+    for relative in sorted(snapshot, key=len):
+        wanted = snapshot[relative]
+        path = root / relative
+        if tree_entry(path) == wanted:
+            continue
+        if wanted[0] == "dir":
+            path.mkdir(exist_ok=True)
+            path.chmod(wanted[1])
+        elif wanted[0] == "link":
+            if path.is_symlink():
+                path.unlink()
+            path.symlink_to(wanted[1])
+        else:
+            path.write_bytes(wanted[2])
+            path.chmod(wanted[1])
+    after = tree_snapshot(root)
+    if after != snapshot:
+        differing = sorted(
+            relative
+            for relative in snapshot.keys() | after.keys()
+            if snapshot.get(relative) != after.get(relative)
+        )
+        raise AssertionError(f"the shared tree was not restored: {differing[:5]}")
+
+
 def build_image(root: Path) -> None:
     """A system tree that satisfies every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
@@ -490,10 +557,25 @@ def fake_modes(case: unittest.TestCase) -> dict[str, int]:
 
 
 class ImageAudit(unittest.TestCase):
+    """The audit of a system tree.
+
+    The tree is built once for the class, and each test gets it back as it was (`restore_tree`):
+    making and removing the hundreds of entries of a tree for each of the tests is most of what
+    they cost when the shards of this module run side by side.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.shared = Path(scratch.name) / "root"
+        build_image(cls.shared)
+        cls.snapshot = tree_snapshot(cls.shared)
+
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.root = self.directory / "root"
-        build_image(self.root)
+        self.root = self.shared
+        self.addCleanup(restore_tree, self.shared, self.snapshot)
         self.owners = fake_owners(self)
         self.modes = fake_modes(self)
 
@@ -1554,6 +1636,89 @@ PRIVILEGED_FILE_TESTS = add_file_tests(
     "check_privileged_file",
 )
 HEAVY_FILE_TESTS = {**OVERLAY_FILE_TESTS, **PRIVILEGED_FILE_TESTS}
+
+
+class SharedTree(unittest.TestCase):
+    """`restore_tree` gives the tests of `ImageAudit` their tree back whatever the one before did to it."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "root"
+        write(self.root / "a", "one\n")
+        write(self.root / "b", "#!/bin/sh\n")
+        (self.root / "b").chmod(0o755)
+        (self.root / "link").symlink_to("a")
+        write(self.root / "d/x", "x")
+        write(self.root / "d/sub/y", "y")
+        (self.root / "empty").mkdir()
+        self.snapshot = tree_snapshot(self.root)
+
+    def changes(self) -> dict[str, types.FunctionType]:
+        def replace_with_directory(root: Path) -> None:
+            (root / "a").unlink()
+            write(root / "a/inner", "x")
+
+        def replace_directory_with_file(root: Path) -> None:
+            shutil.rmtree(root / "d")
+            write(root / "d", "x")
+
+        def retarget(root: Path) -> None:
+            (root / "link").unlink()
+            (root / "link").symlink_to("b")
+
+        def link_to_file(root: Path) -> None:
+            (root / "link").unlink()
+            write(root / "link", "x")
+
+        def file_to_link(root: Path) -> None:
+            (root / "b").unlink()
+            (root / "b").symlink_to("a")
+
+        return {
+            "the bytes of a file": lambda root: (root / "a").write_bytes(b"two"),
+            "the mode of a file": lambda root: (root / "b").chmod(0o644),
+            "a file removed": lambda root: (root / "a").unlink(),
+            "a file added": lambda root: write(root / "new", "x"),
+            "a file replaced by a directory": replace_with_directory,
+            "a directory replaced by a file": replace_directory_with_file,
+            "a directory removed": lambda root: shutil.rmtree(root / "d"),
+            "an empty directory removed": lambda root: (root / "empty").rmdir(),
+            "a directory added with a file": lambda root: write(root / "n/m/o", "x"),
+            "the mode of a directory": lambda root: (root / "d").chmod(0o700),
+            "a link retargeted": retarget,
+            "a link replaced by a file": link_to_file,
+            "a file replaced by a link": file_to_link,
+            "a file written through a link": lambda root: (root / "link").write_text("through"),
+        }
+
+    def test_every_kind_of_change_is_seen_and_undone(self) -> None:
+        for name, change in self.changes().items():
+            with self.subTest(name):
+                change(self.root)
+                self.assertNotEqual(tree_snapshot(self.root), self.snapshot, "the change is seen")
+                restore_tree(self.root, self.snapshot)
+                self.assertEqual(tree_snapshot(self.root), self.snapshot)
+                self.assertEqual((self.root / "a").read_text(), "one\n")
+                self.assertEqual((self.root / "b").stat().st_mode & 0o777, 0o755)
+
+    def test_the_changes_of_one_test_together_are_undone(self) -> None:
+        for name in (
+            "the bytes of a file",
+            "the mode of a file",
+            "a file added",
+            "a directory added with a file",
+            "the mode of a directory",
+            "a link retargeted",
+            "an empty directory removed",
+        ):
+            self.changes()[name](self.root)
+        restore_tree(self.root, self.snapshot)
+        self.assertEqual(tree_snapshot(self.root), self.snapshot)
+
+    def test_a_tree_that_is_not_as_it_was_after_the_restore_fails(self) -> None:
+        with mock.patch.object(Path, "write_bytes", lambda path, data: len(data)):
+            (self.root / "a").write_text("changed")
+            with self.assertRaisesRegex(AssertionError, "was not restored: .*'a'"):
+                restore_tree(self.root, self.snapshot)
 
 
 class SealedAudit(unittest.TestCase):
