@@ -682,7 +682,8 @@ if(TARGET uml_gpu_service)
     set_tests_properties(gpu-venus-guest-validation PROPERTIES SKIP_RETURN_CODE 77)
     # The rows of ray tracing pipelines, which a host offers when it is asked for
     # ray tracing and has the hardware; a host without it skips.
-    foreach(_uml_venus_ray_row
+    foreach(
+        _uml_venus_ray_row
         ray-tracing-pipeline-with-an-entry-from-past-the-data
         ray-tracing-pipeline-with-an-entry-that-ends-past-the-data
     )
@@ -696,7 +697,10 @@ if(TARGET uml_gpu_service)
             APPEND
             PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
         )
-        set_tests_properties(gpu-venus-guest-validation-${_uml_venus_ray_row} PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(
+            gpu-venus-guest-validation-${_uml_venus_ray_row}
+            PROPERTIES SKIP_RETURN_CODE 77
+        )
     endforeach()
 
     # What the renderer's checks cost a recording command: tight batches of the
