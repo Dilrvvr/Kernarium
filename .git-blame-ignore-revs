@@ -26,3 +26,6 @@ b9a0529f9fb72f7816bcbc2aa835b57f45dec74f
 
 # Format the AArch32 decoder test
 0f2d2e6093a6631fd9769e3ae71f65fb2f817ab9
+
+# Format the arm64 JIT AArch32 control test
+37822123f86e4ff53c144d0c27e2c58064800d2c
