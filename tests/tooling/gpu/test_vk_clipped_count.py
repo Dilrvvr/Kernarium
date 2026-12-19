@@ -16,14 +16,15 @@ fail. It also requires the sites of those guards to call it.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
-from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 PATCH = (
