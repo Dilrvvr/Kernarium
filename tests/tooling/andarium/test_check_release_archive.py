@@ -27,7 +27,6 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
-import os
 import plistlib
 import shutil
 import struct
@@ -1583,6 +1582,13 @@ class UniversalBinaries(Libraries):
         self.passes(self.bundle(self.build("clean", CLEAN), framework=text))
 
 
+def running_as_root() -> bool:
+    """Whether this run is root's, for which a file whose mode is 0 is readable all the same."""
+    import os
+
+    return os.geteuid() == 0
+
+
 class BackgroundModes(Libraries):
     """The AltStore build has no background mode: no Info.plist of its archive declares a background key, no
     Mach-O file of it loads AVKit (the Picture in Picture window), MediaPlayer (the Now Playing card), CallKit (the
@@ -2039,7 +2045,7 @@ class BackgroundModes(Libraries):
                 self.altstore_refuses(app, "which this check does not read")
                 self.release_and_debug_pass(app)
 
-    @unittest.skipIf(os.geteuid() == 0, "a file the owner cannot read is readable to root")
+    @unittest.skipIf(running_as_root(), "a file the owner cannot read is readable to root")
     def test_a_file_that_cannot_be_read_is_refused_for_altstore_wherever_it_is(self) -> None:
         for relative in ("Frameworks/Locked.framework/Locked", "Resources/locked.bin"):
             with self.subTest(relative=relative):
@@ -2252,7 +2258,7 @@ class BackgroundModes(Libraries):
             self.table(app, relative, content)
         self.altstore_passes(app, "--sources", str(sources))
 
-    @unittest.skipIf(os.geteuid() == 0, "a file the owner cannot read is readable to root")
+    @unittest.skipIf(running_as_root(), "a file the owner cannot read is readable to root")
     def test_a_table_that_cannot_be_read_is_refused_for_altstore_only(self) -> None:
         app = self.app()
         self.table(app, "en.lproj/Locked.strings", '"Anything" = "x";\n')
