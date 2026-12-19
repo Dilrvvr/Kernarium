@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -1501,24 +1502,26 @@ void testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape()
                 maximumZoomOfPixelArray(32, 32) == 1.0f && maximumZoomOfPixelArray(64, 64) == 2.0f,
             "an array too small to zoom has no zoom, and never a ratio below 1");
     const std::pair<int, int> shapes[] = {{4, 3}, {16, 9}, {16, 10}, {3, 2}, {5, 4}, {1, 1}, {3, 4}, {9, 16}};
-    std::size_t arrays = 0;
+    // The shapes' arrays of whole even sides (several units make one array of a shape whose width is a multiple of 16).
+    std::set<std::pair<std::uint32_t, std::uint32_t>> arrays;
     for (const auto& [wide, high] : shapes)
         for (int unit = 120; unit <= 2016; unit += 8) {
             const std::uint32_t width = std::uint32_t(unit / wide * wide) & ~1u, height = std::uint32_t(unit / wide * high) & ~1u;
             if (width < 256 || height < 256 || width > 8064 || height > 8064) continue;
+            if (!arrays.emplace(width, height).second) continue;
             const float maximum = maximumZoomOfPixelArray(width, height);
             // The shorter side over 32 never falls below the ratio 1: the sweep of 15 steps is only for a camera that zooms.
             const auto errors = zoom::digital_zoom_sweep({0, 0, std::int32_t(width), std::int32_t(height)}, maximum);
             require(errors.total() == 0, "the sweep of a " + std::to_string(width) + "x" + std::to_string(height) +
                                              " array at its maximum " + std::to_string(maximum) + ": " + errors.steps);
-            ++arrays;
         }
-    require(arrays > 300, "many arrays were swept");
-    // On the real arrays no maximum from 8 up to the bound fails (the bound is not a lucky one), and the sweep fails at some
-    // maximum between the bound and the shorter side over 24 (the arithmetic is not met by a lower bound than 32).
+    require(arrays.size() == 1464, "many arrays were swept");
+    // On the real arrays no maximum from 2 up to the bound fails (the bound is not a lucky one; a range under about 1.05 has
+    // steps of under two pixels, which the strict shrinking of the sweep fails), and the sweep fails at some maximum between
+    // the bound and the shorter side over 24 (the arithmetic is not met by a lower bound than 32).
     for (const auto& [width, height] : {std::pair<std::int32_t, std::int32_t> {2016, 1512}, {3088, 2316}, {4032, 3024}}) {
         const float bound = maximumZoomOfPixelArray(std::uint32_t(width), std::uint32_t(height));
-        for (float maximum = 8.0f; maximum <= bound; maximum += 0.25f)
+        for (float maximum = 2.0f; maximum <= bound; maximum += 0.25f)
             require(zoom::digital_zoom_sweep({0, 0, width, height}, maximum).total() == 0,
                     "the sweep of a " + std::to_string(width) + "x" + std::to_string(height) + " array at " + std::to_string(maximum));
         bool failed = false;
@@ -1765,8 +1768,8 @@ void testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours()
     require(swept > 0, "cameras that zoom were swept");
 }
 
-// The range of sensitivities the guest is told is the camera's anchor's (b01f59d6 of the history: a value only another
-// format takes is refused by the device), and every sensitivity a frame or a photo states is held within it: a photo's
+// The range of sensitivities the guest is told is the camera's anchor's (a value only another format takes is refused by
+// the device), and every sensitivity a frame or a photo states is held within it: a photo's
 // ISO speed rating (it counts the gain a fusion adds) and a device between formats read what the anchor does not take, and
 // an application checks every result against the one range.
 void testASensitivityIsStatedWithinTheRangeTheGuestWasTold()

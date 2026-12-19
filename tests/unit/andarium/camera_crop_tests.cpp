@@ -264,9 +264,9 @@ void check_the_service_asks_for_no_more_than_the_camera_zooms()
 void check_the_digital_zoom_sweep_through_the_hal()
 {
     using namespace andarium::camera::zoom_model;
-    // What the device runs showed. The front camera's arrays of release 39 (4032 x 3024 on a phone, 3088 x 2316 on a tablet) at the
-    // zoom its format delivers passed the test; the 3 MP array that the release after it states for the same camera, at the same
-    // zoom, made two errors of each sweep (12 over the six sweeps of each of the two tests).
+    // What the device runs showed. The front camera's arrays of 4032 x 3024 (a phone) and 3088 x 2316 (a tablet) at the zoom its
+    // format delivers passed the test; an array of 3 MP (2016 x 1512) at the same zoom made two errors of each sweep (12 over
+    // the six sweeps of each of the two tests).
     require(digital_zoom_sweep({0, 0, 4032, 3024}, 94.5f).total() == 0, "4032 x 3024 at 94.5x: no error");
     require(digital_zoom_sweep({0, 0, 3088, 2316}, 94.5f).total() == 0, "3088 x 2316 at 94.5x: no error");
     require(digital_zoom_sweep({0, 0, 3088, 2316}, 100.5f).total() == 0, "3088 x 2316 at 100.5x: no error");
