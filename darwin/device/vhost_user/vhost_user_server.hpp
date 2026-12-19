@@ -16,6 +16,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -157,6 +158,19 @@ private:
         std::uint32_t resource {};
     };
 
+    /* A request the device parked with the gate open (VhostUserDevice::
+     * parkVerdict): its chain is pending, as a deferred request's is, and it
+     * runs, in the order it came among the requests of each of its keys, when
+     * the device lets it. */
+    struct KeyedRequest {
+        std::uint64_t requestId {};
+        std::uint32_t queueIndex {};
+        std::vector<std::uint8_t> request;
+        std::vector<std::uint64_t> keys;
+        /* What it counts against the parked bytes. */
+        std::size_t cost {};
+    };
+
     /* The device's wait figures (VhostUserDevice::waitFigures) follow queue
      * 0: its ring indices are published for the runtime's watch when the
      * queue is first run, and withdrawn before the ring memory or its
@@ -222,6 +236,18 @@ private:
     [[nodiscard]] bool runParkedFront(
         std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues);
     void forgetParkedFront() noexcept;
+    /* Runs the requests the device parked with the gate open that it now lets
+     * run, each in an entry of the gate and in the order they came; those
+     * that cannot wait, with the requests of their keys behind them. A gate
+     * that discards completes them as discarded. */
+    void runKeyedRequests();
+    /* Whether a request taken from queue `index` may park: the bytes and ring
+     * space the parked requests may use are not spent. */
+    [[nodiscard]] bool mayKeep(std::uint32_t index, std::size_t cost) const noexcept;
+    /* Takes the requests of `index`, or of every queue with no `index`, off
+     * the list without answering them. */
+    void forgetKeyed(std::optional<std::uint32_t> index = std::nullopt) noexcept;
+    void forgetKeyedEntry(std::deque<KeyedRequest>::iterator entry) noexcept;
     /* Takes a request off the account of what the parked ones may change. */
     void forgetParkedEffect(const ParkedRequest& request) noexcept;
     /* Tells the gate whose request the device left waiting, or that a
@@ -346,6 +372,12 @@ private:
     /* The closings of the gate the device has been told of. */
     std::uint64_t holdsNoticed_ {};
     std::size_t parkedBytes_ {};
+    /* The requests parked with the gate open, in arrival order, how many wait
+     * for each key and from each ring, and their bytes. */
+    std::deque<KeyedRequest> keyed_;
+    uml::virtio::VhostUserDevice::ParkedKeys keyedKeys_;
+    std::array<std::size_t, protocol::vhostVringIndexMask + 1U> keyedCounts_ {};
+    std::size_t keyedBytes_ {};
     std::size_t parkedBlocking_ {};
     /* The requests parked from each ring, which its size bounds. */
     std::array<std::size_t, protocol::vhostVringIndexMask + 1U> parkedCounts_ {};

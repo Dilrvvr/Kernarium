@@ -54,6 +54,17 @@ bool DeferredFences::full() const noexcept
         protocol::maximumVirtqueueSize;
 }
 
+std::size_t DeferredFences::busyCount(std::uint32_t contextId) const noexcept
+{
+    return static_cast<std::size_t>(std::count_if(
+        pending_.begin(),
+        pending_.end(),
+        [contextId](const Pending& pending) {
+            return !pending.answered && !pending.fence.venus &&
+                pending.fence.contextId == contextId;
+        }));
+}
+
 bool DeferredFences::holdsFenceOn(const DeferredFence& timeline) const noexcept
 {
     if (!timeline.ownTimeline)

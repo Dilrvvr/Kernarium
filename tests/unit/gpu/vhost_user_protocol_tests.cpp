@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <mutex>
+#include <set>
 #include <optional>
 #include <poll.h>
 #include <thread>
@@ -2365,6 +2367,395 @@ void aRingParksNoMoreBytesThanItsBound()
     });
 }
 
+/* A device that keeps requests in orders by key (VhostUserDevice::parkVerdict):
+ * the request carrying byte b is tag b - 1, and joins the keys the test gave
+ * its tag, or `keysOfAll` for every request, when one of them has a request
+ * waiting already or is busy. A key stays busy until the test frees it. */
+class KeyedRequestDevice final : public FixtureDevice {
+public:
+    KeyedRequestDevice() : FixtureDevice("keyed request fixture", 1, true) {}
+
+    void keysOf(std::uint8_t tag, std::vector<std::uint64_t> keys)
+    {
+        std::lock_guard lock(mutex_);
+        keys_[tag] = std::move(keys);
+    }
+    void keysOfAll(std::vector<std::uint64_t> keys)
+    {
+        std::lock_guard lock(mutex_);
+        allKeys_ = std::move(keys);
+    }
+    /* A key that becomes free wakes the server, as the GPU's fence poll does
+     * when a context's fences retire. */
+    void busy(std::uint64_t key, bool on)
+    {
+        {
+            std::lock_guard lock(mutex_);
+            if (on)
+                busy_.insert(key);
+            else
+                busy_.erase(key);
+        }
+        if (!on)
+            signalReadiness();
+    }
+    [[nodiscard]] ParkVerdict parkVerdict(
+        std::uint32_t,
+        std::span<const std::uint8_t> request,
+        const ParkedKeys& parked) override
+    {
+        std::lock_guard lock(mutex_);
+        ++offers_;
+        std::vector<std::uint64_t> keys = allKeys_;
+        if (keys.empty() && !request.empty()) {
+            const auto found = keys_.find(static_cast<std::uint8_t>(request.front() - 1U));
+            if (found != keys_.end())
+                keys = found->second;
+        }
+        const bool waits = std::any_of(keys.begin(), keys.end(), [&](std::uint64_t key) {
+            return parked.contains(key) || busy_.contains(key);
+        });
+        if (!waits)
+            return {};
+        return {.kind = ParkVerdict::Kind::park, .keys = std::move(keys)};
+    }
+    [[nodiscard]] bool parkedMayRun(std::uint64_t key) override
+    {
+        std::lock_guard lock(mutex_);
+        return !busy_.contains(key);
+    }
+    [[nodiscard]] bool keepsRequestsOnDisabledRing() const noexcept override
+    {
+        return true;
+    }
+    [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
+    {
+        return true;
+    }
+    [[nodiscard]] bool keepsDeferredRequestsWhileDisabled() const noexcept override
+    {
+        return true;
+    }
+    [[nodiscard]] HeldAnswer answerWhileHeld(
+        std::uint32_t,
+        std::span<const std::uint8_t>,
+        std::size_t,
+        const HeldAhead&) override
+    {
+        std::lock_guard lock(mutex_);
+        ++heldOffers_;
+        return {};
+    }
+    [[nodiscard]] std::vector<std::uint8_t> discardedResponse(
+        std::uint32_t,
+        std::span<const std::uint8_t> request) const override
+    {
+        return {static_cast<std::uint8_t>(0xd0U + request.front())};
+    }
+    [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(
+        std::uint32_t,
+        std::uint64_t,
+        std::span<const std::uint8_t> request,
+        std::size_t responseCapacity) override
+    {
+        std::lock_guard lock(mutex_);
+        calls_.push_back(static_cast<std::uint8_t>(request.front() - 1U));
+        if (responseCapacity == 0)
+            return {.action = uml::virtio::VhostUserQueueAction::complete};
+        return {
+            .action = uml::virtio::VhostUserQueueAction::complete,
+            .response = {static_cast<std::uint8_t>(0xa0U + request.front())},
+        };
+    }
+    /* The tags of the requests the device ran, in order. */
+    [[nodiscard]] std::vector<std::uint8_t> calls() const
+    {
+        std::lock_guard lock(mutex_);
+        return calls_;
+    }
+    [[nodiscard]] std::size_t offers() const
+    {
+        std::lock_guard lock(mutex_);
+        return offers_;
+    }
+    [[nodiscard]] std::size_t heldOffers() const
+    {
+        std::lock_guard lock(mutex_);
+        return heldOffers_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::map<std::uint8_t, std::vector<std::uint64_t>> keys_;
+    std::vector<std::uint64_t> allKeys_;
+    std::set<std::uint64_t> busy_;
+    std::vector<std::uint8_t> calls_;
+    std::size_t offers_ {};
+    std::size_t heldOffers_ {};
+};
+
+/* A request of a busy key is taken out of its ring and kept, and the
+ * requests of the other keys, and those with none, run past it. When the key
+ * is free, what waited for it runs in the order it came, each once, and is
+ * answered then.
+ * Mutant: the server reads nothing behind a request the device parked. */
+void aBusyKeyKeepsItsRequestsInOrderAndNotTheOthers()
+{
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    for (const std::uint8_t tag : {0, 1, 3})
+        device->keysOf(tag, {1});
+    device->keysOf(2, {2});
+    device->busy(1, true);
+    VhostUserServer server {std::move(device)};
+    OrderedRequestRing requests {4};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->calls().size() == 1; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {150});
+        require(recorder->calls() == std::vector<std::uint8_t>({2}),
+                "a request of a free key waited, or one of the busy key ran");
+        require(requests.ring().usedIndex() == 1);
+        require(requests.ring().usedElement(0).id == 4);
+
+        recorder->busy(1, false);
+        awaitCondition([&] { return requests.ring().usedIndex() == 4; });
+        require(recorder->calls() == std::vector<std::uint8_t>({2, 0, 1, 3}),
+                "what waited did not run in the order it came");
+        const std::array<std::uint16_t, 4> heads {4, 0, 2, 6};
+        for (std::size_t entry = 0; entry < heads.size(); ++entry) {
+            require(requests.ring().usedElement(entry).id == heads[entry] &&
+                requests.ring().usedElement(entry).length == 1);
+        }
+        require(requests.ring().memory()[OrderedRequestRing::responseOffset + 0] == 0xa1U &&
+                requests.ring().memory()[OrderedRequestRing::responseOffset + 3] == 0xa4U);
+    });
+}
+
+/* A request that names two keys waits behind the requests of both, and the
+ * later requests of either wait behind it, though the key of such a request
+ * is free.
+ * Mutant: a request of a free key passes one that waits for another. */
+void aRequestOfTwoKeysWaitsForBothAndHoldsBackTheLater()
+{
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    device->keysOf(0, {1});
+    device->keysOf(1, {1, 2});
+    device->keysOf(2, {2});
+    device->keysOf(3, {3});
+    device->busy(1, true);
+    VhostUserServer server {std::move(device)};
+    OrderedRequestRing requests {4};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->calls().size() == 1; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {150});
+        require(recorder->calls() == std::vector<std::uint8_t>({3}),
+                "a request ran ahead of one of its keys' older requests");
+        recorder->busy(1, false);
+        awaitCondition([&] { return requests.ring().usedIndex() == 4; });
+        require(recorder->calls() == std::vector<std::uint8_t>({3, 0, 1, 2}));
+    });
+}
+
+/* What a connection keeps for a device that parks with the gate open is bounded
+ * in bytes, as the held gate's list is: six requests of 640 KiB fit 4 MiB, so
+ * that the seventh and the eighth stay in their ring, are offered again, and
+ * all eight are answered once, in order, when the key is free.
+ * Mutant: the bytes parked with the gate open are not bounded. */
+void theBytesKeptForAKeyAreBounded()
+{
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    device->keysOfAll({1});
+    device->busy(1, true);
+    VhostUserServer server {std::move(device)};
+    SplitRing ring;
+    const ScratchBacking large {memoryBackingName, 1U << 20U};
+    void* const mapped = ::mmap(
+        nullptr, 1U << 20U, PROT_READ | PROT_WRITE, MAP_SHARED, large.descriptor(), 0);
+    require(mapped != MAP_FAILED, "mmap");
+    std::memset(mapped, 0x5c, 1U << 20U);
+    require(::munmap(mapped, 1U << 20U) == 0);
+    constexpr std::uint64_t largeGuestBase = 0x10'0000;
+    std::array<protocol::VirtqueueDescriptor, 8> descriptors {};
+    for (auto& descriptor : descriptors) {
+        descriptor = {
+            .address = largeGuestBase,
+            .length = 640U * 1024U,
+            .flags = 0,
+            .next = 0,
+        };
+    }
+    const std::array<std::uint16_t, 8> heads {0, 1, 2, 3, 4, 5, 6, 7};
+    ring.writeDescriptors(descriptors);
+    ring.writeHeads(heads);
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        const std::array regions {
+            protocol::MemoryRegion {
+                .guestAddress = SplitRing::guestBase,
+                .size = SplitRing::size,
+                .userAddress = SplitRing::userBase,
+                .mmapOffset = 0,
+            },
+            protocol::MemoryRegion {
+                .guestAddress = largeGuestBase,
+                .size = 1U << 20U,
+                .userAddress = 0x2000'0000,
+                .mmapOffset = 0,
+            },
+        };
+        const std::array memoryDescriptors {ring.descriptor(), large.descriptor()};
+        sendRequestAndReadAcknowledgement(
+            socket,
+            protocol::VhostRequest::setMemTable,
+            memoryTablePayload(regions),
+            memoryDescriptors);
+        const auto channels = startQueue(socket, ring);
+        ring.setAvailableIndex(8);
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->offers() >= 7; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(recorder->offers() == 7,
+                "the requests kept for a key were not bounded at six, or were");
+        require(ring.usedIndex() == 0 && recorder->calls().empty());
+
+        recorder->busy(1, false);
+        awaitCondition([&] { return ring.usedIndex() == 8; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(ring.usedIndex() == 8 && recorder->calls().size() == 8,
+                "a request was answered twice or not at all");
+        for (std::size_t entry = 0; entry < 8; ++entry) {
+            require(ring.usedElement(entry).id == entry &&
+                ring.usedElement(entry).length == 0);
+        }
+    });
+}
+
+/* A gate that closes while requests wait for a key leaves the requests behind
+ * them in their ring: none is offered to the device as held, which would answer
+ * or keep it ahead of what waits. When the gate opens, and the key is free,
+ * the request that waited runs first.
+ * Mutant: a closed gate answers or parks the requests that arrive after the
+ * ones that wait for a key. */
+void aClosedGateKeepsLaterRequestsBehindThoseThatWaitForAKey()
+{
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    device->keysOf(0, {1});
+    device->keysOf(1, {1});
+    device->busy(1, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {1};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->offers() == 1; });
+        require(gate->hold(std::chrono::milliseconds {100}));
+        requests.append(1);
+        writeKick(channels.kick);
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(recorder->heldOffers() == 0,
+                "a request that came behind one that waits was offered to the held gate");
+        require(requests.ring().usedIndex() == 0 && recorder->calls().empty());
+
+        gate->release();
+        std::this_thread::sleep_for(std::chrono::milliseconds {150});
+        require(requests.ring().usedIndex() == 0 && recorder->calls().empty(),
+                "a request ran ahead of the one that waits for its key");
+        recorder->busy(1, false);
+        awaitCondition([&] { return requests.ring().usedIndex() == 2; });
+        require(recorder->calls() == std::vector<std::uint8_t>({0, 1}));
+    });
+}
+
+/* A guest that ends behind a gate that discards cannot stop until its requests
+ * are answered: what waits for a key completes with the device's answer for a
+ * request that did not run, once, and never runs.
+ * Mutant: a discarding gate leaves the requests that wait for a key. */
+void aDiscardingGateCompletesWhatWaitsForAKey()
+{
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    device->keysOf(0, {1});
+    device->busy(1, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {1};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->offers() == 1; });
+        require(gate->hold(std::chrono::milliseconds {100}));
+        require(gate->discard());
+        awaitCall(channels.call.readEnd.get());
+        requests.requireDiscarded(1);
+        recorder->busy(1, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds {150});
+        require(recorder->calls().empty() && requests.ring().usedIndex() == 1,
+                "a request that waited was run, or answered twice, after the discard");
+    });
+}
+
+/* The owner's reset drops what waits for a key: once the queue is started
+ * again with the key free, none of it runs, and only the request that came
+ * after the reset is answered.
+ * Mutant: the requests that wait are offered to the device after a reset. */
+void aResetDropsWhatWaitsForAKey()
+{
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    device->keysOf(0, {1});
+    device->busy(1, true);
+    VhostUserServer server {std::move(device)};
+    OrderedRequestRing requests {1};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->offers() == 1; });
+
+        sendRequestAndReadAcknowledgement(socket, protocol::VhostRequest::resetOwner, {});
+        const protocol::VringState enable {.index = 0, .value = 1};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringEnable, bytesOf(enable));
+        constexpr std::uint64_t queue = 0;
+        const std::array kickDescriptors {channels.kick.readEnd.get()};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringKick, bytesOf(queue), kickDescriptors);
+        recorder->busy(1, false);
+        requests.append(1);
+        writeKick(channels.kick);
+        awaitCondition([&] { return requests.ring().usedIndex() == 1; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {150});
+        require(recorder->calls() == std::vector<std::uint8_t>({1}) &&
+                    requests.ring().usedIndex() == 1,
+                "a request that waited for a key before the reset ran after it");
+    });
+}
+
 /* The gate closes while the first request of a pass is inside the device, and
  * the second request of the same pass is offered to it while held: the device
  * has been told of the closing by then, so that what it owes the guest is
@@ -3765,6 +4156,12 @@ void runVhostUserProtocolTests()
     aClosingDuringAResetWaitsForTheNotice();
     aRingParksNoMoreThanItsSize();
     aRingParksNoMoreBytesThanItsBound();
+    aBusyKeyKeepsItsRequestsInOrderAndNotTheOthers();
+    aRequestOfTwoKeysWaitsForBothAndHoldsBackTheLater();
+    theBytesKeptForAKeyAreBounded();
+    aClosedGateKeepsLaterRequestsBehindThoseThatWaitForAKey();
+    aDiscardingGateCompletesWhatWaitsForAKey();
+    aResetDropsWhatWaitsForAKey();
     aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered();
     aNewMemoryTableEndsTheParkedList();
     aSecondConnectionHasNoParkedListBehindIt();

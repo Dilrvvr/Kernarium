@@ -166,6 +166,12 @@ public:
      * guest before the held one. */
     [[nodiscard]] bool holdsFenceOn(const DeferredFence& timeline) const noexcept;
 
+    /* How many fences of the Virgl context are held and wait for the
+     * renderer: the commands it has handed to its driver thread that are not
+     * done. A Venus context's retire per ring on threads of their own, and
+     * an answered command waits for no renderer. */
+    [[nodiscard]] std::size_t busyCount(std::uint32_t contextId) const noexcept;
+
     /* Makes room for one more defer(), so that it allocates nothing. The
      * transport holds a command only after the device has run it, and a
      * failure then would leave the command committed with nothing held to

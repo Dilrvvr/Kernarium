@@ -304,6 +304,15 @@ public:
     {
         return venusContexts_.contains(contextId);
     }
+    /* The resource a request names that a context's own commands may use or
+     * that the guest may free, or 0: what a command of the device's own
+     * context (ID 0) must stay behind the commands of the contexts that hold
+     * it. */
+    [[nodiscard]] std::uint32_t namedResource(
+        std::span<const std::uint8_t> request) const;
+    /* The contexts that hold the resource, as the ledger has it. */
+    [[nodiscard]] std::vector<std::uint32_t> contextsHolding(
+        std::uint32_t resourceId) const;
     /* Idle guest contexts release what the host GL driver keeps for them
      * (VirglRenderer::trimIdleContexts): how long until the next could be
      * idle, and the call to make when that time has passed. */

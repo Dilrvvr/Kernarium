@@ -2052,6 +2052,49 @@ void VirtioGpuDevice::describeParked(
     }
 }
 
+std::uint32_t VirtioGpuDevice::namedResource(
+    std::span<const std::uint8_t> request) const
+{
+    const auto* header = readStructure<protocol::GpuControlHeader>(request);
+    if (header == nullptr)
+        return 0;
+    HeldAnswer named;
+    describeParked(request, *header, named);
+    switch (static_cast<protocol::GpuCommand>(header->type)) {
+    case protocol::GpuCommand::resourceFlush:
+        if (const auto* flush = readStructure<protocol::GpuResourceFlush>(request))
+            return flush->resourceId;
+        break;
+    case protocol::GpuCommand::setScanout:
+        if (const auto* scanout = readStructure<protocol::GpuSetScanout>(request))
+            return scanout->resourceId;
+        break;
+    case protocol::GpuCommand::setScanoutBlob:
+        if (const auto* scanout = readStructure<protocol::GpuSetScanoutBlob>(request))
+            return scanout->resourceId;
+        break;
+    case protocol::GpuCommand::resourceMapBlob:
+        if (const auto* mapping = readStructure<protocol::GpuResourceMapBlob>(request))
+            return mapping->resourceId;
+        break;
+    case protocol::GpuCommand::resourceUnmapBlob:
+        if (const auto* mapping = readStructure<protocol::GpuResourceUnmapBlob>(request))
+            return mapping->resourceId;
+        break;
+    default:
+        break;
+    }
+    return named.resource;
+}
+
+std::vector<std::uint32_t> VirtioGpuDevice::contextsHolding(
+    std::uint32_t resourceId) const
+{
+    std::vector<std::uint32_t> holders;
+    UML_GPU_LEDGER.holdersOf(resourceId, holders);
+    return holders;
+}
+
 std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
     std::span<const std::uint8_t> request,
     const protocol::GpuControlHeader& header,

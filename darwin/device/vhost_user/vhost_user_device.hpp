@@ -219,6 +219,44 @@ public:
     {
         return true;
     }
+    /* The orders a device keeps requests in while their owner is busy. A
+     * request that joins an order (a key) waits behind every earlier request
+     * of that key, so that what one owner does stays in the order it sent
+     * and does not hold the thread, or the requests of the other owners,
+     * while it is busy. `parked` has how many requests wait for each key. */
+    using ParkedKeys = std::unordered_map<std::uint64_t, std::uint32_t>;
+    struct ParkVerdict final {
+        enum class Kind : std::uint8_t {
+            /* Offer it to processQueue() now. */
+            run,
+            /* Take it out of its ring and keep it in each of `keys`. */
+            park,
+            /* Leave it at its ring head: nothing behind it is read. */
+            retry,
+        };
+        Kind kind {Kind::run};
+        std::vector<std::uint64_t> keys;
+    };
+    /* What to do with a request taken from an enabled ring while the gate is
+     * open, before it is offered to processQueue(). Called on the server's
+     * thread, after the device has looked at what is due. A request that
+     * parks runs again, with no second verdict, once parkedMayRun() holds for
+     * each of its keys and no earlier request of any of them waits. The
+     * server bounds what it keeps with the bytes the held gate's parking is
+     * bounded by, and a request that would pass them is left in its ring, as
+     * for `retry`. */
+    [[nodiscard]] virtual ParkVerdict parkVerdict(
+        std::uint32_t /* queueIndex */,
+        std::span<const std::uint8_t> /* request */,
+        const ParkedKeys& /* parked */)
+    {
+        return {};
+    }
+    /* Whether a parked request of this key may run now. */
+    [[nodiscard]] virtual bool parkedMayRun(std::uint64_t /* key */)
+    {
+        return true;
+    }
     /* Whether the server parks what the device does not answer while the gate
      * is held, so that later requests can be answered. The requests wait in
      * the server, not in the ring, in the order they came, and run when the

@@ -5,6 +5,7 @@
 #include "gpu_vhost_user_server.hpp"
 #include "virtio_gpu_device_testing.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -18,6 +19,7 @@ namespace uml::gpu::testing {
 [[nodiscard]] std::unique_ptr<VhostUserServer> makeGpuVhostUserServerOnDependencies(
     std::shared_ptr<Display> display,
     VirtioGpuDeviceDependencies& dependencies,
-    std::uint32_t dotsPerInch = 0);
+    std::uint32_t dotsPerInch = 0,
+    std::size_t parkAfterFences = 0);
 
 } // namespace uml::gpu::testing

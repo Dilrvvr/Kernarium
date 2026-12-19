@@ -1700,6 +1700,18 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # A Virgl context with several commands in flight on the host waits for its
+    # fences before the server hands it another command, and the requests of
+    # the other contexts run past what waits.
+    uml_add_gpu_unit_test(
+        gpu-device-park-busy-context
+        uml_gpu_device_park_busy_context_tests
+        gpu_park_busy_context_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
     # When the transport asks the device which features it offers: for
     # GET_FEATURES and SET_FEATURES, and for no other message, whose reads of
     # the host's graphics memory the answer would repeat.
