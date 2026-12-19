@@ -27,6 +27,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <type_traits>
 #include <utility>
@@ -100,6 +101,21 @@ std::atomic<std::int64_t> testingStartupReportMilliseconds{0};
     return enabled;
 }
 
+/* SPIKE: the wall-clock time (the clock the driver's variant log uses) and
+ * this thread's id, so a long call can be matched with the compiles that ran
+ * on its thread. */
+[[nodiscard]] std::string spikeStamp() {
+    timeval now{};
+    gettimeofday(&now, nullptr);
+    std::uint64_t thread = 0;
+    pthread_threadid_np(nullptr, &thread);
+    char text[96];
+    std::snprintf(text, sizeof text, "end t=%ld.%06d tid=%llu",
+        static_cast<long>(now.tv_sec), static_cast<int>(now.tv_usec),
+        static_cast<unsigned long long>(thread));
+    return text;
+}
+
 /* SPIKE: counts the requests kept and the ones left in their ring, and says
  * so every five seconds. */
 void spikeCount(bool retried, std::size_t keyed) noexcept {
@@ -114,8 +130,8 @@ void spikeCount(bool retried, std::size_t keyed) noexcept {
     const auto now = std::chrono::steady_clock::now();
     if (now - lastReport >= std::chrono::seconds{5}) {
         lastReport = now;
-        std::fprintf(stderr, "PARKSPIKE counts kept %u in-ring-retries %u peak-kept %zu\n",
-            kept, left, peak);
+        std::fprintf(stderr, "PARKSPIKE counts kept %u in-ring-retries %u peak-kept %zu %s\n",
+            kept, left, peak, spikeStamp().c_str());
     }
 }
 
@@ -1904,11 +1920,11 @@ void VhostUserServer::runKeyedRequests() {
                     std::chrono::steady_clock::now() - spikeStart).count();
                 if (seconds >= 0.1) {
                     std::fprintf(stderr,
-                        "PARKSPIKE call %.3f s queue %u type %u unread n/a keyed %zu (replayed)\n",
+                        "PARKSPIKE call %.3f s queue %u type %u unread n/a keyed %zu (replayed) %s\n",
                         seconds, queueIndex,
                         entry.request.size() >= 4
                             ? loadUnaligned<std::uint32_t>(entry.request.data()) : 0U,
-                        keyed_.size());
+                        keyed_.size(), spikeStamp().c_str());
                 }
             }
             switch (result.action) {
@@ -2384,12 +2400,12 @@ void VhostUserServer::processQueue(std::uint32_t index) {
                 const auto now = loadSharedRingValue(
                     available + sizeof(std::uint16_t), std::memory_order_acquire);
                 std::fprintf(stderr,
-                    "PARKSPIKE call %.3f s queue %u type %u unread %u keyed %zu\n",
+                    "PARKSPIKE call %.3f s queue %u type %u unread %u keyed %zu %s\n",
                     seconds, index,
                     request.size() >= 4 ? loadUnaligned<std::uint32_t>(request.data()) : 0U,
                     static_cast<unsigned>(static_cast<std::uint16_t>(
                         now - static_cast<std::uint16_t>(queue.lastAvailable + 1U))),
-                    keyed_.size());
+                    keyed_.size(), spikeStamp().c_str());
             }
         }
         switch (result.action) {
