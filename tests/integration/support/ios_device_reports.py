@@ -89,7 +89,7 @@ REPORT_CAP = 25
 FREE_SLOTS = 5
 # The exit status of every tool that refuses to run, or reports, because a kind
 # is short of free slots and nothing was moved. It is not 1 (a failure), 2
-# (argparse), 3-9 (ipad-automation.py's own), or a signal's.
+# (argparse), 3-9 and 11 (ipad-automation.py's own), or a signal's.
 EXIT_REPORTS_SHORT = 10
 JETSAM = "JetsamEvent"
 CRASH_LOG_DOMAIN = "systemCrashLogs"
@@ -416,6 +416,11 @@ def prepare_destination(path: pathlib.Path) -> ReportDirectory:
     return directory
 
 
+class ToolFailed(DeviceError):
+    """A tool did not run to its end (it timed out, or could not be started), as
+    against one that ran and said no."""
+
+
 def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with its output captured and never repeated."""
     try:
@@ -426,9 +431,9 @@ def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.Comp
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise DeviceError(f"{what} timed out after {timeout} seconds") from None
+        raise ToolFailed(f"{what} timed out after {timeout} seconds") from None
     except OSError:
-        raise DeviceError(f"{what} could not be started") from None
+        raise ToolFailed(f"{what} could not be started") from None
 
 
 def folded(path: str) -> str:
@@ -492,18 +497,15 @@ class DeviceStore:
             raise not_understood("not text") from None
         return parse_listing(text)
 
-    def resolve_udid(self) -> str:
-        """The device's hardware UDID, which the mover is given exactly. A
-        device that is not on this Mac's USB cable is refused here, before
-        anything is copied: the mover is a libimobiledevice client and reaches
-        no other, so it would only time out after the copy."""
-        completed = self._run(
+    def details(self, device: str) -> subprocess.CompletedProcess[bytes]:
+        """What ``devicectl`` says of ``device``: its UDID and its transport."""
+        return self._run(
             ios_device.device_command(
                 "device",
                 "info",
                 "details",
                 "--device",
-                self.device,
+                device,
                 "--json-output",
                 "-",
                 "--quiet",
@@ -513,6 +515,13 @@ class DeviceStore:
             RESOLVE_TIMEOUT + 30,
             "resolving the device",
         )
+
+    def resolve_udid(self) -> str:
+        """The device's hardware UDID, which the mover is given exactly. A
+        device that is not on this Mac's USB cable is refused here, before
+        anything is copied: the mover is a libimobiledevice client and reaches
+        no other, so it would only time out after the copy."""
+        completed = self.details(self.device)
         found = None
         if completed.returncode == 0:
             try:
@@ -537,6 +546,27 @@ class DeviceStore:
             self.device, MOVE_TOOL, transport=lambda _: ios_device.transport_of(completed.stdout)
         )
         return found
+
+    def require_cable(self, udid: str) -> None:
+        """The mover's own device is still on this Mac's USB cable. The copy
+        takes time, in which the cable may have gone, so the transport is read
+        again for the UDID the mover is given, through the same lease-aware
+        ``_run``."""
+        try:
+            completed = self.details(udid)
+        except ToolFailed:
+            # A read that did not end says nothing of the cable: the mover is
+            # refused for it as for any transport that is not read.
+            completed = None
+        ios_device.require_usb_cable(
+            udid,
+            MOVE_TOOL,
+            transport=lambda _: (
+                ios_device.transport_of(completed.stdout)
+                if completed is not None and completed.returncode == 0
+                else None
+            ),
+        )
 
     def copy_verified(self, files: Sequence[ListedFile], directory: ReportDirectory) -> None:
         """Copy every listed file into ``directory.copy`` and check each copy
@@ -656,6 +686,11 @@ class ReportSlots:
     unparsed: int = 0
     # Two files that would share a path on this Mac, which no move can copy.
     collides: bool = False
+
+    @property
+    def moved(self) -> bool:
+        """Whether the store was moved, which is where the destination is set."""
+        return self.destination is not None
 
     @property
     def short_after(self) -> list[str]:
@@ -783,6 +818,8 @@ def ensure_report_slots(
         store.require_mover()
         with prepare_destination(destination) as directory:
             store.copy_verified(files, directory)
+            # The copy took time: the cable may be gone since the UDID was read.
+            store.require_cable(udid)
             # The tools still take path strings, so a swap can misplace
             # their output; the copy was checked through the handle, which
             # then fails, and this compares the strings with the handles once
