@@ -63,6 +63,18 @@ on its timeline is still pending is held the same way, so an answer never
 passes an older one; an answer held this way never asks the renderer. A Venus
 fence keeps the queue gate either way.
 
+## Busy Virgl contexts
+
+With `InProcessGpuOptions::parkBusyContexts` (an Android guest, whose work is
+ordered by explicit fences), a Virgl context that holds three unfinished fences
+has its later control requests kept in the server, in order, until its fences
+retire, and a request of the device's own context that names a resource it
+holds waits behind them; every other context, the fence poll and the scanout
+poll are served meanwhile, so one app's shader compile stops no other window.
+Venus contexts, the cursor queue and a request that carries a device-timeline
+fence are never kept, and a guest that relies on the host serving contexts in
+the order it queued them leaves the option off.
+
 ## Scanout of a busy texture
 
 A flush of a Virgl scanout asks the renderer for the resource's Metal texture.
@@ -294,7 +306,8 @@ call. The runtime offers it to an application as
 
 ## Build and test
 
-`ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
+`ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above,
+and `ctest -R '^gpu-device-park-busy-context$'` the one for busy Virgl contexts.
 `ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.
 `ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-file|metal-capture-shutdown|service-capture-hold)$'`
 holds the capture contract, and `ctest -R '^gpu-(ten-bit|native-ten-bit-presentation)$'`

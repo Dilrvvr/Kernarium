@@ -27,7 +27,6 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <sys/uio.h>
 #include <type_traits>
 #include <utility>
@@ -91,48 +90,6 @@ std::atomic<std::int64_t> testingStartupReportMilliseconds{0};
 [[nodiscard]] bool heldRequestLogEnabled() noexcept {
     static const bool enabled = std::getenv("UML_GPU_HELD_REQUEST_LOG") != nullptr;
     return enabled;
-}
-
-/* SPIKE (removed before any commit that is not the spike): the service
- * thread's calls of 100 ms or longer, and what the guest had queued behind
- * them, for the cold-cache measurement. */
-[[nodiscard]] bool spikeLogEnabled() noexcept {
-    static const bool enabled = std::getenv("UML_GPU_PARK_SPIKE_LOG") != nullptr;
-    return enabled;
-}
-
-/* SPIKE: the wall-clock time (the clock the driver's variant log uses) and
- * this thread's id, so a long call can be matched with the compiles that ran
- * on its thread. */
-[[nodiscard]] std::string spikeStamp() {
-    timeval now{};
-    gettimeofday(&now, nullptr);
-    std::uint64_t thread = 0;
-    pthread_threadid_np(nullptr, &thread);
-    char text[96];
-    std::snprintf(text, sizeof text, "end t=%ld.%06d tid=%llu",
-        static_cast<long>(now.tv_sec), static_cast<int>(now.tv_usec),
-        static_cast<unsigned long long>(thread));
-    return text;
-}
-
-/* SPIKE: counts the requests kept and the ones left in their ring, and says
- * so every five seconds. */
-void spikeCount(bool retried, std::size_t keyed) noexcept {
-    static std::mutex mutex;
-    static unsigned kept = 0;
-    static unsigned left = 0;
-    static std::size_t peak = 0;
-    static auto lastReport = std::chrono::steady_clock::now();
-    const std::lock_guard lock{mutex};
-    (retried ? left : kept) += 1;
-    peak = std::max(peak, keyed);
-    const auto now = std::chrono::steady_clock::now();
-    if (now - lastReport >= std::chrono::seconds{5}) {
-        lastReport = now;
-        std::fprintf(stderr, "PARKSPIKE counts kept %u in-ring-retries %u peak-kept %zu %s\n",
-            kept, left, peak, spikeStamp().c_str());
-    }
 }
 
 /* What a held gate keeps out of its rings for a device that parks requests is
@@ -1904,8 +1861,6 @@ void VhostUserServer::runKeyedRequests() {
             const auto requestId = entry.requestId;
             const auto queueIndex = entry.queueIndex;
             uml::virtio::VhostUserQueueResult result;
-            const auto spikeStart = spikeLogEnabled() ? std::chrono::steady_clock::now()
-                                                      : std::chrono::steady_clock::time_point{};
             try {
                 result = device_->processQueue(
                     queueIndex, requestId, entry.request, found->second.responseCapacity);
@@ -1914,18 +1869,6 @@ void VhostUserServer::runKeyedRequests() {
                 pendingRequests_.erase(requestId);
                 erase(position);
                 throw;
-            }
-            if (spikeLogEnabled()) {
-                const auto seconds = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - spikeStart).count();
-                if (seconds >= 0.1) {
-                    std::fprintf(stderr,
-                        "PARKSPIKE call %.3f s queue %u type %u unread n/a keyed %zu (replayed) %s\n",
-                        seconds, queueIndex,
-                        entry.request.size() >= 4
-                            ? loadUnaligned<std::uint32_t>(entry.request.data()) : 0U,
-                        keyed_.size(), spikeStamp().c_str());
-                }
             }
             switch (result.action) {
             case uml::virtio::VhostUserQueueAction::retry:
@@ -2334,8 +2277,6 @@ void VhostUserServer::processQueue(std::uint32_t index) {
                 /* It stays at the head of its ring, and nothing behind it is
                  * read until the device lets it through or an event offers
                  * it again. */
-                if (spikeLogEnabled())
-                    spikeCount(true, keyed_.size());
                 if (completed)
                     notifyQueue(index);
                 return;
@@ -2364,8 +2305,6 @@ void VhostUserServer::processQueue(std::uint32_t index) {
                 .cost = cost,
             });
             ++queue.lastAvailable;
-            if (spikeLogEnabled())
-                spikeCount(false, keyed_.size());
             continue;
         }
 
@@ -2382,8 +2321,6 @@ void VhostUserServer::processQueue(std::uint32_t index) {
             throw std::runtime_error("duplicate vhost-user request identifier");
 
         uml::virtio::VhostUserQueueResult result;
-        const auto spikeStart = spikeLogEnabled() ? std::chrono::steady_clock::now()
-                                                  : std::chrono::steady_clock::time_point{};
         try {
             result = device_->processQueue(index, requestId, request, responseCapacity);
             // Map/unmap backend requests must be visible before the matching
@@ -2392,21 +2329,6 @@ void VhostUserServer::processQueue(std::uint32_t index) {
         } catch (...) {
             pendingRequests_.erase(position);
             throw;
-        }
-        if (spikeLogEnabled()) {
-            const auto seconds = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - spikeStart).count();
-            if (seconds >= 0.1) {
-                const auto now = loadSharedRingValue(
-                    available + sizeof(std::uint16_t), std::memory_order_acquire);
-                std::fprintf(stderr,
-                    "PARKSPIKE call %.3f s queue %u type %u unread %u keyed %zu %s\n",
-                    seconds, index,
-                    request.size() >= 4 ? loadUnaligned<std::uint32_t>(request.data()) : 0U,
-                    static_cast<unsigned>(static_cast<std::uint16_t>(
-                        now - static_cast<std::uint16_t>(queue.lastAvailable + 1U))),
-                    keyed_.size(), spikeStamp().c_str());
-            }
         }
         switch (result.action) {
         case uml::virtio::VhostUserQueueAction::retry:

@@ -17,7 +17,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -1478,20 +1477,26 @@ std::unique_ptr<VhostUserServer> makeGpuVhostUserServerOnDependencies(
 
 } // namespace testing
 #else
+namespace {
+
+/* How many fences a Virgl context may hold, when the guest lets the host park
+ * the commands of a busy one, before its next command waits (parkVerdict). */
+constexpr std::size_t busyContextFenceLimit = 3;
+
+} // namespace
+
 std::unique_ptr<VhostUserServer> makeGpuVhostUserServer(
     std::shared_ptr<Display> display,
     std::string vncBindAddress,
     std::uint32_t dotsPerInch,
-    bool selfTestPattern)
+    bool selfTestPattern,
+    bool parkBusyContexts)
 {
     if (!display)
         throw std::invalid_argument("Virtio-GPU server requires a display");
     auto& presented = *display;
-    /* SPIKE: the number of fences a context holds before its next command
-     * waits, from the environment; unset keeps nothing waiting. */
-    std::size_t parkAfterFences = 0;
-    if (const char* text = std::getenv("UML_GPU_PARK_BUSY_FENCES"))
-        parkAfterFences = static_cast<std::size_t>(std::strtoul(text, nullptr, 10));
+    const std::size_t parkAfterFences =
+        parkBusyContexts ? busyContextFenceLimit : 0;
     auto server = std::make_unique<VhostUserServer>(
         std::make_unique<GpuVhostUserDevice>(
             std::move(display), std::move(vncBindAddress), dotsPerInch, parkAfterFences));
