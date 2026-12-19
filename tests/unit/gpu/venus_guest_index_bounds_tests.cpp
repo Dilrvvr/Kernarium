@@ -1401,13 +1401,16 @@ void encodePushWrite(Stream& s, const Call& call, VkDescriptorType type, Infos i
     encodeWriteDescriptorSet(s, 0, 0, call.first, call.count, type, infos);
 }
 
-// vkUpdateDescriptorSets of one write like it to the set setId.
-void encodeUpdateWrite(Stream& s, const Call& call, VkDescriptorType type, Infos infos) {
+// vkUpdateDescriptorSets of one write like it to the set setId. With `byBinding`
+// the call's first is the binding of the write, and the element is zero.
+void encodeUpdateWrite(
+    Stream& s, const Call& call, VkDescriptorType type, Infos infos, bool byBinding = false) {
     s.command(updateDescriptorSets);
     s.u64(deviceId);
     s.u32(1);
     s.arraySize(1);
-    encodeWriteDescriptorSet(s, setId, 0, call.first, call.count, type, infos);
+    encodeWriteDescriptorSet(
+        s, setId, byBinding ? call.first : 0, byBinding ? 0 : call.first, call.count, type, infos);
     s.u32(0);
     s.arraySize(0);   // no copy
 }
@@ -1901,14 +1904,30 @@ const std::vector<Plan>& plans() {
         p.push_back({"buffer-update-in-the-buffer", {}, encodeBoundBuffer,
             [](Stream& s, const Call& call) { encodeBufferUpdate(s, wideOf(call), 16); },
             {{0, 0}, {0, boundBufferSize - 16}}});
-        const std::vector<CopyRegion> copiesPast = {{boundBufferSize - 8, 0, 16},
-            {0, boundBufferSize - 8, 16}, {0, 0, boundBufferSize + 1}, {~0ull - 7, 0, 16},
-            {0, ~0ull - 7, 16}, {4000, 0, 0xfffffffffffffff0ull}, {0, 4000, 0x8000000000000000ull}};
-        p.push_back({"buffer-copy-past-the-buffer", {}, encodeBoundBuffer,
-            [copiesPast](
-                Stream& s, const Call& call) { encodeBufferCopy(s, copiesPast[call.first]); },
-            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}},
-            VK_ERROR_VALIDATION_FAILED_EXT});
+        // A command buffer that has one copy refused fails whatever else it
+        // holds, so each region that reaches past the buffer is a row of its own:
+        // the one that the check of the destination alone refuses is not
+        // refused by the check of the source, and a row of both would pass
+        // without it. The size of the first three fits the memory behind the
+        // buffer, whose 64 KiB hold what they name.
+        const std::vector<std::pair<const char*, CopyRegion>> copiesPast = {
+            {"source-end", {boundBufferSize - 8, 0, 16}},
+            {"destination-end", {0, boundBufferSize - 8, 16}},
+            {"size-above-the-buffer", {0, 0, boundBufferSize + 1}},
+            {"source-offset-at-the-top", {~0ull - 7, 0, 16}},
+            {"destination-offset-at-the-top", {0, ~0ull - 7, 16}},
+            {"size-wraps-the-source", {4000, 0, 0xfffffffffffffff0ull}},
+            {"size-wraps-the-destination", {0, 4000, 0x8000000000000000ull}}};
+        for (const auto& [tag, region] : copiesPast) {
+            p.push_back({.name = strings()
+                             .emplace_back(std::string("buffer-copy-past-the-buffer-") + tag)
+                             .c_str(),
+                .objects = encodeBoundBuffer,
+                .command = [region = region](
+                               Stream& s, const Call&) { encodeBufferCopy(s, region); },
+                .calls = {{0, 0}},
+                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+        }
         const std::vector<CopyRegion> copiesIn = {{0, 2048, 2048}, {2048, 0, 2048},
             {boundBufferSize - 16, 0, 16}, {0, boundBufferSize - 16, 16}};
         p.push_back({"buffer-copy-in-the-buffer", {}, encodeBoundBuffer,
@@ -2307,8 +2326,23 @@ const std::vector<Plan>& plans() {
                              .c_str(),
                 .objects = objects,
                 .command = copyAt,
-                .calls = {{0, 1}, {1, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}},
+                .calls = {{0, 2}, {1, 2}, {0, 3}, {1, 3}},
                 .end = VK_ERROR_VALIDATION_FAILED_EXT});
+            // A region one byte past the end of the buffer is refused only by
+            // the footprint of the format, the row length and the image height,
+            // and a command buffer that has one copy refused fails whatever
+            // else it holds: each direction is a row of its own, alone.
+            for (const bool toTheBuffer : {false, true}) {
+                p.push_back({.name = strings()
+                                 .emplace_back(std::string("buffer-image-copy-") + copy.name +
+                                     "-one-byte-past-the-buffer-" +
+                                     (toTheBuffer ? "to-the-buffer" : "to-the-image"))
+                                 .c_str(),
+                    .objects = objects,
+                    .command = copyAt,
+                    .calls = {{toTheBuffer ? 1u : 0u, 1}},
+                    .end = VK_ERROR_VALIDATION_FAILED_EXT});
+            }
         }
         // By address, the footprint is held to the claimed range and to memory.
         for (const CopyCase& copy : copyCases) {
@@ -2720,6 +2754,18 @@ const std::vector<Plan>& plans() {
                     encodePushDescriptorWrite(s, call, PushWrite::binding, 0);
                 },
                 {{0, 1}, {1, 1}, {31, 1}, {farIndex, 1}, {topIndex, 1}, {0, 1}}});
+        // The same write of a vkUpdateDescriptorSets to a binding past the one
+        // the set layout has: a write of buffers has no check of its own for
+        // the binding, which the lookup of the descriptor makes.
+        p.push_back({"update-descriptor-sets-write-binding", {},
+            [](Stream& s) {
+                encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1);
+                encodeDescriptorSet(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1);
+            },
+            [](Stream& s, const Call& call) {
+                encodeUpdateWrite(s, call, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Infos::buffer, true);
+            },
+            {{0, 1}, {1, 1}, {31, 1}, {farIndex, 1}, {topIndex, 1}, {0, 1}}});
         // The element of a write sums with the index of each of its descriptors
         // in 32 bits: the calls from the top of the element numbers carry the
         // sum past it, to element zero and the ones after it. A push descriptor
@@ -2801,6 +2847,19 @@ const std::vector<Plan>& plans() {
                 encodeUpdateWrite(s, call, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Infos::none);
             },
             {{0, 1}, {0, 2}, {1, 1}}});
+        // The same write to a binding of two elements and no immutable sampler:
+        // the second descriptor of a write of two is inside the set, and a driver
+        // that read the array it has not been given would read the second
+        // element of it, an address no pointer to the infos holds.
+        p.push_back({"update-descriptor-sets-write-two-elements-without-image-infos", {},
+            [](Stream& s) {
+                encodeSetLayout(s, setLayoutId, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2);
+                encodeDescriptorSet(s, setLayoutId, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2);
+            },
+            [](Stream& s, const Call& call) {
+                encodeUpdateWrite(s, call, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Infos::none);
+            },
+            {{0, 2}, {0, 1}, {1, 1}}});
         p.push_back({"push-descriptor-set-write-without-buffer-infos", pushDescriptor,
             encodePushDescriptorLayout,
             [](Stream& s, const Call& call) {
@@ -2906,18 +2965,32 @@ const std::vector<Plan>& plans() {
                 encodeCopyQueryResultsTo(s, insideTheBuffer[call.first]);
             },
             {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}});
-        // From the end, three bytes short of one result, a stride that puts the
+        // From the end, seven bytes short of one result, a stride that puts the
         // second result a page and far on, and sums that wrap to a small one.
-        const std::vector<CopyOfResults> pastTheBuffer = {{boundBufferSize, 8, 1},
-            {boundBufferSize - 7, 8, 1}, {0, boundBufferSize, 2}, {0, 0x10000000000ull, 2},
-            {0, 0x8000000000000000ull, 3}, {0, ~0ull, 2}, {~0ull - 7, 8, 1}, {~0ull, 8, 1},
-            {0, 0x4000000000000000ull, 5}};
-        p.push_back({"query-copy-results-past-the-buffer", {}, poolAndBuffer,
-            [pastTheBuffer](Stream& s, const Call& call) {
-                encodeCopyQueryResultsTo(s, pastTheBuffer[call.first]);
-            },
-            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}},
-            VK_ERROR_VALIDATION_FAILED_EXT});
+        // Each is a row of its own, for a command buffer that has one copy
+        // refused fails whatever else it holds: the cases that lie in the 64 KiB
+        // memory behind the 4 KiB buffer are refused by the size of the buffer
+        // alone, and the ones that wrap are refused by the check of the sum alone.
+        const std::vector<std::pair<const char*, CopyOfResults>> pastTheBuffer = {
+            {"at-the-end", {boundBufferSize, 8, 1}},
+            {"one-result-seven-bytes-short", {boundBufferSize - 7, 8, 1}},
+            {"stride-of-the-buffer", {0, boundBufferSize, 2}},
+            {"stride-far-on", {0, 0x10000000000ull, 2}},
+            {"stride-that-wraps-to-eight-bytes", {0, 0x8000000000000000ull, 3}},
+            {"stride-at-the-top", {0, ~0ull, 2}},
+            {"offset-at-the-top-less-seven", {~0ull - 7, 8, 1}},
+            {"offset-at-the-top", {~0ull, 8, 1}},
+            {"stride-that-wraps-to-the-start", {0, 0x4000000000000000ull, 5}}};
+        for (const auto& [tag, copy] : pastTheBuffer) {
+            p.push_back({.name = strings()
+                             .emplace_back(std::string("query-copy-results-past-the-buffer-") + tag)
+                             .c_str(),
+                .objects = poolAndBuffer,
+                .command = [copy = copy](
+                               Stream& s, const Call&) { encodeCopyQueryResultsTo(s, copy); },
+                .calls = {{0, 0}},
+                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+        }
 
         // A copy to an unbound buffer, which has no memory to write.
         p.push_back({"query-copy-results-unbound-buffer", {},
