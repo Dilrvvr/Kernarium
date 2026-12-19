@@ -22,7 +22,7 @@ from __future__ import annotations
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
 import os
@@ -486,7 +486,7 @@ def launch_command(
     application: Application,
     *,
     start_stopped: bool = False,
-    arguments: Sequence[str] = (),
+    arguments: tuple[str, ...] = (),
 ) -> list[str]:
     """The devicectl command that launches the application with its console held.
 
@@ -530,7 +530,7 @@ class Console:
         *,
         start_stopped: bool = False,
         redact: Redact | None = None,
-        arguments: Sequence[str] = (),
+        arguments: tuple[str, ...] = (),
     ) -> None:
         self.log = log
         self._redact = redact if redact is not None else device_redactor(device)
