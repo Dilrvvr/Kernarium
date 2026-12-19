@@ -18,6 +18,7 @@
  * For one form of each optional extension, hosts with every extension and
  * hosts lacking one are compared: the form is UNDEFINED, A32 and T32, and
  * nothing else changes. */
+#include "aarch32_conditional_undefined_words.hpp"
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -837,6 +838,60 @@ void extensions_decode_only_where_the_host_has_them() {
       }
     for (const bool thumb : {false, true})
       require(extension_form_runs(fixture, slot++, always_present, thumb));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What the JIT does with a conditional undefined word under a failing and a
+// passing condition, for each decode reason: it takes the undefined-instruction
+// exit on all of them, as the semantic library does. The gadget engine skips
+// the words the table marks under a failing condition, so the engines differ
+// there; that is an expected difference, recorded in the three control tests
+// that run the one table (aarch32_conditional_undefined_words.hpp).
+namespace conditional = ::uml::emulator::tests::a32_conditional;
+
+Extension lacking_extension(conditional::Lacks lacks) {
+  switch (lacks) {
+  case conditional::Lacks::bf16:
+    return Extension::bf16;
+  case conditional::Lacks::crc32:
+    return Extension::crc32;
+  default:
+    return Extension::jscvt;
+  }
+}
+
+void an_undefined_word_faults_whatever_its_condition() {
+  unsigned long generation = 0x1a32'0e00;
+  for (const auto &entry : conditional::words) {
+    for (const bool pass : {false, true}) {
+      // A feature word decodes as undefined on a host without its extension.
+      const auto host = extension_host(
+          entry.lacks == conditional::Lacks::none
+              ? std::nullopt
+              : std::optional{lacking_extension(entry.lacks)});
+      const ::uml::cpu::HostCapabilitiesScope scope{host};
+      Fixture fixture{generation++};
+      if (entry.thumb)
+        fixture.code16(0, {0x2800, 0xbf08,
+                           static_cast<std::uint16_t>(entry.word >> 16),
+                           static_cast<std::uint16_t>(entry.word), 0xdf00});
+      else
+        fixture.code32(0, {0xe350'0000U, entry.word, 0xef00'0000U});
+      auto cpu = Fixture::task(entry.thumb);
+      cpu.registers[0] = pass ? 0 : 1;
+      const auto result = fixture.run(cpu);
+      // The gadget engine's other outcome, the word skipped, would end at
+      // the system call with the whole program retired.
+      if (result.reason != ExitReason::illegal_instruction ||
+          result.retired_instructions != (entry.thumb ? 2U : 1U)) {
+        std::fprintf(stderr, "%s (condition %s): exit %d after %zu\n",
+                     entry.name, pass ? "passes" : "fails",
+                     static_cast<int>(result.reason),
+                     result.retired_instructions);
+        require(false);
+      }
+    }
   }
 }
 
@@ -1756,6 +1811,7 @@ int main() {
   neon_float_loop_is_unguarded();
   native_loops();
   extensions_decode_only_where_the_host_has_them();
+  an_undefined_word_faults_whatever_its_condition();
   std::puts("arm64-jit-a32-control: ok");
   return 0;
 }
