@@ -22,8 +22,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 
 #include "camera_crop.hpp"
+#include "camera_zoom_model.hpp"
 #include "require.hpp"
 
 using namespace andarium::camera;
@@ -47,54 +49,15 @@ CropRegion ask(const std::int32_t (&region)[4], double maximum = eight, const Cr
     return result_crop_region(region, 4, within, maximum);
 }
 
-// A model of the arithmetic of the HAL's zoom ratio mapper (google_camera_hal, common/hal/utils: ConvertZoomRatio on a request,
-// RevertZoomRatio on a result, ClampBoundary), in the single precision it has: a region is scaled about the array's centre by the
-// ratio, rounded to whole pixels, and cut to the array (a request only for a ratio of 1 or more). The mapper applies it to the
-// crop region of the request before the camera's request state sees it, and to the region of the result before the service does.
-struct Rect {
-    std::int32_t left, top, width, height;
-};
-
-void clamp_boundary(const CropRegion& within, std::int32_t& x, std::int32_t& y, std::int32_t& width, std::int32_t& height)
-{
-    x = std::max(0, std::min(x, within.width - 1));
-    y = std::max(0, std::min(y, within.height - 1));
-    width = std::max(1, std::min(width, within.width - x));
-    height = std::max(1, std::min(height, within.height - y));
-}
-
-Rect convert_zoom_ratio(float ratio, const CropRegion& within, Rect region)
-{
-    const float w = static_cast<float>(within.width), h = static_cast<float>(within.height);
-    Rect out{};
-    out.left = static_cast<std::int32_t>(std::round(static_cast<float>(region.left) / ratio + 0.5f * w * (1.0f - 1.0f / ratio)));
-    out.top = static_cast<std::int32_t>(std::round(static_cast<float>(region.top) / ratio + 0.5f * h * (1.0f - 1.0f / ratio)));
-    out.width = static_cast<std::int32_t>(std::round(static_cast<float>(region.width) / ratio));
-    out.height = static_cast<std::int32_t>(std::round(static_cast<float>(region.height) / ratio));
-    if (ratio >= 1.0f) clamp_boundary(within, out.left, out.top, out.width, out.height);
-    return out;
-}
-
-Rect revert_zoom_ratio(float ratio, const CropRegion& within, Rect region)
-{
-    const float w = static_cast<float>(within.width), h = static_cast<float>(within.height);
-    Rect out{};
-    out.left = static_cast<std::int32_t>(std::round(static_cast<float>(region.left) * ratio - 0.5f * w * (ratio - 1.0f)));
-    out.top = static_cast<std::int32_t>(std::round(static_cast<float>(region.top) * ratio - 0.5f * h * (ratio - 1.0f)));
-    out.width = static_cast<std::int32_t>(std::round(static_cast<float>(region.width) * ratio));
-    out.height = static_cast<std::int32_t>(std::round(static_cast<float>(region.height) * ratio));
-    clamp_boundary(within, out.left, out.top, out.width, out.height);
-    return out;
-}
+// The model of the arithmetic of the HAL's zoom ratio mapper and of the camera service's (camera_zoom_model.hpp): the mapper
+// divides the crop region of the request by the ratio before the camera's request state sees it, and multiplies the result's by it.
+using andarium::camera::zoom_model::Rect;
 
 // What the application gets back for a crop region and a zoom ratio: the mapper divides, the camera states its region, the mapper
 // multiplies. `maximum` is the camera's advertised maximum digital zoom.
 Rect through_the_camera(Rect asked, float ratio, double maximum, const CropRegion& within = array)
 {
-    const Rect seen = convert_zoom_ratio(ratio, within, asked);
-    const std::int32_t entry[4] = {seen.left, seen.top, seen.width, seen.height};
-    const CropRegion applied = result_crop_region(entry, 4, within, maximum);
-    return revert_zoom_ratio(ratio, within, {applied.left, applied.top, applied.width, applied.height});
+    return andarium::camera::zoom_model::through_the_camera(asked, ratio, maximum, within);
 }
 
 bool is(const Rect& region, std::int32_t left, std::int32_t top, std::int32_t width, std::int32_t height)
@@ -270,6 +233,42 @@ void check_the_round_trip_of_the_cts_residual_at_a_high_ratio()
             "ratio 10, maximum 100, a letterbox: its size, not the whole array");
 }
 
+void check_the_service_model_reproduces_the_logged_residual()
+{
+    using namespace andarium::camera::zoom_model;
+    // The one residual a device's log holds: CTS testDigitalZoom, step 12 of a camera of 4032 x 3024 that states 94.5, whose crop
+    // region of 52 x 38 at (1990, 1493) the service sent as ratio 77.5385 and this residual. The model of the service is the
+    // arithmetic that gives it (camera_zoom_model.hpp); the join undoes the split to the pixel.
+    const Split split = split_zoom_from_crop({1990, 1493, 52, 38}, array);
+    require(is(split.residual, 77, 115, 3955, 2870), "the split reproduces the residual the service sent");
+    require(std::abs(split.ratio - 77.5385f) < 1e-3f, "and its ratio");
+    require(is(join_zoom_and_crop(split.residual, split.ratio, array), 1990, 1493, 52, 38), "the join gives the request back");
+    // The sweep's own request at that step, from the test's arithmetic: zoom 75.8 is a region of 52 x 38 at (1990, 1493).
+    require(is(crop_region_for_zoom(sweep_zoom(94.5f, 12), 4032, 3024), 1990, 1493, 52, 38), "step 12 of the sweep at 94.5x");
+    require(is(crop_region_for_zoom(1.0f, 4032, 3024), 0, 0, 4032, 3024), "and zoom 1 is the array");
+}
+
+void check_the_digital_zoom_sweep_through_the_hal()
+{
+    using namespace andarium::camera::zoom_model;
+    // What the device runs showed. The front camera's arrays of release 39 (4032 x 3024 on a phone, 3088 x 2316 on a tablet) at the
+    // zoom its format delivers passed the test; the 3 MP array that the release after it states for the same camera, at the same
+    // zoom, made two errors of each sweep (12 over the six sweeps of each of the two tests).
+    require(digital_zoom_sweep({0, 0, 4032, 3024}, 94.5f).total() == 0, "4032 x 3024 at 94.5x: no error");
+    require(digital_zoom_sweep({0, 0, 3088, 2316}, 94.5f).total() == 0, "3088 x 2316 at 94.5x: no error");
+    require(digital_zoom_sweep({0, 0, 3088, 2316}, 100.5f).total() == 0, "3088 x 2316 at 100.5x: no error");
+    const SweepErrors fitted = digital_zoom_sweep({0, 0, 2016, 1512}, 94.5f);
+    require(fitted.shrinking == 1 && fitted.likeness == 1 && fitted.centring == 0 && fitted.total() == 2,
+            "2016 x 1512 at 94.5x: two errors in a sweep, 12 in the six of a test");
+    require(fitted.steps.find("step 13 did not shrink") != std::string::npos &&
+                fitted.steps.find("step 14 not alike asked 22x16 got 23x17") != std::string::npos,
+            "a step that does not shrink (26 x 18, then 24 x 18) and a 16 pixel side that is a pixel off: " + fitted.steps);
+    // The sweep is the test's own: a camera without zoom has none, and a camera that zooms little has no error.
+    require(digital_zoom_sweep({0, 0, 1920, 1080}, 1.0f).total() == 0, "no zoom: nothing to sweep");
+    require(digital_zoom_sweep({0, 0, 2016, 1512}, 4.0f).total() == 0, "2016 x 1512 at 4x: no error");
+    require(digital_zoom_sweep({0, 0, 4032, 3024}, 15.0f).total() == 0, "a back lens of 15x: no error");
+}
+
 } // namespace
 
 int main()
@@ -285,5 +284,7 @@ int main()
     check_the_round_trip_at_the_maximum_ratio();
     check_the_round_trip_at_a_ratio_below_one();
     check_the_round_trip_of_the_cts_residual_at_a_high_ratio();
+    check_the_service_model_reproduces_the_logged_residual();
+    check_the_digital_zoom_sweep_through_the_hal();
     return 0;
 }
