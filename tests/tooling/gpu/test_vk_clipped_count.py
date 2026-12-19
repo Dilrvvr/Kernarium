@@ -19,6 +19,13 @@ lie in the buffer; the same is done for the functions that decide it,
 vk_range_fits(), vk_clipped_range() and vk_strided_bytes(), against a count made
 in 128 bits over offsets, sizes and strides that include the top of 64 bits,
 where a sum in 64 bits wraps to a small one.
+
+The addresses a command names are looked up in the device's memory objects, which
+takes a lock and a walk of every allocation. A command buffer keeps the last
+objects it found (struct kk_address_cache), so that the lookup of an address in
+one of them is a few compares, and it forgets them when any memory is freed. The
+last class here compiles that cache as the patch adds it, runs it beside a model
+of a device that allocates and frees under it, and breaks it in nine ways.
 """
 
 from __future__ import annotations
@@ -215,7 +222,7 @@ SITES = {
         1,
     ),
     "the predicate of a conditional rendering, by address": (
-        ".address = pConditionalRenderingBegin->addressRange.address,",
+        "cmd, pConditionalRenderingBegin->addressRange.address,",
         1,
     ),
     # A buffer address and a range that a guest's offset cannot take out of it.
@@ -236,6 +243,18 @@ SITES = {
         "if (written_B > dstRange->size ||",
         1,
     ),
+    "the destination of a copy of the results in memory": (
+        "!kk_cmd_range_is_memory(cmd, dstRange->address, written_B)) {",
+        1,
+    ),
+    # The lookup of an address is a few compares once a command buffer has found
+    # the memory object, and a free of memory ends what it found.
+    "the lookup of an address in the memory objects": (
+        "if (likely(kk_device_range_in_memory(kk_cmd_buffer_device(cmd),",
+        1,
+    ),
+    "the count of the memory that is freed": ("p_atomic_inc(&dev->address_space.frees);", 1),
+    "the cache of a command buffer": ("&cmd->address_cache, address, size)))", 1),
     "the index of an indexed draw whose sum wraps in 32 bits": (
         "if (((uint64_t)draw->firstIndex + draw->indexCount) *",
         1,
@@ -374,6 +393,238 @@ RANGE_MUTANTS = {
         "if (count == 0)\n      return element;",
     ),
 }
+
+
+CACHE_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef uint64_t VkDeviceAddress;
+typedef uint64_t VkDeviceSize;
+
+/* What it is to lie inside a memory object, in 128 bits. */
+typedef unsigned __int128 u128;
+static inline bool
+kk_device_address_range_contains(uint64_t allocation_address, uint64_t allocation_size,
+                                 VkDeviceAddress address, VkDeviceSize size)
+{
+   if (size == 0)
+      return address >= allocation_address &&
+             (u128)address <= (u128)allocation_address + allocation_size;
+   return address >= allocation_address &&
+          (u128)address + size <= (u128)allocation_address + allocation_size;
+}
+
+%(functions)s
+
+#define SLOTS 12
+
+struct model {
+   bool live[SLOTS];
+   uint64_t base[SLOTS];
+   uint64_t size[SLOTS];
+   uint64_t frees;
+};
+
+static bool
+lookup(const struct model *m, struct kk_address_cache *cache, uint64_t address, uint64_t size)
+{
+   if (size == 0 && address == 0)
+      return true;
+   if (kk_address_cache_contains(cache, m->frees, address, size))
+      return true;
+   for (unsigned i = 0; i < SLOTS; i++) {
+      if (m->live[i] && kk_device_address_range_contains(m->base[i], m->size[i], address, size)) {
+         kk_address_cache_insert(cache, m->frees, m->base[i], m->size[i]);
+         return true;
+      }
+   }
+   return false;
+}
+
+static bool
+holds(const struct model *m, uint64_t address, uint64_t size)
+{
+   if (size == 0 && address == 0)
+      return true;
+   for (unsigned i = 0; i < SLOTS; i++)
+      if (m->live[i] && kk_device_address_range_contains(m->base[i], m->size[i], address, size))
+         return true;
+   return false;
+}
+
+static uint32_t
+next(uint32_t *state)
+{
+   *state = *state * 1664525u + 1013904223u;
+   return *state >> 8;
+}
+
+int main(void)
+{
+   unsigned bad = 0;
+   struct kk_address_cache cache = {0};
+   if (kk_address_cache_contains(&cache, 0, 0x1000, 1) || kk_address_cache_contains(&cache, 0, 0, 0))
+      bad++;
+   kk_address_cache_insert(&cache, 0, 0x1000, 0x100);
+   if (!kk_address_cache_contains(&cache, 0, 0x1000, 0x100) ||
+       !kk_address_cache_contains(&cache, 0, 0x10c0, 0x40) ||
+       kk_address_cache_contains(&cache, 0, 0xfff, 1) ||
+       kk_address_cache_contains(&cache, 0, 0x10c0, 0x41) ||
+       kk_address_cache_contains(&cache, 0, 0x1100, 1))
+      bad++;
+   /* A free drops what was found, and the object that comes next starts again. */
+   if (kk_address_cache_contains(&cache, 1, 0x1000, 0x10))
+      bad++;
+   kk_address_cache_insert(&cache, 1, 0x2000, 0x100);
+   if (kk_address_cache_contains(&cache, 1, 0x1000, 0x10) ||
+       !kk_address_cache_contains(&cache, 1, 0x2000, 0x10) ||
+       kk_address_cache_contains(&cache, 0, 0x2000, 0x10))
+      bad++;
+   /* It keeps the last KK_ADDRESS_CACHE_ENTRIES objects. */
+   struct kk_address_cache four = {0};
+   for (unsigned i = 0; i < KK_ADDRESS_CACHE_ENTRIES; i++)
+      kk_address_cache_insert(&four, 7, 0x10000ull * (i + 1), 0x100);
+   for (unsigned i = 0; i < KK_ADDRESS_CACHE_ENTRIES; i++)
+      if (!kk_address_cache_contains(&four, 7, 0x10000ull * (i + 1), 0x100))
+         bad++;
+   kk_address_cache_insert(&four, 7, 0x10000ull * (KK_ADDRESS_CACHE_ENTRIES + 1), 0x100);
+   if (kk_address_cache_contains(&four, 7, 0x10000, 0x100) ||
+       !kk_address_cache_contains(&four, 7, 0x20000, 0x100) ||
+       !kk_address_cache_contains(&four, 7, 0x10000ull * (KK_ADDRESS_CACHE_ENTRIES + 1), 0x100))
+      bad++;
+   /* An object at the top of the address space. */
+   struct kk_address_cache top = {0};
+   kk_address_cache_insert(&top, 0, UINT64_MAX - 0xff, 0x100);
+   if (!kk_address_cache_contains(&top, 0, UINT64_MAX - 0x7f, 0x80) ||
+       kk_address_cache_contains(&top, 0, UINT64_MAX - 0x7f, 0x81) ||
+       kk_address_cache_contains(&top, 0, 0x10, 0x10))
+      bad++;
+   /* A device that allocates and frees under a cache that is never cleared. */
+   struct model m = {0};
+   struct kk_address_cache used = {0};
+   uint32_t state = 12345;
+   for (unsigned step = 0; step < 20000 && bad < 4; step++) {
+      const uint32_t slot = next(&state) %% SLOTS;
+      switch (next(&state) %% 8) {
+      case 0:
+         if (!m.live[slot]) {
+            m.live[slot] = true;
+            m.base[slot] = 0x10000ull * (slot + 1);
+            m.size[slot] = 0x100 + next(&state) %% 0x8000;
+         }
+         break;
+      case 1:
+         if (m.live[slot]) {
+            m.live[slot] = false;
+            m.frees++;
+         }
+         break;
+      default: {
+         const uint64_t address = 0x10000ull * (slot + 1) - 0x10 + next(&state) %% 0x8100;
+         const uint64_t size = next(&state) %% 0x200;
+         if (lookup(&m, &used, address, size) != holds(&m, address, size))
+            bad++;
+         break;
+      }
+      }
+   }
+   return bad != 0;
+}
+"""
+
+# The breaks of the cache, each of which a lookup that is a few compares would
+# take for the right answer.
+CACHE_MUTANTS = {
+    "the entries of an earlier count of frees are used": (
+        "   if (cache->generation != generation)\n      return false;\n",
+        "",
+    ),
+    "the entries of an earlier count are kept when a new one is taken": (
+        "   if (cache->generation != generation)\n"
+        "      *cache = (struct kk_address_cache){.generation = generation};\n\n",
+        "   cache->generation = generation;\n",
+    ),
+    "the count of the entries is never set": (
+        "   if (cache->generation != generation)\n"
+        "      *cache = (struct kk_address_cache){.generation = generation};\n\n",
+        "",
+    ),
+    "an empty entry holds an address": (
+        "      if (cache->entry[i].size != 0 &&\n          kk_device_address_range_contains(",
+        "      if (kk_device_address_range_contains(",
+    ),
+    "an entry is as large as the address space": (
+        "cache->entry[i].address,\n                                           cache->entry[i].size, address, size)",
+        "cache->entry[i].address,\n                                           UINT64_MAX, address, size)",
+    ),
+    "the next entry is always the first": (
+        "   cache->next = (cache->next + 1) % KK_ADDRESS_CACHE_ENTRIES;\n",
+        "",
+    ),
+    "the entries are taken in a ring that is one short": (
+        "   cache->next = (cache->next + 1) % KK_ADDRESS_CACHE_ENTRIES;\n",
+        "   cache->next = (cache->next + 1) % (KK_ADDRESS_CACHE_ENTRIES - 1);\n",
+    ),
+    "only the first entry is looked in": (
+        "   for (uint32_t i = 0; i < KK_ADDRESS_CACHE_ENTRIES; i++) {\n      if (cache->entry[i].size",
+        "   for (uint32_t i = 0; i < 1; i++) {\n      if (cache->entry[i].size",
+    ),
+    "an entry is kept at another address": (
+        "   cache->entry[cache->next].address = allocation_address;\n",
+        "   cache->entry[cache->next].address = allocation_address + 1;\n",
+    ),
+}
+
+
+def cache_functions(patch: str) -> str:
+    """The cache of a command buffer's lookups, as the patch adds it."""
+    added = added_lines(patch)
+    define = re.search(r"#define KK_ADDRESS_CACHE_ENTRIES \d+\n", added)
+    struct = re.search(r"struct kk_address_cache \{.*?\n\};\n", added, re.DOTALL)
+    if define is None or struct is None:
+        raise AssertionError("the patch does not add the cache of the lookups")
+    return "\n".join(
+        (
+            define.group(0),
+            struct.group(0),
+            function_of(patch, "kk_address_cache_contains", "bool"),
+            function_of(patch, "kk_address_cache_insert", "void"),
+        )
+    )
+
+
+def run_c_harness(functions: str) -> subprocess.CompletedProcess[str]:
+    cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    if cc is None:
+        raise AssertionError("no C compiler on the path")
+    with tempfile.TemporaryDirectory(prefix="address-cache-") as directory:
+        source = Path(directory) / "cache.c"
+        binary = Path(directory) / "cache"
+        source.write_text(CACHE_HARNESS % {"functions": functions})
+        subprocess.run(
+            [cc, "-std=gnu11", "-O1", "-Wall", "-Werror", str(source), "-o", str(binary)],
+            check=True,
+        )
+        return subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+
+
+class AddressCacheTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.functions = cache_functions(PATCH.read_text())
+
+    def test_the_cache_agrees_with_the_objects_of_a_device(self) -> None:
+        result = run_c_harness(self.functions)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_every_break_of_the_cache_fails(self) -> None:
+        for name, (old, new) in CACHE_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertIn(old, self.functions, "the mutant does not apply")
+                result = run_c_harness(self.functions.replace(old, new, 1))
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
 
 
 class RangeTests(unittest.TestCase):

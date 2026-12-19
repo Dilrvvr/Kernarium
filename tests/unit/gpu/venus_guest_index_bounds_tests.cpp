@@ -113,6 +113,9 @@ struct Plan {
     // The command answers each call (it is encoded with a reply, as
     // vkGetQueryPoolResults is), and the answer is what the row expects of it.
     std::optional<Reply> answers = std::nullopt;
+    // What the row does after its objects instead of the calls, for a row that
+    // needs a reply (the address of a buffer) to choose them.
+    std::function<void(Session&)> script = {};
 };
 
 // ---------------------------------------------------------------- devices
@@ -692,6 +695,62 @@ void encodeAddressDraw(Stream& s, Cmd command, std::uint64_t address) {
         s.u32(0);  // the flags of the count
     }
     s.u32(1);   // the draw count
+}
+
+// The address of the memory the bound buffer starts in, as the host gives it:
+// vkGetBufferDeviceAddress.
+std::uint64_t askBufferAddress(Session& session) {
+    Stream s;
+    s.command(getBufferDeviceAddress, true);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
+    s.u64(0);
+    s.u64(bufferId);
+    const Answer answer = session.ask(s);
+    require(answer.submitted, "the context was lost on the address of the buffer");
+    require(answer.command == static_cast<std::int32_t>(getBufferDeviceAddress),
+        "the reply to the address of the buffer names another command");
+    // The command type, then the 64-bit address.
+    std::uint64_t address = 0;
+    std::memcpy(&address, answer.raw.data() + sizeof(std::int32_t), sizeof(address));
+    require(address != 0, "the bound buffer has no address");
+    return address;
+}
+
+// The one range of a binding of the transform feedback buffers by address.
+void encodeBindFeedbackByAddress(Stream& s, std::uint64_t address, std::uint64_t size) {
+    s.command(cmdBindTransformFeedbackBuffers2EXT);
+    s.u64(cmdBufId);
+    s.u32(0);
+    s.u32(1);
+    s.arraySize(1);
+    encodeAddressRange(s, address, size);
+}
+
+// The memory of encodeBoundBuffer is freed, which the buffer survives unbound.
+void encodeFreeBoundMemory(Stream& s) {
+    s.command(freeMemory);
+    s.u64(deviceId);
+    s.u64(memoryId);
+    s.ptr(false);
+}
+
+// A copy of the results of `count` queries of the pool, from the first, to the
+// range at `address`, a `stride` apart: vkCmdCopyQueryPoolResultsToMemoryKHR.
+void encodeCopyQueryResultsToAddress(
+    Stream& s, std::uint64_t address, std::uint64_t stride, std::uint32_t count) {
+    s.command(cmdCopyQueryPoolResultsToMemoryKHR);
+    s.u64(cmdBufId);
+    s.u64(queryPoolId);
+    s.u32(0);
+    s.u32(count);
+    s.ptr(true);
+    s.u64(address);
+    s.u64(0x10000);
+    s.u64(stride);
+    s.u32(0);   // the address flags
+    s.u32(VK_QUERY_RESULT_64_BIT);
 }
 
 // A transform feedback begun or ended with one counter, at `offset` of
@@ -1679,6 +1738,61 @@ const std::vector<Plan>& plans() {
                 s.u64(call.count == 0 ? ~0ull : call.count);   // 0 is the whole buffer
             },
             {{0, 0}, {0, 4096}, {boundBufferSize - 4, 4}}});
+        // The same buffers by the address the host gives the bound buffer, which
+        // a lookup of memory has to find: the buffer, its words, and the rest of
+        // the 64 KiB of memory it lies in are memory, and the command buffer ends
+        // as it did before the check. A range that starts or ends outside the
+        // memory fails it (a driver without the check ends it VK_SUCCESS).
+        using Range = std::pair<std::uint64_t, std::uint64_t>;
+        const auto bindsAt = [](std::vector<Range> ranges) {
+            return [ranges](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                for (const auto& [offset, size] : ranges) {
+                    Stream s;
+                    encodeBindFeedbackByAddress(s, base + offset, size);
+                    require(session.send(s), "the context was lost on a binding by address");
+                }
+            };
+        };
+        p.push_back({.name = "transform-feedback-bind-by-address-in-the-memory",
+            .device = ranges,
+            .objects = encodeBoundBuffer,
+            .script = bindsAt({{0, boundBufferSize}, {0, 4}, {boundBufferSize - 4, 4},
+                {boundBufferSize, boundBufferSize}, {64 * 1024 - 4, 4}, {0, 64 * 1024}})});
+        // Each of these has one range, as the command buffer fails for the first
+        // that is outside the memory and a second could not be told.
+        for (const auto& [name, range] :
+            {std::pair{"transform-feedback-bind-by-address-at-the-end-of-the-memory",
+                 Range{64 * 1024, 4}},
+                std::pair{"transform-feedback-bind-by-address-across-the-end-of-the-memory",
+                    Range{64 * 1024 - 4, 8}},
+                std::pair{
+                    "transform-feedback-bind-by-address-before-the-memory", Range{~0ull - 3, 4}}}) {
+            p.push_back({.name = name,
+                .device = ranges,
+                .objects = encodeBoundBuffer,
+                .end = VK_ERROR_VALIDATION_FAILED_EXT,
+                .script = bindsAt({range})});
+        }
+        // The memory is freed after a binding found it: the lookup must not
+        // answer from what it found (a driver whose lookup is not undone by the
+        // free ends the command buffer VK_SUCCESS).
+        p.push_back({.name = "transform-feedback-bind-by-address-after-the-memory-is-freed",
+            .device = ranges,
+            .objects = encodeBoundBuffer,
+            .end = VK_ERROR_VALIDATION_FAILED_EXT,
+            .script = [](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                Stream before;
+                encodeBindFeedbackByAddress(before, base, boundBufferSize);
+                require(session.send(before), "the context was lost on a binding by address");
+                Stream freed;
+                encodeFreeBoundMemory(freed);
+                require(session.send(freed), "the context was lost on the free of the memory");
+                Stream after;
+                encodeBindFeedbackByAddress(after, base, boundBufferSize);
+                require(session.send(after), "the context was lost on a binding after the free");
+            }});
         // The stream of an indexed query.
         p.push_back({"transform-feedback-query-stream", feedback, encodeStreamQueryPool,
             [](Stream& s, const Call& call) {
@@ -2011,6 +2125,36 @@ const std::vector<Plan>& plans() {
             {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}},
             VK_ERROR_VALIDATION_FAILED_EXT});
 
+        // A copy to an unbound buffer, which has no memory to write.
+        p.push_back({"query-copy-results-unbound-buffer", {},
+            [](Stream& s) {
+                encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4);
+                encodeUnboundBuffer(s);
+            },
+            [](Stream& s, const Call&) { encodeCopyQueryResultsTo(s, {0, 8, 1}); }, {{0, 0}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
+        // The copy that names its destination by address: one no memory holds
+        // fails the command buffer (the driver without the check records it with
+        // that address), and one the host gave the bound buffer does not.
+        p.push_back({"query-copy-results-address-outside-memory", addressed,
+            [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4); },
+            [](Stream& s, const Call& call) {
+                encodeCopyQueryResultsToAddress(s, wideOf(call), 8, 4);
+            },
+            addressesOutside, VK_ERROR_VALIDATION_FAILED_EXT});
+        p.push_back({.name = "query-copy-results-address-in-the-memory",
+            .device = addressed,
+            .objects = poolAndBuffer,
+            .script = [](Session& session) {
+                const std::uint64_t base = askBufferAddress(session);
+                for (const std::uint64_t offset :
+                    {std::uint64_t{0}, boundBufferSize - 32, std::uint64_t{64 * 1024 - 32}}) {
+                    Stream s;
+                    encodeCopyQueryResultsToAddress(s, base + offset, 8, 4);
+                    require(session.send(s), "the context was lost on a copy by address");
+                }
+            }});
+
         // The render pass of a subpass that has no attachment: the sample
         // locations of an attachment it does not have, a next subpass past its
         // only one, and the next and the end of one that was not begun.
@@ -2080,6 +2224,8 @@ Row rowOf(const Plan& plan) {
                 require(session.send(objects),
                     std::string(plan.name) + ": an object of the row was refused");
             }
+            if (plan.script)
+                plan.script(session);
             for (const Call& call : plan.calls) {
                 Stream stream;
                 plan.command(stream, call);
