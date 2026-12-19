@@ -126,6 +126,10 @@ struct Plan {
     // What the row does after its objects instead of the calls, for a row that
     // needs a reply (the address of a buffer) to choose them.
     std::function<void(Session&)> script = {};
+    // The objects end the context: a bind the driver refuses fails the stream,
+    // as every failed bind does in the renderer, which ends the context of the
+    // guest that sent it. The row then checks that another context is served.
+    bool endsContext = false;
 };
 
 // ---------------------------------------------------------------- devices
@@ -2495,10 +2499,12 @@ const std::vector<Plan>& plans() {
                 }});
 
         // What a bind does with an offset that leaves the buffer or the image
-        // past the memory: it is refused, and the next command that names the
-        // buffer, or the image, fails the command buffer, as for an object
-        // with no memory. Heap memory is refused by Metal as well; the
-        // check here is for a memory object that is a host pointer.
+        // past the memory: it is refused, which the renderer answers by ending
+        // the context that sent it (every failed bind does), and another
+        // context is served as before. Heap memory is refused by Metal as
+        // well, so these rows show the refusal and the isolation, and cannot
+        // tell the check from Metal's; the check is for a memory object that
+        // is a host pointer, which the model in the tooling test covers.
         p.push_back({.name = "bind-buffer-memory-at-the-end",
             .objects = [](Stream& s) { encodeBoundBufferAt(s, 64 * 1024 - boundBufferSize); },
             .command = [](Stream& s, const Call&) { encodeFillBoundBuffer(s); },
@@ -2513,7 +2519,7 @@ const std::vector<Plan>& plans() {
                 .objects = [offset = offset](Stream& s) { encodeBoundBufferAt(s, offset); },
                 .command = [](Stream& s, const Call&) { encodeFillBoundBuffer(s); },
                 .calls = {{0, 0}},
-                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+                .endsContext = true});
         }
         // The image is 64 by 64 RGBA8 (16 KiB) in 64 KiB of memory.
         const auto copyToImage = [](Stream& s, const Call&) {
@@ -2540,7 +2546,7 @@ const std::vector<Plan>& plans() {
                     },
                 .command = copyToImage,
                 .calls = {{0, 0}},
-                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+                .endsContext = true});
         }
 
         // The stream of an indexed query.
@@ -2964,6 +2970,18 @@ void encodeDevice(Stream& s, const DeviceExtras& device) {
 // The id of the context a row checks after its calls; the row's own is 1.
 constexpr std::uint32_t freshContextId = 2;
 
+// A context of its own, on a device of its own, is served as before: what the
+// first context sent reached nothing it shares.
+void checkAnotherContext(const char* name, const DeviceExtras& device) {
+    Session fresh(
+        freshContextId, [device](Stream& s) { encodeDevice(s, device); }, replyResourceId + 1);
+    Stream buffer;
+    encodeUnboundBuffer(buffer, true);
+    const std::string lost =
+        std::string(name) + ": a second context was not served after the calls";
+    requireAnswered(fresh.ask(buffer), createBuffer, VK_SUCCESS, lost.c_str());
+}
+
 // A row: the plan's device, a recording command buffer, the objects, the calls,
 // and a command buffer that ends.
 Row rowOf(const Plan& plan) {
@@ -2974,8 +2992,13 @@ Row rowOf(const Plan& plan) {
             if (plan.objects) {
                 Stream objects;
                 plan.objects(objects);
-                require(session.send(objects),
-                    std::string(plan.name) + ": an object of the row was refused");
+                const bool served = session.send(objects);
+                if (plan.endsContext) {
+                    require(!served, std::string(plan.name) + ": the bind was not refused");
+                    checkAnotherContext(plan.name, device);
+                    return;
+                }
+                require(served, std::string(plan.name) + ": an object of the row was refused");
             }
             if (plan.script)
                 plan.script(session);
@@ -3012,16 +3035,7 @@ Row rowOf(const Plan& plan) {
             require(session.send(release),
                 std::string(plan.name) + ": the command buffer could not be freed");
 
-            // A context of its own, on a device of its own, is served as
-            // before: what the first context sent reached nothing it shares.
-            Session fresh(
-                freshContextId, [device](Stream& s) { encodeDevice(s, device); },
-                replyResourceId + 1);
-            Stream buffer;
-            encodeUnboundBuffer(buffer, true);
-            const std::string lost =
-                std::string(plan.name) + ": a second context was not served after the calls";
-            requireAnswered(fresh.ask(buffer), createBuffer, VK_SUCCESS, lost.c_str());
+            checkAnotherContext(plan.name, device);
         },
         false, [device](Stream& s) { encodeDevice(s, device); }};
 }

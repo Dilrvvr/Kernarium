@@ -1251,6 +1251,7 @@ struct kk_cmd_buffer {
    struct vk_command_buffer vk;
    struct kk_device *dev;
    struct kk_address_cache address_cache;
+   struct kk_driver_ranges driver_ranges;
    struct util_dynarray checked_memory;
    uint64_t checked_frees;
    bool memory_freed;
@@ -1416,6 +1417,7 @@ recording_reset(struct recording *r)
    r->cmd->checked_memory.size = 0;
    r->cmd->memory_freed = false;
    memset(&r->cmd->address_cache, 0, sizeof(r->cmd->address_cache));
+   memset(&r->cmd->driver_ranges, 0, sizeof(r->cmd->driver_ranges));
    memset(r->touched, 0, sizeof(r->touched));
    r->touched_count = 0;
 }
@@ -1600,6 +1602,81 @@ directed_tests(struct world *w, struct recording *r)
    recording_reset(r);
 }
 
+/* The runtime binds the vertex buffer of its own draws (a clear, a blit) by an
+ * address of the command buffer's pool, which is no memory object. That bind
+ * is not refused, notes nothing and takes no lock, and a range the driver did
+ * not map is as refused as ever. */
+static void
+directed_tests_of_driver_ranges(struct world *w, struct recording *r)
+{
+   struct kk_cmd_buffer *cmd = r->cmd;
+   const uint64_t pool = 0x20000000000ull;
+   struct kk_memory_extent found;
+   world_alloc(w, 1);
+   const uint64_t a = slot_base(1);
+   unsigned locks = w->dev.locks;
+
+   if (kk_cmd_range_is_memory(cmd, pool, 0x100) || error_of(cmd) != VK_ERROR_VALIDATION_FAILED_EXT)
+      FAIL("a range the driver did not map is memory\n");
+   reset_error(cmd);
+   if (kk_cmd_find_memory(cmd, 0, 0, &found))
+      FAIL("an empty entry of the driver's ranges holds an empty range at 0\n");
+
+   kk_driver_ranges_add(&cmd->driver_ranges, pool, 0x1000);
+   locks = w->dev.locks;
+   if (!kk_cmd_range_is_memory(cmd, pool, 0x1000) || !kk_cmd_range_is_memory(cmd, pool + 0x10, 0x100) ||
+       !kk_cmd_range_is_memory(cmd, pool + 0xff0, 0x10) || error_of(cmd) != 0)
+      FAIL("a range the driver mapped is refused\n");
+   if (w->dev.locks != locks || noted_count(cmd) != 0)
+      FAIL("a range the driver mapped takes the lock or is noted\n");
+   if (!kk_cmd_find_memory(cmd, pool + 0x20, 0x20, &found) || found.address != pool ||
+       found.size != 0x1000)
+      FAIL("a range the driver mapped is not found whole\n");
+   if (kk_cmd_fitting_draws(cmd, pool, 16, 16, 4) != 4 ||
+       kk_cmd_fitting_draws(cmd, pool + 0xff0, 16, 16, 4) != 1)
+      FAIL("the draws that fit a range the driver mapped are not counted\n");
+   if (!kk_cmd_memory_is_held(cmd))
+      FAIL("a submit after a bind of a range the driver mapped does not hold\n");
+
+   if (kk_cmd_range_is_memory(cmd, pool + 0xff0, 0x11) ||
+       error_of(cmd) != VK_ERROR_VALIDATION_FAILED_EXT)
+      FAIL("a range across the end of the driver's range is memory\n");
+   reset_error(cmd);
+   if (kk_cmd_range_is_memory(cmd, pool - 1, 2) || kk_cmd_range_is_memory(cmd, pool + 0x1000, 1))
+      FAIL("a range outside the driver's range is memory\n");
+   reset_error(cmd);
+   if (kk_cmd_range_is_memory(cmd, pool, UINT64_MAX))
+      FAIL("a range that wraps is memory\n");
+   reset_error(cmd);
+
+   /* Application memory is looked for as before, beside it. */
+   if (!kk_cmd_range_is_memory(cmd, a + 8, 8) || noted_count(cmd) != 1 ||
+       !kk_cmd_range_is_memory(cmd, pool, 8) || noted_count(cmd) != 1)
+      FAIL("the driver's range and application memory do not hold side by side\n");
+   world_free(w, 1);
+   if (kk_cmd_memory_is_held(cmd))
+      FAIL("the memory of a command is freed and the submit holds\n");
+   if (!kk_cmd_range_is_memory(cmd, pool + 8, 8))
+      FAIL("a free of application memory took the driver's range\n");
+
+   /* It keeps the last KK_DRIVER_RANGES, as the driver maps them. */
+   for (unsigned i = 1; i <= KK_DRIVER_RANGES; i++)
+      kk_driver_ranges_add(&cmd->driver_ranges, pool + 0x10000ull * i, 0x100);
+   if (kk_cmd_range_is_memory(cmd, pool, 8))
+      FAIL("a range the driver mapped and that was pushed out is memory\n");
+   reset_error(cmd);
+   for (unsigned i = 1; i <= KK_DRIVER_RANGES; i++) {
+      if (!kk_cmd_range_is_memory(cmd, pool + 0x10000ull * i, 0x100))
+         FAIL("one of the last ranges the driver mapped is refused\n");
+   }
+
+   /* A reset of the recording leaves none. */
+   recording_reset(r);
+   if (kk_cmd_range_is_memory(cmd, pool + 0x10000, 8))
+      FAIL("a range of an earlier recording is memory\n");
+   reset_error(cmd);
+}
+
 /* A command that resolves an address keeps the memory like every other: freed
  * before the submit, the submit refuses it. */
 static void
@@ -1728,6 +1805,11 @@ int main(void)
    r.cmd = cmd;
    directed_tests(&w, &r);
    directed_tests_of_resolve(&w, &r);
+   memset(&w, 0, sizeof(w));
+   memset(&r, 0, sizeof(r));
+   r.cmd = cmd;
+   recording_reset(&r);
+   directed_tests_of_driver_ranges(&w, &r);
    memset(&w, 0, sizeof(w));
    memset(&r, 0, sizeof(r));
    r.cmd = cmd;
@@ -1901,6 +1983,30 @@ CACHE_MUTANTS = {
 # The breaks of the lookup, of what a command buffer remembers, and of the check
 # of a submit.
 LOOKUP_MUTANTS = {
+    "the ranges the driver mapped are not looked for": (
+        "   if (own != NULL) {\n      *found = *own;",
+        "   if (own != NULL && 0) {\n      *found = *own;",
+    ),
+    "a range the driver mapped is noted": (
+        "   if (own != NULL) {\n      *found = *own;\n      return true;",
+        "   if (own != NULL) {\n      *found = *own;\n"
+        "      kk_cmd_note_memory(cmd, found, 0);\n      return true;",
+    ),
+    "a range the driver mapped is looked for by its first byte": (
+        "                                           ranges->entry[i].size, address,\n"
+        "                                           size))",
+        "                                           ranges->entry[i].size, address,\n"
+        "                                           0))",
+    ),
+    "the ranges the driver mapped are not the last ones": (
+        "   ranges->next = (ranges->next + 1) % KK_DRIVER_RANGES;",
+        "   ranges->next = 0;",
+    ),
+    "an empty entry of the driver's ranges holds a range": (
+        "      if (ranges->entry[i].size != 0 &&\n"
+        "          kk_device_address_range_contains(ranges->entry[i].address,",
+        "      if (1 &&\n          kk_device_address_range_contains(ranges->entry[i].address,",
+    ),
     "an empty range lies in an object only before its end": (
         "      return offset <= allocation_size;",
         "      return offset < allocation_size;",
@@ -2166,6 +2272,10 @@ def model_source(patch: str) -> str:
         c_text(address, r"struct kk_address_cache \{.*?\n\};\n"),
         c_function(address, "kk_address_cache_find"),
         c_function(address, "kk_address_cache_insert"),
+        c_text(address, r"#define KK_DRIVER_RANGES \d+\n"),
+        c_text(address, r"struct kk_driver_ranges \{.*?\n\};\n"),
+        c_function(address, "kk_driver_ranges_add"),
+        c_function(address, "kk_driver_ranges_find"),
         c_function(limits, "vk_strided_count_fitting"),
     ]
     functions = [
