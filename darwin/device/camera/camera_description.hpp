@@ -85,6 +85,21 @@ struct ArrangementOptions {
     std::function<std::uint32_t(const uml::platform::CameraInfo&)> sensorOrientation;
 };
 
+/* The zoom of a camera whose array the device fitted (a camera with no Bayer
+ * still states a pixel array of the area of its largest photo or video size)
+ * is stated up to what that array can honour: the array's shorter side over
+ * this many pixels. The guest crops the array to its zoom in whole pixels and
+ * the crop region comes back from the camera service and the camera HAL a pixel
+ * or two off, so a region of fewer than about 28 pixels on a side is no longer
+ * the one an application asked for within 5 percent (the CTS digital zoom
+ * test's check of the front camera, whose platform zoom of 94.5 outlived a
+ * 2016 x 1512 array). */
+inline constexpr std::uint32_t minimumZoomedExtent = 32;
+
+/* The largest zoom ratio a camera that states a pixel array of this size can
+ * honour, and never below 1. */
+[[nodiscard]] float maximumZoomOfPixelArray(std::uint32_t width, std::uint32_t height) noexcept;
+
 /* The wire's cameras for a host, in wire order: the primary back camera (the
  * wide lens, or else the ultra wide, or else the telephoto), the front camera,
  * the other back lenses (wide, ultra wide, telephoto) and then any external
@@ -95,7 +110,9 @@ struct ArrangementOptions {
  * names, the primary back camera with the front camera comes first, then the
  * other pairs with the front camera, and a pair that would make a third camera
  * run with them conflicts. A camera that runs in an anchor is stated up to
- * the zoom the system recommends for the anchor, where it gives one. */
+ * the zoom the system recommends for the anchor, where it gives one, and a
+ * camera whose pixel array was fitted no further than its array can honour
+ * (`maximumZoomOfPixelArray`). */
 [[nodiscard]] std::vector<CameraDescription> arrangeCameras(
     std::span<const uml::platform::CameraInfo> infos, std::span<const std::vector<std::size_t>> concurrentSets,
     std::string_view hostModel, const CalibrationStore& calibration, const ArrangementOptions& options);

@@ -220,6 +220,7 @@ target_link_libraries(uml_camera_description_tests PRIVATE UML::CameraDevice UML
 target_include_directories(
     uml_camera_description_tests
     PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/camera/hal
+            ${PROJECT_SOURCE_DIR}/tests/unit/andarium
 )
 uml_add_unit_test(NAME camera-description COMMAND uml_camera_description_tests
     LABELS "device;camera"

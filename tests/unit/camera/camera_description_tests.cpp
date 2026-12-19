@@ -5,6 +5,7 @@
 #include "calibration_store.hpp"
 #include "camera_description.hpp"
 #include "camera_ids.hpp"
+#include "camera_zoom_model.hpp"
 #include "front_tables.hpp"
 #include "require.hpp"
 #include "photo_dimensions.hpp"
@@ -15,12 +16,16 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace uml::camera;
 using namespace uml::platform;
 using uml::testing::load;
 using uml::testing::require;
+namespace zoom = andarium::camera::zoom_model;
 
 namespace {
 
@@ -1407,6 +1412,209 @@ void testAFrontCameraWithoutFormatsIsLimitedToo()
     require(checked == 2, "both cameras were seen");
 }
 
+// The zoom a guest is told, as the ratio the camera HAL reads from the wire (never below 1), and the digital zoom sweep of
+// the CTS through the crop round trip of the camera service and the HAL, over the array the guest is told.
+float maximumDigitalZoomOf(const CameraDescription& camera)
+{
+    return std::max(1.0f, float(camera.wire.zoom_max_q16) / 65536.0f);
+}
+
+zoom::SweepErrors sweepOf(const CameraDescription& camera)
+{
+    return zoom::digital_zoom_sweep({0, 0, std::int32_t(camera.wire.pixel_array_width), std::int32_t(camera.wire.pixel_array_height)},
+                                    maximumDigitalZoomOf(camera));
+}
+
+// A front camera as the iPhone and the iPad mini state it on iOS: every format delivers a digital zoom of 94.5 (the iPhone
+// front camera's own maximum in its 1920x1440 multi-camera format; 94.5 stands for the iPad mini's, which is not known), and
+// the device raises for more in another format. The camera is stated in the shape of its largest limited photo, 2016x1512
+// of a 4032x3024 (3088x2316) sensor, so zoom 94.5 would leave a crop of 21 x 16 pixels.
+std::vector<CameraInfo> frontCamerasWithTheFormatsZoom(const std::vector<CameraCaptureFormat>& formats, float formatMaximum)
+{
+    CameraInfo back = tabletCamera();
+    back.pixelArrayWidth = 4032;
+    back.pixelArrayHeight = 3024;
+    back.zoomMaximum = 123.75f;
+    for (auto& format : back.captureFormats) format.recommendedZoomMaximum = 6.0f;
+    auto front = frontCameraOf(formats, "front");
+    front.zoomMaximum = 128.875f;
+    for (auto& format : front.captureFormats) format.maximumZoom = formatMaximum;
+    return {back, front};
+}
+
+// A camera's digital zoom ends where its pixel array can still be cropped to the ratio the application asks for. The array
+// of a camera without a Bayer still is fitted to its photos (the front camera's is 2016x1512 of a 4032x3024 sensor) and
+// the zoom the platform states for the format is the sensor's: the CTS digital zoom test asks for crops of 15 ratios up
+// to the stated maximum and the guest hands back a crop of a pixel or two off at the end of the range, which a crop of
+// 22 x 16 pixels (a quarter of the 94.5 of the iPhone's front camera) is too small to absorb within 5 percent. A camera
+// whose array was fitted is stated up to what its array honours, and a camera whose array is the sensor's is not touched.
+void testTheZoomOfAFittedArrayIsWhatTheArrayHonours()
+{
+    constexpr std::uint32_t one = 65536;
+    struct Row {
+        const char* name;
+        std::vector<CameraCaptureFormat> formats;
+        float formatMaximum;
+    };
+    for (const auto& row : {Row {"phone front", uml::testing::phoneFrontFormats(), 94.5f},
+                            Row {"mini front", uml::testing::miniFrontFormats(), 94.5f},
+                            Row {"mini front, a greater zoom", uml::testing::miniFrontFormats(), 100.5f},
+                            Row {"mini front, the greatest zoom", uml::testing::miniFrontFormats(), 123.75f}}) {
+        const auto infos = frontCamerasWithTheFormatsZoom(row.formats, row.formatMaximum);
+        const auto cameras = arrangeCameras(infos, std::vector<std::vector<std::size_t>> {{0, 1}}, "phone", CalibrationStore(), {});
+        require(cameras.size() == 2, row.name);
+        const auto& front = ofPlatformCamera(cameras, 1);
+        require(front.wire.pixel_array_width == 2016 && front.wire.pixel_array_height == 1512, "the front camera's array is fitted");
+        // The zoom the platform states for the format, honoured by the array the guest is told: nothing of the sweep fails,
+        // and the zoom is no more than the array's shorter side over 32 pixels.
+        const auto errors = sweepOf(front);
+        require(errors.total() == 0, std::string(row.name) + ": " + std::to_string(errors.total()) + " errors in the sweep of the front camera's " +
+                                         std::to_string(maximumDigitalZoomOf(front)) + ": " + errors.steps);
+        require(front.wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)), "the front camera zooms to its array's 47.25");
+        require(front.info.zoomMaximum == 47.25f && front.wire.zoom_min_q16 == one, "from 1.0");
+        // The same array stated up to the platform's zoom is what the CTS found: two errors a sweep at 94.5 (the model is
+        // checked against the logged residual in camera_crop_tests.cpp).
+        const auto platform = zoom::digital_zoom_sweep({0, 0, 2016, 1512}, row.formatMaximum);
+        require(platform.total() > 0 && (row.formatMaximum != 94.5f || platform.total() == 2),
+                "at the platform's own maximum the sweep fails: " + platform.steps);
+        // The back camera's array is the sensor's and its zoom the anchor's recommendation, unchanged.
+        const auto& back = ofPlatformCamera(cameras, 0);
+        require(back.wire.pixel_array_width == 4032 && back.wire.pixel_array_height == 3024, "the back camera's array is the sensor's");
+        require(back.wire.zoom_max_q16 == 6 * one && back.info.zoomMaximum == 6.0f, "the back camera zooms to the anchor's 6");
+        require(sweepOf(back).total() == 0, "the sweep of the back camera has no error");
+    }
+}
+
+// The bound is the arithmetic of the sweep. The model leaves a crop of 26 pixels or more on the shorter side within 5
+// percent through the camera service and the HAL, and a crop below that fails on its rounding, in whatever shape the array
+// is; 32 is the margin. Every array of every common shape and size is honoured to its stated maximum, and a bound of the
+// shorter side over 24 fails the real arrays, so the bound does not hold by being low.
+void testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape()
+{
+    require(maximumZoomOfPixelArray(2016, 1512) == 47.25f, "the front camera's array");
+    require(maximumZoomOfPixelArray(4032, 3024) == 94.5f, "a 12 MP array");
+    require(maximumZoomOfPixelArray(1512, 2016) == 47.25f, "a portrait array");
+    require(maximumZoomOfPixelArray(1920, 1080) == 33.75f && maximumZoomOfPixelArray(3840, 2160) == 67.5f, "16:9 arrays");
+    require(maximumZoomOfPixelArray(0, 0) == 1.0f && maximumZoomOfPixelArray(640, 0) == 1.0f && maximumZoomOfPixelArray(16, 16) == 1.0f &&
+                maximumZoomOfPixelArray(32, 32) == 1.0f && maximumZoomOfPixelArray(64, 64) == 2.0f,
+            "an array too small to zoom has no zoom, and never a ratio below 1");
+    const std::pair<int, int> shapes[] = {{4, 3}, {16, 9}, {16, 10}, {3, 2}, {5, 4}, {1, 1}, {3, 4}, {9, 16}};
+    std::size_t arrays = 0;
+    for (const auto& [wide, high] : shapes)
+        for (int unit = 120; unit <= 2016; unit += 8) {
+            const std::uint32_t width = std::uint32_t(unit / wide * wide) & ~1u, height = std::uint32_t(unit / wide * high) & ~1u;
+            if (width < 256 || height < 256 || width > 8064 || height > 8064) continue;
+            const float maximum = maximumZoomOfPixelArray(width, height);
+            // The shorter side over 32 never falls below the ratio 1: the sweep of 15 steps is only for a camera that zooms.
+            const auto errors = zoom::digital_zoom_sweep({0, 0, std::int32_t(width), std::int32_t(height)}, maximum);
+            require(errors.total() == 0, "the sweep of a " + std::to_string(width) + "x" + std::to_string(height) +
+                                             " array at its maximum " + std::to_string(maximum) + ": " + errors.steps);
+            ++arrays;
+        }
+    require(arrays > 300, "many arrays were swept");
+    // On the real arrays no maximum from 8 up to the bound fails (the bound is not a lucky one), and the sweep fails at some
+    // maximum between the bound and the shorter side over 24 (the arithmetic is not met by a lower bound than 32).
+    for (const auto& [width, height] : {std::pair<std::int32_t, std::int32_t> {2016, 1512}, {3088, 2316}, {4032, 3024}}) {
+        const float bound = maximumZoomOfPixelArray(std::uint32_t(width), std::uint32_t(height));
+        for (float maximum = 8.0f; maximum <= bound; maximum += 0.25f)
+            require(zoom::digital_zoom_sweep({0, 0, width, height}, maximum).total() == 0,
+                    "the sweep of a " + std::to_string(width) + "x" + std::to_string(height) + " array at " + std::to_string(maximum));
+        bool failed = false;
+        for (float maximum = bound + 0.25f; maximum <= float(std::min(width, height)) / 24.0f; maximum += 0.25f)
+            failed = failed || zoom::digital_zoom_sweep({0, 0, width, height}, maximum).total() > 0;
+        require(failed, "a bound of the shorter side over 24 would fail the real arrays, and the sweep shows it");
+    }
+}
+
+// The camera whose array is the sensor's keeps the platform's zoom whatever its size: nothing was fitted, so nothing
+// is said of the zoom. (A camera that keeps a Bayer still keeps the sensor's array too, and so its zoom.)
+void testAnArrayThatWasNotFittedKeepsThePlatformsZoom()
+{
+    constexpr std::uint32_t one = 65536;
+    // A back camera whose sensor is the 2016x1512 of its largest photo: nothing to fit, so nothing is said of the zoom.
+    CameraInfo small;
+    small.identifier = "small-back";
+    small.position = CameraPosition::back;
+    small.lens = CameraLensKind::wide;
+    small.pixelArrayWidth = 2016;
+    small.pixelArrayHeight = 1512;
+    small.zoomMaximum = 128.875f;
+    small.captureFormats = {{1920, 1440, {{1, 30}}, {{2016, 1512}, {1920, 1440}}, true, false}};
+    small.captureFormats[0].maximumZoom = 94.5f;
+    small.videoFormats.push_back({1920, 1440, 1, 30, false});
+    small.stillSizes = {{2016, 1512}, {1920, 1440}};
+    const auto kept = arrangeCameras(std::vector<CameraInfo> {small}, {}, "phone", CalibrationStore(), {});
+    require(kept.size() == 1 && kept[0].wire.pixel_array_width == 2016 && kept[0].wire.pixel_array_height == 1512,
+            "its array is its largest photo's, as the sensor gave it");
+    require(kept[0].wire.zoom_max_q16 == std::uint32_t(94.5f * float(one)), "and its zoom is the platform's");
+    // The same camera on a 4032x3024 sensor has its array fitted to the photos, and so its zoom.
+    auto sensor = small;
+    sensor.pixelArrayWidth = 4032;
+    sensor.pixelArrayHeight = 3024;
+    const auto fitted = arrangeCameras(std::vector<CameraInfo> {sensor}, {}, "phone", CalibrationStore(), {});
+    require(fitted.size() == 1 && fitted[0].wire.pixel_array_width == 2016 && fitted[0].wire.pixel_array_height == 1512 &&
+                fitted[0].wire.zoom_max_q16 == std::uint32_t(47.25f * float(one)),
+            "fitted to 2016x1512, it is stated up to 47.25");
+    // The cap is a ceiling and not a value: a zoom under it is the platform's, and a camera that does not zoom stays one.
+    sensor.captureFormats[0].maximumZoom = 10.0f;
+    const auto low = arrangeCameras(std::vector<CameraInfo> {sensor}, {}, "phone", CalibrationStore(), {});
+    require(low.size() == 1 && low[0].wire.pixel_array_width == 2016 && low[0].wire.zoom_max_q16 == 10 * one,
+            "a zoom the array honours is left as it is");
+    sensor.captureFormats[0].maximumZoom = 1.0f;
+    sensor.zoomMaximum = 1.0f;
+    const auto flat = arrangeCameras(std::vector<CameraInfo> {sensor}, {}, "phone", CalibrationStore(), {});
+    require(flat.size() == 1 && flat[0].wire.zoom_min_q16 == one && flat[0].wire.zoom_max_q16 == one,
+            "a camera without a zoom has none after the fit, and its range holds 1.0");
+    // A small array is stated up to its own shorter side over 32 pixels, and one too small to zoom at all at 1.0, never below.
+    for (const auto& [width, height, expected] : {std::tuple<std::uint32_t, std::uint32_t, float> {160, 120, 3.75f}, {32, 24, 1.0f}}) {
+        CameraInfo tiny = sensor;
+        tiny.identifier = "tiny";
+        tiny.zoomMaximum = 128.875f;
+        tiny.captureFormats = {{width, height, {{1, 30}}, {{width, height}}, true, false}};
+        tiny.captureFormats[0].maximumZoom = 94.5f;
+        tiny.videoFormats = {{width, height, 1, 30, false}};
+        tiny.stillSizes = {{width, height}};
+        const auto cut = arrangeCameras(std::vector<CameraInfo> {tiny}, {}, "phone", CalibrationStore(), {});
+        require(cut.size() == 1 && cut[0].wire.pixel_array_width == width && cut[0].wire.zoom_min_q16 == one &&
+                    cut[0].wire.zoom_max_q16 == std::uint32_t(expected * float(one)),
+                "a small fitted array is stated up to its shorter side over 32 pixels, and never under 1.0");
+    }
+    // The ceiling never takes the range under its own minimum.
+    CameraInfo raised = sensor;
+    raised.identifier = "raised";
+    raised.zoomMinimum = 2.0f;
+    raised.zoomMaximum = 128.875f;
+    raised.captureFormats = {{32, 24, {{1, 30}}, {{32, 24}}, true, false}};
+    raised.captureFormats[0].maximumZoom = 94.5f;
+    raised.videoFormats = {{32, 24, 1, 30, false}};
+    raised.stillSizes = {{32, 24}};
+    const auto floor = arrangeCameras(std::vector<CameraInfo> {raised}, {}, "phone", CalibrationStore(), {});
+    require(floor.size() == 1 && floor[0].wire.zoom_min_q16 == 2 * one && floor[0].wire.zoom_max_q16 == 2 * one,
+            "a ceiling under the range's own minimum leaves the minimum");
+}
+
+// Every synthetic host: whatever zoom a described camera is stated up to, the sweep of the CTS holds on the array it is
+// stated with, with the tier's caps on the photos and on the array.
+void testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours()
+{
+    std::size_t swept = 0;
+    for (const auto profile : {SyntheticCameraProfile::phone, SyntheticCameraProfile::tablet,
+                               SyntheticCameraProfile::tabletDualFront, SyntheticCameraProfile::laptop}) {
+        const Host host(profile);
+        for (const auto tier : {CameraTier::small, CameraTier::large})
+            for (const auto& camera : host.arrange(tier)) {
+                const auto errors = sweepOf(camera);
+                require(errors.total() == 0, "the sweep of a described camera's zoom: " + errors.steps);
+                // A back camera keeps the zoom its lens is stated with: the array's bound is not what ends its range.
+                if (camera.info.position == CameraPosition::back)
+                    require(maximumDigitalZoomOf(camera) < maximumZoomOfPixelArray(camera.wire.pixel_array_width, camera.wire.pixel_array_height),
+                            "the array's bound is not the end of a back camera's range");
+                swept += maximumDigitalZoomOf(camera) > 1.0f;
+            }
+    }
+    require(swept > 0, "cameras that zoom were swept");
+}
+
 } // namespace
 
 int main()
@@ -1442,5 +1650,9 @@ int main()
     testTheFrontStillLimitOnTheSecondRealFrontTable();
     testAFormatThatTheLimitLeavesWithNoPhotoMayStillBeTheAnchor();
     testAFrontCameraWithoutFormatsIsLimitedToo();
+    testTheZoomOfAFittedArrayIsWhatTheArrayHonours();
+    testTheMaximumZoomOfAPixelArrayHoldsTheSweepInEveryShape();
+    testAnArrayThatWasNotFittedKeepsThePlatformsZoom();
+    testEveryDescribedCameraZoomsOnlyAsFarAsItsArrayHonours();
     return 0;
 }
