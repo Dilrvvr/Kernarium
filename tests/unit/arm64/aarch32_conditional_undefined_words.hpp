@@ -22,8 +22,9 @@
  * failing condition: an A32 word in coprocessor space (bits 27:25 = 110, or
  * bits 27:24 = 1110) with a condition other than AL, whose reason is any of the
  * three, unless the decoder with every extension finds it UNPREDICTABLE
- * (program_builder_a32.cpp). A T32 word in an IT block never takes that path:
- * the decoder reports condition 14 for an undefined word.
+ * (program_builder_a32.cpp; the VJCVT row, which is). A T32 word in an IT block
+ * never takes that path: the decoder reports condition 14 for an undefined
+ * word.
  *
  * The rows record the engines, not the architecture: which behaviour matches
  * hardware is not measured here, and a probe of hardware is to settle it. Until
@@ -36,7 +37,7 @@ enum class Reason { profile, unallocated, feature };
 
 /* The optional extension a `feature` word needs, which the engine's host must
  * lack for the word to decode as undefined. */
-enum class Lacks { none, bf16, crc32 };
+enum class Lacks { none, bf16, crc32, jscvt };
 
 struct Word final {
     const char* name;
@@ -59,6 +60,7 @@ inline constexpr Word words[] = {
     {"mrc p7 in it eq", Reason::unallocated, true, 0xee10'0710U, Lacks::none, false},
     {"vcvtbeq.bf16.f32", Reason::feature, false, 0x0eb3'0940U, Lacks::bf16, true},
     {"crc32beq", Reason::feature, false, 0x010e'3044U, Lacks::crc32, false},
+    {"vjcvteq.s32.f64", Reason::feature, false, 0x0eb9'0bc1U, Lacks::jscvt, false},
     {"vcvtb.bf16.f32 in it eq", Reason::feature, true, 0xeeb3'0940U, Lacks::bf16, false},
 };
 

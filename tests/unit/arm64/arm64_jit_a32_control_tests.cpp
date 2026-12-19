@@ -851,7 +851,14 @@ void extensions_decode_only_where_the_host_has_them() {
 namespace conditional = ::uml::emulator::tests::a32_conditional;
 
 Extension lacking_extension(conditional::Lacks lacks) {
-  return lacks == conditional::Lacks::bf16 ? Extension::bf16 : Extension::crc32;
+  switch (lacks) {
+  case conditional::Lacks::bf16:
+    return Extension::bf16;
+  case conditional::Lacks::crc32:
+    return Extension::crc32;
+  default:
+    return Extension::jscvt;
+  }
 }
 
 void an_undefined_word_faults_whatever_its_condition() {

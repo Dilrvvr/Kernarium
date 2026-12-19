@@ -462,6 +462,9 @@ void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
         host.crc32 = false;
         host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::crc32));
         break;
+    case conditional::Lacks::jscvt:
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::jscvt));
+        break;
     }
     return host;
 }
