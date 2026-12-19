@@ -49,9 +49,9 @@ USAGE_KEY = "NSBluetoothAlwaysUsageDescription"
 USAGE_TEXT = "Fixture text of the Bluetooth prompt."
 
 
-def run(app: Path) -> subprocess.CompletedProcess[str]:
+def run(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-B", str(SCRIPT), str(app)],
+        [sys.executable, "-B", str(SCRIPT), *options, str(app)],
         check=False,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -1580,6 +1580,848 @@ class UniversalBinaries(Libraries):
         text = self.libraries / "script.sh"
         text.write_bytes(b"#!/bin/sh\nexit 0\n")
         self.passes(self.bundle(self.build("clean", CLEAN), framework=text))
+
+
+def running_as_root() -> bool:
+    """Whether this run is root's, for which a file whose mode is 0 is readable all the same."""
+    import os
+
+    return os.geteuid() == 0
+
+
+class BackgroundModes(Libraries):
+    """The AltStore build has no background mode: no Info.plist of its archive declares a background key, no
+    Mach-O file of it loads AVKit (the Picture in Picture window), MediaPlayer (the Now Playing card), CallKit (the
+    call probe) or BackgroundTasks, names a type of those surfaces or the system's side of them, and none of its
+    string tables holds their words. Release and Debug carry the mode and the surfaces, so the same bundles pass
+    for them."""
+
+    ALTSTORE = ("--configuration", "AltStore")
+    AVKIT = "/System/Library/Frameworks/AVKit.framework/AVKit"
+    MEDIA_PLAYER = "/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer"
+    CALLKIT = "/System/Library/Frameworks/CallKit.framework/CallKit"
+    BACKGROUND_TASKS = "/System/Library/Frameworks/BackgroundTasks.framework/BackgroundTasks"
+    LC_LOAD_WEAK_DYLIB = 0x80000018
+    LC_REEXPORT_DYLIB = 0x8000001F
+    KEYS = (
+        "UIBackgroundModes",
+        "WKBackgroundModes",
+        "BGTaskSchedulerPermittedIdentifiers",
+        "NSLocationAlwaysAndWhenInUseUsageDescription",
+        "NSLocationAlwaysUsageDescription",
+    )
+    # The types of the window, the card, the choice and the call probe, as the AltStore build's source names them.
+    TYPES = (
+        "AlbumArtImage",
+        "AudioActivityBridge",
+        "AudioCushionLaunch",
+        "AudioSessionObserver",
+        "BackgroundModeRow",
+        "BackgroundModesLaunch",
+        "BackgroundQoSLaunch",
+        "BackgroundSection",
+        "BackgroundWords",
+        "GuestPictureInPicture",
+        "LiveCallProbe",
+        "MediaBridgeChannel",
+        "MediaChannel",
+        "MediaMinuteSync",
+        "NowPlayingCenter",
+        "PictureInPictureFeed",
+        "PictureInPictureWindow",
+        "RemoteCommandSurface",
+        "StoredMediaApps",
+        "SystemNowPlayingInfo",
+        "SystemRemoteCommands",
+    )
+    # What a binary that uses the system's side of those surfaces names.
+    SYSTEM_NAMES = (
+        "AVPictureInPictureController",
+        "BGTaskScheduler",
+        "CXCallObserver",
+        "MPNowPlayingInfoCenter",
+        "MPRemoteCommandCenter",
+        "beginReceivingRemoteControlEvents",
+    )
+
+    @staticmethod
+    def loading(*libraries: str) -> bytes:
+        """A minimal executable that loads what an application's code loads (libSystem and LocalAuthentication)
+        and `libraries`."""
+        return minimal.executable((minimal.LIBSYSTEM, minimal.LOCAL_AUTHENTICATION, *libraries))
+
+    def altstore_passes(self, app: Path, *options: str) -> None:
+        done = run(app, *self.ALTSTORE, *options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def altstore_refuses(self, app: Path, expect: str, *options: str) -> None:
+        done = run(app, *self.ALTSTORE, *options)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn(expect, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def every_configuration_passes(self, app: Path) -> None:
+        self.passes(app)
+        for configuration in ("Debug", "Release", "AltStore"):
+            with self.subTest(configuration=configuration):
+                done = run(app, "--configuration", configuration)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def release_and_debug_pass(self, app: Path) -> None:
+        self.passes(app)
+        for configuration in ("Debug", "Release"):
+            with self.subTest(configuration=configuration):
+                done = run(app, "--configuration", configuration)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_bundle_with_no_mode_and_no_surface_passes_every_configuration(self) -> None:
+        self.every_configuration_passes(self.app())
+
+    def test_the_key_in_info_plist_is_refused_for_altstore_whatever_it_lists(self) -> None:
+        for modes in (["audio"], [], ["audio", "fetch"], "audio", ["picture-in-picture"], {}, 0):
+            with self.subTest(modes=modes):
+                app = self.app(UIBackgroundModes=modes)
+                self.altstore_refuses(app, "Info.plist: declares UIBackgroundModes")
+                self.release_and_debug_pass(app)
+
+    def test_the_configuration_is_a_known_one(self) -> None:
+        done = run(self.app(), "--configuration", "Altstore")
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn("invalid choice", done.stderr)
+        done = run(self.app(UIBackgroundModes=["audio"]))
+        self.assertEqual(done.returncode, 0, "no configuration is Release's rule: " + done.stderr)
+
+    def test_a_load_command_for_avkit_or_mediaplayer_is_refused_for_altstore(self) -> None:
+        for library in (
+            self.AVKIT,
+            self.MEDIA_PLAYER,
+            "/System/Library/Frameworks/AVKit.framework/Versions/A/AVKit",
+            "@rpath/MediaPlayer.framework/MediaPlayer",
+        ):
+            code = self.loading(library)
+            with self.subTest(library=library):
+                app = self.app_with(code)
+                self.altstore_refuses(
+                    app, f"Andarium: loads {library}, which only the background modes need"
+                )
+                self.release_and_debug_pass(app)
+
+    def test_a_weak_or_reexported_load_command_is_refused_as_well(self) -> None:
+        for command in (self.LC_LOAD_WEAK_DYLIB, self.LC_REEXPORT_DYLIB):
+            code = bytearray(minimal.executable())
+            extra = minimal.library_command(self.AVKIT, command)
+            code[16:20] = struct.pack("<I", struct.unpack_from("<I", code, 16)[0] + 1)
+            code[20:24] = struct.pack("<I", struct.unpack_from("<I", code, 20)[0] + len(extra))
+            code += extra
+            with self.subTest(command=hex(command)):
+                self.altstore_refuses(self.app_with(bytes(code)), "loads " + self.AVKIT)
+
+    def test_the_load_of_another_library_whose_name_is_alike_is_no_load_of_the_frameworks(
+        self,
+    ) -> None:
+        code = self.loading(
+            "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+            "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox",
+            "@rpath/NotAVKit.framework/NotAVKit",
+            "/usr/lib/libAVKit.dylib",
+        )
+        self.altstore_passes(self.app_with(code))
+
+    def test_a_framework_that_links_avkit_or_mediaplayer_is_refused_for_altstore(self) -> None:
+        # What the system's compiler writes for -framework: the install name of the real framework.
+        clean = self.build("clean", CLEAN)
+        for framework in ("AVKit", "MediaPlayer"):
+            linked = self.build(f"links-{framework.lower()}", CLEAN, "-framework", framework)
+            with self.subTest(framework=framework):
+                app = self.bundle(clean, framework=linked)
+                self.altstore_refuses(
+                    app,
+                    f"Runtime.framework/Runtime: loads /System/Library/Frameworks/{framework}.framework/",
+                )
+                self.release_and_debug_pass(app)
+                self.altstore_passes(self.bundle(clean, framework=clean))
+                self.altstore_refuses(
+                    self.bundle(linked), f"Andarium: loads /System/Library/Frameworks/{framework}"
+                )
+
+    def test_the_debug_dylib_of_the_application_is_read_like_the_executable(self) -> None:
+        for name, code, expect in (
+            (
+                "AVKit",
+                minimal.executable((minimal.LIBSYSTEM, self.AVKIT)),
+                "Andarium.debug.dylib: loads",
+            ),
+            (
+                "name",
+                minimal.executable() + b"\0NowPlayingCenter\0",
+                "Andarium.debug.dylib: carries the type",
+            ),
+        ):
+            app = self.app()
+            (app / "Andarium.debug.dylib").write_bytes(code)
+            with self.subTest(name):
+                self.altstore_refuses(app, expect)
+                self.release_and_debug_pass(app)
+
+    def test_the_name_of_a_type_of_the_surfaces_in_the_code_is_refused_for_altstore(self) -> None:
+        for name in self.TYPES:
+            # As a C string and as the length-prefixed name a Swift symbol or type reference carries it.
+            for carried in (f"\0{name}\0", f"$s8Andarium{len(name)}{name}C"):
+                code = minimal.executable() + carried.encode()
+                with self.subTest(name=name, carried=carried):
+                    app = self.app_with(code)
+                    self.altstore_refuses(
+                        app, f"Andarium: carries the type {name} of the background modes"
+                    )
+                    self.release_and_debug_pass(app)
+
+    def test_the_system_names_of_the_surfaces_are_refused_for_altstore(self) -> None:
+        for name in self.SYSTEM_NAMES:
+            # As a string or a selector, and as the symbol of the class the Objective-C runtime links.
+            for carried in (f"\0{name}\0", f"\0_OBJC_CLASS_$_{name}\0"):
+                code = minimal.executable() + carried.encode()
+                with self.subTest(name=name, carried=carried):
+                    app = self.app_with(code)
+                    self.altstore_refuses(
+                        app, f"Andarium: carries {name}, the system's side of the background modes"
+                    )
+                    self.release_and_debug_pass(app)
+
+    def test_a_name_inside_a_longer_word_is_refused_and_a_near_miss_is_not(self) -> None:
+        self.altstore_refuses(
+            self.app_with(minimal.executable() + b"\0LiveMediaChannelState\0"),
+            "carries the type MediaChannel",
+        )
+        near = b"\0NowPlaying\0Center\0Media Channel\0nowplayingcenter\0MediaChanne1\0Picture\0InPicture\0"
+        self.altstore_passes(self.app_with(minimal.executable() + near))
+
+    def test_the_name_in_a_guest_section_is_not_host_code_and_the_name_in_a_framework_is(
+        self,
+    ) -> None:
+        # A guest section carries what was built elsewhere: the names of the types are the host's.
+        guest = self.libraries / "guest-types.bin"
+        guest.write_bytes(b"\0UML_ROOTFS\0NowPlayingCenter\0")
+        carrier = self.build(
+            "carrier-types", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest)
+        )
+        self.assertIn(b"NowPlayingCenter", carrier.read_bytes())
+        self.altstore_passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
+        self.altstore_passes(self.bundle(carrier))
+        # The framework's own code is read like the executable's.
+        named = self.build(
+            "framework-names", 'const char *fixture(void) { return "NowPlayingCenter"; }\n'
+        )
+        app = self.bundle(self.build("clean", CLEAN), framework=named)
+        self.altstore_refuses(
+            app,
+            "Runtime.framework/Runtime: carries the type NowPlayingCenter of the background modes",
+        )
+        self.release_and_debug_pass(app)
+
+    def mixed_with_debug_map(self, name: str, work_name: str) -> Path:
+        """A universal library of an arm64 and an arm64e slice, each linked from an object compiled with -g in
+        `work_name` below the fixtures' directory, so that the debug map of each slice names the object there."""
+        output = self.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            work = self.libraries / work_name
+            work.mkdir(parents=True, exist_ok=True)
+            slices = []
+            for arch, compiler in (("arm64", SDK), ("arm64e", SDK_ARM64E)):
+                source = work / f"{name}-{arch}.c"
+                source.write_text(CLEAN, encoding="utf-8")
+                tool([*compiler, "-g", "-c", str(source), "-o", str(work / f"{name}-{arch}.o")])
+                part = self.libraries / f"lib{name}-{arch}.dylib"
+                tool(
+                    [
+                        *compiler,
+                        "-dynamiclib",
+                        str(work / f"{name}-{arch}.o"),
+                        "-o",
+                        str(part),
+                        f"-Wl,-install_name,@rpath/{output.name}",
+                        *LINK_LOCAL_AUTHENTICATION,
+                    ]
+                )
+                slices.append(str(part))
+            tool(["xcrun", "lipo", "-create", *slices, "-output", str(output)])
+            assert output.read_bytes().count(f"/{work_name}/".encode()) >= 2, (
+                "the debug map of each slice names its object under the directory"
+            )
+        return output
+
+    def test_a_name_in_a_debug_map_only_is_no_trace_of_the_surfaces(self) -> None:
+        # A build with a debug map names the object files of the sources that compile to nothing (a Debug
+        # build's GuestPictureInPicture.o), and Xcode strips the map when it archives: only a name that the
+        # code itself carries counts.
+        mapped = self.build_with_debug_map(
+            "mapped-types", "/derived/NowPlayingCenter-build/src", "derived/NowPlayingCenter-build"
+        )
+        self.assertIn(b"NowPlayingCenter-build", mapped.read_bytes())
+        self.altstore_passes(self.bundle(mapped))
+        carried = self.build_with_debug_map(
+            "mapped-types-code",
+            None,
+            "derived/Other-build",
+            source='const char *fixture(void) { return "NowPlayingCenter"; }\n',
+        )
+        self.altstore_refuses(
+            self.bundle(carried),
+            "Andarium: carries the type NowPlayingCenter of the background modes",
+        )
+
+    def test_the_debug_map_of_every_slice_is_no_trace_of_the_surfaces(self) -> None:
+        universal = self.mixed_with_debug_map("mapped-universal", "derived/NowPlayingCenter-build")
+        # The check's other rules find the build directory in the second slice's map (an application's
+        # executable is a thin file, and Xcode strips its map); the types of the surfaces are not found there.
+        done = run(self.bundle(universal), *self.ALTSTORE)
+        self.assertNotIn("carries the type", done.stderr)
+        self.assertNotIn("the system's side", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_string_tables_and_the_release_notes_of_the_surfaces_are_refused_for_altstore(
+        self,
+    ) -> None:
+        for relative in (
+            "en.lproj/Background.strings",
+            "ja.lproj/Background.strings",
+            "Base.lproj/Background.stringsdict",
+            "es.lproj/WhatsNewBackground.strings",
+            "WhatsNewBackground.json",
+            "Resources/WhatsNewBackground.json",
+        ):
+            app = self.app()
+            (app / relative).parent.mkdir(parents=True, exist_ok=True)
+            (app / relative).write_text("{}")
+            with self.subTest(relative=relative):
+                self.altstore_refuses(app, f"{relative}: a string table or release-note file")
+                self.release_and_debug_pass(app)
+
+    def test_the_tables_that_stay_are_no_trouble(self) -> None:
+        app = self.app()
+        for relative in (
+            "en.lproj/Localizable.strings",
+            "en.lproj/WhatsNew.strings",
+            "WhatsNew.json",
+            "en.lproj/BackgroundNotes.strings",
+            "en.lproj/NotBackground.strings",
+        ):
+            (app / relative).parent.mkdir(parents=True, exist_ok=True)
+            (app / relative).write_text("{}")
+        (app / "en.lproj" / "Background.strings.d").mkdir()
+        self.altstore_passes(app)
+
+    # --- every Info.plist of the bundle
+
+    def test_every_background_key_is_refused_in_the_applications_info_plist(self) -> None:
+        for key in self.KEYS:
+            for value in (["audio"], [], "yes", {}, 0, True):
+                with self.subTest(key=key, value=value):
+                    app = self.app(**{key: value})
+                    self.altstore_refuses(app, f"Info.plist: declares {key}")
+                    self.release_and_debug_pass(app)
+
+    def test_every_info_plist_of_the_bundle_is_read_wherever_it_is(self) -> None:
+        for relative in (
+            "Frameworks/Runtime.framework/Info.plist",
+            "PlugIns/Widget.appex/Info.plist",
+            "PlugIns/Widget.appex/Frameworks/Inner.framework/Info.plist",
+            "Resources/Bundle.bundle/Info.plist",
+        ):
+            for key in self.KEYS:
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(
+                    plistlib.dumps({"CFBundleIdentifier": "org.example.Nested", key: ["audio"]})
+                )
+                with self.subTest(relative=relative, key=key):
+                    self.altstore_refuses(app, f"{relative}: declares {key}")
+                    self.release_and_debug_pass(app)
+        clean = self.app()
+        nested = clean / "PlugIns" / "Widget.appex"
+        nested.mkdir(parents=True)
+        (nested / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "org.example.Widget"})
+        )
+        self.altstore_passes(clean)
+
+    def test_an_info_plist_that_cannot_be_read_is_refused_for_altstore(self) -> None:
+        app = self.app()
+        (app / "PlugIns" / "Widget.appex").mkdir(parents=True)
+        (app / "PlugIns" / "Widget.appex" / "Info.plist").write_bytes(b"not a property list")
+        self.altstore_refuses(
+            app, "PlugIns/Widget.appex/Info.plist: cannot be read as a property list"
+        )
+        self.release_and_debug_pass(app)
+
+    # --- every Mach-O file of the bundle
+
+    def test_a_load_command_for_callkit_or_backgroundtasks_is_refused_for_altstore(self) -> None:
+        for library in (
+            self.CALLKIT,
+            self.BACKGROUND_TASKS,
+            "/System/Library/Frameworks/CallKit.framework/Versions/A/CallKit",
+            "@rpath/BackgroundTasks.framework/BackgroundTasks",
+        ):
+            code = self.loading(library)
+            with self.subTest(library=library):
+                app = self.app_with(code)
+                self.altstore_refuses(
+                    app, f"Andarium: loads {library}, which only the background modes need"
+                )
+                self.release_and_debug_pass(app)
+
+    def test_a_framework_that_links_callkit_or_backgroundtasks_is_refused_for_altstore(
+        self,
+    ) -> None:
+        clean = self.build("clean", CLEAN)
+        for framework in ("CallKit", "BackgroundTasks"):
+            linked = self.build(f"links-{framework.lower()}", CLEAN, "-framework", framework)
+            with self.subTest(framework=framework):
+                app = self.bundle(clean, framework=linked)
+                self.altstore_refuses(
+                    app,
+                    f"Runtime.framework/Runtime: loads /System/Library/Frameworks/{framework}.framework/",
+                )
+                self.release_and_debug_pass(app)
+
+    def test_every_mach_o_file_of_the_bundle_is_read_wherever_it_is(self) -> None:
+        linked = self.build("links-callkit", CLEAN, "-framework", "CallKit")
+        named = self.build(
+            "carrier-names",
+            'const char *fixture(void) { return "AVPictureInPictureController"; }\n',
+        )
+        for relative in (
+            "PlugIns/Widget.appex/Widget",
+            "Frameworks/Inner.framework/Inner",
+            "Frameworks/Runtime.framework/Nested/Deep",
+            "Resources/blob.bin",
+            "libextra.dylib",
+        ):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(linked, path)
+                self.altstore_refuses(
+                    app, f"{relative}: loads /System/Library/Frameworks/CallKit.framework/"
+                )
+                self.release_and_debug_pass(app)
+                other = self.app()
+                path = other / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(named, path)
+                self.altstore_refuses(
+                    other, f"{relative}: carries AVPictureInPictureController, the system's side"
+                )
+                self.release_and_debug_pass(other)
+
+    def test_a_file_that_is_no_mach_o_is_not_read_as_one(self) -> None:
+        app = self.app()
+        (app / "Resources").mkdir()
+        # The names and the frameworks as text, and bytes that begin like nothing this check reads.
+        (app / "Resources" / "notes.txt").write_text(
+            "NowPlayingCenter AVKit.framework CallKit.framework"
+        )
+        (app / "Resources" / "data.bin").write_bytes(b"\0\1\2NowPlayingCenter\0")
+        (app / "Resources" / "empty").write_bytes(b"")
+        (app / "Resources" / "short").write_bytes(b"\xcf")
+        self.altstore_passes(app)
+
+    def test_a_container_the_check_does_not_read_is_refused_for_altstore_wherever_it_is(
+        self,
+    ) -> None:
+        for relative, head in (
+            ("Frameworks/Old.framework/Old", bytes.fromhex("cefaedfe") + bytes(60)),
+            ("Resources/libold.a", b"!<arch>\n" + bytes(60)),
+            ("PlugIns/Widget.appex/Widget", struct.pack(">II", 0xCAFEBABE, 99) + bytes(60)),
+        ):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(head)
+                self.altstore_refuses(app, f"{relative}: is ")
+                self.altstore_refuses(app, "which this check does not read")
+                self.release_and_debug_pass(app)
+
+    @unittest.skipIf(running_as_root(), "a file the owner cannot read is readable to root")
+    def test_a_file_that_cannot_be_read_is_refused_for_altstore_wherever_it_is(self) -> None:
+        for relative in ("Frameworks/Locked.framework/Locked", "Resources/locked.bin"):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Its first bytes cannot be read, so nothing says whether it is a Mach-O: it is a finding.
+                path.write_bytes(minimal.executable())
+                path.chmod(0)
+                self.addCleanup(path.chmod, 0o600)
+                self.altstore_refuses(app, f"{relative}: cannot be read")
+                self.release_and_debug_pass(app)
+
+    def mixed(
+        self,
+        name: str,
+        arm64: tuple[str, ...] = (),
+        arm64e: tuple[str, ...] = (),
+        arm64_source: str = CLEAN,
+        arm64e_source: str = CLEAN,
+    ) -> Path:
+        """A universal library of an arm64 and an arm64e slice, each of its own source and linked with its own
+        options; both link LocalAuthentication, as the application's code does."""
+        output = self.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            slices = []
+            for arch, compiler, source, extra in (
+                ("arm64", SDK, arm64_source, arm64),
+                ("arm64e", SDK_ARM64E, arm64e_source, arm64e),
+            ):
+                part = self.libraries / f"lib{name}-{arch}.dylib"
+                (self.libraries / f"{name}-{arch}.c").write_text(source, encoding="utf-8")
+                tool(
+                    [
+                        *compiler,
+                        "-dynamiclib",
+                        str(self.libraries / f"{name}-{arch}.c"),
+                        "-o",
+                        str(part),
+                        f"-Wl,-install_name,@rpath/{output.name}",
+                        *extra,
+                        *LINK_LOCAL_AUTHENTICATION,
+                    ]
+                )
+                slices.append(str(part))
+            tool(["xcrun", "lipo", "-create", *slices, "-output", str(output)])
+        return output
+
+    def test_every_slice_of_a_universal_file_is_read_for_the_frameworks(self) -> None:
+        for name, slice_name, first, second in (
+            ("avkit-first", "arm64", ("-framework", "AVKit"), ()),
+            ("callkit-second", "arm64e", (), ("-framework", "CallKit")),
+            ("mediaplayer-second", "arm64e", (), ("-framework", "MediaPlayer")),
+            ("tasks-second", "arm64e", (), ("-framework", "BackgroundTasks")),
+        ):
+            universal = self.mixed(f"load-{name}", first, second)
+            with self.subTest(name=name):
+                for app in (
+                    self.bundle(universal),
+                    self.bundle(self.build("clean", CLEAN), framework=universal),
+                ):
+                    self.altstore_refuses(
+                        app, f" in its {slice_name} slice, which only the background modes need"
+                    )
+                    self.release_and_debug_pass(app)
+        clean = self.mixed("load-nothing")
+        self.altstore_passes(self.bundle(clean))
+
+    def test_every_slice_of_a_universal_file_is_read_for_the_names(self) -> None:
+        for slice_name, source_arm64, source_arm64e in (
+            ("arm64", 'const char *fixture(void) { return "LiveCallProbe"; }\n', CLEAN),
+            ("arm64e", CLEAN, 'const char *fixture(void) { return "LiveCallProbe"; }\n'),
+        ):
+            universal = self.mixed(
+                f"name-{slice_name}", arm64_source=source_arm64, arm64e_source=source_arm64e
+            )
+            with self.subTest(slice=slice_name):
+                app = self.bundle(universal)
+                self.altstore_refuses(
+                    app, "Andarium: carries the type LiveCallProbe of the background modes"
+                )
+                self.release_and_debug_pass(app)
+        # A name that only a guest section carries, in either slice, is not the host's.
+        guest = self.libraries / "guest-universal.bin"
+        guest.write_bytes(b"\0UML_ROOTFS\0LiveCallProbe\0")
+        section = "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest)
+        self.altstore_passes(self.bundle(self.mixed("guest-both", (section,), (section,))))
+
+    # --- the words of the surfaces, by what the bundle's tables hold
+
+    WORDS = ("Fixture setting title", "Fixture setting sentence.")
+
+    def sources(
+        self, words: tuple[str, ...] = WORDS, ids: tuple[str, ...] = ("fixture-note",)
+    ) -> Path:
+        """A directory of the shape of Andarium/ that names `words` as the strings of its catalogs and `ids` as
+        the entries of its release notes."""
+        import json
+
+        root = self.root / f"sources-{self.count}"
+        self.count += 1
+        (root / "Localization").mkdir(parents=True)
+        (root / "Andarium" / "Shared").mkdir(parents=True)
+        catalog = {
+            "sourceLanguage": "en",
+            "version": "1.0",
+            "strings": {word: {} for word in words},
+        }
+        for name in ("Background", "WhatsNewBackground"):
+            (root / "Localization" / f"{name}.xcstrings").write_text(json.dumps(catalog))
+        notes = [
+            {
+                "build": 19,
+                "after": "screen-area",
+                "entries": [
+                    {
+                        "id": note,
+                        "title": "Fixture title",
+                        "text": "Fixture text.",
+                        "symbol": "star",
+                    }
+                    for note in ids
+                ],
+            }
+        ]
+        (root / "Andarium" / "Shared" / "WhatsNewBackground.json").write_text(json.dumps(notes))
+        return root
+
+    def table(self, app: Path, relative: str, content: bytes | str) -> None:
+        path = app / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_bytes(content)
+
+    def test_a_table_that_holds_a_word_of_the_surfaces_is_refused_whatever_it_is_called(
+        self,
+    ) -> None:
+        word = self.WORDS[0]
+        binary = lambda table: plistlib.dumps(table, fmt=plistlib.FMT_BINARY)  # noqa: E731
+        tables = {
+            "en.lproj/Localizable.strings": binary({word: word}),
+            "es.lproj/Localizable.strings": binary({"Another key": word}),
+            "en.lproj/Localizable.stringsdict": binary(
+                {word: {"NSStringLocalizedFormatKey": "%#@n@"}}
+            ),
+            "Resources/Words.loctable": binary({"en": {word: word}, "LocProvenance": {}}),
+            "Resources/Plain.strings": plistlib.dumps({word: "x"}),
+            "Resources/Text.strings": f'/* c */\n"{word}" = "x";\n',
+            "Resources/Utf16.strings": f'"{word}" = "x";\n'.encode("utf-16"),
+            "Resources/Notes.json": f'[{{"id": "x", "text": "{word}"}}]',
+            "Resources/Nested/Deeper/Table.strings": binary({word: word}),
+        }
+        for relative, content in tables.items():
+            app = self.app()
+            self.table(app, relative, content)
+            with self.subTest(relative=relative):
+                self.altstore_refuses(
+                    app,
+                    f"{relative}: holds words of the background modes",
+                    "--sources",
+                    str(self.sources()),
+                )
+                self.release_and_debug_pass(app)
+
+    def test_the_second_word_and_the_release_note_ids_are_words_too(self) -> None:
+        sources = self.sources(ids=("fixture-note",))
+        for word in (self.WORDS[1], "fixture-note", "Fixture title", "Fixture text."):
+            app = self.app()
+            self.table(
+                app,
+                "en.lproj/Localizable.strings",
+                plistlib.dumps({word: "x"}, fmt=plistlib.FMT_BINARY),
+            )
+            with self.subTest(word=word):
+                self.altstore_refuses(
+                    app,
+                    "en.lproj/Localizable.strings: holds words of the background modes",
+                    "--sources",
+                    str(sources),
+                )
+        # The fields of the notes that are not words, and the entry they follow, are the notes' own.
+        app = self.app()
+        self.table(
+            app,
+            "WhatsNew.json",
+            '[{"build": 19, "after": "screen-area", "entries": [{"id": "screen-area", "symbol": "star"}]}]',
+        )
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_a_table_of_other_words_is_no_trouble(self) -> None:
+        sources = self.sources()
+        app = self.app()
+        binary = plistlib.dumps(
+            {"Fixture setting": "x", "Another setting sentence": "y", "id": "z"},
+            fmt=plistlib.FMT_BINARY,
+        )
+        for relative, content in {
+            "en.lproj/Localizable.strings": binary,
+            "en.lproj/Localizable.stringsdict": binary,
+            "en.lproj/WhatsNew.strings": '"Fixture setting title and more" = "x";\n',
+            "en.lproj/Broken.strings": b"\xff\xfe\x00 not a table",
+            "WhatsNew.json": '[{"id": "fixture", "title": "Fixture setting", "text": "Fixture"}]',
+            "Resources/Empty.json": "{}",
+            "Resources/Plain.json": '"just a string"',
+            "Resources/Deep.json": "[" * 5000,
+            "Resources/Words.txt": f'"{self.WORDS[0]}"',
+        }.items():
+            self.table(app, relative, content)
+        self.altstore_passes(app, "--sources", str(sources))
+
+    @unittest.skipIf(running_as_root(), "a file the owner cannot read is readable to root")
+    def test_a_table_that_cannot_be_read_is_refused_for_altstore_only(self) -> None:
+        app = self.app()
+        self.table(app, "en.lproj/Locked.strings", '"Anything" = "x";\n')
+        locked = app / "en.lproj" / "Locked.strings"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o600)
+        self.altstore_refuses(
+            app, "en.lproj/Locked.strings: cannot be read", "--sources", str(self.sources())
+        )
+        self.release_and_debug_pass(app)
+
+    def test_a_link_to_a_table_is_not_read_through_and_the_table_is_read_where_it_is(self) -> None:
+        sources = self.sources()
+        app = self.app()
+        (app / "en.lproj").mkdir()
+        (app / "en.lproj" / "Gone.strings").symlink_to(self.root / "nowhere.strings")
+        self.altstore_passes(app, "--sources", str(sources))
+        outside = self.root / "outside.strings"
+        outside.write_text(f'"{self.WORDS[0]}" = "x";\n', encoding="utf-8")
+        (app / "en.lproj" / "Outside.strings").symlink_to(outside)
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_a_catalog_left_in_the_bundle_is_read_by_what_it_holds(self) -> None:
+        import json
+
+        # Xcode compiles a catalog to its tables, but a file of the form that stays is held to the same words:
+        # the texts it holds for a language, as the parser reads them.
+        app = self.app()
+        catalog = {
+            "sourceLanguage": "en",
+            "strings": {"key": {"localizations": {"en": {"stringUnit": {"value": self.WORDS[0]}}}}},
+            "version": "1.0",
+        }
+        self.table(app, "Resources/Other.xcstrings", json.dumps(catalog))
+        self.altstore_refuses(
+            app,
+            "Resources/Other.xcstrings: holds words of the background modes",
+            "--sources",
+            str(self.sources()),
+        )
+        self.release_and_debug_pass(app)
+
+    def test_the_words_of_a_json_table_are_its_values_as_the_parser_reads_them(self) -> None:
+        import json
+
+        sources = self.sources(words=("Caf\u00e9 setting",))
+        # The escapes of a JSON text are read, so that a word with an accent or in another script is found.
+        app = self.app()
+        self.table(app, "Resources/Notes.json", json.dumps({"text": "Caf\u00e9 setting"}))
+        self.assertIn("\\u00e9", (app / "Resources" / "Notes.json").read_text(encoding="utf-8"))
+        self.altstore_refuses(
+            app,
+            "Resources/Notes.json: holds words of the background modes",
+            "--sources",
+            str(sources),
+        )
+        # A field of a document is named, not worded: it is no word of the surfaces when it spells one.
+        app = self.app()
+        self.table(app, "Resources/Notes.json", json.dumps({"Fixture title": "Another sentence"}))
+        self.altstore_passes(app, "--sources", str(self.sources()))
+
+    def test_the_words_of_the_real_catalogs_are_read_without_an_option(self) -> None:
+        import json
+
+        real = Path(__file__).resolve().parents[3] / "Andarium"
+        for name in ("Background", "WhatsNewBackground"):
+            catalog = json.loads(
+                (real / "Localization" / f"{name}.xcstrings").read_text(encoding="utf-8")
+            )
+            word = sorted(catalog["strings"], key=len)[-1]
+            app = self.app()
+            self.table(
+                app,
+                "en.lproj/Localizable.strings",
+                plistlib.dumps({word: word}, fmt=plistlib.FMT_BINARY),
+            )
+            with self.subTest(catalog=name, word=word):
+                self.altstore_refuses(
+                    app, "en.lproj/Localizable.strings: holds words of the background modes"
+                )
+                self.release_and_debug_pass(app)
+        note = json.loads(
+            (real / "Andarium" / "Shared" / "WhatsNewBackground.json").read_text(encoding="utf-8")
+        )[0]["entries"][0]["id"]
+        app = self.app()
+        self.table(app, "WhatsNew.json", json.dumps([{"entries": [{"id": note}]}]))
+        self.altstore_refuses(app, "WhatsNew.json: holds words of the background modes")
+
+    def test_words_that_cannot_be_read_are_refused_for_altstore_and_only_for_it(self) -> None:
+        import json
+
+        app = self.app()
+        for broken in (
+            "Localization/Background.xcstrings",
+            "Localization/WhatsNewBackground.xcstrings",
+            "Andarium/Shared/WhatsNewBackground.json",
+        ):
+            sources = self.sources()
+            (sources / broken).unlink()
+            with self.subTest(missing=broken):
+                self.altstore_refuses(app, f"{broken}: cannot be read", "--sources", str(sources))
+                done = run(app, "--sources", str(sources))
+                self.assertEqual(done.returncode, 0, done.stderr)
+        for relative, content in (
+            ("Localization/Background.xcstrings", "not json"),
+            ("Localization/Background.xcstrings", json.dumps({"strings": {}})),
+            ("Andarium/Shared/WhatsNewBackground.json", "[]"),
+            ("Andarium/Shared/WhatsNewBackground.json", json.dumps([{"entries": []}])),
+        ):
+            sources = self.sources()
+            (sources / relative).write_text(content)
+            with self.subTest(relative=relative, content=content):
+                self.altstore_refuses(app, f"{relative}: ", "--sources", str(sources))
+        self.altstore_refuses(app, "cannot be read", "--sources", str(self.root / "nowhere"))
+
+    def test_the_two_always_location_strings_are_words_of_every_table(self) -> None:
+        sources = self.sources()
+        for key in (
+            "NSLocationAlwaysAndWhenInUseUsageDescription",
+            "NSLocationAlwaysUsageDescription",
+        ):
+            app = self.app()
+            self.table(app, "en.lproj/InfoPlist.strings", f'"{key}" = "Always.";\n')
+            with self.subTest(key=key):
+                self.altstore_refuses(
+                    app,
+                    "en.lproj/InfoPlist.strings: holds words of the background modes",
+                    "--sources",
+                    str(sources),
+                )
+                self.release_and_debug_pass(app)
+        app = self.app()
+        self.table(
+            app,
+            "en.lproj/InfoPlist.strings",
+            '"NSLocationWhenInUseUsageDescription" = "In use.";\n',
+        )
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_the_tables_are_refused_by_name_in_every_form(self) -> None:
+        for relative in (
+            "Background.xcstrings",
+            "WhatsNewBackground.xcstrings",
+            "en.lproj/Background.loctable",
+            "Resources/WhatsNewBackground.loctable",
+            "en.lproj/WhatsNewBackground.stringsdict",
+        ):
+            app = self.app()
+            self.table(app, relative, "{}")
+            with self.subTest(relative=relative):
+                self.altstore_refuses(app, f"{relative}: a string table or release-note file")
+                self.release_and_debug_pass(app)
+
+    def test_every_finding_is_reported_not_only_the_first(self) -> None:
+        app = self.app_with(
+            self.loading(self.AVKIT, self.MEDIA_PLAYER) + b"\0NowPlayingCenter\0",
+            UIBackgroundModes=["audio"],
+        )
+        (app / "en.lproj").mkdir()
+        (app / "en.lproj" / "Background.strings").write_text("{}")
+        done = run(app, *self.ALTSTORE)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 5, done.stderr)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import AVFoundation
 import AVKit
 import CoreMedia
@@ -742,3 +744,5 @@ final class GuestPictureInPictureAnchorView: UIView {
         hosted.frame = bounds
     }
 }
+
+#endif
