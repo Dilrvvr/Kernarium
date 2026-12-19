@@ -580,7 +580,26 @@ void test_measured_encodings()
 			"a T32 CPSIE or CPSID with an empty mask is a NOP");
 		refused(Isa::t32, word, eq, result.form);
 	}
-	/* The words beside them stay refused. */
+	/* The words beside them stay refused. Every other mode, with M clear or set, keeps an
+	 * empty mask refused: each of the 31 modes on each of the eight forms. */
+	const struct
+	{
+		Isa isa;
+		std::uint32_t word;
+		Form form;
+	} empty_masks[] = {
+		{Isa::a32, 0xf1080000, Form::CPSIE_A1_AS},
+		{Isa::a32, 0xf10a0000, Form::CPSIE_A1_ASM},
+		{Isa::a32, 0xf10c0000, Form::CPSID_A1_AS},
+		{Isa::a32, 0xf10e0000, Form::CPSID_A1_ASM},
+		{Isa::t32, 0xf3af8400, Form::CPSIE_T2_AS},
+		{Isa::t32, 0xf3af8500, Form::CPSIE_T2_ASM},
+		{Isa::t32, 0xf3af8600, Form::CPSID_T2_AS},
+		{Isa::t32, 0xf3af8700, Form::CPSID_T2_ASM},
+	};
+	for (const auto &mask : empty_masks)
+		for (std::uint32_t mode = 1; mode < 32; ++mode)
+			refused(mask.isa, mask.word | mode, ItState{}, mask.form);
 	refused(Isa::t16, 0xb6600000, ItState{}, Form::CPSIE_T1_AS);
 	refused(Isa::t16, 0xb6700000, ItState{}, Form::CPSID_T1_AS);
 	refused(Isa::t16, 0xb6600000, eq, Form::CPSIE_T1_AS);
@@ -592,6 +611,7 @@ void test_measured_encodings()
 	refused(Isa::a32, 0xf10201df, ItState{}, Form::CPS_A1_AS);
 	refused(Isa::t32, 0xf3af81c0, ItState{}, Form::CPS_T2_AS);
 	refused(Isa::a32, 0x5320f214, ItState{}, Form::CSDB_A1);
+	refused(Isa::t32, 0xf3a08014, eq, Form::CSDB_T1);
 	refused(Isa::t32, 0xf3bf8f70, eq, Form::SB_T1);
 }
 

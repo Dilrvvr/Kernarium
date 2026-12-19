@@ -365,3 +365,41 @@ measured-a72	T32	f3af8400	08	CPSIE_T2_AS	undefined	unpredictable	CPSIE t32 with 
 measured-a72	T32	f3af8600	08	CPSID_T2_AS	undefined	unpredictable	CPSID t32 with an empty mask in an IT block
 measured-a72	A32	5320f214	00	CSDB_A1	undefined	unpredictable	CSDB with a condition, bits 11:8 not zero
 measured-a72	T32	f3a08014	08	CSDB_T1	undefined	unpredictable	CSDB t32 in an IT block, bits 19:16 not ones
+measured-a72	A32	f1080002	00	CPSIE_A1_AS	undefined	unpredictable	CPSIE a32 with an empty mask, no M, mode bit 1
+measured-a72	A32	f1080004	00	CPSIE_A1_AS	undefined	unpredictable	CPSIE a32 with an empty mask, no M, mode bit 2
+measured-a72	A32	f1080008	00	CPSIE_A1_AS	undefined	unpredictable	CPSIE a32 with an empty mask, no M, mode bit 3
+measured-a72	A32	f1080010	00	CPSIE_A1_AS	undefined	unpredictable	CPSIE a32 with an empty mask, no M, mode bit 4
+measured-a72	A32	f10a0001	00	CPSIE_A1_ASM	undefined	unpredictable	CPSIE a32 with an empty mask, M and mode bit 0
+measured-a72	A32	f10a0002	00	CPSIE_A1_ASM	undefined	unpredictable	CPSIE a32 with an empty mask, M and mode bit 1
+measured-a72	A32	f10a0004	00	CPSIE_A1_ASM	undefined	unpredictable	CPSIE a32 with an empty mask, M and mode bit 2
+measured-a72	A32	f10a0008	00	CPSIE_A1_ASM	undefined	unpredictable	CPSIE a32 with an empty mask, M and mode bit 3
+measured-a72	A32	f10a0010	00	CPSIE_A1_ASM	undefined	unpredictable	CPSIE a32 with an empty mask, M and mode bit 4
+measured-a72	A32	f10c0002	00	CPSID_A1_AS	undefined	unpredictable	CPSID a32 with an empty mask, no M, mode bit 1
+measured-a72	A32	f10c0004	00	CPSID_A1_AS	undefined	unpredictable	CPSID a32 with an empty mask, no M, mode bit 2
+measured-a72	A32	f10c0008	00	CPSID_A1_AS	undefined	unpredictable	CPSID a32 with an empty mask, no M, mode bit 3
+measured-a72	A32	f10c0010	00	CPSID_A1_AS	undefined	unpredictable	CPSID a32 with an empty mask, no M, mode bit 4
+measured-a72	A32	f10e0001	00	CPSID_A1_ASM	undefined	unpredictable	CPSID a32 with an empty mask, M and mode bit 0
+measured-a72	A32	f10e0002	00	CPSID_A1_ASM	undefined	unpredictable	CPSID a32 with an empty mask, M and mode bit 1
+measured-a72	A32	f10e0004	00	CPSID_A1_ASM	undefined	unpredictable	CPSID a32 with an empty mask, M and mode bit 2
+measured-a72	A32	f10e0008	00	CPSID_A1_ASM	undefined	unpredictable	CPSID a32 with an empty mask, M and mode bit 3
+measured-a72	A32	f10e0010	00	CPSID_A1_ASM	undefined	unpredictable	CPSID a32 with an empty mask, M and mode bit 4
+measured-a72	T32	f3af8402	00	CPSIE_T2_AS	undefined	unpredictable	CPSIE t32 with an empty mask, no M, mode bit 1
+measured-a72	T32	f3af8404	00	CPSIE_T2_AS	undefined	unpredictable	CPSIE t32 with an empty mask, no M, mode bit 2
+measured-a72	T32	f3af8408	00	CPSIE_T2_AS	undefined	unpredictable	CPSIE t32 with an empty mask, no M, mode bit 3
+measured-a72	T32	f3af8410	00	CPSIE_T2_AS	undefined	unpredictable	CPSIE t32 with an empty mask, no M, mode bit 4
+measured-a72	T32	f3af8501	00	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with an empty mask, M and mode bit 0
+measured-a72	T32	f3af8502	00	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with an empty mask, M and mode bit 1
+measured-a72	T32	f3af8504	00	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with an empty mask, M and mode bit 2
+measured-a72	T32	f3af8508	00	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with an empty mask, M and mode bit 3
+measured-a72	T32	f3af8510	00	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with an empty mask, M and mode bit 4
+measured-a72	T32	f3af8602	00	CPSID_T2_AS	undefined	unpredictable	CPSID t32 with an empty mask, no M, mode bit 1
+measured-a72	T32	f3af8604	00	CPSID_T2_AS	undefined	unpredictable	CPSID t32 with an empty mask, no M, mode bit 2
+measured-a72	T32	f3af8608	00	CPSID_T2_AS	undefined	unpredictable	CPSID t32 with an empty mask, no M, mode bit 3
+measured-a72	T32	f3af8610	00	CPSID_T2_AS	undefined	unpredictable	CPSID t32 with an empty mask, no M, mode bit 4
+measured-a72	T32	f3af8701	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with an empty mask, M and mode bit 0
+measured-a72	T32	f3af8702	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with an empty mask, M and mode bit 1
+measured-a72	T32	f3af8704	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with an empty mask, M and mode bit 2
+measured-a72	T32	f3af8708	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with an empty mask, M and mode bit 3
+measured-a72	T32	f3af8710	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with an empty mask, M and mode bit 4
+measured-a72	T32	f3af8500	08	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with M and an empty mask in an IT block
+measured-a72	T32	f3af8700	08	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with M and an empty mask in an IT block
