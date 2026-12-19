@@ -270,14 +270,20 @@ void a_store_exclusive_with_no_reservation_fails()
 }
 
 /* Reuse the v2 cache across passes. Cases that allow reservation loss
- * compare against the corresponding independent gadget run: the cold pass
- * that lost its store is judged as it ended, and a warm pass that lost it
- * (a_lost_store_pass) is run again, at most exclusive_attempts times, so
- * that the pass the row judges is the one whose store was made. */
+ * compare against the corresponding independent gadget run. The cold pass
+ * that lost its store (the reservation bound cuts a long pair) is judged as it
+ * ended. A warm pass loses its store only where the program's pair is one the
+ * dispatcher fuses into the host's exclusives, which a preemption between
+ * them ends (`warm_can_lose_reservation`): that pass, when it is
+ * a_lost_store_pass, is run again, at most exclusive_attempts times, so that
+ * the pass the row judges is the one whose store was made. A pair the
+ * dispatcher runs itself is a compare-and-swap that nothing but another
+ * vCPU's store fails, so a warm pass of it that lost its store is a defect. */
 [[nodiscard]] std::vector<Both> warm_runs(const std::vector<std::uint32_t> &words,
 					  const arm64::CpuState &cpu, Cells memory,
 					  std::size_t passes, std::size_t before_store = 0,
-					  bool cold_can_lose_reservation = false)
+					  bool cold_can_lose_reservation = false,
+					  bool warm_can_lose_reservation = false)
 {
 	std::vector<Both> results(passes);
 	Machine machine{next_generation++, words, data_pages};
@@ -288,7 +294,7 @@ void a_store_exclusive_with_no_reservation_fails()
 			auto state = cpu;
 			return run(executor, machine, state);
 		};
-		if (cold_can_lose_reservation && pass != 0) {
+		if (warm_can_lose_reservation && pass != 0) {
 			const auto lost = unfused_reference(
 				words, cpu, memory, data_pages, true, before_store, true);
 			results[pass].reference = unfused_reference(
@@ -377,6 +383,9 @@ void a_clrex_ends_the_reservation_and_clears_the_monitor()
 			add_sub_immediate(true, false, false, 3, 3, 1),
 			store_exclusive(3, false, 5, 3, 1),
 			load_exclusive(3, false, 4, 1), 0xd503'3f5fU, system_call};
+		/* A load between the pair's words is no middle word of a fused run:
+		 * the dispatcher runs the pair itself, and a warm pass that loses its
+		 * store is the engine's defect, not a preemption. */
 		const auto pairs = warm_runs(words, start(), {0x40, 0}, 3, 3, true);
 		require(pairs[2].v2.cpu.registers[5] == 0);
 		require_clear_monitor(pairs[2].v2);
@@ -408,95 +417,84 @@ void a_clrex_ends_the_reservation_and_clears_the_monitor()
 		load_exclusive(3, false, 3, 1),
 		add_sub_immediate(true, false, false, 3, 3, 1),
 		store_exclusive(3, false, 5, 3, 1), system_call};
-	const auto pairs = warm_runs(kept, start(), {0x40, 0}, 3, 2, true);
+	const auto pairs = warm_runs(kept, start(), {0x40, 0}, 3, 2, true, true);
 	require(pairs[2].v2.cpu.registers[5] == 0);
 	require(data_word(pairs[2].v2, slot_offset) == 0x41);
 }
 
 /* What a warm pass is run again for is a store that lost its reservation
- * and nothing else: for the pair of the clrex row's last case and the one
- * of its neighbour, the pass that stored, and every pass that differs from a
- * loss in one observable, are no loss and are run no more; a loss is run
- * again at most exclusive_attempts times. */
+ * and nothing else: for the fused pair of the clrex row's last case, the pass
+ * that stored, and every pass that differs from a loss in one observable,
+ * are no loss and are run no more; a loss is run again at most
+ * exclusive_attempts times. */
 void a_warm_pass_is_run_again_for_a_lost_store_and_nothing_else()
 {
 	const std::vector<std::uint32_t> kept{
 		load_exclusive(3, false, 3, 1),
 		add_sub_immediate(true, false, false, 3, 3, 1),
 		store_exclusive(3, false, 5, 3, 1), system_call};
-	const std::vector<std::uint32_t> after_a_load{
-		load_exclusive(3, false, 3, 1), load_x(9, 7),
-		add_sub_immediate(true, false, false, 3, 3, 1),
-		store_exclusive(3, false, 5, 3, 1),
-		load_exclusive(3, false, 4, 1), 0xd503'3f5fU, system_call};
-	struct Program {
-		const std::vector<std::uint32_t> &words;
-		std::size_t before_store;
+	const auto lost = unfused_reference(kept, start(), {0x40, 0},
+					    data_pages, true, 2, true);
+	const auto stored = unfused_reference(kept, start(), {0x40, 0},
+					      data_pages, true, 2, false);
+	require(lost.cpu.registers[5] == 1 && stored.cpu.registers[5] == 0);
+	require(data_word(lost, slot_offset) == 0x40 && data_word(stored, slot_offset) == 0x41);
+	require(a_lost_store_pass(lost, lost));
+	require(!a_lost_store_pass(lost, stored));
+	/* Each observable of a loss, taken alone to another value. */
+	std::vector<Result> others;
+	const auto other_result = [&](auto change) {
+		auto seen = lost;
+		change(seen);
+		others.push_back(std::move(seen));
 	};
-	for (const auto &program : {Program{kept, 2}, Program{after_a_load, 3}}) {
-		const auto lost = unfused_reference(program.words, start(), {0x40, 0},
-						    data_pages, true, program.before_store, true);
-		const auto stored = unfused_reference(program.words, start(), {0x40, 0},
-						      data_pages, true, program.before_store, false);
-		require(lost.cpu.registers[5] == 1 && stored.cpu.registers[5] == 0);
-		require(data_word(lost, slot_offset) == 0x40 && data_word(stored, slot_offset) == 0x41);
-		require(a_lost_store_pass(lost, lost));
-		require(!a_lost_store_pass(lost, stored));
-		/* Each observable of a loss, taken alone to another value. */
-		std::vector<Result> others;
-		const auto other_result = [&](auto change) {
-			auto seen = lost;
-			change(seen);
-			others.push_back(std::move(seen));
-		};
-		other_result([](Result &seen) { seen.event = Event::continued; });
-		other_result([](Result &seen) { seen.event = Event::memory_fault; });
-		other_result([](Result &seen) { ++seen.executed; });
-		other_result([](Result &seen) { --seen.executed; });
-		for (unsigned index = 0; index < 31; ++index)
-			other_result([&](Result &seen) { seen.cpu.registers[index] ^= 1U; });
-		other_result([](Result &seen) { seen.cpu.registers[5] = 0; });
-		other_result([](Result &seen) { seen.cpu.registers[5] = 2; });
-		other_result([](Result &seen) { ++seen.cpu.sp; });
-		other_result([](Result &seen) { seen.cpu.pc += 4; });
-		other_result([](Result &seen) { seen.cpu.nzcv ^= 0x4000'0000U; });
-		other_result([](Result &seen) { seen.cpu.fpcr ^= 1U; });
-		other_result([](Result &seen) { seen.cpu.fpsr ^= 1U; });
-		other_result([](Result &seen) { seen.cpu.vectors[3].bytes[5] ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.data[slot_offset] ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.data[slot_offset + 7U] ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.data[other_offset] ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.data.front() ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.data.back() ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.code.front() ^= std::byte{1}; });
-		other_result([](Result &seen) { seen.code.back() ^= std::byte{1}; });
-		other_result([](Result &seen) { ++seen.syndrome; });
-		other_result([](Result &seen) { ++seen.cpu.exclusive_address; });
-		other_result([](Result &seen) { ++seen.cpu.exclusive_key; });
-		other_result([](Result &seen) { ++seen.cpu.exclusive_value; });
-		other_result([](Result &seen) { ++seen.cpu.exclusive_value2; });
-		other_result([](Result &seen) { ++seen.cpu.exclusive_version; });
-		other_result([](Result &seen) { ++seen.cpu.exclusive_size; });
-		const auto is_lost = [&](const Result &seen) { return a_lost_store_pass(lost, seen); };
-		for (const auto &seen : others) {
-			require(!is_lost(seen));
-			/* It is the last run: not run again, and no loss. */
-			unsigned runs = 0;
-			const auto once = run_exclusive([&] { return ++runs == 1 ? seen : stored; },
-							is_lost);
-			require(runs == 1 && once.attempts == 1 && !once.lost);
-		}
-		/* A loss is run again, and the run that stored ends it. */
+	other_result([](Result &seen) { seen.event = Event::continued; });
+	other_result([](Result &seen) { seen.event = Event::memory_fault; });
+	other_result([](Result &seen) { ++seen.executed; });
+	other_result([](Result &seen) { --seen.executed; });
+	for (unsigned index = 0; index < 31; ++index)
+		other_result([&](Result &seen) { seen.cpu.registers[index] ^= 1U; });
+	other_result([](Result &seen) { seen.cpu.registers[5] = 0; });
+	other_result([](Result &seen) { seen.cpu.registers[5] = 2; });
+	other_result([](Result &seen) { ++seen.cpu.sp; });
+	other_result([](Result &seen) { seen.cpu.pc += 4; });
+	other_result([](Result &seen) { seen.cpu.nzcv ^= 0x4000'0000U; });
+	other_result([](Result &seen) { seen.cpu.fpcr ^= 1U; });
+	other_result([](Result &seen) { seen.cpu.fpsr ^= 1U; });
+	other_result([](Result &seen) { seen.cpu.vectors[3].bytes[5] ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.data[slot_offset] ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.data[slot_offset + 7U] ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.data[other_offset] ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.data.front() ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.data.back() ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.code.front() ^= std::byte{1}; });
+	other_result([](Result &seen) { seen.code.back() ^= std::byte{1}; });
+	other_result([](Result &seen) { ++seen.syndrome; });
+	other_result([](Result &seen) { ++seen.cpu.exclusive_address; });
+	other_result([](Result &seen) { ++seen.cpu.exclusive_key; });
+	other_result([](Result &seen) { ++seen.cpu.exclusive_value; });
+	other_result([](Result &seen) { ++seen.cpu.exclusive_value2; });
+	other_result([](Result &seen) { ++seen.cpu.exclusive_version; });
+	other_result([](Result &seen) { ++seen.cpu.exclusive_size; });
+	const auto is_lost = [&](const Result &seen) { return a_lost_store_pass(lost, seen); };
+	for (const auto &seen : others) {
+		require(!is_lost(seen));
+		/* It is the last run: not run again, and no loss. */
 		unsigned runs = 0;
-		const auto retried = run_exclusive([&] { return ++runs < 3 ? lost : stored; }, is_lost);
-		require(runs == 3 && retried.attempts == 3 && !retried.lost);
-		/* A store lost in every run is run exclusive_attempts times and is
-		 * still a loss. */
-		runs = 0;
-		const auto never = run_exclusive([&] { ++runs; return lost; }, is_lost);
-		require(runs == exclusive_attempts && never.attempts == exclusive_attempts &&
-			never.lost);
+		const auto once = run_exclusive([&] { return ++runs == 1 ? seen : stored; },
+						is_lost);
+		require(runs == 1 && once.attempts == 1 && !once.lost);
 	}
+	/* A loss is run again, and the run that stored ends it. */
+	unsigned runs = 0;
+	const auto retried = run_exclusive([&] { return ++runs < 3 ? lost : stored; }, is_lost);
+	require(runs == 3 && retried.attempts == 3 && !retried.lost);
+	/* A store lost in every run is run exclusive_attempts times and is
+	 * still a loss. */
+	runs = 0;
+	const auto never = run_exclusive([&] { ++runs; return lost; }, is_lost);
+	require(runs == exclusive_attempts && never.attempts == exclusive_attempts &&
+		never.lost);
 }
 
 /* The words before an exclusive retire, the word and what follows it are the

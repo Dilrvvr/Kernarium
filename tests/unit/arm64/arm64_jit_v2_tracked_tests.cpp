@@ -426,11 +426,24 @@ struct ExclusiveSeen {
 	std::vector<std::uint8_t> pages;
 };
 
+/* The state a run starts in: the registers and vectors distinct, flags and the
+ * floating-point control and status set, and a monitor open, which the store
+ * of the run ends whatever its status. */
 [[nodiscard]] CpuState exclusive_start(const ExclusiveCase &c)
 {
 	auto cpu = state();
 	cpu.registers[1] = guest_base + 0x180;
 	cpu.registers[c.status] = 0x77;
+	cpu.nzcv = 0x6000'0000U;
+	cpu.fpcr = 0x0100'0000U;
+	cpu.fpsr = 0x10U;
+	for (std::size_t vector = 0; vector < cpu.vectors.size(); ++vector)
+		for (std::size_t byte = 0; byte < 16; ++byte)
+			cpu.vectors[vector].bytes[byte] =
+				static_cast<std::byte>(vector * 16U + byte + 1U);
+	cpu.exclusive_size = 8;
+	cpu.exclusive_key = 0x1234'5678U;
+	cpu.jit_reservation.cleared = true;
 	return cpu;
 }
 
@@ -442,8 +455,8 @@ struct ExclusiveSeen {
 }
 
 /* What the program leaves of the guest state when its store reports
- * `status`: the loaded values and the sum in their registers, the status,
- * and the rest of the state as it began. */
+ * `status`: the loaded values and the sum in their registers, the status, the
+ * monitor ended, and the rest of the state as it began. */
 [[nodiscard]] CpuState exclusive_model(const ExclusiveCase &c, const CpuState &start,
 				       const std::vector<std::uint8_t> &pages,
 				       std::uint64_t status)
@@ -459,6 +472,9 @@ struct ExclusiveSeen {
 	cpu.registers[c.loaded] = first + c.added;
 	cpu.registers[c.status] = status;
 	cpu.pc = unit_pc + 4U * c.words.size();
+	cpu.exclusive_size = 0;
+	cpu.exclusive_key = 0;
+	cpu.jit_reservation.cleared = false;
 	return cpu;
 }
 
@@ -480,7 +496,9 @@ exclusive_stored_pages(const ExclusiveCase &c, const CpuState &stored,
 	return a.registers == b.registers && a.sp == b.sp && a.pc == b.pc &&
 	       a.nzcv == b.nzcv && a.fpcr == b.fpcr && a.fpsr == b.fpsr &&
 	       std::memcmp(a.vectors.data(), b.vectors.data(), sizeof(a.vectors)) == 0 &&
-	       a.exclusive_address == b.exclusive_address;
+	       a.exclusive_address == b.exclusive_address &&
+	       a.exclusive_size == b.exclusive_size && a.exclusive_key == b.exclusive_key &&
+	       a.jit_reservation.cleared == b.jit_reservation.cleared;
 }
 
 [[nodiscard]] bool no_store_recorded(const ExclusiveSeen &seen)
@@ -593,12 +611,27 @@ void the_fused_run_is_run_again_for_a_lost_store_and_nothing_else()
 		other([](auto &seen) { seen.cpu.fpsr ^= 1U; });
 		other([](auto &seen) { seen.cpu.vectors[3].bytes[5] ^= std::byte{1}; });
 		other([](auto &seen) { seen.cpu.exclusive_address = guest_base; });
+		/* The monitor the store ends: left open as it began, or set otherwise. */
+		other([&](auto &seen) { seen.cpu.exclusive_size = start.exclusive_size; });
+		other([](auto &seen) { seen.cpu.exclusive_size = 1; });
+		other([&](auto &seen) { seen.cpu.exclusive_key = start.exclusive_key; });
+		other([](auto &seen) { seen.cpu.exclusive_key = 1; });
+		other([](auto &seen) { seen.cpu.jit_reservation.cleared = true; });
+		for (unsigned vector = 0; vector < 32; ++vector) {
+			other([&](auto &seen) { seen.cpu.vectors[vector].bytes[0] ^= std::byte{1}; });
+			other([&](auto &seen) { seen.cpu.vectors[vector].bytes[15] ^= std::byte{1}; });
+		}
 		/* A store recorded, at any index, over any range. */
 		for (std::size_t index = 0; index < c.words.size(); ++index)
 			other([&](auto &seen) {
 				seen.stores[index] = {fixture.host_of(guest_base + 0x180), c.bytes};
 			});
 		other([](auto &seen) { seen.stores[63] = {1, 1}; });
+		/* A record with only an address, or only a size, is a record. */
+		for (const auto index : {std::size_t{0}, last, std::size_t{63}}) {
+			other([&](auto &seen) { seen.stores[index] = {1, 0}; });
+			other([&](auto &seen) { seen.stores[index] = {0, c.bytes}; });
+		}
 		other([&](auto &seen) { seen.stores[last].size = 1; });
 		/* A page written or changed, at the word and elsewhere. */
 		other([](auto &seen) { seen.pages[0x180] ^= 1U; });
