@@ -377,6 +377,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     )
 endif()
 
+# The native oracle archives, their generators and the kernel-visible
+# snapshot of an SVE2 Linux host; none of it needs that host.
+uml_add_tooling_test(
+    NAME arm64-native-oracle-archives
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_native_oracle_archives.py
+    LABELS cpu
+    TIMEOUT 600
+)
+
 # The bounded generator runner's process-group rules (the generators below
 # run their commands through it).
 uml_add_tooling_test(
