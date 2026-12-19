@@ -217,27 +217,38 @@ and elements of a descriptor write or copy, the layers of a clear, the queries
 a command names in a pool, and the attachments and subpasses of a render pass.
 A descriptor write that carries no array of its descriptors writes none. A
 command that makes the GPU read or write a buffer fails the command buffer, and
-does not reach the GPU, when the buffer is the null handle or has no memory or
-the bytes the command names do not lie in it: the arguments and the count of an
-indirect draw or dispatch, the counter of a byte-count draw (whose stride is
-not zero) and of a transform feedback, the predicate of a conditional
-rendering, a buffer marker, an update or a copy of buffers, and the destination
-of a copy of query results; a fill stops at the end of its buffer. The commands
-that name a range by address (`VK_KHR_device_address_commands`) are held to a
-range inside a memory object for the indirect draws and dispatches, the
+does not reach the GPU, when the buffer is the null handle or has no memory (a
+fill and an update included) or the bytes the command names do not lie in it:
+the arguments and the count word of an indirect draw or dispatch, the counter of
+a byte-count draw (whose stride is not zero) and of a transform feedback, the
+predicate of a conditional rendering, a buffer marker, an update or a copy of
+buffers, the destination of a copy of query results, and the bytes a copy between
+a buffer and an image reads or writes (rows of the row length, slices of the
+image height, in the blocks of the format). A fill of a bound buffer stops at
+its end. An indirect draw that reads its count on the GPU draws the lesser of
+its maximum and that count, so the draws that do not fit the buffer are left out
+and a maximum larger than the buffer is not an error. The commands that name a
+range by address (`VK_KHR_device_address_commands`) are held to a range inside
+a memory object: the indirect draws (clipped the same way) and dispatches, the
 byte-count counter, the counters and buffers of transform feedback, the
-predicate, the buffer marker and the destination of a copy of query results;
-the vertex and index buffers they bind, and the copies between a buffer and an
-image, hand the GPU the range as given. A command buffer remembers the last
-eight memory objects it found an address in, so that check is a compare, and
-takes the device's lock and walks its allocations only for an object it has not
-used since the last free of memory. `vkGetQueryPoolResults` reads the queries
+predicate, the buffer marker, the destination of a copy of query results, the
+vertex and index buffers they bind, and the bytes of a copy of memory, an update,
+a fill and a copy between memory and an image, which are also held to the range
+claimed. A range of no bytes is valid at any address. A command buffer
+remembers the last eight memory objects it found an address in, so that check is
+a compare, and takes the device's lock and walks its allocations only for an
+object it has not used since the last free of memory. A submit of a command
+buffer that failed recording, or that names memory freed since it was recorded,
+loses the queue instead of running it; memory freed after the submit, while the
+GPU still runs the work, is not held back.
+`vkGetQueryPoolResults` reads the queries
 of the pool and writes the results that fit in the data it is given.
 The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
 pipeline layouts, descriptor set layouts, render passes, image views, query
-pools and descriptor update templates) and the other `vkGet*` commands are not
-covered.
+pools and descriptor update templates), the other `vkGet*` commands and the
+image side of the copies with a buffer or memory (mip level, offset, extent and
+layers) are not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
