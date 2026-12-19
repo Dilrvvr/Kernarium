@@ -54,14 +54,23 @@ uml_add_tooling_test(
 )
 
 # The Deckarium image producer: its lock, audit, storage stage, launcher and
-# provenance, on synthetic trees.
-uml_add_tooling_test(
-    NAME rootfs-steam-x86-64-image-audit
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
-    LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 120
-)
+# provenance, on synthetic trees. The audit runs a few hundred times, each time
+# on a tree with one change in it, so the module runs as several shards that
+# CTest runs side by side (`--shard INDEX/COUNT`, automation_shards.py):
+# together they run every test once. The count is the module's own SHARDS.
+set(UML_IMAGE_AUDIT_SHARDS 12)
+math(EXPR _last "${UML_IMAGE_AUDIT_SHARDS} - 1")
+foreach(_index RANGE ${_last})
+    math(EXPR _number "${_index} + 1")
+    uml_add_tooling_test(
+        NAME rootfs-steam-x86-64-image-audit-shard${_number}
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
+            --shard ${_index}/${UML_IMAGE_AUDIT_SHARDS}
+        LABELS rootfs;steam;x86_64;audit
+        TIMEOUT 120
+    )
+endforeach()
 
 # Steam's Deck mode in the Deckarium image: the settings its first-start pages choose, the stand-ins for
 # what it asks of a handheld, and the data disk's two-number layout rule.

@@ -49,7 +49,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / PRODUCER))
 sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(ROOT / "tests/tooling/kernarium"))
 import arch_repo  # noqa: E402
+import automation_shards  # noqa: E402
 import kernarium_markers  # noqa: E402
 import kernarium_system  # noqa: E402
 import patch_series  # noqa: E402
@@ -815,42 +817,52 @@ class ImageAudit(unittest.TestCase):
 
     # ---- the overlay, ELF class, privilege and ownership, and the accounting of programs
 
-    def test_every_overlay_file_must_be_in_the_image_unchanged(self) -> None:
-        for path in sorted(OVERLAY.rglob("*")):
-            if path.is_dir():
-                continue
-            relative = path.relative_to(OVERLAY).as_posix()
-            installed = self.root / relative
-            original = installed.read_bytes()
-            mode = installed.stat().st_mode & 0o777
-            with self.subTest(relative=relative):
-                installed.write_bytes(original + b"#")
-                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
-                    self.audit()
-                installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
-                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
-                    self.audit()
-                installed.write_bytes(original)
-                installed.chmod(mode ^ 0o111)
-                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
-                    self.audit()
-                installed.chmod(mode)
-                self.owners[relative] = (1000, 1000)
-                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
-                    self.audit()
-                del self.owners[relative]
-                installed.unlink()
-                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
-                    self.audit()
-                installed.symlink_to(
-                    path
-                )  # a link to the tracked file reads the same but is not a regular file
-                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
-                    self.audit()
-                installed.unlink()
-                installed.write_bytes(original)
-                installed.chmod(mode)
+    def check_overlay_file(self, relative: str) -> None:
+        """One tracked overlay file, changed and removed in every way the audit must notice, then restored.
+
+        `test_every_overlay_file_must_be_in_the_image_unchanged_*` runs it for each file of the overlay, a
+        test for each, so that the shards of this module (see `main`) share the audits between them.
+        """
+        path = OVERLAY / relative
+        installed = self.root / relative
+        original = installed.read_bytes()
+        mode = installed.stat().st_mode & 0o777
+        installed.write_bytes(original + b"#")
+        with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+            self.audit()
+        installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
+        with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+            self.audit()
+        installed.write_bytes(original)
+        installed.chmod(mode ^ 0o111)
+        with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+            self.audit()
+        installed.chmod(mode)
+        self.owners[relative] = (1000, 1000)
+        with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+            self.audit()
+        del self.owners[relative]
+        installed.unlink()
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+        installed.symlink_to(
+            path
+        )  # a link to the tracked file reads the same but is not a regular file
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+        installed.unlink()
+        installed.write_bytes(original)
+        installed.chmod(mode)
         self.audit()
+
+    def test_every_overlay_file_has_a_test_of_its_own(self) -> None:
+        tracked = sorted(
+            path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()
+        )
+        self.assertTrue(tracked)
+        self.assertEqual(tracked, sorted(OVERLAY_FILE_TESTS.values()))
+        for name in OVERLAY_FILE_TESTS:
+            self.assertTrue(callable(getattr(type(self), name)), name)
 
     def test_the_pointer_rule_must_ignore_the_runtimes_device_not_just_name_it(self) -> None:
         rules = self.root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
@@ -911,26 +923,40 @@ class ImageAudit(unittest.TestCase):
                 del self.modes[relative]
         self.audit()
 
+    def privileged_file_in_place(self, relative: str) -> None:
+        write(self.root / relative, "x")
+        (self.root / relative).chmod(0o755)
+        if relative in ("usr/bin/unix_chkpwd", "usr/lib/dbus-daemon-launch-helper"):
+            self.owners[relative] = (0, 5 if "unix" in relative else 81)
+
+    def check_privileged_file(self, relative: str) -> None:
+        """A setuid or setgid file of Arch's packages is accepted with its mode and with no other.
+
+        `test_the_setuid_and_setgid_file_..._mode_*` runs it for each file, a test for each.
+        """
+        mode = ARCH_PRIVILEGED[relative]
+        add_listed(self.root, *ARCH_PRIVILEGED)
+        for placed in ARCH_PRIVILEGED:
+            self.privileged_file_in_place(placed)
+        self.modes[relative] = mode
+        self.audit()
+        for other in sorted(
+            {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o1755 | stat.S_ISUID} - {mode}
+        ):
+            self.modes[relative] = other
+            with self.assertRaisesRegex(
+                RuntimeError, f"unexpected setuid or setgid file: {relative}"
+            ):
+                self.audit()
+
     def test_the_setuid_and_setgid_files_are_the_ones_arch_ships_with_their_modes(self) -> None:
         self.assertEqual(image.PRIVILEGED, ARCH_PRIVILEGED)
+        self.assertEqual(sorted(PRIVILEGED_FILE_TESTS.values()), sorted(ARCH_PRIVILEGED))
+        for name in PRIVILEGED_FILE_TESTS:
+            self.assertTrue(callable(getattr(type(self), name)), name)
         add_listed(self.root, *ARCH_PRIVILEGED)
-        for relative, mode in ARCH_PRIVILEGED.items():
-            with self.subTest(relative=relative):
-                write(self.root / relative, "x")
-                (self.root / relative).chmod(0o755)
-                if relative in ("usr/bin/unix_chkpwd", "usr/lib/dbus-daemon-launch-helper"):
-                    self.owners[relative] = (0, 5 if "unix" in relative else 81)
-                self.modes[relative] = mode
-                self.audit()
-                for other in sorted(
-                    {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o1755 | stat.S_ISUID} - {mode}
-                ):
-                    self.modes[relative] = other
-                    with self.assertRaisesRegex(
-                        RuntimeError, f"unexpected setuid or setgid file: {relative}"
-                    ):
-                        self.audit()
-                del self.modes[relative]
+        for relative in ARCH_PRIVILEGED:
+            self.privileged_file_in_place(relative)
         self.audit()
 
     def test_a_setuid_file_of_debians_packages_is_not_one_of_archs(self) -> None:
@@ -1497,6 +1523,37 @@ class ImageAudit(unittest.TestCase):
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
         with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
             self.audit()
+
+
+def add_file_tests(prefix: str, relatives: list[str], check: str) -> dict[str, str]:
+    """A test of `ImageAudit` for each of `relatives`, named after the file; the table of names to files."""
+    tests: dict[str, str] = {}
+    for relative in relatives:
+        name = f"{prefix}_{re.sub('[^a-z0-9]+', '_', relative.lower()).strip('_')}"
+        assert name not in tests and not hasattr(ImageAudit, name), name
+        tests[name] = relative
+
+        def test(self, relative: str = relative) -> None:
+            getattr(self, check)(relative)
+
+        test.__name__ = test.__qualname__ = name
+        setattr(ImageAudit, name, test)
+    return tests
+
+
+OVERLAY_FILE_TESTS = add_file_tests(
+    "test_every_overlay_file_must_be_in_the_image_unchanged",
+    sorted(
+        path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()
+    ),
+    "check_overlay_file",
+)
+PRIVILEGED_FILE_TESTS = add_file_tests(
+    "test_the_setuid_and_setgid_file_is_the_one_arch_ships_with_its_mode",
+    sorted(ARCH_PRIVILEGED),
+    "check_privileged_file",
+)
+HEAVY_FILE_TESTS = {**OVERLAY_FILE_TESTS, **PRIVILEGED_FILE_TESTS}
 
 
 class SealedAudit(unittest.TestCase):
@@ -10966,5 +11023,43 @@ class StorageStage(unittest.TestCase):
         )
 
 
+# The audits of the image are many (every file of the overlay and of the privileged table is tried in each way
+# the audit must refuse it), so ctest runs the module as SHARDS tests side by side: `--shard INDEX/SHARDS`
+# (automation_shards.py) runs every SHARDS-th test of the module sorted by name, and together they run each
+# test once. The count is set in ToolingTests.cmake.
+SHARDS = 12
+
+
+class Registration(unittest.TestCase):
+    """The module runs whole, and ctest runs it as SHARDS shards of it."""
+
+    def test_ctest_runs_one_shard_for_each_part(self) -> None:
+        registry = (Path(__file__).parent / "ToolingTests.cmake").read_text()
+        self.assertRegex(registry, rf"set\(UML_IMAGE_AUDIT_SHARDS {SHARDS}\)\n")
+        self.assertRegex(
+            registry,
+            r"NAME rootfs-steam-x86-64-image-audit-shard\$\{_number\}\n"
+            r"\s+COMMAND \$\{Python3_EXECUTABLE\} -B\n"
+            r"\s+\$\{PROJECT_SOURCE_DIR\}/tests/tooling/rootfs/test_steam_x86_64_image\.py\n"
+            r"\s+--shard \$\{_index\}/\$\{UML_IMAGE_AUDIT_SHARDS\}\n",
+        )
+
+    def test_no_shard_holds_more_than_twice_its_share_of_the_long_tests(self) -> None:
+        loader = unittest.TestLoader()
+        names = sorted(
+            test.id()
+            for test in automation_shards.flatten(loader.loadTestsFromModule(sys.modules[__name__]))
+        )
+        heavy = {name for name in names if name.rpartition(".")[2] in HEAVY_FILE_TESTS}
+        self.assertEqual(len(heavy), len(OVERLAY_FILE_TESTS) + len(PRIVILEGED_FILE_TESTS))
+        for index in range(SHARDS):
+            shard = [name for place, name in enumerate(names) if place % SHARDS == index]
+            self.assertLessEqual(
+                len([name for name in shard if name in heavy]),
+                2 * len(heavy) // SHARDS,
+                f"shard {index} holds more than twice its share of the long tests",
+            )
+
+
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()
