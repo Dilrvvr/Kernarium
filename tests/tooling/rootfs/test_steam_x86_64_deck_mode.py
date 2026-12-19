@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree
 
 __import__("sys").dont_write_bytecode = True
 
@@ -187,72 +189,79 @@ class SystemSettings(unittest.TestCase):
                 (self.state / "timezone").write_text("../../etc/hosts\n")
                 self.assertEqual(self.apply(), (system.DEFAULT_ZONE, system.DEFAULT_LOCALE))
 
-    def watch(self, rounds: int, between=None) -> list[tuple[str, str]]:
-        """Poll `rounds` times with no real waiting; `between(n)` runs after the n-th poll. The applies made."""
-        made: list[tuple[str, str]] = []
-        real = system.apply
-
-        def apply(*arguments):
-            made.append(real(*arguments))
-            return made[-1]
-
-        count = iter(range(rounds))
-        with (
-            mock.patch.object(system, "apply", apply),
-            mock.patch("builtins.print"),
-        ):
-            system.watch(
-                self.state,
-                self.run_directory,
-                self.zones,
-                interval=0,
-                sleep=lambda _: between(next(count)) if between else next(count),
-                rounds=rounds,
-            )
-        return made
-
-    def test_the_watcher_applies_at_its_start_and_only_when_a_choice_changes(self) -> None:
-        def choose(poll: int) -> None:
-            if poll == 2:
-                system.store_zone("Europe/Berlin", self.state, self.zones)
-            if poll == 5:
-                system.store_locale("de_DE.UTF-8", self.state)
-
-        made = self.watch(8, choose)
-        self.assertEqual(
-            made,
-            [
-                ("UTC", "en_US.UTF-8"),
-                ("Europe/Berlin", "en_US.UTF-8"),
-                ("Europe/Berlin", "de_DE.UTF-8"),
-            ],
-            "one apply per change, none for the polls that saw nothing new",
+    def test_a_changed_choice_leaves_the_marker_and_one_that_did_not_change_leaves_none(
+        self,
+    ) -> None:
+        self.assertFalse((self.state / system.PENDING).exists())
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        self.assertEqual((self.state / system.PENDING).read_bytes(), b"")
+        system.take_pending(self.state)
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        system.store_locale("en_US.UTF-8", self.state)
+        self.assertTrue((self.state / system.PENDING).exists(), "the locale file was new")
+        system.take_pending(self.state)
+        system.store_locale("en_US.UTF-8", self.state)
+        self.assertFalse(
+            (self.state / system.PENDING).exists(), "the same choice again changes nothing"
         )
+        self.assertFalse(system.store_zone("../../etc/hosts", self.state, self.zones))
+        self.assertFalse((self.state / system.PENDING).exists(), "a refusal leaves no marker")
+
+    def test_the_marker_is_there_only_after_the_choice_is_in_place(self) -> None:
+        seen: list[bool] = []
+        real = system.mark_pending
+
+        def marking(state):
+            seen.append((state / "timezone").read_text() == "Europe/Berlin\n")
+            real(state)
+
+        with mock.patch.object(system, "mark_pending", marking):
+            system.store_zone("Europe/Berlin", self.state, self.zones)
+        self.assertEqual(seen, [True])
+
+    def test_a_marker_the_session_user_made_up_is_taken_away_whatever_it_is(self) -> None:
+        system.take_pending(self.state)
+        for make in (
+            lambda path: path.write_text("x"),
+            lambda path: path.symlink_to("/etc/hosts"),
+            lambda path: path.mkdir(),
+        ):
+            with self.subTest(make=make):
+                make(self.state / system.PENDING)
+                system.take_pending(self.state)
+                self.assertFalse((self.state / system.PENDING).is_symlink())
+                self.assertFalse((self.state / system.PENDING).exists())
+
+    def test_the_service_takes_the_marker_and_applies_what_the_files_say_once(self) -> None:
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        system.store_locale("de_DE.UTF-8", self.state)
+        self.assertEqual(
+            system.apply_pending(self.state, self.run_directory, self.zones),
+            ("Europe/Berlin", "de_DE.UTF-8"),
+        )
+        self.assertFalse((self.state / system.PENDING).exists())
         self.assertEqual(
             os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
         )
+        self.assertEqual((self.run_directory / "locale.conf").read_text(), "LANG=de_DE.UTF-8\n")
 
     def test_a_burst_of_choices_ends_at_the_last_one_however_fast_they_come(self) -> None:
-        zones = [
+        for zone in (
             "Europe/Berlin",
             "America/New_York",
             "Etc/GMT+5",
             "UTC",
             "Europe/Berlin",
             "US/Eastern",
-        ]
-
-        def choose(poll: int) -> None:
-            # Several names are written between two polls: the poll sees only the last.
-            for zone in zones[poll * 2 : poll * 2 + 2]:
-                system.store_zone(zone, self.state, self.zones)
-
-        self.watch(4, choose)
+        ):
+            system.store_zone(zone, self.state, self.zones)
+        system.apply_pending(self.state, self.run_directory, self.zones)
         self.assertEqual(
             os.readlink(self.run_directory / "localtime"), str(self.zones / "US/Eastern")
         )
 
     def test_a_choice_written_while_the_previous_one_is_applied_is_not_lost(self) -> None:
+        """The marker goes before the read, so the choice made during the apply leaves another one."""
         real = system.apply
         calls = []
 
@@ -263,9 +272,11 @@ class SystemSettings(unittest.TestCase):
                 system.store_zone("America/New_York", self.state, self.zones)
             return result
 
-        with mock.patch.object(system, "apply", apply), mock.patch("builtins.print"):
-            system.store_zone("Europe/Berlin", self.state, self.zones)
-            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 3)
+        system.store_zone("Europe/Berlin", self.state, self.zones)
+        with mock.patch.object(system, "apply", apply):
+            # What the path unit does: it starts the service again for as long as the marker is there.
+            while (self.state / system.PENDING).exists():
+                system.apply_pending(self.state, self.run_directory, self.zones)
         self.assertEqual(len(calls), 2)
         self.assertEqual(
             os.readlink(self.run_directory / "localtime"), str(self.zones / "America/New_York")
@@ -283,27 +294,6 @@ class SystemSettings(unittest.TestCase):
             return real(directory, name)
 
         return mock.patch.object(system, "read_file", read)
-
-    def test_what_the_poll_saw_is_what_is_applied_even_if_a_later_read_would_fail(self) -> None:
-        system.store_zone("Europe/Berlin", self.state, self.zones)
-        made = []
-        real = system.apply
-
-        def apply(*arguments):
-            made.append(real(*arguments))
-            return made[-1]
-
-        with (
-            # Two reads make a snapshot; every later one fails once. Applying must not read again.
-            self.fail_reads_after(2),
-            mock.patch.object(system, "apply", apply),
-            mock.patch("builtins.print"),
-        ):
-            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
-        self.assertEqual(made, [("Europe/Berlin", "en_US.UTF-8")])
-        self.assertEqual(
-            os.readlink(self.run_directory / "localtime"), str(self.zones / "Europe/Berlin")
-        )
 
     def fail_zone_data(self, failures: int = 1):
         """Opening a zone's data file fails with EIO `failures` times, as one read of a failing disk can."""
@@ -335,16 +325,14 @@ class SystemSettings(unittest.TestCase):
 
     def test_a_zone_read_that_fails_once_does_not_install_the_default_for_good(self) -> None:
         system.store_zone("Europe/Berlin", self.state, self.zones)
-        with self.fail_zone_data(), mock.patch("builtins.print") as printed:
-            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
-        said = [call.args[0] for call in printed.call_args_list]
+        with self.fail_zone_data(), self.assertRaises(OSError):
+            system.apply_pending(self.state, self.run_directory, self.zones)
+        self.assertFalse((self.run_directory / "localtime").exists(), "no default installed")
+        # The service ends in failure and systemd starts it again: the choice is still there.
         self.assertEqual(
-            os.readlink(self.run_directory / "localtime"),
-            str(self.zones / "Europe/Berlin"),
-            said,
+            system.apply_pending(self.state, self.run_directory, self.zones),
+            ("Europe/Berlin", "en_US.UTF-8"),
         )
-        self.assertFalse([text for text in said if "time zone UTC" in text], said)
-        self.assertEqual(sum("were not set" in text for text in said), 1)
 
     def test_a_zone_read_that_fails_does_not_change_what_was_applied_before(self) -> None:
         system.store_zone("Europe/Berlin", self.state, self.zones)
@@ -367,29 +355,15 @@ class SystemSettings(unittest.TestCase):
                 "the page is told it was not kept",
             )
 
-    def test_a_read_that_failed_is_not_a_choice_and_nothing_is_applied_or_remembered_for_it(
-        self,
-    ) -> None:
+    def test_a_read_that_failed_is_not_a_choice_and_nothing_is_applied_for_it(self) -> None:
         system.store_zone("Europe/Berlin", self.state, self.zones)
-        made = []
-        real = system.apply
-
-        def apply(*arguments):
-            made.append(real(*arguments))
-            return made[-1]
-
-        with (
-            self.fail_reads_after(0, failures=1),
-            mock.patch.object(system, "apply", apply),
-            mock.patch("builtins.print") as printed,
-        ):
-            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 4)
+        with self.fail_reads_after(0, failures=1), self.assertRaises(OSError):
+            system.apply_pending(self.state, self.run_directory, self.zones)
+        self.assertFalse(self.run_directory.exists(), "the default was never installed")
         self.assertEqual(
-            made, [("Europe/Berlin", "en_US.UTF-8")], "the default was never installed"
+            system.apply_pending(self.state, self.run_directory, self.zones),
+            ("Europe/Berlin", "en_US.UTF-8"),
         )
-        said = [call.args[0] for call in printed.call_args_list]
-        self.assertEqual(sum("were not set" in text for text in said), 1)
-        self.assertEqual(said[-1], "Kernarium: time zone Europe/Berlin, locale en_US.UTF-8")
 
     def test_a_choice_that_cannot_be_used_is_still_taken_for_the_default_and_a_read_error_is_not(
         self,
@@ -419,114 +393,39 @@ class SystemSettings(unittest.TestCase):
             self.assertTrue(system.store_zone("Europe/Berlin", self.state, self.zones))
         self.assertEqual(events, ["file", "replace", "directory"])
 
-    def test_a_choice_that_could_not_be_applied_is_tried_again_and_said_once(self) -> None:
-        real = system.apply
-        calls = []
-
-        def apply(*arguments):
-            calls.append(1)
-            if len(calls) < 4:
-                raise OSError("no space left on device")
-            return real(*arguments)
-
+    def test_the_service_says_what_it_applied_and_fails_for_what_it_could_not(self) -> None:
         with (
-            mock.patch.object(system, "apply", apply),
+            mock.patch.object(
+                system, "apply_pending", return_value=("Europe/Berlin", "de_DE.UTF-8")
+            ),
             mock.patch("builtins.print") as printed,
         ):
-            system.watch(self.state, self.run_directory, self.zones, 0, lambda _: None, 6)
-        self.assertEqual(len(calls), 4, "tried at every poll until it worked, then left alone")
-        said = [call.args[0] for call in printed.call_args_list]
-        self.assertEqual(sum("were not set" in text for text in said), 1)
-        self.assertEqual(said[-1], "Kernarium: time zone UTC, locale en_US.UTF-8")
+            self.assertEqual(system.main(["--changed"]), 0)
+        printed.assert_called_once_with(
+            "Kernarium: time zone Europe/Berlin, locale de_DE.UTF-8", flush=True
+        )
+        with (
+            mock.patch.object(
+                system, "apply_pending", side_effect=OSError("no space left on device")
+            ),
+            mock.patch("builtins.print") as printed,
+        ):
+            self.assertEqual(system.main(["--changed"]), 1, "systemd starts it again")
+        self.assertIn("were not set: no space left on device", printed.call_args.args[0])
 
     def test_a_zone_file_that_is_removed_takes_the_system_back_to_the_defaults(self) -> None:
-        def choose(poll: int) -> None:
-            if poll == 0:
-                system.store_zone("Europe/Berlin", self.state, self.zones)
-            if poll == 2:
-                (self.state / "timezone").unlink()
-
-        made = self.watch(5, choose)
-        self.assertEqual([zone for zone, _ in made], ["UTC", "Europe/Berlin", "UTC"])
-
-    def test_the_watcher_is_the_program_the_service_runs(self) -> None:
-        events = object()
-        with (
-            mock.patch.object(system, "watch") as watching,
-            mock.patch.object(system.StateEvents, "open", return_value=events) as opening,
-            mock.patch("builtins.print"),
-        ):
-            self.assertEqual(system.main(["--watch"]), 0)
-            opening.assert_called_once_with(system.STATE)
-            watching.assert_called_once_with(events=events)
-            self.assertEqual(system.main(["--other"]), 2)
-
-    def test_with_reports_the_watcher_sleeps_for_them_and_looks_at_each_one(self) -> None:
-        """No poll at all: a look follows a report, and only the safety wait comes between."""
-        waits: list[float] = []
-
-        class Reports:
-            def wait(reports, seconds: float) -> bool:
-                waits.append(seconds)
-                if len(waits) == 2:
-                    system.store_zone("Europe/Berlin", self.state, self.zones)
-                return True
-
-        made: list[tuple[str, str]] = []
-        real = system.apply
-
-        def apply(*arguments):
-            made.append(real(*arguments))
-            return made[-1]
-
-        def never_sleep(_: float) -> None:
-            raise AssertionError("a watcher that is told of changes does not poll")
-
-        with mock.patch.object(system, "apply", apply), mock.patch("builtins.print"):
-            system.watch(
-                self.state, self.run_directory, self.zones, 0, never_sleep, 4, events=Reports()
-            )
-        self.assertEqual(waits, [system.SAFETY_SECONDS] * 4)
-        self.assertEqual([zone for zone, _ in made], ["UTC", "Europe/Berlin"])
-
-    def test_the_watcher_without_reports_polls_every_second(self) -> None:
-        slept: list[float] = []
-        with mock.patch("builtins.print"):
-            system.watch(
-                self.state, self.run_directory, self.zones, system.POLL_SECONDS, slept.append, 3
-            )
-        self.assertEqual(slept, [1.0, 1.0, 1.0])
-
-    def test_there_is_no_report_source_where_the_kernel_has_no_inotify(self) -> None:
-        class Libc:
-            """A C library without the call: macOS."""
-
-        with mock.patch.object(system.ctypes, "CDLL", return_value=Libc()):
-            self.assertIsNone(system.StateEvents.open(self.state))
-        with mock.patch.object(system.ctypes, "CDLL", side_effect=OSError("no libc")):
-            self.assertIsNone(system.StateEvents.open(self.state))
-
-        class Refusing:
-            def inotify_init1(self, flags: int) -> int:
-                return -1
-
-        with mock.patch.object(system.ctypes, "CDLL", return_value=Refusing()):
-            self.assertIsNone(system.StateEvents.open(self.state))
-
-    @unittest.skipUnless(sys.platform == "linux", "inotify is Linux's")
-    def test_the_kernel_reports_a_choice_written_in_place_or_by_rename_and_not_a_quiet_directory(
-        self,
-    ) -> None:
-        events = system.StateEvents.open(self.state)
-        self.assertIsNotNone(events)
-        self.addCleanup(events.close)
-        self.assertFalse(events.wait(0.05), "nothing happened")
         system.store_zone("Europe/Berlin", self.state, self.zones)
-        self.assertTrue(events.wait(2), "a file put in place by rename")
-        self.assertFalse(events.wait(0.05), "the report was taken")
-        (self.state / "locale.conf").write_text("LANG=de_DE.UTF-8\n")
-        self.assertTrue(events.wait(2), "a file written in place")
-        self.assertTrue(system.StateEvents.open(self.state / "absent") is None, "no such directory")
+        self.assertEqual(
+            system.apply_pending(self.state, self.run_directory, self.zones)[0], "Europe/Berlin"
+        )
+        (self.state / "timezone").unlink()
+        system.mark_pending(self.state)
+        self.assertEqual(system.apply_pending(self.state, self.run_directory, self.zones)[0], "UTC")
+
+    def test_the_program_the_service_runs_takes_one_flag_and_no_other(self) -> None:
+        with mock.patch("builtins.print"):
+            self.assertEqual(system.main(["--other"]), 2)
+            self.assertEqual(system.main(["--watch"]), 2, "nothing waits any more")
 
     def test_the_languages_steam_offers_have_one_utf8_locale_each(self) -> None:
         self.assertEqual(len(system.LANGUAGES), 30)
@@ -1005,9 +904,13 @@ class LayoutRule(unittest.TestCase):
         self.assertEqual(owned, [(self.data / "system", storage.USER)])
         self.assertEqual(os.readlink(run / "localtime"), str(zones / "UTC"))
         system.store_zone("Europe/Berlin", self.data / "system", zones)
+        self.assertTrue((self.data / "system" / system.PENDING).exists())
         with mock.patch("builtins.print"):
             storage.prepare_system(self.data, run)
         self.assertEqual(os.readlink(run / "localtime"), str(zones / "Europe/Berlin"))
+        self.assertFalse(
+            (self.data / "system" / system.PENDING).exists(), "applied at the start already"
+        )
 
     def test_a_disk_whose_settings_entry_is_no_directory_is_not_ours(self) -> None:
         (self.data / "system").write_text("a file")
@@ -1056,7 +959,10 @@ class ProducerFiles(unittest.TestCase):
         units = self.lines("enabled-units.txt")
         self.assertIn("NetworkManager.service", units)
         self.assertNotIn("systemd-networkd.service", units)
-        self.assertIn("kernarium-system.service", units)
+        self.assertIn("kernarium-system.path", units)
+        self.assertNotIn(
+            "kernarium-system.service", units, "it runs when a choice changes, not all the time"
+        )
         self.assertIn("networkmanager", self.lines("packages/base.txt"))
 
     def test_the_user_database_daemon_is_masked_and_so_stays_off_the_start(self) -> None:
@@ -1073,25 +979,68 @@ class ProducerFiles(unittest.TestCase):
         self.assertNotIn("steamos-oobe-image", (PRODUCER / "build.sh").read_text())
         self.assertFalse(list(OVERLAY.rglob("steamos-oobe-image")), "the image is no factory image")
 
-    def test_a_choice_on_the_data_disk_is_switched_by_a_service_that_polls_it(self) -> None:
-        service = (OVERLAY / "etc/systemd/system/kernarium-system.service").read_text()
+    def test_a_choice_on_the_data_disk_is_switched_by_a_service_a_marker_starts(self) -> None:
+        units = OVERLAY / "etc/systemd/system"
+        service = (units / "kernarium-system.service").read_text()
         self.assertIn("StartLimitIntervalSec=0\n", service)
+        self.assertIn("Type=oneshot\n", service, "it ends, and the path unit looks again")
         self.assertIn(
-            "ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --watch\n",
+            "ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --changed\n",
             service,
         )
-        self.assertIn("Restart=always\n", service, "the system never stays at an old choice")
-        self.assertIn("WantedBy=multi-user.target\n", service)
-        self.assertNotIn("Type=oneshot", service)
-        self.assertFalse(
-            (OVERLAY / "etc/systemd/system/kernarium-system.path").exists(),
-            "a path unit loses a choice written again; the service polls instead",
+        self.assertIn(
+            "Restart=on-failure\n", service, "a choice that could not be applied is tried again"
         )
+        self.assertNotIn("[Install]", service, "only the path unit starts it")
+        watcher = (units / "kernarium-system.path").read_text()
+        marker = f"PathExists={system.STATE / system.PENDING}\n"
+        self.assertIn(marker, watcher, "a level, checked again when the service ends")
+        self.assertNotIn("PathChanged", watcher, "a rewritten choice file is a new inode")
+        self.assertIn("TriggerLimitIntervalSec=0\n", watcher)
+        self.assertIn("WantedBy=paths.target\n", watcher)
+
+    def test_the_gaming_sessions_bus_is_the_distributions_without_the_accessibility_bus(
+        self,
+    ) -> None:
+        config = ElementTree.parse(OVERLAY / "etc/dbus-1/gaming-session.conf").getroot()
+        self.assertEqual(config.tag, "busconfig")
+        # The rules that come later win, so the distribution's own come first.
+        self.assertEqual(
+            [(child.tag, child.text) for child in config if child.tag == "include"],
+            [("include", "/usr/share/dbus-1/session.conf")],
+        )
+        self.assertEqual([child.tag for child in config][0], "include")
+        policy = [child for child in config if child.tag == "policy"]
+        self.assertEqual([item.attrib for item in policy], [{"context": "default"}])
+        self.assertEqual(
+            [(rule.tag, rule.attrib) for rule in policy[0]],
+            [
+                ("deny", {"send_destination": "org.a11y.Bus"}),
+                ("deny", {"own": "org.a11y.Bus"}),
+            ],
+        )
+        session = (OVERLAY / "usr/local/bin/steam-gaming-session").read_text()
+        self.assertIn(
+            "exec dbus-run-session --config-file=/etc/dbus-1/gaming-session.conf -- /usr/bin/gamescope",
+            session,
+        )
+        self.assertNotIn("org.a11y.Bus", session)
+
+    def test_the_sound_session_manager_manages_the_sound_hardware_only(self) -> None:
+        text = (OVERLAY / "etc/wireplumber/wireplumber.conf.d/50-kernarium.conf").read_text()
+        body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        self.assertEqual(
+            re.sub(r"\s+", " ", body).strip(),
+            "wireplumber.profiles = { main = { hardware.bluetooth = disabled hardware.video-capture = disabled } }",
+        )
+        omitted = (PRODUCER / "metadata/omitted.tsv").read_text()
+        self.assertIn("the image has no Bluetooth", omitted)
 
     def test_the_overlay_modules_are_published_under_the_licence_of_the_project(self) -> None:
         for path in (
             LIBEXEC / "kernarium_system.py",
             OVERLAY / "etc/systemd/system/kernarium-system.service",
+            OVERLAY / "etc/systemd/system/kernarium-system.path",
         ):
             self.assertIn(
                 "SPDX-License-Identifier: GPL-2.0-or-later",

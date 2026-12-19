@@ -1733,6 +1733,41 @@ class Launchers(unittest.TestCase):
         )
 
 
+class Autostart(unittest.TestCase):
+    """What the desktop session leaves unstarted, which nothing in the image could use."""
+
+    HIDDEN = {
+        "polkit-kde-authentication-agent-1": "49-deckarium.rules",
+        "gmenudbusmenuproxy": "layout.js",
+    }
+
+    def test_the_entries_the_image_replaces_are_hidden_and_start_nothing(self) -> None:
+        for name in self.HIDDEN:
+            with self.subTest(name=name):
+                text = (OVERLAY / f"etc/xdg/autostart/{name}.desktop").read_text(encoding="utf-8")
+                entry = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+                self.assertEqual(entry["Hidden"], "true")
+                self.assertEqual(entry["Type"], "Application")
+                self.assertNotIn("Exec", entry)
+                self.assertIn("SPDX-License-Identifier: GPL-2.0-or-later", text.splitlines()[0])
+
+    def test_no_prompt_needs_the_polkit_agent_because_the_rule_grants_every_request(self) -> None:
+        rule = (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
+        self.assertIn('subject["local"] && subject.active && subject.isInGroup("wheel")', rule)
+        self.assertIn("return polkit.Result.YES;", rule.split("polkit.addRule")[1])
+
+    def test_the_panel_has_no_global_menu_for_the_proxy_to_feed(self) -> None:
+        layout = (Panel.LAYOUT).read_text()
+        self.assertNotIn("appmenu", layout.lower())
+        self.assertNotIn("globalmenu", layout.lower())
+
+    def test_the_entries_that_stay_are_not_replaced(self) -> None:
+        # The shell, the global shortcuts, the power and sound policy and the tray's proxy are the
+        # desktop; only an entry named in HIDDEN is replaced.
+        names = sorted(path.stem for path in (OVERLAY / "etc/xdg/autostart").glob("*.desktop"))
+        self.assertEqual(names, sorted(self.HIDDEN))
+
+
 class Panel(unittest.TestCase):
     LAYOUT = (
         OVERLAY
