@@ -160,6 +160,7 @@ nonisolated enum AudioCushionLaunch {
     }
 }
 
+#if !NO_BACKGROUND_MODES
 /// Whether a launch turns the two background modes that keep Android running
 /// behind the screen off (`ANDARIUM_BACKGROUND_MODES=off`;
 /// `BackgroundModeAvailability`). Anything else, and no setting, leaves them
@@ -174,6 +175,7 @@ nonisolated enum BackgroundModesLaunch {
         BackgroundModeAvailability(launchValue: environment[environmentName])
     }
 }
+#endif
 
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import AndariumCore
 import MediaPlayer
 import UIKit
@@ -387,3 +389,5 @@ final class StoredMediaApps: MediaAppLookup {
         }
     }
 }
+
+#endif

@@ -11,6 +11,9 @@ files that carry the JIT's words (the string tables and the notes about it) are 
 to leave out; and it has no update notice, so Info.plist (read through the preprocessor
 the way Xcode does) carries no stikdebug, altstore or sidestore URL scheme and no update
 key, while Release still declares stikdebug and, where it names an update source, the rest.
+It has no background mode either: the NO_BACKGROUND_MODES condition leaves out the choice of what Android does
+behind the screen (Keep media playing and Picture in Picture), the window and the Now Playing card with their
+frameworks, their string tables and notes, and Info.plist declares no UIBackgroundModes where Release and Debug do.
 The Swift files that hold the JIT surfaces leave their code out under NO_JIT, and a
 structural scan of the sources as the AltStore build sees them (NO_JIT and ALTSTORE
 defined, DEBUG not) finds no other surface that names the JIT: a new button, row or text
@@ -56,13 +59,21 @@ DIFFERENCES = {
 # lists exclusions or conditions is compared token by token, so a further exclusion that only
 # one of the two configurations has cannot hide behind the setting's name.
 JIT_WORDS_FILES = ("JIT.xcstrings", "WhatsNewJIT.xcstrings", "WhatsNewJIT.json")
+BACKGROUND_WORDS_FILES = (
+    "Background.xcstrings",
+    "WhatsNewBackground.xcstrings",
+    "WhatsNewBackground.json",
+)
+LEFT_OUT_FILES = (*JIT_WORDS_FILES, *BACKGROUND_WORDS_FILES)
+ALTSTORE_CONDITIONS = {"ALTSTORE", "NO_JIT", "NO_BACKGROUND_MODES"}
+ALTSTORE_DEFINITIONS = {"NO_JIT=1", "NO_BACKGROUND_MODES=1"}
 TOKEN_DIFFERENCES = {
-    "EXCLUDED_SOURCE_FILE_NAMES": ({"DuskJade.icon", *JIT_WORDS_FILES}, {"DuskEmber.icon"}),
-    "DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES": (set(JIT_WORDS_FILES), set()),
-    "SWIFT_ACTIVE_COMPILATION_CONDITIONS": ({"ALTSTORE", "NO_JIT"}, set()),
-    "DISTRIBUTION_CONDITIONS": ({"ALTSTORE", "NO_JIT"}, set()),
-    "INFOPLIST_PREPROCESSOR_DEFINITIONS": ({"NO_JIT=1"}, set()),
-    "DISTRIBUTION_PLIST_DEFINITION": ({"NO_JIT=1"}, set()),
+    "EXCLUDED_SOURCE_FILE_NAMES": ({"DuskJade.icon", *LEFT_OUT_FILES}, {"DuskEmber.icon"}),
+    "DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES": (set(LEFT_OUT_FILES), set()),
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS": (ALTSTORE_CONDITIONS, set()),
+    "DISTRIBUTION_CONDITIONS": (ALTSTORE_CONDITIONS, set()),
+    "INFOPLIST_PREPROCESSOR_DEFINITIONS": (ALTSTORE_DEFINITIONS, set()),
+    "DISTRIBUTION_PLIST_DEFINITION": (ALTSTORE_DEFINITIONS, set()),
 }
 
 # The sources of the application target that the AltStore build compiles beside AndariumCore.
@@ -81,7 +92,6 @@ INERT_JIT_LITERALS = {
     ("Andarium/Andarium/Shared/Jit.swift", '"ANDARIUM_JIT"'),
     ("Andarium/Andarium/Shared/Jit.swift", '"andarium.jit"'),
     ("Andarium/Andarium/Shared/WhatsNewModel.swift", '"WhatsNewJIT"'),
-    ("Andarium/Andarium/Shared/WhatsNewNotes.swift", '"WhatsNewJIT"'),
 }
 # The resources whose words a person reads: the string catalogs and the notes.
 RESOURCE_PATTERNS = (
@@ -94,7 +104,14 @@ RESOURCE_PATTERNS = (
 # whose name ends in "jit" is none.
 JIT_RESOURCE_WORDS = re.compile(r"\bjit\b|stikdebug", re.IGNORECASE)
 # What the AltStore build defines: the answer of a condition the scan cannot settle is None.
-KNOWN_CONDITIONS = {"NO_JIT": True, "ALTSTORE": True, "DEBUG": False, "true": True, "false": False}
+KNOWN_CONDITIONS = {
+    "NO_JIT": True,
+    "NO_BACKGROUND_MODES": True,
+    "ALTSTORE": True,
+    "DEBUG": False,
+    "true": True,
+    "false": False,
+}
 
 # Files that hold a JIT surface of the application; each leaves its code out under NO_JIT.
 JIT_FILES = (
@@ -104,6 +121,30 @@ JIT_FILES = (
     "Andarium/Andarium/Shared/JitStatusRow.swift",
     "GuestHost/UI/JitDisplayFrame.swift",
     "GuestHost/Sources/StikDebugLive.swift",
+)
+
+# Files that hold a surface or a path of the background modes only; each leaves its code out under
+# NO_BACKGROUND_MODES. The window and the Now Playing card are the two that need a background mode of iOS:
+# they are the only files that import AVKit and MediaPlayer.
+BACKGROUND_FILES = (
+    "Andarium/Andarium/Shared/BackgroundRows.swift",
+    "Andarium/Andarium/Shared/BackgroundSection.swift",
+    "Andarium/Andarium/Shared/BackgroundWords.swift",
+    "Andarium/Andarium/Live/MediaBridgeChannel.swift",
+    "Andarium/Andarium/Live/MediaChannel.swift",
+    "Andarium/Andarium/Live/NowPlayingCenter.swift",
+    "GuestHost/Sources/GuestPictureInPicture.swift",
+)
+# The frameworks and system types of those paths: no source the AltStore build compiles may name one.
+BACKGROUND_SYSTEM_WORDS = re.compile(
+    r"\b(?:import\s+(?:AVKit|MediaPlayer)|AVPictureInPicture\w*|AVSampleBufferDisplayLayer|MPNowPlaying\w*|"
+    r"MPRemoteCommand\w*|MPMediaItem\w*)\b"
+)
+# The words of the two modes in a resource a person can read: a choice, a note, a release note.
+BACKGROUND_RESOURCE_WORDS = re.compile(
+    r"keep media playing|picture in picture|music and podcasts|small window|pause android|"
+    r"android pauses while you are away|dynamic island|under background on home",
+    re.IGNORECASE,
 )
 
 
@@ -281,6 +322,33 @@ def shipped_texts(path: Path) -> list[str]:
     return texts
 
 
+def background_type_names() -> set[str]:
+    """The types the files of the background modes declare at the top of the file, which no other source the
+    AltStore build compiles may use."""
+    names: set[str] = set()
+    for name in BACKGROUND_FILES:
+        text = code_without_comments_and_strings((ROOT / name).read_text())
+        names.update(
+            re.findall(
+                r"^(?:\w+\s+)*?(?:struct|enum|class|actor|protocol)\s+(\w+)", text, re.MULTILINE
+            )
+        )
+    return names
+
+
+def unguarded_background_surfaces(path: str, text: str, types: set[str]) -> list[str]:
+    """What a source names of the background modes' own paths where the AltStore build compiles it: a type
+    one of their files declares, or a framework or system type only they use."""
+    code = code_without_comments_and_strings(as_the_altstore_build_sees(text))
+    found = [
+        f"{path}: uses {name}"
+        for name in sorted(types)
+        if re.search(rf"\b{re.escape(name)}\b", code)
+    ]
+    found += [f"{path}: names {word.group(0)}" for word in BACKGROUND_SYSTEM_WORDS.finditer(code)]
+    return found
+
+
 def jit_type_names() -> set[str]:
     """The JIT's own types: the Jit-named ones the files that are guarded as a whole declare."""
     names: set[str] = set()
@@ -380,8 +448,9 @@ class AltStoreConfiguration(unittest.TestCase):
         altstore = conditions(settings("Andarium", "AltStore"))
         self.assertIn("ALTSTORE", altstore)
         self.assertIn("NO_JIT", altstore)
+        self.assertIn("NO_BACKGROUND_MODES", altstore)
         release = conditions(settings("Andarium", "Release"))
-        self.assertEqual([item for item in altstore if item not in ("ALTSTORE", "NO_JIT")], release)
+        self.assertEqual([item for item in altstore if item not in ALTSTORE_CONDITIONS], release)
         for target, configuration in (
             ("Andarium", "Debug"),
             ("Andarium", "Release"),
@@ -390,8 +459,8 @@ class AltStoreConfiguration(unittest.TestCase):
         ):
             with self.subTest(target=target, configuration=configuration):
                 found = conditions(settings(target, configuration))
-                self.assertNotIn("ALTSTORE", found)
-                self.assertNotIn("NO_JIT", found)
+                for condition in ALTSTORE_CONDITIONS:
+                    self.assertNotIn(condition, found)
 
     def test_the_icon_is_duskember_in_altstore_and_duskjade_everywhere_else(self) -> None:
         for target, configuration, icon, other in (
@@ -409,18 +478,28 @@ class AltStoreConfiguration(unittest.TestCase):
                 self.assertNotIn(f"{icon}.icon", excluded)
                 self.assertEqual(found["ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS"], "NO")
 
-    def test_the_resources_altstore_keeps_are_many_and_hold_no_word_of_the_jit(self) -> None:
+    def test_the_resources_altstore_keeps_are_many_and_hold_no_word_of_the_jit_or_the_modes(
+        self,
+    ) -> None:
         kept = [
             path
             for pattern in RESOURCE_PATTERNS
             for path in sorted(ROOT.glob(pattern))
-            if path.name not in JIT_WORDS_FILES
+            if path.name not in LEFT_OUT_FILES
         ]
         self.assertGreater(len(kept), 8)
         for path in kept:
             with self.subTest(path.name):
                 self.assertEqual(
                     [text for text in shipped_texts(path) if JIT_RESOURCE_WORDS.search(text)], []
+                )
+                self.assertEqual(
+                    [
+                        text
+                        for text in shipped_texts(path)
+                        if BACKGROUND_RESOURCE_WORDS.search(text)
+                    ],
+                    [],
                 )
 
     def test_the_files_with_the_jits_words_are_left_out_of_altstore_alone(self) -> None:
@@ -432,7 +511,7 @@ class AltStoreConfiguration(unittest.TestCase):
         ):
             with self.subTest(target=target, configuration=configuration):
                 excluded = settings(target, configuration)["EXCLUDED_SOURCE_FILE_NAMES"].split()
-                for name in JIT_WORDS_FILES:
+                for name in LEFT_OUT_FILES:
                     self.assertEqual(name in excluded, left_out, name)
 
     def test_the_jits_words_are_in_the_files_altstore_leaves_out_and_in_no_other_resource(
@@ -444,6 +523,16 @@ class AltStoreConfiguration(unittest.TestCase):
                 if any(JIT_RESOURCE_WORDS.search(text) for text in shipped_texts(path)):
                     carrying.add(path.name)
         self.assertEqual(carrying, set(JIT_WORDS_FILES))
+
+    def test_the_words_of_the_modes_are_in_the_files_altstore_leaves_out_and_in_no_other_resource(
+        self,
+    ) -> None:
+        carrying: set[str] = set()
+        for pattern in RESOURCE_PATTERNS:
+            for path in sorted(ROOT.glob(pattern)):
+                if any(BACKGROUND_RESOURCE_WORDS.search(text) for text in shipped_texts(path)):
+                    carrying.add(path.name)
+        self.assertEqual(carrying, set(BACKGROUND_WORDS_FILES))
 
     def test_only_release_reads_an_update_source(self) -> None:
         release = settings("Andarium", "Release", UPDATE_HOST)
@@ -473,6 +562,33 @@ class AltStoreConfiguration(unittest.TestCase):
         ):
             self.assertNotIn(word, text)
 
+    def test_altstore_info_plist_declares_no_background_mode_and_release_and_debug_declare_audio(
+        self,
+    ) -> None:
+        altstore = plistlib.loads(
+            info_plist(settings("Andarium", "AltStore", UPDATE_HOST)).encode()
+        )
+        self.assertNotIn("UIBackgroundModes", altstore)
+        for configuration in ("Release", "Debug"):
+            with self.subTest(configuration=configuration):
+                found = plistlib.loads(info_plist(settings("Andarium", configuration)).encode())
+                self.assertEqual(found["UIBackgroundModes"], ["audio"])
+        # Nothing else of Info.plist is the background modes' business: the keys of the two
+        # configurations differ by the ones the update source and the JIT name, and no more.
+        release = plistlib.loads(info_plist(settings("Andarium", "Release", UPDATE_HOST)).encode())
+        self.assertEqual(
+            set(release) - set(altstore),
+            {
+                "LSApplicationQueriesSchemes",
+                "UIBackgroundModes",
+                "UpdateAppIdentifier",
+                "UpdateLinkHosts",
+                "UpdateSourceHost",
+                "UpdateSourcePath",
+            },
+        )
+        self.assertEqual(set(altstore) - set(release), set())
+
     def test_release_info_plist_still_declares_stikdebug_and_the_update_source(self) -> None:
         with_source = info_plist(settings("Andarium", "Release", UPDATE_HOST))
         plistlib.loads(with_source.encode())
@@ -499,6 +615,82 @@ class AltStoreConfiguration(unittest.TestCase):
                 self.assertEqual(code[0], "#if !NO_JIT")
                 self.assertEqual(code[-1], "#endif")
                 self.assertEqual(code.count("#if !NO_JIT"), 1, "one block holds the whole file")
+
+    def test_the_files_of_the_background_modes_leave_their_code_out_under_no_background_modes(
+        self,
+    ) -> None:
+        for name in BACKGROUND_FILES:
+            with self.subTest(name):
+                lines = [line for line in (ROOT / name).read_text().splitlines() if line.strip()]
+                code = [line for line in lines if not line.startswith("//")]
+                self.assertEqual(code[0], "#if !NO_BACKGROUND_MODES")
+                self.assertEqual(code[-1], "#endif")
+                self.assertEqual(
+                    code.count("#if !NO_BACKGROUND_MODES"), 1, "one block holds the whole file"
+                )
+        # LiveBackground keeps a class of its name that does nothing: the window is out of the build.
+        text = (ROOT / "Andarium/Andarium/Live/LiveBackground.swift").read_text()
+        self.assertIn("#if !NO_BACKGROUND_MODES", text)
+        compiled = as_the_altstore_build_sees(text)
+        self.assertIn("final class LiveBackground", compiled)
+        self.assertEqual(
+            unguarded_background_surfaces("LiveBackground.swift", text, background_type_names()), []
+        )
+
+    def test_no_other_source_names_a_path_of_the_background_modes_where_altstore_compiles_it(
+        self,
+    ) -> None:
+        types = background_type_names()
+        self.assertTrue(
+            {
+                "BackgroundModeRow",
+                "BackgroundSection",
+                "BackgroundWords",
+                "GuestPictureInPicture",
+                "GuestPictureInPictureAnchor",
+                "MediaChannel",
+                "MediaBridgeChannel",
+                "NowPlayingCenter",
+            }
+            <= types
+        )
+        found: list[str] = []
+        for directory in SURFACE_DIRECTORIES:
+            for path in sorted((ROOT / directory).rglob("*.swift")):
+                relative = path.relative_to(ROOT).as_posix()
+                found += unguarded_background_surfaces(relative, path.read_text(), types)
+        self.assertEqual(
+            found, [], "a path of the background modes outside a `#if !NO_BACKGROUND_MODES` guard"
+        )
+
+    def test_the_scan_finds_a_use_of_the_window_or_the_card_and_leaves_a_guarded_one(self) -> None:
+        types = {"NowPlayingCenter", "GuestPictureInPicture"}
+        unguarded = (
+            "let center = NowPlayingCenter(sink: sink)\nlet window = GuestPictureInPicture()\n"
+        )
+        self.assertEqual(
+            unguarded_background_surfaces("Run.swift", unguarded, types),
+            ["Run.swift: uses GuestPictureInPicture", "Run.swift: uses NowPlayingCenter"],
+        )
+        for source in (
+            "import AVKit\n",
+            "import MediaPlayer\n",
+            "let controller: AVPictureInPictureController?\n",
+            "MPRemoteCommandCenter.shared()\n",
+            "info[MPMediaItemPropertyTitle] = title\n",
+        ):
+            with self.subTest(source):
+                self.assertNotEqual(unguarded_background_surfaces("Run.swift", source, types), [])
+        guarded = f"#if !NO_BACKGROUND_MODES\n{unguarded}import AVKit\n#endif\n"
+        self.assertEqual(unguarded_background_surfaces("Run.swift", guarded, types), [])
+        # The else branch of the guard is what the AltStore build compiles; comments and strings are no use.
+        elsewhere = "#if !NO_BACKGROUND_MODES\nA()\n#else\nNowPlayingCenter()\n#endif\n"
+        self.assertEqual(
+            unguarded_background_surfaces("Run.swift", elsewhere, types),
+            ["Run.swift: uses NowPlayingCenter"],
+        )
+        words = '// NowPlayingCenter\nText("Picture in Picture")\n'
+        self.assertEqual(unguarded_background_surfaces("Run.swift", words, types), [])
 
     def test_no_other_surface_names_the_jit_where_the_altstore_build_compiles_it(self) -> None:
         types = jit_type_names()
@@ -556,6 +748,8 @@ class AltStoreConfiguration(unittest.TestCase):
         for text, value in (
             ("NO_JIT", True),
             ("!NO_JIT", False),
+            ("NO_BACKGROUND_MODES", True),
+            ("!NO_BACKGROUND_MODES", False),
             ("ALTSTORE", True),
             ("DEBUG", False),
             ("!DEBUG", True),

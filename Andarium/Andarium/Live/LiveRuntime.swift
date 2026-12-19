@@ -123,6 +123,7 @@ final class LiveRuntime: RuntimeDriver {
     /// The Picture in Picture window that keeps the guest running behind the
     /// edge (`LiveBackground`).
     let background: LiveBackground
+    #if !NO_BACKGROUND_MODES
     /// Where Android's media is read from, for an image that passes it through:
     /// the client of the image's reader tool (`MediaBridgeChannel`), which needs
     /// the key this boot carries to reach adb. A guest without it has no media
@@ -132,6 +133,7 @@ final class LiveRuntime: RuntimeDriver {
     static let productionMediaSource: (AdbGuestOperations) -> (any MediaSource)? = {
         $0.identity == nil ? nil : MediaBridgeChannel(operations: $0)
     }
+    #endif
     /// Counts the time the guest runs, for the limits of adb operations and
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
@@ -499,9 +501,11 @@ final class LiveRuntime: RuntimeDriver {
         // the system's list of calls: a guest kept for a window or for media
         // is paused when one begins.
         calls.onChange = { [weak pause] in pause?.callStateChanged() }
+        #if !NO_BACKGROUND_MODES
         background.window.wanted = { [weak self] in self?.windowWanted ?? false }
         mediaEffects.stopWindow = { [background] in background.window.stop() }
         mediaEffects.makeFreezing = { [weak self] in self?.makeHeldGPUFreezing() }
+        #endif
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
         settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
@@ -2534,6 +2538,7 @@ final class LiveRuntime: RuntimeDriver {
         await policy.reclaim(from: reading, shell: AdbGuestShell(operations: operations))
     }
 
+    #if !NO_BACKGROUND_MODES
     /// The freezer of the processes that wait on the held GPU, for the run
     /// that holds it: its shell is the guest's, its readings come off the main
     /// thread from the runtime, and it asks the guest only while the guest can
@@ -2574,6 +2579,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         return GPUWaiterReading(held: reading.held != 0, waiters: waiters)
     }
+    #endif
 
     // MARK: Thermal state
 
@@ -2877,7 +2883,9 @@ final class LiveRuntime: RuntimeDriver {
             (UIApplication.didReceiveMemoryWarningNotification, {
                 $0.speechCheck?.cancel()
                 $0.speech?.memoryWarning()
+                #if !NO_BACKGROUND_MODES
                 $0.memoryWarning()
+                #endif
             }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
             // The wall clock was set: what the location session judged by it

@@ -24,6 +24,7 @@ final class LiveMedia {
     /// otherwise.
     var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = AudioActivityBridge.runtimeState
     var session: AudioSessionObserver?
+    #if !NO_BACKGROUND_MODES
     var channel: MediaChannel?
     /// The card and the commands belong to the process: iOS keeps the handlers
     /// it was given, so one center serves every run.
@@ -32,11 +33,13 @@ final class LiveMedia {
     let minute = MediaMinuteSync()
     /// Looks at a paused card again, which expires by itself.
     var cardTimer: (any PauseTimerHandle)?
+    #endif
     var active = false
     /// How often a guest kept behind its screen is written back.
     nonisolated static let syncInterval: Duration = .seconds(60)
 }
 
+#if !NO_BACKGROUND_MODES
 /// The minute's write-back of a guest kept behind its screen, for the run that
 /// began it: a run that ended or restarted takes its minute with it, and the
 /// next `update` of the run that stands begins another.
@@ -82,6 +85,7 @@ final class MediaMinuteSync {
 
     var isRunning: Bool { task != nil }
 }
+#endif
 
 extension LiveRuntime {
     /// The mode in force: the person's choice where it works on this image,
@@ -112,6 +116,11 @@ extension LiveRuntime {
         // After the channel, where there is one, so that it hears what the
         // output already is.
         defer { beginSoundObserver() }
+        #if NO_BACKGROUND_MODES
+        // No media is passed through in this build: no channel, no card and no
+        // commands. The run still owns the work it asks of the runtime.
+        pauseEffects.owner.advance()
+        #else
         guard let model, model.mediaPassthroughOffered, !media.active,
               let source = makeMediaSource(operations)
         else { return }
@@ -128,6 +137,7 @@ extension LiveRuntime {
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel
         media.effects?.dispatch = { [weak channel] op, package in channel?.send(op, to: package) }
+        #endif
     }
 
     /// The guest's sound, as the runtime reports it, reaches the policy (and
@@ -136,7 +146,9 @@ extension LiveRuntime {
         guard media.audio == nil else { return }
         let audio = AudioActivityBridge(query: media.audioState) { [weak self] event in
             self?.pause.audioEvent(event)
+            #if !NO_BACKGROUND_MODES
             self?.media.channel?.audio(event)
+            #endif
         }
         media.audio = audio
         audio.install()
@@ -158,6 +170,9 @@ extension LiveRuntime {
         media.session = nil
         media.audio?.uninstall()
         media.audio = nil
+        #if NO_BACKGROUND_MODES
+        pauseEffects.owner.advance()
+        #else
         guard media.active else { return }
         media.active = false
         // Work still waiting on the runtime's queue was asked for this run.
@@ -170,6 +185,7 @@ extension LiveRuntime {
         media.minute.stop()
         media.cardTimer?.cancel()
         media.cardTimer = nil
+        #endif
     }
 
     /// The guest restarted itself and its new kernel is up: nothing of what the
@@ -178,7 +194,9 @@ extension LiveRuntime {
     func guestRestartedMedia() {
         pauseEffects.owner.advance()
         pause.guestDidRestart()
+        #if !NO_BACKGROUND_MODES
         media.channel?.reset()
+        #endif
         media.audio?.reset()
         media.audio?.sync()
     }
@@ -188,11 +206,14 @@ extension LiveRuntime {
     /// What the host knows of the media, or the phase, changed: the card and
     /// the commands follow, and so does the minute's write-back.
     func mediaChanged() {
+        #if !NO_BACKGROUND_MODES
         updateNowPlaying()
         updateMediaSync()
+        #endif
         updateSpaceWatch()
     }
 
+    #if !NO_BACKGROUND_MODES
     /// Shows the card the plan decides, and looks at it again when it ages: a
     /// paused card goes ten minutes after the media last played.
     func updateNowPlaying() {
@@ -233,4 +254,5 @@ extension LiveRuntime {
         guard pause.keepsGuestRunning else { return }
         pauseEffects.syncGuest(reason: "memory warning")
     }
+    #endif
 }

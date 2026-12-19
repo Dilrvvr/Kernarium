@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import AndariumCore
 import SwiftUI
 
@@ -61,3 +63,5 @@ struct BackgroundModeRow: View {
         .accessibilityIdentifier(identifier)
     }
 }
+
+#endif

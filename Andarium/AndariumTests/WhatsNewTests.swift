@@ -126,9 +126,12 @@ struct WhatsNewTests {
     /// (version 1.3) on top of build 19's (1.2), build 16's and the earlier ones.
     @Test func theBundledNotesDecodeAndStartWithBuildTwenty() throws {
         let url = try #require(Bundle.main.url(forResource: "WhatsNew", withExtension: "json"))
-        // This build (Debug) bundles the JIT's notes too: the AltStore build leaves that file out.
-        let jit = try #require(Bundle.main.url(forResource: "WhatsNewJIT", withExtension: "json"))
-        let releases = try WhatsNewCatalog.decode(Data(contentsOf: url), additions: [Data(contentsOf: jit)])
+        // This build (Debug) bundles the notes of the background modes and the JIT too: the AltStore build leaves
+        // those files out.
+        let additions = try WhatsNewCatalog.additionNames.map {
+            try Data(contentsOf: #require(Bundle.main.url(forResource: $0, withExtension: "json")))
+        }
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: url), additions: additions)
         #expect(releases.map(\.build) == [20, 19, 16, 12, 11, 9])
         // Build 20's performance entry: one in each build, the JIT's in the place of the other where the
         // build bundles its file.

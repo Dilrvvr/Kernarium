@@ -93,9 +93,10 @@ final class WhatsNewModel {
 
 extension WhatsNewCatalog {
     /// The files of entries that only some builds bundle, next to
-    /// `WhatsNew.json` (`WhatsNewAddition`): the JIT's, which the AltStore
-    /// configuration leaves out.
-    nonisolated static let additionNames = ["WhatsNewJIT"]
+    /// `WhatsNew.json` (`WhatsNewAddition`): the background modes' and the
+    /// JIT's, which the AltStore configuration leaves out. They are set in this
+    /// order, which gives the entries the place they have in a build with both.
+    nonisolated static let additionNames = ["WhatsNewBackground", "WhatsNewJIT"]
 
     /// The notes as the application bundles them (`Shared/WhatsNew.json` and
     /// the addition files this build has); none if the file is missing or
