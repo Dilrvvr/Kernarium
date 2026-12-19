@@ -54,6 +54,7 @@ struct DrawContext::Impl {
     VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR address_commands = structure<VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR);
     VkPhysicalDeviceMaintenance8FeaturesKHR maintenance8 = structure<VkPhysicalDeviceMaintenance8FeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR);
     VkPhysicalDeviceMaintenance10FeaturesKHR maintenance10 = structure<VkPhysicalDeviceMaintenance10FeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR);
+    VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR local_read = structure<VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
     VkPhysicalDeviceIndexTypeUint8FeaturesEXT index_uint8 = structure<VkPhysicalDeviceIndexTypeUint8FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT);
     VkPhysicalDeviceLineRasterizationFeaturesKHR lines = structure<VkPhysicalDeviceLineRasterizationFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_KHR);
     VkPhysicalDeviceProvokingVertexFeaturesEXT provoking = structure<VkPhysicalDeviceProvokingVertexFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT);
@@ -135,6 +136,8 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
         append(api.maintenance10);
     if (extra_extensions.index_type_uint8)
         append(api.index_uint8);
+    if (extra_extensions.dynamic_rendering_local_read)
+        append(api.local_read);
     *next = &api.lines;
     api.lines.pNext = &api.provoking;
     api.provoking.pNext = &api.xfb;
@@ -156,6 +159,9 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
             "maintenance10 unavailable");
     require(!extra_extensions.index_type_uint8 || api.index_uint8.indexTypeUint8,
             "uint8 indices unavailable");
+    require(!extra_extensions.dynamic_rendering_local_read ||
+                api.local_read.dynamicRenderingLocalRead,
+            "dynamic rendering local read unavailable");
     if (legacy_vertex_input) {
         require(api.legacy.legacyVertexAttributes && api.vertex_input.vertexInputDynamicState &&
                     api.dynamic3.extendedDynamicState3ProvokingVertexMode &&
@@ -214,6 +220,8 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
         extensions.push_back(VK_KHR_MAINTENANCE_10_EXTENSION_NAME);
     if (extra_extensions.index_type_uint8)
         extensions.push_back(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME);
+    if (extra_extensions.dynamic_rendering_local_read)
+        extensions.push_back(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
     if (legacy_vertex_input) {
         extensions.push_back(VK_EXT_LEGACY_VERTEX_ATTRIBUTES_EXTENSION_NAME);
         extensions.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
@@ -1891,6 +1899,12 @@ DrawResult DrawContext::draw(const DrawConfig &config,
         locations_info.sampleLocationsCount = config.dynamic_sample_locations.size();
         locations_info.pSampleLocations = config.dynamic_sample_locations.data();
         VK_CALL(CmdSetSampleLocationsEXT, drawing, &locations_info);
+    }
+    if (!config.color_attachment_locations.empty()) {
+        VkRenderingAttachmentLocationInfoKHR locations = structure<VkRenderingAttachmentLocationInfoKHR>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR);
+        locations.colorAttachmentCount = config.color_attachment_locations.size();
+        locations.pColorAttachmentLocations = config.color_attachment_locations.data();
+        VK_CALL(CmdSetRenderingAttachmentLocationsKHR, drawing, &locations);
     }
     const auto record_start = std::chrono::steady_clock::now();
     if (dynamic_input) {

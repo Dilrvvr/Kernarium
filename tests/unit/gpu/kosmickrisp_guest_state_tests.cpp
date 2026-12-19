@@ -15,6 +15,7 @@ namespace {
 
 using uml::gpu::test::DrawConfig;
 using uml::gpu::test::DrawContext;
+using uml::gpu::test::DrawExtensions;
 using uml::gpu::test::DrawResult;
 using uml::gpu::test::VertexInputDraw;
 using uml::testing::require;
@@ -98,6 +99,22 @@ SkipReason sample_locations_grid(DrawContext& context, VkSampleCountFlagBits sam
     return {};
 }
 
+/* A location the application gives the colour attachment that lies past the
+ * attachments the driver maps: the attachment is left out and the draw ends. */
+SkipReason color_attachment_location(DrawContext& context) {
+    constexpr std::array<uint32_t, 1> locations{200};
+    DrawConfig config;
+    config.vertex_shader = pp_vertex_split;
+    config.fragment_shader = pp_fragment;
+    config.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    config.vertex_count = 3;
+    config.color_attachment_locations = locations;
+    const DrawResult result = context.draw(config);
+    require(result.pixels.size() == static_cast<size_t>(config.width) * config.height,
+        "unexpected framebuffer size");
+    return {};
+}
+
 SkipReason sample_locations_grid_of_eight(DrawContext& context) {
     return sample_locations_grid(context, VK_SAMPLE_COUNT_8_BIT);
 }
@@ -116,19 +133,23 @@ int main(int argc, char** argv) {
         const struct {
             const char* name;
             bool legacy_vertex_input;
+            bool local_read;
             SkipReason (*run)(DrawContext&);
         } cases[] = {
-            {"viewport-and-scissor-counts", false, viewport_and_scissor_counts},
-            {"vertex-input-binding", true, vertex_input_binding},
-            {"sample-locations-grid", false, sample_locations_grid_of_eight},
-            {"sample-locations-grid-4-samples", false, sample_locations_grid_of_four},
+            {"viewport-and-scissor-counts", false, false, viewport_and_scissor_counts},
+            {"vertex-input-binding", true, false, vertex_input_binding},
+            {"sample-locations-grid", false, false, sample_locations_grid_of_eight},
+            {"sample-locations-grid-4-samples", false, false, sample_locations_grid_of_four},
+            {"color-attachment-location", false, true, color_attachment_location},
         };
         size_t skipped = 0;
         for (const auto& entry : cases) {
             current = entry.name;
             if (argc == 2 && std::string_view(argv[1]) != current)
                 continue;
-            DrawContext context(entry.legacy_vertex_input);
+            DrawExtensions extensions;
+            extensions.dynamic_rendering_local_read = entry.local_read;
+            DrawContext context(entry.legacy_vertex_input, true, false, extensions);
             const SkipReason reason = entry.run(context);
             if (!reason.empty()) {
                 std::printf("guest state SKIPPED %s: %s\n", entry.name, reason.c_str());

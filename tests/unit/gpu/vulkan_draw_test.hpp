@@ -79,6 +79,7 @@ struct DrawExtensions {
     bool maintenance8 = false;
     bool maintenance10 = false;
     bool index_type_uint8 = false;
+    bool dynamic_rendering_local_read = false;
 };
 
 struct VertexInputDraw {
@@ -158,6 +159,10 @@ struct DrawConfig {
     // pixel); the command is sent as it is, to put the driver's use of it to the test.
     std::span<const VkSampleLocationEXT> dynamic_sample_locations;
     VkExtent2D dynamic_sample_grid{1, 1};
+    // The locations the draw sets for its colour attachments with
+    // vkCmdSetRenderingAttachmentLocationsKHR before it draws, as they are; the
+    // context needs DrawExtensions::dynamic_rendering_local_read.
+    std::span<const uint32_t> color_attachment_locations;
     uint16_t stipple_pattern = 0x00ff;
     uint32_t stipple_factor = 1;
     std::span<const uint32_t> indices;
