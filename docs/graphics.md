@@ -224,31 +224,40 @@ a byte-count draw (whose stride is not zero) and of a transform feedback, the
 predicate of a conditional rendering, a buffer marker, an update or a copy of
 buffers, the destination of a copy of query results, and the bytes a copy between
 a buffer and an image reads or writes (rows of the row length, slices of the
-image height, in the blocks of the format). A fill of a bound buffer stops at
-its end. An indirect draw that reads its count on the GPU draws the lesser of
-its maximum and that count, so the draws that do not fit the buffer are left out
-and a maximum larger than the buffer is not an error. The commands that name a
-range by address (`VK_KHR_device_address_commands`) are held to a range inside
+image height, in the blocks of the format). The mip level, texels and layers a
+region of such a copy names must lie in the image, and a region that cannot be
+converted (a row length or image height below the extent, or one a row cannot
+hold) fails the command buffer. Binding a buffer or an image to memory it does
+not fit is refused. A fill of a bound buffer stops at its end. An indirect draw
+that reads its count on the GPU draws the lesser of its maximum and that count,
+so the draws that do not fit the buffer are left out and a maximum larger than
+the buffer is not an error. No indirect draw runs more draws than the
+advertised `maxDrawIndirectCount`, and a stride of zero runs one. The commands
+that name a range by address (`VK_KHR_device_address_commands`) are held to a range inside
 a memory object: the indirect draws (clipped the same way) and dispatches, the
 byte-count counter, the counters and buffers of transform feedback, the
 predicate, the buffer marker, the destination of a copy of query results, the
-vertex and index buffers they bind, and the bytes of a copy of memory, an update,
-a fill and a copy between memory and an image, which are also held to the range
-claimed. A range of no bytes is valid at any address. A command buffer
-remembers the last eight memory objects it found an address in, so that check is
-a compare, and takes the device's lock and walks its allocations only for an
-object it has not used since the last free of memory. A submit of a command
-buffer that failed recording, or that names memory freed since it was recorded,
-loses the queue instead of running it; memory freed after the submit, while the
-GPU still runs the work, is not held back.
+vertex and index buffers they bind, and the bytes a copy of memory, an update or
+a fill writes: the bytes the command names, held to the memory object from the
+address of its destination whatever size that range claims. A copy between
+memory and an image is held to the range claimed as well. A range of no bytes
+is valid at any address. A command buffer remembers the last eight memory
+objects it found an address in, so that check is a compare, and takes the
+device's lock and walks its allocations only for an object it has not used
+since the last free of memory. It also keeps every memory object a command
+names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
+holds only memory that is still there. A submit of a command buffer that failed
+recording, or that names memory freed since it was recorded, loses the queue
+instead of running it; memory freed after the submit, while the GPU still runs
+the work, is not held back.
 `vkGetQueryPoolResults` reads the queries
 of the pool and writes the results that fit in the data it is given.
 The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
 pipeline layouts, descriptor set layouts, render passes, image views, query
 pools and descriptor update templates), the other `vkGet*` commands and the
-image side of the copies with a buffer or memory (mip level, offset, extent and
-layers) are not covered.
+builds of acceleration structures (whose geometry and scratch addresses are not
+looked up in a memory object) are not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
