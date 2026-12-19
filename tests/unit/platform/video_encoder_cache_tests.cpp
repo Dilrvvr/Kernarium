@@ -251,6 +251,7 @@ struct StandIn {
     unsigned discoveries {};        // discoveries started
     unsigned sessionCalls {};       // measurements of the concurrent sessions
     unsigned sessionsOpened {};     // what a real host would have opened for them
+    unsigned noSession {};          // trial encodes the host gave no session to
 };
 
 StandIn standIn(unsigned sessions)
@@ -272,6 +273,11 @@ StandIn standIn(unsigned sessions)
     result.discoveries = host.discoveries;
     result.sessionCalls = host.sessionCalls;
     result.sessionsOpened = host.sessionsOpened;
+    result.noSession = host.noSession;
+    // The counter is the one the figures of the hardware are compared with: a session for every
+    // trial encode that got one, and what each measurement held together.
+    require(result.sessionsOpened == result.probes - result.noSession + sessions * result.sessionCalls,
+            "the scripted host counts the sessions a real host would have opened");
     return result;
 }
 
@@ -430,12 +436,29 @@ void run(const fs::path& directory, bool hardware)
     // An empty variable turns the cache off: nothing is read and nothing is written.
     fs::remove(cache);
     write(cache, edited);
+    // The file a process uses when the variable is not set is in its temporary directory, which a
+    // directory of this test stands in for, to see that nothing is read from it or written to it.
+    const uml::testing::ScratchSubdirectory fallback("video-encoder-cache-fallback-XXXXXX");
+    const std::string fallbackFile = (fallback.path() / "uml-video-encoder-capabilities.json").string();
+    write(fallbackFile, edited);
+    const char* temporary = std::getenv("TMPDIR");
+    const std::string temporaryBefore = temporary ? temporary : "";
+    require(::setenv("TMPDIR", (fallback.path().string() + "/").c_str(), 1) == 0, "the temporary directory");
     require(::setenv("UML_VIDEO_ENCODE_CACHE", "", 1) == 0, "the cache variable");
     const auto off = discoveredBy("a process with the cache off", standIn(8));
+    if (temporary) ::setenv("TMPDIR", temporaryBefore.c_str(), 1);
+    else ::unsetenv("TMPDIR");
     require(off.output.find("..1234x") == std::string::npos && off.output.find("h264 size") == 0, "does not read the file");
     require(slurp(cache) == edited, "and does not write it");
+    require(slurp(fallbackFile) == edited, "nor does it read or write the file of the temporary directory");
     for (const auto& entry : fs::directory_iterator(directory))
         require(entry.path() == cache, "no stray file is left beside the cache");
+    std::size_t inFallback = 0;
+    for (const auto& entry : fs::directory_iterator(fallback.path())) {
+        (void)entry;
+        ++inFallback;
+    }
+    require(inFallback == 1, "and nothing else is left in the temporary directory");
     std::printf("stand-in: %u discoveries, %u sessions a real host would have opened\n", totalDiscoveries, totalSessionsOpened);
 }
 } // namespace

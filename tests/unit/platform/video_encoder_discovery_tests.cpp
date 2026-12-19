@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "apple/video_encoder_internal.hpp"
+#include "discovery_settle.hpp"
 #include "require.hpp"
 #include "scripted_encoder_host.hpp"
 #include "video_encoder_invariants.hpp"
@@ -781,6 +782,32 @@ void settlingWaitsForTheSessionsAHitMeasures()
     require(settleDiscovery(*unused, std::chrono::milliseconds(0)), "a service that never started has nothing to wait for");
 }
 
+// The guard the hardware tests declare: it holds the end of a test until the discovery has ended,
+// and when it has not ended within the bound it says so and runs the failure it was given.
+unsigned guardFailures = 0;
+
+void settledAtExitHoldsTheEndOfATest()
+{
+    Host host;
+    host.cache = cachedH264(1);
+    host.sessions = 8;
+    Gate gate;
+    host.onSessions = [&] { gate.wait(); };
+    auto service = makeDiscoveryService(host.hooks());
+    (void)service->query();
+    guardFailures = 0;
+    {
+        const uml::testing::DiscoverySettledAtExit guard(std::chrono::seconds(1), service.get(), [] { ++guardFailures; });
+    }
+    require(guardFailures == 1, "a discovery that is still opening sessions fails the test that ends");
+    gate.open();
+    {
+        const uml::testing::DiscoverySettledAtExit guard(std::chrono::seconds(20), service.get(), [] { ++guardFailures; });
+    }
+    require(guardFailures == 1, "one that has ended does not");
+    host.join();
+}
+
 void aCountAtTheCapIsNotMeasured()
 {
     Host host;
@@ -917,6 +944,7 @@ int main(int argc, char** argv)
         {"aCacheHitOpensNoSessionBeforeTheFirstAnswer", aCacheHitOpensNoSessionBeforeTheFirstAnswer},
         {"aCachedCountBelowTheCapRisesInTheProcessAndInTheFile", aCachedCountBelowTheCapRisesInTheProcessAndInTheFile},
         {"settlingWaitsForTheSessionsAHitMeasures", settlingWaitsForTheSessionsAHitMeasures},
+        {"settledAtExitHoldsTheEndOfATest", settledAtExitHoldsTheEndOfATest},
         {"aCountAtTheCapIsNotMeasured", aCountAtTheCapIsNotMeasured},
         {"aLowerMeasurementChangesNothing", aLowerMeasurementChangesNothing},
         {"aFailedEncoderListIsNoAnswer", aFailedEncoderListIsNoAnswer},

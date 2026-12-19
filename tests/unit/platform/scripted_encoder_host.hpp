@@ -49,6 +49,7 @@ struct Host {
     // The sessions a real host would have opened for the answers given: one for each trial encode that
     // got a session, and the sessions each measurement of the concurrent sessions held together.
     std::atomic<unsigned> sessionsOpened {};
+    std::atomic<unsigned> noSession {};      // trial encodes the host gave no session to
     std::atomic<unsigned> loads {};
     std::atomic<unsigned> sessionCalls {};   // measurements of the concurrent sessions
     std::function<void()> onSessions;        // runs when sessions are measured
@@ -137,6 +138,7 @@ struct Host {
                 what = Answer::busy;
             asked.push_back(probe);
             if (what != Answer::busy) ++sessionsOpened;
+            else ++noSession;
             Stream stream;
             switch (what) {
             case Answer::healthy: return healthyStream(probe);

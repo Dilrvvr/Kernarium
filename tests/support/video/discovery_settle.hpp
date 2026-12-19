@@ -23,21 +23,33 @@ namespace uml::testing {
  * with the reason, since no session can be cancelled from outside. */
 class DiscoverySettledAtExit {
 public:
-    explicit DiscoverySettledAtExit(std::chrono::seconds bound = std::chrono::seconds(120))
-        : bound_(bound) {}
+    // `service`: a scripted service to wait for, or null for the one of the process. `failed`
+    // is what runs when the bound passes, by default the end of the process.
+    explicit DiscoverySettledAtExit(std::chrono::seconds bound = std::chrono::seconds(120),
+                                    platform::apple_encoder::DiscoveryService* service = nullptr,
+                                    void (*failed)() = endOfProcess)
+        : bound_(bound), service_(service), failed_(failed) {}
     DiscoverySettledAtExit(const DiscoverySettledAtExit&) = delete;
     DiscoverySettledAtExit& operator=(const DiscoverySettledAtExit&) = delete;
     ~DiscoverySettledAtExit() {
-        if (platform::apple_encoder::settleDiscovery(bound_))
+        const bool settled = service_ ? platform::apple_encoder::settleDiscovery(*service_, bound_)
+                                      : platform::apple_encoder::settleDiscovery(bound_);
+        if (settled)
             return;
         std::fprintf(stderr, "the encoder discovery was still running %lld s after the test ended\n",
                      static_cast<long long>(bound_.count()));
         std::fflush(stderr);
-        std::_Exit(1);
+        failed_();
     }
 
 private:
+    static void endOfProcess() {
+        std::_Exit(1);
+    }
+
     std::chrono::seconds bound_;
+    platform::apple_encoder::DiscoveryService* service_;
+    void (*failed_)();
 };
 
 } // namespace uml::testing

@@ -118,7 +118,10 @@ uml_add_unit_test(NAME platform-video-encoder-jpeg-bound
 # answer, leaves the discovery incomplete and out of the cache, and is asked
 # again later, a bounded number of times.
 add_executable(uml_video_encoder_discovery_tests video_encoder_discovery_tests.cpp)
-target_link_libraries(uml_video_encoder_discovery_tests PRIVATE uml_video_encoder_test_variant)
+target_link_libraries(
+    uml_video_encoder_discovery_tests
+    PRIVATE uml_video_encoder_test_variant UML::TestVideoHardwareLock
+)
 uml_add_unit_test(NAME platform-video-encoder-discovery
     COMMAND uml_video_encoder_discovery_tests
     LABELS video
