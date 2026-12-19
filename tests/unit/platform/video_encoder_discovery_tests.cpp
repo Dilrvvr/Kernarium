@@ -20,6 +20,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 /* What the encoder's discovery makes of a host that does not always answer.
@@ -808,6 +809,26 @@ void settledAtExitHoldsTheEndOfATest()
     host.join();
 }
 
+// A service that this file's product did not make cannot be settled, and is not read as one that it
+// is: the request fails, and the test that made the mistake sees it.
+struct ForeignService final : DiscoveryService {
+    void start() override {}
+    std::shared_ptr<const Discovery> current() override { return std::make_shared<Discovery>(); }
+    std::vector<VideoEncodeCapability> query() override { return {}; }
+};
+
+void aServiceThatIsNotTheProductsIsNotSettled()
+{
+    ForeignService foreign;
+    bool refused = false;
+    try {
+        (void)settleDiscovery(foreign, std::chrono::milliseconds(10));
+    } catch (const std::bad_cast&) {
+        refused = true;
+    }
+    require(refused, "settling a service of another kind fails");
+}
+
 void aCountAtTheCapIsNotMeasured()
 {
     Host host;
@@ -945,6 +966,7 @@ int main(int argc, char** argv)
         {"aCachedCountBelowTheCapRisesInTheProcessAndInTheFile", aCachedCountBelowTheCapRisesInTheProcessAndInTheFile},
         {"settlingWaitsForTheSessionsAHitMeasures", settlingWaitsForTheSessionsAHitMeasures},
         {"settledAtExitHoldsTheEndOfATest", settledAtExitHoldsTheEndOfATest},
+        {"aServiceThatIsNotTheProductsIsNotSettled", aServiceThatIsNotTheProductsIsNotSettled},
         {"aCountAtTheCapIsNotMeasured", aCountAtTheCapIsNotMeasured},
         {"aLowerMeasurementChangesNothing", aLowerMeasurementChangesNothing},
         {"aFailedEncoderListIsNoAnswer", aFailedEncoderListIsNoAnswer},
