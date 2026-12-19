@@ -368,7 +368,10 @@ void aProcessTheHolderStartedDoesNotKeepTheLock(const fs::path& directory) {
 void theLockFileIsPrivateToTheUser(const fs::path& directory) {
     const auto path = directory / "private.lock";
     std::string why;
+    // With no umask, so that the mode is the one the lock asks for and not what a umask leaves.
+    const mode_t previous = ::umask(0);
     const auto lock = VideoHardwareLock::take(optionsFor(path, std::chrono::seconds(5)), why);
+    ::umask(previous);
     require(lock.held());
     struct stat status{};
     require(::stat(path.c_str(), &status) == 0 && S_ISREG(status.st_mode));
