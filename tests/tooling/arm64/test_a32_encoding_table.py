@@ -44,7 +44,7 @@ from pathlib import Path
 
 import a32_inventory as inventory
 
-from a32_profile_policy import FEATURE_ORDER, NEVER_EXECUTED
+from a32_profile_policy import NEVER_EXECUTED
 from a32_table_reader import (
     DATA,
     ISAS,
@@ -268,6 +268,7 @@ def check_unpredictable_reason() -> None:
     outcomes (the IT block, then the missing FEAT_PMULL) the feature as their
     reason when the profile lacks it, as decode.cpp does, and no other form's."""
     import a32_expected as expected
+    from a32_profile_policy import FEATURE_ORDER
 
     full = set(FEATURE_ORDER)
     require(
