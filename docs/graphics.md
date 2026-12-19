@@ -216,14 +216,25 @@ attachments, descriptor sets, dynamic buffers, push constants), the bindings
 and elements of a descriptor write or copy, the layers of a clear, the queries
 a command names in a pool, and the attachments and subpasses of a render pass.
 A descriptor write that carries no array of its descriptors writes none. A
-buffer that is the null handle in an indirect draw or dispatch, a buffer
-marker, a copy, a fill or an update fails the command buffer; the counter
-buffer of a byte-count draw is the exception, which reaches the driver as the
-address zero. The iOS Simulator's software driver records commands for later
-and does not pass through these paths. Object creation (the create-info of
-pipelines, pipeline layouts, descriptor set layouts, render passes, image
-views, query pools and descriptor update templates) and the `vkGet*` commands,
-`vkGetQueryPoolResults` among them, are not covered.
+command that makes the GPU read or write a buffer fails the command buffer,
+and does not reach the GPU, when the buffer is the null handle or has no memory
+or the bytes the command names do not lie in it: the arguments and the count of
+an indirect draw or dispatch, the counter of a byte-count draw (whose stride
+is not zero) and of a transform feedback, the predicate of a conditional
+rendering, a buffer marker, an update or a copy of buffers, and the
+destination of a copy of query results; a fill stops at the end of its buffer.
+The commands that name a range by
+address (`VK_KHR_device_address_commands`) are held to a range inside a memory
+object for the counters and buffers of transform feedback, the byte-count
+counter, the predicate and the destination of a copy of query results; the
+other commands that name an address (indirect draws and dispatches, vertex and
+index buffers) and the copies between a buffer and an image hand the GPU the
+offsets as given. `vkGetQueryPoolResults` reads the queries of the pool and
+writes the results that fit in the data it is given. The iOS Simulator's
+software driver records commands for later and does not pass through these
+paths. Object creation (the create-info of pipelines, pipeline layouts,
+descriptor set layouts, render passes, image views, query pools and descriptor
+update templates) and the other `vkGet*` commands are not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
