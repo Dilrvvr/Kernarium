@@ -320,6 +320,7 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_multi_draw_unroll
         kosmickrisp_pre_render_heap
         kosmickrisp_guest_state
+        kosmickrisp_descriptor_writes
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
         uml_add_gpu_unit_test(
