@@ -331,6 +331,9 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
             VULKAN
         )
     endforeach()
+    # A case that cannot run on the device says SKIPPED; a run in which none
+    # could is skipped as a whole.
+    set_tests_properties(gpu-kosmickrisp-guest-state PROPERTIES SKIP_RETURN_CODE 77)
     # The command storage guard counts Metal command allocators, so it is
     # Objective-C++ and links Metal.
     uml_add_gpu_unit_test(
