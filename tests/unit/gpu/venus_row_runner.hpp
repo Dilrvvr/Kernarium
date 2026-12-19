@@ -198,6 +198,9 @@ struct Row {
     bool fillsMemory = false;
     // The row is skipped on a host that does not bring that device up.
     bool skippedIfDeviceRefused = false;
+    // How long its child may run, in seconds, when not the suite's: a row whose
+    // fault is a loop in the driver ends as a failed row at once.
+    int budgetSeconds = 0;
 };
 
 inline void requireAnswered(const Answer& answer, Cmd command, std::int32_t result, const char* what)
@@ -315,8 +318,8 @@ inline int runChild(const Suite& suite, const char* name)
 
 // Starts this binary as the child for one row, under Guard Malloc, and returns
 // its wait status.
-[[nodiscard]] inline int runChildUnderGuardMalloc(const char* name, bool fillsMemory)
-{
+[[nodiscard]] inline int runChildUnderGuardMalloc(
+    const char* name, bool fillsMemory, std::chrono::seconds budget = childTimeBudget) {
     std::vector<std::string> variables;
     for (char** entry = environ; *entry != nullptr; ++entry) {
         const std::string text = *entry;
@@ -344,7 +347,7 @@ inline int runChild(const Suite& suite, const char* name)
         arguments.data(), environment.data());
     uml::testing::require(spawned == 0, "the child could not be started");
 
-    const auto deadline = std::chrono::steady_clock::now() + childTimeBudget;
+    const auto deadline = std::chrono::steady_clock::now() + budget;
     int status = 0;
     for (;;) {
         const pid_t waited = waitpid(child, &status, WNOHANG);
@@ -352,9 +355,12 @@ inline int runChild(const Suite& suite, const char* name)
             return status;
         uml::testing::require(waited == 0, "waiting for the child failed");
         if (std::chrono::steady_clock::now() >= deadline) {
+            // The row fails, as one that a signal ended does.
+            std::fprintf(stderr, "row %s: the child did not finish in %lld seconds\n", name,
+                static_cast<long long>(budget.count()));
             ::kill(child, SIGKILL);
             (void)waitpid(child, &status, 0);
-            uml::testing::fail("the child did not finish in time");
+            return status;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -470,7 +476,8 @@ inline int main(int argc, char** argv, const Suite& suite)
     for (const Row& row : suite.rows) {
         if (only != nullptr && std::strcmp(only, row.name) != 0)
             continue;
-        const int status = runChildUnderGuardMalloc(row.name, row.fillsMemory);
+        const int status = runChildUnderGuardMalloc(row.name, row.fillsMemory,
+            row.budgetSeconds > 0 ? std::chrono::seconds(row.budgetSeconds) : childTimeBudget);
         if (WIFSIGNALED(status)) {
             std::fprintf(stderr, "row %s: FAILED, the child ended with signal %d\n",
                 row.name, WTERMSIG(status));

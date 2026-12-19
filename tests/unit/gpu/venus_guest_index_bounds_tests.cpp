@@ -130,6 +130,9 @@ struct Plan {
     // as every failed bind does in the renderer, which ends the context of the
     // guest that sent it. The row then checks that another context is served.
     bool endsContext = false;
+    // How long the row's child may run, in seconds, when not the runner's own
+    // (zero): a driver that loops on a count it does not clip fails the row.
+    int budgetSeconds = 0;
 };
 
 // ---------------------------------------------------------------- devices
@@ -2869,9 +2872,13 @@ const std::vector<Plan>& plans() {
 
         // The layers of the rectangles a clear covers: one rectangle of many
         // layers, and two that add up to a count that wraps to one.
-        p.push_back({"clear-attachments-layers", {}, {}, encodeClearLayers,
-            {{1, 0}, {3, 0}, {topIndex, 0}, {0x80000000, 0x80000001}, {1, 1},
-                {0x7fffffff, 0x7fffffff}, {1, 0}}});
+        // A count of layers that is not clipped is a loop of billions of draws,
+        // so the row is given the seconds a clear takes and no more.
+        p.push_back({.name = "clear-attachments-layers",
+            .command = encodeClearLayers,
+            .calls = {{1, 0}, {3, 0}, {topIndex, 0}, {0x80000000, 0x80000001}, {1, 1},
+                {0x7fffffff, 0x7fffffff}, {1, 0}},
+            .budgetSeconds = 40});
 
         // The queries of a pool: begun and ended, reset, written a timestamp, and
         // copied to a buffer. The reset and the copy of a command buffer only
@@ -3094,7 +3101,7 @@ void checkAnotherContext(const char* name, const DeviceExtras& device) {
 // and a command buffer that ends.
 Row rowOf(const Plan& plan) {
     const DeviceExtras device = plan.device;
-    return {plan.name,
+    Row row{plan.name,
         [plan, device](Session& session) {
             recordCommandBuffer(session);
             if (plan.objects) {
@@ -3146,6 +3153,8 @@ Row rowOf(const Plan& plan) {
             checkAnotherContext(plan.name, device);
         },
         false, [device](Stream& s) { encodeDevice(s, device); }};
+    row.budgetSeconds = plan.budgetSeconds;
+    return row;
 }
 
 const std::vector<Row>& rows() {
