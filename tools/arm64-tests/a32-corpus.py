@@ -82,9 +82,10 @@ HEADER_DEFAULTS = {"k": 1}
 # Suites whose golden only hardware can settle: the multi-word accesses at
 # unaligned addresses, which qemu-arm refuses and an arm64 Linux kernel fixes
 # up for a compat task, the FPSCR bits (Stride, Len, FZ16) an
-# implementation may or may not hold, and the undefined words whose condition
-# qemu-arm honours where hardware takes the exception.
-HARDWARE_ONLY = {"unaligned", "fpscr-reserved", "positions-unaligned", "conditional"}
+# implementation may or may not hold, the undefined words whose condition
+# qemu-arm honours where hardware takes the exception, and the UNPREDICTABLE
+# encodings a Cortex-A72 runs that qemu-arm may not.
+HARDWARE_ONLY = {"unaligned", "fpscr-reserved", "positions-unaligned", "conditional", "measured"}
 
 
 def json_line(value) -> str:

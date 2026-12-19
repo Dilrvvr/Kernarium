@@ -15,6 +15,7 @@ exclusive-spill-qemu	qemu	96
 fetch-qemu	qemu	994
 fpscr-qemu	qemu	252
 fpscr-reserved-pi4	pi4	144
+measured-pi4	pi4	116
 memory-qemu	qemu	2111
 pc-qemu	qemu	294
 positions-qemu	qemu	750

@@ -13,6 +13,12 @@ measurement that the profile follows.
   oracle, which decides; an extension the profile may have is not among them,
   since an oracle without it records the word as undefined and a host with it
   does not.
+- measured: the encodings the XML calls UNPREDICTABLE that a Cortex-A72 runs and
+  the profile therefore runs (a flagless MOV of a low register to itself or
+  another in an IT block, a conditional CSDB, SSBB and PSSBB in an IT block, and
+  CPS with an empty mask), with the neighbours it faults on, from the first-slot
+  state of an IT block and from outside one, over the flags that do and do not
+  pass the condition.
 """
 
 from __future__ import annotations
@@ -259,4 +265,97 @@ def suite_conditional(context: Context) -> list[Case]:
     return cases
 
 
-SUITES = {"conditional": suite_conditional}
+# The measured words: the class, the form the decoder gives, the first halfword
+# or the word, and whether the Cortex-A72 raises the event. T16 words are
+# stored in the high half. The words in an IT block run as the first slot of
+# ITE EQ and are followed by the second slot MOVNE r6, #1, which runs exactly
+# when the first slot's condition failed, so an IT state that did not advance
+# shows in r6.
+MEASURED = (
+    # U03: T16 MOV (register) T2, 0x0000..0x003f, in an IT block
+    ("it", "MOV_r_T2", "T16", 0x00080000, False),
+    ("it", "MOV_r_T2", "T16", 0x00000000, False),
+    ("it", "MOV_r_T2", "T16", 0x00190000, False),
+    ("it", "MOV_r_T2", "T16", 0x003F0000, False),
+    # U04: CSDB with a condition, and CSDB.W in an IT block
+    ("cond", "CSDB_A1", "A32", 0x0320F014, False),
+    ("cond", "CSDB_A1", "A32", 0x1320F014, False),
+    ("it", "CSDB_T1", "T32", 0xF3AF8014, False),
+    # U05: SSBB and PSSBB in an IT block
+    ("it", "SSBB_T1", "T32", 0xF3BF8F40, False),
+    ("it", "PSSBB_T1", "T32", 0xF3BF8F44, False),
+    # U06: CPS with an empty mask
+    ("empty", "CPSIE_A1_AS", "A32", 0xF1080000, False),
+    ("empty", "CPSIE_A1_ASM", "A32", 0xF10A0000, False),
+    ("empty", "CPSID_A1_AS", "A32", 0xF10C0000, False),
+    ("empty", "CPSID_A1_ASM", "A32", 0xF10E0000, False),
+    ("empty", "CPSIE_T2_AS", "T32", 0xF3AF8400, False),
+    ("empty", "CPSIE_T2_ASM", "T32", 0xF3AF8500, False),
+    ("empty", "CPSID_T2_AS", "T32", 0xF3AF8600, False),
+    ("empty", "CPSID_T2_ASM", "T32", 0xF3AF8700, False),
+    ("empty", "CPSIE_T1_AS", "T16", 0xB6600000, True),
+    ("empty", "CPSID_T1_AS", "T16", 0xB6700000, True),
+    # CPS with a mask outside an IT block, which runs
+    ("mask", "CPSIE_A1_AS", "A32", 0xF1080080, False),
+    ("mask", "CPSIE_T2_AS", "T32", 0xF3AF8480, False),
+    ("mask", "CPSIE_T1_AS", "T16", 0xB6620000, False),
+)
+# The flags a case starts in: two that fail EQ and two that pass it, each with
+# the Q flag and the GE bits set differently.
+FLAG_SETS = (0x080F0000, 0xB0050000, 0x480A0000, 0xF8000000)
+# r0, r1, r3 and r7 for the register rows: zero, negative and positive values.
+REGISTER_ROWS = (
+    {"r0": 0, "r1": 0x80000001, "r3": 3, "r7": 0x7FFFFFF0},
+    {"r0": 0x7FFFFFF0, "r1": 0, "r3": 0xFFFFFFF3, "r7": 0x80000010},
+)
+ITE_EQ = 0xBF0C
+MOVNE_R6_T = 0x2601
+
+
+def measured_case(
+    context: Context, kind: str, form: str, isa: str, word: int, faults: bool, index: int
+) -> list[Case]:
+    in_block = kind == "it"
+    state = ITE_EQ & 0xFF if in_block else 0
+    got = context.reference.decode(isa, word, state, FEATURES)
+    runs = got.status in ("ok", "nop") and got.reason == "none"
+    if got.form != form or runs == faults or (faults and got.reason != "unpredictable"):
+        raise SystemExit(
+            f"measured: {isa} {word:08x} is {got.form} {got.status} {got.reason} in the model, "
+            f"not {form} {'undefined' if faults else 'executing'}"
+        )
+    letter = ISA_LETTER[isa]
+    lead = index % 3
+    program = [NOP_A if isa == "A32" else NOP_T] * lead
+    if in_block:
+        program.append(ITE_EQ)
+    program += word_of(isa, word)
+    if in_block:
+        program.append(MOVNE_R6_T)
+    cases = []
+    for number, flags in enumerate(FLAG_SETS):
+        rows = REGISTER_ROWS if kind == "it" else REGISTER_ROWS[:1]
+        for row, registers in enumerate(rows):
+            cases.append(
+                Case(
+                    "measured",
+                    f"{form}/{kind}.{word:08x}.{number}{row}",
+                    form,
+                    letter,
+                    tuple(program),
+                    lead + (1 if in_block else 0),
+                    f"pattern-{letter.lower()}",
+                    {**registers, "apsr": flags},
+                )
+            )
+    return cases
+
+
+def suite_measured(context: Context) -> list[Case]:
+    cases = []
+    for index, (kind, form, isa, word, faults) in enumerate(MEASURED):
+        cases += measured_case(context, kind, form, isa, word, faults, index)
+    return cases
+
+
+SUITES = {"conditional": suite_conditional, "measured": suite_measured}

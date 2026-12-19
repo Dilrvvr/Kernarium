@@ -30,8 +30,9 @@ Each `source/<suite>-<oracle>.jsonl` holds one suite observed by one oracle:
   run twice.
 
 The planner modules `tools/arm64-tests/a32_corpus_*.py` define the suites.
-`unaligned`, `positions-unaligned`, `fpscr-reserved` and `conditional` are
-hardware-only (`pi4` records); the producer refuses to record them under `qemu`.
+`unaligned`, `positions-unaligned`, `fpscr-reserved`, `conditional` and
+`measured` are hardware-only (`pi4` records); the producer refuses to record
+them under `qemu`.
 
 Store-exclusive cases may suffer spurious reservation loss on host exclusives,
 so engine lanes retry only an exact reservation-loss difference (or whole extra
