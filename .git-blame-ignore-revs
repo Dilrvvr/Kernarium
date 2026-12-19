@@ -29,3 +29,6 @@ b9a0529f9fb72f7816bcbc2aa835b57f45dec74f
 
 # Format the arm64 JIT AArch32 control test
 37822123f86e4ff53c144d0c27e2c58064800d2c
+
+# Format the AArch32 semantics test
+7fe2254ab9c4a88b2a2b4e832d733a815db7e09e
