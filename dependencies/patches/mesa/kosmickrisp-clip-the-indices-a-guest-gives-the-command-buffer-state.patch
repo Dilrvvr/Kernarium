@@ -54,9 +54,11 @@ they name:
 - More than eight samples in a line rasterization, a sample location
   grid whose product wraps to a small count or holds more locations
   than the pass has samples, more colour attachments
-  than the driver has when a rendering decides whether to defer, and
-  an empty range of dynamic state or push constants no longer reach
-  past a table or hand memcpy a guest pointer.
+  than the driver has when a rendering decides whether to defer, a
+  colour attachment location past the map, from a command or from the
+  pipeline that carries it, and an empty range of dynamic state or
+  push constants no longer reach past a table or hand memcpy a guest
+  pointer.
 
 - A buffer that a command reads or writes on the GPU has to hold the
   bytes the command names, or the command is left out and the command
@@ -160,12 +162,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../vulkan/tests/test_device_address.c        | 265 ++++++++++++++++
  src/vulkan/runtime/vk_buffer.h                |  18 +-
  src/vulkan/runtime/vk_command_buffer.c        | 213 +++++++++++--
- src/vulkan/runtime/vk_graphics_state.c        |  90 ++++--
+ src/vulkan/runtime/vk_graphics_state.c        |  93 ++++--
  src/vulkan/runtime/vk_limits.h                | 142 +++++++++
  src/vulkan/runtime/vk_meta_clear.c            | 122 ++++++--
  src/vulkan/runtime/vk_render_pass.c           |  16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 27 files changed, 2048 insertions(+), 237 deletions(-)
+ 27 files changed, 2049 insertions(+), 239 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 index d9e74dee44a540befd71178792afbe7f5bd94599..ea2fa3d498c355d653f709bfc7a3613ca47d1ef7 100644
@@ -3260,10 +3262,38 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..5ec343a75d34a9e990a4bc8551a83317
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDispatchIndirect2KHR(
 diff --git a/src/vulkan/runtime/vk_graphics_state.c b/src/vulkan/runtime/vk_graphics_state.c
-index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561ec3638a0 100644
+index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..24f27de379842ea89c5d11c532a3e4da45dac7c8 100644
 --- a/src/vulkan/runtime/vk_graphics_state.c
 +++ b/src/vulkan/runtime/vk_graphics_state.c
-@@ -2182,16 +2182,26 @@ vk_dynamic_graphics_state_fill(struct vk_dynamic_graphics_state *dyn,
+@@ -1133,6 +1133,17 @@ vk_input_attachment_location_state_init(struct vk_input_attachment_location_stat
+       map_ds_input_attachment_index(ial_info->pStencilInputAttachmentIndex);
+ }
+ 
++/* The location an application gives a colour attachment is a slot of the
++ * attachment map or VK_ATTACHMENT_UNUSED, and a location past the last slot
++ * names no attachment.
++ */
++static uint8_t
++map_color_attachment_location(uint32_t location)
++{
++   return location < MESA_VK_MAX_COLOR_ATTACHMENTS ?
++          location : MESA_VK_ATTACHMENT_UNUSED;
++}
++
+ static void
+ vk_color_attachment_location_state_init(struct vk_color_attachment_location_state *cal,
+                                         const BITSET_WORD *dynamic,
+@@ -1148,8 +1159,7 @@ vk_color_attachment_location_state_init(struct vk_color_attachment_location_stat
+                                  MESA_VK_MAX_COLOR_ATTACHMENTS); a++) {
+       cal->color_map[a] =
+          cal_info->pColorAttachmentLocations == NULL ? a :
+-         cal_info->pColorAttachmentLocations[a] == VK_ATTACHMENT_UNUSED ?
+-         MESA_VK_ATTACHMENT_UNUSED : cal_info->pColorAttachmentLocations[a];
++         map_color_attachment_location(cal_info->pColorAttachmentLocations[a]);
+    }
+ }
+ 
+@@ -2182,16 +2192,26 @@ vk_dynamic_graphics_state_fill(struct vk_dynamic_graphics_state *dyn,
  #define SET_DYN_BOOL(dst, STATE, state, value) \
     SET_DYN_VALUE(dst, STATE, state, (bool)value);
  
@@ -3300,7 +3330,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
  } while(0)
  
  void
-@@ -2450,7 +2460,10 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+@@ -2450,7 +2470,10 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
        const VkVertexInputBindingDescription2EXT *desc =
           &pVertexBindingDescriptions[i];
  
@@ -3312,7 +3342,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
        assert(desc->stride <= MESA_VK_MAX_VERTEX_BINDING_STRIDE);
        assert(desc->inputRate <= UINT8_MAX);
  
-@@ -2472,8 +2485,10 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+@@ -2472,8 +2495,10 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
        const VkVertexInputAttributeDescription2EXT *desc =
           &pVertexAttributeDescriptions[i];
  
@@ -3325,7 +3355,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
        assert(bindings_valid & BITFIELD_BIT(desc->binding));
  
        const uint32_t a = desc->location;
-@@ -2498,6 +2513,8 @@ vk_cmd_set_vertex_binding_strides(struct vk_command_buffer *cmd,
+@@ -2498,6 +2523,8 @@ vk_cmd_set_vertex_binding_strides(struct vk_command_buffer *cmd,
  {
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3334,7 +3364,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
     for (uint32_t i = 0; i < binding_count; i++) {
        SET_DYN_VALUE(dyn, VI_BINDING_STRIDES,
                      vi_binding_strides[first_binding + i], strides[i]);
-@@ -2512,6 +2529,8 @@ vk_cmd_set_vertex_binding_strides2(struct vk_command_buffer *cmd,
+@@ -2512,6 +2539,8 @@ vk_cmd_set_vertex_binding_strides2(struct vk_command_buffer *cmd,
  {
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3343,7 +3373,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
     for (uint32_t i = 0; i < binding_count; i++) {
        if (!bindings[i].setStride)
           continue;
-@@ -2610,6 +2629,7 @@ vk_common_CmdSetViewportWithCount(VkCommandBuffer commandBuffer,
+@@ -2610,6 +2639,7 @@ vk_common_CmdSetViewportWithCount(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3351,7 +3381,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
     SET_DYN_VALUE(dyn, VP_VIEWPORT_COUNT, vp.viewport_count, viewportCount);
     SET_DYN_ARRAY(dyn, VP_VIEWPORTS, vp.viewports, 0, viewportCount, pViewports);
  }
-@@ -2635,6 +2655,7 @@ vk_common_CmdSetScissorWithCount(VkCommandBuffer commandBuffer,
+@@ -2635,6 +2665,7 @@ vk_common_CmdSetScissorWithCount(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3359,7 +3389,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
     SET_DYN_VALUE(dyn, VP_SCISSOR_COUNT, vp.scissor_count, scissorCount);
     SET_DYN_ARRAY(dyn, VP_SCISSORS, vp.scissors, 0, scissorCount, pScissors);
  }
-@@ -2659,6 +2680,8 @@ vk_common_CmdSetDiscardRectangleEXT(VkCommandBuffer commandBuffer,
+@@ -2659,6 +2690,8 @@ vk_common_CmdSetDiscardRectangleEXT(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3368,7 +3398,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
     SET_DYN_VALUE(dyn, DR_RECTANGLES, dr.rectangle_count, discardRectangleCount);
     SET_DYN_ARRAY(dyn, DR_RECTANGLES, dr.rectangles, firstDiscardRectangle,
                   discardRectangleCount, pDiscardRectangles);
-@@ -2947,9 +2970,6 @@ vk_common_CmdSetSampleLocationsEXT(VkCommandBuffer commandBuffer,
+@@ -2947,9 +2980,6 @@ vk_common_CmdSetSampleLocationsEXT(VkCommandBuffer commandBuffer,
            pSampleLocationsInfo->sampleLocationGridSize.width *
            pSampleLocationsInfo->sampleLocationGridSize.height);
  
@@ -3378,7 +3408,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
     SET_DYN_ARRAY(dyn, MS_SAMPLE_LOCATIONS,
                   ms.sample_locations->locations,
                   0, pSampleLocationsInfo->sampleLocationsCount,
-@@ -3153,7 +3173,7 @@ vk_common_CmdSetColorWriteEnableEXT(VkCommandBuffer commandBuffer,
+@@ -3153,7 +3183,7 @@ vk_common_CmdSetColorWriteEnableEXT(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3387,7 +3417,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
  
     uint8_t color_write_enables = 0;
     for (uint32_t a = 0; a < attachmentCount; a++) {
-@@ -3174,9 +3194,10 @@ vk_common_CmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer,
+@@ -3174,9 +3204,10 @@ vk_common_CmdSetColorBlendEnableEXT(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3399,7 +3429,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
  
        SET_DYN_BOOL(dyn, CB_BLEND_ENABLES,
                     cb.attachments[a].blend_enable, pColorBlendEnables[i]);
-@@ -3192,9 +3213,10 @@ vk_common_CmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer,
+@@ -3192,9 +3223,10 @@ vk_common_CmdSetColorBlendEquationEXT(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3411,7 +3441,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
  
        SET_DYN_VALUE(dyn, CB_BLEND_EQUATIONS,
                      cb.attachments[a].src_color_blend_factor,
-@@ -3231,9 +3253,10 @@ vk_common_CmdSetColorWriteMaskEXT(VkCommandBuffer commandBuffer,
+@@ -3231,9 +3263,10 @@ vk_common_CmdSetColorWriteMaskEXT(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3423,7 +3453,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
  
        SET_DYN_VALUE(dyn, CB_WRITE_MASKS,
                      cb.attachments[a].write_mask, pColorWriteMasks[i]);
-@@ -3260,9 +3283,10 @@ vk_common_CmdSetColorBlendAdvancedEXT(VkCommandBuffer commandBuffer,
+@@ -3260,9 +3293,10 @@ vk_common_CmdSetColorBlendAdvancedEXT(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3435,24 +3465,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
  
        SET_DYN_VALUE(dyn, CB_BLEND_ADVANCED,
                      cb.attachments[a].color_blend_op,
-@@ -3367,18 +3391,29 @@ vk_common_CmdSetDepthBias2EXT(
-    }
- }
- 
-+/* The location an application gives a colour attachment is a slot of the
-+ * attachment map or VK_ATTACHMENT_UNUSED, and a location past the last slot
-+ * names no attachment.
-+ */
-+static uint8_t
-+map_color_attachment_location(uint32_t location)
-+{
-+   return location < MESA_VK_MAX_COLOR_ATTACHMENTS ?
-+          location : MESA_VK_ATTACHMENT_UNUSED;
-+}
-+
- void
- vk_cmd_set_rendering_attachment_locations(struct vk_command_buffer *cmd,
-                                           const VkRenderingAttachmentLocationInfoKHR *info)
+@@ -3373,12 +3407,12 @@ vk_cmd_set_rendering_attachment_locations(struct vk_command_buffer *cmd,
  {
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  
@@ -3469,7 +3482,7 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..16ba74e2f38743a62879828f9136c561
        SET_DYN_VALUE(dyn, COLOR_ATTACHMENT_MAP, cal.color_map[i], val);
     }
  }
-@@ -3401,8 +3436,9 @@ vk_common_CmdSetRenderingInputAttachmentIndicesKHR(
+@@ -3401,8 +3435,9 @@ vk_common_CmdSetRenderingInputAttachmentIndicesKHR(
     VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
     struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
  

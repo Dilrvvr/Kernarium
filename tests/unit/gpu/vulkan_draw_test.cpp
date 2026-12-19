@@ -1503,6 +1503,14 @@ DrawResult DrawContext::draw(const DrawConfig &config,
     rendering.viewMask = config.view_mask;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &image_info.format;
+    VkRenderingAttachmentLocationInfoKHR carried_locations =
+        structure<VkRenderingAttachmentLocationInfoKHR>(
+            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR);
+    if (!config.pipeline_attachment_locations.empty()) {
+        carried_locations.colorAttachmentCount = config.pipeline_attachment_locations.size();
+        carried_locations.pColorAttachmentLocations = config.pipeline_attachment_locations.data();
+        rendering.pNext = &carried_locations;
+    }
     VkPipelineDepthStencilStateCreateInfo depth_stencil = structure<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
     if (has_depth_stencil) {
         rendering.depthAttachmentFormat = depth_format;

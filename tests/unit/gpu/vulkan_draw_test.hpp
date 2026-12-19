@@ -163,6 +163,10 @@ struct DrawConfig {
     // vkCmdSetRenderingAttachmentLocationsKHR before it draws, as they are; the
     // context needs DrawExtensions::dynamic_rendering_local_read.
     std::span<const uint32_t> color_attachment_locations;
+    // The locations the pipeline carries for its colour attachments, in a
+    // VkRenderingAttachmentLocationInfoKHR chained to its rendering formats;
+    // the context needs DrawExtensions::dynamic_rendering_local_read.
+    std::span<const uint32_t> pipeline_attachment_locations;
     uint16_t stipple_pattern = 0x00ff;
     uint32_t stipple_factor = 1;
     std::span<const uint32_t> indices;

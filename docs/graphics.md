@@ -212,7 +212,8 @@ index or an offset that lies inside what it names and ignore the rest, because
 the host builds compile its assertions out: the fixed-size arrays of command
 buffer state (transform feedback buffers and counters, per-attachment blend
 state, viewports, scissors, sample locations, vertex bindings, colour
-attachments, descriptor sets, dynamic buffers, push constants), the bindings
+attachments and the locations a command or a pipeline gives them, descriptor
+sets, dynamic buffers, push constants), the bindings
 and elements of a descriptor write or copy, the layers of a clear, the queries
 a command names in a pool, and the attachments and subpasses of a render pass.
 A descriptor write that carries no array of its descriptors writes none. A

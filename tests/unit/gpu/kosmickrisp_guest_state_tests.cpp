@@ -75,16 +75,17 @@ SkipReason vertex_input_binding(DrawContext& context) {
     return {};
 }
 
-/* Sample locations of a grid with 0x10000 columns for a pixel of `samples`
- * samples: the driver keeps as many as the pass has samples, which is fewer
- * than the eight it has room for when the pass is of four, and the draw ends.
- * A device without that many samples has nothing to put to the test. */
-SkipReason sample_locations_grid(DrawContext& context, VkSampleCountFlagBits samples) {
+/* Sample locations of a grid of `grid` cells for a pixel of `samples` samples:
+ * the driver keeps as many as the pass has samples, which is fewer than the
+ * eight it has room for when the pass is of four, whichever of the two
+ * dimensions is large, and the draw ends. A device without that many samples
+ * has nothing to put to the test. */
+SkipReason sample_locations_grid(
+    DrawContext& context, VkSampleCountFlagBits samples, VkExtent2D grid) {
     if (!(context.capabilities().sample_counts & samples))
         return "the device has no " + std::to_string(unsigned(samples)) + "-sample colour target";
-    constexpr uint32_t columns = 0x10000;
     const std::vector<VkSampleLocationEXT> locations(
-        size_t(columns) * uint32_t(samples), VkSampleLocationEXT{0.5f, 0.5f});
+        size_t(grid.width) * grid.height * uint32_t(samples), VkSampleLocationEXT{0.5f, 0.5f});
     DrawConfig config;
     config.vertex_shader = pp_vertex_split;
     config.fragment_shader = pp_fragment;
@@ -92,7 +93,7 @@ SkipReason sample_locations_grid(DrawContext& context, VkSampleCountFlagBits sam
     config.vertex_count = 3;
     config.samples = samples;
     config.dynamic_sample_locations = locations;
-    config.dynamic_sample_grid = {columns, 1};
+    config.dynamic_sample_grid = grid;
     const DrawResult result = context.draw(config);
     require(result.pixels.size() == static_cast<size_t>(config.width) * config.height,
         "unexpected framebuffer size");
@@ -100,27 +101,51 @@ SkipReason sample_locations_grid(DrawContext& context, VkSampleCountFlagBits sam
 }
 
 /* A location the application gives the colour attachment that lies past the
- * attachments the driver maps: the attachment is left out and the draw ends. */
-SkipReason color_attachment_location(DrawContext& context) {
-    constexpr std::array<uint32_t, 1> locations{200};
+ * attachments the driver maps, set with the command or carried by the
+ * pipeline: the attachment is left out and the draw ends. The location is 32,
+ * which a 32-bit shift wraps to the first attachment's bit, so a driver that
+ * kept it would name a Metal attachment that does not exist. */
+SkipReason color_attachment_location(DrawContext& context, bool in_pipeline) {
+    constexpr std::array<uint32_t, 1> locations{32};
     DrawConfig config;
     config.vertex_shader = pp_vertex_split;
     config.fragment_shader = pp_fragment;
     config.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     config.vertex_count = 3;
-    config.color_attachment_locations = locations;
+    if (in_pipeline)
+        config.pipeline_attachment_locations = locations;
+    else
+        config.color_attachment_locations = locations;
     const DrawResult result = context.draw(config);
     require(result.pixels.size() == static_cast<size_t>(config.width) * config.height,
         "unexpected framebuffer size");
     return {};
 }
 
+SkipReason color_attachment_location_of_command(DrawContext& context) {
+    return color_attachment_location(context, false);
+}
+
+SkipReason color_attachment_location_of_pipeline(DrawContext& context) {
+    return color_attachment_location(context, true);
+}
+
+constexpr uint32_t grid_side = 0x10000;
+
 SkipReason sample_locations_grid_of_eight(DrawContext& context) {
-    return sample_locations_grid(context, VK_SAMPLE_COUNT_8_BIT);
+    return sample_locations_grid(context, VK_SAMPLE_COUNT_8_BIT, {grid_side, 1});
 }
 
 SkipReason sample_locations_grid_of_four(DrawContext& context) {
-    return sample_locations_grid(context, VK_SAMPLE_COUNT_4_BIT);
+    return sample_locations_grid(context, VK_SAMPLE_COUNT_4_BIT, {grid_side, 1});
+}
+
+SkipReason sample_locations_rows_of_eight(DrawContext& context) {
+    return sample_locations_grid(context, VK_SAMPLE_COUNT_8_BIT, {1, grid_side});
+}
+
+SkipReason sample_locations_rows_of_four(DrawContext& context) {
+    return sample_locations_grid(context, VK_SAMPLE_COUNT_4_BIT, {1, grid_side});
 }
 
 } // namespace
@@ -140,7 +165,11 @@ int main(int argc, char** argv) {
             {"vertex-input-binding", true, false, vertex_input_binding},
             {"sample-locations-grid", false, false, sample_locations_grid_of_eight},
             {"sample-locations-grid-4-samples", false, false, sample_locations_grid_of_four},
-            {"color-attachment-location", false, true, color_attachment_location},
+            {"sample-locations-rows", false, false, sample_locations_rows_of_eight},
+            {"sample-locations-rows-4-samples", false, false, sample_locations_rows_of_four},
+            {"color-attachment-location", false, true, color_attachment_location_of_command},
+            {"color-attachment-location-in-pipeline", false, true,
+                color_attachment_location_of_pipeline},
         };
         size_t skipped = 0;
         for (const auto& entry : cases) {
