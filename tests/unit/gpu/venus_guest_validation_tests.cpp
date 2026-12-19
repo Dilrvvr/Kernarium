@@ -44,6 +44,7 @@
 #include "venus_row_runner.hpp"
 #include "venus_validation_wire.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -86,6 +87,7 @@ struct Limits {
     std::uint32_t maxVertexInputAttributeOffset = 0;
     std::uint32_t maxVertexInputBindingStride = 0;
     std::uint32_t maxViewports = 0;
+    std::uint32_t maxImageArrayLayers = 0;
     std::uint32_t maxFramebufferLayers = 0;
     std::uint32_t maxColorAttachments = 0;
 };
@@ -93,6 +95,7 @@ struct Limits {
 // Where the reply to vkGetPhysicalDeviceProperties holds each limit, from its
 // first byte: the generated encoder lays them out, and the sanity check below
 // finds a layout that has changed.
+constexpr std::size_t maxImageArrayLayersAt = 336;
 constexpr std::size_t maxPushConstantsSizeAt = 352;
 constexpr std::size_t maxBoundDescriptorSetsAt = 380;
 constexpr std::size_t maxPerStageDescriptorInputAttachmentsAt = 404;
@@ -137,6 +140,7 @@ Limits learnLimits(Session& session)
     limits.maxVertexInputAttributeOffset = at(maxVertexInputAttributeOffsetAt);
     limits.maxVertexInputBindingStride = at(maxVertexInputBindingStrideAt);
     limits.maxViewports = at(maxViewportsAt);
+    limits.maxImageArrayLayers = at(maxImageArrayLayersAt);
     limits.maxFramebufferLayers = at(maxFramebufferLayersAt);
     limits.maxColorAttachments = at(maxColorAttachmentsAt);
     // The minimums are the specification's.
@@ -148,6 +152,7 @@ Limits learnLimits(Session& session)
     requireLimit(limits.maxVertexInputAttributeOffset, 2047, "maxVertexInputAttributeOffset");
     requireLimit(limits.maxVertexInputBindingStride, 2048, "maxVertexInputBindingStride");
     requireLimit(limits.maxViewports, 1, "maxViewports");
+    requireLimit(limits.maxImageArrayLayers, 256, "maxImageArrayLayers");
     requireLimit(limits.maxFramebufferLayers, 256, "maxFramebufferLayers");
     requireLimit(limits.maxColorAttachments, 4, "maxColorAttachments");
     // The rows build arrays of a limit's size, and the checks hold for a limit
@@ -1627,9 +1632,20 @@ std::vector<Check> renderingChecks()
     std::vector<Check> checks;
     const DeviceExtras device = renderingDevice();
     const Fixture target = all({imageWithView(), recording()});
-    const Fixture begun = [target](Session& session, const Limits& limits) {
-        target(session, limits);
-        send(session, [](Stream& s) { encodeBeginRendering(s, commandBufferId, {1, 1, viewId}); });
+    // The layers a rendering at the layer limit names, and an image of as many: the most the device
+    // can render to, which is the framebuffer limit unless the device's images have fewer layers.
+    const auto layersAtLimit = [](const Limits& l) { return std::min(l.maxFramebufferLayers, l.maxImageArrayLayers); };
+    const Fixture layered = all({
+        [layersAtLimit](Session& session, const Limits& limits) {
+            ImageSpec spec;
+            spec.arrayLayers = layersAtLimit(limits);
+            imageWithView(spec)(session, limits);
+        },
+        recording()});
+    // A rendering of every layer of that image.
+    const Fixture begun = [layered, layersAtLimit](Session& session, const Limits& limits) {
+        layered(session, limits);
+        send(session, [layers = layersAtLimit(limits)](Stream& s) { encodeBeginRendering(s, commandBufferId, {1, layers, viewId}); });
     };
     // The same, with as many colour attachments as the device has: all but the
     // first without a view.
@@ -1644,10 +1660,9 @@ std::vector<Check> renderingChecks()
         [](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {l.maxColorAttachments, 1, viewId}); },
         [](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {over(l.maxColorAttachments), 1, viewId}); }));
     checks.push_back(recordingCheck("begin-rendering-of-more-layers-than-the-device-has", "vkCmdBeginRendering",
-        "VUID-VkRenderingInfo-layerCount-07817", device, target,
-        // A rendering with no attachment, so that the layers are the only thing it names.
-        [](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {0, l.maxFramebufferLayers, 0}); },
-        [](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {0, over(l.maxFramebufferLayers), 0}); }));
+        "VUID-VkRenderingInfo-layerCount-07817", device, layered,
+        [layersAtLimit](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {1, layersAtLimit(l), viewId}); },
+        [](Stream& s, const Limits& l, bool) { encodeBeginRendering(s, commandBufferId, {1, over(l.maxFramebufferLayers), viewId}); }));
 
     checks.push_back(recordingCheck("clear-attachments-of-a-colour-attachment-past-the-last", "vkCmdClearAttachments",
         "VUID-vkCmdClearAttachments-aspectMask-07271", device, begun,
@@ -1661,7 +1676,10 @@ std::vector<Check> renderingChecks()
         [](Stream& s, const Limits&, bool) { encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, 0}}, {{0, 0}}); }));
     checks.push_back(recordingCheck("clear-attachments-of-layers-past-the-last", "vkCmdClearAttachments",
         "VUID-vkCmdClearAttachments-pRects-06937", device, begun,
-        [](Stream& s, const Limits&, bool) { encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, 0}}, {{0, 1}}); },
+        // The last layer the rendering names.
+        [layersAtLimit](Stream& s, const Limits& l, bool) {
+            encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, 0}}, {{layersAtLimit(l) - 1, 1}});
+        },
         [](Stream& s, const Limits& l, bool) {
             encodeClearAttachments(s, commandBufferId, {{VK_IMAGE_ASPECT_COLOR_BIT, 0}}, {{l.maxFramebufferLayers, 1}});
         }));
