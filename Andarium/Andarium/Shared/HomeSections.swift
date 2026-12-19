@@ -16,6 +16,13 @@ struct HomeSection<Content: View, Footer: View>: View {
         self.footer = footer()
     }
 
+    /// A heading that comes from a table of its own.
+    init(heading: Text, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.title = heading
+        self.content = content()
+        self.footer = footer()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title.homeSectionHeading()

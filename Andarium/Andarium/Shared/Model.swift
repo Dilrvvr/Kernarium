@@ -210,13 +210,21 @@ final class AppModel {
     var system: SystemInfo
     /// Whether Android's media is passed through to iOS on this system
     /// (`MediaPassthrough`): the system's own answer, which a preview or a test
-    /// that plays another sets.
+    /// that plays another sets. A build without background modes
+    /// (`NO_BACKGROUND_MODES`) has no use for the passthrough: false.
     var mediaPassthroughOffered: Bool
+    #if NO_BACKGROUND_MODES
+    /// The AltStore configuration has no background mode: the modes that keep
+    /// Android running behind the screen are never offered, and nothing lets
+    /// the guest's stored choice reach the mode in force.
+    let backgroundModes = BackgroundModeAvailability.off
+    #else
     /// Whether the two modes that keep Android running behind the screen are
     /// offered (`BackgroundModeAvailability`): on, unless a test's launch turns
     /// them off. Off, nothing lets the guest's stored choice reach the mode in
     /// force or the section that offers it.
     var backgroundModes = BackgroundModeAvailability.on
+    #endif
     /// What the runtime behind the screens can do; a screen shows only the
     /// controls whose capability exists.
     var capabilities: Capabilities
@@ -1766,7 +1774,11 @@ final class AppModel {
         lifecycle = Lifecycle(guest: guest)
         self.host = host
         self.system = system
+        #if NO_BACKGROUND_MODES
+        mediaPassthroughOffered = false
+        #else
         mediaPassthroughOffered = MediaPassthrough.isOffered(system: system)
+        #endif
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
         faceID.on = guest?.faceID ?? false
@@ -1835,9 +1847,13 @@ final class AppModel {
     /// Settings' section, the runtime's `effectiveBackgroundMode`): with the
     /// modes off it is Pause alone.
     var backgroundOffer: BackgroundModeOffer {
+        #if NO_BACKGROUND_MODES
+        BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: false, availability: backgroundModes)
+        #else
         BackgroundModeOffer(
             mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture,
             availability: backgroundModes)
+        #endif
     }
 
     /// The choice in force for the guest, or nil without one.
@@ -1845,6 +1861,7 @@ final class AppModel {
         guest.map { backgroundOffer.effective($0.background) }
     }
 
+    #if !NO_BACKGROUND_MODES
     /// "When you leave", on Home and in the session's Settings: the choice is
     /// the guest's own, one stored value, and the next leave reads it. While
     /// Android runs, the runtime lets go of what stood on the old choice at
@@ -1860,6 +1877,7 @@ final class AppModel {
         guard let before, let after = backgroundModeInForce, before != after else { return }
         driver?.backgroundModeChanged()
     }
+    #endif
 
     var phase: Phase {
         get { lifecycle.phase }

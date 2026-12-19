@@ -5331,41 +5331,6 @@
         }
       }
     },
-    "Android keeps running in a small window. Close it to pause Android." : {
-      "comment" : "The note under Home's Background section while Picture in Picture is chosen.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يستمر Android في العمل داخل نافذة صغيرة. عند إغلاق النافذة يتوقف Android مؤقتًا."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android sigue en ejecución en una ventana pequeña. Ciérrala para pausarlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android在小窗口中继续运行。关闭即可暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android在小視窗中繼續執行。關閉即可暫停。"
-          }
-        }
-      }
-    },
     "Android keeps the keys in software, so root can get past the check." : {
       "localizations" : {
         "ar" : {
@@ -5396,41 +5361,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
-          }
-        }
-      }
-    },
-    "Android pauses while you are away." : {
-      "comment" : "The note under Home's Background section while Pause Android is chosen.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يتوقف Android مؤقتًا أثناء وجودك خارج التطبيق."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android se pausa cuando sales de la app."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離れている間、Androidは一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开期间Android会暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開期間Android會暫停。"
           }
         }
       }
@@ -5638,41 +5568,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android避開相機和底部橫條。"
-          }
-        }
-      }
-    },
-    "Android stays in a small window" : {
-      "comment" : "The line under \"Picture in Picture\" in the \"When you leave\" menu.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يبقى Android في نافذة صغيرة"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android se queda en una pequeña ventana"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidは小さなウインドウに表示されます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android显示在小窗口中"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android顯示在小視窗中"
           }
         }
       }
@@ -7077,41 +6972,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "返回"
-          }
-        }
-      }
-    },
-    "Background" : {
-      "comment" : "Home section: what Android does when the person leaves Andarium.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "الخلفية"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Segundo plano"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンド"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "后台"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "背景"
           }
         }
       }
@@ -10719,41 +10579,6 @@
         }
       }
     },
-    "Everything pauses" : {
-      "comment" : "The line under \"Pause Android\" in the \"When you leave\" menu.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يتوقف كل شيء مؤقتًا"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se pausa todo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すべて一時停止"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部暂停"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部暫停"
-          }
-        }
-      }
-    },
     "Export" : {
       "localizations" : {
         "ar" : {
@@ -13465,41 +13290,6 @@
         }
       }
     },
-    "Keep media playing" : {
-      "comment" : "A choice of Home's \"When you leave\": Android keeps running while one of its apps plays music, a podcast or other media.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "استمرار تشغيل الوسائط"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mantener la reproducción"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メディアの再生を続ける"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续播放媒体"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "持續播放媒體"
-          }
-        }
-      }
-    },
     "Kernel" : {
       "comment" : "The Linux kernel the virtual machine runs.",
       "localizations" : {
@@ -14702,76 +14492,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上移"
-          }
-        }
-      }
-    },
-    "Music and podcasts go on" : {
-      "comment" : "The line under \"Keep media playing\" in the \"When you leave\" menu.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تستمر الموسيقى والبودكاست"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La música y los podcasts continúan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音楽とポッドキャストは再生を続けます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音乐和播客继续播放"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音樂和Podcast繼續播放"
-          }
-        }
-      }
-    },
-    "Music and podcasts keep playing after you leave. Other apps pause." : {
-      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تستمر الموسيقى والبودكاست في التشغيل بعد المغادرة. تتوقف التطبيقات الأخرى مؤقتًا."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La música y los podcasts siguen reproduciéndose al salir. Las demás apps se pausan."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开后音乐和播客继续播放。其他应用会暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開後音樂和Podcast繼續播放。其他應用程式會暫停。"
           }
         }
       }
@@ -17446,41 +17166,6 @@
         }
       }
     },
-    "Pause Android" : {
-      "comment" : "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إيقاف Android مؤقتًا"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pausar Android"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidを一時停止"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂停Android"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暫停Android"
-          }
-        }
-      }
-    },
     "Paused after a failed start" : {
       "comment" : "Line under the Root access switch while a start with root that failed has paused root until the person chooses.",
       "localizations" : {
@@ -17615,41 +17300,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "效能"
-          }
-        }
-      }
-    },
-    "Picture in Picture" : {
-      "comment" : "A choice of Home's \"When you leave\": Android keeps running in a small window over the person's other apps. iOS's own name for the feature.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "صورة داخل الصورة"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Imagen dentro de imagen"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ピクチャ・イン・ピクチャ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画中画"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子母畫面"
           }
         }
       }
@@ -29953,41 +29603,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉後，Android應用程式仍可在「捷徑」和Siri中使用。"
-          }
-        }
-      }
-    },
-    "When you leave" : {
-      "comment" : "The row of Home's Background section whose menu says what Android does when the person leaves Andarium. Its current choice is the line under it.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عند مغادرة التطبيق"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Al salir de la app"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離れたとき"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开时"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開時"
           }
         }
       }

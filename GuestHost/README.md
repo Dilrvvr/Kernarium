@@ -178,7 +178,8 @@ team IDs.
   product text. Every application must keep matching Swift settings (Swift 5
   language mode, main-actor default isolation, approachable concurrency).
   `GuestPictureInPicture` lives here while background policy stays in each
-  application.
+  application; a build that defines `NO_BACKGROUND_MODES` (Andarium's AltStore
+  configuration) compiles the file to nothing, so that it imports no AVKit.
 - **Validation.** Any change here affects every application that compiles
   it; build and test each. `guesthost-ui-folder` holds that each application
   and preview target takes `UI/` as a whole folder and no preview takes

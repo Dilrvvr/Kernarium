@@ -244,8 +244,13 @@ class WhatsNewShotTests(unittest.TestCase):
         shot = next(shot for shot in script.SHOTS if shot.id == "whatsnew-open-unsupported")
         notes = REPOSITORY / "Andarium/Andarium/Shared"
         releases = script.json.loads((notes / "WhatsNew.json").read_text(encoding="utf-8"))
-        # The Preview bundles the JIT's file too. An addition that replaces an entry adds none.
-        additions = script.json.loads((notes / "WhatsNewJIT.json").read_text(encoding="utf-8"))
+        # The Preview bundles the files of the additions too (the JIT's and the background modes'). An
+        # addition that replaces an entry adds none.
+        additions = [
+            addition
+            for name in ("WhatsNewBackground.json", "WhatsNewJIT.json")
+            for addition in script.json.loads((notes / name).read_text(encoding="utf-8"))
+        ]
         newer = sum(
             len(release["entries"])
             for release in releases + [a for a in additions if "replaces" not in a]

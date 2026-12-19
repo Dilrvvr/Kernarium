@@ -280,7 +280,9 @@ struct HomeView: View {
     @ViewBuilder
     private var developmentSections: some View {
         HomePerformanceSection()
+        #if !NO_BACKGROUND_MODES
         BackgroundSection()
+        #endif
     }
 
     /// Capabilities, Root and Backup: what the guest may use.

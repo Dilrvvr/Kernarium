@@ -225,9 +225,12 @@ uml_add_tooling_test(
 # framework, no linked test-support library, none of the settings that only
 # the Simulator's runtimes read (the silent audio output), and anything of
 # Bluetooth: its usage texts, background modes and required capabilities, and a
-# load command for CoreBluetooth in any slice of the application's code. The
-# fixtures are application bundles, some around small linked libraries, that
-# change one thing each; the executable must exist and be a whole Mach-O.
+# load command for CoreBluetooth in any slice of the application's code; and,
+# for the AltStore configuration, no background mode (no UIBackgroundModes key,
+# no AVKit or MediaPlayer load command, none of the types and string tables of
+# the window and the Now Playing card). The fixtures are application bundles,
+# some around small linked libraries, that change one thing each; the
+# executable must exist and be a whole Mach-O.
 uml_add_tooling_test(
     NAME andarium-release-archive
     COMMAND ${Python3_EXECUTABLE} -B

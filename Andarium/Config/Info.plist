@@ -62,10 +62,12 @@
 			</array>
 		</dict>
 	</dict>
+#ifndef NO_BACKGROUND_MODES
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 	</array>
+#endif
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
 		<string>arm64</string>

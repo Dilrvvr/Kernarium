@@ -122,6 +122,7 @@ nonisolated enum TranslatedLibrariesLaunch {
     }
 }
 
+#if !NO_BACKGROUND_MODES
 /// A harness launch's choice of the vCPU threads' quality of service while a
 /// sound plays behind the screen (`ANDARIUM_BACKGROUND_QOS`): `user-initiated`
 /// raises them for as long as the throttle is lifted for the sound, and
@@ -174,6 +175,7 @@ nonisolated enum BackgroundModesLaunch {
         BackgroundModeAvailability(launchValue: environment[environmentName])
     }
 }
+#endif
 
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
