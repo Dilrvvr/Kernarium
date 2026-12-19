@@ -58,7 +58,7 @@ uml_add_tooling_test(
 # on a tree with one change in it, so the module runs as several shards that
 # CTest runs side by side (`--shard INDEX/COUNT`, automation_shards.py):
 # together they run every test once. The count is the module's own SHARDS.
-set(UML_IMAGE_AUDIT_SHARDS 12)
+set(UML_IMAGE_AUDIT_SHARDS 16)
 math(EXPR _last "${UML_IMAGE_AUDIT_SHARDS} - 1")
 foreach(_index RANGE ${_last})
     math(EXPR _number "${_index} + 1")

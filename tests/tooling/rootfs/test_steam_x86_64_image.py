@@ -11027,7 +11027,7 @@ class StorageStage(unittest.TestCase):
 # the audit must refuse it), so ctest runs the module as SHARDS tests side by side: `--shard INDEX/SHARDS`
 # (automation_shards.py) runs every SHARDS-th test of the module sorted by name, and together they run each
 # test once. The count is set in ToolingTests.cmake.
-SHARDS = 12
+SHARDS = 16
 
 
 class Registration(unittest.TestCase):
