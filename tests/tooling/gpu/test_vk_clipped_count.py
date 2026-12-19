@@ -39,6 +39,7 @@ would.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -160,6 +161,9 @@ int main(void)
                   else
                      hi = mid - 1;
                }
+               /* The specification allows a stride of none for one draw. */
+               if (stride == 0 && lo > 1)
+                  lo = 1;
                if (vk_strided_count_fitting(room, stride, element, count) != lo &&
                    bad++ < 4)
                   printf("fitting: room %%llu stride %%llu element %%u count %%u\n",
@@ -370,6 +374,66 @@ SITES = {
         "if (((uint64_t)draw->firstIndex + draw->indexCount) *",
         1,
     ),
+    # The draws one command runs: what the device advertises, and one when they
+    # are no stride apart, in the sizes of the buffers they fill as well.
+    "the draws of the count forms, held to what the device runs": (
+        "return kk_cmd_clip_draws(",
+        1,
+    ),
+    "the draws of the plain indirect forms, held to what the device runs": (
+        "kk_cmd_clip_draws(pInfo->drawCount, pInfo->addressRange.stride);",
+        2,
+    ),
+    "the limit the device advertises is the limit the draws are held to": (
+        ".maxDrawIndirectCount = KK_MAX_DRAW_INDIRECT_COUNT,",
+        1,
+    ),
+    "the sizes of the buffers the draws fill": ("kk_draw_records_B(cmd, data->draw_count,", 5),
+    "the address of a draw of a count, in 64 bits": (
+        "(uint64_t)draw_id * data->indirect_command.stride",
+        1,
+    ),
+    "the address of a draw the predicate counts, in 64 bits": (
+        "draw_base + (uint64_t)i * draw_stride",
+        1,
+    ),
+    # Every place a command buffer takes an address from the application keeps
+    # the memory it found it in.
+    "the memory a resolved address is found in": (
+        "kk_cmd_note_memory(cmd, &found, generation);",
+        1,
+    ),
+    "the memory an address of a copy to an acceleration structure is found in": (
+        "!kk_cmd_find_memory(cmd, pInfo->src.deviceAddress,",
+        1,
+    ),
+    # The binds and the copies of the image side.
+    "the memory a buffer is bound to holds it": (
+        "buffer->vk.size > mem->vk.size - info->memoryOffset",
+        1,
+    ),
+    "the memory an image is bound to holds it": (
+        "!kk_image_plane_fits(&image->planes[plane], mem,",
+        2,
+    ),
+    "the mip level of a copy with an image": ("if (level >= image->vk.mip_levels)", 1),
+    "the layers of a copy with an image": (
+        "return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=",
+        1,
+    ),
+    "the texels of a copy with an image": ("(uint64_t)offset->x + extent->width > width ||", 1),
+    "the row length of a copy with an image": (
+        "region->bufferRowLength < region->imageExtent.width",
+        1,
+    ),
+    "the image height of a copy with an image": (
+        "region->bufferImageHeight < region->imageExtent.height",
+        1,
+    ),
+    "a region of a copy that cannot be converted fails the command buffer": (
+        "if (!kk_buffer_image_region_fits(cmd, buffer, region, &info))",
+        2,
+    ),
 }
 
 
@@ -422,6 +486,492 @@ def missing_sites(patch: str) -> list[str]:
     """The guards whose call the patch does not add, or adds too few times."""
     added = added_lines(patch)
     return [name for name, (text, least) in SITES.items() if added.count(text) < least]
+
+
+# ---- Every place a command buffer takes an address from an application
+
+# What finds the memory an address is in. Only these functions may use it: a
+# command goes through the two that keep what they find in the command buffer.
+LOOKUP_PRIMITIVES = (
+    "kk_device_resolve_address(",
+    "kk_device_find_memory(",
+    "kk_find_memory_locked(",
+    "address_space.allocations",
+    "kk_as_find_placement(",
+)
+# What a command calls to take an address, each of which keeps the memory it found.
+NOTING_CALLS = (
+    "kk_cmd_range_is_memory(",
+    "kk_cmd_find_memory(",
+    "kk_cmd_resolve_address(",
+    "kk_cmd_fitting_draws(",
+)
+# The names that carry an address from the application.
+ADDRESS_TOKENS = re.compile(
+    r"addressRange|AddressRange|->dstRange|->srcRange|pDstRange|pSrcRange|[dD]eviceAddress|->address\b"
+)
+# The functions that use a lookup, and why they may: they are the lookups, or
+# they manage the list of memory, or they place an object that was made at an address.
+LOOKUP_USERS = {
+    ("kk_device_memory.c", "kk_AllocateMemory"),
+    ("kk_device_memory.c", "kk_find_memory_locked"),
+    ("kk_device_memory.c", "kk_device_resolve_address"),
+    ("kk_device_memory.c", "kk_device_find_memory"),
+    ("kk_device_memory.c", "kk_device_holds_memory"),
+    ("kk_cmd_buffer.c", "kk_cmd_resolve_address"),
+    ("kk_cmd_buffer.c", "kk_cmd_find_memory"),
+    ("kk_device.c", "kk_CreateDevice"),
+    ("kk_device.c", "kk_DestroyDevice"),
+    ("kk_acceleration_structure.c", "kk_as_find_placement"),
+    ("kk_acceleration_structure.c", "kk_as_place"),
+}
+# The functions that carry an address and call none of those, with what they do instead.
+ADDRESSES_WITHOUT_A_NOTE = {
+    # They hand the address to a function that notes the memory.
+    ("kk_query_pool.c", "kk_CmdCopyQueryPoolResults"): "kk_cmd_copy_query_pool_results",
+    ("kk_query_pool.c", "kk_CmdCopyQueryPoolResultsToMemoryKHR"): "kk_cmd_copy_query_pool_results",
+    # They write what an earlier command, which noted it, named.
+    ("kk_cmd_buffer.c", "flush_post_render_writes"): "kk_CmdWriteMarkerToMemoryAMD",
+    # They keep or answer with an address and do not read or write at one.
+    ("kk_cmd_buffer.c", "kk_cmd_note_memory"): "the list of the noted memory",
+    ("kk_buffer.c", "kk_GetBufferDeviceAddress"): "answers with an address",
+    ("kk_buffer.c", "kk_GetBufferOpaqueCaptureAddress"): "answers with an address",
+    ("kk_acceleration_structure.c", "kk_GetAccelerationStructureDeviceAddressKHR"): (
+        "answers with an address"
+    ),
+    ("kk_image.c", "kk_image_plane_report_address_binding"): "reports an address",
+    ("kk_image.c", "kk_image_report_address_binding"): "reports an address",
+    ("kk_physical_device.c", "kk_get_device_features"): "a feature",
+    ("kk_rt_state.c", "slot_store"): "the device's own state",
+    # An object made at an address: the creation of an acceleration structure.
+    ("kk_acceleration_structure.c", "kk_as_create"): "object creation",
+    ("kk_acceleration_structure.c", "kk_CreateAccelerationStructureKHR"): "object creation",
+    ("kk_acceleration_structure.c", "kk_CreateAccelerationStructure2KHR"): "object creation",
+    # The builds of acceleration structures read the geometry and the scratch
+    # from the addresses the application gives, and check them for nothing but
+    # a sum that wraps: no memory object is looked for, so none is noted. Not
+    # covered by this series.
+    ("kk_acceleration_structure.c", "kk_as_translate_geometries"): "NOT CHECKED",
+    ("kk_acceleration_structure.c", "kk_as_build_bottom_level"): "NOT CHECKED",
+    ("kk_acceleration_structure.c", "kk_as_build_top_level"): "NOT CHECKED",
+    # It refuses the command and reads no address.
+    ("kk_acceleration_structure.c", "kk_CmdBuildAccelerationStructuresIndirectKHR"): "refuses",
+}
+
+
+def c_functions(text: str) -> list[tuple[str, int, str]]:
+    """(name, line, text) of each function of a C file, in the style of Mesa."""
+    lines = text.split("\n")
+    found = []
+    i = 0
+    while i < len(lines):
+        match = re.match(r"^([A-Za-z_]\w*)\(", lines[i])
+        if (
+            match
+            and i > 0
+            and re.match(r"^[A-Za-z_][\w \*]*$", lines[i - 1])
+            and not lines[i - 1].startswith("#")
+        ):
+            j = i
+            while j < len(lines) and lines[j] != "}":
+                j += 1
+            found.append((match.group(1), i + 1, "\n".join(lines[i : j + 1])))
+            i = j
+        i += 1
+    return found
+
+
+def address_sites_of(file: str, text: str) -> list[str]:
+    """What breaks the rule in one file: every address a command takes keeps its memory."""
+    broken = []
+    for name, line, body in c_functions(text):
+        where = f"{file}:{line} {name}"
+        if any(use in body for use in LOOKUP_PRIMITIVES):
+            if (file, name) not in LOOKUP_USERS:
+                broken.append(f"{where} looks for memory and is not one of the lookups")
+        elif ADDRESS_TOKENS.search(body) and not any(call in body for call in NOTING_CALLS):
+            if (file, name) not in ADDRESSES_WITHOUT_A_NOTE:
+                broken.append(f"{where} takes an address and keeps no memory")
+    return broken
+
+
+def address_sites(root: Path) -> list[str]:
+    return [
+        broken
+        for path in sorted(root.glob("kk_*.c"))
+        for broken in address_sites_of(path.name, path.read_text())
+    ]
+
+
+def mesa_driver_sources() -> Path | None:
+    """The driver's sources, where the dependencies have been prepared."""
+    sources = os.environ.get("UML_DEPENDENCY_SOURCE_ROOT") or str(ROOT / "external/sources")
+    driver = Path(sources) / "mesa/src/kosmickrisp/vulkan"
+    return driver if (driver / "kk_cmd_buffer.c").exists() else None
+
+
+# ---- The image side of a copy, and what an image or a buffer may be bound to
+
+IMAGE_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define MAX2(a, b) ((a) > (b) ? (a) : (b))
+static inline uint32_t u_minify(uint32_t value, uint32_t levels)
+{
+   return MAX2(1u, value >> levels);
+}
+
+#define VK_REMAINING_ARRAY_LAYERS (~0U)
+#define VK_IMAGE_TYPE_2D 1
+#define VK_IMAGE_TYPE_3D 2
+#define VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT 0x20u
+
+typedef struct { uint32_t aspectMask, mipLevel, baseArrayLayer, layerCount; } VkImageSubresourceLayers;
+typedef struct { int32_t x, y, z; } VkOffset3D;
+typedef struct { uint32_t width, height, depth; } VkExtent3D;
+typedef struct {
+   VkImageSubresourceLayers imageSubresource;
+   VkOffset3D imageOffset;
+   VkExtent3D imageExtent;
+} VkBufferImageCopy2;
+
+struct kk_image {
+   struct { uint32_t mip_levels, array_layers, image_type, create_flags; } vk;
+};
+struct kk_image_plane {
+   uint64_t offset_B;
+   struct { uint32_t width_px, height_px, depth_px; uint64_t size_B; } layout;
+};
+struct kk_device_memory {
+   struct { uint64_t size; } vk;
+};
+
+@FUNCTIONS@
+
+typedef __int128 i128;
+
+/* The rule, one condition at a time and in 128 bits: the mip level is one of the
+ * image's, the texels are inside that level, and the layers are inside the image
+ * (inside its depth at the level, for a 3D image that is also an array). */
+static bool
+oracle_region(const struct kk_image *image, const struct kk_image_plane *plane,
+              const VkBufferImageCopy2 *r)
+{
+   const i128 level = r->imageSubresource.mipLevel;
+   if (level >= (i128)image->vk.mip_levels)
+      return false;
+   const i128 w = MAX2(1u, plane->layout.width_px >> r->imageSubresource.mipLevel);
+   const i128 h = MAX2(1u, plane->layout.height_px >> r->imageSubresource.mipLevel);
+   const i128 d = MAX2(1u, plane->layout.depth_px >> r->imageSubresource.mipLevel);
+   if (r->imageOffset.x < 0 || r->imageOffset.y < 0 || r->imageOffset.z < 0)
+      return false;
+   if ((i128)r->imageOffset.x + r->imageExtent.width > w ||
+       (i128)r->imageOffset.y + r->imageExtent.height > h ||
+       (i128)r->imageOffset.z + r->imageExtent.depth > d)
+      return false;
+   i128 layers = image->vk.array_layers;
+   if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
+       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) && d > layers)
+      layers = d;
+   const i128 base = r->imageSubresource.baseArrayLayer;
+   if (r->imageSubresource.layerCount == VK_REMAINING_ARRAY_LAYERS)
+      return base <= (i128)image->vk.array_layers;
+   return base + r->imageSubresource.layerCount <= layers;
+}
+
+static bool
+oracle_fits(const struct kk_image_plane *plane, const struct kk_device_memory *mem,
+            uint64_t offset)
+{
+   return (i128)offset + plane->offset_B + plane->layout.size_B <= (i128)mem->vk.size;
+}
+
+static int bad;
+#define FAIL(...) do { bad++; if (bad < 10) printf(__VA_ARGS__); } while (0)
+
+int main(void)
+{
+   const uint32_t levels[] = {0, 1, 2, 3, 0xffffffffu};
+   /* An offset and the extent along the same axis, as the application gives them. */
+   const struct { int32_t offset; uint32_t extent; } axis[] = {
+      {0, 0},   {0, 1},   {0, 4},   {0, 16},  {0, 17},  {0, 64},  {0, 65},  {1, 63},
+      {1, 64},  {16, 16}, {17, 16}, {8, 8},   {63, 1},  {63, 2},  {64, 0},  {64, 1},
+      {-1, 1},  {-1, 0xffffffffu},  {INT32_MIN, 0x80000000u},     {INT32_MAX, 0x80000001u},
+      {INT32_MAX, 0xffffffffu},     {3, 1},   {2, 2},   {0, 0xffffffffu},
+   };
+   const unsigned axes = sizeof axis / sizeof *axis;
+   const uint32_t bases[] = {0, 1, 2, 3, 0xfffffffeu, 0xffffffffu};
+   const uint32_t counts[] = {0, 1, 2, 3, 4, 0xfffffffeu, VK_REMAINING_ARRAY_LAYERS};
+   struct { uint32_t type, flags, layers, depth, mips; } images[] = {
+      {VK_IMAGE_TYPE_2D, 0, 1, 1, 1},  {VK_IMAGE_TYPE_2D, 0, 3, 1, 3},
+      {VK_IMAGE_TYPE_3D, 0, 1, 4, 3},  {VK_IMAGE_TYPE_3D, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, 1, 4, 3},
+      {VK_IMAGE_TYPE_2D, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, 2, 1, 2},
+   };
+   unsigned long cases = 0, accepted = 0;
+   for (unsigned i = 0; i < sizeof images / sizeof *images; i++) {
+      struct kk_image image = {.vk = {images[i].mips, images[i].layers, images[i].type, images[i].flags}};
+      struct kk_image_plane plane = {.layout = {64, 64, images[i].depth, 0}};
+      for (unsigned a = 0; a < 5; a++)
+      for (unsigned x = 0; x < axes; x++)
+      for (unsigned y = 0; y < axes; y++)
+      for (unsigned z = 0; z < axes; z++)
+      for (unsigned g = 0; g < 6; g++)
+      for (unsigned h = 0; h < 7; h++) {
+         VkBufferImageCopy2 r = {
+            .imageSubresource = {1, levels[a], bases[g], counts[h]},
+            .imageOffset = {axis[x].offset, axis[y].offset, axis[z].offset},
+            .imageExtent = {axis[x].extent, axis[y].extent, axis[z].extent},
+         };
+         const bool got = kk_image_region_in_image(&image, &plane, &r);
+         const bool want = oracle_region(&image, &plane, &r);
+         cases++;
+         accepted += want;
+         if (got != want)
+            FAIL("image %u level %u offset %d %d %d extent %u %u %u layers %u + %u: %d, expected %d\n", i,
+                 levels[a], r.imageOffset.x, r.imageOffset.y, r.imageOffset.z, r.imageExtent.width,
+                 r.imageExtent.height, r.imageExtent.depth, bases[g], counts[h], got, want);
+      }
+   }
+   if (accepted < 100)
+      FAIL("only %lu of %lu regions are accepted\n", accepted, cases);
+
+   const uint64_t sizes[] = {0, 1, 0x1000, 0x4000, 0x10000, UINT64_MAX};
+   const uint64_t memory_offsets[] = {0, 1, 0x1000, 0xc000, 0x10000, 0xfffffffffffff000ull, UINT64_MAX};
+   const uint64_t plane_offsets[] = {0, 0x1000, 0x8000, UINT64_MAX};
+   for (unsigned a = 0; a < 6; a++)
+   for (unsigned b = 0; b < 6; b++)
+   for (unsigned c = 0; c < 7; c++)
+   for (unsigned d = 0; d < 4; d++) {
+      struct kk_image_plane plane = {.offset_B = plane_offsets[d], .layout = {.size_B = sizes[a]}};
+      struct kk_device_memory mem = {.vk = {sizes[b]}};
+      if (kk_image_plane_fits(&plane, &mem, memory_offsets[c]) != oracle_fits(&plane, &mem, memory_offsets[c]))
+         FAIL("plane %llx at %llx + %llx in %llx\n", (unsigned long long)sizes[a],
+              (unsigned long long)memory_offsets[c], (unsigned long long)plane_offsets[d],
+              (unsigned long long)sizes[b]);
+   }
+   return bad != 0;
+}
+"""
+
+IMAGE_MUTANTS = {
+    "the mip level at the count is in the image": (
+        "if (level >= image->vk.mip_levels)",
+        "if (level > image->vk.mip_levels)",
+    ),
+    "the mip level is not looked at": (
+        "if (level >= image->vk.mip_levels)\n      return false;\n",
+        "",
+    ),
+    "the width is of the first mip level": (
+        "u_minify(plane->layout.width_px, level)",
+        "plane->layout.width_px",
+    ),
+    "the height is of the first mip level": (
+        "u_minify(plane->layout.height_px, level)",
+        "plane->layout.height_px",
+    ),
+    "the depth is of the first mip level": (
+        "u_minify(plane->layout.depth_px, level)",
+        "plane->layout.depth_px",
+    ),
+    "an offset below the image is in it": (
+        "offset->x < 0 || offset->y < 0 || offset->z < 0 ||\n       ",
+        "",
+    ),
+    "a negative x is not looked at": ("offset->x < 0 || ", ""),
+    "a negative y is not looked at": ("offset->y < 0 || ", ""),
+    "a negative z is not looked at": ("offset->z < 0 ||\n       ", "offset->z < 0 &&\n       "),
+    "the sum of x wraps": ("(uint64_t)offset->x + extent->width", "offset->x + extent->width"),
+    "the sum of y wraps": ("(uint64_t)offset->y + extent->height", "offset->y + extent->height"),
+    "the sum of z wraps": ("(uint64_t)offset->z + extent->depth", "offset->z + extent->depth"),
+    "the texels up to the width are out": ("extent->width > width", "extent->width >= width"),
+    "the texels up to the height are out": ("extent->height > height", "extent->height >= height"),
+    "the texels up to the depth are out": ("extent->depth > depth", "extent->depth >= depth"),
+    "the width is not looked at": (
+        "(uint64_t)offset->x + extent->width > width ||\n       ",
+        "",
+    ),
+    "the height is not looked at": (
+        "(uint64_t)offset->y + extent->height > height ||\n       ",
+        "",
+    ),
+    "the depth is not looked at": ("||\n       (uint64_t)offset->z + extent->depth > depth)", ")"),
+    "a 3D image with array layers has only its own": (
+        "layers = MAX2(layers, depth);",
+        "layers = layers;",
+    ),
+    "any 3D image has its depth as layers": (
+        "if (image->vk.image_type == VK_IMAGE_TYPE_3D &&\n       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))",
+        "if (image->vk.image_type == VK_IMAGE_TYPE_3D)",
+    ),
+    "every image has its depth as layers": (
+        "if (image->vk.image_type == VK_IMAGE_TYPE_3D &&\n       (image->vk.create_flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT))",
+        "if (1)",
+    ),
+    "the remaining layers are the layers of the array": (
+        "return subresource->baseArrayLayer <= image->vk.array_layers;",
+        "return subresource->baseArrayLayer <= layers;",
+    ),
+    "the remaining layers from past the image are in it": (
+        "return subresource->baseArrayLayer <= image->vk.array_layers;",
+        "return true;",
+    ),
+    "the remaining layers from the last are out": (
+        "return subresource->baseArrayLayer <= image->vk.array_layers;",
+        "return subresource->baseArrayLayer < image->vk.array_layers;",
+    ),
+    "the remaining layers count as layers": (
+        "if (subresource->layerCount == VK_REMAINING_ARRAY_LAYERS)\n      return",
+        "if (0)\n      return",
+    ),
+    "the sum of the layers wraps": (
+        "return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=",
+        "return subresource->baseArrayLayer + subresource->layerCount <=",
+    ),
+    "the layers up to the count are out": (
+        "subresource->layerCount <=\n          layers;",
+        "subresource->layerCount <\n          layers;",
+    ),
+    "the layers are not looked at": (
+        "return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=\n          layers;",
+        "return true;",
+    ),
+    "a plane that ends at the memory is out": (
+        "plane->layout.size_B <=\n             mem->vk.size - memory_offset - plane->offset_B",
+        "plane->layout.size_B <\n             mem->vk.size - memory_offset - plane->offset_B",
+    ),
+    "the offset of a bind is not looked at": ("memory_offset <= mem->vk.size &&\n          ", ""),
+    "the offset of a bind at the end is out": (
+        "memory_offset <= mem->vk.size &&",
+        "memory_offset < mem->vk.size &&",
+    ),
+    "the offset of a plane is not looked at": (
+        "plane->offset_B <= mem->vk.size - memory_offset &&\n          ",
+        "",
+    ),
+    "the offset of a plane is added to the offset of a bind": (
+        "mem->vk.size - memory_offset - plane->offset_B",
+        "mem->vk.size - memory_offset",
+    ),
+    "the plane's size is not looked at": (
+        "plane->layout.size_B <=\n             mem->vk.size - memory_offset - plane->offset_B;",
+        "true;",
+    ),
+}
+
+
+def image_side_functions(patch: str) -> str:
+    return "\n".join(
+        [
+            c_function(
+                post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),
+                "kk_image_region_in_image",
+            ),
+            c_function(
+                post_image(patch, "src/kosmickrisp/vulkan/kk_image.c"), "kk_image_plane_fits"
+            ),
+        ]
+    )
+
+
+def run_image_harness(
+    functions: str, harness: str = IMAGE_HARNESS
+) -> subprocess.CompletedProcess[str]:
+    cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    if cc is None:
+        raise AssertionError("no C compiler on the path")
+    with tempfile.TemporaryDirectory(prefix="image-side-") as directory:
+        path = Path(directory) / "image.c"
+        binary = Path(directory) / "image"
+        path.write_text(harness.replace("@FUNCTIONS@", functions))
+        subprocess.run(
+            [
+                cc,
+                "-std=gnu11",
+                "-O1",
+                "-Wall",
+                # A break may leave a variable unused or a condition in need of
+                # parentheses, which is not what it breaks.
+                "-Wno-unused-variable",
+                "-Wno-unused-function",
+                "-Wno-self-assign",
+                "-Wno-logical-op-parentheses",
+                "-Werror",
+                str(path),
+                "-o",
+                str(binary),
+            ],
+            check=True,
+        )
+        return subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+
+
+# ---- The bytes of the records an indirect draw fills
+
+RECORDS_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define unlikely(x) (x)
+#define VK_ERROR_OUT_OF_DEVICE_MEMORY (-2)
+struct kk_cmd_buffer {
+   struct { int error; } vk;
+};
+static void
+vk_command_buffer_set_error(void *vk, int error)
+{
+   *(int *)vk = error;
+}
+
+@FUNCTIONS@
+
+typedef unsigned __int128 u128;
+
+static int bad;
+#define FAIL(...) do { bad++; if (bad < 10) printf(__VA_ARGS__); } while (0)
+
+int main(void)
+{
+   const uint64_t counts[] = {
+      0, 1, 2, 3, 1023, 65535, 65536, 0x7fffffffull, 0x80000000ull, 0xffffffffull,
+      0x100000000ull, 0x100000001ull, 0x1000000000000001ull, 0x8000000000000001ull, UINT64_MAX,
+   };
+   const uint32_t sizes[] = {1, 4, 16, 20, 24, 1024, 0x10000, 0x40000000u, 0x80000000u, 0xffffffffu};
+   for (unsigned a = 0; a < sizeof counts / sizeof *counts; a++)
+      for (unsigned b = 0; b < sizeof sizes / sizeof *sizes; b++) {
+         struct kk_cmd_buffer cmd = {{0}};
+         uint32_t bytes = 0xdeadbeef;
+         const u128 total = (u128)counts[a] * sizes[b];
+         const bool want = total <= UINT32_MAX;
+         const bool got = kk_draw_records_B(&cmd, counts[a], sizes[b], &bytes);
+         if (got != want || (want && bytes != (uint32_t)total) || (!want && bytes != 0xdeadbeef) ||
+             (want && cmd.vk.error != 0) || (!want && cmd.vk.error != VK_ERROR_OUT_OF_DEVICE_MEMORY))
+            FAIL("%llu records of %u bytes: %d, bytes %x, error %d\n", (unsigned long long)counts[a],
+                 sizes[b], got, bytes, cmd.vk.error);
+      }
+   return bad != 0;
+}
+"""
+
+RECORDS_MUTANTS = {
+    "a count past 32 bits is not looked at": ("count > UINT32_MAX ||", ""),
+    "the product is in 32 bits": (
+        "const uint64_t total = count * size;",
+        "const uint32_t total = count * size;",
+    ),
+    "a product at the top of 32 bits is out": ("total > UINT32_MAX", "total >= UINT32_MAX"),
+    "a product past 32 bits is in": ("total > UINT32_MAX", "total > UINT32_MAX + 1ull"),
+    "no error": ("vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);", ""),
+    "the bytes are cut": ("*bytes = (uint32_t)total;", "*bytes = (uint16_t)total;"),
+    "the bytes are written when they do not fit": (
+        "if (unlikely(",
+        "*bytes = 0;\n   if (unlikely(",
+    ),
+}
 
 
 def compiler() -> str:
@@ -519,7 +1069,10 @@ RANGE_MUTANTS = {
         "if (count == 0 || room < element)",
         "if (count == 0)",
     ),
-    "a stride of none divides": ("   if (stride == 0)\n      return count;\n", ""),
+    "a stride of none puts every draw on the first": (
+        "   if (stride == 0)\n      return 1;\n",
+        "   if (stride == 0)\n      return count;\n",
+    ),
     "the first draw is not counted": (
         "(uint32_t)after_the_first + 1 : count;",
         "(uint32_t)after_the_first : count;",
@@ -603,8 +1156,29 @@ typedef unsigned __int128 u128;
 
 #define VK_ERROR_VALIDATION_FAILED_EXT (-1000011001)
 #define VK_ERROR_OUT_OF_HOST_MEMORY (-1)
+#define VK_ERROR_TOO_MANY_OBJECTS (-10)
 #define likely(x) (x)
+#define unlikely(x) (x)
 #define p_atomic_read(p) (*(p))
+#define MIN2(a, b) ((a) < (b) ? (a) : (b))
+
+/* What kk_private.h and kk_cmd_buffer.h define, as the patch gives them; the
+ * list of the memory a recording noted is made short to try its limit. */
+#define KK_MAX_DRAW_INDIRECT_COUNT UINT16_MAX
+#ifndef KK_CAP
+#define KK_CAP 4096u
+#endif
+#define KK_MAX_NOTED_MEMORY KK_CAP
+
+typedef struct {
+   uint64_t address;
+   uint64_t size;
+} VkDeviceAddressRangeKHR;
+typedef void mtl_buffer;
+struct kk_device_address {
+   mtl_buffer *buffer;
+   size_t offset;
+};
 
 /* util_dynarray, as far as the functions use it. */
 struct util_dynarray {
@@ -626,6 +1200,7 @@ dynarray_grow(struct util_dynarray *array, size_t bytes)
 }
 #define util_dynarray_grow(a, T, n) ((T *)dynarray_grow((a), sizeof(T) * (n)))
 #define util_dynarray_num_elements(a, T) ((a)->size / sizeof(T))
+#define util_dynarray_clear(a) ((a)->size = 0)
 #define util_dynarray_foreach(a, T, elem)                                     \
    for (T *elem = (T *)(a)->data;                                             \
         elem < (T *)((char *)(a)->data + (a)->size); elem++)
@@ -634,6 +1209,7 @@ dynarray_grow(struct util_dynarray *array, size_t bytes)
  * often the lock of the address space was taken. */
 struct kk_bo {
    uint64_t gpu;
+   void *map;
 };
 
 struct kk_device_memory {
@@ -677,6 +1253,7 @@ struct kk_cmd_buffer {
    struct kk_address_cache address_cache;
    struct util_dynarray checked_memory;
    uint64_t checked_frees;
+   bool memory_freed;
 };
 
 static struct kk_device *
@@ -728,7 +1305,8 @@ struct world {
 static uint64_t
 slot_base(unsigned s)
 {
-   return s == 0 ? 0 : s == SLOTS - 1 ? UINT64_MAX - 0x1fff : 0x10000ull * s;
+   return s == 0 ? 0 : s == SLOTS - 1 ? UINT64_MAX - 0x1fff : s == 8 ? 0x10000000000ull
+                                                                     : 0x10000ull * s;
 }
 
 /* Every object has a size of its own, so that one is told from another that
@@ -739,8 +1317,10 @@ world_alloc(struct world *w, unsigned s)
    struct kk_device_memory *m = calloc(1, sizeof(*m));
    m->id = ++w->serial;
    m->bo_storage.gpu = slot_base(s);
+   m->bo_storage.map = (void *)(uintptr_t)(0x1000 + m->id);
    m->bo = &m->bo_storage;
-   m->vk.size = 0x100 + m->id;
+   /* One of the objects is large enough for more draws than a device runs. */
+   m->vk.size = (s == 8 ? 0x80000000ull : 0) + 0x100 + m->id;
    m->address_space_link = w->dev.address_space.allocations.first;
    w->dev.address_space.allocations.first = m;
    w->slot[s] = m;
@@ -834,6 +1414,7 @@ static void
 recording_reset(struct recording *r)
 {
    r->cmd->checked_memory.size = 0;
+   r->cmd->memory_freed = false;
    memset(&r->cmd->address_cache, 0, sizeof(r->cmd->address_cache));
    memset(r->touched, 0, sizeof(r->touched));
    r->touched_count = 0;
@@ -880,7 +1461,52 @@ oracle_fitting(u128 room, uint64_t stride, uint32_t element, uint32_t max_count)
    return lo;
 }
 
+/* The draws a device runs of the ones a command names: one at most when they
+ * are no stride apart, and no more than it advertises. */
+static uint32_t
+oracle_clip(uint32_t count, uint64_t stride)
+{
+   if (stride == 0)
+      return count ? 1 : 0;
+   return count < UINT16_MAX ? count : UINT16_MAX;
+}
+
 static unsigned bad;
+
+static void
+direct_tests_of_the_clip(void)
+{
+   static const uint32_t counts[] = {0, 1, 2, 3, 0xfffe, 0xffff, 0x10000, 0x10001, 0x10000001,
+                                     0xfffffffe, 0xffffffff};
+   static const uint64_t strides[] = {0, 1, 4, 16, 20, 0x100000000ull, UINT64_MAX};
+   for (unsigned c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
+      for (unsigned t = 0; t < sizeof(strides) / sizeof(strides[0]); t++)
+         if (kk_cmd_clip_draws(counts[c], strides[t]) != oracle_clip(counts[c], strides[t]))
+            FAIL("clip %u draws, stride %llu: %u\n", counts[c], (unsigned long long)strides[t],
+                 kk_cmd_clip_draws(counts[c], strides[t]));
+   /* A count that cannot be run is cut to what the device advertises, whatever the stride, and
+    * the largest it runs is what it advertises. */
+   {
+      static struct world w;
+      static struct recording r;
+      r.cmd = new_cmd_buffer(&w.dev);
+      world_alloc(&w, 8);
+      const uint64_t big = slot_base(8);
+      if (kk_cmd_fitting_draws(r.cmd, big, 4, 4, 0xffffffff) != UINT16_MAX ||
+          kk_cmd_fitting_draws(r.cmd, big, 16, 16, 0x10000001) != UINT16_MAX ||
+          kk_cmd_fitting_draws(r.cmd, big, 20, 20, UINT16_MAX) != UINT16_MAX ||
+          kk_cmd_fitting_draws(r.cmd, big, 20, 20, 7) != 7 ||
+          kk_cmd_fitting_draws(r.cmd, big, 0, 16, 0xffffffff) != 1 ||
+          kk_cmd_fitting_draws(r.cmd, big, 0, 16, 1) != 1 || error_of(r.cmd) != 0)
+         FAIL("the draws that fit in a large object: %u %u %u\n",
+              kk_cmd_fitting_draws(r.cmd, big, 4, 4, 0xffffffff),
+              kk_cmd_fitting_draws(r.cmd, big, 0, 16, 0xffffffff),
+              kk_cmd_fitting_draws(r.cmd, big, 20, 20, 7));
+   }
+   if (kk_cmd_clip_draws(0xffffffff, 4) != UINT16_MAX || kk_cmd_clip_draws(1, 0) != 1 ||
+       kk_cmd_clip_draws(0x10000001, 0) != 1)
+      FAIL("the clip of the draws\n");
+}
 
 static void
 direct_tests_of_the_cache(void)
@@ -974,8 +1600,126 @@ directed_tests(struct world *w, struct recording *r)
    recording_reset(r);
 }
 
+/* A command that resolves an address keeps the memory like every other: freed
+ * before the submit, the submit refuses it. */
+static void
+directed_tests_of_resolve(struct world *w, struct recording *r)
+{
+   world_alloc(w, 1);
+   world_alloc(w, 2);
+   const uint64_t a = slot_base(1), b = slot_base(2);
+   struct kk_device_address resolved;
+   unsigned locks = w->dev.locks;
+
+   if (!kk_cmd_resolve_address(r->cmd, (VkDeviceAddressRangeKHR){a + 8, 16}, &resolved) ||
+       resolved.buffer != w->slot[1]->bo->map || resolved.offset != 8 || noted_count(r->cmd) != 1 ||
+       w->dev.locks != locks + 1)
+      FAIL("a resolved address is not found, noted and looked up once\n");
+   if (!kk_cmd_resolve_address(r->cmd, (VkDeviceAddressRangeKHR){a, 0x40}, &resolved) ||
+       noted_count(r->cmd) != 1)
+      FAIL("an object a resolve found again is noted twice\n");
+   /* What a resolve found is a few compares for the commands after it. */
+   locks = w->dev.locks;
+   if (!kk_cmd_range_is_memory(r->cmd, a + 0x10, 8) || w->dev.locks != locks)
+      FAIL("an object a resolve found is looked for again\n");
+   locks = w->dev.locks;
+   if (!kk_cmd_resolve_address(r->cmd, (VkDeviceAddressRangeKHR){0x12345, 0}, &resolved) ||
+       resolved.buffer != NULL || noted_count(r->cmd) != 1 || w->dev.locks != locks)
+      FAIL("a range of no bytes is resolved to a buffer, noted or looked up\n");
+   if (!kk_cmd_memory_is_held(r->cmd))
+      FAIL("a submit after a resolve, with nothing freed, does not hold\n");
+   if (kk_cmd_resolve_address(r->cmd, (VkDeviceAddressRangeKHR){a + 0x80, 0x1000}, &resolved) ||
+       error_of(r->cmd) != VK_ERROR_VALIDATION_FAILED_EXT || noted_count(r->cmd) != 1)
+      FAIL("a range past the object resolves\n");
+
+   /* The memory is freed between the command and the submit. */
+   world_free(w, 1);
+   if (kk_cmd_memory_is_held(r->cmd))
+      FAIL("a submit after the memory of a resolve was freed holds\n");
+   recording_reset(r);
+   reset_error(r->cmd);
+
+   /* An object of the command that is another's, freed, does not stop the other. */
+   if (!kk_cmd_resolve_address(r->cmd, (VkDeviceAddressRangeKHR){b, 8}, &resolved))
+      FAIL("the second object is not resolved\n");
+   world_alloc(w, 1);
+   world_free(w, 1);
+   if (!kk_cmd_memory_is_held(r->cmd))
+      FAIL("a submit after memory of no command was freed does not hold\n");
+   world_free(w, 2);
+   recording_reset(r);
+   reset_error(r->cmd);
+}
+
+/* The list of the memory a recording noted has the bound the program was made
+ * with (KK_CAP). A list that is full when an object is to be noted holds one
+ * that is gone, which the recording is not submitted for, or holds the objects
+ * of more memory than a device has. */
+static void
+directed_tests_of_the_bound(struct world *w, struct recording *r)
+{
+   struct kk_cmd_buffer *cmd = r->cmd;
+   for (unsigned s = 1; s <= KK_MAX_NOTED_MEMORY + 2 && s < SLOTS - 1; s++)
+      world_alloc(w, s);
+
+   for (unsigned s = 1; s <= KK_MAX_NOTED_MEMORY && s < SLOTS - 1; s++)
+      if (!kk_cmd_range_is_memory(cmd, slot_base(s), 8))
+         FAIL("an object below the bound is not found\n");
+   if (noted_count(cmd) != KK_MAX_NOTED_MEMORY || error_of(cmd) != 0)
+      FAIL("a list at the bound holds %u, error %d\n", noted_count(cmd), error_of(cmd));
+
+   /* One more object, all the others there: the command buffer fails, and the list is as it was. */
+   const unsigned more = KK_MAX_NOTED_MEMORY + 1;
+   if (more < SLOTS - 1) {
+      if (!kk_cmd_range_is_memory(cmd, slot_base(more), 8))
+         FAIL("the object past the bound is not found\n");
+      if (error_of(cmd) != VK_ERROR_TOO_MANY_OBJECTS || noted_count(cmd) != KK_MAX_NOTED_MEMORY ||
+          cmd->memory_freed)
+         FAIL("a full list took an object: error %d, %u noted\n", error_of(cmd), noted_count(cmd));
+      if (!kk_cmd_memory_is_held(cmd))
+         FAIL("a full list of objects that are there does not hold\n");
+      reset_error(cmd);
+
+      /* An object that is already noted costs no room. */
+      if (!kk_cmd_range_is_memory(cmd, slot_base(1), 8) || error_of(cmd) != 0)
+         FAIL("an object that is noted is refused by a full list\n");
+
+      /* One of the noted is freed: the full list finds it out, and the recording is not held. */
+      world_free(w, 1);
+      if (!kk_cmd_range_is_memory(cmd, slot_base(more), 8))
+         FAIL("the object past the bound is not found after a free\n");
+      if (!cmd->memory_freed || noted_count(cmd) != 0 || error_of(cmd) != 0)
+         FAIL("a full list with an object gone: freed %d, %u noted, error %d\n", cmd->memory_freed,
+              noted_count(cmd), error_of(cmd));
+      if (kk_cmd_memory_is_held(cmd))
+         FAIL("a recording that was found with memory gone holds\n");
+      /* It stays so, and takes no more. */
+      if (!kk_cmd_range_is_memory(cmd, slot_base(2), 8) || noted_count(cmd) != 0 ||
+          kk_cmd_memory_is_held(cmd))
+         FAIL("a recording that was found with memory gone notes more\n");
+      recording_reset(r);
+      if (cmd->memory_freed || !kk_cmd_memory_is_held(cmd))
+         FAIL("a reset does not clear that memory was freed\n");
+   }
+   for (unsigned s = 1; s < SLOTS - 1; s++)
+      if (w->slot[s])
+         world_free(w, s);
+   recording_reset(r);
+   reset_error(cmd);
+}
+
 int main(void)
 {
+#ifdef KK_CAP_ONLY
+   {
+      static struct world w;
+      static struct recording r;
+      r.cmd = new_cmd_buffer(&w.dev);
+      directed_tests_of_the_bound(&w, &r);
+      return bad != 0;
+   }
+#endif
+   direct_tests_of_the_clip();
    direct_tests_of_the_cache();
 
    static struct world w;
@@ -983,6 +1727,7 @@ int main(void)
    struct kk_cmd_buffer *cmd = new_cmd_buffer(&w.dev);
    r.cmd = cmd;
    directed_tests(&w, &r);
+   directed_tests_of_resolve(&w, &r);
    memset(&w, 0, sizeof(w));
    memset(&r, 0, sizeof(r));
    r.cmd = cmd;
@@ -997,7 +1742,7 @@ int main(void)
       const unsigned slot = next(&state) % SLOTS;
       uint64_t address, size;
       reset_error(r.cmd);
-      switch (next(&state) % 12) {
+      switch (next(&state) % 14) {
       case 0:
       case 1:
          if (!w.slot[slot])
@@ -1038,8 +1783,9 @@ int main(void)
          if (max_count != 0) {
             struct kk_device_memory *m = address ? oracle_find(&w, address, element) : NULL;
             if (m) {
-               want = oracle_fitting((u128)m->bo->gpu + m->vk.size - address, stride, element,
-                                     max_count);
+               want = oracle_clip(oracle_fitting((u128)m->bo->gpu + m->vk.size - address,
+                                                 stride, element, max_count),
+                                  stride);
                touch(&w, &r, m);
             } else {
                struct kk_device_memory *end = address ? oracle_find(&w, address, 0) : NULL;
@@ -1073,6 +1819,28 @@ int main(void)
             r.verified_frees = w.dev.address_space.frees;
          else
             recording_reset(&r);
+         break;
+      }
+      case 11:
+      case 12: {
+         pick_range(&state, &address, &size);
+         struct kk_device_address resolved = {(void *)1, 1};
+         const unsigned locks = w.dev.locks;
+         const bool got = kk_cmd_resolve_address(
+            r.cmd, (VkDeviceAddressRangeKHR){address, size}, &resolved);
+         struct kk_device_memory *m = size == 0 ? NULL : oracle_find(&w, address, size);
+         const bool want = size == 0 || m != NULL;
+         if (got != want || error_of(r.cmd) != (want ? 0 : VK_ERROR_VALIDATION_FAILED_EXT))
+            FAIL("resolve %llx + %llx: %d, expected %d (error %d)\n", (unsigned long long)address,
+                 (unsigned long long)size, got, want, error_of(r.cmd));
+         if (size == 0 && (resolved.buffer != NULL || resolved.offset != 0 || w.dev.locks != locks))
+            FAIL("a range of no bytes resolved to a buffer or took the lock\n");
+         if (m) {
+            if (resolved.buffer != m->bo->map || resolved.offset != address - m->bo->gpu)
+               FAIL("resolve %llx + %llx: the wrong buffer or offset\n", (unsigned long long)address,
+                    (unsigned long long)size);
+            touch(&w, &r, m);
+         }
          break;
       }
       default:
@@ -1150,8 +1918,76 @@ LOOKUP_MUTANTS = {
         "mem->vk.size, address,\n                                           0))",
     ),
     "the count of frees an object is found at is not the device's": (
+        "kk_find_memory_locked(dev, address, size);\n   if (mem != NULL) {\n"
+        "      *found = (struct kk_memory_extent){\n"
+        "         .address = mem->bo->gpu,\n         .size = mem->vk.size,\n      };\n"
         "      *generation = p_atomic_read(&dev->address_space.frees);\n",
+        "kk_find_memory_locked(dev, address, size);\n   if (mem != NULL) {\n"
+        "      *found = (struct kk_memory_extent){\n"
+        "         .address = mem->bo->gpu,\n         .size = mem->vk.size,\n      };\n"
         "      *generation = 0;\n",
+    ),
+    "the count of frees a resolved address is found at is not the device's": (
+        "      *generation = p_atomic_read(&dev->address_space.frees);\n"
+        "   }\n   simple_mtx_unlock(&dev->address_space.mutex);\n\n"
+        "   return mem != NULL;\n}\n\nbool\nkk_device_find_memory",
+        "      *generation = 0;\n"
+        "   }\n   simple_mtx_unlock(&dev->address_space.mutex);\n\n"
+        "   return mem != NULL;\n}\n\nbool\nkk_device_find_memory",
+    ),
+    "a resolved address is not noted": (
+        "         kk_cmd_note_memory(cmd, &found, generation);\n",
+        "",
+    ),
+    "a resolved address is not cached": (
+        "         kk_address_cache_insert(&cmd->address_cache, generation,\n"
+        "                                 found.address, found.size);\n",
+        "",
+    ),
+    "a resolve of a range of no bytes notes an object": (
+        "      if (range.size != 0) {",
+        "      if (1) {",
+    ),
+    "a resolve of a range of no bytes looks for an object": (
+        "   if (range.size == 0)\n      return true;\n\n   simple_mtx_lock",
+        "   simple_mtx_lock",
+    ),
+    "a resolve that finds no memory does not fail the command buffer": (
+        "   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);\n"
+        "   return false;\n}\n\nbool\nkk_cmd_find_memory(",
+        "   return false;\n}\n\nbool\nkk_cmd_find_memory(",
+    ),
+    "a resolved range is looked for by its first byte": (
+        "kk_find_memory_locked(dev, range.address, range.size);",
+        "kk_find_memory_locked(dev, range.address, 0);",
+    ),
+    "a resolved offset is from the address space": (
+        "      resolved->offset = range.address - mem->bo->gpu;",
+        "      resolved->offset = range.address;",
+    ),
+    "a resolved buffer is another's": (
+        "      resolved->buffer = mem->bo->map;",
+        "      resolved->buffer = (void *)(uintptr_t)(mem->id);",
+    ),
+    "the draws of a count are not cut to the device's limit": (
+        "   return MIN2(count, KK_MAX_DRAW_INDIRECT_COUNT);",
+        "   return count;",
+    ),
+    "the draws of a count are cut one short": (
+        "   return MIN2(count, KK_MAX_DRAW_INDIRECT_COUNT);",
+        "   return MIN2(count, KK_MAX_DRAW_INDIRECT_COUNT - 1);",
+    ),
+    "a stride of none runs every draw": (
+        "   if (stride == 0)\n      return MIN2(count, 1u);\n\n",
+        "",
+    ),
+    "the draws that fit are not cut to the device's limit": (
+        "      return kk_cmd_clip_draws(\n"
+        "         vk_strided_count_fitting(kk_memory_extent_room(&found, address),\n"
+        "                                  stride, element, max_count),\n"
+        "         stride);",
+        "      return vk_strided_count_fitting(kk_memory_extent_room(&found, address),\n"
+        "                                      stride, element, max_count);",
     ),
     "a recording is held when only its first object is": (
         "for (uint32_t i = 0; all && i < count; i++) {",
@@ -1194,8 +2030,8 @@ LOOKUP_MUTANTS = {
     ),
     "a range that is no memory does not fail the command buffer": (
         "   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);\n"
-        "   return false;\n}",
-        "   return false;\n}",
+        "   return false;\n}\n\nuint32_t\nkk_cmd_clip_draws",
+        "   return false;\n}\n\nuint32_t\nkk_cmd_clip_draws",
     ),
     "the draws are counted from the start of the object": (
         "kk_memory_extent_room(&found, address)",
@@ -1231,6 +2067,45 @@ LOOKUP_MUTANTS = {
     ),
 }
 
+# The program that tries the bound of the noted memory is made with a short one.
+BOUND_FLAGS = ("-DKK_CAP=4u", "-DKK_CAP_ONLY")
+
+# The breaks of the bound of the list of the memory a recording noted.
+BOUND_MUTANTS = {
+    "the list has no bound": (
+        "   if (count >= KK_MAX_NOTED_MEMORY) {",
+        "   if (0) {",
+    ),
+    "the list is one short": (
+        "   if (count >= KK_MAX_NOTED_MEMORY) {",
+        "   if (count + 1 >= KK_MAX_NOTED_MEMORY) {",
+    ),
+    "a full list is no error when its memory is there": (
+        "      if (kk_cmd_memory_is_held(cmd))\n         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_TOO_MANY_OBJECTS);",
+        "      kk_cmd_memory_is_held(cmd);",
+    ),
+    "a full list does not look for memory that is gone": (
+        "      if (kk_cmd_memory_is_held(cmd))\n         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_TOO_MANY_OBJECTS);",
+        "      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_TOO_MANY_OBJECTS);",
+    ),
+    "memory that is gone is not remembered": (
+        "      cmd->memory_freed = true;\n",
+        "",
+    ),
+    "the list of a recording with memory gone is kept": (
+        "      util_dynarray_clear(&cmd->checked_memory);\n      return false;",
+        "      return false;",
+    ),
+    "a recording with memory gone is held": (
+        "   if (cmd->memory_freed)\n      return false;\n\n   const uint32_t count",
+        "   const uint32_t count",
+    ),
+    "a recording with memory gone notes more": (
+        "   if (cmd->memory_freed)\n      return;\n",
+        "",
+    ),
+}
+
 # The lookup's marker between the types and the functions.
 SPLIT = "\n/* ---- the functions ---- */\n"
 
@@ -1256,7 +2131,7 @@ def post_image(patch: str, path: str) -> str:
 def c_function(text: str, name: str) -> str:
     """A function of a C file, from the line of its type to the brace that closes it."""
     match = re.search(
-        rf"^(?:static )?(?:inline )?(?:const )?(?:struct )?\w+ ?\*?\n{name}\(.*?^\}}\n",
+        rf"^(?:\w+ )*\w+ ?\*?\n{name}\(.*?^\}}\n",
         text,
         re.DOTALL | re.MULTILINE,
     )
@@ -1296,14 +2171,23 @@ def model_source(patch: str) -> str:
     functions = [
         *(
             c_function(memory, name)
-            for name in ("kk_find_memory_locked", "kk_device_find_memory", "kk_device_holds_memory")
+            for name in (
+                "kk_find_memory_locked",
+                "kk_device_resolve_address",
+                "kk_device_find_memory",
+                "kk_device_holds_memory",
+            )
         ),
+        # kk_cmd_note_memory asks whether the memory is held, so that comes first.
+        "bool kk_cmd_memory_is_held(struct kk_cmd_buffer *cmd);",
         *(
             c_function(command, name)
             for name in (
                 "kk_cmd_note_memory",
+                "kk_cmd_resolve_address",
                 "kk_cmd_find_memory",
                 "kk_cmd_range_is_memory",
+                "kk_cmd_clip_draws",
                 "kk_cmd_fitting_draws",
                 "kk_cmd_memory_is_held",
             )
@@ -1312,7 +2196,7 @@ def model_source(patch: str) -> str:
     return "\n".join(types) + SPLIT + "\n".join(functions)
 
 
-def run_c_harness(source: str) -> subprocess.CompletedProcess[str]:
+def run_c_harness(source: str, *flags: str) -> subprocess.CompletedProcess[str]:
     cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
     if cc is None:
         raise AssertionError("no C compiler on the path")
@@ -1332,6 +2216,7 @@ def run_c_harness(source: str) -> subprocess.CompletedProcess[str]:
                 "-Wno-unused-function",
                 "-Wno-unused-variable",
                 "-Werror",
+                *flags,
                 str(path),
                 "-o",
                 str(binary),
@@ -1350,11 +2235,140 @@ class AddressLookupTests(unittest.TestCase):
         result = run_c_harness(self.source)
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_the_list_of_noted_memory_has_its_bound(self) -> None:
+        result = run_c_harness(self.source, *BOUND_FLAGS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_every_break_fails(self) -> None:
         for name, (old, new) in {**CACHE_MUTANTS, **LOOKUP_MUTANTS}.items():
             with self.subTest(mutant=name):
                 self.assertEqual(self.source.count(old), 1, "the mutant does not apply once")
                 result = run_c_harness(self.source.replace(old, new, 1))
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
+
+    def test_every_break_of_the_bound_fails(self) -> None:
+        for name, (old, new) in BOUND_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(self.source.count(old), 1, "the mutant does not apply once")
+                result = run_c_harness(self.source.replace(old, new, 1), *BOUND_FLAGS)
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
+
+
+class AddressSiteTests(unittest.TestCase):
+    """A command that takes an address keeps the memory it found, and no site is left out."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.patch = PATCH.read_text()
+        cls.base = "src/kosmickrisp/vulkan/"
+
+    def test_no_function_the_patch_adds_takes_an_address_and_forgets_it(self) -> None:
+        # The post-image of the patch holds each function it adds whole, so this
+        # runs where the Mesa sources are not prepared.
+        files = sorted(
+            {
+                line.split(" b/", 1)[1]
+                for line in self.patch.splitlines()
+                if line.startswith("diff --git ")
+                and self.base + "kk_" in line
+                and line.endswith(".c")
+            }
+        )
+        self.assertGreater(len(files), 5)
+        broken = []
+        for path in files:
+            broken += address_sites_of(path.rsplit("/", 1)[1], post_image(self.patch, path))
+        self.assertEqual(broken, [])
+
+    def test_the_functions_that_resolve_an_address_note_the_memory(self) -> None:
+        image = post_image(self.patch, self.base + "kk_cmd_buffer.c")
+        for name, call in (
+            ("kk_cmd_resolve_address", "kk_device_resolve_address("),
+            ("kk_cmd_find_memory", "kk_device_find_memory("),
+        ):
+            body = c_function(image, name)
+            self.assertIn(call, body)
+            self.assertIn("kk_cmd_note_memory(", body)
+        self.assertEqual(image.count("kk_device_resolve_address("), 1)
+        self.assertEqual(image.count("kk_device_find_memory("), 1)
+
+    @unittest.skipUnless(mesa_driver_sources(), "the Mesa sources are not prepared")
+    def test_no_function_of_the_driver_takes_an_address_and_forgets_it(self) -> None:
+        driver = mesa_driver_sources()
+        assert driver is not None
+        self.assertEqual(address_sites(driver), [])
+
+    @unittest.skipUnless(mesa_driver_sources(), "the Mesa sources are not prepared")
+    def test_a_command_of_the_driver_that_forgets_is_noticed(self) -> None:
+        driver = mesa_driver_sources()
+        assert driver is not None
+        text = (driver / "kk_cmd_copy.c").read_text()
+        self.assertEqual(address_sites_of("kk_cmd_copy.c", text), [])
+        for name in ("kk_CmdFillMemoryKHR", "kk_CmdUpdateMemoryKHR", "kk_CmdCopyMemoryKHR"):
+            with self.subTest(command=name):
+                body = c_function(text, name)
+                self.assertIn("kk_cmd_resolve_address(", body)
+                forgetful = text.replace(body, body.replace("kk_cmd_resolve_address(", "resolve("))
+                broken = address_sites_of("kk_cmd_copy.c", forgetful)
+                self.assertEqual(len(broken), 1, broken)
+                self.assertIn(name, broken[0])
+
+    def test_a_function_that_forgets_is_noticed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="address-sites-") as directory:
+            root = Path(directory)
+            (root / "kk_cmd_example.c").write_text(
+                "void\nkk_CmdExample(struct kk_cmd_buffer *cmd, const Info *pInfo)\n{\n"
+                "   use(pInfo->addressRange.address);\n}\n"
+                "void\nkk_CmdFine(struct kk_cmd_buffer *cmd, const Info *pInfo)\n{\n"
+                "   if (!kk_cmd_range_is_memory(cmd, pInfo->addressRange.address, 4))\n"
+                "      return;\n}\n"
+                "void\nkk_CmdOwnWalk(struct kk_cmd_buffer *cmd, const Info *pInfo)\n{\n"
+                "   kk_device_find_memory(dev, pInfo->addressRange.address, 4);\n}\n"
+            )
+            broken = address_sites(root)
+            self.assertEqual(len(broken), 2, broken)
+            self.assertIn("kk_CmdExample", broken[0])
+            self.assertIn("kk_CmdOwnWalk", broken[1])
+
+
+class ImageSideTests(unittest.TestCase):
+    """A region names the mip level, texels and layers of its image; a bind fits its memory."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.functions = image_side_functions(PATCH.read_text())
+
+    def test_the_functions_are_exact_over_the_grid(self) -> None:
+        result = run_image_harness(self.functions)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_every_break_of_the_functions_fails(self) -> None:
+        for name, (old, new) in IMAGE_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(self.functions.count(old), 1, "the mutant does not apply once")
+                result = run_image_harness(self.functions.replace(old, new, 1))
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
+
+
+class DrawRecordsTests(unittest.TestCase):
+    """The bytes of the records a draw fills are in 64 bits, or the command buffer fails."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.functions = c_function(
+            post_image(PATCH.read_text(), "src/kosmickrisp/vulkan/kk_cmd_draw.c"),
+            "kk_draw_records_B",
+        )
+
+    def test_the_function_is_exact(self) -> None:
+        result = run_image_harness(self.functions, RECORDS_HARNESS)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_every_break_of_the_function_fails(self) -> None:
+        for name, (old, new) in RECORDS_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(self.functions.count(old), 1, "the mutant does not apply once")
+                result = run_image_harness(self.functions.replace(old, new, 1), RECORDS_HARNESS)
                 self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
 
 

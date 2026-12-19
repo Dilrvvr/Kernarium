@@ -358,9 +358,9 @@ void encodeUnboundBuffer(Stream& s, bool reply = false) {
     s.u64(bufferId);
 }
 
-// The buffer of encodeUnboundBuffer with 64 KiB of memory bound to it, which
-// gives it an address.
-void encodeBoundBuffer(Stream& s) {
+// The buffer of encodeUnboundBuffer with 64 KiB of memory bound to it at
+// `offset`, which gives it an address if it fits.
+void encodeBoundBufferAt(Stream& s, std::uint64_t offset) {
     encodeUnboundBuffer(s);
 
     s.command(getBufferMemoryRequirements);
@@ -383,7 +383,13 @@ void encodeBoundBuffer(Stream& s) {
     s.u64(deviceId);
     s.u64(bufferId);
     s.u64(memoryId);
-    s.u64(0);
+    s.u64(offset);
+}
+
+// The buffer of encodeUnboundBuffer with 64 KiB of memory bound to it, which
+// gives it an address.
+void encodeBoundBuffer(Stream& s) {
+    encodeBoundBufferAt(s, 0);
 }
 
 // The size of the buffer encodeBoundBuffer makes.
@@ -763,9 +769,10 @@ void encodeCopyQueryResultsToAddress(
     s.u32(VK_QUERY_RESULT_64_BIT);
 }
 
-// The image of the copy rows: 64 by 64 texels of `format` in `layers` layers,
-// with 64 KiB of memory of its own bound to it.
-void encodeTransferImage(Stream& s, VkFormat format, std::uint32_t layers) {
+// The image of the copy rows: 64 by 64 texels of `format` in `layers` layers and
+// `mips` mip levels, with 64 KiB of memory of its own bound to it at `offset`.
+void encodeTransferImageAt(
+    Stream& s, VkFormat format, std::uint32_t layers, std::uint32_t mips, std::uint64_t offset) {
     s.command(createImage);
     s.u64(deviceId);
     s.ptr(true);
@@ -777,7 +784,7 @@ void encodeTransferImage(Stream& s, VkFormat format, std::uint32_t layers) {
     s.u32(64);
     s.u32(64);
     s.u32(1);
-    s.u32(1);
+    s.u32(mips);
     s.u32(layers);
     s.u32(VK_SAMPLE_COUNT_1_BIT);
     s.u32(VK_IMAGE_TILING_OPTIMAL);
@@ -810,13 +817,34 @@ void encodeTransferImage(Stream& s, VkFormat format, std::uint32_t layers) {
     s.u64(deviceId);
     s.u64(imageId);
     s.u64(imageMemoryId);
-    s.u64(0);
+    s.u64(offset);
+}
+
+void encodeTransferImage(Stream& s, VkFormat format, std::uint32_t layers) {
+    encodeTransferImageAt(s, format, layers, 1, 0);
 }
 
 // The bound buffer of encodeBoundBuffer and the image of encodeTransferImage.
 void encodeBufferAndImage(Stream& s, VkFormat format, std::uint32_t layers) {
     encodeBoundBuffer(s);
     encodeTransferImage(s, format, layers);
+}
+
+// The same with `mips` mip levels.
+void encodeBufferAndMippedImage(
+    Stream& s, VkFormat format, std::uint32_t layers, std::uint32_t mips) {
+    encodeBoundBuffer(s);
+    encodeTransferImageAt(s, format, layers, mips, 0);
+}
+
+// vkCmdFillBuffer of the first 16 bytes of the buffer of encodeBoundBuffer.
+void encodeFillBoundBuffer(Stream& s) {
+    s.command(cmdFillBuffer);
+    s.u64(cmdBufId);
+    s.u64(bufferId);
+    s.u64(0);
+    s.u64(16);
+    s.u32(0);
 }
 
 // A region of a copy between a buffer, or memory, and the image: the row length
@@ -828,19 +856,24 @@ struct ImageRegion {
     std::uint32_t layers;
     std::uint32_t width;
     std::uint32_t height;
+    // Where in the image: the mip level, the first layer and the offset.
+    std::uint32_t mip = 0;
+    std::uint32_t baseLayer = 0;
+    std::int32_t x = 0;
+    std::int32_t y = 0;
 };
 
 // The subresource, offset and extent that the two kinds of region end with.
 void encodeRegionOfImage(Stream& s, const ImageRegion& region) {
     s.u32(VK_IMAGE_ASPECT_COLOR_BIT);
-    s.u32(0);   // the mip level
-    s.u32(0);   // the base layer
+    s.u32(region.mip);
+    s.u32(region.baseLayer);
     s.u32(region.layers);
 }
 
 void encodeExtentOfImage(Stream& s, const ImageRegion& region) {
-    s.u32(0);   // the offset
-    s.u32(0);
+    s.u32(static_cast<std::uint32_t>(region.x));   // the offset
+    s.u32(static_cast<std::uint32_t>(region.y));
     s.u32(0);
     s.u32(region.width);
     s.u32(region.height);
@@ -2313,6 +2346,201 @@ const std::vector<Plan>& plans() {
                         require(session.send(s), "the context was lost on a copy of memory");
                     }});
             }
+        }
+
+        // The image side of the same copies: the mip level, the texels and the
+        // layers a region names lie in the image, and one that does not leaves
+        // the command out and fails the command buffer. The unfixed driver
+        // takes the region: the command buffer ends well, or Metal's own
+        // validation ends the process. The buffer has room for all of them
+        // (4096 bytes; 8 by 8 RGBA8 is 256 bytes a layer).
+        struct ImageCase {
+            const char* name;
+            std::uint32_t layers;  // of the image
+            std::uint32_t mips;
+            ImageRegion region;
+        };
+        constexpr std::uint32_t remaining = 0xffffffff;
+        const std::vector<ImageCase> imageInside = {
+            // The last mip level of three (64, 32 and 16 texels wide).
+            {"last-mip-level", 1, 3, {0, 0, 1, 16, 16, 2}},
+            {"second-mip-level-whole", 1, 3, {0, 0, 1, 32, 32, 1}},
+            {"corner-of-the-image", 1, 1, {0, 0, 1, 8, 8, 0, 0, 56, 56}},
+            {"corner-of-a-mip-level", 1, 3, {0, 0, 1, 8, 8, 1, 0, 24, 24}},
+            {"all-the-remaining-layers", 2, 1, {0, 0, remaining, 8, 8}},
+            {"the-remaining-layers-from-the-second", 3, 1, {0, 0, remaining, 8, 8, 0, 1}},
+            {"the-last-layer", 3, 1, {0, 0, 1, 8, 8, 0, 2}},
+            {"every-layer", 3, 1, {0, 0, 3, 8, 8}},
+        };
+        const std::vector<ImageCase> imageOutside = {
+            {"mip-level-at-the-count", 1, 1, {0, 0, 1, 8, 8, 1}},
+            {"mip-level-past-the-count", 1, 3, {0, 0, 1, 8, 8, 3}},
+            {"mip-level-far-past-the-count", 1, 3, {0, 0, 1, 8, 8, 0xffffffff}},
+            // 17 texels are in the image but not in its third mip level.
+            {"extent-past-the-mip-level", 1, 3, {0, 0, 1, 17, 17, 2}},
+            {"extent-past-the-image", 1, 1, {0, 0, 1, 65, 8}},
+            {"offset-past-the-image", 1, 1, {0, 0, 1, 8, 8, 0, 0, 57, 0}},
+            {"offset-below-the-image", 1, 1, {0, 0, 1, 8, 8, 0, 0, -1, 0}},
+            {"offset-below-the-image-by-a-lot", 1, 1, {0, 0, 1, 8, 8, 0, 0, INT32_MIN, 0}},
+            {"offset-past-the-mip-level", 1, 3, {0, 0, 1, 8, 8, 1, 0, 25, 0}},
+            {"offset-far-past-the-image", 1, 1, {0, 0, 1, 8, 8, 0, 0, INT32_MAX, 0}},
+            {"layer-count-past-the-image", 2, 1, {0, 0, 3, 8, 8}},
+            {"first-layer-at-the-count", 2, 1, {0, 0, 1, 8, 8, 0, 2}},
+            {"layers-past-the-image-from-the-second", 2, 1, {0, 0, 2, 8, 8, 0, 1}},
+            // The sum of the first layer and the count wraps in 32 bits.
+            {"layers-wrap", 2, 1, {0, 0, 2, 8, 8, 0, 0xffffffff}},
+            {"first-layer-past-the-remaining", 2, 1, {0, 0, remaining, 8, 8, 0, 3}},
+        };
+        for (const bool inside : {true, false}) {
+            std::uint32_t at = 0;
+            for (const ImageCase& image : inside ? imageInside : imageOutside) {
+                const auto objects = [image](Stream& s) {
+                    encodeBufferAndMippedImage(
+                        s, VK_FORMAT_R8G8B8A8_UNORM, image.layers, image.mips);
+                };
+                // The direction alternates, so that each of the two commands is
+                // tried with cases of every kind.
+                const std::uint32_t direction = at++ & 1;
+                const auto copyHere = [image](Stream& s, const Call& call) {
+                    encodeBufferImageCopy(s,
+                        call.first ? cmdCopyImageToBuffer2 : cmdCopyBufferToImage2, image.region,
+                        0);
+                };
+                p.push_back({.name = strings()
+                                 .emplace_back(std::string("buffer-image-copy-") +
+                                     (inside ? "inside-" : "outside-") + image.name)
+                                 .c_str(),
+                    .objects = objects,
+                    .command = copyHere,
+                    .calls = {{direction, 0}},
+                    .end = inside ? VK_SUCCESS : VK_ERROR_VALIDATION_FAILED_EXT});
+            }
+        }
+        // By address the same checks stand: a mip level, a texel and a layer.
+        for (const bool inside : {true, false}) {
+            for (const char* name : inside
+                    ? std::vector<const char*>{"last-mip-level", "corner-of-the-image",
+                          "all-the-remaining-layers"}
+                    : std::vector<const char*>{"mip-level-at-the-count",
+                          "extent-past-the-mip-level", "offset-below-the-image",
+                          "layer-count-past-the-image", "layers-wrap"}) {
+                const ImageCase image = [&] {
+                    for (const ImageCase& candidate : inside ? imageInside : imageOutside)
+                        if (std::string(candidate.name) == name)
+                            return candidate;
+                    require(false, "a memory image row names a case that is not there");
+                    return imageInside[0];
+                }();
+                p.push_back({.name = strings()
+                                 .emplace_back(std::string("memory-image-copy-") +
+                                     (inside ? "inside-" : "outside-") + image.name)
+                                 .c_str(),
+                    .device = addressed,
+                    .objects =
+                        [image](Stream& s) {
+                            encodeBufferAndMippedImage(
+                                s, VK_FORMAT_R8G8B8A8_UNORM, image.layers, image.mips);
+                        },
+                    .end = inside ? VK_SUCCESS : VK_ERROR_VALIDATION_FAILED_EXT,
+                    .script =
+                        [image](Session& session) {
+                            const std::uint64_t base = askBufferAddress(session);
+                            for (const Cmd command :
+                                {cmdCopyMemoryToImageKHR, cmdCopyImageToMemoryKHR}) {
+                                Stream s;
+                                encodeMemoryImageCopy(s, command, image.region, base, 4096);
+                                require(
+                                    session.send(s), "the context was lost on a copy of memory");
+                            }
+                        }});
+            }
+        }
+
+        // A region the conversion refuses fails the command buffer: a row
+        // length below the extent, one the stride of a row cannot hold, and an
+        // image height below the extent. The unfixed driver leaves the region
+        // out and ends the command buffer well.
+        for (const auto& [name, region] :
+            {std::pair<const char*, ImageRegion>{"row-length-below-the-extent", {7, 0, 1, 8, 8}},
+                {"image-height-below-the-extent", {0, 7, 1, 8, 8}},
+                {"row-length-too-wide-for-a-row", {0xffffffff, 0, 1, 8, 8}},
+                {"row-length-and-image-height-both-below", {1, 1, 1, 8, 8}}}) {
+            for (const bool toImage : {true, false}) {
+                p.push_back({.name = strings()
+                                 .emplace_back(std::string("buffer-image-copy-") + name +
+                                     (toImage ? "-to-the-image" : "-to-the-buffer"))
+                                 .c_str(),
+                    .objects =
+                        [](Stream& s) { encodeBufferAndImage(s, VK_FORMAT_R8G8B8A8_UNORM, 1); },
+                    .command =
+                        [region = region](Stream& s, const Call& call) {
+                            encodeBufferImageCopy(s,
+                                call.first ? cmdCopyImageToBuffer2 : cmdCopyBufferToImage2, region,
+                                0);
+                        },
+                    .calls = {{toImage ? 0u : 1u, 0}},
+                    .end = VK_ERROR_VALIDATION_FAILED_EXT});
+            }
+        }
+        p.push_back({.name = "memory-image-copy-row-length-below-the-extent",
+            .device = addressed,
+            .objects = [](Stream& s) { encodeBufferAndImage(s, VK_FORMAT_R8G8B8A8_UNORM, 1); },
+            .end = VK_ERROR_VALIDATION_FAILED_EXT,
+            .script =
+                [](Session& session) {
+                    const std::uint64_t base = askBufferAddress(session);
+                    Stream s;
+                    encodeMemoryImageCopy(s, cmdCopyMemoryToImageKHR, {7, 0, 1, 8, 8}, base, 4096);
+                    require(session.send(s), "the context was lost on a copy of memory");
+                }});
+
+        // What a bind does with an offset that leaves the buffer or the image
+        // past the memory: it is refused, and the next command that names the
+        // buffer, or the image, fails the command buffer, as for an object
+        // with no memory. Heap memory is refused by Metal as well; the
+        // check here is for a memory object that is a host pointer.
+        p.push_back({.name = "bind-buffer-memory-at-the-end",
+            .objects = [](Stream& s) { encodeBoundBufferAt(s, 64 * 1024 - boundBufferSize); },
+            .command = [](Stream& s, const Call&) { encodeFillBoundBuffer(s); },
+            .calls = {{0, 0}}});
+        for (const auto& [name, offset] :
+            {std::pair<const char*, std::uint64_t>{
+                 "bind-buffer-memory-past-the-end", 64 * 1024 - boundBufferSize / 2},
+                {"bind-buffer-memory-at-the-size", 64 * 1024},
+                {"bind-buffer-memory-offset-wraps", 0xfffffffffffff000ull},
+                {"bind-buffer-memory-offset-at-the-top", ~0ull}}) {
+            p.push_back({.name = name,
+                .objects = [offset = offset](Stream& s) { encodeBoundBufferAt(s, offset); },
+                .command = [](Stream& s, const Call&) { encodeFillBoundBuffer(s); },
+                .calls = {{0, 0}},
+                .end = VK_ERROR_VALIDATION_FAILED_EXT});
+        }
+        // The image is 64 by 64 RGBA8 (16 KiB) in 64 KiB of memory.
+        const auto copyToImage = [](Stream& s, const Call&) {
+            encodeBufferImageCopy(s, cmdCopyBufferToImage2, {0, 0, 1, 8, 8}, 0);
+        };
+        p.push_back({.name = "bind-image-memory-in-the-memory",
+            .objects =
+                [](Stream& s) {
+                    encodeBoundBuffer(s);
+                    encodeTransferImageAt(s, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 32 * 1024);
+                },
+            .command = copyToImage,
+            .calls = {{0, 0}}});
+        for (const auto& [name, offset] :
+            {std::pair<const char*, std::uint64_t>{"bind-image-memory-past-the-end", 56 * 1024},
+                {"bind-image-memory-at-the-size", 64 * 1024},
+                {"bind-image-memory-offset-wraps", 0xfffffffffffff000ull},
+                {"bind-image-memory-offset-at-the-top", ~0ull - 0xfffull}}) {
+            p.push_back({.name = name,
+                .objects =
+                    [offset = offset](Stream& s) {
+                        encodeBoundBuffer(s);
+                        encodeTransferImageAt(s, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, offset);
+                    },
+                .command = copyToImage,
+                .calls = {{0, 0}},
+                .end = VK_ERROR_VALIDATION_FAILED_EXT});
         }
 
         // The stream of an indexed query.
