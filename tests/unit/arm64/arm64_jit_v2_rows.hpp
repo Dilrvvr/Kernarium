@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <unistd.h>
 #include <vector>
 
@@ -299,7 +300,10 @@ struct Result final {
 [[nodiscard]] inline Result run(JitExecutor &executor, const Machine &machine,
 			 arm64::CpuState &cpu, std::size_t blocks = 64)
 {
-	StaticGuestMemory memory;
+	/* The memory's translation cache is half a mebibyte: a run on a thread
+	 * with the default stack keeps it off that stack. */
+	const auto owned_memory = std::make_unique<StaticGuestMemory>();
+	auto &memory = *owned_memory;
 	Result result;
 	const auto before = counts_of(executor);
 	require(executor.begin_execution(machine.generation(), cpu.pc));
