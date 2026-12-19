@@ -58,25 +58,44 @@ they name:
   an empty range of dynamic state or push constants no longer reach
   past a table or hand memcpy a guest pointer.
 
+- A buffer that a command reads or writes on the GPU has to hold the
+  bytes the command names, or the command is left out and the command
+  buffer fails: the arguments and the count of an indirect draw or
+  dispatch, the counter of a byte-count draw, of the beginning and of
+  the end of transform feedback, the predicate of a conditional
+  rendering, a buffer marker, the destination of a copy of query
+  results, an update and a copy of buffers. A buffer without memory,
+  an offset or a stride past its end and a sum that wraps to a small
+  one all fail; the address and the range of a buffer at an offset
+  past its end stop at its end, and a byte-count draw with a stride
+  of zero is refused.
+- The commands that name a range by address are held to one inside
+  memory for the same counters, the buffers transform feedback writes,
+  the predicate and the destination of a copy of results.
+- vkGetQueryPoolResults reads the queries the pool has, and writes the
+  results that fit in the data.
+- The index check of an indexed draw is formed in 64 bits.
+
 A call whose range lies inside the arrays does what it did before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_cmd_buffer.c      |  67 ++++++-
- src/kosmickrisp/vulkan/kk_cmd_copy.c        |  11 +-
- src/kosmickrisp/vulkan/kk_cmd_draw.c        |  45 ++++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c      |  79 +++++++-
+ src/kosmickrisp/vulkan/kk_cmd_copy.c        |  30 ++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c        |  90 ++++++++-
  src/kosmickrisp/vulkan/kk_descriptor_set.c  | 197 ++++++++++++++++----
- src/kosmickrisp/vulkan/kk_query_pool.c      |  66 ++++++-
+ src/kosmickrisp/vulkan/kk_query_pool.c      | 120 +++++++++++-
  src/kosmickrisp/vulkan/kk_rendering_defer.h |   5 +-
- src/vulkan/runtime/vk_command_buffer.c      |  43 ++++-
+ src/vulkan/runtime/vk_buffer.h              |  18 +-
+ src/vulkan/runtime/vk_command_buffer.c      | 169 ++++++++++++++---
  src/vulkan/runtime/vk_graphics_state.c      |  90 ++++++---
- src/vulkan/runtime/vk_limits.h              |  17 ++
+ src/vulkan/runtime/vk_limits.h              |  50 +++++
  src/vulkan/runtime/vk_meta_clear.c          | 113 ++++++++---
  src/vulkan/runtime/vk_render_pass.c         |  16 +-
- 11 files changed, 546 insertions(+), 124 deletions(-)
+ 12 files changed, 818 insertions(+), 159 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 723da62a701d5773d8853f5eb64c6797a9ab2545..ee1c58292107c3ab9afe31f453b2fb03f224c9d9 100644
+index 723da62a701d5773d8853f5eb64c6797a9ab2545..c6ff47d96ec1efbc469c56053fd87e2010e518bb 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -1133,6 +1133,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
@@ -202,8 +221,27 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..ee1c58292107c3ab9afe31f453b2fb03
     struct kk_descriptor_state *desc =
        kk_get_descriptors_state(cmd, template->bind_point);
     struct kk_descriptor_set_layout *set_layout = vk_to_kk_descriptor_set_layout(
+@@ -1552,6 +1601,18 @@ kk_CmdBeginConditionalRendering2EXT(
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ 
++   /* The predicate is read on the GPU, so its 4 bytes lie inside memory or
++    * the command is left out. */
++   struct kk_device_address predicate;
++   if (!kk_cmd_resolve_address(
++          cmd,
++          (VkDeviceAddressRangeKHR){
++             .address = pConditionalRenderingBegin->addressRange.address,
++             .size = sizeof(uint32_t),
++          },
++          &predicate))
++      return;
++
+    cmd->state.cond_render.address =
+       pConditionalRenderingBegin->addressRange.address;
+    cmd->state.cond_render.inverted = pConditionalRenderingBegin->flags &
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index a15a6360723b527b0bcc2e7315155b9bf56736a2..c8bf5478c462bed1228b3740939f2037b93f40ae 100644
+index a15a6360723b527b0bcc2e7315155b9bf56736a2..ce356ea69b8a868dbb60cdf41034efd4c109a554 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
 @@ -24,12 +24,13 @@
@@ -222,16 +260,52 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..c8bf5478c462bed1228b3740939f2037
        return true;
  
     vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
-@@ -358,7 +359,7 @@ kk_cmd_bound_buffer_address(struct kk_cmd_buffer *cmd,
+@@ -64,6 +65,15 @@ kk_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+       return;
+    for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
+       const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
++
++      /* Metal copies what it is told to, so a region that reaches past a
++       * buffer is left out, and the command buffer fails. */
++      if (!vk_range_fits(src->vk.size, region->srcOffset, region->size) ||
++          !vk_range_fits(dst->vk.size, region->dstOffset, region->size)) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++         continue;
++      }
++
+       mtl_copy_from_buffer_to_buffer(
+          encoder, src->metal.handle,
+          kk_buffer_mtl_offset(src, region->srcOffset), dst->metal.handle,
+@@ -352,13 +362,17 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+ 
+ /* Use the Metal buffer view for buffer commands. It can have a different GPU
+  * address from the allocation's backing buffer, especially under validation.
++ * The command writes `bytes` bytes from `offset`, which must lie in the buffer:
++ * Metal writes what it is told to.
+  */
+ static bool
+ kk_cmd_bound_buffer_address(struct kk_cmd_buffer *cmd,
                              const struct kk_buffer *buffer, VkDeviceSize offset,
++                            VkDeviceSize bytes,
                              struct kk_device_address *address)
  {
 -   if (!buffer->metal.handle) {
-+   if (buffer == NULL || !buffer->metal.handle) {
++   if (buffer == NULL || !buffer->metal.handle ||
++       !vk_range_fits(buffer->vk.size, offset, bytes)) {
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
        return false;
     }
-@@ -387,6 +388,10 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -377,7 +391,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
+    struct kk_device_address address;
+-   if (dataSize && kk_cmd_bound_buffer_address(cmd, dst, dstOffset, &address))
++   if (dataSize &&
++       kk_cmd_bound_buffer_address(cmd, dst, dstOffset, dataSize, &address))
+       kk_cmd_update_buffer(cmd, address, dataSize, pData);
+ }
+ 
+@@ -387,9 +402,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
@@ -241,9 +315,14 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..c8bf5478c462bed1228b3740939f2037
 +   }
     const VkDeviceSize bytes = vk_buffer_range(&dst->vk, dstOffset, size) & ~3ull;
     struct kk_device_address address;
-    if (bytes && kk_cmd_bound_buffer_address(cmd, dst, dstOffset, &address))
+-   if (bytes && kk_cmd_bound_buffer_address(cmd, dst, dstOffset, &address))
++   if (bytes &&
++       kk_cmd_bound_buffer_address(cmd, dst, dstOffset, bytes, &address))
+       kk_cmd_fill_buffer(cmd, address, bytes, data);
+ }
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fb1fa94744c617dcc264eb0bc5e1abd63405150d..09ddb91d2cc883b1a0676fa12a66179e927d1e80 100644
+index fb1fa94744c617dcc264eb0bc5e1abd63405150d..c6855e9b28fdac389700ad240baa36f958e20542 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -426,7 +426,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
@@ -327,17 +406,55 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..09ddb91d2cc883b1a0676fa12a66179e
        } else {
           /* If custom sample locations are not needed, reset them */
           mtl_render_pass_descriptor_set_sample_positions(
-@@ -4939,6 +4963,9 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
+@@ -3163,7 +3187,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
+    /* For direct draws, we can check now if any over-read the index buffer */
+    for (uint32_t i = 0; i < data->draw_count; i++) {
+       const VkDrawIndexedIndirectCommand *draw = &data->indexed_draws[i];
+-      if ((draw->firstIndex + draw->indexCount) * data->index_buffer_el_size_B >
++      if (((uint64_t)draw->firstIndex + draw->indexCount) *
++             data->index_buffer_el_size_B >
+           data->index_buffer.range)
+          return true;
+    }
+@@ -4930,6 +4955,20 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+    kk_draw(cmd, &data);
+ }
+ 
++/* Whether the GPU may read or write `size` bytes at `address`, a range that
++ * comes from the application. The range lies inside a memory object, or is
++ * none at all (address 0 and no bytes). The command buffer fails when it does
++ * not. */
++static bool
++kk_cmd_range_is_memory(struct kk_cmd_buffer *cmd, uint64_t address,
++                       uint64_t size)
++{
++   struct kk_device_address resolved;
++   return kk_cmd_resolve_address(
++      cmd, (VkDeviceAddressRangeKHR){.address = address, .size = size},
++      &resolved);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdBindTransformFeedbackBuffers2EXT(
+    VkCommandBuffer commandBuffer, uint32_t firstBinding,
+@@ -4939,6 +4978,16 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     struct kk_graphics_state *gfx = &cmd->state.gfx;
  
 +   /* The bindings that lie outside the buffers of the state are left out. */
 +   bindingCount = vk_clipped_count(ARRAY_SIZE(gfx->xfb.buffers), firstBinding,
 +                                   bindingCount);
++   /* The shaders write the buffers, so each range lies inside memory, or is
++    * none at all. The bindings stay as they were when one does not. */
++   for (uint32_t i = 0; i < bindingCount; ++i) {
++      const VkDeviceAddressRangeKHR range = pBindingInfos[i].addressRange;
++      if (!kk_cmd_range_is_memory(cmd, range.address, range.size))
++         return;
++   }
     for (uint32_t i = 0; i < bindingCount; ++i) {
        const VkDeviceAddressRangeKHR range = pBindingInfos[i].addressRange;
        gfx->xfb.buffers[firstBinding + i] = (struct kk_addr_range){
-@@ -4959,6 +4986,10 @@ kk_begin_end_transform_feedback(
+@@ -4959,6 +5008,19 @@ kk_begin_end_transform_feedback(
     if (!offsets)
        return;
  
@@ -345,9 +462,37 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..09ddb91d2cc883b1a0676fa12a66179e
 +   counterRangeCount = vk_clipped_count(POLY_MAX_SO_BUFFERS, firstCounterRange,
 +                                        counterRangeCount);
 +
++   /* The GPU reads a counter at the start, and writes one at the end. The
++    * address 0 is no counter; any other lies inside memory, or the command is
++    * left out. */
++   for (uint32_t i = 0; pCounterInfos && i < counterRangeCount; ++i) {
++      const uint64_t address = pCounterInfos[i].addressRange.address;
++      if (address && !kk_cmd_range_is_memory(cmd, address, sizeof(uint32_t)))
++         return;
++   }
++
     struct libkk_xfb_counter_copy copy = {0};
     uint32_t copies = 0;
  
+@@ -5025,6 +5087,18 @@ kk_CmdDrawIndirectByteCount2EXT(
+       return;
+ 
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++
++   /* The vertex count is the counter divided by the stride, and the counter
++    * is read on the GPU: with no counter, no stride, or a counter outside
++    * memory, the draw is left out and the command buffer fails. */
++   if (pCounterInfo == NULL || vertexStride == 0 ||
++       !pCounterInfo->addressRange.address ||
++       !kk_cmd_range_is_memory(cmd, pCounterInfo->addressRange.address,
++                               sizeof(uint32_t))) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++
+    struct kk_ptr indirect =
+       kk_pool_alloc(cmd, sizeof(VkDrawIndirectCommand), 4);
+    if (!indirect.gpu)
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..5a05d7a2633b52a6e87de9d60806c1b8f4635546 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
@@ -761,7 +906,7 @@ index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..5a05d7a2633b52a6e87de9d60806c1b8
                                write->dstArrayElement + j);
           }
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 9846034b8df016f027ff540cce19e8e165ac34a5..42e3122a3d25323f20b1870a76e75975ba64bb88 100644
+index 9846034b8df016f027ff540cce19e8e165ac34a5..c8235e916ee087df82b18d5ca1e0f0e11fac88e6 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
 @@ -141,6 +141,11 @@ host_zero_queries(struct kk_device *dev, struct kk_query_pool *pool,
@@ -886,7 +1031,58 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..42e3122a3d25323f20b1870a76e75975
        if (pool->vk.query_type == VK_QUERY_TYPE_PIPELINE_STATISTICS) {
           for (uint32_t i = 1; i < count; ++i)
              kk_record_statistics_end(cmd, pool, query + i);
-@@ -926,6 +971,9 @@ kk_cmd_copy_query_pool_results(
+@@ -858,6 +903,17 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+    }
+ }
+ 
++/* The bytes the results of one query take in the data of a read or a copy:
++ * its reports, and its availability when it is asked for. */
++static uint64_t
++kk_query_result_bytes(struct kk_query_pool *pool, VkQueryResultFlags flags)
++{
++   const bool with_availability =
++      (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != 0;
++   return ((uint64_t)kk_reports_per_query(pool) + with_availability) *
++          ((flags & VK_QUERY_RESULT_64_BIT) ? 8 : 4);
++}
++
+ static void
+ cpu_write_query_result(void *dst, uint32_t idx, VkQueryResultFlags flags,
+                        uint64_t result)
+@@ -883,6 +939,20 @@ kk_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
+    if (vk_device_is_lost(&dev->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
++   const uint32_t reports = kk_reports_per_query(pool);
++
++   /* The queries come from the application: the ones outside the pool are
++    * left out, and so are the ones whose results do not fit in the data, the
++    * last of which starts (queryCount - 1) strides in. */
++   queryCount = vk_clipped_count(pool->vk.query_count, firstQuery, queryCount);
++   const uint64_t result_B = kk_query_result_bytes(pool, flags);
++   if (pData == NULL || result_B > dataSize) {
++      queryCount = 0;
++   } else if (stride != 0) {
++      queryCount =
++         MIN2((uint64_t)queryCount, (dataSize - result_B) / stride + 1);
++   }
++
+    VkResult status = VK_SUCCESS;
+    for (uint32_t i = 0; i < queryCount; i++) {
+       const uint32_t query = firstQuery + i;
+@@ -900,10 +970,9 @@ kk_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
+       bool write_results = available || (flags & VK_QUERY_RESULT_PARTIAL_BIT);
+ 
+       const struct kk_query_report *src = kk_query_report_map(dev, pool, query);
+-      assert(i * stride < dataSize);
++      assert(i * stride + result_B <= dataSize);
+       void *dst = (char *)pData + i * stride;
+ 
+-      uint32_t reports = kk_reports_per_query(pool);
+       if (write_results) {
+          for (uint32_t j = 0; j < reports; j++) {
+             cpu_write_query_result(dst, j, flags, src[j].value);
+@@ -926,9 +995,34 @@ kk_cmd_copy_query_pool_results(
     uint32_t queryCount, const VkStridedDeviceAddressRangeKHR *dstRange,
     VkQueryResultFlags flags)
  {
@@ -896,7 +1092,32 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..42e3122a3d25323f20b1870a76e75975
     if (queryCount == 0)
        return;
  
-@@ -970,6 +1018,12 @@ kk_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
++   /* The GPU writes the results of each query at the destination, a stride
++    * after the one before, so the last must end inside the destination's
++    * range, which must lie inside memory. */
++   const uint64_t result_B = kk_query_result_bytes(pool, flags);
++   if (dstRange->stride != 0 &&
++       queryCount - 1 > (UINT64_MAX - result_B) / dstRange->stride) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++   const uint64_t written_B =
++      (uint64_t)(queryCount - 1) * dstRange->stride + result_B;
++   struct kk_device_address resolved;
++   if (written_B > dstRange->size ||
++       !kk_cmd_resolve_address(
++          cmd,
++          (VkDeviceAddressRangeKHR){.address = dstRange->address,
++                                    .size = written_B},
++          &resolved)) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
+    /* Timestamp results are resolved into the pool BO on a deferred command
+@@ -970,9 +1064,15 @@ kk_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
     VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
     VK_FROM_HANDLE(kk_buffer, dst_buf, dstBuffer);
  
@@ -907,8 +1128,13 @@ index 9846034b8df016f027ff540cce19e8e165ac34a5..42e3122a3d25323f20b1870a76e75975
 +   }
 +
     const VkStridedDeviceAddressRangeKHR dst_range = {
-       .address = dst_buf->vk.device_address + dstOffset,
-       .size = dst_buf->vk.size - dstOffset,
+-      .address = dst_buf->vk.device_address + dstOffset,
+-      .size = dst_buf->vk.size - dstOffset,
++      .address = vk_buffer_address(&dst_buf->vk, dstOffset),
++      .size = vk_clipped_range(dst_buf->vk.size, dstOffset, VK_WHOLE_SIZE),
+       .stride = stride,
+    };
+    kk_cmd_copy_query_pool_results(cmd, pool, firstQuery, queryCount, &dst_range,
 diff --git a/src/kosmickrisp/vulkan/kk_rendering_defer.h b/src/kosmickrisp/vulkan/kk_rendering_defer.h
 index 6d02281e480b4d152c6feddb7fd0791c6cac2327..a21cf8d74f5a2ad75407cd6265d28dbe4e74b872 100644
 --- a/src/kosmickrisp/vulkan/kk_rendering_defer.h
@@ -925,11 +1151,54 @@ index 6d02281e480b4d152c6feddb7fd0791c6cac2327..a21cf8d74f5a2ad75407cd6265d28dbe
        if (!kk_attachment_is_loaded_only(&info->pColorAttachments[i]))
           return false;
     }
+diff --git a/src/vulkan/runtime/vk_buffer.h b/src/vulkan/runtime/vk_buffer.h
+index 07ba126255ee1ab9fe8f2e40119aec93ab66395b..1ecd65b7db0c0995da3a2e48719011999e0daa7a 100644
+--- a/src/vulkan/runtime/vk_buffer.h
++++ b/src/vulkan/runtime/vk_buffer.h
+@@ -23,6 +23,7 @@
+ #ifndef VK_BUFFER_H
+ #define VK_BUFFER_H
+ 
++#include "vk_limits.h"
+ #include "vk_object.h"
+ #include "vk_util.h"
+ 
+@@ -76,7 +77,10 @@ vk_buffer_address(const struct vk_buffer *buffer,
+                   VkDeviceSize offset)
+ {
+    assert(buffer->size == 0 || buffer->device_address != 0);
+-   return buffer->device_address + offset;
++   /* The asserts state what a valid call is.  An offset that comes from a
++    * guest and lies past the buffer is the end of it, so that the address
++    * never leaves the buffer. */
++   return buffer->device_address + MIN2(offset, buffer->size);
+ }
+ 
+ static inline uint64_t
+@@ -84,13 +88,11 @@ vk_buffer_range(const struct vk_buffer *buffer,
+                 uint64_t offset, uint64_t range)
+ {
+    assert(offset <= buffer->size);
+-   if (range == VK_WHOLE_SIZE) {
+-      return buffer->size - offset;
+-   } else {
+-      assert(range + offset >= range);
+-      assert(range + offset <= buffer->size);
+-      return range;
+-   }
++   assert(range == VK_WHOLE_SIZE || range + offset >= range);
++   assert(range == VK_WHOLE_SIZE || range + offset <= buffer->size);
++   /* The part of the range that lies inside the buffer is what a command
++    * that comes from a guest uses. */
++   return vk_clipped_range(buffer->size, offset, range);
+ }
+ 
+ static inline VkDeviceAddressRangeKHR
 diff --git a/src/vulkan/runtime/vk_command_buffer.c b/src/vulkan/runtime/vk_command_buffer.c
-index 78310761c2026382c0382422fa75fe15bc373d0d..dc3d223bdfc6f094d10b76bd9753c0693d837ad7 100644
+index 78310761c2026382c0382422fa75fe15bc373d0d..fd1292301955b7d933340758dc4f12509aff196b 100644
 --- a/src/vulkan/runtime/vk_command_buffer.c
 +++ b/src/vulkan/runtime/vk_command_buffer.c
-@@ -431,6 +431,20 @@ vk_common_CmdBindVertexBuffers2EXT(
+@@ -431,6 +431,54 @@ vk_common_CmdBindVertexBuffers2EXT(
     STACK_ARRAY_FINISH(bindings);
  }
  
@@ -947,52 +1216,206 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..dc3d223bdfc6f094d10b76bd9753c069
 +   return false;
 +}
 +
++/* The command reads or writes `bytes` bytes of the buffer from `offset`. It is
++ * left out, and the command buffer fails, when the buffer is the null handle,
++ * has no memory (a buffer the driver gives an address once memory is bound),
++ * or ends before the range does: the driver hands the GPU the address of
++ * every buffer it is given. */
++static bool
++vk_command_buffer_has_range(struct vk_command_buffer *cmd_buffer,
++                            const struct vk_buffer *buffer,
++                            uint64_t offset, uint64_t bytes)
++{
++   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer))
++      return false;
++
++   if (bytes == 0 ||
++       (buffer->device_address != 0 &&
++        vk_range_fits(buffer->size, offset, bytes)))
++      return true;
++
++   vk_command_buffer_set_error(cmd_buffer, VK_ERROR_VALIDATION_FAILED_EXT);
++   return false;
++}
++
++/* The same for `count` elements of `element` bytes that start `stride` bytes
++ * apart, as the entries of an indirect command are. */
++static bool
++vk_command_buffer_has_strided_range(struct vk_command_buffer *cmd_buffer,
++                                    const struct vk_buffer *buffer,
++                                    uint64_t offset, uint32_t stride,
++                                    uint32_t element, uint32_t count)
++{
++   return vk_command_buffer_has_range(cmd_buffer, buffer, offset,
++                                      vk_strided_bytes(count, stride, element));
++}
++
  VKAPI_ATTR void VKAPI_CALL
  vk_common_CmdDrawIndirect(
      VkCommandBuffer                             commandBuffer,
-@@ -442,6 +456,9 @@ vk_common_CmdDrawIndirect(
+@@ -442,6 +490,11 @@ vk_common_CmdDrawIndirect(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer))
++   if (!vk_command_buffer_has_strided_range(cmd_buffer, buffer, offset, stride,
++                                            sizeof(VkDrawIndirectCommand),
++                                            drawCount))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndirect2KHR(commandBuffer,
-@@ -465,6 +482,9 @@ vk_common_CmdDrawIndexedIndirect(
+@@ -465,6 +518,11 @@ vk_common_CmdDrawIndexedIndirect(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer))
++   if (!vk_command_buffer_has_strided_range(
++          cmd_buffer, buffer, offset, stride,
++          sizeof(VkDrawIndexedIndirectCommand), drawCount))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndexedIndirect2KHR(
-@@ -492,6 +512,10 @@ vk_common_CmdDrawIndirectCount(
+@@ -492,6 +550,13 @@ vk_common_CmdDrawIndirectCount(
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
     VK_FROM_HANDLE(vk_buffer, count_buffer, countBuffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer) ||
-+       !vk_command_buffer_has_buffer(cmd_buffer, count_buffer))
++   if (!vk_command_buffer_has_strided_range(cmd_buffer, buffer, offset, stride,
++                                            sizeof(VkDrawIndirectCommand),
++                                            maxDrawCount) ||
++       !vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
++                                    sizeof(uint32_t)))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndirectCount2KHR(
-@@ -522,6 +546,10 @@ vk_common_CmdDrawIndexedIndirectCount(
+@@ -522,6 +587,13 @@ vk_common_CmdDrawIndexedIndirectCount(
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
     VK_FROM_HANDLE(vk_buffer, count_buffer, countBuffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer) ||
-+       !vk_command_buffer_has_buffer(cmd_buffer, count_buffer))
++   if (!vk_command_buffer_has_strided_range(
++          cmd_buffer, buffer, offset, stride,
++          sizeof(VkDrawIndexedIndirectCommand), maxDrawCount) ||
++       !vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
++                                    sizeof(uint32_t)))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawIndexedIndirectCount2KHR(
-@@ -678,7 +706,7 @@ vk_common_CmdDrawIndirectByteCountEXT(
+@@ -546,6 +618,12 @@ vk_common_CmdBeginConditionalRenderingEXT(
+    VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
+    VK_FROM_HANDLE(vk_buffer, buffer, pConditionalRenderingBegin->buffer);
+ 
++   /* The driver reads the 32-bit predicate on the GPU. */
++   if (!vk_command_buffer_has_range(cmd_buffer, buffer,
++                                    pConditionalRenderingBegin->offset,
++                                    sizeof(uint32_t)))
++      return;
++
+    const struct vk_device_dispatch_table *disp =
+       &cmd_buffer->base.device->dispatch_table;
+    disp->CmdBeginConditionalRendering2EXT(
+@@ -592,6 +670,38 @@ vk_common_CmdBindTransformFeedbackBuffersEXT(
+    STACK_ARRAY_FINISH(bindings);
+ }
+ 
++/* Fills `buffers` with the counters of a begin or an end of transform
++ * feedback. A counter buffer that is the null handle is a counter that starts
++ * at zero (or is not saved); one that is not reads or writes 4 bytes at its
++ * offset, so one whose offset leaves no room for them fails the command
++ * buffer. */
++static bool
++vk_command_buffer_fill_counters(struct vk_command_buffer *cmd_buffer,
++                                VkBindTransformFeedbackBuffer2InfoEXT *buffers,
++                                uint32_t counterBufferCount,
++                                const VkBuffer *pCounterBuffers,
++                                const VkDeviceSize *pCounterBufferOffsets)
++{
++   for (uint32_t b = 0; pCounterBuffers && b < counterBufferCount; b++) {
++      VK_FROM_HANDLE(vk_buffer, buffer, pCounterBuffers[b]);
++      const VkDeviceSize offset =
++         pCounterBufferOffsets ? pCounterBufferOffsets[b] : 0;
++
++      if (buffer != NULL &&
++          !vk_command_buffer_has_range(cmd_buffer, buffer, offset,
++                                       sizeof(uint32_t)))
++         return false;
++
++      buffers[b] = (VkBindTransformFeedbackBuffer2InfoEXT) {
++         .sType = VK_STRUCTURE_TYPE_BIND_TRANSFORM_FEEDBACK_BUFFER_2_INFO_EXT,
++         .addressRange = vk_device_address_range(buffer, offset,
++                                                 VK_WHOLE_SIZE),
++         .addressFlags = buffer ? buffer->address_flags : 0,
++      };
++   }
++   return true;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ vk_common_CmdBeginTransformFeedbackEXT(
+     VkCommandBuffer                             commandBuffer,
+@@ -604,16 +714,11 @@ vk_common_CmdBeginTransformFeedbackEXT(
+ 
+    STACK_ARRAY(VkBindTransformFeedbackBuffer2InfoEXT, buffers, counterBufferCount);
+ 
+-   for (uint32_t b = 0; pCounterBuffers && b < counterBufferCount; b++) {
+-      VK_FROM_HANDLE(vk_buffer, buffer, pCounterBuffers[b]);
+-
+-      buffers[b] = (VkBindTransformFeedbackBuffer2InfoEXT) {
+-         .sType = VK_STRUCTURE_TYPE_BIND_TRANSFORM_FEEDBACK_BUFFER_2_INFO_EXT,
+-         .addressRange = vk_device_address_range(
+-            buffer, pCounterBufferOffsets ? pCounterBufferOffsets[b] : 0,
+-            VK_WHOLE_SIZE),
+-         .addressFlags = buffer ? buffer->address_flags : 0,
+-      };
++   if (!vk_command_buffer_fill_counters(cmd_buffer, buffers,
++                                        counterBufferCount, pCounterBuffers,
++                                        pCounterBufferOffsets)) {
++      STACK_ARRAY_FINISH(buffers);
++      return;
+    }
+ 
+    const struct vk_device_dispatch_table *disp =
+@@ -637,16 +742,11 @@ vk_common_CmdEndTransformFeedbackEXT(
+ 
+    STACK_ARRAY(VkBindTransformFeedbackBuffer2InfoEXT, buffers, counterBufferCount);
+ 
+-   for (uint32_t b = 0; pCounterBuffers && b < counterBufferCount; b++) {
+-      VK_FROM_HANDLE(vk_buffer, buffer, pCounterBuffers[b]);
+-
+-      buffers[b] = (VkBindTransformFeedbackBuffer2InfoEXT) {
+-         .sType = VK_STRUCTURE_TYPE_BIND_TRANSFORM_FEEDBACK_BUFFER_2_INFO_EXT,
+-         .addressRange = vk_device_address_range(
+-            buffer, pCounterBufferOffsets ? pCounterBufferOffsets[b] : 0,
+-            VK_WHOLE_SIZE),
+-         .addressFlags = buffer ? buffer->address_flags : 0,
+-      };
++   if (!vk_command_buffer_fill_counters(cmd_buffer, buffers,
++                                        counterBufferCount, pCounterBuffers,
++                                        pCounterBufferOffsets)) {
++      STACK_ARRAY_FINISH(buffers);
++      return;
+    }
+ 
+    const struct vk_device_dispatch_table *disp =
+@@ -671,6 +771,13 @@ vk_common_CmdDrawIndirectByteCountEXT(
+    VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
+    VK_FROM_HANDLE(vk_buffer, buffer, counterBuffer);
+ 
++   /* The draw reads the 32-bit counter on the GPU, at the counter buffer's
++    * address and the offset; a counter buffer that is the null handle is not
++    * the address zero. */
++   if (!vk_command_buffer_has_range(cmd_buffer, buffer, counterBufferOffset,
++                                    sizeof(uint32_t)))
++      return;
++
+    const struct vk_device_dispatch_table *disp =
+       &cmd_buffer->base.device->dispatch_table;
+    disp->CmdDrawIndirectByteCount2EXT(
+@@ -678,7 +785,7 @@ vk_common_CmdDrawIndirectByteCountEXT(
        &(VkBindTransformFeedbackBuffer2InfoEXT) {
           .addressRange = vk_device_address_range(
              buffer, counterBufferOffset, VK_WHOLE_SIZE),
@@ -1001,42 +1424,49 @@ index 78310761c2026382c0382422fa75fe15bc373d0d..dc3d223bdfc6f094d10b76bd9753c069
        },
        counterOffset,
        vertexStride);
-@@ -695,6 +723,9 @@ vk_common_CmdDrawMeshTasksIndirectEXT(
+@@ -695,6 +802,11 @@ vk_common_CmdDrawMeshTasksIndirectEXT(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer))
++   if (!vk_command_buffer_has_strided_range(
++          cmd_buffer, buffer, offset, stride,
++          sizeof(VkDrawMeshTasksIndirectCommandEXT), drawCount))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawMeshTasksIndirect2EXT(
-@@ -721,6 +752,10 @@ vk_common_CmdDrawMeshTasksIndirectCountEXT(
+@@ -721,6 +833,13 @@ vk_common_CmdDrawMeshTasksIndirectCountEXT(
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
     VK_FROM_HANDLE(vk_buffer, count_buffer, countBuffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer) ||
-+       !vk_command_buffer_has_buffer(cmd_buffer, count_buffer))
++   if (!vk_command_buffer_has_strided_range(
++          cmd_buffer, buffer, offset, stride,
++          sizeof(VkDrawMeshTasksIndirectCommandEXT), maxDrawCount) ||
++       !vk_command_buffer_has_range(cmd_buffer, count_buffer, countBufferOffset,
++                                    sizeof(uint32_t)))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdDrawMeshTasksIndirectCount2EXT(
-@@ -747,6 +782,9 @@ vk_common_CmdWriteBufferMarker2AMD(
+@@ -747,6 +866,10 @@ vk_common_CmdWriteBufferMarker2AMD(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, dstBuffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer))
++   if (!vk_command_buffer_has_range(cmd_buffer, buffer, dstOffset,
++                                    sizeof(uint32_t)))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
        &cmd_buffer->base.device->dispatch_table;
     disp->CmdWriteMarkerToMemoryAMD(
-@@ -770,6 +808,9 @@ vk_common_CmdDispatchIndirect(
+@@ -770,6 +893,10 @@ vk_common_CmdDispatchIndirect(
     VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
     VK_FROM_HANDLE(vk_buffer, buffer, _buffer);
  
-+   if (!vk_command_buffer_has_buffer(cmd_buffer, buffer))
++   if (!vk_command_buffer_has_range(cmd_buffer, buffer, offset,
++                                    sizeof(VkDispatchIndirectCommand)))
 +      return;
 +
     const struct vk_device_dispatch_table *disp =
@@ -1265,19 +1695,20 @@ index e11d9d36cd5e311c6ce23a99abdf2c901cb3bd2f..26a708eec6fd38334de99b90c1681eaf
  
        if (!pLocationInfo->pColorAttachmentInputIndices) {
 diff --git a/src/vulkan/runtime/vk_limits.h b/src/vulkan/runtime/vk_limits.h
-index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..0c0a4e8cb8ac9c85d2f2350b8a88d4e6686f7fc5 100644
+index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..1a1117ab637efbdbd7b3e6c4e75addc5bde0f6fe 100644
 --- a/src/vulkan/runtime/vk_limits.h
 +++ b/src/vulkan/runtime/vk_limits.h
-@@ -24,6 +24,8 @@
+@@ -24,6 +24,9 @@
  #ifndef VK_LIMITS_H
  #define VK_LIMITS_H
  
++#include <stdbool.h>
 +#include <stdint.h>
 +
  /* Maximun number of shader stages in a single graphics pipeline */
  #define MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES 5
  
-@@ -98,4 +100,19 @@
+@@ -98,4 +101,51 @@
  
  #define MESA_VK_MAX_CUSTOM_BORDER_COLOR ~0
  
@@ -1294,6 +1725,38 @@ index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..0c0a4e8cb8ac9c85d2f2350b8a88d4e6
 +   if (first >= size)
 +      return 0;
 +   return count < size - first ? count : size - first;
++}
++
++/* Whether `bytes` bytes from `offset` lie inside a buffer of `size` bytes.  A
++ * range of no bytes reaches nothing and fits wherever it starts.  The
++ * subtraction cannot wrap, so an offset near UINT64_MAX is not taken for a
++ * small one.
++ */
++static inline bool
++vk_range_fits(uint64_t size, uint64_t offset, uint64_t bytes)
++{
++   return bytes == 0 || (offset <= size && bytes <= size - offset);
++}
++
++/* How much of [offset, offset + range) lies inside a buffer of `size` bytes,
++ * where a range of UINT64_MAX (VK_WHOLE_SIZE) runs to the end of the buffer.
++ */
++static inline uint64_t
++vk_clipped_range(uint64_t size, uint64_t offset, uint64_t range)
++{
++   if (offset >= size)
++      return 0;
++   return range < size - offset ? range : size - offset;
++}
++
++/* The bytes that `count` elements of `element` bytes reach when each starts
++ * `stride` bytes after the one before it: the last one is the only one that
++ * needs no stride after it.  A stride only counts for the second element on.
++ */
++static inline uint64_t
++vk_strided_bytes(uint32_t count, uint32_t stride, uint32_t element)
++{
++   return count == 0 ? 0 : (uint64_t)(count - 1) * stride + element;
 +}
 +
  #endif /* VK_LIMITS_H */
