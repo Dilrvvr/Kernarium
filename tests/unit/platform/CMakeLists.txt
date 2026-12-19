@@ -15,7 +15,7 @@ uml_add_unit_test(NAME platform-guest-file-process-locks
 )
 
 add_executable(uml_video_decoder_tests video_decoder_tests.cpp)
-target_link_libraries(uml_video_decoder_tests PRIVATE UML::VideoDecoder)
+target_link_libraries(uml_video_decoder_tests PRIVATE UML::VideoDecoder UML::TestVideoHardwareLock)
 uml_add_unit_test(NAME platform-video-decoder
     COMMAND uml_video_decoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video
     LABELS video TIMEOUT 120
@@ -24,7 +24,10 @@ uml_add_unit_test(NAME platform-video-decoder
 # Losing the hardware session: the decoder's test variant invalidates the
 # session of the next picture, as iOS does to an app that was in the background.
 add_executable(uml_video_decoder_recovery_tests video_decoder_recovery_tests.cpp)
-target_link_libraries(uml_video_decoder_recovery_tests PRIVATE uml_video_decoder_test_variant)
+target_link_libraries(
+    uml_video_decoder_recovery_tests
+    PRIVATE uml_video_decoder_test_variant UML::TestVideoHardwareLock
+)
 uml_add_unit_test(NAME platform-video-decoder-recovery
     COMMAND uml_video_decoder_recovery_tests ${PROJECT_SOURCE_DIR}/tests/support/video
     LABELS video TIMEOUT 120
@@ -70,7 +73,14 @@ uml_add_unit_test(NAME platform-video-encoder-bitstream
 # The hardware video encoder on this host: discovery, every advertised profile
 # and mode, and the stream checked against the decoder.
 add_executable(uml_video_encoder_tests video_encoder_tests.cpp)
-target_link_libraries(uml_video_encoder_tests PRIVATE UML::VideoEncoder UML::VideoDecoder)
+target_link_libraries(
+    uml_video_encoder_tests
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDecoder
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
+)
 uml_add_unit_test(NAME platform-video-encoder
     COMMAND uml_video_encoder_tests ${PROJECT_SOURCE_DIR}/tests/support/video
     LABELS video TIMEOUT 600
@@ -86,7 +96,11 @@ uml_add_unit_test(NAME platform-video-encoder-packed-rgb-color
 add_executable(uml_video_encoder_recovery_tests video_encoder_recovery_tests.cpp)
 target_link_libraries(
     uml_video_encoder_recovery_tests
-    PRIVATE uml_video_encoder_test_variant UML::VideoDecoder
+    PRIVATE
+        uml_video_encoder_test_variant
+        UML::VideoDecoder
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
 )
 uml_add_unit_test(NAME platform-video-encoder-recovery
     COMMAND uml_video_encoder_recovery_tests ${PROJECT_SOURCE_DIR}/tests/support/video
@@ -95,7 +109,10 @@ uml_add_unit_test(NAME platform-video-encoder-recovery
 
 # The JPEG size bound, with the sample delivered in two Core Media blocks (the test variant splits it on demand).
 add_executable(uml_video_encoder_jpeg_bound_tests video_encoder_jpeg_bound_tests.cpp)
-target_link_libraries(uml_video_encoder_jpeg_bound_tests PRIVATE uml_video_encoder_test_variant)
+target_link_libraries(
+    uml_video_encoder_jpeg_bound_tests
+    PRIVATE uml_video_encoder_test_variant UML::TestDiscoverySettle UML::TestVideoHardwareLock
+)
 uml_add_unit_test(NAME platform-video-encoder-jpeg-bound
     COMMAND uml_video_encoder_jpeg_bound_tests
     LABELS video TIMEOUT 300
@@ -106,29 +123,58 @@ uml_add_unit_test(NAME platform-video-encoder-jpeg-bound
 # answer, leaves the discovery incomplete and out of the cache, and is asked
 # again later, a bounded number of times.
 add_executable(uml_video_encoder_discovery_tests video_encoder_discovery_tests.cpp)
-target_link_libraries(uml_video_encoder_discovery_tests PRIVATE uml_video_encoder_test_variant)
+target_link_libraries(
+    uml_video_encoder_discovery_tests
+    PRIVATE uml_video_encoder_test_variant UML::TestDiscoverySettle
+)
 uml_add_unit_test(NAME platform-video-encoder-discovery
     COMMAND uml_video_encoder_discovery_tests
     LABELS video
 )
 
-# The capability cache, through child processes that find a valid file, no
-# file, or a file they cannot vouch for.
-add_executable(uml_video_encoder_cache_tests video_encoder_cache_tests.cpp)
-target_link_libraries(uml_video_encoder_cache_tests PRIVATE UML::VideoEncoder)
-uml_add_unit_test(NAME platform-video-encoder-cache
-    COMMAND uml_video_encoder_cache_tests
-    LABELS video TIMEOUT 900
+# The lock those tests take: a lock another process holds is
+# respected, a wait for it ends within its bound, and a holder that is gone
+# leaves nothing that blocks. No hardware is used.
+add_executable(uml_video_hardware_lock_tests video_hardware_lock_tests.cpp)
+target_link_libraries(uml_video_hardware_lock_tests PRIVATE UML::TestVideoHardwareLock)
+uml_add_unit_test(NAME platform-video-hardware-lock
+    COMMAND uml_video_hardware_lock_tests
+    LABELS video TIMEOUT 150
 )
 
-# The system limits hardware encoder sessions across every process, so the tests
-# that hold them (one holds all it can get) run one at a time.
-set_tests_properties(
+# The capability cache, through the processes that use it. One child process
+# discovers on the host; every other case runs over a scripted host with the
+# product's own cache file reader and writer.
+add_executable(uml_video_encoder_cache_tests video_encoder_cache_tests.cpp)
+target_link_libraries(
+    uml_video_encoder_cache_tests
+    PRIVATE uml_video_encoder_test_variant UML::TestVideoHardwareLock
+)
+# A build of this test, and so of unit-test-binaries, also builds the session counter that a run of
+# a hardware test is measured with (tests/support/video/README.md).
+add_dependencies(uml_video_encoder_cache_tests uml_test_video_session_counter)
+uml_add_unit_test(NAME platform-video-encoder-cache
+    COMMAND uml_video_encoder_cache_tests
+    LABELS video TIMEOUT 600
+)
+# The same cases with a scripted host in place of the one discovery on the
+# host: no hardware, so no lock.
+uml_add_unit_test(NAME platform-video-encoder-cache-stand-in
+    COMMAND uml_video_encoder_cache_tests --stand-in
+    LABELS video TIMEOUT 120
+)
+
+# The system limits hardware video sessions across every process, so the tests
+# that hold them (one holds all it can get) run one at a time, here and across
+# the CTest runs of every worktree of the user on the host.
+uml_video_hardware_tests(
+    platform-video-decoder
+    platform-video-decoder-recovery
     platform-video-encoder
-    platform-video-encoder-recovery
-    platform-video-encoder-cache
     platform-video-encoder-packed-rgb-color
-    PROPERTIES RESOURCE_LOCK video-encoder-hardware
+    platform-video-encoder-recovery
+    platform-video-encoder-jpeg-bound
+    platform-video-encoder-cache
 )
 # A host that left a probe of the discovery unanswered in every discovery the
 # test asked for cannot validate those codecs; the test says so and is skipped,
