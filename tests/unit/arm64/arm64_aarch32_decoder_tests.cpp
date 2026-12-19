@@ -655,9 +655,9 @@ void test_samples(const std::string& directory) {
                 static_cast<unsigned long long>(operands_digest(result.operands)));
             if (row[12] != digest)
                 fail_word("operands", isa, word, result);
-            /* Whatever the decoder executes, LLVM decodes (BKPT executes under
-			 * any condition; LLVM insists on AL). */
-            if (!violation && !llvm_accepts && form != Form::BKPT_A1)
+            /* Whatever the decoder executes, LLVM decodes (a conditional BKPT
+             * is UNPREDICTABLE and refused). */
+            if (!violation && !llvm_accepts)
                 fail_word("LLVM rejects", isa, word, result);
         }
         if (violation && result.status != Status::undefined)
@@ -752,7 +752,7 @@ void test_t16_space(const std::string& directory) {
             if (result.form != form || row[5] != status_name(result.status) ||
                 row[6] != reason_name(result.reason))
                 fail_word("T16", Isa::t16, word, result);
-            if (result.status == Status::ok && row[3] == "-" && form != Form::BKPT_A1)
+            if (result.status == Status::ok && row[3] == "-")
                 fail_word("T16 LLVM rejects", Isa::t16, word, result);
             require(result.length == 2);
         }
