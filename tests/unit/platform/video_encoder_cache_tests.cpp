@@ -26,6 +26,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -259,6 +260,9 @@ StandIn standIn(unsigned sessions)
     uml::testing::Host host;
     host.sessions = sessions;
     host.waitMilliseconds = 30'000;
+    // A host that is slow to open sessions: the measurement a hit makes afterwards ends after the
+    // answer was first available, so an answer read before the thread ends is the file's count.
+    host.onSessions = [] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); };
     auto hooks = host.hooks();
     const auto product = apple_encoder::productionDiscoveryHooks();
     hooks.load = product.load;
@@ -266,8 +270,12 @@ StandIn standIn(unsigned sessions)
     StandIn result;
     {
         const auto service = apple_encoder::makeDiscoveryService(std::move(hooks));
-        result.output = describe(service->query());
+        // The first query starts the discovery and waits for its answer. A hit is answered with
+        // the file's counts, and the sessions are measured afterwards on the thread that is joined
+        // next, so the answer that is described is read once that thread has ended.
+        (void)service->query();
         host.join();
+        result.output = describe(service->query());
     }
     result.probes = host.asked.size();
     result.discoveries = host.discoveries;
