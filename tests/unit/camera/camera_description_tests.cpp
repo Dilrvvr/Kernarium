@@ -1818,9 +1818,12 @@ void testTheSensitivityRangeIsTheOneTheHalStates()
             require(same(camera.wire), "a described camera's range is the HAL's");
             ++checked;
         }
-    const std::uint32_t values[] = {0, 1, 20, 25, 32, 99, 100, 101, 200, 800, 1920, 3200, 102400, 2'000'000'000u};
-    for (const auto low : values)
-        for (const auto high : values) {
+    // The HAL's maximum is a signed value, so the grid's highest stays within it; its minimum is clamped to 100 and takes the
+    // largest unsigned one.
+    const std::uint32_t lows[] = {0, 1, 20, 25, 32, 99, 100, 101, 200, 800, 1920, 3200, 102400, 2'000'000'000u, 0xffffffffu};
+    const std::uint32_t highs[] = {0, 1, 20, 25, 32, 99, 100, 101, 200, 800, 1920, 3200, 102400, 2'000'000'000u};
+    for (const auto low : lows)
+        for (const auto high : highs) {
             virtio_video_camera_desc wire {};
             wire.iso_min = low;
             wire.iso_max = high;
