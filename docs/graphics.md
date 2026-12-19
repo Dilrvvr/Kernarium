@@ -207,6 +207,15 @@ context lost when it has none, and a mesh draw of a device that did not enable
 did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
 runtime forwards such a command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
+The renderer's input validation (`vkr_validate`) ends the context of a command
+that breaks a Vulkan valid-usage rule which the device's own limits or the
+command's own arrays decide: viewport, scissor, vertex-binding and
+push-constant ranges, vertex input, colour and layer counts of a rendering, clear
+rectangles, render pass, pipeline layout and descriptor set layout creation,
+specialization entries, and image view ranges. It logs the command and the rule
+once and refuses only input a rule makes invalid, so a valid call pays integer
+compares on values its handler already reads; the limits are the physical
+device's, copied when the device is created.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
