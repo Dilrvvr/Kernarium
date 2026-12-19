@@ -228,8 +228,11 @@ range inside a memory object for the indirect draws and dispatches, the
 byte-count counter, the counters and buffers of transform feedback, the
 predicate, the buffer marker and the destination of a copy of query results;
 the vertex and index buffers they bind, and the copies between a buffer and an
-image, hand the GPU the range as given. `vkGetQueryPoolResults` reads the
-queries of the pool and writes the results that fit in the data it is given.
+image, hand the GPU the range as given. A command buffer remembers the last
+eight memory objects it found an address in, so that check is a compare, and
+takes the device's lock and walks its allocations only for an object it has not
+used since the last free of memory. `vkGetQueryPoolResults` reads the queries
+of the pool and writes the results that fit in the data it is given.
 The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
 pipeline layouts, descriptor set layouts, render passes, image views, query
