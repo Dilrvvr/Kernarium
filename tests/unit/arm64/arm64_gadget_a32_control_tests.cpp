@@ -441,6 +441,66 @@ void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
     }
 }
 
+/* Which undefined words follow their condition. The builder skips a failing
+ * conditional word only for an A32 coprocessor-space word that the profile,
+ * a feature or the allocation leaves out. Every other undefined word faults
+ * whatever the condition, and so does every T32 word: the builder's T32
+ * branch for a word in an IT block takes the word's own condition, which the
+ * decoder reports as 14 for an undefined word, so it never applies. The
+ * pseudocode tests the condition first in all of those cases, so a failing
+ * one would be a no-op there. The JIT faults on all of them whatever the
+ * condition (the same words in arm64_jit_a32_control_tests.cpp), and so does
+ * the shared semantics library: the engines differ for a guest that runs an
+ * A32 coprocessor-space word under a failing condition. */
+struct ConditionalWord final {
+    const char* name;
+    bool thumb;
+    std::uint32_t word; /* A32 word, or the T32 halfwords high first */
+    bool follows_condition;
+};
+
+constexpr ConditionalWord conditional_words[] = {
+    {"mrceq p7", false, 0x0e10'0710U, true},
+    {"mrceq p15 c0 c0", false, 0x0e10'0f10U, true},
+    {"vmsreq fpsid", false, 0x0ee0'0a10U, true},
+    {"mrseq r0, spsr", false, 0x014f'0000U, false},
+    {"mrc p15 c0 c0 in it eq", true, 0xee10'0f10U, false},
+    {"vmsr fpsid in it eq", true, 0xeee0'0a10U, false},
+    {"mrs r0, spsr in it eq", true, 0xf3ff'8000U, false},
+};
+
+void an_undefined_word_follows_its_condition_in_some_places_only() {
+    unsigned long generation = 6000;
+    for (const auto& entry : conditional_words) {
+        for (const bool pass : {false, true}) {
+            Guest guest{generation++};
+            if (entry.thumb)
+                guest.t32(0,
+                    {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word >> 16),
+                        static_cast<std::uint16_t>(entry.word), t::svc});
+            else
+                guest.a32(0, {a::cmp_r0_0, entry.word, a::svc});
+            auto cpu = entry.thumb ? t32_state() : a32_state();
+            cpu.registers[0] = pass ? 0 : 1;
+            const auto result = guest.run(cpu);
+            const std::size_t before = entry.thumb ? 2 : 1;
+            if (pass || !entry.follows_condition) {
+                if (result.reason != ExitReason::illegal_instruction ||
+                    result.retired_instructions != before) {
+                    std::fprintf(stderr, "%s (condition %s): expected the illegal exit\n",
+                        entry.name, pass ? "passes" : "fails");
+                    require(false);
+                }
+            } else if (result.reason != ExitReason::system_call ||
+                result.retired_instructions != before + 2U) {
+                std::fprintf(stderr, "%s (condition fails): expected the word skipped (%d, %zu)\n",
+                    entry.name, static_cast<int>(result.reason), result.retired_instructions);
+                require(false);
+            }
+        }
+    }
+}
+
 /* BKPT retires like SVC and the A64 BRK do, and leaves the PC at itself. */
 void a_breakpoint_reports_its_immediate() {
     {
@@ -3729,6 +3789,7 @@ int main() {
     a_supervisor_call_inside_an_it_block_resumes_mid_block();
     an_undefined_instruction_does_not_retire();
     a_conditional_undefined_word_is_skipped_when_its_condition_fails();
+    an_undefined_word_follows_its_condition_in_some_places_only();
     a_breakpoint_reports_its_immediate();
     interworking_branches_switch_state_both_ways();
     a_cached_return_to_the_top_of_memory_leaves_like_a_cold_one();
