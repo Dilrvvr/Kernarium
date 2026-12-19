@@ -7,6 +7,7 @@
 #include "present_pacer.hpp"
 #include "scanout_framebuffer.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -163,6 +164,13 @@ public:
      * (DisplayStatistics::offeredFrames), counted before the frame is
      * published. A direct scanout counts itself in present(). */
     void recordGuestUpdate() noexcept;
+    /* How long shutdown() waits for the frame that is on the GPU. */
+    static constexpr std::chrono::milliseconds shutdownFrameWait {2000};
+    /* Waits, for at most `timeout`, until nothing of this presentation is on
+     * the host GPU (the frame of the view, a frame of the mirror, a capture's
+     * picture or readback); whether nothing is. It stops nothing: the exit
+     * that unwinds no destructor settles the presentation with it. */
+    [[nodiscard]] bool settle(std::chrono::milliseconds timeout) noexcept;
     void shutdown() noexcept;
 
 private:

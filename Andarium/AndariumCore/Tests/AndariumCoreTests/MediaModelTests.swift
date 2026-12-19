@@ -272,6 +272,11 @@ struct Sim {
                     let ends = effects[(index + 1)...].contains { $0 == .endAssertion(kind) }
                     if !ends { fail("I12: the \(kind) assertion outlives the quiesce") }
                 }
+            case .settleHost(let wait):
+                // The host is settled for the end of a guest that was
+                // suspended already, and the edge waits for it.
+                if !world.guestSuspended { fail("I18: the host settled for the end of a guest that is not suspended") }
+                if !wait { fail("I18: the host's settle for the end does not wait") }
             case .setTrim(let value): world.trim = value
             case .setThrottle(let value):
                 if world.throttle == value { fail("redundant setThrottle(\(value))") }

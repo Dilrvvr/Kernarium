@@ -45,9 +45,10 @@ lock for one CTest run and the wait to the test's timeout;
 A test that reaches the encoder's capability discovery also declares
 `DiscoverySettledAtExit` (`discovery_settle.hpp`, `UML::TestDiscoverySettle`)
 after it takes the lock. After a cache hit the discovery thread of a process
-measures the concurrent sessions and nothing joins it; the guard waits, within a
-bound, for the thread to end before the process does, so the test ends by
-returning from `main()` (an `exit()` there skips the guard). It needs the
+measures the concurrent sessions and nothing joins it; the guard stops the
+discovery, as the product does at the end of a run, and waits within a bound for
+the thread to end before the process does, so the test ends by returning from
+`main()` (an `exit()` there skips the guard). It needs the
 encoder's unit-test variant, which the test links itself: a device or camera
 library brings the product's encoder in as a dependency, which CMake places
 after the test's own libraries, so the variant's symbols are found first.

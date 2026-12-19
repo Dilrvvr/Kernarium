@@ -4,6 +4,7 @@
 #include "vhost_user_device.hpp"
 #include "video_decoder.hpp"
 
+#include <chrono>
 #include <memory>
 
 namespace uml::video {
@@ -36,6 +37,12 @@ public:
      * ring is enabled again. */
     bool keepsDeferredRequestsWhileDisabled() const noexcept override { return true; }
     bool keepsRequestsOnDisabledRing() const noexcept override { return true; }
+    /* The only hold these services take is the exit's (StreamsExitDrain): the
+     * device ends every stream, so that none stays open on the host's video
+     * hardware once the process is gone. The guest finds them ended, which it
+     * never reads: it ends with the process. */
+    bool wantsHoldNotice() const noexcept override { return true; }
+    bool holdBegun(std::chrono::steady_clock::time_point deadline) noexcept override;
 
 private:
     class Implementation;

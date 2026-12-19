@@ -76,6 +76,12 @@ add_library(uml_gpu_reclaim_wait STATIC reclaim_wait.cpp)
 add_library(UML::GpuReclaimWait ALIAS uml_gpu_reclaim_wait)
 uml_configure_gpu_component(uml_gpu_reclaim_wait)
 
+# The one frame a presentation has on the host GPU, and the wait for it at the
+# presentation's end; see frame_flight.hpp.
+add_library(uml_gpu_frame_flight STATIC frame_flight.cpp)
+add_library(UML::GpuFrameFlight ALIAS uml_gpu_frame_flight)
+uml_configure_gpu_component(uml_gpu_frame_flight)
+
 # Finds the guest contexts that have gone quiet, for the renderer to trim.
 add_library(uml_gpu_context_idle_tracker STATIC context_idle_tracker.cpp)
 add_library(UML::GpuContextIdleTracker ALIAS uml_gpu_context_idle_tracker)
@@ -167,7 +173,12 @@ target_compile_definitions(
 target_include_directories(uml_gpu_display PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/input/vnc)
 target_link_libraries(
     uml_gpu_display
-    PUBLIC UML::Descriptor UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait
+    PUBLIC
+        UML::Descriptor
+        UML::VncInput
+        UML::GpuContextMemoryLedger
+        UML::GpuFrameFlight
+        UML::GpuReclaimWait
 )
 target_link_libraries(uml_gpu_display PRIVATE UML::GuestTimerMask)
 if(UML_TARGET_MACOS)
@@ -222,7 +233,7 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
     )
     target_link_libraries(
         uml_gpu_display_test_variant
-        PUBLIC UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait
+        PUBLIC UML::VncInput UML::GpuContextMemoryLedger UML::GpuFrameFlight UML::GpuReclaimWait
     )
     target_link_libraries(
         uml_gpu_display_test_variant

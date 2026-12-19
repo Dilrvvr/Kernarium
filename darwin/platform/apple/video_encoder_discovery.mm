@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "guest_timer_mask.hpp"
 #include "video_encoder.hpp"
 #include "video_encoder_bitstream.hpp"
 #include "video_encoder_internal.hpp"
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -68,6 +70,12 @@ constexpr unsigned kReportedLimit = 16;                                // unansw
 // ---- Probing.
 
 using Clock = std::chrono::steady_clock;
+
+// Set when the process is ending (settleVideoEncodeDiscovery). The product's
+// probes stop opening sessions at their next step once it is, and no discovery
+// of the process starts. A service made for a test has its own
+// DiscoveryHooks::cancelled.
+std::atomic<bool> processEnding {};
 
 VideoEncodeSettings baseSettings(VideoCodec codec, VideoEncodeProfile profile, RawVideoLayout layout,
                                  std::uint32_t width = kProbeWidth, std::uint32_t height = kProbeHeight)
@@ -132,7 +140,7 @@ Stream runProbe(const Probe& probe)
     const auto deadline = start + std::chrono::milliseconds(probe.timeoutMilliseconds);
     unsigned submitted = 0, pictures = 0, errors = 0;
     bool drained = false, draining = false;
-    while (!drained && Clock::now() < deadline) {
+    while (!drained && !processEnding.load(std::memory_order_acquire) && Clock::now() < deadline) {
         while (submitted < probe.frames) {
             auto frame = encoder->acquireFrame();
             if (!frame) break;
@@ -354,16 +362,24 @@ public:
     [[nodiscard]] bool deferred() const noexcept { return deferred_; }
     [[nodiscard]] bool hasControl() const noexcept { return control_.has_value(); }
 
+    // Whether the process is ending. Every call below that opens a session asks
+    // first, and a call that is cut short is not counted as unanswered: the
+    // discovery is dropped whole (ServiceImpl::State::work).
+    [[nodiscard]] bool cancelled() const { return hooks_.cancelled && hooks_.cancelled(); }
+
     Stream run(const Probe& probe)
     {
-        if (givenUp()) return {};
+        if (givenUp() || cancelled()) return {};
         auto stream = hooks_.run(probe);
         if (answered(stream)) return settle(probe, std::move(stream));
         for (unsigned retry = 0; retry < kProbeRetries; ++retry) {
+            if (cancelled()) return stream;
             hooks_.pause(kRetryPauseMilliseconds[retry]);
+            if (cancelled()) return stream;
             stream = hooks_.run(probe);
             if (answered(stream)) return settle(probe, std::move(stream));
         }
+        if (cancelled()) return stream;
         if (control_ && proves(*control_, hooks_.run(*control_))) {
             consecutive_ = 0;
             return stream;
@@ -377,12 +393,14 @@ public:
     // call is no answer, which is not the same as an empty list.
     std::optional<bool> listed(VideoCodec codec)
     {
+        if (cancelled()) return std::nullopt;
         auto answer = hooks_.hardwareListed(codec);
-        for (unsigned retry = 0; !answer && retry < kProbeRetries; ++retry) {
+        for (unsigned retry = 0; !answer && retry < kProbeRetries && !cancelled(); ++retry) {
             hooks_.pause(kRetryPauseMilliseconds[retry]);
+            if (cancelled()) break;
             answer = hooks_.hardwareListed(codec);
         }
-        if (!answer) report("the list of encoders", "failed", {});
+        if (!answer && !cancelled()) report("the list of encoders", "failed", {});
         return answer;
     }
 
@@ -390,14 +408,15 @@ public:
     // the count is what this host gave now. Only none at all is no answer.
     unsigned sessions(const VideoEncodeSettings& settings)
     {
-        if (givenUp()) return 0;
+        if (givenUp() || cancelled()) return 0;
         auto held = hooks_.countSessions(settings);
-        for (unsigned retry = 0; !held && retry < kProbeRetries; ++retry) {
+        for (unsigned retry = 0; !held && retry < kProbeRetries && !cancelled(); ++retry) {
             hooks_.pause(kRetryPauseMilliseconds[retry]);
+            if (cancelled()) break;
             held = hooks_.countSessions(settings);
         }
         if (held) consecutive_ = 0;
-        else report("concurrent sessions", "exhausted", {});
+        else if (!cancelled()) report("concurrent sessions", "exhausted", {});
         return held;
     }
 
@@ -572,7 +591,7 @@ unsigned secondsToTimeout(const Size& size)
 unsigned hardwareSessionCount(const VideoEncodeSettings& settings)
 {
     std::vector<std::unique_ptr<ProbeEncoder>> held;
-    while (held.size() < kSessionProbeLimit) {
+    while (held.size() < kSessionProbeLimit && !processEnding.load(std::memory_order_acquire)) {
         auto encoder = makeProbeEncoder();
         if (encoder->configureUnchecked(settings) != VideoEncodeStatus::ok) break;
         held.push_back(std::move(encoder));
@@ -616,6 +635,7 @@ std::optional<CodecDiscovery> discoverCodec(Prober& prober, const DiscoveryHooks
     capability.sizeAlignment = 2;
 
     // Profiles and the layouts each accepts.
+    if (prober.cancelled()) return std::nullopt;
     const auto profileNames = jpeg ? std::set<std::string> {} : hooks.listedProfiles(codec);
     for (const auto& candidate : candidates(codec)) {
         if (!profileNames.empty() && !profileNames.count(autoLevelName(candidate.profile))) continue;
@@ -1015,6 +1035,7 @@ DiscoveryHooks productionHooks()
     hooks.load = loadCache;
     hooks.store = storeCache;
     hooks.waitMilliseconds = unsigned(std::chrono::milliseconds(kDiscoveryWait).count());
+    hooks.cancelled = [] { return processEnding.load(std::memory_order_acquire); };
     return hooks;
 }
 
@@ -1026,7 +1047,7 @@ DiscoveryHooks productionHooks()
 // is left out and is unanswered.
 void measureSessions(Prober& prober, Discovery& discovery)
 {
-    for (auto codec = discovery.codecs.begin(); codec != discovery.codecs.end();) {
+    for (auto codec = discovery.codecs.begin(); codec != discovery.codecs.end() && !prober.cancelled();) {
         auto& capability = codec->capability;
         const auto* reference = referenceProfile(capability);
         if (!reference || reference->inputs.empty()) {
@@ -1054,6 +1075,7 @@ Discovery discoverHost(const DiscoveryHooks& hooks)
         Prober prober(hooks);
         Discovery discovery;
         for (const auto codec : {VideoCodec::h264, VideoCodec::hevc, VideoCodec::jpeg}) {
+            if (prober.cancelled()) break;
             prober.beginCodec();
             const auto before = prober.unanswered();
             auto found = discoverCodec(prober, hooks, codec);
@@ -1140,7 +1162,7 @@ public:
     {
         {
             std::lock_guard lock(state_->mutex);
-            if (state_->started) return;
+            if (state_->started || state_->hooks.cancelled()) return;
             state_->started = true;
             state_->reserveLocked();
         }
@@ -1170,7 +1192,7 @@ public:
         // A later query computes again once an incomplete answer, or none, has been
         // served, while no discovery runs, a few times and not in the same busy moment.
         if ((!state.result || !state.result->complete) && state.served && !state.running && state.runs < kMaximumRuns &&
-            state.hooks.now() - state.lastRun >= kRerunIntervalMilliseconds) {
+            !state.hooks.cancelled() && state.hooks.now() - state.lastRun >= kRerunIntervalMilliseconds) {
             state.reserveLocked();
             lock.unlock();
             state.launch();
@@ -1185,6 +1207,16 @@ public:
         return capabilities;
     }
 
+    bool stop(std::chrono::milliseconds bound) override
+    {
+        std::unique_lock lock(state_->mutex);
+        state_->stopping = true;
+        return state_->condition.wait_for(lock, bound, [&] { return !state_->running; });
+    }
+
+    // The thread a discovery runs on now (pthread_self() as a number), or 0.
+    std::uintptr_t runningThread() const noexcept { return state_->thread.load(std::memory_order_acquire); }
+
 #if UML_VIDEO_ENCODER_TESTING
     // Whether no discovery runs, waiting for the one that does for at most `bound`: the
     // sessions a cache hit measures afterwards are opened by it.
@@ -1197,7 +1229,13 @@ public:
 
 private:
     struct State : std::enable_shared_from_this<State> {
-        explicit State(DiscoveryHooks given) : hooks(std::move(given)) {}
+        explicit State(DiscoveryHooks given) : hooks(std::move(given))
+        {
+            // What a probe asks: this service was stopped, or the caller says the process ends.
+            hooks.cancelled = [this, outside = std::move(hooks.cancelled)] {
+                return stopping.load(std::memory_order_acquire) || (outside && outside());
+            };
+        }
 
         static std::shared_ptr<const Discovery> unknown()
         {
@@ -1218,6 +1256,9 @@ private:
         // is, and a later query may try again: the run still counts.
         void launch()
         {
+            // The thread must not take the signals that end the process: its handler waits
+            // for this discovery to end, which the thread would not do from there.
+            const ScopedServiceThreadMask threadMask("the encoder discovery thread");
             try {
                 auto task = [state = shared_from_this()] { state->work(); };
                 if (hooks.spawn) hooks.spawn(std::move(task));
@@ -1244,7 +1285,10 @@ private:
                 auto& capability = entry.capability;
                 const auto* reference = referenceProfile(capability);
                 if (capability.concurrentSessions >= kSessionProbeLimit || !reference || reference->inputs.empty()) continue;
+                if (hooks.cancelled()) return;
                 const auto held = hooks.countSessions(baseSettings(capability.codec, reference->profile, referenceInput(*reference)));
+                // A count that was cut short by the end of the process is not a measurement.
+                if (hooks.cancelled()) return;
                 if (held <= capability.concurrentSessions) continue;
                 capability.concurrentSessions = held;
                 raised = true;
@@ -1262,6 +1306,12 @@ private:
         void work()
         {
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+            // Who runs the discovery, for an exit that began on this very thread.
+            thread.store(reinterpret_cast<std::uintptr_t>(pthread_self()), std::memory_order_release);
+            struct Forget {
+                std::atomic<std::uintptr_t>& thread;
+                ~Forget() { thread.store(0, std::memory_order_release); }
+            } forget {thread};
             @autoreleasepool {
                 if (auto cached = hooks.load()) {
                     // A cache hit is published at once with the counts its file carries,
@@ -1280,6 +1330,14 @@ private:
                     return;
                 }
                 auto discovery = discoverHost(hooks);
+                if (hooks.cancelled()) {
+                    // The process is ending. What the probes found before they stopped is
+                    // not a discovery: it is neither stored nor served.
+                    std::lock_guard lock(mutex);
+                    running = false;
+                    condition.notify_all();
+                    return;
+                }
                 if (discovery.complete) hooks.store(discovery);
                 else std::fprintf(stderr, "Video encoder discovery is incomplete: %u probe(s) had no answer\n", discovery.unanswered);
                 std::lock_guard lock(mutex);
@@ -1304,6 +1362,8 @@ private:
         DiscoveryHooks hooks;
         std::mutex mutex;
         std::condition_variable condition;
+        std::atomic<bool> stopping {};   // stop() was called
+        std::atomic<std::uintptr_t> thread {};   // pthread_self() of the thread that runs one, else 0
         bool started {};
         bool running {};   // a discovery is in flight, the first or a later one
         bool served {};    // the last query was answered with an incomplete discovery
@@ -1315,10 +1375,17 @@ private:
     std::shared_ptr<State> state_;
 };
 
+// The process's service, once it exists: ending the process must not make it.
+std::atomic<ServiceImpl*> createdService {};
+
 // Never destroyed: the discovery thread may still be running at exit.
 DiscoveryService& service()
 {
-    static DiscoveryService* instance = new ServiceImpl(productionHooks());
+    static ServiceImpl* const instance = [] {
+        auto* made = new ServiceImpl(productionHooks());
+        createdService.store(made, std::memory_order_release);
+        return made;
+    }();
     return *instance;
 }
 
@@ -1335,9 +1402,25 @@ std::unique_ptr<DiscoveryService> makeDiscoveryService(DiscoveryHooks hooks)
     return std::make_unique<ServiceImpl>(std::move(hooks));
 }
 
+bool processDiscoveryCreated() noexcept
+{
+    return createdService.load(std::memory_order_acquire) != nullptr;
+}
+
+bool productionDiscoveryCancelled()
+{
+    return productionHooks().cancelled();
+}
+
 DiscoveryHooks productionDiscoveryHooks()
 {
     return productionHooks();
+}
+
+void adoptAsProcessDiscovery(DiscoveryService& service)
+{
+    // A service that this file did not make throws std::bad_cast.
+    createdService.store(&dynamic_cast<ServiceImpl&>(service), std::memory_order_release);
 }
 
 bool settleDiscovery(DiscoveryService& service, std::chrono::milliseconds bound)
@@ -1369,6 +1452,21 @@ void invalidateDiscoveryCache() noexcept
 void prepareVideoEncodeCapabilities()
 {
     apple_encoder::service().start();
+}
+
+std::uintptr_t videoEncodeDiscoveryThread() noexcept
+{
+    auto* const made = apple_encoder::createdService.load(std::memory_order_acquire);
+    return made ? made->runningThread() : 0;
+}
+
+bool settleVideoEncodeDiscovery(std::chrono::milliseconds bound) noexcept
+{
+    // The flag first: a discovery that starts after it never starts, and the one
+    // that runs stops at its next step.
+    apple_encoder::processEnding.store(true, std::memory_order_release);
+    auto* const made = apple_encoder::createdService.load(std::memory_order_acquire);
+    return !made || made->stop(bound);
 }
 
 std::vector<VideoEncodeCapability> videoEncodeCapabilities()

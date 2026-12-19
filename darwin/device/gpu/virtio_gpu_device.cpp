@@ -1532,6 +1532,10 @@ void VirtioGpuDevice::reset() noexcept
     clearedMemoryGeneration_ = 0;
     memoryEventsRaised_ = 0;
     releaseBlobScanout();
+    /* The waits of the teardown below (a Venus device's own wait for its
+     * queues among them) share one deadline. */
+    const auto teardownArmedAt = std::chrono::steady_clock::now();
+    UML_GPU_RENDERER.setVenusTeardownDeadline(teardownLimit_);
     /* A context's driver thread may still be reading what a resource keeps
      * on the host, which the unrefs below release and the destruction of the
      * contexts only follows. Let that work finish first, as long as a stuck
@@ -1552,6 +1556,29 @@ void VirtioGpuDevice::reset() noexcept
         UML_GPU_RENDERER.unrefResource(resourceId);
     for (const auto contextId : contexts_)
         UML_GPU_RENDERER.destroyContext(contextId);
+    /* Destroying a context only asks the render server to end its worker, and
+     * the worker's own teardown (a Venus device waits for its queues in it)
+     * runs after that, so the deadline stays armed until the server says the
+     * workers have ended. The wait is as long as the deadline has left, and a
+     * moment more for a device that gave up at it to finish. */
+    if (!venusContexts_.empty()) {
+        const auto left = std::max(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                teardownLimit_ -
+                (std::chrono::steady_clock::now() - teardownArmedAt)),
+            std::chrono::milliseconds::zero());
+        if (UML_GPU_RENDERER.waitContextTeardown(left + teardownGrace_) != 0) {
+            std::fprintf(
+                stderr,
+                "GPU reset: a Venus context's teardown had not ended %lld ms "
+                "after the reset began; going on without it\n",
+                static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - teardownArmedAt)
+                        .count()));
+        }
+    }
+    UML_GPU_RENDERER.setVenusTeardownDeadline(std::chrono::milliseconds::zero());
     UML_GPU_RENDERER.resetFenceState();
     UML_GPU_LEDGER.clear();
     contexts_.clear();
@@ -2488,7 +2515,19 @@ void VirtioGpuDevice::noteFencesAnswered() noexcept
 bool VirtioGpuDevice::quiesceRenderer(
     std::chrono::milliseconds timeout) noexcept
 {
-    return UML_GPU_RENDERER.quiesce(timeout) == 0;
+    const auto began = std::chrono::steady_clock::now();
+    const bool glSettled = UML_GPU_RENDERER.quiesce(timeout) == 0;
+    if (venusContexts_.empty())
+        return glSettled;
+    /* A Venus context's queues are the host GPU's too, and what the guest
+     * submitted to them is finished or not whatever the GL contexts did: the
+     * time that is left is theirs, and nothing is submitted meanwhile. */
+    const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - began);
+    const bool venusSettled =
+        UML_GPU_RENDERER.quiesceVenus(std::max(
+            timeout - spent, std::chrono::milliseconds::zero())) == 0;
+    return glSettled && venusSettled;
 }
 
 int VirtioGpuDevice::contextFenceStatus(

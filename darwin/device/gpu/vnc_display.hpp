@@ -85,6 +85,8 @@ public:
         const FrameDescription& next) const noexcept override;
     [[nodiscard]] DisplayStatistics statistics() const noexcept override;
     void recordCpuFallbackFrame() noexcept override;
+    [[nodiscard]] bool settleFrames(
+        std::chrono::milliseconds timeout) noexcept override;
 #if UML_GPU_VNC_STARTUP_TESTING
     [[nodiscard]] std::array<std::uint8_t, 4> pixelForTesting(
         std::uint32_t x, std::uint32_t y) noexcept;

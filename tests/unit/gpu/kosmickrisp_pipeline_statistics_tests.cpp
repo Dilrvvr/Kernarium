@@ -226,7 +226,9 @@ int main(int argc, char **argv)
             std::fflush(stdout);
         }
         for (bool indexed : {false, true}) {
-            for (unsigned limit = 0; limit < 4; ++limit) {
+            // Limits 4 and 5 read a count of one or none under a maximum of 1024,
+            // which the one command of the buffer does not hold.
+            for (unsigned limit = 0; limit < 6; ++limit) {
                 DrawConfig config;
                 config.vertex_shader = line_multiview_vert_spirv;
                 config.fragment_shader = line_multiview_frag_spirv;
@@ -237,8 +239,9 @@ int main(int argc, char **argv)
                 config.view_mask = 0xa;
                 config.layers = 4;
                 config.indirect = true;
-                config.indirect_count = limit == 0 ? 0 : limit == 1 ? 1 : UINT32_MAX;
-                config.max_indirect_count = limit == 3 ? 0 : 1;
+                config.indirect_count =
+                    limit == 0 || limit == 5 ? 0 : limit == 1 || limit == 4 ? 1 : UINT32_MAX;
+                config.max_indirect_count = limit == 3 ? 0 : limit >= 4 ? 1024 : 1;
                 config.line_mode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR;
                 config.provoking_vertex = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
                 if (indexed) {
