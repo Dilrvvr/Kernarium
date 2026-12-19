@@ -121,7 +121,10 @@ class Reference:
             ):
                 mapped = {
                     "nop": ("nop", "none"),
-                    "unpredictable": ("undefined", unpredictable_reason(form.name, features)),
+                    "unpredictable": (
+                        "undefined",
+                        unpredictable_reason(form.name, features, fields, word),
+                    ),
                     "feature": ("undefined", "feature"),
                     "undefined": ("undefined", "unallocated"),
                     "see": ("undefined", "unallocated"),
@@ -190,14 +193,19 @@ class Reference:
             result.cond = it_state >> 4
 
 
-def unpredictable_reason(form: str, features: set[str]) -> str:
+def unpredictable_reason(form: str, features: set[str], fields: dict, word: int) -> str:
     """The reason an operand program's UNPREDICTABLE outcome gives. VMULL
     (integer) T1 calls a missing FEAT_PMULL UNPREDICTABLE where its A1 twin
-    calls it UNDEFINED, and tests the IT block first; either outcome means the
-    word is the polynomial multiply, so without the feature that is the reason
-    in and out of an IT block (decode.cpp, unpredictable_reason)."""
+    calls it UNDEFINED, and tests the IT block first. For the polynomial
+    multiply of 64-bit elements (op 1, size 2), both outcomes belong to a
+    profile without the feature, so it is refused for the feature in and out of
+    an IT block alike; any other UNPREDICTABLE outcome of the form keeps its
+    reason (decode.cpp, unpredictable_reason)."""
     if form == "VMULL_i_T1" and "pmull" not in features:
-        return "feature"
+        op = word >> fields["op"][0] & 1
+        size = word >> fields["size"][0] & 3
+        if op == 1 and size == 2:
+            return "feature"
     return "unpredictable"
 
 

@@ -265,29 +265,28 @@ def check_inventory_statuses() -> None:
 
 def check_unpredictable_reason() -> None:
     """The expected-result model gives VMULL (integer) T1's UNPREDICTABLE
-    outcomes (the IT block, then the missing FEAT_PMULL) the feature as their
-    reason when the profile lacks it, as decode.cpp does, and no other form's."""
+    outcomes for the polynomial multiply of 64-bit elements (the IT block, then
+    the missing FEAT_PMULL) the feature as their reason when the profile lacks
+    it, as decode.cpp does, and no other word's or form's."""
     import a32_expected as expected
     from a32_profile_policy import FEATURE_ORDER
 
     full = set(FEATURE_ORDER)
-    require(
-        expected.unpredictable_reason("VMULL_i_T1", full - {"pmull"}) == "feature",
-        "VMULL_i_T1 without FEAT_PMULL is not refused for the feature",
+    fields = {"op": (9, 1), "size": (20, 2)}  # VMULL_i_T1
+    p64 = 0xEFAA0E00  # vmull.p64 q0, d10, d0
+    integer = 0xEFAA0C00  # the same with op 0
+    cases = (
+        ("VMULL_i_T1", full - {"pmull"}, p64, "feature"),
+        ("VMULL_i_T1", set(), p64, "feature"),
+        ("VMULL_i_T1", full, p64, "unpredictable"),
+        ("VMULL_i_T1", full - {"pmull"}, integer, "unpredictable"),
+        ("VMULL_i_A1", set(), p64, "unpredictable"),
+        ("VMULL_s_T1", set(), p64, "unpredictable"),
+        ("CMP_r_T2", set(), p64, "unpredictable"),
     )
-    require(
-        expected.unpredictable_reason("VMULL_i_T1", set()) == "feature",
-        "VMULL_i_T1 without any feature is not refused for the feature",
-    )
-    require(
-        expected.unpredictable_reason("VMULL_i_T1", full) == "unpredictable",
-        "VMULL_i_T1 with FEAT_PMULL in an IT block is not UNPREDICTABLE",
-    )
-    for form in ("VMULL_i_A1", "VMULL_s_T1", "CMP_r_T2"):
-        require(
-            expected.unpredictable_reason(form, set()) == "unpredictable",
-            f"{form} lost its UNPREDICTABLE reason",
-        )
+    for form, features, word, want in cases:
+        got = expected.unpredictable_reason(form, features, fields, word)
+        require(got == want, f"{form} {word:08x} without {sorted(full - features)}: {got}")
 
 
 def check_unpredictable_pins(tables: Tables) -> None:
