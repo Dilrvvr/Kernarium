@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [Unit]
 Description=Switch the system to the time zone and language chosen on the data disk
+# Several choices follow one another in a few seconds; the default limit of five starts in ten seconds
+# would stop the service, and with it the last choice.
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --watch
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/kernarium_system.py --changed
+# A choice that could not be read or applied is tried again.
+Restart=on-failure
+RestartSec=5

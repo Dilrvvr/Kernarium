@@ -324,10 +324,10 @@ Flathub's address and key, and each font file has the glyphs of its script
   writes it to Plasma's own locale file, which Plasma prefers to the
   environment. The language is Steam's choice: one set in Plasma's settings
   does not stay.
-  `kernarium-system.service` sleeps until the kernel reports a change in that
-  directory (it polls every second only where there is no inotify) and
-  switches the running system when either file changed, and the storage stage
-  does so on every boot,
+  A choice that changed leaves a marker in that directory, and
+  `kernarium-system.path` starts `kernarium-system.service` for as long as the
+  marker exists (nothing runs between two choices). The service switches the
+  running system, and the storage stage does so on every boot,
   through `/run/kernarium/localtime` and `/run/kernarium/locale.conf`, to which
   `/etc/localtime` and `/etc/locale.conf` link. `kernarium_system.py` reads
   both files back as untrusted: a zone must be a plain zone name inside the
@@ -336,6 +336,14 @@ Flathub's address and key, and each font file has the glyphs of its script
   (every script but Chinese, Japanese and Korean, and emoji), Adobe's Source Han
   Sans for those three, and DejaVu and Adwaita; `verify-image.py` requires one
   for each script. `timedatectl` does not show or set the zone.
+- **Idle processes.** Only what a session uses runs, and a service that is
+  used now and then starts when it is used. The Gamescope session's bus
+  (`/etc/dbus-1/gaming-session.conf`) is the distribution's without the
+  accessibility bus, which nothing in that session uses; WirePlumber manages
+  the sound hardware only (the image has no Bluetooth and no camera); the
+  desktop starts neither the polkit agent (the rule grants every request) nor
+  the global menu proxy (the panel has none); and `kernarium-system.service`
+  runs only when a choice changed.
 - **Crashes.** A program that crashes leaves no dump, as on the Debian image:
   `/etc/sysctl.d/50-coredump.conf` has the name of the file systemd-coredump
   ships, so it replaces it, and sets the kernel's own `core` pattern instead of
