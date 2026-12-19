@@ -59,16 +59,25 @@ enum Cmd : std::uint32_t {
     destroyPipelineCache = 62, getPipelineCacheData = 63, mergePipelineCaches = 64,
     createGraphicsPipelines = 65,
     createComputePipelines = 66, createPipelineLayout = 68,
+    createDescriptorSetLayout = 72, createDescriptorPool = 74, allocateDescriptorSets = 77,
     freeDescriptorSets = 78, updateDescriptorSets = 79, createFramebuffer = 80,
     createRenderPass = 82,
     createCommandPool = 85, resetCommandPool = 87, allocateCommandBuffers = 88,
     freeCommandBuffers = 89, beginCommandBuffer = 90, endCommandBuffer = 91,
+    cmdSetViewport = 94, cmdSetScissor = 95, cmdBindVertexBuffers = 105,
+    cmdClearAttachments = 121, cmdPushConstants = 132,
     cmdCopyBuffer = 112,
     cmdCopyBufferToImage = 115, cmdBeginRenderPass = 133,
     cmdEndRenderPass = 135, bindBufferMemory2 = 138, bindImageMemory2 = 139,
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
     enumerateInstanceVersion = 137, getPhysicalDeviceFeatures2 = 147, getDeviceQueue2 = 155,
-    cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
+    getDescriptorSetLayoutSupport = 164, createRenderPass2 = 167,
+    cmdBeginRenderPass2 = 168, queueSubmit2 = 206,
+    cmdBeginRendering = 213, cmdEndRendering = 214, cmdSetViewportWithCount = 218,
+    cmdSetScissorWithCount = 219, cmdBindVertexBuffers2 = 220,
+    cmdSetColorWriteEnableEXT = 254, cmdSetVertexInputEXT = 255, cmdSetDepthClampEnableEXT = 257,
+    cmdSetRenderingAttachmentLocations = 287, cmdSetRenderingInputAttachmentIndices = 288,
+    cmdPushConstants2 = 290, cmdBindVertexBuffers3KHR = 351,
     getRenderingAreaGranularity = 280,
     getPhysicalDeviceCalibrateableTimeDomainsKHR = 235, getCalibratedTimestampsKHR = 236,
     getPhysicalDeviceFragmentShadingRatesKHR = 277, getPhysicalDeviceMultisamplePropertiesEXT = 284,
@@ -149,6 +158,9 @@ struct DeviceExtras {
     // A VkPhysicalDeviceVulkan14Features with maintenance5 on and every other
     // feature off.
     bool vulkan14Maintenance5 = false;
+    // A VkPhysicalDeviceFeatures2 with multiViewport on and every other
+    // feature off.
+    bool multiViewport = false;
 };
 
 // What the fields of one chained structure of a device's create info encode.
@@ -160,6 +172,11 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type)
         // robustImageAccess to maintenance4, in the order the structure has them.
         for (const VkBool32 feature : {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0})
             s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+        // The 55 features of VkPhysicalDeviceFeatures, in the order it has
+        // them; multiViewport is the nineteenth.
+        for (std::uint32_t feature = 0; feature < 55; ++feature)
+            s.u32(feature == 18 ? VK_TRUE : VK_FALSE);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
         // accelerationStructure on, and capture and replay, indirect build, host
         // commands and update after bind off.
@@ -193,6 +210,8 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
     if (extras.vulkan14Maintenance5)
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
+    if (extras.multiViewport)
+        chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
     if (extras.groupOfTheNullPhysicalDevice)
         chain.push_back(VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO);
     for (const std::uint32_t type : chain) {
