@@ -85,6 +85,26 @@ phase (Xcode gives both the action install), and both produce what is handed
 out, so both are checked. AltStore has no update notice and no JIT of its own,
 so it carries no UpdateSourceHost (no notice is no key) and no stikdebug scheme;
 the rules above hold for it unchanged.
+
+AltStore has no background mode of the application either, and the build phase
+says which configuration it checks (--configuration "$CONFIGURATION"): an
+archive of it must
+
+  - declare no UIBackgroundModes at all in Info.plist: the key itself, with
+    any value, is refused;
+  - load neither AVKit (the Picture in Picture window) nor MediaPlayer (the
+    Now Playing card and the remote commands) in the executable of the
+    application, its debug dylib or an embedded framework, by a load command;
+  - carry in the code of its executable (and its debug dylib) the name of none
+    of the types that make the choice of what Android does behind the screen,
+    its window and its card (BACKGROUND_CODE_NAMES: the Swift type names the
+    binary holds as strings, whatever the build strips of its symbols); and
+  - carry none of the string tables and the release-note file of those
+    surfaces (Background.strings, WhatsNewBackground.strings and
+    WhatsNewBackground.json), which the build leaves out of the bundle.
+
+Release carries them, and its Info.plist declares the audio mode: nothing of
+this applies to it or to Debug.
 """
 
 from __future__ import annotations
@@ -128,6 +148,28 @@ LOCAL_AUTHENTICATION_INSTALL_NAMES = (
     "/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication",
     "/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication",
 )
+# What an AltStore archive carries of the background modes: none (see the docstring). The key of the
+# modes, the system frameworks only the window (AVKit) and the card and its remote commands (MediaPlayer)
+# load, the Swift types of those surfaces as the code of the executable spells them, and the compiled string
+# tables and the release-note file of their words.
+BACKGROUND_MODES_KEY = "UIBackgroundModes"
+BACKGROUND_FRAMEWORKS = ("AVKit.framework", "MediaPlayer.framework")
+BACKGROUND_CODE_NAMES = (
+    b"BackgroundModeRow",
+    b"BackgroundSection",
+    b"GuestPictureInPicture",
+    b"MediaBridgeChannel",
+    b"MediaChannel",
+    b"NowPlayingCenter",
+    b"PictureInPictureFeed",
+    b"PictureInPictureWindow",
+    b"RemoteCommandSurface",
+    b"SystemNowPlayingInfo",
+)
+BACKGROUND_TABLES = re.compile(
+    r"(?:Background\.strings(?:dict)?|WhatsNewBackground\.(?:strings(?:dict)?|json|xcstrings))\Z"
+)
+CONFIGURATIONS = ("Debug", "Release", "AltStore")
 
 # The Info.plist key the build writes the handle to
 # (Andarium/Config/Andarium.xcconfig).
@@ -833,6 +875,81 @@ def application_problems(app: Path, info: dict) -> list[str]:
     return []
 
 
+def background_mode_problems(info: dict) -> list[str]:
+    """What an AltStore Info.plist declares of the background modes: the key itself, whatever it lists."""
+    if BACKGROUND_MODES_KEY not in info:
+        return []
+    return [
+        f"declares {BACKGROUND_MODES_KEY} ({info[BACKGROUND_MODES_KEY]!r}), but the AltStore build has no background "
+        "mode (the NO_BACKGROUND_MODES condition of Andarium/Config/AltStore.xcconfig leaves it out of Info.plist)"
+    ]
+
+
+def background_framework_loads(path: Path) -> list[str]:
+    """The load commands of one Mach-O file that name AVKit or MediaPlayer, by the framework's name in the
+    install name (strong, weak or re-exported); an empty list for a file that is no Mach-O."""
+    code = host_code(path)
+    if code is None:
+        return []
+    data, base = code
+    found = []
+    for name in loaded_libraries(data, base):
+        framework = next((part for part in name.split("/") if part in BACKGROUND_FRAMEWORKS), None)
+        if framework:
+            found.append(f"loads {name}, which only the background modes need")
+    return found
+
+
+def background_code_names(path: Path) -> list[str]:
+    """The types of the background modes' surfaces that the code of one Mach-O file names."""
+    return [
+        f"carries the type {name.decode()} of the background modes"
+        for name in names_in_host_code(path, BACKGROUND_CODE_NAMES) or []
+    ]
+
+
+def background_tables(app: Path) -> list[str]:
+    """The string tables and the release-note file of the background modes' words anywhere in the bundle."""
+    return sorted(
+        str(path.relative_to(app))
+        for path in app.rglob("*")
+        if BACKGROUND_TABLES.match(path.name) and path.is_file()
+    )
+
+
+def background_problems(app: Path, info: dict) -> list[str]:
+    """What an AltStore archive carries of the background modes (see the module docstring)."""
+    problems = [f"Info.plist: {problem}" for problem in background_mode_problems(info)]
+    own = []
+    name = info.get("CFBundleExecutable")
+    if isinstance(name, str) and name and "/" not in name:
+        own = [app / name, app / f"{name}.debug.dylib"]
+    loading = executables(app) + [
+        path for path in sorted(app.glob("*.dylib")) if path not in executables(app)
+    ]
+    for binary in loading:
+        problems.extend(_guard(binary, app, background_framework_loads))
+    for binary in own:
+        if binary.is_file():
+            problems.extend(_guard(binary, app, background_code_names))
+    problems.extend(
+        f"{path}: a string table or release-note file of the background modes, which the AltStore build leaves out"
+        for path in background_tables(app)
+    )
+    return problems
+
+
+def _guard(binary: Path, app: Path, read) -> list[str]:
+    """What `read` finds in one binary, each as `<path>: <finding>`; a file this check cannot read is a finding."""
+    name = binary.relative_to(app)
+    try:
+        return [f"{name}: {found}" for found in read(binary)]
+    except UnsupportedContainer as error:
+        return [f"{name}: is {error}, which this check does not read"]
+    except (OSError, struct.error) as error:
+        return [f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})"]
+
+
 def names_in_host_code(path: Path, names: tuple[bytes, ...]) -> list[bytes] | None:
     """Which of `names` the host code of one Mach-O file carries (the guest's
     sections of every slice, and a debug map's paths, are not host code); None
@@ -906,6 +1023,12 @@ def main() -> int:
         stream.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path, help="the built application bundle")
+    parser.add_argument(
+        "--configuration",
+        choices=CONFIGURATIONS,
+        default="Release",
+        help="the configuration the bundle was built with (default Release): AltStore has no background mode",
+    )
     options = parser.parse_args()
     app = options.app
 
@@ -945,6 +1068,8 @@ def main() -> int:
     problems.extend(
         f"{app.name}: {problem}" for problem in local_authentication_problems(app, info)
     )
+    if options.configuration == "AltStore":
+        problems.extend(f"{app.name}: {problem}" for problem in background_problems(app, info))
     # A debug build keeps the application's code in a dylib beside the executable, which loads what the code uses.
     for binary in sorted(app.glob("*.dylib")):
         try:
