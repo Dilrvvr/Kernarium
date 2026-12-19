@@ -834,6 +834,8 @@ def prepare_system(data: Path, run: Path = system.RUN) -> None:
     except OSError as error:
         print(f"Kernarium: the settings directory was not made on the data disk: {error}", flush=True)
     try:
+        # A marker left by the last session asks for what this does already.
+        system.take_pending(directory)
         zone, locale = system.apply(directory, run)
         print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
     except OSError as error:

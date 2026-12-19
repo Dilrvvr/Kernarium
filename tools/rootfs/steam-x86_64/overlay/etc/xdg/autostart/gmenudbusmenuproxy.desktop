@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Replaces the package's entry. It exports the menus of GTK programs to a global menu, and the panel
+# (layout.js) has none.
+[Desktop Entry]
+Type=Application
+Name=GMenu DBus Menu Proxy
+Hidden=true
