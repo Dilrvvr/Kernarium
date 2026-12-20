@@ -70,9 +70,10 @@ change together) handles plain 64-bit forms without segment, address-size or
   Linux reports PREFETCHW as `3dnowprefetch` and has no flag name for
   PREFETCHWT1. VAES, VPCLMULQDQ and RDTSCP execute without their CPUID
   bits set. RDTSCP still raises `#GP` when guest timestamp reads are disabled.
-  RDTSC and RDTSCP read the host counter scaled to at least 1 GHz; the JIT
-  makes each read on a thread exceed the last, but the gadget engine's reads
-  repeat a value when they fall in one tick of the host counter.
+  RDTSC and RDTSCP read the host counter scaled to at least 1 GHz. The JIT
+  makes each read exceed the last one made through the same vCPU and address
+  space, so reads that share a tick run ahead of the counter by one unit each;
+  the gadget engine's reads repeat a value when they fall in one tick.
 - System instructions match CPL 3 on Linux with UMIP (privileged forms raise
   `#GP` before memory access; `RDPID`/`RDTSCP` report CPU 0, node 0).
   `CMPXCHG16B` raises `#GP(0)` when unaligned.
