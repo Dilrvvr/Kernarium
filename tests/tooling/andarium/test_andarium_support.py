@@ -196,6 +196,19 @@ class DeviceIdentityTests(unittest.TestCase):
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_the_launch_gives_the_application_its_arguments_only_after_two_dashes(self) -> None:
+        plain = ios_device.launch_command("device", andarium.APPLICATION)
+        self.assertEqual(plain[-1], andarium.APPLICATION.bundle_id)
+        self.assertNotIn("--", plain)
+        stopped = ios_device.launch_command("device", andarium.APPLICATION, start_stopped=True)
+        self.assertIn("--start-stopped", stopped)
+        asked = ios_device.launch_command(
+            "device", andarium.APPLICATION, arguments=("-AppleLanguages", "(en)")
+        )
+        self.assertEqual(asked[:-3], plain)
+        self.assertEqual(asked[-3:], ["--", "-AppleLanguages", "(en)"])
+        self.assertEqual(asked.index("--"), asked.index(andarium.APPLICATION.bundle_id) + 1)
+
     def test_the_runtime_result_is_the_last_andarium_line(self) -> None:
         self.assertIsNone(andarium.runtime_result("Kernarium: boot\n"))
         self.assertEqual(

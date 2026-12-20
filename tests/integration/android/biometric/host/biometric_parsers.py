@@ -111,14 +111,23 @@ NATIVE_PROGRAM_PREFIXES = (
 )
 
 
+#: The native programs that Android starts when a client asks and stops when none is left, so one `ps -A` of a boot
+#: holds them or not, whatever the image: `artd` and `dexopt_chroot_setup` are lazy services of the ART apex (its init
+#: file declares them `interface aidl`, `disabled` and `oneshot`), and system_server starts and stops `idmap2d` around
+#: each overlay change (`ctl.start` and `ctl.stop` in the init log).
+ON_DEMAND_PROGRAMS = frozenset({"artd", "dexopt_chroot_setup", "idmap2d"})
+
+
 def native_programs(names: set[str]) -> set[str]:
     """The native programs among the process names of `ps -A`: those without a dot and the platform's HAL services. The
-    kernel's threads (their numbers and work queues change from moment to moment) and the applications (which start
-    when something asks for them, whatever the image) are no part of what a sensor can change at the start of Android."""
+    kernel's threads (their numbers and work queues change from moment to moment), the applications (which start
+    when something asks for them, whatever the image) and the on-demand programs are no part of what a sensor can
+    change at the start of Android."""
     return {
         name
         for name in names
         if not name.startswith("[")
+        and name not in ON_DEMAND_PROGRAMS
         and ("." not in name or name.startswith(NATIVE_PROGRAM_PREFIXES))
     }
 

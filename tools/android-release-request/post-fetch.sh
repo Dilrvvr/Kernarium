@@ -84,10 +84,10 @@ build=$logs/launcher
 CDPATH= cd -- "$repo"
 run launcher-configure 900 cmake --preset macos-android17 -B "$build" \
 	-DUML_DEPENDENCY_PREFIX="$prefix" \
-	-DUML_ANDROID17_KERNEL_ARTIFACT_DIR="$root/requests/build-stage/android-6.18-arm64-4k-20261213-k61867r2-android-arm64" \
+	-DUML_ANDROID17_KERNEL_ARTIFACT_DIR="$root/requests/build-stage/android-6.18-arm64-4k-20261216-k4-android-arm64" \
 	-DUML_AOT_MODE=ON -DUML_AOT_ARTIFACT="$artifact" -DUML_AOT_GUEST_RELEASE="$release"
 run launcher-build 4500 cmake --build "$build" --target uml-darwin-android17 --parallel 8
-run boot-identity 5700 "$guest_slot" --vcpus 4 R39-signed-identity nice -n 10 \
+run boot-identity 5700 "$guest_slot" --vcpus 4 R40-signed-identity nice -n 10 \
 	python3 -B "$root/boot-identity.py" "$repo" "$release" "$build/bin/uml-darwin-android17" "$adb" "$logs"
-grep -Fx "PASS signed boot identity: build 72, matching fingerprint and kernel, release-keys, Enforcing" "$logs/boot-identity.log"
+grep -Fx "PASS signed boot identity: build 74, matching fingerprint and kernel, release-keys, Enforcing" "$logs/boot-identity.log"
 printf 'PASS AOT build, describe, verify, launcher rebuild and signed boot identity\n'
