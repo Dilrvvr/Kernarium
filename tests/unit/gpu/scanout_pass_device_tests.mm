@@ -5,9 +5,9 @@
  *
  *  - A native presentation accepts a scanout whose texture the scanout pass
  *    binds (a format it reads as float, usage a shader may read) and answers
- *    `unsupported`, which selects the CPU path, for any other. Every case
- *    ends at the answer: no view is attached and nothing is drawn, so a
- *    texture that is refused here is never sampled.
+ *    `unsupported`, which has the device read the scanout on the CPU, for any
+ *    other. Every case ends at the answer: no view is attached and nothing is
+ *    drawn, so a texture that is refused here is never sampled.
  *  - A readback that has to draw a scanout (a bottom-up, scaled or BGR10A2
  *    texture) draws a ten-bit texture at ten bits only where the scanout's
  *    `tenBitAllowed` says the guest declared a 10-bit scanout, and at 8 bits
@@ -68,7 +68,8 @@ constexpr std::uint32_t side = 16;
 }
 
 /* Whether the presentation takes the scanout (presented, or dropped for a
- * newer frame) or answers unsupported, which selects the CPU path. */
+ * newer frame) or answers unsupported, which has the device read the scanout
+ * on the CPU. */
 struct PresentCase {
     MTLPixelFormat format;
     MTLTextureUsage usage;
@@ -87,6 +88,12 @@ void thePresentationBindsOnlyWhatThePassReads()
             true, "a readable BGRA8 sRGB render target"},
         PresentCase {MTLPixelFormatRGBA8Unorm, read,
             true, "a readable RGBA8 texture"},
+        PresentCase {MTLPixelFormatRGBA8Unorm_sRGB, read,
+            true, "a readable RGBA8 sRGB texture"},
+        PresentCase {MTLPixelFormatRGB10A2Unorm, read,
+            true, "a readable RGB10A2 texture"},
+        PresentCase {MTLPixelFormatBGR10A2Unorm, read,
+            true, "a readable BGR10A2 texture"},
         PresentCase {MTLPixelFormatBGRA8Unorm, target,
             false, "a BGRA8 texture no shader reads"},
         PresentCase {MTLPixelFormatRGB10A2Unorm, target,
