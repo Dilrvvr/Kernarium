@@ -185,6 +185,24 @@ class Parsers(unittest.TestCase):
             },
         )
 
+    def test_on_demand_programs_are_no_difference_on_either_side(self) -> None:
+        common = {"init", "surfaceflinger", "android.hardware.vibrator-service.andarium"}
+        before = common | {"artd", "dexopt_chroot_setup"}
+        after = common | {"idmap2d"}
+        self.assertEqual(parsers.native_programs(before), common)
+        self.assertEqual(parsers.native_programs(after), common)
+        self.assertEqual(parsers.native_programs(after) - parsers.native_programs(before), set())
+        self.assertEqual(parsers.native_programs(before) - parsers.native_programs(after), set())
+
+    def test_a_program_that_is_not_on_demand_stays_a_difference(self) -> None:
+        sensor = "android.hardware.biometrics.fingerprint-service.andarium"
+        before = {"init", "artd"}
+        after = {"init", "idmap2d", sensor, "artd_helper", "vendor.fingerprint-andarium"}
+        self.assertEqual(
+            parsers.native_programs(after) - parsers.native_programs(before),
+            {sensor, "artd_helper", "vendor.fingerprint-andarium"},
+        )
+
     def test_adbds_echo_of_the_runners_commands_is_not_a_sensor_line(self) -> None:
         echo = "12-16 01:04:00.974   549   549 I adbd    : adbd service requested 'shell,v2,raw:getprop init.svc.vendor.fingerprint-andarium'"
         own = "12-16 01:04:01.000  1234  1250 I andarium.fingerprint: listening on port 706"
@@ -1303,6 +1321,87 @@ class UserRules(unittest.TestCase):
         )
         current, said = stages.change_credential(guest, "reset", "135790", "680235")
         self.assertIn("admin policies", said)
+
+
+class SettingsGuest(RecordingGuest):
+    """A guest whose Settings shows the security page and, after a tap on its "Device unlock" row,
+    the device unlock page (`unlock_page`: the rows that page lists)."""
+
+    ROW = (360, 651)
+    SETTINGS = "com.android.settings"
+
+    def __init__(
+        self, unlock_page: tuple[str, ...], *, opens: bool = True, refuse: bool = False
+    ) -> None:
+        super().__init__()
+        self.unlock_page = unlock_page
+        self.opens = opens
+        self.refuse = refuse
+        self.page = "security"
+
+    def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
+        self.sent.append(arguments)
+        command = arguments[-1]
+        reply = ""
+        if command.startswith("am start"):
+            reply = "Error: unable to resolve Intent" if self.refuse else "Starting: Intent"
+        elif command.startswith("input tap"):
+            if self.opens and tuple(int(word) for word in command.split()[2:]) == self.ROW:
+                self.page = "device-unlock"
+        elif "uiautomator dump" in command:
+            reply = self.dump()
+        return subprocess.CompletedProcess(list(arguments), 0, reply)
+
+    def node(self, text: str, resource: str, bounds: str, description: str = "") -> tuple:
+        identifier = f"{self.SETTINGS}:id/{resource}"
+        return (self.SETTINGS, text, description, identifier, bounds, False)
+
+    def dump(self) -> str:
+        if self.page == "security":
+            # The banner above the rows repeats the row's words; only the row's own title opens
+            # the page.
+            return hierarchy(
+                self.node("", "collapsing_toolbar", "[0,0][720,150]", "Security"),
+                self.node("Device unlock", "banner_header", "[30,300][180,340]"),
+                self.node("Device unlock", "title", "[0,630][720,672]"),
+                self.node("Screen lock only", "summary", "[40,672][320,692]"),
+            )
+        rows = (
+            self.node(text, "title", f"[40,{400 + 100 * index}][320,{440 + 100 * index}]")
+            for index, text in enumerate(self.unlock_page)
+        )
+        return hierarchy(
+            self.node("", "collapsing_toolbar", "[0,0][720,150]", "Device unlock"), *rows
+        )
+
+
+class SettingsEntryRules(unittest.TestCase):
+    """The off stage's settings-entry check looks for the fingerprint entry where Android 17's
+    Settings keeps it: on the device unlock page, one tap from the security page."""
+
+    def check(self, guest: SettingsGuest) -> bool | None:
+        with mock.patch.object(stages.time, "sleep"), mock.patch.object(guests.time, "sleep"):
+            return stages.fingerprint_in_settings(guest)
+
+    def test_a_sensor_sku_lists_the_entry_on_the_device_unlock_page(self) -> None:
+        guest = SettingsGuest(("Screen lock", "Fingerprint"))
+        self.assertIs(self.check(guest), True)
+        # The tap went to the row's title (not to the banner's header of the same words), and
+        # the page was left.
+        self.assertIn("input tap 360 651", guest.shells())
+        self.assertEqual(guest.shells()[-1], "input keyevent KEYCODE_HOME")
+
+    def test_a_sku_without_a_sensor_lists_no_entry_there(self) -> None:
+        self.assertIs(self.check(SettingsGuest(("Screen lock",))), False)
+
+    def test_a_page_that_did_not_open_tells_nothing(self) -> None:
+        # The tap missed: the security page stays, and it must not read as "no entry".
+        self.assertIsNone(self.check(SettingsGuest(("Screen lock",), opens=False)))
+
+    def test_an_intent_nothing_resolves_tells_nothing(self) -> None:
+        guest = SettingsGuest(("Screen lock", "Fingerprint"), refuse=True)
+        self.assertIsNone(self.check(guest))
+        self.assertFalse([each for each in guest.shells() if each.startswith("input tap")])
 
 
 class StageTable(unittest.TestCase):

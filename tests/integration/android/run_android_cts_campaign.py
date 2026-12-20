@@ -110,6 +110,7 @@ SAME_RUN = (
     "memory",
     "set",
     "modules",
+    "language",
 )
 SAME_VERDICT = ("release_id", "release_manifest_sha256", "cts_build", "cts_tradefed_sha256", "aot")
 EXIT = {cts_verdict.PASS: 0, cts_verdict.FAIL: 1, cts_verdict.INCOMPLETE: 3}
@@ -177,7 +178,7 @@ class Campaign:
             differs = [
                 k
                 for k in SAME_RUN
-                if state.get("schema") != SCHEMA or state["identity"].get(k) != identity[k]
+                if state.get("schema") != SCHEMA or state["identity"].get(k) != identity.get(k)
             ]
             if not differs:
                 # A stored job keeps the size it was planned with, so a row's
@@ -804,9 +805,22 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "UML_ANDROID_CTS_DEVICE_AUTOMATION)",
     )
     device.add_argument("--device-iproxy", default="iproxy", help="the USB tunnel program")
+    device.add_argument(
+        "--device-relay",
+        default="",
+        help="the tunnel program of a device that is not on this Mac's USB, instead of "
+        "--device-iproxy: run as `PROGRAM DEVICE PORT`, it listens on 127.0.0.1:PORT itself "
+        "and carries the guest's adb to the device over the network",
+    )
     device.add_argument("--device-cpus", type=int, default=6, help="vCPUs of the test guest")
     device.add_argument(
         "--device-memory-mib", type=int, default=1536, help="memory of the test guest"
+    )
+    device.add_argument(
+        "--device-language",
+        default=cts_device.DEFAULT_LANGUAGE,
+        help="the language of the test guests, an Android language tag such as en or zh-Hans "
+        "(the suite's UI selectors are English)",
     )
     device.add_argument(
         "--device-lease-wait-minutes", type=int, default=120, help="how long to queue for the lease"
@@ -847,6 +861,8 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             parser.error("--device-cpus is positive and --device-memory-mib at least 1024")
         if options.device_guest_minutes < 1:
             parser.error("--device-guest-minutes is positive")
+        if cts_device.LANGUAGE_TAG.fullmatch(options.device_language) is None:
+            parser.error("--device-language is a language tag such as en or zh-Hans")
         if 60 * options.device_nominal_hold_minutes < cts_device.NOMINAL_HOLD_SECONDS:
             parser.error(
                 f"--device-nominal-hold-minutes is at least {cts_device.NOMINAL_HOLD_SECONDS // 60}"
@@ -913,6 +929,13 @@ def identity_of(
             check_device_app(options.device_app, manifest),
         )
         cpus, memory = options.device_cpus, f"{options.device_memory_mib}M"
+    # Only a language other than the default is named: a folder of the default
+    # keeps the identity it had before the language was an option.
+    language = (
+        {"language": options.device_language}
+        if place_of(options) != PLACE and options.device_language != cts_device.DEFAULT_LANGUAGE
+        else {}
+    )
     return {
         "platform": platform,
         "release_id": android_instance.read_release(release).release_id,
@@ -927,6 +950,7 @@ def identity_of(
         "set": options.set,
         "restricted": bool(options.module or options.shard or options.place),
         "modules": [module.key for module in modules],
+        **language,
     }
 
 
@@ -1027,15 +1051,24 @@ def device_worker(
     tools: tuple[pathlib.Path, pathlib.Path],
 ) -> DeviceWorker:
     """The worker of a device campaign, from the options that name the device."""
-    iproxy = shutil.which(options.device_iproxy)
-    if iproxy is None:
-        raise CampaignError(f"no {options.device_iproxy} program for the device's tunnel")
+    iproxy = relay = ""
+    if options.device_relay:
+        found = shutil.which(options.device_relay)
+        if found is None:
+            raise CampaignError(f"no {options.device_relay} program for the device's tunnel")
+        relay = found
+    else:
+        found = shutil.which(options.device_iproxy)
+        if found is None:
+            raise CampaignError(f"no {options.device_iproxy} program for the device's tunnel")
+        iproxy = found
     label = re.sub(r"[^A-Za-z0-9._-]", "-", f"{options.label}-{os.getpid()}")
     spec = cts_device.DeviceSpec(
         device=options.device,
         app=options.device_app.resolve(),
         adb=adb,
         iproxy=iproxy,
+        relay=relay,
         release_id=identity["release_id"],
         label=label,
         cpus=options.device_cpus,
@@ -1045,6 +1078,7 @@ def device_worker(
         lease_wait_seconds=60 * options.device_lease_wait_minutes,
         thermal=tuple(shlex.split(options.device_thermal)),
         automation=tuple(shlex.split(options.device_automation)),
+        language=options.device_language,
         lock_wait_seconds=60 * options.device_lock_minutes,
         cooldown_seconds=60 * options.device_cooldown_minutes,
         nominal_hold_seconds=60 * options.device_nominal_hold_minutes,
