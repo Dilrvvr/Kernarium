@@ -8,6 +8,7 @@
 #include "platform/apple/host_features.hpp"
 #include "x86_64_flat_memory.hpp"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <string_view>
@@ -263,5 +264,40 @@ int main(int argc, char **argv)
 		increasing_pass = increasing_pass && pass;
 		loop_address += 128;
 	}
-	return gadget_pass && jit_pass && handover_pass && emitted_pass && increasing_pass ? 0 : 1;
+	/* A frame that has not read before starts from zero, so its first read is
+	 * far from the last value and must still return the scaled counter. Two
+	 * reads a few nanoseconds apart in one block then differ by about a tick,
+	 * whatever the counter's magnitude. A block can be interrupted between the
+	 * reads, so the least difference of several fresh frames is checked. */
+	const std::vector<std::uint8_t> back_to_back{
+		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x49, 0x89, 0xc0, /* rdtsc; shl rdx, 32; or rax, rdx; mov r8, rax */
+		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x4c, 0x29, 0xc0, /* rdtsc; shl rdx, 32; or rax, rdx; sub rax, r8 */
+		0x0f, 0x05}; /* syscall */
+	constexpr unsigned back_to_back_address = 1024;
+	for (std::size_t index = 0; index < back_to_back.size(); ++index)
+		memory.load(back_to_back_address + index, {back_to_back[index]});
+	constexpr unsigned fresh_frames = 12;
+	bool fresh_ran = true;
+	std::uint64_t least_difference = ~std::uint64_t{};
+	for (unsigned frame = 0; frame < fresh_frames; ++frame) {
+		const unsigned long fresh_generation = generation + 1 + frame;
+		engine.apply_changes(fresh_generation, x86::ExecutionMode::long64,
+			{.mapping_sequence = 1, .code_sequence = 1}, false);
+		x86::CpuState cpu{};
+		cpu.segment_selectors = {0, 0x33, 0x2b, 0, 0, 0};
+		(void)x86::enter_segments(cpu);
+		cpu.gpr(x86::Register::rsp) = 0x3ff0;
+		cpu.rip = back_to_back_address;
+		const auto result = engine.run(cpu, memory, {.generation = fresh_generation,
+			.instruction_budget = 16, .orders_stores = false}).execution;
+		fresh_ran = fresh_ran && result.reason == uml::cpu::ExitReason::system_call;
+		least_difference = std::min(least_difference, cpu.gpr(x86::Register::rax));
+	}
+	const std::uint64_t difference_bound = std::uint64_t{4} << expected_shift;
+	const bool fresh_pass = fresh_ran && least_difference != 0 && least_difference <= difference_bound;
+	std::printf("%s JIT back-to-back reads of fresh frames: least difference %" PRIu64
+		" of %u, bound %" PRIu64 "\n", fresh_pass ? "PASS" : "FAIL", least_difference,
+		fresh_frames, difference_bound);
+	return gadget_pass && jit_pass && handover_pass && emitted_pass && increasing_pass &&
+		fresh_pass ? 0 : 1;
 }

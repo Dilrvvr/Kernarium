@@ -12,23 +12,24 @@ read through one frame exceeds the one before it. The frame belongs to
 one cached address space of a vCPU, not to a guest thread, and with a
 scale of zero a single repeat already reaches the next tick's value.
 
-The larger value is built from a subtraction and a mask. A compare and a
-select would write the host flags, and a load that faults before the
-guest's next write of every flag would then save the comparison's flags
-in place of the guest's. The fault check, the ordering of RDTSCP and the
-output registers are unchanged.
+The larger value is built from two subtractions and an AND with the
+first difference's own sign mask, three dependent steps after the load
+of the last value. A compare and a select would write the host flags,
+and a load that faults before the guest's next write of every flag would
+then save the comparison's flags in place of the guest's. The fault
+check, the ordering of RDTSCP and the output registers are unchanged.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../Interface/Core/OpcodeDispatcher.cpp       | 26 +++++++++++++++++++
- FEXCore/include/FEXCore/Core/CoreState.h      |  3 +++
- 2 files changed, 29 insertions(+)
+ .../Interface/Core/OpcodeDispatcher.cpp       | 30 +++++++++++++++++++
+ FEXCore/include/FEXCore/Core/CoreState.h      |  3 ++
+ 2 files changed, 33 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 19dc148ab7068abf0a7a346d899e284914f4b552..1012c80ea03524995661ecbe39020b12ab91772f 100644
+index 19dc148ab7068abf0a7a346d899e284914f4b552..12ce053b919b73481dc69818e771f540ecc8134e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3477,6 +3477,32 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
+@@ -3477,6 +3477,36 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
  
    Ref Counter = _CycleCounter(SelfSynchronizingLoads);
    const uint64_t Scale = CTX->Config.TSCScale;
@@ -40,18 +41,22 @@ index 19dc148ab7068abf0a7a346d899e284914f4b552..1012c80ea03524995661ecbe39020b12
 +    // per guest thread, and with a scale of zero a single repeat already
 +    // reaches the next tick's value.
 +    //
-+    // The larger of the two is built from a subtraction and a mask rather
-+    // than a compare and a select: those write the host flags, and a guest
-+    // load that faults before the next write of every flag would then save
-+    // the comparison's flags in place of the guest's. The difference stays
-+    // below 2^63 while the scaled counter does.
++    // The larger of the two is built without a compare and a select: those
++    // write the host flags, and a guest load that faults before the next
++    // write of every flag would then save the comparison's flags in place of
++    // the guest's. Ahead is the scaled counter less the smallest value that
++    // may be returned, negative when the last value is the one to keep; ANDed
++    // with its own arithmetic shift it is Ahead when negative (the lag) and
++    // zero otherwise, and the scaled counter less the lag is the larger of
++    // the two.
++    // Three dependent steps follow the load of the last value. The difference
++    // stays below 2^63 while the scaled counter and the last value do.
 +    constexpr auto Last = offsetof(Core::CpuStateFrame, Embedder.TimestampLast);
 +    Ref Scaled = Scale ? _Lshl(OpSize::i64Bit, Counter, Constant(Scale)) : Counter;
 +    Ref Previous = _LoadContextGPR(OpSize::i64Bit, Last);
-+    // Behind is Previous + 1 - Scaled, negative when the counter has moved on.
-+    Ref Behind = _Sub(OpSize::i64Bit, Previous, _Sub(OpSize::i64Bit, Scaled, Constant(1)));
-+    Ref Moved = _Ashr(OpSize::i64Bit, Behind, Constant(63));
-+    Ref Value = _Add(OpSize::i64Bit, Scaled, _Andn(OpSize::i64Bit, Behind, Moved));
++    Ref Ahead = _Sub(OpSize::i64Bit, _Sub(OpSize::i64Bit, Scaled, Constant(1)), Previous);
++    Ref Lag = _AndShift(OpSize::i64Bit, Ahead, Ahead, ShiftType::ASR, 63);
++    Ref Value = _Sub(OpSize::i64Bit, Scaled, Lag);
 +    _StoreContextGPR(OpSize::i64Bit, Value, Last);
 +    return {
 +      .CounterLow = _Bfe(OpSize::i64Bit, 32, 0, Value),
