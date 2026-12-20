@@ -12,8 +12,6 @@ independent of the manifest's expectation.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import json
 import pathlib

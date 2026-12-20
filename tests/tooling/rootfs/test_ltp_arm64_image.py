@@ -4,14 +4,12 @@
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import hashlib
 import importlib.util
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import unittest
 
@@ -20,6 +18,8 @@ PRODUCER = ROOTFS / "ltp-arm64"
 SOURCE = (PRODUCER / "derive.py").read_text(encoding="utf-8")
 README = (PRODUCER / "README.md").read_text(encoding="utf-8")
 
+# Loading the producer must not leave a bytecode cache beside it.
+sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location("ltp_arm64_derive", PRODUCER / "derive.py")
 derive = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(derive)

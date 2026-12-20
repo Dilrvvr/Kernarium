@@ -13,6 +13,7 @@ DEBIAN_SUITE=trixie
 DEBIAN_SNAPSHOT=20261219T203502Z
 DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT
 # LTP_TAG, LTP_COMMIT and LTP_REPOSITORY, shared with the arm64 producer.
+# shellcheck source=/dev/null
 . "$SCRIPT_DIR/../ltp-release.env"
 
 fail() {

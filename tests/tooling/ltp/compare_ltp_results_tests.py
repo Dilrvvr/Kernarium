@@ -4,9 +4,6 @@
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import contextlib
 import io
 import json
@@ -15,6 +12,8 @@ import sys
 import tempfile
 import unittest
 
+# Importing the tool must not leave a bytecode cache beside it.
+sys.dont_write_bytecode = True
 LTP_ROOT = pathlib.Path(__file__).resolve().parents[2] / "integration/ltp"
 sys.path.insert(0, str(LTP_ROOT))
 import compare_ltp_results as compare  # noqa: E402
@@ -103,7 +102,10 @@ class CompareTests(unittest.TestCase):
                 sections[current].append(line.strip())
         by_title = {title.rsplit(":", 1)[0]: lines for title, lines in sections.items()}
         self.assertEqual(
-            [line.split(":")[0] for line in by_title["accepted before, rejected now (triage these)"]],
+            [
+                line.split(":")[0]
+                for line in by_title["accepted before, rejected now (triage these)"]
+            ],
             ["s/regressed"],
         )
         self.assertEqual(

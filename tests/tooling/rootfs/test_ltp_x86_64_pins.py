@@ -4,9 +4,6 @@
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import pathlib
 import re
 import unittest
@@ -55,7 +52,7 @@ class ProducerPinTests(unittest.TestCase):
     def test_the_mount_table_is_linked_before_ltp_is_built(self) -> None:
         link = SCRIPT.index('ln -sf ../proc/self/mounts "$root/etc/mtab"')
         self.assertLess(SCRIPT.index("debootstrap --arch=amd64"), link)
-        self.assertLess(link, SCRIPT.index('printf \'%s\\n\' "==> Building LTP'))
+        self.assertLess(link, SCRIPT.index("printf '%s\\n' \"==> Building LTP"))
 
 
 if __name__ == "__main__":

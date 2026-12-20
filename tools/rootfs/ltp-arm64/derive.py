@@ -12,8 +12,6 @@ EROFS image beside a receipt. README.md beside this script owns the contract.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import hashlib
 import json
