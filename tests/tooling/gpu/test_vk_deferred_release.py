@@ -11,8 +11,10 @@ the address space at the free, so that no command recorded or submitted after
 it reaches it, and the storage is let go once the work that could use it has
 reported (kk_deferred_release.h, kk_bo.c). This test checks the two halves:
 
-- the rule itself, a header of the C library alone, compiled with its pure
-  test from the series and broken in the ways a reader would; and
+- the rules themselves, three headers of the C library alone (when storage
+  is due, what an allocation does while storage given up stands in its way,
+  and where the upload storage of a command buffer goes), each compiled with
+  its pure test from the series and broken in the ways a reader would; and
 - the places that apply it, which only a device can run: the order in which a
   free stamps the storage, a submission is counted, a sweep lets storage go,
   and the device is torn down, read from the patches as the series leaves
@@ -46,20 +48,25 @@ RELEASE_PATCH = (
 
 HEADER = BASE + "kk_deferred_release.h"
 TEST = BASE + "tests/test_deferred_release.c"
+RECLAIM_HEADER = BASE + "kk_reclaim.h"
+RECLAIM_TEST = BASE + "tests/test_reclaim.c"
+RECYCLE_HEADER = BASE + "kk_recycle.h"
+RECYCLE_TEST = BASE + "tests/test_recycle.c"
 
 
 def compiler() -> str:
     return accel.compiler()
 
 
-def run_pure(header: str) -> subprocess.CompletedProcess[str]:
-    """The pure test of the rule, which the series adds to Mesa, against the header as given."""
-    test = accel.file_image(TEST)
+def run_pure(test_path: str, headers: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """A pure test of the series against the headers it includes, as given."""
+    test = accel.file_image(test_path)
     with tempfile.TemporaryDirectory(prefix="deferred-release-") as directory:
         root = Path(directory)
-        headers = root / "kosmickrisp/vulkan"
-        headers.mkdir(parents=True)
-        (headers / "kk_deferred_release.h").write_text(header)
+        include = root / "kosmickrisp/vulkan"
+        include.mkdir(parents=True)
+        for name, text in headers.items():
+            (include / name).write_text(text)
         (root / "test.c").write_text(test)
         binary = root / "test"
         subprocess.run(
@@ -81,7 +88,7 @@ def run_pure(header: str) -> subprocess.CompletedProcess[str]:
             check=True,
         )
         return subprocess.run(
-            [str(binary)], capture_output=True, text=True, check=False, timeout=60
+            [str(binary)], capture_output=True, text=True, check=False, timeout=120
         )
 
 
@@ -126,6 +133,95 @@ PURE_MUTANTS: dict[str, tuple[str, str]] = {
 }
 
 
+# What an allocation does while storage given up stands in its way.
+RECLAIM_MUTANTS: dict[str, tuple[str, str]] = {
+    "an allocation that finds the pool short does not wait for the queue": (
+        "ops->sleep_us(ops->user, slice_us);",
+        "(void)slice_us;\n      return false;",
+    ),
+    "an allocation waits for room that cannot come": (
+        "if (headroom < size_B && listed < size_B - headroom)\n            return false;",
+        "(void)headroom;\n         (void)listed;",
+    ),
+    "the list of storage given up has no bound": (
+        "return listed_B < KK_DEFERRED_MAX_B && listed_count < KK_DEFERRED_MAX_COUNT;",
+        "(void)listed_B;\n   (void)listed_count;\n   return true;",
+    ),
+    "a caller that may not wait waits": (
+        "if (wait_ns == 0 || ops->lost(ops->user))",
+        "if (ops->lost(ops->user))",
+    ),
+    "a caller waits on a device that is lost": (
+        "if (wait_ns == 0 || ops->lost(ops->user))",
+        "if (wait_ns == 0)",
+    ),
+    "a wait has no end": (
+        "else if (now >= deadline)\n         return false;",
+        "else if (now >= deadline + UINT64_MAX / 2)\n         return false;",
+    ),
+    "a wait starts again at every sleep": (
+        "if (deadline == 0)\n         deadline = now + wait_ns;",
+        "if (true)\n         deadline = now + wait_ns;",
+    ),
+    "an allocation that is no pool's is charged to the pool": (
+        "(!pooled || ops->reserve(ops->user, size_B))",
+        "(ops->reserve(ops->user, size_B) && (pooled || true))",
+    ),
+    "an allocation is made while the list is full": (
+        "if (room && (!pooled",
+        "if ((!pooled",
+    ),
+}
+
+# Where the upload storage of a command buffer goes.
+RECYCLE_MUTANTS: dict[str, tuple[str, str]] = {
+    "storage that commits may still read is ready for the next command buffer": (
+        "   if (due)\n      return ready",
+        "   if (due || true)\n      return ready",
+    ),
+    "a submitted command buffer's storage needs no stamp": (
+        "   return submitted;",
+        "   (void)submitted;\n   return false;",
+    ),
+    "the storage held for the commits has no bound": (
+        "return held >= max ? KK_RECYCLE_GIVE_UP : KK_RECYCLE_HOLD;",
+        "(void)held;\n   (void)max;\n   return KK_RECYCLE_HOLD;",
+    ),
+    "the storage ready for reuse has no bound": (
+        "return ready >= max ? KK_RECYCLE_GIVE_UP : KK_RECYCLE_READY;",
+        "return (void)ready, (void)max, KK_RECYCLE_READY;",
+    ),
+    "storage that is due is held": (
+        "return ready >= max ? KK_RECYCLE_GIVE_UP : KK_RECYCLE_READY;",
+        "return (void)ready, KK_RECYCLE_HOLD;",
+    ),
+}
+
+# (test, the headers it includes, the mutants of them) of each pure rule. A
+# mutant of a header that has several names it first.
+PURE_RULES: dict[str, tuple[str, dict[str, str], dict[str, tuple[str, str, str]]]] = {
+    "deferred release": (
+        TEST,
+        {"kk_deferred_release.h": HEADER},
+        {name: ("kk_deferred_release.h", old, new) for name, (old, new) in PURE_MUTANTS.items()},
+    ),
+    "reclaim": (
+        RECLAIM_TEST,
+        {"kk_reclaim.h": RECLAIM_HEADER},
+        {name: ("kk_reclaim.h", old, new) for name, (old, new) in RECLAIM_MUTANTS.items()},
+    ),
+    "recycle": (
+        RECYCLE_TEST,
+        {"kk_recycle.h": RECYCLE_HEADER, "kk_deferred_release.h": HEADER},
+        {name: ("kk_recycle.h", old, new) for name, (old, new) in RECYCLE_MUTANTS.items()},
+    ),
+}
+
+
+def pure_headers(names: dict[str, str]) -> dict[str, str]:
+    return {name: accel.file_image(path) for name, path in names.items()}
+
+
 def positions(text: str, needles: list[str]) -> list[str]:
     """What is wrong with the order of `needles` in `text`: each must be there, and after the last."""
     at = -1
@@ -161,6 +257,23 @@ class Texts:
             ("rt", "kk_rt_state.c"),
         ):
             self.files[key] = shared.post_image(release, BASE + path)
+        for key, path in (
+            ("bo_h", "kk_bo.h"),
+            ("cmd_pool", "kk_cmd_pool.c"),
+            ("cmd_buffer", "kk_cmd_buffer.c"),
+            ("event", "kk_event.c"),
+            ("query", "kk_query_pool.c"),
+            ("desc_set", "kk_descriptor_set.c"),
+            ("pool", "kk_device_memory_pool.c"),
+        ):
+            self.files[key] = shared.post_image(release, BASE + path)
+        self.files["accel_full"] = accel.file_image(BASE + "kk_acceleration_structure.c")
+        self.files["rt_full"] = accel.file_image(BASE + "kk_rt_state.c")
+        for key, path in (
+            ("accel", "kk_acceleration_structure.c"),
+            ("view", "kk_image_view.c"),
+        ):
+            self.files[key] = shared.post_image(guard, BASE + path)
         for key, path in (
             ("guard_memory", "kk_device_memory.c"),
             ("guard_queue", "kk_queue.c"),
@@ -221,9 +334,9 @@ def problems_of(files: dict[str, str]) -> list[str]:
         body = function(bo, "kk_destroy_bo")
         if "submit_mutex" in body:
             found.append("a free takes the lock of the queue")
-        if body.count("kk_destroy_bo_now(") != 3:
+        if body.count("kk_destroy_bo_now(") != 4:
             found.append(
-                f"a free lets go of storage {body.count('kk_destroy_bo_now(')} times, not 3"
+                f"a free lets go of storage {body.count('kk_destroy_bo_now(')} times, not 4"
             )
         if re.search(r"entry == NULL\) \{[^}]*kk_destroy_bo_now", body, re.DOTALL):
             found.append("storage that could not be listed is let go with work that may use it")
@@ -232,7 +345,10 @@ def problems_of(files: dict[str, str]) -> list[str]:
             positions(
                 body,
                 [
+                    "if (!p_atomic_dec_zero(&bo->refs))",
                     "if (!dev->has_queue)",
+                    "kk_destroy_bo_now(dev, bo);",
+                    "if (bo->imported_host_B) {",
                     "kk_destroy_bo_now(dev, bo);",
                     "__atomic_thread_fence(__ATOMIC_SEQ_CST);",
                     "kk_bo_release_clock(dev)",
@@ -281,48 +397,126 @@ def problems_of(files: dict[str, str]) -> list[str]:
 
     guarded("a sweep", sweep)
 
-    # The one thing that waits: a refusal of the pool, for what is listed,
-    # for a bounded time, and not for a device that is lost.
+    # An allocation asks the rule of kk_reclaim.h with what the device reads:
+    # the pool, the list of storage given up and its bound, the loss of the
+    # device and the clock. It may wait only when its caller says so, and the
+    # one caller that does holds none of the device's locks.
     def reclaim() -> None:
-        body = function(bo, "kk_bo_reclaim")
-        bound = re.search(r"#define KK_RECLAIM_WAIT_NS \((\d+)ull \* (\d+)ull\)", bo)
-        if bound is None:
-            found.append("the wait of a refused pool has no bound")
-        elif int(bound.group(1)) * int(bound.group(2)) > 2 * 10**9:
-            found.append("the wait of a refused pool is over two seconds")
-        for needle in (
-            "freed_B < size_B",
-            "p_atomic_read(&dev->deferred_bos.count) != 0",
-            "!vk_device_is_lost(&dev->vk)",
-            "os_time_get_nano() < deadline",
-            "os_time_sleep(KK_RECLAIM_SLICE_US)",
-        ):
-            if needle not in body:
-                found.append(f"the wait of a refused pool lacks {needle}")
-
-    guarded("a refused pool", reclaim)
-
-    # The pool: storage given up is let go before the pool is asked, and a
-    # refusal asks again after a sweep and the wait.
-    def pool() -> None:
-        segment = shared.c_text(
-            bo,
-            r"/\* Storage given up while work was in flight may be let go by now\. \*/.*?return vk_errorf",
-        )
+        body = function(bo, "kk_alloc_bo_internal")
         check(
             "an allocation",
             positions(
-                segment,
+                body,
                 [
                     "kk_bo_sweep(dev);",
-                    "kk_device_pool_reserve(dev, size_B)",
-                    "kk_bo_reclaim(dev, size_B)",
-                    "kk_device_pool_reserve(dev, size_B)",
+                    "kk_reclaim_admit(&ops, size_B, reserved,",
+                    "may_wait ? KK_RECLAIM_WAIT_NS : 0u,",
+                    "KK_RECLAIM_SLICE_US)",
+                    "return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY,",
                 ],
             ),
         )
+        for field in (
+            ".reserve = kk_bo_ops_reserve,",
+            ".sweep = kk_bo_ops_sweep,",
+            ".listed_B = kk_bo_ops_listed_B,",
+            ".listed_count = kk_bo_ops_listed_count,",
+            ".headroom_B = kk_bo_ops_headroom_B,",
+            ".lost = kk_bo_ops_lost,",
+            ".now_ns = kk_bo_ops_now_ns,",
+            ".sleep_us = kk_bo_ops_sleep_us,",
+        ):
+            if field not in body:
+                found.append(f"an allocation does not give the rule {field}")
+        for name, needle in (
+            ("kk_bo_ops_listed_B", "p_atomic_read(&dev->deferred_bos.listed_B)"),
+            ("kk_bo_ops_listed_count", "p_atomic_read(&dev->deferred_bos.count)"),
+            ("kk_bo_ops_lost", "vk_device_is_lost(&dev->vk)"),
+            ("kk_bo_ops_reserve", "kk_device_pool_reserve(user, size_B)"),
+            ("kk_bo_ops_headroom_B", "kk_device_pool_headroom(user)"),
+        ):
+            try:
+                if needle not in function(bo, name):
+                    found.append(f"{name} does not read {needle}")
+            except AssertionError as error:
+                found.append(str(error))
+        bound = re.search(
+            r"#define KK_RECLAIM_WAIT_NS\s+\((\d+)ull \* (\d+)ull\)",
+            accel.file_image(RECLAIM_HEADER),
+        )
+        if bound is None:
+            found.append("the wait of an allocation has no bound")
+        elif int(bound.group(1)) * int(bound.group(2)) > 2 * 10**9:
+            found.append("the wait of an allocation is over two seconds")
+        # Only the allocation of an application's memory may wait.
+        calls = re.findall(
+            r"return kk_alloc_bo_internal\(dev, log_obj, size_B, align_B,\s*(\w+),\s*(\w+),",
+            bo,
+        )
+        if len(calls) != 5 or sum(1 for _charge, wait in calls if wait == "true") != 1:
+            found.append(f"the allocations that may wait are {calls}: only one may")
+        if ("true", "true") not in calls:
+            found.append("the allocation of an application's memory does not wait")
+        elif not re.search(
+            r"kk_alloc_bo_memory\(.*?return kk_alloc_bo_internal\(dev, log_obj, size_B, align_B,\s*true,\s*true,",
+            bo,
+            re.DOTALL,
+        ):
+            found.append("an allocation other than kk_alloc_bo_memory may wait")
+        for key in (
+            "accel_full",
+            "rt_full",
+            "cmd_pool",
+            "desc_set",
+            "event",
+            "query",
+            "cmd_buffer",
+            "device",
+        ):
+            if "kk_alloc_bo_memory(" in files[key]:
+                found.append(f"{key} allocates storage that may wait, with locks it may hold")
+        memory = files["memory"]
+        if memory.count("kk_alloc_bo_memory(") != 1:
+            found.append("the memory of an application is not allocated by kk_alloc_bo_memory")
+        else:
+            before = memory[: memory.index("kk_alloc_bo_memory(")]
+            segment = before[before.rfind("What an application allocates") :]
+            if "lock(" in segment or "mtx_" in segment:
+                found.append("the memory of an application is allocated holding a lock")
 
-    guarded("an allocation", pool)
+    guarded("an allocation that waits", reclaim)
+
+    # The pool: a refusal of the host's pool sweeps what was given up before
+    # it reads the room again, holding no lock of the pool.
+    def pool() -> None:
+        check(
+            "the wait of a refusal of the host's pool",
+            positions(
+                files["pool"],
+                [
+                    "kk_sweep_given_up_storage();",
+                    "simple_mtx_lock(&kk_process_pool_mutex);",
+                ],
+            ),
+        )
+        device = files["device"]
+        check(
+            "the sweep of the devices' lists",
+            positions(
+                function(device, "kk_sweep_given_up_storage"),
+                [
+                    "simple_mtx_lock(&kk_deferred_bos_mutex);",
+                    "kk_bo_sweep(deferred->dev);",
+                    "simple_mtx_unlock(&kk_deferred_bos_mutex);",
+                ],
+            ),
+        )
+        # The release of idle cached memory, which takes no lock of a device,
+        # sweeps no list: the walk of the devices is in the one function.
+        if device.count("kk_bo_sweep(") != 1 or device.count("kk_sweep_given_up_storage") != 1:
+            found.append("a sweep of a device's list is made somewhere else than where it is asked")
+
+    guarded("a refused pool", pool)
 
     # The storage keeps its imported host bytes in the count until Metal lets
     # go of the buffer: the count drops before the buffer does, in the place
@@ -441,13 +635,6 @@ def problems_of(files: dict[str, str]) -> list[str]:
             found.append(
                 "the storage that is listed is let go anywhere but after the queue is finished"
             )
-        if not re.search(
-            r"simple_mtx_lock\(&kk_deferred_bos_mutex\);\s*list_for_each_entry\(struct kk_deferred_bos.*?"
-            r"kk_bo_sweep\(deferred->dev\);.*?simple_mtx_unlock\(&kk_deferred_bos_mutex\);",
-            text,
-            re.DOTALL,
-        ):
-            found.append("an idle device does not sweep what it gave up, with the registry locked")
         check(
             "the creation of a device",
             positions(
@@ -530,6 +717,174 @@ def problems_of(files: dict[str, str]) -> list[str]:
 
     guarded("the memory of a handle", noted)
 
+    # The storage that a recorded or submitted command buffer names: every
+    # command that bakes its address takes a reference, the reference is
+    # dropped when the recording is reset or freed, and the owner's destroy
+    # drops its own.
+    def named() -> None:
+        if "bo->refs = 1u;" not in bo:
+            found.append("storage does not start with the reference of its owner")
+        try:
+            if "kk_bo_ref(bo)" not in function(files["cmd_buffer"], "kk_cmd_name_bo"):
+                found.append("a command buffer that names storage takes no reference to it")
+        except AssertionError as error:
+            found.append(str(error))
+        # Each command that writes the address of an event or of a query
+        # pool's storage into the commands names it first.
+        events = re.findall(
+            r"kk_cmd_name_bo\(cmd, event->bo\);\s*kk_cmd_write\(cmd, \(struct libkk_imm_write\)"
+            r"\{event->addr, VK_EVENT_(SET|RESET)\}\);",
+            files["event"],
+        )
+        if sorted(events) != ["RESET", "SET"]:
+            found.append("an event that is set or reset is not named by the command that does")
+        if files["query"].count("kk_cmd_name_bo(cmd, pool->bo);") != 5:
+            found.append(
+                "a command that writes, resets or copies the results of queries does not name"
+                " the storage of the pool"
+            )
+        if not re.search(
+            r"kk_cmd_name_bo\(cmd, pool->bo\);\s*struct libkk_reset_query_args info = \{\s*"
+            r"\.availability = pool->bo->gpu,",
+            files["query"],
+        ):
+            found.append("the reset of queries does not name the storage of the pool")
+        # A set is named at every bind, also when it is the one bound before.
+        check(
+            "a bind of descriptor sets",
+            positions(
+                files["cmd_buffer"],
+                ["kk_cmd_name_bo(cmd, set->bo);", "if (desc->sets[s] != set) {"],
+            ),
+        )
+        if "set->bo = pool->bo;" not in files["desc_set"]:
+            found.append("a descriptor set does not know the storage of its pool")
+        check(
+            "the release of a recording's resources",
+            positions(
+                files["cmd_buffer"],
+                [
+                    "kk_cmd_pool_free_bo_list(pool, &cmd->uploader.bos, cmd->submitted);",
+                    "util_dynarray_foreach(&cmd->named_bos, struct kk_bo *, bo)",
+                    "kk_destroy_bo(dev, *bo);",
+                    "util_dynarray_clear(&cmd->named_bos);",
+                ],
+            ),
+        )
+        # A query pool that never was in a command is let go at once; one that
+        # may have been is given up like any storage.
+        body = function(files["query"], "kk_query_pool_destroy")
+        if not re.search(
+            r"if \(never_used\)\s*kk_destroy_bo_now\(dev, pool->bo\);\s*else\s*"
+            r"kk_destroy_bo\(dev, pool->bo\);",
+            body,
+        ):
+            found.append("a query pool is let go of without asking whether a command could name it")
+        if files["query"].count("kk_query_pool_destroy(dev, pAllocator, pool, true);") != 4:
+            found.append(
+                "a query pool whose creation failed is not let go of at once, in all four places"
+            )
+        if "kk_query_pool_destroy(dev, pAllocator, pool, false);" not in files["query"]:
+            found.append("the destroy of a query pool is not a destroy of storage that was used")
+
+    guarded("storage that a command buffer names", named)
+
+    # The upload storage of a command buffer that was submitted waits for the
+    # commits that could read it before the pool hands it out again.
+    def uploader() -> None:
+        pool = files["cmd_pool"]
+        body = function(pool, "kk_cmd_pool_free_bo_list")
+        for needle in (
+            "kk_recycle_needs_stamp(submitted)",
+            "kk_bo_stamp_new(dev)",
+            "kk_bo_stamp_due(dev, &stamp)",
+            "kk_recycle_place(pool->num_free_bos, pool->num_held_bos,",
+            "case KK_RECYCLE_HOLD:",
+            "bo->stamp = stamp;",
+            "list_addtail(&bo->link, &pool->held_bos);",
+            "case KK_RECYCLE_GIVE_UP:",
+            "kk_cmd_bo_destroy(pool, bo);",
+        ):
+            if needle not in body:
+                found.append(f"the storage of a command buffer is not placed: {needle} is missing")
+        check(
+            "the storage a command pool hands out",
+            positions(
+                function(pool, "kk_cmd_pool_alloc_bo"),
+                ["kk_cmd_pool_settle_held_bos(pool);", "&pool->free_bos"],
+            ),
+        )
+        check(
+            "the storage held for the commits",
+            positions(
+                function(pool, "kk_cmd_pool_settle_held_bos"),
+                [
+                    "kk_bo_stamp_due(dev, &bo->stamp)",
+                    "list_addtail(&bo->link, &pool->free_bos);",
+                ],
+            ),
+        )
+        if not re.search(r"&pool->held_bos, link\)\s*kk_cmd_bo_destroy\(pool, bo\);", pool):
+            found.append("a command pool does not let go of the storage it holds")
+
+    guarded("the upload storage of a command buffer", uploader)
+
+    # A queue that was finished with work it never answered for keeps the
+    # storage given up while it ran; one that answered for all lets go of it.
+    def gave_up() -> None:
+        if "dev->queue_gave_up = drain.unanswered || drain.replays;" not in files["queue"]:
+            found.append("a queue that is finished does not say whether it gave up")
+        check(
+            "the list at the end of a device",
+            positions(
+                function(bo, "kk_bo_finish_list"),
+                [
+                    "if (dev->queue_gave_up) {",
+                    "} else {",
+                    "kk_destroy_bo_now(dev, entry->bo);",
+                ],
+            ),
+        )
+
+    guarded("a queue that gave up", gave_up)
+
+    # Storage that no command could have named, because its owner failed to
+    # start, is let go at once, and what failed to start releases the base the
+    # runtime made.
+    def never_used() -> None:
+        rt = files["rt"]
+        for needle in (
+            "kk_destroy_bo_now(dev, rt->null_bo);",
+            "kk_destroy_bo_now(dev, rt->control_bo);",
+        ):
+            if needle not in rt:
+                found.append(f"a ray tracing state that failed to start does not {needle}")
+        check(
+            "the refusal of an image view",
+            positions(
+                files["view"],
+                [
+                    "if (!kk_image_view_counts_ok(image, view)) {",
+                    "kk_image_view_finish(dev, view);",
+                    "return vk_errorf(dev, VK_ERROR_VALIDATION_FAILED_EXT,",
+                ],
+            ),
+        )
+        check(
+            "the size of a top level structure",
+            positions(
+                files["accel"],
+                [
+                    "if (top_level) {",
+                    "!kk_as_copies_fit(kk_as_convert_size_B(instances),",
+                    "pSizeInfo->accelerationStructureSize = 0;",
+                    "mtl_new_instance_as_descriptor(",
+                ],
+            ),
+        )
+
+    guarded("an owner that failed to start", never_used)
+
     return found
 
 
@@ -609,40 +964,238 @@ PLACE_MUTANTS: list[tuple[str, str, str, str]] = [
         "   if (p_atomic_read(&deferred->count) != 0)\n      return 0;",
     ),
     (
-        "a refused pool waits for ever",
+        "an allocation that holds locks may wait",
         "bo",
-        "#define KK_RECLAIM_WAIT_NS (2ull * 1000000000ull)",
-        "#define KK_RECLAIM_WAIT_NS (200ull * 1000000000ull)",
+        "                         may_wait ? KK_RECLAIM_WAIT_NS : 0u,",
+        "                         KK_RECLAIM_WAIT_NS,",
     ),
     (
-        "a refused pool waits on a device that is lost",
+        "an allocation waits for longer than the bound of the rule",
         "bo",
-        "          !vk_device_is_lost(&dev->vk) && os_time_get_nano() < deadline) {",
-        "          os_time_get_nano() < deadline) {",
-    ),
-    (
-        "a refused pool waits with no deadline",
-        "bo",
-        "          !vk_device_is_lost(&dev->vk) && os_time_get_nano() < deadline) {",
-        "          !vk_device_is_lost(&dev->vk)) {",
-    ),
-    (
-        "a refused pool waits when nothing is listed",
-        "bo",
-        "p_atomic_read(&dev->deferred_bos.count) != 0 &&\n          ",
-        "",
-    ),
-    (
-        "an allocation asks the pool again with no sweep",
-        "bo",
-        "       !(kk_bo_reclaim(dev, size_B) && kk_device_pool_reserve(dev, size_B))) {",
-        "       !(kk_device_pool_reserve(dev, size_B))) {",
+        "                         may_wait ? KK_RECLAIM_WAIT_NS : 0u,",
+        "                         may_wait ? 100 * KK_RECLAIM_WAIT_NS : 0u,",
     ),
     (
         "an allocation does not sweep before it asks the pool",
         "bo",
         "   /* Storage given up while work was in flight may be let go by now. */\n   kk_bo_sweep(dev);\n",
         "   /* Storage given up while work was in flight may be let go by now. */\n",
+    ),
+    (
+        "an allocation does not read how much is listed",
+        "bo",
+        "      .listed_B = kk_bo_ops_listed_B,\n",
+        "      .listed_B = NULL,\n",
+    ),
+    (
+        "an allocation does not read how many are listed",
+        "bo",
+        "      .listed_count = kk_bo_ops_listed_count,\n",
+        "      .listed_count = NULL,\n",
+    ),
+    (
+        "an allocation does not look at the loss of the device",
+        "bo",
+        "   return vk_device_is_lost(&dev->vk);",
+        "   return false;",
+    ),
+    (
+        "an allocation that has no memory to give to the guest may wait",
+        "bo",
+        "   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, true, false,\n                               KK_BO_STORAGE_SHARED, bo_out);",
+        "   return kk_alloc_bo_internal(dev, log_obj, size_B, align_B, true, true,\n                               KK_BO_STORAGE_SHARED, bo_out);",
+    ),
+    (
+        "storage over host memory is given up like the rest",
+        "bo",
+        "   if (bo->imported_host_B) {\n      kk_destroy_bo_now(dev, bo);",
+        "   if (false) {\n      kk_destroy_bo_now(dev, bo);",
+    ),
+    (
+        "a free of storage that a command buffer names lets go of it",
+        "bo",
+        "   if (!p_atomic_dec_zero(&bo->refs))\n      return;\n",
+        "   p_atomic_dec(&bo->refs);\n",
+    ),
+    (
+        "storage starts with no reference of its owner",
+        "bo",
+        "   bo->refs = 1u;",
+        "   bo->refs = 0u;",
+    ),
+    (
+        "a device whose queue gave up lets go of the storage that was given up",
+        "bo",
+        "   if (dev->queue_gave_up) {",
+        "   if (false) {",
+    ),
+    (
+        "the end of a device lets go of the list with the deferral",
+        "bo",
+        "         kk_destroy_bo_now(dev, entry->bo);",
+        "         kk_destroy_bo(dev, entry->bo);",
+    ),
+    (
+        "a queue that was finished does not say it gave up",
+        "queue",
+        "   dev->queue_gave_up = drain.unanswered || drain.replays;",
+        "   dev->queue_gave_up = false;",
+    ),
+    (
+        "the memory of an application is allocated holding the lock of the address space",
+        "memory",
+        "      result = kk_alloc_bo_memory(dev, &dev->vk.base, aligned_size,",
+        "      simple_mtx_lock(&dev->address_space.mutex);\n      result = kk_alloc_bo_memory(dev, &dev->vk.base, aligned_size,",
+    ),
+    (
+        "the memory of an application is allocated without a wait",
+        "memory",
+        "      result = kk_alloc_bo_memory(dev, &dev->vk.base, aligned_size,",
+        "      result = kk_alloc_bo_pooled_storage(dev, &dev->vk.base, aligned_size,",
+    ),
+    (
+        "the tables of a ray tracing state wait for the queue",
+        "rt_full",
+        "kk_alloc_bo_pooled(dev, &dev->vk.base, table_B,",
+        "kk_alloc_bo_memory(dev, &dev->vk.base, table_B,",
+    ),
+    (
+        "the staging of a build waits for the queue",
+        "accel_full",
+        "const VkResult result = kk_alloc_bo_pooled_storage(",
+        "const VkResult result = kk_alloc_bo_memory(",
+    ),
+    (
+        "an event that is set is not named by the command",
+        "event",
+        "   kk_cmd_name_bo(cmd, event->bo);\n   kk_cmd_write(cmd, (struct libkk_imm_write){event->addr, VK_EVENT_SET});",
+        "   kk_cmd_write(cmd, (struct libkk_imm_write){event->addr, VK_EVENT_SET});",
+    ),
+    (
+        "an event that is reset is not named by the command",
+        "event",
+        "   kk_cmd_name_bo(cmd, event->bo);\n   kk_cmd_write(cmd, (struct libkk_imm_write){event->addr, VK_EVENT_RESET});",
+        "   kk_cmd_write(cmd, (struct libkk_imm_write){event->addr, VK_EVENT_RESET});",
+    ),
+    (
+        "a reset of queries does not name the pool",
+        "query",
+        "   kk_cmd_name_bo(cmd, pool->bo);\n   struct libkk_reset_query_args info = {",
+        "   struct libkk_reset_query_args info = {",
+    ),
+    (
+        "a timestamp does not name the pool",
+        "query",
+        "   kk_cmd_name_bo(cmd, pool->bo);\n\n   /* A multiview write resolves",
+        "   /* A multiview write resolves",
+    ),
+    (
+        "a statistics query does not name the pool",
+        "query",
+        "   kk_cmd_name_bo(cmd, pool->bo);\n   const struct kk_statistics_query statistics_query = {",
+        "   const struct kk_statistics_query statistics_query = {",
+    ),
+    (
+        "a begin or an end of a query does not name the pool",
+        "query",
+        "   kk_cmd_name_bo(cmd, pool->bo);\n   switch (pool->vk.query_type) {",
+        "   switch (pool->vk.query_type) {",
+    ),
+    (
+        "a copy of query results does not name the pool",
+        "query",
+        "   kk_cmd_name_bo(cmd, pool->bo);\n\n   /* The GPU writes the results of each query at the destination",
+        "   /* The GPU writes the results of each query at the destination",
+    ),
+    (
+        "a query pool is given up with no look at whether a command could name it",
+        "query",
+        "      if (never_used)\n         kk_destroy_bo_now(dev, pool->bo);\n      else\n         kk_destroy_bo(dev, pool->bo);",
+        "      kk_destroy_bo(dev, pool->bo);",
+    ),
+    (
+        "a bind of descriptor sets does not name the storage of the set",
+        "cmd_buffer",
+        "      if (set != NULL)\n         kk_cmd_name_bo(cmd, set->bo);\n",
+        "",
+    ),
+    (
+        "a descriptor set does not know the storage of its pool",
+        "desc_set",
+        "   set->bo = pool->bo;\n",
+        "",
+    ),
+    (
+        "a command buffer names storage with no reference to it",
+        "cmd_buffer",
+        "   kk_bo_ref(bo);\n   *slot = bo;",
+        "   *slot = bo;",
+    ),
+    (
+        "a reset of a command buffer lets go of the storage it named at once",
+        "cmd_buffer",
+        "   util_dynarray_foreach(&cmd->named_bos, struct kk_bo *, bo)\n      kk_destroy_bo(dev, *bo);",
+        "   util_dynarray_foreach(&cmd->named_bos, struct kk_bo *, bo)\n      kk_destroy_bo_now(dev, *bo);",
+    ),
+    (
+        "a command buffer that was submitted recycles its upload storage at once",
+        "cmd_buffer",
+        "kk_cmd_pool_free_bo_list(pool, &cmd->uploader.bos, cmd->submitted);",
+        "kk_cmd_pool_free_bo_list(pool, &cmd->uploader.bos, false);",
+    ),
+    (
+        "the upload storage of a submitted command buffer takes no stamp",
+        "cmd_pool",
+        "   if (kk_recycle_needs_stamp(submitted) && !list_is_empty(bos)) {",
+        "   if (false) {",
+    ),
+    (
+        "held storage is handed out before it is due",
+        "cmd_pool",
+        "      if (!kk_bo_stamp_due(dev, &bo->stamp))\n         break;\n",
+        "",
+    ),
+    (
+        "a command pool does not look at the storage it holds when it hands out",
+        "cmd_pool",
+        "   if (!list_is_empty(&pool->held_bos))\n      kk_cmd_pool_settle_held_bos(pool);\n",
+        "",
+    ),
+    (
+        "a command pool keeps the storage it holds when it is destroyed",
+        "cmd_pool",
+        "   list_for_each_entry_safe(struct kk_cmd_bo, bo, &pool->held_bos, link)\n      kk_cmd_bo_destroy(pool, bo);\n",
+        "",
+    ),
+    (
+        "a command pool keeps the storage it has no room for",
+        "cmd_pool",
+        "      case KK_RECYCLE_GIVE_UP:\n         kk_cmd_bo_destroy(pool, bo);\n         break;",
+        "      case KK_RECYCLE_GIVE_UP:\n         break;",
+    ),
+    (
+        "the wait of a refused pool does not sweep what was given up",
+        "pool",
+        "      kk_sweep_given_up_storage();\n",
+        "",
+    ),
+    (
+        "a ray tracing state that failed to start gives up its storage with the deferral",
+        "rt",
+        "      kk_destroy_bo_now(dev, rt->null_bo);",
+        "      kk_destroy_bo(dev, rt->null_bo);",
+    ),
+    (
+        "an image view that is refused keeps what the runtime made of it",
+        "view",
+        "      kk_image_view_finish(dev, view);\n      return vk_errorf(dev, VK_ERROR_VALIDATION_FAILED_EXT,",
+        "      return vk_errorf(dev, VK_ERROR_VALIDATION_FAILED_EXT,",
+    ),
+    (
+        "the size of a top level structure is asked of no limit",
+        "accel",
+        "          !kk_as_copies_fit(kk_as_convert_size_B(instances),",
+        "          kk_as_copies_fit(kk_as_convert_size_B(instances),",
     ),
     (
         "the count of imported memory drops after the buffer is let go",
@@ -802,23 +1355,32 @@ class DeferredReleaseTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.texts = Texts()
 
-    def test_the_rule_holds_on_every_interleaving_the_model_makes(self) -> None:
-        result = run_pure(accel.file_image(HEADER))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_the_rules_hold_on_every_interleaving_the_models_make(self) -> None:
+        for name, (test, names, _mutants) in PURE_RULES.items():
+            with self.subTest(rule=name):
+                result = run_pure(test, pure_headers(names))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_every_break_of_the_rule_is_noticed_by_its_test(self) -> None:
-        header = accel.file_image(HEADER)
-        for name, (old, _new) in PURE_MUTANTS.items():
-            with self.subTest(mutant=name):
-                self.assertEqual(header.count(old), 1, "the mutant does not apply once")
+    def test_every_break_of_a_rule_is_noticed_by_its_test(self) -> None:
+        jobs = []
+        for rule, (test, names, mutants) in PURE_RULES.items():
+            headers = pure_headers(names)
+            for name, (header, old, new) in mutants.items():
+                with self.subTest(rule=rule, mutant=name):
+                    self.assertEqual(
+                        headers[header].count(old), 1, "the mutant does not apply once"
+                    )
+                broken = dict(headers)
+                broken[header] = headers[header].replace(old, new, 1)
+                jobs.append((rule, name, test, broken))
 
-        def run(item):
-            name, (old, new) = item
-            return name, run_pure(header.replace(old, new, 1))
+        def run(job):
+            rule, name, test, broken = job
+            return rule, name, run_pure(test, broken)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            for name, result in pool.map(run, PURE_MUTANTS.items()):
-                with self.subTest(mutant=name):
+            for rule, name, result in pool.map(run, jobs):
+                with self.subTest(rule=rule, mutant=name):
                     self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
 
     def test_the_places_that_apply_the_rule_apply_it(self) -> None:
@@ -830,11 +1392,17 @@ class DeferredReleaseTests(unittest.TestCase):
                 mutated = self.texts.mutate(key, old, new)
                 self.assertNotEqual(problems_of(mutated), [], f"{name} was not detected")
 
-    def test_the_rule_stays_in_a_header_of_the_c_library_alone(self) -> None:
-        header = accel.file_image(HEADER)
-        includes = re.findall(r"^#include\s+<([^>]+)>", header, re.MULTILINE)
-        self.assertEqual(sorted(includes), ["stdbool.h", "stdint.h"])
-        self.assertNotIn('#include "', header)
+    def test_the_rules_stay_in_headers_of_the_c_library_alone(self) -> None:
+        for path, quoted in (
+            (HEADER, []),
+            (RECLAIM_HEADER, []),
+            (RECYCLE_HEADER, ["kk_deferred_release.h"]),
+        ):
+            with self.subTest(header=path):
+                header = accel.file_image(path)
+                includes = re.findall(r"^#include\s+<([^>]+)>", header, re.MULTILINE)
+                self.assertEqual(sorted(includes), ["stdbool.h", "stdint.h"])
+                self.assertEqual(re.findall(r'^#include\s+"([^"]+)"', header, re.MULTILINE), quoted)
 
 
 if __name__ == "__main__":

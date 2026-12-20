@@ -203,12 +203,16 @@ they name:
   a multiple of 16 bytes, the most a texel takes, as Metal asks of a
   copy that reads whole texels.
 - The header of the deferred rendering state includes what it uses.
+- An image view that is refused for its counts releases what the
+  runtime made of it, and the size of the top level of an acceleration
+  structure is none when the converted instances do not fit one buffer,
+  as it is for the bottom level.
 
 A call whose range lies inside the arrays does what it did before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        |  810 +++++++++----
+ .../vulkan/kk_acceleration_structure.c        |  821 +++++++++----
  src/kosmickrisp/vulkan/kk_as_ranges.h         |  157 +++
  src/kosmickrisp/vulkan/kk_buffer.c            |   37 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  319 ++++-
@@ -226,7 +230,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_image.c             |  123 +-
  src/kosmickrisp/vulkan/kk_image.h             |   14 +-
  src/kosmickrisp/vulkan/kk_image_range.h       |  246 ++++
- src/kosmickrisp/vulkan/kk_image_view.c        |   56 +
+ src/kosmickrisp/vulkan/kk_image_view.c        |   57 +
  src/kosmickrisp/vulkan/kk_physical_device.c   |    2 +-
  src/kosmickrisp/vulkan/kk_private.h           |    3 +
  src/kosmickrisp/vulkan/kk_query_pool.c        |  115 +-
@@ -245,14 +249,14 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/vulkan/runtime/vk_meta_clear.c            |  122 +-
  src/vulkan/runtime/vk_render_pass.c           |   16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |   10 +
- 37 files changed, 4586 insertions(+), 801 deletions(-)
+ 37 files changed, 4598 insertions(+), 801 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_as_ranges.h
  create mode 100644 src/kosmickrisp/vulkan/kk_image_range.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_as_ranges.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_image_range.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ced4590224 100644
+index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489fdb33d36 100644
 --- a/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 @@ -7,6 +7,7 @@
@@ -322,8 +326,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
 +static bool
 +kk_as_reads_memory(struct kk_cmd_buffer *cmd, uint64_t address, uint64_t size,
 +                   VkResult *error)
- {
--   return align64(count * KK_AS_BOX_SIZE_B, 16u);
++{
 +   if (kk_cmd_range_is_memory(cmd, address, size))
 +      return true;
 +   *error = VK_ERROR_VALIDATION_FAILED_EXT;
@@ -490,7 +493,8 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
 +                      uint32_t count, uint64_t copy_base, uint64_t *copies_B,
 +                      struct mtl_as_geometry *g, struct kk_copy_pass *pass,
 +                      bool *pass_made, VkResult *error)
-+{
+ {
+-   return align64(count * KK_AS_BOX_SIZE_B, 16u);
 +   *pass_made = false;
 +   if (!kk_as_box_stride_valid(a->stride)) {
 +      *error = VK_ERROR_FEATURE_NOT_PRESENT;
@@ -765,15 +769,26 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
     mtl_as_descriptor *descriptor = NULL;
  
     /* A build this device cannot make has no size: all zero, which no buffer
-@@ -951,7 +1076,6 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -951,7 +1076,17 @@ kk_GetAccelerationStructureBuildSizesKHR(
  
     if (top_level) {
        const uint32_t instances = top_instances;
 -      convert_B = kk_as_convert_size_B(instances);
++      /* The converted instances are the driver's own storage (kk_as_stage),
++       * which one buffer must hold: a build that could not be made has no
++       * size, as one of geometries does. */
++      if (instances > 0 &&
++          !kk_as_copies_fit(kk_as_convert_size_B(instances),
++                            pdev->info.max_buffer_size)) {
++         pSizeInfo->accelerationStructureSize = 0;
++         pSizeInfo->buildScratchSize = 0;
++         pSizeInfo->updateScratchSize = 0;
++         return;
++      }
        descriptor = mtl_new_instance_as_descriptor(
           KK_AS_FAKE_ADDRESS, (uint64_t)instances * KK_MTL_INSTANCE_SIZE_B,
           instances, kk_as_usage(pBuildInfo->flags, 0));
-@@ -966,11 +1090,16 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -966,11 +1101,16 @@ kk_GetAccelerationStructureBuildSizesKHR(
        } else if (pBuildInfo->geometryCount == 0) {
           kk_as_empty_geometry(&geometries[0]);
        } else {
@@ -795,7 +810,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
        }
  
        if (error == VK_SUCCESS)
-@@ -998,10 +1127,8 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -998,10 +1138,8 @@ kk_GetAccelerationStructureBuildSizesKHR(
  
     pSizeInfo->accelerationStructureSize = kk_as_reported_size_B(
        heap_size_B, sizes.as_size_B, pdev->info.as_heap_alignment);
@@ -808,7 +823,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
  }
  
  /* ---- Compatibility and the header of a serialized structure ---- */
-@@ -1119,7 +1246,7 @@ struct kk_convert_args {
+@@ -1119,7 +1257,7 @@ struct kk_convert_args {
     uint64_t destination;
     uint64_t control;
     uint32_t count;
@@ -817,7 +832,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
  };
  
  struct kk_inflate_args {
-@@ -1129,10 +1256,19 @@ struct kk_inflate_args {
+@@ -1129,10 +1267,19 @@ struct kk_inflate_args {
     uint32_t count;
  };
  
@@ -840,7 +855,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
  {
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_rt_state *rt = kk_rt_state_get(dev);
-@@ -1144,20 +1280,135 @@ kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+@@ -1144,20 +1291,135 @@ kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
     }
  
     for (uint32_t i = 0; i < pass_count; i++) {
@@ -984,7 +999,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
  kk_as_build_bottom_level(
     struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
     const VkAccelerationStructureBuildGeometryInfoKHR *info,
-@@ -1168,11 +1419,12 @@ kk_as_build_bottom_level(
+@@ -1168,11 +1430,12 @@ kk_as_build_bottom_level(
  
     const uint32_t count = MAX2(info->geometryCount, 1u);
     STACK_ARRAY(struct mtl_as_geometry, geometries, count);
@@ -999,7 +1014,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
     const uint64_t scratch = info->scratchData.deviceAddress;
  
     if (geometries == NULL || passes == NULL) {
-@@ -1180,24 +1432,18 @@ kk_as_build_bottom_level(
+@@ -1180,24 +1443,18 @@ kk_as_build_bottom_level(
        goto out;
     }
  
@@ -1029,7 +1044,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
     mtl_as_descriptor *descriptor = mtl_new_primitive_as_descriptor(
        geometries, count, kk_as_usage(info->flags, total));
     if (descriptor == NULL) {
-@@ -1206,36 +1452,59 @@ kk_as_build_bottom_level(
+@@ -1206,36 +1463,59 @@ kk_as_build_bottom_level(
     }
  
     const struct mtl_as_sizes sizes = mtl_device_as_sizes(dev->mtl_handle, descriptor);
@@ -1097,7 +1112,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
  kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
                        const VkAccelerationStructureBuildGeometryInfoKHR *info,
                        const VkAccelerationStructureBuildRangeInfoKHR *ranges,
-@@ -1248,72 +1517,87 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+@@ -1248,72 +1528,87 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
        rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
     if (programs == NULL) {
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
@@ -1171,9 +1186,8 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
 -      return;
 +      return false;
-    }
- 
--   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
++   }
++
 +   const bool refit = info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
 +   const uint64_t metal_B = kk_as_metal_scratch_B(
 +      refit ? sizes.refit_scratch_B : sizes.build_scratch_B);
@@ -1192,8 +1206,9 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
 +   if (descriptor == NULL) {
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
 +      return false;
-+   }
-+
+    }
+ 
+-   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
 +   if (instances > 0) {
 +      const struct kk_convert_args args = {
 +         .source = source,
@@ -1223,7 +1238,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
  }
  
  VKAPI_ATTR void VKAPI_CALL
-@@ -1354,16 +1638,32 @@ kk_CmdBuildAccelerationStructuresKHR(
+@@ -1354,16 +1649,32 @@ kk_CmdBuildAccelerationStructuresKHR(
             !kk_as_cmd_place(cmd, src)))
           return;
  
@@ -1262,7 +1277,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
     }
     kk_as_barrier(encoder);
  }
-@@ -1386,12 +1686,32 @@ kk_CmdCopyAccelerationStructureKHR(
+@@ -1386,12 +1697,32 @@ kk_CmdCopyAccelerationStructureKHR(
     if (encoder == NULL)
        return;
  
@@ -1296,7 +1311,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ce
        mtl_encode_as_copy_and_compact(encoder, src->mtl, dst->mtl);
     else
        mtl_encode_as_copy(encoder, src->mtl, dst->mtl);
-@@ -1519,17 +1839,15 @@ kk_CmdCopyMemoryToAccelerationStructureKHR(
+@@ -1519,17 +1850,15 @@ kk_CmdCopyMemoryToAccelerationStructureKHR(
        dst->mtl_va;
     /* The blob is the application's memory, and its header says how much
      * there is of it, so what is read is held to the allocation it starts in. */
@@ -5215,7 +5230,7 @@ index 0000000000000000000000000000000000000000..3abe25c4458deaa81e7a2c41294a19e7
 +
 +#endif
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..b6515002ffa9d11ea416503b372a0d0262aca939 100644
+index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..08d21b73d53da4e3df3bd317cc5486df02ab9ec2 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
 @@ -6,6 +6,7 @@
@@ -5267,7 +5282,7 @@ index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..b6515002ffa9d11ea416503b372a0d02
  VkResult
  kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                     const VkImageViewCreateInfo *pCreateInfo)
-@@ -114,8 +149,29 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -114,8 +149,30 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
  
     memset(view, 0, sizeof(*view));
  
@@ -5289,6 +5304,7 @@ index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..b6515002ffa9d11ea416503b372a0d02
 +    * layer, have no texture Metal makes, and a Venus guest passes them on as
 +    * the guest sent them. */
 +   if (!kk_image_view_counts_ok(image, view)) {
++      kk_image_view_finish(dev, view);
 +      return vk_errorf(dev, VK_ERROR_VALIDATION_FAILED_EXT,
 +                       "an image view names more levels or layers than its "
 +                       "type takes");
