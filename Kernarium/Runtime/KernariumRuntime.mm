@@ -2038,6 +2038,12 @@ public:
         std::printf("Kernarium: %s\n", message.c_str());
     }
 
+    void restartLoopStopped(const std::string& message) noexcept override
+    {
+        uml::runtime::end_session_restart_loop(
+            KERNARIUM_RUNTIME_RESULT_RESTART_LOOP, message);
+    }
+
     void restarting(unsigned restarts) noexcept override
     {
         if (FootprintReporter::enabled())

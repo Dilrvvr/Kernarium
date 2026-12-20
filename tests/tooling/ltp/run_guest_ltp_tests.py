@@ -129,6 +129,26 @@ class ResultParsingTests(unittest.TestCase):
             [("pass", "x86-64 has the legacy syscall"), ("pass", "shared")],
         )
 
+    def test_expectation_overrides_carry_the_skip_count_of_the_new_expectation(self) -> None:
+        cases = [
+            runner.Case("syscalls", "a", "a", "pass-with-skip", 60, "arm64", skipped=1),
+            runner.Case("syscalls", "b", "b", "skip", 60, "arm64", skipped=1),
+            runner.Case("syscalls", "c", "c", "pass", 60, "shared"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "expectations.tsv"
+            path.write_text(
+                "syscalls\ta\tpass\tx86-64 passes the arm64 skip\n"
+                "syscalls\tb\tskip\tx86-64 skips twice\tskipped=2\n"
+                "syscalls\tc\tpass-with-skip\tx86-64 skips one\tskipped=1\n",
+                encoding="utf-8",
+            )
+            overridden = runner.load_expectation_overrides(path, cases)
+        self.assertEqual(
+            [(case.expectation, case.skipped) for case in overridden],
+            [("pass", None), ("skip", 2), ("pass-with-skip", 1)],
+        )
+
     def test_expectation_overrides_are_strict(self) -> None:
         cases = [runner.Case("syscalls", "a", "a", "pass", 60, "shared")]
         for body, message in (
@@ -136,6 +156,10 @@ class ResultParsingTests(unittest.TestCase):
             ("syscalls\ta\tpass\tr\n", "already expects"),
             ("syscalls\ta\tbogus\tr\n", "invalid expectation"),
             ("syscalls\ta\thardware-exempt\n", "four nonempty"),
+            ("syscalls\ta\tpass-with-skip\tr\n", "needs a skipped=N"),
+            ("syscalls\ta\thardware-exempt\tr\tskipped=1\n", "belongs only to"),
+            ("syscalls\ta\tskip\tr\tskipped=0\n", "invalid skipped=N"),
+            ("syscalls\ta\tskip\tr\tswap=1G\n", "must be a skipped=N"),
             (
                 "syscalls\ta\thardware-exempt\tr\nsyscalls\ta\thardware-exempt\tr\n",
                 "duplicate case",
@@ -451,6 +475,105 @@ class ResultParsingTests(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn("LTP cannot see", completed.stderr)
 
+    def test_ltp_metadata_check_accepts_only_the_pinned_ltp_release(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            modules_root, config = self.install_metadata(root, b"kernel/drivers/net/veth.ko\n")
+            version = root / "Version"
+
+            def check(release: str | None) -> subprocess.CompletedProcess[str]:
+                script = runner.ltp_metadata_check(
+                    "test-release",
+                    str(modules_root),
+                    str(config),
+                    ("gzip", "-cd"),
+                    ("printf", "test-release"),
+                    release,
+                    str(version),
+                )
+                return subprocess.run(
+                    ["/bin/sh", "-c", script], check=False, capture_output=True, text=True
+                )
+
+            # No image is asked for a release unless the caller names one.
+            self.assertEqual(check(None).returncode, 0)
+            # No file, then another release, then the release itself.
+            completed = check("20260930")
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn(
+                "LTP release mismatch: expected 20260930, image holds none", completed.stderr
+            )
+            version.write_text("20260529\n", encoding="utf-8")
+            completed = check("20260930")
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("image holds 20260529", completed.stderr)
+            version.write_text("20260930\n", encoding="utf-8")
+            self.assertEqual(check("20260930").returncode, 0)
+            version.write_text("202609300\n", encoding="utf-8")
+            self.assertNotEqual(check("20260930").returncode, 0)
+        with self.assertRaises(ValueError):
+            runner.ltp_metadata_check("test-release", ltp_release="bad release")
+
+    def test_the_payloads_name_the_release_the_campaign_expects(self) -> None:
+        payloads = runner.ltp_builtin_driver_payloads(
+            b"kernel/drivers/net/veth.ko\n", "test-release", "20260930"
+        )
+        script = payloads[runner.LTP_METADATA_CHECK].contents
+        self.assertIn(b"expected_ltp_release=20260930", script)
+        self.assertIn(runner.LTP_VERSION_FILE.encode(), script)
+
+    def test_the_pin_file_names_the_release_the_campaign_expects(self) -> None:
+        release = runner.load_ltp_release()
+        self.assertRegex(release, r"^[0-9]{8}$")
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "pin.env"
+            for text, message in (
+                ("# only a comment\nLTP_COMMIT=0\n", "does not pin LTP_TAG"),
+                ("LTP_TAG=bad tag\n", "invalid LTP_TAG"),
+                ("LTP_TAG=\n", "invalid LTP_TAG"),
+            ):
+                with self.subTest(text=text):
+                    path.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, message):
+                        runner.load_ltp_release(path)
+            path.write_text("# pin\nLTP_COMMIT=0\nLTP_TAG=20991231\n", encoding="utf-8")
+            self.assertEqual(runner.load_ltp_release(path), "20991231")
+            with self.assertRaisesRegex(ValueError, "cannot read"):
+                runner.load_ltp_release(path.with_name("absent.env"))
+
+    def test_the_default_root_image_is_the_one_image_of_the_pinned_release(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = pathlib.Path(directory)
+            for guest_arch, names in (
+                ("arm64", ("ltp-arm64-20260930.erofs", "ltp-arm64-20260930.erofs.json")),
+                (
+                    "x86_64",
+                    (
+                        "ltp-x86_64-20260930-r2.erofs",
+                        "ltp-x86_64-20260930-r2.erofs.sha256",
+                        "ltp-x86_64-20260529.erofs",
+                    ),
+                ),
+            ):
+                (store / f"ltp-{guest_arch}").mkdir()
+                for name in names:
+                    (store / f"ltp-{guest_arch}" / name).touch()
+            self.assertEqual(
+                runner.default_rootfs("arm64", "20260930", store).name, "ltp-arm64-20260930.erofs"
+            )
+            self.assertEqual(
+                runner.default_rootfs("x86_64", "20260930", store).name,
+                "ltp-x86_64-20260930-r2.erofs",
+            )
+            # No image of the release, or two of it, is never guessed between.
+            with self.assertRaisesRegex(ValueError, "found 0"):
+                runner.default_rootfs("arm64", "20270101", store)
+            (store / "ltp-x86_64/ltp-x86_64-20260930-r3.erofs").touch()
+            with self.assertRaisesRegex(ValueError, "found 2"):
+                runner.default_rootfs("x86_64", "20260930", store)
+            with self.assertRaisesRegex(ValueError, "found 0"):
+                runner.default_rootfs("arm64", "20260930", store / "absent")
+
     def test_ltp_boot_checks_the_driver_metadata(self) -> None:
         guest = object.__new__(runner.Guest)
         with (
@@ -612,6 +735,37 @@ class ResultParsingTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 runner.load_manifest(path)
+
+    def test_manifest_parses_the_skip_count(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "verified.tsv"
+            path.write_text(
+                "syscalls\ta\ta\tpass-with-skip\t60\tr\tskipped=4\t2G\n"
+                "syscalls\tb\tb\tskip\t60\tr\tskipped=1\n"
+                "syscalls\tc\tc\tpass\t60\tr\n",
+                encoding="utf-8",
+            )
+            cases = {case.test_id: case for case in runner.load_manifest(path)}
+        self.assertEqual((cases["a"].skipped, cases["a"].memory), (4, "2G"))
+        self.assertEqual(cases["b"].skipped, 1)
+        self.assertIsNone(cases["c"].skipped)
+
+    def test_manifest_skip_count_is_exact_and_belongs_to_two_expectations(self) -> None:
+        for row, message in (
+            ("pass-with-skip\t60\tr", "needs a skipped=N"),
+            ("skip\t60\tr", "needs a skipped=N"),
+            ("pass\t60\tr\tskipped=1", "belongs only to"),
+            ("userspace-exempt\t60\tr\tskipped=1", "belongs only to"),
+            ("skip\t60\tr\tskipped=0", "invalid skipped=N"),
+            ("skip\t60\tr\tskipped=-1", "invalid skipped=N"),
+            ("skip\t60\tr\tskipped=two", "invalid skipped=N"),
+            ("skip\t60\tr\tskipped=1\tskipped=1", "duplicate"),
+        ):
+            with self.subTest(row=row), tempfile.TemporaryDirectory() as directory:
+                path = pathlib.Path(directory) / "verified.tsv"
+                path.write_text(f"syscalls\tx\tx\t{row}\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    runner.load_manifest(path)
 
     def test_manifest_parses_serial_option(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1091,6 +1245,82 @@ page dumped because: still mapped when deleted
             (32, {"skipped": 1}),
         ):
             self.assertFalse(runner.accepted(runner.Result(case, return_code, summary, "")))
+
+    def test_pass_with_skip_requires_the_exact_skip_count(self) -> None:
+        case = runner.Case(
+            "syscalls", "fanotify21", "fanotify21", "pass-with-skip", 60, "r", skipped=32
+        )
+
+        def result(code: int, **counts: int) -> runner.Result:
+            return runner.Result(case, code, counts, "")
+
+        self.assertTrue(runner.accepted(result(0, passed=60, skipped=32)))
+        # More skips, fewer skips, none, a failure, or a changed exit status.
+        self.assertFalse(runner.accepted(result(0, passed=60, skipped=33)))
+        self.assertFalse(runner.accepted(result(0, passed=60, skipped=31)))
+        self.assertFalse(runner.accepted(result(0, passed=92)))
+        self.assertFalse(runner.accepted(result(0, passed=0, skipped=32)))
+        self.assertFalse(runner.accepted(result(1, passed=59, failed=1, skipped=32)))
+        self.assertFalse(runner.accepted(result(2, passed=60, broken=1, skipped=32)))
+        self.assertFalse(runner.accepted(result(32, passed=60, skipped=32)))
+        self.assertFalse(runner.accepted(result(4, passed=60, skipped=32, warnings=1)))
+        # A row built without its count never accepts.
+        unchecked = runner.Case("syscalls", "x", "x", "pass-with-skip", 60, "r")
+        self.assertFalse(
+            runner.accepted(runner.Result(unchecked, 0, {"passed": 1, "skipped": 1}, ""))
+        )
+
+    def test_skip_expectation_notices_a_pass_or_a_different_outcome(self) -> None:
+        case = runner.Case("crypto", "crypto_user02", "crypto_user02", "skip", 60, "r", skipped=1)
+
+        def result(code: int, **counts: int) -> runner.Result:
+            return runner.Result(case, code, counts, "")
+
+        self.assertTrue(runner.accepted(result(32, skipped=1)))
+        # The suite's bug fixed: the case passes again.
+        self.assertFalse(runner.accepted(result(0, passed=3)))
+        self.assertFalse(runner.accepted(result(0, passed=2, skipped=1)))
+        # It fails or breaks differently, or skips for a different count.
+        self.assertFalse(runner.accepted(result(1, failed=1)))
+        self.assertFalse(runner.accepted(result(2, broken=1)))
+        self.assertFalse(runner.accepted(result(1, failed=1, skipped=1)))
+        self.assertFalse(runner.accepted(result(32, skipped=2)))
+        # A harness error or a silent exit is no skip.
+        self.assertFalse(runner.accepted(runner.Result(case, None, {}, "", "timed out")))
+        self.assertFalse(runner.accepted(result(32)))
+
+    def test_kernel_config_failure_exemption_requires_a_real_failure(self) -> None:
+        case = runner.Case(
+            "syscalls",
+            "keyctl23",
+            "keyctl23",
+            "kernel-config-failure-exempt",
+            60,
+            "CONFIG_SYSTEM_TRUSTED_KEYRING is unset",
+        )
+        self.assertTrue(
+            runner.accepted(runner.Result(case, 1, {"passed": 2, "failed": 4, "broken": 0}, ""))
+        )
+        self.assertFalse(runner.accepted(runner.Result(case, 0, {"passed": 6}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 32, {"skipped": 1}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 2, {"failed": 1, "broken": 1}, "")))
+
+    def test_the_candidate_option_cannot_name_an_expectation_that_needs_a_count(self) -> None:
+        for expectation in sorted(runner.SKIP_COUNT_EXPECTATIONS):
+            with self.subTest(expectation=expectation), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    runner.parse_arguments(
+                        [
+                            "--emulator",
+                            "e",
+                            "--manifest",
+                            "m",
+                            "--modules-builtin",
+                            "b",
+                            "--candidate-expectation",
+                            expectation,
+                        ]
+                    )
 
     def test_static_kernel_module_case_is_accepted_as_not_applicable(self) -> None:
         case = runner.Case(

@@ -502,9 +502,11 @@ struct RootRulesTests {
 
 struct RootFallbackRecordTests {
     private func record(
-        end: String, status: Int = 0, boot: String? = "unfinished", running: Bool = false, ramdisk: String? = "root"
+        end: String, status: Int = 0, boot: String? = "unfinished", running: Bool = false, ramdisk: String? = "root",
+        message: String? = nil
     ) throws -> SessionRecord {
         var text = "uml-session 8\nstate \(running ? "running" : "ended")\nend \(end)\nstatus \(status)\npid 1\n"
+        if let message { text += "message \(message)\n" }
         if let boot { text += "boot \(boot)\nrestarts 0\n" }
         if let ramdisk { text += "ramdisk \(ramdisk)\n" }
         return try #require(SessionRecord(text: text))
@@ -514,6 +516,44 @@ struct RootFallbackRecordTests {
         #expect(RootFallbackRule.endedBeforeBoot(try record(end: "guest-panic")))
         #expect(RootFallbackRule.endedBeforeBoot(try record(end: "kernel-abort")))
         #expect(RootFallbackRule.endedBeforeBoot(try record(end: "kernel-exit", status: 1)))
+    }
+
+    /// A kernel that returned with no word of how it ended is "failed" in the record, as the runtime
+    /// says it, whatever status it returned (C21): the boot never finished with the Magisk ramdisk, which
+    /// is a failed start with root as a panic or an exit with an error status is.
+    @Test func aKernelThatReturnedWithNoEndBeforeAndroidBootedIsAFailedStartToo() throws {
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "failed")))
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "failed", status: 126)))
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "failed", boot: "unobserved")))
+        // The same end after Android booted, or on a boot that did not use the Magisk ramdisk, is not.
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", boot: "completed")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: "stock")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: "recovery")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: nil)))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", running: true)))
+    }
+
+    /// A "failed" end that names its cause is the host's: the loader refused the kernel, or a guest disk could not
+    /// be locked again on resume. The Magisk ramdisk had nothing to do with it, and a stock start would fail the same.
+    @Test func aFailedEndThatNamesItsCauseIsNotAFailedStartWithRoot() throws {
+        #expect(!RootFallbackRule.endedBeforeBoot(
+            try record(end: "failed", status: 126, boot: "unobserved", message: "UML ELF: invalid AArch64 ET_DYN image")))
+        #expect(!RootFallbackRule.endedBeforeBoot(
+            try record(end: "failed", status: 70, message: "a guest disk changed or cannot be relocked on resume (errno 9)")))
+    }
+
+    /// A guest that restarted until the runtime's guard stopped it ends its last session as "restart-loop"
+    /// (C14): the in-process rule counts the same run as a failed start (`restartedInALoop`), and a record read
+    /// at the next launch must say the same, where the old word, "restarted", was an orderly end.
+    @Test func aRootedStartThatRestartedUntilTheGuardStoppedItIsAFailedStartToo() throws {
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", status: -100)))
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", boot: "unobserved")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", boot: "completed")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", ramdisk: "stock")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", ramdisk: "recovery")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", running: true)))
+        // An ordinary restart is still an orderly end.
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restarted")))
     }
 
     @Test func aRootedStartThatPanickedBeforeInitSaidAnythingIsAFailedStartToo() throws {
@@ -545,7 +585,7 @@ struct RootFallbackRecordTests {
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "guest-panic", boot: nil)))
         // A kernel's clean exit, a stop, a power-off.
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "kernel-exit", status: 0)))
-        for end in ["powered-off", "restarted", "stopped", "host-fault", "hibernation-restore-failed", "process-exit", "failed"] {
+        for end in ["powered-off", "restarted", "stopped", "host-fault", "hibernation-restore-failed", "process-exit"] {
             let ended = try record(end: end, status: 1)
             #expect(!RootFallbackRule.endedBeforeBoot(ended), "\(end)")
             #expect(!RootFallbackRule.endedBeforeBoot(try record(end: end, status: 1, boot: "unobserved")), "\(end) unobserved")

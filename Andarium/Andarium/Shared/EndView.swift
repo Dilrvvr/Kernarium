@@ -102,7 +102,9 @@ struct EndView: View {
     }
 }
 
-/// What the failure screen says of an end, in the person's language. A memory
+/// What the failure screen says of an end, in the person's language. A start
+/// that ended before the runtime ran the guest (`RunEnd.startFailure`) says it
+/// could not start, whatever the cause: it was no guest that stopped. A memory
 /// the device would not give is named as the cause: nothing ran, and a smaller
 /// size starts. Where no smaller size is offered (`leastOfferedMiB`, the
 /// bottom of the memory ruler) the advice is the plain one, for lowering the
@@ -131,6 +133,10 @@ struct EndWords: Equatable {
                     localized: "This device couldn’t give it \(Formats.size(mib: memoryRefusedMiB)) of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine."
                 )
                 : again
+        } else if end.startFailure != nil {
+            // The cause is in the report below; the way out is the screen's own.
+            headline = String(localized: "The virtual machine could not start")
+            advice = again
         } else {
             headline = end.stoppedByUser
                 ? String(localized: "You stopped the virtual machine")
