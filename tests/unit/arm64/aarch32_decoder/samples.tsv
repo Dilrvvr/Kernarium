@@ -367,7 +367,7 @@ A32	ed345e00	instruction	LDC_i_A1_pre	1	0	LDC_PRE	0	undefined	profile	none	14	00
 A32	0c925e00	instruction	LDC_i_A1_unind	1	0	LDC_OPTION	0	undefined	profile	none	14	0000000000000000
 A32	ec9f5e05	instruction	LDC_l_A1	1	0	LDC_OPTION	0	undefined	profile	none	14	0000000000000000
 A32	08538000	instruction	LDM_e_A1_AS	1	0	sysLDMDA	0	undefined	profile	none	14	0000000000000000
-A32	b97071ba	instruction	LDM_u_A1_AS	1	1	?	0	undefined	profile	none	14	0000000000000000
+A32	08590000	instruction	LDM_u_A1_AS	1	0	-	0	nop	none	none	0	0000000000000000
 A32	089c0f20	instruction	LDM_A1	1	0	LDMIA	0	ok	none	none	0	ab3b42d960a9d3ac
 A32	e8910000	instruction	LDM_A1	1	0	-	0	undefined	unpredictable	none	14	0000000000000000
 A32	e89b1d1f	instruction	LDM_A1	1	0	LDMIA	0	ok	none	none	14	7c5f558f61495a8a
@@ -1228,7 +1228,7 @@ A32	01ebfc91	instruction	STLH_A1	1	0	STLH	0	ok	none	none	0	e427e723f21bb5ef
 A32	e1e7fc98	instruction	STLH_A1	1	0	STLH	0	ok	none	none	14	ba1ad4f63bc69f0a
 A32	e1e9fc95	instruction	STLH_A1	1	0	STLH	0	ok	none	none	14	26a87ef1ddde2229
 A32	e1ecec9e	instruction	STLH_A1	1	1	?	0	undefined	unpredictable	none	14	0000000000000000
-A32	e8e31dfd	instruction	STM_u_A1_AS	1	1	?	0	undefined	profile	none	14	0000000000000000
+A32	e8480000	instruction	STM_u_A1_AS	1	0	-	0	nop	none	none	14	0000000000000000
 A32	088916e7	instruction	STM_A1	1	0	STMIA	0	ok	none	none	0	bd539a4ee24c399d
 A32	e8841f41	instruction	STM_A1	1	0	STMIA	0	ok	none	none	14	607f5bdf7675f005
 A32	e8845bf5	instruction	STM_A1	1	0	STMIA	0	ok	none	none	14	0abb256a3901bc3d

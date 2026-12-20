@@ -328,6 +328,11 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         # The profile leaves SETEND out, but the decoder runs SETEND LE as a
         # NOP (the endianness is little already); SETEND BE never decodes.
         return ("hint", 0, 0)
+    if row.name in ("LDM_u_A1_AS", "STM_u_A1_AS"):
+        # The decoder runs a user-register transfer as the plain one, and with
+        # an empty list as a NOP, which is all that reaches the engine under
+        # these names.
+        return ("hint", 0, 0)
     if row.availability != "implemented":
         return ("none", 0, 0)
     if row.level == "simd":

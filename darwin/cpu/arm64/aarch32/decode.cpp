@@ -231,12 +231,44 @@ bool executes_although_unpredictable(Form form, std::uint32_t word, const Operan
 /* SETEND LE, the one SETEND the profile runs: A32 0xF1010000 and T16 0xB650,
  * in an IT block too, with every should-be-zero bit clear. A Cortex-A72 runs
  * it as a NOP (the endianness is already little) and switches to big-endian
- * for SETEND BE, which stays refused with the PSTATE.E state it would set. */
+ * for SETEND BE, which stays refused with the PSTATE.E state it would set. A
+ * SETEND with a should-be-zero bit set is refused too, as the profile reason
+ * of the form (the should-be-zero check comes after). */
 bool setend_little(Form form, std::uint32_t word) noexcept
 {
 	if (form == Form::SETEND_A1)
 		return word == 0xF1010000U;
 	return form == Form::SETEND_T1 && word == 0xB6500000U;
+}
+
+/* An LDM or STM of user registers (the S bit set, the register list without
+ * the PC): the form at EL0 is the plain transfer, whatever W says. */
+bool user_transfer(Form form) noexcept
+{
+	return form == Form::LDM_u_A1_AS || form == Form::STM_u_A1_AS;
+}
+
+/* The same with an empty register list, whatever the base register and W: a
+ * Cortex-A72 runs it as a NOP, with no access to memory and no writeback. */
+bool empty_user_transfer(Form form, std::uint32_t word) noexcept
+{
+	return user_transfer(form) && (word & 0xFFFFU) == 0;
+}
+
+/* The coprocessor 15 registers a Cortex-A72 leaves the flags alone for when
+ * an MRC names the PC as its destination. */
+bool reads_into_pc_ignored(SysReg sysreg, std::uint32_t word) noexcept
+{
+	switch (sysreg) {
+	case SysReg::tpidruro:
+	case SysReg::tpidrurw_read:
+	case SysReg::cntfrq:
+		return true;
+	case SysReg::read_zero:
+		return field(word, 8, 1) == 1; /* PMUSERENR, not the Jazelle ID register */
+	default:
+		return false;
+	}
 }
 
 /* The reason an operand program's UNPREDICTABLE outcome gives. VMULL (integer)
@@ -266,8 +298,10 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 		return;
 	}
 	if (info.availability == Availability::undefined_at_el0) {
-		/* SETEND LE leaves the endianness the profile has: a NOP. */
-		if (setend_little(result.form, word)) {
+		/* SETEND LE leaves the endianness the profile has: a NOP. An LDM or
+		 * STM of user registers with an empty list transfers nothing and
+		 * writes nothing back. */
+		if (setend_little(result.form, word) || empty_user_transfer(result.form, word)) {
 			result.status = Status::nop;
 			result.reason = Reason::none;
 			return;
@@ -315,11 +349,10 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 			undefine(result, Reason::profile);
 			return;
 		}
-		/* A Cortex-A72 changes nothing for a read of PMUSERENR into the PC
-		 * (APSR_nzcv), where the Jazelle ID register of coprocessor 14 clears
-		 * the flags. */
-		if (result.sysreg == SysReg::read_zero && field(word, 8, 1) == 1
-			&& result.operands.t == 15) {
+		/* A Cortex-A72 changes nothing for a read of a coprocessor 15 register
+		 * (TPIDRURO, TPIDRURW, CNTFRQ, PMUSERENR) into the PC (APSR_nzcv),
+		 * where the Jazelle ID register of coprocessor 14 clears the flags. */
+		if (reads_into_pc_ignored(result.sysreg, word) && result.operands.t == 15) {
 			result.sysreg = SysReg::none;
 			result.status = Status::nop;
 			result.reason = Reason::none;
@@ -334,11 +367,11 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 		}
 		/* An MSR whose x field is set writes PSTATE.E from bit 9 of its value,
 		 * the endianness the profile does not implement, and no other bit at
-		 * EL0 (the c field is ignored too): an immediate with that bit clear
-		 * writes nothing there and executes; a register's bit is not known. */
-		if (std::string_view(info.mnemonic) == "MSR"
-			&& (field(word, result.isa == Isa::a32 ? 16 : 8, 4) & 2U) != 0
-			&& (result.form != Form::MSR_i_A1_AS || (result.operands.imm32 >> 9 & 1) != 0)) {
+		 * EL0 (the c field is ignored too). An immediate with that bit set is
+		 * refused here; a register's bit is not known until it runs, where
+		 * the engines raise the undefined instruction for a set bit. */
+		if (result.form == Form::MSR_i_A1_AS && (field(word, 16, 4) & 2U) != 0
+			&& (result.operands.imm32 >> 9 & 1) != 0) {
 			undefine(result, Reason::profile);
 			return;
 		}
@@ -367,10 +400,10 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
  * outcomes):
  *
  * - An A32 LDM or STM of user registers (the S bit set; an LDM with the PC in
- *   its list is an exception return and stays refused) with W clear is the LDM
- *   or STM without the S bit: at EL0 the user registers are the registers. With
- *   W set the A72 does the same and does not write back; that word stays
- *   refused as a should-be-zero violation.
+ *   its list is an exception return and stays refused) is the LDM or STM
+ *   without the S bit: at EL0 the user registers are the registers. With W set
+ *   the A72 does the same and does not write back, so the neighbour has W
+ *   clear too. With an empty list it is a NOP (empty_user_transfer()).
  * - An A32 LDRD or STRD with P clear and W set, which no row owns, is the
  *   post-indexed one.
  * - A T32 STRD (immediate) with the PC as the base, which the index leaves out,
@@ -386,8 +419,8 @@ std::uint32_t measured_neighbour(Isa isa, std::uint32_t word, const Row *row) no
 			return word;
 		if (row != nullptr) {
 			const Form form = static_cast<Form>(row->form);
-			if ((form == Form::LDM_u_A1_AS || form == Form::STM_u_A1_AS) && field(word, 21, 1) == 0)
-				return word & ~(1U << 22);
+			if (user_transfer(form) && (word & 0xFFFFU) != 0)
+				return word & ~((1U << 22) | (1U << 21));
 			return word;
 		}
 		return (word & 0x0F3000D0U) == 0x002000D0U ? word & ~(1U << 21) : word;

@@ -1,6 +1,6 @@
 {
   "architecture_archive_sha256": "b389a93f41504376895b723ed6e9861ce369e2253c138e6f4c46e27e95375887",
-  "cases": 39416,
+  "cases": 39663,
   "kind": "aarch32",
   "oracles": {
     "pi4": {
@@ -17,9 +17,9 @@
       "runner": "qemu-arm -cpu max"
     }
   },
-  "pack_sha256": "f716e169745019692dfdf4a6db81071261bcce190c547fcec3f1553647d8bfe0",
+  "pack_sha256": "abd8fcd0fc34ff9e86ceefee6edafc8b84c2af2f7a113476718af0302df58b86",
   "records": {
-    "absent-profile": 1068,
+    "absent-profile": 1065,
     "alu-qemu": 7711,
     "armv8-convert16-qemu": 192,
     "armv8-fz16-qemu": 160,
@@ -32,7 +32,7 @@
     "exclusive-qemu": 256,
     "exclusive-retry-qemu": 14,
     "exclusive-spill-qemu": 96,
-    "executes-pi4": 194,
+    "executes-pi4": 444,
     "fetch-qemu": 994,
     "fpscr-qemu": 252,
     "fpscr-reserved-pi4": 144,

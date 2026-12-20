@@ -4,7 +4,8 @@
 
 The XML describes every AArch32 instruction of an Armv8-A processor. The
 virtual CPU runs a smaller profile (docs/a32-instruction-coverage.md): EL0
-only, no SWP or SETEND BE, no coprocessor access but a few CP15 registers, and
+only, no SWP or SETEND BE, no coprocessor access but a few CP15 registers and
+CP14 JIDR, and
 the Armv8 extensions only where the host has the A64 feature the engines
 lower them onto. This module is the one place where those choices are made,
 so a reader sees the whole profile at once and the generator can assert that

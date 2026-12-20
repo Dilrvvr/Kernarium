@@ -1,5 +1,5 @@
 record	oracle	cases
-absent-profile	profile	1068
+absent-profile	profile	1065
 alu-qemu	qemu	7711
 armv8-convert16-qemu	qemu	192
 armv8-fz16-qemu	qemu	160
@@ -12,7 +12,7 @@ conditions-qemu	qemu	1856
 exclusive-qemu	qemu	256
 exclusive-retry-qemu	qemu	14
 exclusive-spill-qemu	qemu	96
-executes-pi4	pi4	194
+executes-pi4	pi4	444
 fetch-qemu	qemu	994
 fpscr-qemu	qemu	252
 fpscr-reserved-pi4	pi4	144

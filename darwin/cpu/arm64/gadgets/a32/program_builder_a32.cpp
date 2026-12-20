@@ -1128,12 +1128,23 @@ Translator::Result Translator::emit_system(const Instruction &in,
 	case Family::msr: {
 		const unsigned mask = thumb_ ? in.word >> 10 & 3U :
 					       in.word >> 18 & 3U;
+		const bool x_field = ((thumb_ ? in.word >> 9 : in.word >> 17) & 1U) != 0 &&
+				     in.form != Form::MSR_i_A1_AS;
 		std::uintptr_t rn;
 		if (in.form == Form::MSR_i_A1_AS) {
 			set_scratch(scratch0, static_cast<std::uint32_t>(o.imm32));
 			rn = scratch0;
 		} else {
 			rn = static_cast<std::uintptr_t>(o.n) * 8U;
+		}
+		if (mask == 0 && !x_field)
+			return {};
+		if (x_field) {
+			/* The x field writes PSTATE.E from bit 9 of the value, which is not
+			 * implemented: a set bit is an undefined instruction. */
+			push(G::msr_endian_check);
+			push(rn);
+			push(key_);
 		}
 		if (mask == 0)
 			return {};

@@ -20,14 +20,20 @@ measurement that the profile follows.
   state of an IT block and from outside one, over the flags that do and do not
   pass the condition.
 - executes: the words the XML leaves undefined or UNPREDICTABLE that a Cortex-A72
-  runs and the profile therefore runs, each with the neighbour it faults on:
-  LDM and STM of the user registers with the write-back bit clear, an A32
-  LDRD or STRD whose P bit is clear and W bit set, a T32 STRD with the PC as
-  its base, SETEND LE, MSR with the x field and bit 9 clear, and the reads of
-  PMUSERENR and JIDR as zero. The store with the PC as its base is
-  placed so that it stores beyond the program and is read back, or faults at
-  the address it computes, since a store onto the program is not defined for
-  an instruction cache.
+  runs and the profile therefore runs: LDM and STM of the user registers with
+  the write-back bit clear or set (the core writes nothing back) and with an
+  empty list (a NOP), an A32 LDRD or STRD whose P bit is clear and W bit set,
+  a T32 STRD with the PC as its base, SETEND LE, MSR with the x field and bit 9
+  clear (bit 9 of a register's value, or of an immediate), and the reads of
+  PMUSERENR, TPIDRURO, TPIDRURW, CNTFRQ and JIDR, which leave the flags when
+  the register is the PC (JIDR clears them). Some rows are neighbours the
+  core faults on: a load of user registers with the PC in the list, MSR of
+  the SPSR, and the reads and writes of a register nothing names. The store
+  with the PC as its base is placed so that it stores beyond the program and
+  is read back, or faults at the address it computes, since a store onto the
+  program is not defined for an instruction cache. SETEND BE is not a row:
+  the core enters the big-endian mode, which the profile refuses and the
+  decoder tests pin.
 """
 
 from __future__ import annotations
@@ -424,13 +430,112 @@ def executes_case(
 
 def user_block_cases(context: Context) -> list[Case]:
     """LDM and STM of the user registers: as the plain instruction with the
-    same list, without a write-back; an exception return (the PC in a load) faults."""
+    same list, without a write-back whether the W bit is set or not; an
+    exception return (the PC in a load) faults, as the W bit set does."""
 
-    def word(cond: int, mode: str, load: int, regs: int) -> int:
+    def word(cond: int, mode: str, load: int, regs: int, wback: int = 0, rn: int = 0) -> int:
         p, u = USER_MODES[mode]
-        return cond << 28 | 0b100 << 25 | p << 24 | u << 23 | 1 << 22 | load << 20 | regs
+        return (
+            cond << 28
+            | 0b100 << 25
+            | p << 24
+            | u << 23
+            | 1 << 22
+            | wback << 21
+            | load << 20
+            | rn << 16
+            | regs
+        )
 
     cases = []
+    for mode in USER_MODES:
+        for load in (1, 0):
+            for regs in (0x0006, 0x001E, 0x0003, 0x0072):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"w-{mode}-{'ld' if load else 'st'}.{regs:04x}",
+                        "A32",
+                        word(14, mode, load, regs, 1),
+                        True,
+                        {"r0": EXECUTES_BASE},
+                    )
+                )
+    for rn, regs in ((3, 0x0178), (12, 0x0006), (14, 0x00FF), (13, 0x0006)):
+        for load in (1, 0):
+            cases.append(
+                executes_case(
+                    context,
+                    f"w-base{rn}-{'ld' if load else 'st'}.{regs:04x}",
+                    "A32",
+                    word(14, "ia", load, regs, 1, rn),
+                    True,
+                    {f"r{rn}": EXECUTES_BASE},
+                )
+            )
+    for mode in ("ia", "db"):
+        for regs in (0x8000, 0x8002, 0xC000):
+            cases.append(
+                executes_case(
+                    context,
+                    f"w-{mode}-st.{regs:04x}",
+                    "A32",
+                    word(14, mode, 0, regs, 1),
+                    True,
+                    {"r0": EXECUTES_BASE},
+                )
+            )
+    for load in (1, 0):
+        cases.append(
+            executes_case(
+                context,
+                f"w-unaligned-{'ld' if load else 'st'}",
+                "A32",
+                word(14, "ia", load, 0x0006, 1),
+                True,
+                {"r0": EXECUTES_BASE + 2},
+            )
+        )
+    # The list is empty: the core does nothing, whatever the base, even where
+    # a transfer would fault (a base nothing maps, the PC) or write back.
+    for mode in USER_MODES:
+        for load in (1, 0):
+            for wback in (0, 1):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"empty-{mode}-{'ld' if load else 'st'}{wback}",
+                        "A32",
+                        word(14, mode, load, 0, wback),
+                        True,
+                        {"r0": EXECUTES_BASE},
+                    )
+                )
+    for rn, base in ((0, 0x10), (0, EXECUTES_BASE + 2), (13, EXECUTES_BASE), (14, 0), (15, 0)):
+        for load in (1, 0):
+            for wback in (0, 1):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"empty-base{rn}.{base & 0xFFFF:x}-{'ld' if load else 'st'}{wback}",
+                        "A32",
+                        word(14, "ia", load, 0, wback, rn),
+                        True,
+                        {f"r{rn}": base} if rn != 15 else {},
+                    )
+                )
+    for suffix, flags in (("z0", Z_CLEAR), ("z1", Z_SET)):
+        for load in (1, 0):
+            cases.append(
+                executes_case(
+                    context,
+                    f"empty-eq-{'ld' if load else 'st'}.{suffix}",
+                    "A32",
+                    word(0, "ia", load, 0, 1),
+                    True,
+                    {"r0": EXECUTES_BASE, "apsr": flags},
+                )
+            )
     for mode in USER_MODES:
         for load in (1, 0):
             for regs in (0x0006, 0x001E, 0x0003, 0x0072):
@@ -445,7 +550,7 @@ def user_block_cases(context: Context) -> list[Case]:
                     )
                 )
     for mode in ("ia", "db"):
-        for regs in (0x8002, 0xC000):
+        for regs in (0x8000, 0x8002, 0xC000):
             cases.append(
                 executes_case(
                     context,
@@ -468,17 +573,28 @@ def user_block_cases(context: Context) -> list[Case]:
                     {"r0": EXECUTES_BASE, "apsr": flags},
                 )
             )
-        for cond in (14, 0):
             cases.append(
                 executes_case(
                     context,
-                    f"return-{cond:x}.{suffix}",
+                    f"w-eq-{'ld' if load else 'st'}.{suffix}",
                     "A32",
-                    word(cond, "ia", 1, 0x8002),
-                    False,
+                    word(0, "ia", load, 0x0006, 1),
+                    True,
                     {"r0": EXECUTES_BASE, "apsr": flags},
                 )
             )
+        for cond in (14, 0):
+            for wback in (0, 1):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"return{'-w' if wback else ''}-{cond:x}.{suffix}",
+                        "A32",
+                        word(cond, "ia", 1, 0x8002, wback),
+                        False,
+                        {"r0": EXECUTES_BASE, "apsr": flags},
+                    )
+                )
     cases.append(
         executes_case(
             context,
@@ -699,6 +815,112 @@ def endian_cases(context: Context) -> list[Case]:
     return cases
 
 
+MSR_R1_A = 0xE120F001  # MSR CPSR_<fields>, r1: the fields in bits 19:16
+MSR_R1_T = (0xF380 | 1, 0x8000)  # the fields in bits 11:8 of the second halfword
+
+
+def status_register_cases(context: Context) -> list[Case]:
+    """MSR (register) with the x field and bit 9 of the register clear: it
+    changes nothing but what the f and s fields it also names write, the
+    other bits of the field being ignored. With bit 9 set it turns the byte
+    order the Cortex-A72 reads in, which the profile leaves to the engines,
+    and that only a failing condition lets a program survive."""
+    values = (0x9F0F00FF, 0xF80FFDFF, 0x0000FDFF, 0x60050000 | 0xFC00)
+    cases = []
+    for mask in (0x2, 0x3, 0x6, 0x7, 0xA, 0xB, 0xE, 0xF):
+        for index, value in enumerate(values):
+            for flags in (0x00000000, 0x90050000):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"a-m{mask:x}.{index}.{flags >> 28:x}",
+                        "A32",
+                        MSR_R1_A | mask << 16,
+                        True,
+                        {"r1": value, "apsr": flags},
+                        (),
+                        (MRS_R4_A,),
+                    )
+                )
+    for mask in (0x2, 0x3, 0xA, 0xF):
+        for index in (0, 3):
+            for flags in (0x00000000, 0x90050000):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"t-m{mask:x}.{index}.{flags >> 28:x}",
+                        "T32",
+                        MSR_R1_T[0] << 16 | MSR_R1_T[1] | mask << 8,
+                        True,
+                        {"r1": values[index], "apsr": flags},
+                        (),
+                        MRS_R4_T,
+                    )
+                )
+    for suffix, flags in (("z0", Z_CLEAR), ("z1", Z_SET)):
+        for mask in (0x2, 0xA):
+            cases.append(
+                executes_case(
+                    context,
+                    f"a-eq-m{mask:x}.{suffix}",
+                    "A32",
+                    MSR_R1_A & 0x0FFFFFFF | mask << 16,
+                    True,
+                    {"r1": 0xF8050000, "apsr": flags | 0x10000000},
+                    (),
+                    (MRS_R4_A,),
+                )
+            )
+            cases.append(
+                executes_case(
+                    context,
+                    f"t-it-m{mask:x}.{suffix}",
+                    "T32",
+                    MSR_R1_T[0] << 16 | MSR_R1_T[1] | mask << 8,
+                    True,
+                    {"r1": 0xF8050000, "apsr": flags | 0x10000000},
+                    (IT_EQ,),
+                    MRS_R4_T,
+                    it_state=0x08,
+                )
+            )
+    # Bit 9 set under a condition that fails: the instruction is skipped.
+    for mask in (0x2, 0xA):
+        cases.append(
+            executes_case(
+                context,
+                f"a-eq-b9-m{mask:x}.z0",
+                "A32",
+                MSR_R1_A & 0x0FFFFFFF | mask << 16,
+                True,
+                {"r1": 0xF8050200, "apsr": Z_CLEAR | 0x10000000},
+                (),
+                (MRS_R4_A,),
+            )
+        )
+        cases.append(
+            executes_case(
+                context,
+                f"t-it-b9-m{mask:x}.z0",
+                "T32",
+                MSR_R1_T[0] << 16 | MSR_R1_T[1] | mask << 8,
+                True,
+                {"r1": 0xF8050200, "apsr": Z_CLEAR | 0x10000000},
+                (IT_EQ,),
+                MRS_R4_T,
+                it_state=0x08,
+            )
+        )
+    # The neighbours: the SPSR is not accessible from the user mode.
+    cases.append(executes_case(context, "a-spsr", "A32", MSR_R1_A | 1 << 22 | 0x2 << 16, False, {}))
+    cases.append(
+        executes_case(
+            context, "t-spsr", "T32", (MSR_R1_T[0] | 0x10) << 16 | MSR_R1_T[1] | 0x2 << 8, False, {}
+        )
+    )
+    return cases
+
+
 def status_cases(context: Context) -> list[Case]:
     """MSR (immediate) with the x field and bit 9 of the value clear: the
     bits a program can write are those of the f and s fields it also names,
@@ -706,7 +928,7 @@ def status_cases(context: Context) -> list[Case]:
     order the Cortex-A72 reads in, which the profile refuses."""
     cases = []
     for mask in (0x2, 0x3, 0xA, 0x6, 0xE):
-        for immediate in (0x4FF, 0xCFD, 0xC1C, 0xC01):
+        for immediate in (0x4FF, 0xCFD, 0xC1C, 0xC01, 0x80F):
             for flags in (0x00000000, 0x90050000):
                 cases.append(
                     executes_case(
@@ -726,13 +948,86 @@ def status_cases(context: Context) -> list[Case]:
                 context,
                 f"eq.{suffix}",
                 "A32",
-                0x0322F4FF,
+                0x032AF4FF,
                 True,
                 {"apsr": flags | 0x10000000},
                 (),
                 (MRS_R4_A,),
             )
         )
+    return cases
+
+
+READS = (("tpidruro", 0xEE1D0F70), ("tpidrurw", 0xEE1D0F50), ("cntfrq", 0xEE1E0F10))
+STR_R1_A = 0x05801000  # STREQ r1, [r0]
+STR_R2_A = 0x15802004  # STRNE r2, [r0, #4]
+STR_R1_T = 0x6001  # STR r1, [r0]
+STR_R2_T = 0x6042  # STR r2, [r0, #4]
+ITT_EQ = 0xBF04
+
+
+def read_into_pc_cases(context: Context) -> list[Case]:
+    """MRC of TPIDRURO, TPIDRURW and CNTFRQ into the PC leaves the flags, as
+    the read of PMUSERENR does and the read of JIDR does not (it clears them):
+    the architecture sets the flags from the value. A read under EQ is
+    followed by a store with the same condition and one with the opposite,
+    which say whether the flags changed (a store is behind a skip that a run
+    of instructions with one condition shares)."""
+    cases = []
+    for name, base in READS:
+        for isa, letter in (("A32", "a"), ("T32", "t")):
+            for flags in (0xF0000000, 0x50000000, 0x00000000):
+                cases.append(
+                    executes_case(
+                        context,
+                        f"{name}.{letter}15.{flags >> 28:x}",
+                        isa,
+                        base | 15 << 12,
+                        True,
+                        {"apsr": flags},
+                    )
+                )
+    for name, base in READS + (("pmuserenr", 0xEE190F1E), ("jidr", 0xEEF00E10)):
+        for suffix, flags in (("z0", Z_CLEAR), ("z1", Z_SET)):
+            initial = {"apsr": flags | 0x10000000, "r0": EXECUTES_BASE, "r1": 5, "r2": 9}
+            cases.append(
+                executes_case(
+                    context,
+                    f"{name}.eq15.{suffix}",
+                    "A32",
+                    base & 0x0FFFFFFF | 15 << 12,
+                    True,
+                    initial,
+                    (),
+                    (STR_R1_A, STR_R2_A),
+                )
+            )
+            cases.append(
+                executes_case(
+                    context,
+                    f"{name}.ite15.{suffix}",
+                    "T32",
+                    base | 15 << 12,
+                    True,
+                    initial,
+                    (ITE_EQ,),
+                    (STR_R2_T,),
+                    it_state=ITE_EQ & 0xFF,
+                )
+            )
+            cases.append(
+                executes_case(
+                    context,
+                    f"{name}.itt15.{suffix}",
+                    "T32",
+                    base | 15 << 12,
+                    True,
+                    initial,
+                    (ITT_EQ,),
+                    (STR_R1_T,),
+                    it_state=ITT_EQ & 0xFF,
+                )
+            )
     return cases
 
 
@@ -800,7 +1095,9 @@ def suite_executes(context: Context) -> list[Case]:
         + pc_store_cases(context)
         + endian_cases(context)
         + status_cases(context)
+        + status_register_cases(context)
         + zero_read_cases(context)
+        + read_into_pc_cases(context)
     )
 
 

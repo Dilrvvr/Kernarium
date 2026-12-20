@@ -119,7 +119,7 @@ Transfer describe_transfer(const Instruction &inst) noexcept {
     }
     if (!transfer.load && inst.isa == aarch32::Isa::t32 && o.n == 15) {
       // A T32 STRD with the PC as its base stores at the word-aligned PC plus
-      // the offset, and writes nothing back.
+      // or minus the offset, and writes nothing back.
       transfer.literal = true;
       transfer.imm = static_cast<std::uint32_t>(o.imm32);
       return transfer;

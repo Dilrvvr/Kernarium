@@ -417,13 +417,34 @@ measured-a72	A32	ee191f1e	00	MRC_A1	ok	none	MRC p15, 0, r1, c9, c14, 0 (PMUSEREN
 measured-a72	A32	eef01e10	00	MRC_A1	ok	none	MRC p14, 7, r1, c0, c0, 0 (the Jazelle ID register) reads zero, as a Cortex-A72 runs it
 measured-a72	A32	ee19ff1e	00	MRC_A1	nop	none	MRC p15, 0, pc, c9, c14, 0 (PMUSERENR into APSR_nzcv) changes nothing on a Cortex-A72
 measured-a72	T32	ee19ff1e	00	MRC_T1	nop	none	MRC p15, 0, pc, c9, c14, 0 (PMUSERENR into APSR_nzcv) changes nothing on a Cortex-A72
-measured-a72	A32	e8f00006	00	LDM_u_A1_AS	undefined	profile	LDM of user registers with W set (should be zero): refused, beside the one with W clear
+measured-a72	A32	ee1dff70	00	MRC_A1	nop	none	MRC p15 of TPIDRURO into the PC (APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	A32	ee1dff50	00	MRC_A1	nop	none	MRC p15 of TPIDRURW into the PC (APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	A32	ee1eff10	00	MRC_A1	nop	none	MRC p15 of CNTFRQ into the PC (APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	A32	eef0fe10	00	MRC_A1	ok	none	MRC p14 of the Jazelle ID register into the PC clears the flags on a Cortex-A72
+measured-a72	T32	ee1dff70	00	MRC_T1	nop	none	MRC p15 of TPIDRURO into the PC (APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	T32	ee1dff50	00	MRC_T1	nop	none	MRC p15 of TPIDRURW into the PC (APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	T32	ee1eff10	00	MRC_T1	nop	none	MRC p15 of CNTFRQ into the PC (APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	T32	eef0fe10	00	MRC_T1	ok	none	MRC p14 of the Jazelle ID register into the PC clears the flags on a Cortex-A72
+measured-a72	A32	0e1dff70	00	MRC_A1	nop	none	MRC of TPIDRURO into the PC under EQ: a NOP
+measured-a72	A32	e8f00006	00	LDM_A1	ok	none	LDM of user registers with W set: the plain LDM, no writeback, as a Cortex-A72 runs it
+measured-a72	A32	e8e00006	00	STM_A1	ok	none	STM of user registers with W set: the plain STM, no writeback, as a Cortex-A72 runs it
+measured-a72	A32	e8ff0006	00	LDM_A1	undefined	unpredictable	LDM of user registers with W set and the PC as the base, beside the one with another base
 measured-a72	A32	e8d08002	00	LDM_e_A1_AS	undefined	profile	LDM of user registers with the PC in the list is an exception return
-measured-a72	A32	e8d00000	00	LDM_A1	undefined	unpredictable	LDM of user registers with an empty list
+measured-a72	A32	e8d00000	00	LDM_u_A1_AS	nop	none	LDM of user registers with an empty list: a NOP, as a Cortex-A72 runs it
+measured-a72	A32	e8c08000	00	STM_A1	ok	none	STM of user registers with only the PC in the list: the plain STM, which stores the PC
+measured-a72	A32	e8e08000	00	STM_A1	ok	none	The same with W set: no writeback
+measured-a72	A32	e8c00000	00	STM_u_A1_AS	nop	none	STM of user registers with an empty list: a NOP, as a Cortex-A72 runs it
+measured-a72	A32	e8f00000	00	LDM_u_A1_AS	nop	none	LDM of user registers with an empty list and W set: a NOP, no writeback
+measured-a72	A32	e9c30000	00	STM_u_A1_AS	nop	none	STM of user registers with an empty list in the increment-before mode: a NOP
+measured-a72	A32	e8df0000	00	LDM_u_A1_AS	nop	none	LDM of user registers with an empty list and the PC as the base: a NOP
+measured-a72	A32	08d00000	00	LDM_u_A1_AS	nop	none	LDM of user registers with an empty list under EQ: a NOP
 measured-a72	A32	e0e030d0	00	LDRD_i_A1_post	undefined	unpredictable	LDRD with P clear and W set and an odd register, as the post-indexed one
 measured-a72	T32	e9cff102	00	STRD_i_T1_off	undefined	unpredictable	STRD with the PC as its base and as a transfer register
 measured-a72	A32	f1010200	00	SETEND_A1	undefined	profile	SETEND BE: the endianness state is not modelled
 measured-a72	T16	b6580000	00	SETEND_T1	undefined	profile	SETEND BE: the endianness state is not modelled
 measured-a72	A32	e322fc02	00	MSR_i_A1_AS	undefined	profile	MSR with the x field set and bit 9 of the immediate set: PSTATE.E is not modelled
-measured-a72	A32	e122f002	00	MSR_r_A1_AS	undefined	profile	MSR with the x field set from a register: bit 9 is not known
+measured-a72	A32	e122f002	00	MSR_r_A1_AS	ok	none	MSR with the x field set from a register: a clear bit 9 writes nothing there; the engines refuse a set bit when it runs
+measured-a72	A32	e12ef003	00	MSR_r_A1_AS	ok	none	MSR with the f, s and x fields set from a register
+measured-a72	T32	f3828200	00	MSR_r_T1_AS	ok	none	MSR t32 with the x field set from a register
+measured-a72	A32	e162f002	00	MSR_r_A1_AS	undefined	profile	MSR to the SPSR with the x field set: the SPSR is not reachable at EL0
 measured-a72	A32	ee091f1e	00	MCR_A1	undefined	profile	MCR p15, 0, r1, c9, c14, 0 (PMUSERENR write): faults at EL0

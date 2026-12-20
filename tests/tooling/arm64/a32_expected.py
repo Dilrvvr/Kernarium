@@ -129,9 +129,10 @@ class Reference:
             result.reason = "unpredictable"
             return result
         if form.availability == "undefined_at_el0":
-            if setend_little(form.name, word):
+            if setend_little(form.name, word) or empty_user_transfer(form.name, word):
                 result.status, result.reason = "nop", "none"
                 self.measured = True
+                self.conditioned(result, form, word, it_state, thumb)
                 return result
             result.reason = "profile"
             return result
@@ -175,19 +176,22 @@ class Reference:
                 result.reason = "profile"
                 return result
             self.measured = self.measured or sysreg == "read_zero"
-            if sysreg == "read_zero" and word >> 8 & 1 and evaluator.to_int(ev.locals["t"]) == 15:
-                # PMUSERENR into the PC changes nothing on a Cortex-A72
+            if reads_into_pc_ignored(sysreg, word) and evaluator.to_int(ev.locals["t"]) == 15:
+                # A read into the PC (APSR_nzcv) changes nothing on a Cortex-A72
                 sysreg = "none"
                 quiet = True
+                self.measured = True
         elif form.check == "apsr":
             if ev.locals.get("read_spsr") or ev.locals.get("write_spsr"):
                 result.reason = "profile"
                 return result
             if form.name.startswith("MSR") and msr_mask(fields, word) & 2:
-                if form.name != "MSR_i_A1_AS" or evaluator.to_int(ev.locals["imm32"]) >> 9 & 1:
+                if form.name == "MSR_i_A1_AS" and evaluator.to_int(ev.locals["imm32"]) >> 9 & 1:
                     result.reason = "profile"  # the x field would write PSTATE.E
                     return result
-                self.measured = True  # an immediate that leaves E clear writes nothing there
+                # A register with that bit clear writes nothing there either; the
+                # engines raise the undefined instruction for a set bit at run time.
+                self.measured = True
         elif form.check == "fpscr":
             if word >> 16 & 0xF != 1:
                 result.reason = "profile"
@@ -302,19 +306,39 @@ def setend_little(form: str, word: int) -> bool:
     return form == "SETEND_T1" and word == 0xB6500000
 
 
+def user_transfer(form: str | None) -> bool:
+    return form in ("LDM_u_A1_AS", "STM_u_A1_AS")
+
+
+def empty_user_transfer(form: str | None, word: int) -> bool:
+    """An LDM or STM of user registers with an empty list, whatever the base
+    register and W: a NOP on a Cortex-A72."""
+    return user_transfer(form) and word & 0xFFFF == 0
+
+
+def reads_into_pc_ignored(sysreg: str, word: int) -> bool:
+    """The coprocessor 15 registers a Cortex-A72 leaves the flags alone for when
+    an MRC names the PC as its destination (PMUSERENR, not the Jazelle ID
+    register)."""
+    if sysreg == "read_zero":
+        return bool(word >> 8 & 1)
+    return sysreg in ("tpidruro", "tpidrurw_read", "cntfrq")
+
+
 def measured_neighbour(isa: str, word: int, form: str | None) -> int:
     """The word a Cortex-A72 executes in place of one the profile or the decode
     index leaves out, or the word itself (decode.cpp, measured_neighbour): an A32
-    LDM or STM of user registers with W clear is the one without the S bit; an
-    A32 LDRD or STRD with P clear and W set that no row owns is the one with W
-    clear; a T32 STRD (immediate) with the PC as the base that the index leaves
-    out is the one with another base register, to be named the PC again."""
+    LDM or STM of user registers with a non-empty list is the one without the S
+    bit and with W clear; an A32 LDRD or STRD with P clear and W set that no row
+    owns is the one with W clear; a T32 STRD (immediate) with the PC as the base
+    that the index leaves out is the one with another base register, to be named
+    the PC again."""
     if isa == "A32":
         if word >> 28 == 0xF:
             return word
         if form is not None:
-            if form in ("LDM_u_A1_AS", "STM_u_A1_AS") and not word >> 21 & 1:
-                return word & ~(1 << 22)
+            if user_transfer(form) and word & 0xFFFF:
+                return word & ~((1 << 22) | (1 << 21))
             return word
         return word & ~(1 << 21) if word & 0x0F3000D0 == 0x002000D0 else word
     if isa == "T32" and form is None:
