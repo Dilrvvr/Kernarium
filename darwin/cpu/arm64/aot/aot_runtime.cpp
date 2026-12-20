@@ -530,11 +530,14 @@ namespace {
 
 std::atomic<int> g_state{-1};
 /* Whether the runtime answers an illegal instruction in rewritten code (the
- * handler below, before enter()) in the boot that runs: not at all on a host
- * that has FEAT_I8MM, pending until the boot's first entry puts the handler
- * over SIGILL, then on. */
-enum : int { catch_off = 0, catch_pending = 1, catch_on = 2 };
-std::atomic<int> g_catch{catch_off};
+ * handler below, before enter()) in the boot that runs. A boot starts unset;
+ * its first entry decides: off on a host that has FEAT_I8MM (and it stays
+ * off, so that no later entry does more than read this), pending on one that
+ * has not, until that entry puts the handler over SIGILL, then on. The
+ * decision is the entry's, not a session's start: whatever enables rewritten
+ * code reaches the same answer. */
+enum : int { catch_unset = 0, catch_pending = 1, catch_on = 2, catch_off = 3 };
+std::atomic<int> g_catch{catch_unset};
 void begin_catching() noexcept;
 void end_catching() noexcept;
 
@@ -3075,18 +3078,30 @@ void on_illegal_instruction(int signal_number, siginfo_t *information,
 	g_catch.store(catch_on, std::memory_order_release);
 }
 
-/* The runtime's calls at the start and end of a session. */
+/* The first entry of a boot decides, once, whether this boot answers a trap
+ * at all; another thread's entry that decided first is the answer. */
+[[gnu::noinline]] int decide_catching() noexcept
+{
+	int decided = illegal_stand_in ||
+		!::uml::platform::apple::probed_host_capabilities().has(
+			::uml::platform::ArmFeature::i8mm) ? catch_pending : catch_off;
+	int expected = catch_unset;
+	if (g_catch.compare_exchange_strong(expected, decided,
+		    std::memory_order_acq_rel, std::memory_order_acquire))
+		return decided;
+	return expected;
+}
+
+/* The runtime's calls at the start and end of a session: the next boot
+ * decides afresh. */
 void begin_catching() noexcept
 {
-	g_catch.store(illegal_stand_in ||
-		!::uml::platform::apple::probed_host_capabilities().has(
-			::uml::platform::ArmFeature::i8mm) ? catch_pending : catch_off,
-		std::memory_order_release);
+	g_catch.store(catch_unset, std::memory_order_release);
 }
 
 void end_catching() noexcept
 {
-	g_catch.store(catch_off, std::memory_order_release);
+	g_catch.store(catch_unset, std::memory_order_release);
 	for (auto &slot : g_entrants) {
 		slot.cpu.store(nullptr, std::memory_order_relaxed);
 		slot.frame.store(0, std::memory_order_relaxed);
@@ -3127,11 +3142,15 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 #endif
 	/* A host that has FEAT_I8MM never takes the fault: this is all it does. */
 	Entrant *entrant = nullptr;
-	if (const auto catching = g_catch.load(std::memory_order_acquire);
+	if (auto catching = g_catch.load(std::memory_order_acquire);
 	    catching != catch_off) [[unlikely]] {
-		if (catching == catch_pending)
-			install_illegal_handler();
-		entrant = entrant_of(&cpu);
+		if (catching == catch_unset)
+			catching = decide_catching();
+		if (catching != catch_off) {
+			if (catching == catch_pending)
+				install_illegal_handler();
+			entrant = entrant_of(&cpu);
+		}
 	}
 	const auto outer = entrant != nullptr ?
 		entrant->frame.load(std::memory_order_relaxed) : std::uintptr_t{0};
