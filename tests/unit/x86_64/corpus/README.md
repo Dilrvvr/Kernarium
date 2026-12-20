@@ -36,8 +36,16 @@ through the tiered engine (`x86-64-tier-switch-corpus`) against
 x86 instruction correctness cases that neither upstream covers belong in
 `cases/`, not in new focused tests (keep focused tests only when needing an
 engine hook unavailable to a guest program). Each case is a GNU-syntax `.s`
-file linked at `0x10000`, ending at `HLT`, with one `/* CONFIG ... */` block
-holding FEX `MemoryRegions` and `RegData`. Cases start from zeroed registers
+file linked at `0x10000`, containing a final `HLT`, with one
+`/* CONFIG ... */` block holding FEX `MemoryRegions` and `RegData`. A case
+that should stop earlier on an unmapped read declares the first inaccessible
+byte with `ReadFault` and the faulting `RIP` in `RegData`. The oracle checks
+the hardware access kind, address and saved registers. Both engines also
+check that the reported access is a read. For a case that compares
+per-CPU values, `"PinCPU": true` binds its native oracle child to one CPU
+in the allowed affinity mask. Put trailing inline data after
+`uml_corpus_text_end:` so it remains in the binary without claiming
+instruction coverage. Cases start from zeroed registers
 with IF set, rely only on their code and declared regions, and may make only
 `time(NULL)` (`RAX=201`, `RDI=0`; leave `RAX` undeclared).
 

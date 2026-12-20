@@ -127,6 +127,7 @@ _start:
 	fninit
 	xorl %r9d, %r9d
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 largest:
 	.quad 0xffffffffffffffff

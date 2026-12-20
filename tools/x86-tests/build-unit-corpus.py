@@ -33,11 +33,19 @@ REPOSITORY_CASES = CORPUS / "cases"
 CODE_ADDRESS = 0x1_0000
 STACK_ADDRESS = 0x7000_0000
 PAGE_SIZE = 0x1000
+# The repository runner maps these two ranges before loading a case.
+RUNNER_FIXED_RANGES = ((0xE000_0000, 0xE000_A000), (0xE7FF_F000, 0xE800_1000))
 PACK_MAGIC = b"UMLX86T\0"
 PACK_VERSION = 1
 PACK_KINDS = {"fex": 1, "k": 2, "repository": 3}
 CASE_REQUEST_MAGIC = b"UMLCREQ\0"
 CASE_RESPONSE_MAGIC = b"UMLCRSP\0"
+CASE_PROTOCOL_VERSION = 2
+CASE_READ_FAULT = 2
+CASE_WRITE_FAULT = 3
+CASE_EXECUTE_FAULT = 4
+CASE_PIN_CPU = 1
+CASE_TRACE_FAULT = 2
 # The native helper records each state as an event, an instruction index or
 # RIP offset, sixteen GPRs, sixteen YMM registers and RFLAGS.
 NATIVE_STATE_SIZE = 4 + 4 + 16 * 8 + 16 * 32 + 8
@@ -447,6 +455,22 @@ def parse_disassembly(text: str) -> list[Instruction]:
     return instructions
 
 
+def repository_executable_instructions(
+    source: pathlib.Path, instructions: list[Instruction], elf_tables: str
+) -> list[Instruction]:
+    """Keep the executable portion when the case carries trailing data."""
+    marker = "uml_corpus_text_end"
+    # The disassembler can print a different label at the same address.
+    for line in elf_tables.splitlines():
+        columns = line.split()
+        if len(columns) == 8 and columns[0].endswith(":") and columns[7] == marker:
+            end = int(columns[1], 16)
+            return [instruction for instruction in instructions if instruction.address < end]
+    if re.search(rf"^[ \t]*{marker}[ \t]*:", source.read_text(), re.M):
+        fail(f"linked repository case is missing {marker}: {source}")
+    return instructions
+
+
 def assemble_program(
     source: pathlib.Path,
     temporary: pathlib.Path,
@@ -499,15 +523,17 @@ def assemble_program(
         text=True,
     ).stdout
     instructions = parse_disassembly(disassembly)
-    if not instructions or instructions[0].address != CODE_ADDRESS:
-        fail(f"unexpected linked instruction layout: {source}")
     sections = subprocess.run(
-        [readelf, "-S", "--wide", str(executable)],
+        [readelf, "-SWs" if label == "repository" else "-SW", str(executable)],
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     ).stdout
+    if label == "repository":
+        instructions = repository_executable_instructions(source, instructions, sections)
+    if not instructions or instructions[0].address != CODE_ADDRESS:
+        fail(f"unexpected linked instruction layout: {source}")
     section_match = re.search(
         r"\]\s+\.text\s+PROGBITS\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)",
         sections,
@@ -1195,6 +1221,8 @@ class RepositoryCase:
     instructions: list[Instruction]
     regions: tuple[tuple[int, int], ...]
     registers: tuple[tuple[str, tuple[int, ...]], ...]
+    read_fault: int | None = None
+    pin_cpu: bool = False
 
 
 def register_key(name: str) -> int:
@@ -1220,8 +1248,8 @@ def parse_integer_text(value: object, relative: str) -> int:
 
 def case_configuration(
     source: pathlib.Path, relative: str, code_size: int
-) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[str, tuple[int, ...]], ...]]:
-    """Read the `/* CONFIG ... */` block: FEX's RegData and MemoryRegions."""
+) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[str, tuple[int, ...]], ...], int | None, bool]:
+    """Read the register, region and optional read-fault contract."""
     text = source.read_text()
     marker = "/* CONFIG"
     if text.count(marker) != 1:
@@ -1231,8 +1259,18 @@ def case_configuration(
         config = json.loads(body)
     except json.JSONDecodeError as error:
         fail(f"invalid repository case CONFIG: {relative}: {error}")
-    if not isinstance(config, dict) or not set(config) <= {"MemoryRegions", "RegData"}:
-        fail(f"repository case CONFIG takes only MemoryRegions and RegData: {relative}")
+    if not isinstance(config, dict) or not set(config) <= {
+        "MemoryRegions",
+        "RegData",
+        "ReadFault",
+        "PinCPU",
+    }:
+        fail(
+            f"repository case CONFIG takes only MemoryRegions, RegData, ReadFault and PinCPU: {relative}"
+        )
+    pin_cpu = config.get("PinCPU", False)
+    if not isinstance(pin_cpu, bool):
+        fail(f"repository case PinCPU must be boolean: {relative}")
     expectations = config.get("RegData")
     if not isinstance(expectations, dict) or not expectations:
         fail(f"repository case expects no registers: {relative}")
@@ -1271,7 +1309,18 @@ def case_configuration(
             fail(f"invalid repository case region {address:#x}+{size:#x}: {relative}")
         occupied.append((address, end))
         regions.append((address, size))
-    return tuple(regions), tuple(registers)
+    read_fault = None
+    if "ReadFault" in config:
+        read_fault = parse_integer_text(config["ReadFault"], relative)
+        if not 0 <= read_fault < 1 << 47 or any(
+            first <= read_fault < last for first, last in (*occupied, *RUNNER_FIXED_RANGES)
+        ):
+            fail(f"repository case ReadFault needs an unmapped user address: {relative}")
+        registers_by_name = dict(registers)
+        rip = registers_by_name.get("RIP", (0,))[0]
+        if not CODE_ADDRESS <= rip < CODE_ADDRESS + code_size:
+            fail(f"repository case ReadFault needs a faulting RIP in code: {relative}")
+    return tuple(regions), tuple(registers), read_fault, pin_cpu
 
 
 def collect_repository_cases(
@@ -1298,8 +1347,10 @@ def collect_repository_cases(
             fail(f"failed to assemble repository case {relative}: {(stderr or '').strip()}")
         if b"\xf4" not in code:
             fail(f"repository case has no HLT terminator: {relative}")
-        regions, registers = case_configuration(source, relative, len(code))
-        cases.append(RepositoryCase(relative, code, instructions, regions, registers))
+        regions, registers, read_fault, pin_cpu = case_configuration(source, relative, len(code))
+        cases.append(
+            RepositoryCase(relative, code, instructions, regions, registers, read_fault, pin_cpu)
+        )
     return cases
 
 
@@ -1311,6 +1362,9 @@ def case_config(case: RepositoryCase) -> bytes:
         + struct.pack(f"<{len(values)}Q", *values)
         for name, values in case.registers
     )
+    environment = b""
+    if case.read_fault is not None:
+        environment = b"UML_X86_CORPUS_READ_FAULT\0" + f"{case.read_fault:x}".encode() + b"\0"
     header_size = 4 * 8 + 3 * 4 + 4 * 8
     offsets = [
         header_size,
@@ -1334,22 +1388,30 @@ def case_config(case: RepositoryCase) -> bytes:
         offsets[2],
         0,
         offsets[3],
-        0,
+        int(bool(environment)),
     )
-    return header + regions + registers
+    return header + regions + registers + environment
 
 
 def repository_request(cases: list[RepositoryCase]) -> bytes:
     records = bytearray()
     for case in cases:
         name = case.relative.encode()
-        records.extend(struct.pack("<III", len(name), len(case.code), len(case.regions)))
+        flags = (CASE_PIN_CPU if case.pin_cpu else 0) | (
+            CASE_TRACE_FAULT if case.read_fault is not None else 0
+        )
+        records.extend(struct.pack("<IIII", len(name), len(case.code), len(case.regions), flags))
         for region in case.regions:
             records.extend(struct.pack("<QQ", *region))
         records.extend(name)
         records.extend(case.code)
     identity = hashlib.sha256(records).digest()
-    return CASE_REQUEST_MAGIC + struct.pack("<II", 1, len(cases)) + identity + records
+    return (
+        CASE_REQUEST_MAGIC
+        + struct.pack("<II", CASE_PROTOCOL_VERSION, len(cases))
+        + identity
+        + records
+    )
 
 
 def verify_repository_cases(
@@ -1361,7 +1423,7 @@ def verify_repository_cases(
     if len(data) < header.size:
         fail("native repository response is truncated")
     magic, version, count, vendor, signature, identity = header.unpack_from(data)
-    if magic != CASE_RESPONSE_MAGIC or version != 1:
+    if magic != CASE_RESPONSE_MAGIC or version != CASE_PROTOCOL_VERSION:
         fail("native repository response has an invalid header")
     if identity != request[16:48] or count != len(cases):
         fail("native repository response does not match the generated request")
@@ -1381,8 +1443,21 @@ def verify_repository_cases(
         event, rip_offset = struct.unpack_from("<II", state)
         gprs = struct.unpack_from("<16Q", state, 8)
         vectors = [state[136 + index * 32 : 168 + index * 32] for index in range(16)]
-        if event != 0 or case.code[rip_offset : rip_offset + 1] != b"\xf4":
-            fail(f"native execution did not stop at HLT: {case.relative}")
+        if case.read_fault is None:
+            if event != 0 or case.code[rip_offset : rip_offset + 1] != b"\xf4":
+                fail(f"native execution did not stop at HLT: {case.relative}")
+        else:
+            (address,) = struct.unpack_from("<Q", state, len(state) - 8)
+            if event != CASE_READ_FAULT or address != case.read_fault:
+                access = {
+                    CASE_READ_FAULT: "read",
+                    CASE_WRITE_FAULT: "write",
+                    CASE_EXECUTE_FAULT: "execute",
+                }.get(event, "no page fault")
+                fail(
+                    f"{case.relative}: expected read fault at {case.read_fault:#x}, "
+                    f"native {access} at {address:#x}"
+                )
         for register, values in case.registers:
             if register == "RIP":
                 native = (CODE_ADDRESS + rip_offset,)
@@ -1407,8 +1482,7 @@ def verify_repository_cases(
 
 
 def collect_repository_records(cases: list[RepositoryCase]) -> list[Record]:
-    """A repository case is written for every instruction it runs, so its
-    forms are all of them rather than those left after setup moves."""
+    """Credit the repository case's instruction forms, including setup."""
     return [
         Record(
             "repository",

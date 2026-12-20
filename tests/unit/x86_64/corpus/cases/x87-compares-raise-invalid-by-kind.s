@@ -125,6 +125,7 @@ _start:
 	xorl %r9d, %r9d
 	xorl %esp, %esp
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 one:
 	.quad 0x8000000000000000

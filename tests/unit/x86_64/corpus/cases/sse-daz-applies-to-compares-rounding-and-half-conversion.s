@@ -52,6 +52,7 @@ _start:
 	vcvtps2ph $2, %xmm11, %xmm10
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 denormals_are_zero:
 	.long 0x1fc0
