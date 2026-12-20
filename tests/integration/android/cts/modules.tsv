@@ -305,7 +305,6 @@ CtsWebkitMultiuserTestCases	arm64-v8a	-	extended	app	2	mac	own-guest	-
 CtsWebkitMultiuserTestCases	armeabi-v7a	-	extended	app	2	mac	own-guest	-
 CtsWidgetTestCases29	arm64-v8a	-	extended	app	2	mac	-	-
 CtsWindowManagerDeviceAm	arm64-v8a	-	extended	app	2	mac	-	-
-CtsWindowManagerHostTestCases	arm64-v8a	-	extended	app	2	mac	own-guest,reboot	-
 CtsWindowManagerTestCases	arm64-v8a	-	extended	app	2	mac	-	-
 CtsWrapHwasanTestCases	arm64-v8a	-	extended	eng	2	mac	-	-
 MctsMediaSessionTestCases	arm64-v8a	-	extended	med	2	mac	own-guest	-
@@ -567,3 +566,4 @@ CtsWrapWrapDebugMallocDebugTestCases	arm64-v8a	-	unverified	eng	1	mac	-	-
 CtsSecurityHostTestCases	arm64-v8a	linux-tools	unverified	sec	1	mac	-	android.security.cts.SELinuxNeverallowRulesTest;android.security.cts.SELinuxNeverallowRulesTestVendor;android.security.cts.SELinuxHostTest
 CtsPermissionTestCases	arm64-v8a	bluetooth	unverified	app	1	mac	-	android.permission.cts.NearbyDevicesPermissionTest;android.permission.cts.NearbyDevicesRenouncePermissionTest
 CtsPermissionUiTestCases	arm64-v8a	bluetooth	unverified	app	1	mac	-	android.permissionui.cts.PermissionTest30WithBluetooth
+CtsWindowManagerHostTestCases	arm64-v8a	-	unverified	app	2	mac	own-guest,reboot	-

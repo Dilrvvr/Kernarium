@@ -521,6 +521,8 @@ its own keys. Known non-defect CTS outcomes:
   `#testDownloadWithDownloadManagerDisallowed` fail on LineageOS netd's
   split-tunnel VPN fallback behavior.
 - Device-reboot CTS tests cannot pass when the emulator exits on reboot.
+  `CtsWindowManagerHostTestCases` holds only such a test
+  (`PersistsAcrossRebootsTest`), so its row is `unverified`.
 - `NearbyDevicesPermissionTest` and `NearbyDevicesRenouncePermissionTest`
   (`CtsPermissionTestCases`) and `PermissionTest30WithBluetooth`
   (`CtsPermissionUiTestCases`) need a Bluetooth adapter, which the product

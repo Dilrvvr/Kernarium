@@ -291,7 +291,7 @@ arm64-v8a	CtsWifiTestCases	android.net.wifi.cts.WifiManagerTest#testPasspointCap
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingNoStreaming	profiler start within the test's time limit, which depends on host load
 arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingStreaming	profiler start within the test's time limit, which depends on host load
 arm64-v8a	CtsWindowManagerDeviceOther	android.server.wm.other.TaskMoveTests#testStartActivityWithMovableTaskRequired_withoutPermission	starting the activity without the permission raises no SecurityException
-arm64-v8a	CtsWindowManagerHostTestCases	com.android.cts.windowmanager.deviceside.PersistsAcrossRebootsTest#testPersistsAcrossReboots	test harness race around a reboot: the device is reported unresponsive in some runs
+arm64-v8a	CtsWindowManagerHostTestCases	com.android.cts.windowmanager.deviceside.PersistsAcrossRebootsTest#testPersistsAcrossReboots	the emulator exits when the guest reboots, so tradefed loses the device and the module never finishes
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.DecoderLowLatencyTest#testLowLatencyVideoSdk[9_video/av01_c2.android.av1-dav1d.decoder]	software codec speed, which depends on host load
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[10_c2.android.hevc.decoder_fullhd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[11_c2.android.hevc.decoder_uhd]	software codec speed
