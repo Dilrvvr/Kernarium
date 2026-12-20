@@ -54,6 +54,9 @@ class OutcomeTests(unittest.TestCase):
             "pass-with-skip",
         )
         self.assertEqual(compare.outcome(record("a/b", True, 127, {})), "no-result")
+        self.assertEqual(
+            compare.outcome(record("a/b", False, 1, {"passed": 1})), "pass-nonzero-exit"
+        )
 
     def test_a_harness_error_or_missing_exit_status_is_an_error(self) -> None:
         self.assertEqual(compare.outcome(record("a/b", False, None, {}, "timed out")), "error")
