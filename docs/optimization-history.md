@@ -737,6 +737,17 @@ Splitting the scaled time-stamp counter from the counter's own read ran a few
 percent faster for both reads. RDTSCP stays several times slower than
 LFENCE then RDTSC because the ordered read waits for the pipeline, which is
 the hardware's cost and not the lowering's.
+Two RDTSC reads in a row returned the same value, because the host counter
+ticks every few dozen nanoseconds and a guest reads it every few, so a program
+that compares one read with the next saw a counter that did not run. Keeping
+each thread's last value in the frame and returning the larger of the scaled
+counter and that value plus one makes every RDTSC and RDTSCP read exceed the
+one before it. The price is a dependent store and load per read: a chain of
+back-to-back RDTSC reads went from seven percent faster than before the series
+to a fifth slower, a chain of RDTSCP reads to five percent slower, and a read
+between other work stayed level. A chain is bound about a cycle above the
+counter read itself, so there is little to win back. The gadget engine reads the same counter and
+repeats values as often; it has no per-thread state to hold the last one.
 
 ## AArch32 gadget engine
 
