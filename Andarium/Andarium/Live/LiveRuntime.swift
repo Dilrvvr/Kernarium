@@ -1087,6 +1087,8 @@ final class LiveRuntime: RuntimeDriver {
         androidIsGoingDown = false
         edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
+        // The boot is watched for the space it writes into (`watchesSpace`).
+        updateSpaceWatch()
         // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
         // guest's display has now, where the scene still needs it. Nothing Android was told in an earlier run
         // stands, and the person's dismissal of the notice was for that run.
@@ -2690,16 +2692,16 @@ final class LiveRuntime: RuntimeDriver {
     /// says the space is short for: the person decides what happens to it.
     private var holdsGuestStill: Bool { pause.isPausedForSpace || shuttingDown || spaceAlertOpen }
 
-    /// The space is watched while Android runs a normal start it has booted
-    /// and the guest runs: in front, and behind the screen for its media, for
-    /// the Picture in Picture window, where it writes all the same. Before it
-    /// has booted the start check stands for the
-    /// space, and a guest the application paused for the background or for
-    /// space needs no watching.
+    /// The space is watched while the guest runs a normal start: in front, and
+    /// behind the screen for its media, for the Picture in Picture window,
+    /// where it writes all the same. A boot is watched too: the first one
+    /// writes the most, and a disk that fills before Android is up would hold
+    /// the guest's writes with no word of why. A guest the application paused
+    /// for the background or for space needs no watching.
     nonisolated static func watchesSpace(
-        runActive: Bool, normalRun: Bool, booted: Bool, holdsStill: Bool, phase: PauseController.Phase
+        runActive: Bool, normalRun: Bool, holdsStill: Bool, phase: PauseController.Phase
     ) -> Bool {
-        guard runActive, normalRun, booted, !holdsStill else { return false }
+        guard runActive, normalRun, !holdsStill else { return false }
         switch phase {
         case .foreground, .media, .pictureInPicture: return true
         case .paused: return false
@@ -2708,8 +2710,7 @@ final class LiveRuntime: RuntimeDriver {
 
     private var wantsSpaceWatch: Bool {
         Self.watchesSpace(
-            runActive: runActive, normalRun: normalRun, booted: reachedBootCompleted, holdsStill: holdsGuestStill,
-            phase: pause.phase)
+            runActive: runActive, normalRun: normalRun, holdsStill: holdsGuestStill, phase: pause.phase)
     }
 
     func updateSpaceWatch() {
@@ -2811,9 +2812,15 @@ final class LiveRuntime: RuntimeDriver {
             throw AdbFailure(message: String(localized: "Android is still paused."))
         }
         do {
-            let result = try await operations.shell("reboot -p", limit: .seconds(30))
-            if let code = result.exitCode, code != 0 {
-                throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
+            if reachedBootCompleted {
+                let result = try await operations.shell("reboot -p", limit: .seconds(30))
+                if let code = result.exitCode, code != 0 {
+                    throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
+                }
+            } else {
+                // Android is not up, so there is no shell to ask: the boot is stopped as the person's
+                // Stop stops it, and the run's end says whose choice it was.
+                stopGuest()
             }
             // Android powers off after the command returns, which ends the
             // run; the screen goes with it. Until it has, it is going down.
