@@ -331,6 +331,16 @@ DeviceExtras renderingDevice()
     return extras;
 }
 
+// vkCmdEndRendering2KHR is the extension's command that ends a rendering.
+DeviceExtras maintenance10Device()
+{
+    DeviceExtras extras;
+    extras.vulkan13DynamicRendering = true;
+    extras.extensions = {VK_KHR_MAINTENANCE_10_EXTENSION_NAME};
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR};
+    return extras;
+}
+
 DeviceExtras localReadDevice()
 {
     DeviceExtras extras;
@@ -748,6 +758,9 @@ struct Check {
     // The invalid command is one the generated decoder fails, so the context ends
     // without the layer's refusal line.
     bool endsInDecoder = false;
+    // The invalid command names no object where one is needed: the renderer ends the context and says so, which
+    // is no refusal of a statement.
+    const char* said = nullptr;
 };
 
 // A context of its own is still served: a host that lives on answers a buffer.
@@ -846,6 +859,12 @@ Row checkRow(const Check& check)
         if (check.endsInDecoder) {
             require(rendererSaid("submit_cmd: vn_dispatch_command failed"), "the decoder did not fail the stream");
             require(refusalsLogged() == 0, "the layer refused a command that the decoder fails");
+            bystander.requireServed();
+            return;
+        }
+        if (check.said) {
+            require(rendererSaid(check.said), "the renderer did not say the command named no object");
+            require(refusalsLogged() == 0, "the renderer refused a command by a statement as well");
             bystander.requireServed();
             return;
         }
@@ -3260,6 +3279,37 @@ std::vector<Check> setLayoutMetadataChecks()
         [](const Limits& l) { return pushLayoutOf({bindingAt(0, uniform, l.maxPushDescriptors - 1), bindingAt(1, uniform)}); },
         [](const Limits& l) { return pushLayoutOf({bindingAt(0, uniform, l.maxPushDescriptors), bindingAt(1, uniform)}); });
 
+    // The counts of two bindings that add up to 2^32 are all of the descriptors a push holds, not none.
+    both("of-push-descriptors-in-two-bindings-whose-counts-add-up-to-2-to-the-32",
+        "VUID-VkDescriptorSetLayoutCreateInfo-flags-00281", pushDescriptorDevice(),
+        fixed(pushLayoutOf({bindingAt(0, uniform)})),
+        fixed(pushLayoutOf({bindingAt(0, uniform, 0x80000000U), bindingAt(1, uniform, 0x80000000U)})));
+
+    // The set of a push is not allocated: none of its bindings is updated after bind or while pending, and none
+    // takes a variable count.
+    DeviceExtras pushIndexing = pushDescriptorDevice();
+    pushIndexing.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+    const auto pushFlagged = [](std::vector<std::uint32_t> flags) {
+        DescriptorSetLayoutSpec spec = pushLayoutOf({bindingAt(0, uniform)});
+        spec.flagValues = std::move(flags);
+        return spec;
+    };
+    both("of-push-descriptors-updated-after-bind", "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-flags-03003",
+        pushIndexing, fixed(pushFlagged({0})), fixed(pushFlagged({VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT})));
+    both("of-push-descriptors-updated-while-unused-and-pending",
+        "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-flags-03003", pushIndexing, fixed(pushFlagged({0})),
+        fixed(pushFlagged({VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT})));
+    both("of-push-descriptors-with-a-variable-count", "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-flags-03003",
+        pushIndexing, fixed(pushFlagged({0})), fixed(pushFlagged({variableBit})));
+    // A flag that a push may carry is served.
+    checks.push_back(controls("descriptor-set-layout-of-push-descriptors-with-a-flag-a-push-may-carry-is-served",
+        pushIndexing, nullptr,
+        [pushFlagged](Stream& s, const Limits&, bool reply) {
+            encodeCreateDescriptorSetLayout(s, deviceId, pushFlagged({VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT}), validId,
+                reply);
+        },
+        true));
+
     // A binding number names one binding.
     both("with-a-binding-number-named-twice", "VUID-VkDescriptorSetLayoutCreateInfo-binding-00279", plainDevice(),
         fixed(layoutOfBindings({bindingAt(0, uniform), bindingAt(1, uniform)})),
@@ -3559,6 +3609,26 @@ Fixture twoLayoutsOfSets()
     };
 }
 
+// The same, with a null set layout where the first of the pipeline layout is.
+Fixture twoLayoutsWithAGap()
+{
+    return [](Session& session, const Limits& limits) {
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), setLayoutId);
+            encodeCreateDescriptorSetLayout(s, deviceId, dynamicLayoutOf(1, 1), dynamicSetLayoutId);
+            encodePipelineLayout(s, deviceId, {{0, dynamicSetLayoutId}, {}}, narrowLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 2;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId}, std::nullopt}, validSetId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {dynamicSetLayoutId}, std::nullopt}, dynamicSetId);
+        });
+        recording()(session, limits);
+    };
+}
+
 std::vector<Check> descriptorSetMetadataBindChecks()
 {
     std::vector<Check> checks;
@@ -3587,7 +3657,8 @@ std::vector<Check> descriptorSetMetadataBindChecks()
                 std::move(invalid)));
         };
         row("-past-the-last-set-of-the-layout", firstRule, bind(narrowLayoutId, 1, {dynamicSetId, dynamicSetId}, 4));
-        row("-from-a-first-set-whose-end-wraps", firstRule, bind(narrowLayoutId, 0xffffffffU, {dynamicSetId, dynamicSetId}, 4));
+        row("-of-two-sets-from-a-first-set-whose-end-wraps", firstRule,
+            bind(narrowLayoutId, 0xffffffffU, {dynamicSetId, dynamicSetId}, 4));
         row("-of-a-set-with-dynamic-descriptors-the-layout-has-none-for", layoutOfSetRule,
             bind(narrowLayoutId, 0, {dynamicSetId, validSetId}, 2));
         row("-of-a-set-with-no-dynamic-descriptors-the-layout-has-some-for", layoutOfSetRule,
@@ -3611,6 +3682,13 @@ std::vector<Check> descriptorSetMetadataBindChecks()
         checks.push_back(recordingCheck(keep(version + "-of-a-set-whose-dynamic-descriptors-of-both-kinds-wrap-in-32-bits"),
             command, layoutOfSetRule, device, wideSetOfDynamicBuffers(), bind(narrowLayoutId, 0, {validSetId}, 0),
             bind(narrowLayoutId, 0, {dynamicSetId}, 0)));
+        // A null set binds nothing, and the sets after it are held to the layouts at their numbers.
+        checks.push_back(controls(keep(version + "-of-a-null-set-is-served"), device, twoLayoutsOfSets(),
+            bind(narrowLayoutId, 0, {0, dynamicSetId}, 2)));
+        // A null set layout of a pipeline layout is the one that no set was allocated from.
+        checks.push_back(recordingCheck(keep(version + "-of-a-set-to-the-number-of-a-null-set-layout"), command,
+            layoutOfSetRule, device, twoLayoutsWithAGap(), bind(narrowLayoutId, 1, {dynamicSetId}, 2),
+            bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 2)));
         // What the layer accepts of a bind that the layout and the sets agree on.
         checks.push_back(controls(keep(version + "-of-the-first-set-alone-is-served"), device, twoLayoutsOfSets(),
             bind(narrowLayoutId, 0, {validSetId}, 0)));
@@ -3794,6 +3872,12 @@ std::vector<Check> descriptorUpdateChecks()
     noDescriptors.absent = true;
     checks.push_back(controls("update-descriptor-sets-of-a-write-of-no-descriptors-is-served", device, descriptorTargets(),
         update(noDescriptors)));
+    // The structure that names the acceleration structures of a write is chained once.
+    WriteSpec structuresTwice = writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 0, 1);
+    structuresTwice.structures = std::vector<std::uint64_t> {0};
+    structuresTwice.structuresRepeated = true;
+    row("update-descriptor-sets-of-acceleration-structures-whose-structure-is-chained-twice",
+        "VUID-VkWriteDescriptorSet-sType-unique", update(structuresTwice));
     // The writes after the first are held to the layout as the first is.
     row("update-descriptor-sets-of-a-second-write-to-a-binding-the-layout-lacks", "VUID-VkWriteDescriptorSet-dstBinding-00316",
         [uniform](Stream& s, const Limits&, bool) {
@@ -3899,6 +3983,12 @@ std::vector<Check> inlineBlockWriteChecks()
     checks.push_back(recordingCheck("update-descriptor-sets-of-an-inline-block-of-more-bytes-than-the-write-names",
         "vkUpdateDescriptorSets", "VUID-VkWriteDescriptorSet-descriptorType-02221", inlineUniformDevice(),
         inlineBlockTargets(), valid, update(inlineWrite(32, false))));
+    // The structure of the bytes names them once: the driver reads the whole chain.
+    WriteSpec twice = inlineWrite(16, false);
+    twice.inlineRepeated = true;
+    checks.push_back(recordingCheck("update-descriptor-sets-of-an-inline-block-whose-structure-is-chained-twice",
+        "vkUpdateDescriptorSets", "VUID-VkWriteDescriptorSet-sType-unique", inlineUniformDevice(), inlineBlockTargets(),
+        valid, update(twice)));
     return checks;
 }
 
@@ -3976,6 +4066,42 @@ Fixture mutableThenUniformTargets()
     };
 }
 
+// Mutable bindings that list different types, and the bindings of one type beside them, and two sets of the layout:
+//   0: two mutable (uniform buffer, storage buffer)       1: one mutable (uniform buffer, sampled image)
+//   2: one storage buffer                                 3: one uniform buffer
+//   4: one mutable (sampled image, uniform texel buffer)
+Fixture mutableBindingsTargets()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)(session, limits);
+        imageWithView()(session, limits);
+        send(session, [](Stream& s) {
+            constexpr VkDescriptorType mutableType = VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
+            DescriptorSetLayoutSpec spec = layoutOfBindings({bindingAt(0, mutableType, 2), bindingAt(1, mutableType, 1),
+                bindingAt(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1), bindingAt(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1),
+                bindingAt(4, mutableType, 1)});
+            spec.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER},
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
+                {},
+                {},
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER}};
+            encodeCreateDescriptorSetLayout(s, deviceId, spec, updateLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 2;
+            pool.sizes = {{mutableType, 8}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
+            pool.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER},
+                {},
+                {}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {updateLayoutId, updateLayoutId}, std::nullopt},
+                updateSetId);
+        });
+    };
+}
+
 std::vector<Check> descriptorSetShapeChecks()
 {
     std::vector<Check> checks;
@@ -4028,6 +4154,79 @@ std::vector<Check> descriptorSetShapeChecks()
     // A write that starts in a mutable binding goes on to the bindings after it, of the type the write names.
     checks.push_back(controls("update-descriptor-sets-from-a-mutable-binding-on-to-a-binding-of-the-type-written-is-served",
         mutableDescriptorDevice(), mutableThenUniformTargets(), update(writeOf(updateSetId, 0, uniform, bufferId, 2))));
+
+    // Mutable bindings that list different types: a write names a type that every mutable binding it writes lists.
+    constexpr VkDescriptorType storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    const Call mutableValid = update(writeOf(updateSetId, 0, uniform, bufferId, 3));
+    const auto mutableWrite = [&](const char* name, const char* rule, WriteSpec bad, Call valid = nullptr) {
+        checks.push_back(recordingCheck(name, command, rule, mutableDescriptorDevice(), mutableBindingsTargets(),
+            valid ? valid : mutableValid, update(bad)));
+    };
+    mutableWrite("update-descriptor-sets-of-a-type-the-next-mutable-binding-of-the-range-does-not-list",
+        "VUID-VkWriteDescriptorSet-dstSet-04611", writeOf(updateSetId, 0, storage, bufferId, 3));
+    mutableWrite("update-descriptor-sets-of-a-type-the-mutable-binding-the-range-starts-in-does-not-list",
+        "VUID-VkWriteDescriptorSet-dstSet-04611", writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId));
+    mutableWrite("update-descriptor-sets-of-the-mutable-type-itself", "VUID-VkWriteDescriptorSet-dstSet-04611",
+        writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, 0));
+    mutableWrite("update-descriptor-sets-of-a-range-that-goes-on-from-mutable-bindings-into-one-of-another-type",
+        "VUID-VkWriteDescriptorSet-descriptorCount-00317", writeOf(updateSetId, 0, uniform, bufferId, 4));
+    // The bindings after the first that a range goes on to are held to the type for the descriptors written.
+    mutableWrite("update-descriptor-sets-from-an-element-whose-next-mutable-binding-does-not-list-the-type",
+        "VUID-VkWriteDescriptorSet-dstSet-04611", writeOf(updateSetId, 0, storage, bufferId, 1, 2),
+        update(writeOf(updateSetId, 0, uniform, bufferId, 1, 2)));
+    // Each mutable binding holds the types of its own list, and the range does not hold a binding it skips to the
+    // type: the types of the other lists, and those of the bindings that come before the first it writes, are not
+    // the write's.
+    const auto served = [&](const char* name, WriteSpec write) {
+        checks.push_back(controls(name, mutableDescriptorDevice(), mutableBindingsTargets(), update(write)));
+    };
+    served("update-descriptor-sets-of-the-second-type-of-the-list-of-a-mutable-binding-is-served",
+        writeOf(updateSetId, 0, storage, bufferId, 1, 1));
+    served("update-descriptor-sets-of-the-type-of-the-list-of-the-second-mutable-binding-is-served",
+        writeOf(updateSetId, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId));
+    served("update-descriptor-sets-of-the-type-of-the-list-of-the-last-mutable-binding-is-served",
+        writeOf(updateSetId, 4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId));
+    served("update-descriptor-sets-from-an-element-that-skips-a-mutable-binding-that-lacks-the-type-is-served",
+        writeOf(updateSetId, 0, storage, bufferId, 1, 3));
+    // The mutable binding a write names lists the type, whichever descriptors the write goes on to reach and
+    // even when it names none; the bindings after it are held to the type only for the descriptors written.
+    WriteSpec noneOfTheType = writeOf(updateSetId, 1, storage, bufferId, 0);
+    noneOfTheType.absent = true;
+    WriteSpec noneOfTheList = writeOf(updateSetId, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId, 0);
+    noneOfTheList.absent = true;
+    mutableWrite("update-descriptor-sets-from-past-a-mutable-binding-that-does-not-list-the-type",
+        "VUID-VkWriteDescriptorSet-dstSet-04611", writeOf(updateSetId, 1, storage, bufferId, 1, 1));
+    mutableWrite("update-descriptor-sets-of-no-descriptors-of-a-type-the-mutable-binding-does-not-list",
+        "VUID-VkWriteDescriptorSet-dstSet-04611", noneOfTheType);
+    served("update-descriptor-sets-of-no-descriptors-of-a-type-the-mutable-binding-lists-is-served", noneOfTheList);
+
+    // A copy goes between bindings that can hold one type: of one type, or mutable bindings that list it.
+    const auto copies = [](CopySpec copy) -> Call {
+        return [copy](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {}, {copy}); };
+    };
+    const Call mutableCopy = copies({updateSetId, 0, 0, copySetId, 2, 0, 1});
+    const auto copyRow = [&](const char* name, const char* rule, CopySpec bad, Call valid = nullptr) {
+        checks.push_back(recordingCheck(name, command, rule, mutableDescriptorDevice(), mutableBindingsTargets(),
+            valid ? valid : mutableCopy, copies(bad)));
+    };
+    copyRow("update-descriptor-sets-of-a-copy-from-a-mutable-binding-to-one-of-a-type-it-does-not-list",
+        "VUID-VkCopyDescriptorSet-srcSet-04613", {updateSetId, 1, 0, copySetId, 2, 0, 1});
+    copyRow("update-descriptor-sets-of-a-copy-to-a-mutable-binding-from-one-of-a-type-it-does-not-list",
+        "VUID-VkCopyDescriptorSet-dstSet-04612", {updateSetId, 2, 0, copySetId, 1, 0, 1});
+    copyRow("update-descriptor-sets-of-a-copy-between-mutable-bindings-that-list-no-type-in-common",
+        "VUID-VkCopyDescriptorSet-dstSet-04612", {updateSetId, 4, 0, copySetId, 0, 0, 1},
+        copies({updateSetId, 4, 0, copySetId, 1, 0, 1}));
+    // A copy that goes on into the bindings after the first of a pair is held to the pair of each descriptor.
+    // The two bindings the copy names are held to each other even where its first descriptors are in the bindings
+    // after them.
+    copyRow("update-descriptor-sets-of-a-copy-whose-named-bindings-do-not-fit-and-whose-descriptors-are-in-later-ones",
+        "VUID-VkCopyDescriptorSet-srcSet-04613", {updateSetId, 1, 1, copySetId, 2, 0, 1});
+    copyRow("update-descriptor-sets-of-a-copy-that-goes-on-from-a-mutable-binding-into-a-mutable-binding-sharing-no-type",
+        "VUID-VkCopyDescriptorSet-dstSet-04612", {updateSetId, 0, 0, copySetId, 3, 0, 2},
+        copies({updateSetId, 0, 0, copySetId, 2, 0, 2}));
+    copyRow("update-descriptor-sets-of-a-copy-that-goes-on-from-a-binding-of-one-type-into-a-mutable-binding-lacking-it",
+        "VUID-VkCopyDescriptorSet-dstSet-04612", {updateSetId, 1, 0, copySetId, 3, 0, 2},
+        copies({updateSetId, 1, 0, copySetId, 3, 0, 1}));
     return checks;
 }
 
@@ -4417,6 +4616,9 @@ std::vector<Check> queryResultChecks()
             resultsOf(0, 1, 8, 4, wide)(s, l, reply);
             resultsOf(0, 1, 4, 2, 0)(s, l, reply);
         }));
+    // No queries hold no results: no data is enough for them.
+    checks.push_back(controls("get-query-pool-results-of-no-queries-into-no-data-is-served", plainDevice(), pool,
+        resultsOf(0, 0, 0, 0, 0)));
     return checks;
 }
 
@@ -4442,19 +4644,96 @@ std::vector<Check> queryResetChecks()
     checks.push_back(recordingCheck("record-reset-query-pool-of-a-range-that-wraps-in-32-bits", "vkCmdResetQueryPool",
         "VUID-vkCmdResetQueryPool-firstQuery-09437", plainDevice(), recordingWithQueries(), resetInTheBuffer(0, 4),
         resetInTheBuffer(0xfffffffeU, 4)));
-    // The copy to a range of device addresses has no valid sibling here: it needs an address of the device, which
-    // the index-bounds rows make.
+    // A range that starts in the pool and ends past it.
+    checks.push_back(recordingCheck("reset-query-pool-from-a-query-in-the-pool-to-one-past-it", "vkResetQueryPool",
+        "VUID-vkResetQueryPool-firstQuery-09437", plainDevice(), pool, resetByTheHost(1, 3), resetByTheHost(1, 4)));
+    checks.push_back(recordingCheck("record-reset-query-pool-from-a-query-in-the-pool-to-one-past-it", "vkCmdResetQueryPool",
+        "VUID-vkCmdResetQueryPool-firstQuery-09437", plainDevice(), recordingWithQueries(), resetInTheBuffer(1, 3),
+        resetInTheBuffer(1, 4)));
+    // The copy to a range of device addresses: its valid sibling names an address no object backs, which a recording
+    // never reads (the index-bounds rows make the one that a submission would).
     const auto copyToMemory = [](std::uint32_t first, std::uint32_t count) -> Call {
         return [=](Stream& s, const Limits&, bool) {
             encodeCopyQueryPoolResultsToMemory(s, commandBufferId, queryPoolId, first, count);
         };
     };
-    checks.push_back(recordingCheck("record-copy-query-pool-results-to-memory-past-the-pool",
-        "vkCmdCopyQueryPoolResultsToMemoryKHR", "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437",
-        plainDevice(), recordingWithQueries(), Call {}, copyToMemory(4, 1)));
-    checks.push_back(recordingCheck("record-copy-query-pool-results-to-memory-of-a-range-that-wraps-in-32-bits",
-        "vkCmdCopyQueryPoolResultsToMemoryKHR", "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437",
-        plainDevice(), recordingWithQueries(), Call {}, copyToMemory(0xfffffffeU, 4)));
+    // The device that offers the copy to a range of addresses serves the nearest valid call.
+    constexpr const char* toMemory = "vkCmdCopyQueryPoolResultsToMemoryKHR";
+    const DeviceExtras addresses = vertexBuffers3Device();
+    const auto toMemoryRow = [&](const char* name, const char* rule, Call valid, Call invalid) {
+        checks.push_back(recordingCheck(name, toMemory, rule, addresses, recordingWithQueries(), std::move(valid),
+            std::move(invalid)));
+    };
+    const auto copyRange = [](std::uint32_t first, std::uint32_t count, ToMemorySpec range) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeCopyQueryPoolResultsToMemory(s, commandBufferId, queryPoolId, first, count, range);
+        };
+    };
+    const Call validToMemory = copyRange(0, 4, {});
+    toMemoryRow("record-copy-query-pool-results-to-memory-past-the-pool",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437", validToMemory, copyToMemory(4, 1));
+    toMemoryRow("record-copy-query-pool-results-to-memory-of-a-range-that-wraps-in-32-bits",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437", validToMemory, copyToMemory(0xfffffffeU, 4));
+    toMemoryRow("record-copy-query-pool-results-to-memory-from-a-query-in-the-pool-to-one-past-it",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437", copyRange(1, 3, {}), copyRange(1, 4, {}));
+    ToMemorySpec both;
+    both.flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_STATUS_BIT_KHR | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+    toMemoryRow("record-copy-query-pool-results-to-memory-with-the-status-and-the-availability",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-09443", validToMemory, copyRange(0, 4, both));
+    ToMemorySpec noStride;
+    noStride.stride = 0;
+    toMemoryRow("record-copy-query-pool-results-to-memory-of-two-queries-with-a-stride-of-zero",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-queryCount-09438", validToMemory, copyRange(0, 2, noStride));
+    // A copy of one query reads no stride.
+    checks.push_back(controls("record-copy-query-pool-results-to-memory-of-one-query-with-a-stride-of-zero-is-served",
+        addresses, recordingWithQueries(), copyRange(0, 1, noStride)));
+    // The address and the stride are multiples of the word of the results.
+    ToMemorySpec narrow;
+    narrow.flags = 0;
+    narrow.address = 0x1004;
+    narrow.stride = 4;
+    ToMemorySpec narrowAddress = narrow;
+    narrowAddress.address = 0x1002;
+    ToMemorySpec narrowStride = narrow;
+    narrowStride.stride = 6;
+    toMemoryRow("record-copy-query-pool-results-to-memory-with-a-32-bit-address-off-the-word",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13077", copyRange(0, 4, narrow), copyRange(0, 4, narrowAddress));
+    toMemoryRow("record-copy-query-pool-results-to-memory-with-a-32-bit-stride-off-the-word",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13077", copyRange(0, 4, narrow), copyRange(0, 4, narrowStride));
+    ToMemorySpec wideAddress;
+    wideAddress.address = 0x1004;
+    ToMemorySpec wideStride;
+    wideStride.stride = 12;
+    toMemoryRow("record-copy-query-pool-results-to-memory-with-a-64-bit-address-off-the-word",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078", validToMemory, copyRange(0, 4, wideAddress));
+    toMemoryRow("record-copy-query-pool-results-to-memory-with-a-64-bit-stride-off-the-word",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078", validToMemory, copyRange(0, 4, wideStride));
+    // The range holds the results of every query: the last begins at the stride times the queries before it.
+    ToMemorySpec fits;
+    fits.size = 32;
+    ToMemorySpec short1 = fits;
+    short1.size = 31;
+    toMemoryRow("record-copy-query-pool-results-to-memory-of-a-range-that-ends-before-the-last-result",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079", copyRange(0, 4, fits), copyRange(0, 4, short1));
+    ToMemorySpec none;
+    none.size = 0;
+    toMemoryRow("record-copy-query-pool-results-to-memory-of-an-empty-range",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079", copyRange(0, 4, fits), copyRange(0, 1, none));
+    checks.push_back(controls("record-copy-query-pool-results-to-memory-of-no-queries-into-an-empty-range-is-served", addresses,
+        recordingWithQueries(), copyRange(0, 0, none)));
+    // Three strides of this size add up to 8 in 64 bits: the last result is past the range all the same.
+    ToMemorySpec huge;
+    huge.stride = 0x5555555555555558ULL;
+    toMemoryRow("record-copy-query-pool-results-to-memory-of-a-stride-whose-multiple-wraps-in-64-bits",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079", copyRange(0, 1, huge), copyRange(0, 4, huge));
+    // A copy to a range that agrees with all of it is served, of 32-bit results and of 64-bit ones.
+    checks.push_back(controls("record-copy-query-pool-results-to-memory-of-a-range-that-holds-the-results-is-served",
+        addresses, recordingWithQueries(),
+        [=](Stream& s, const Limits& l, bool reply) {
+            copyRange(0, 4, fits)(s, l, reply);
+            copyRange(0, 4, narrow)(s, l, reply);
+            copyRange(1, 3, {})(s, l, reply);
+        }));
     return checks;
 }
 
@@ -4519,6 +4798,13 @@ std::vector<Check> queryRecordingChecks()
     checks.push_back(recordingCheck("copy-query-pool-results-of-a-range-that-wraps-in-32-bits", copyCommand,
         "VUID-vkCmdCopyQueryPoolResults-firstQuery-09437", plainDevice(), target, copy(0, 4, 0, 4, 0),
         copy(0xfffffffeU, 4, 0, 4, 0)));
+    // A range that starts in the pool and ends past it.
+    checks.push_back(recordingCheck("copy-query-pool-results-from-a-query-in-the-pool-to-one-past-it", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-firstQuery-09437", plainDevice(), target, copy(1, 3, 0, 4, 0), copy(1, 4, 0, 4, 0)));
+    // The status of a query and its availability are two words of a result that has room for one.
+    checks.push_back(recordingCheck("copy-query-pool-results-with-the-status-and-the-availability", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-flags-09443", plainDevice(), target, copy(0, 1, 0, 8, wide),
+        copy(0, 1, 0, 8, wide | VK_QUERY_RESULT_WITH_STATUS_BIT_KHR | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)));
     checks.push_back(recordingCheck("copy-query-pool-results-with-a-stride-of-zero-for-two-queries", copyCommand,
         "VUID-vkCmdCopyQueryPoolResults-queryCount-09438", plainDevice(), target, copy(0, 2, 0, 4, 0), copy(0, 2, 0, 0, 0)));
     checks.push_back(recordingCheck("copy-query-pool-results-with-a-32-bit-stride-off-the-word", copyCommand,
@@ -4641,6 +4927,66 @@ std::vector<Check> accelerationStructurePropertyChecks()
     checks.push_back(recordingCheck("write-acceleration-structure-properties-from-a-query-past-the-pool-by-a-wide-number",
         command, "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880", device, pools,
         write(0, compacted, queryPoolId, 4), write(0, compacted, queryPoolId, 0xfffffffeU)));
+    // A call of structures: the first query and the structures that write from it end with the pool, and the pool
+    // of a range that starts at its end holds none of them.
+    const Fixture withStructure = all({pools, bufferOf(VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR),
+        [](Session& session, const Limits&) {
+            send(session, [](Stream& s) { encodeCreateAccelerationStructure(s, deviceId, bufferId, accelerationStructureId); });
+        }});
+    const auto writeOf1 = [](std::uint32_t count, std::uint32_t first) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeWriteAccelerationStructureProperties(s, commandBufferId, accelerationStructureId, count,
+                VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, queryPoolId, first);
+        };
+    };
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-of-a-structure-from-the-end-of-the-pool", command,
+        "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880", device, withStructure, writeOf1(1, 3),
+        writeOf1(1, 4)));
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-of-structures-that-end-past-the-pool", command,
+        "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880", device, withStructure, writeOf1(2, 2),
+        writeOf1(2, 3)));
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-of-structures-whose-end-wraps-in-32-bits",
+        command, "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880", device, withStructure, writeOf1(2, 2),
+        writeOf1(2, 0xffffffffU)));
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-of-a-structure-to-a-pool-of-another-type",
+        command, "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-queryPool-02493", device, withStructure, writeOf1(1, 0),
+        [](Stream& s, const Limits&, bool) {
+            encodeWriteAccelerationStructureProperties(s, commandBufferId, accelerationStructureId, 1,
+                VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, otherQueryPoolId, 0);
+        }));
+
+    // A query of the sizes of acceleration structures is written by the command above and not begun.
+    const auto beginOf = [](std::uint64_t pool, bool indexed) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            if (indexed)
+                encodeBeginQueryIndexed(s, commandBufferId, pool, 0, 0);
+            else
+                encodeBeginQuery(s, commandBufferId, pool, 0);
+        };
+    };
+    for (const bool indexed : {false, true}) {
+        const std::string name = indexed ? "vkCmdBeginQueryIndexedEXT" : "vkCmdBeginQuery";
+        for (const auto& [what, type, typeDevice, number] :
+            {std::tuple{"the-compacted-size", compacted, device, "04728"},
+                std::tuple{"the-serialization-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR, device,
+                    "04728"},
+                std::tuple{"the-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR, sizeQueryDevice(), "06741"},
+                std::tuple{"the-bottom-level-pointers",
+                    VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR, sizeQueryDevice(),
+                    "06741"}}) {
+            const Fixture sized = all({recording(), queryPoolOf({type, 4}),
+                queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4}, otherQueryPoolId)});
+            // The indexed command is the one of transform feedback.
+            DeviceExtras beginDevice = typeDevice;
+            if (indexed)
+                beginDevice.extensions.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+            checks.push_back(recordingCheck(
+                keep(std::string(indexed ? "begin-indexed-query-of-" : "begin-query-of-") + what), keep(name),
+                keep("VUID-" + name + "-queryType-" + number), beginDevice, sized, beginOf(otherQueryPoolId, indexed),
+                beginOf(queryPoolId, indexed)));
+        }
+    }
+
     // The four types of the extensions, each a type that a call of no structures may write.
     for (const auto& [name, type, typeDevice] :
         {std::tuple{"the-compacted-size", compacted, device},
@@ -4764,6 +5110,28 @@ Step recordsSecondary(std::uint64_t commandBuffer)
     };
 }
 
+// The steps of a call, in order.
+Call runs(std::vector<Step> steps)
+{
+    return [steps = std::move(steps)](Stream& s, const Limits&, bool) {
+        for (const Step& step : steps)
+            step(s);
+    };
+}
+// A command buffer that is reset, one whose recording ends, and a pool that is reset with the command buffers it made.
+Step resetsBuffer(std::uint64_t commandBuffer)
+{
+    return [=](Stream& s) { encodeResetCommandBuffer(s, commandBuffer); };
+}
+Step endsRecording(std::uint64_t commandBuffer)
+{
+    return [=](Stream& s) { encodeEndCommandBuffer(s, commandBuffer); };
+}
+Step resetsPool()
+{
+    return [](Stream& s) { encodeResetCommandPool(s, deviceId, poolId); };
+}
+
 std::vector<Check> subpassChecks()
 {
     std::vector<Check> checks;
@@ -4847,6 +5215,40 @@ std::vector<Check> subpassChecks()
         row("end-render-pass" + suffix + "-after-the-command-buffer-began-again", end, "renderpass", plain,
             {beginsPass(A, v2), advances(A, v2), beginsPass(B, v2), advances(B, v2), beginsAgain(B)}, endOf(A),
             endOf(B));
+
+        // A command buffer that is reset, or whose recording ends, or whose pool is reset, is outside of the render
+        // pass instance it was in until it begins one again: the valid call leaves it and records a pass anew.
+        const std::vector<std::pair<std::string, Step>> leaves = {
+            {"the-command-buffer-was-reset", resetsBuffer(A)},
+            {"the-recording-ended", endsRecording(A)},
+            {"the-pool-was-reset", resetsPool()}};
+        for (const auto& [what, leave] : leaves) {
+            const Call again = runs({leave, beginsAgain(A), beginsPass(A, v2)});
+            row("next-subpass" + suffix + "-after-" + what, next, "renderpass", plain, {beginsPass(A, v2)}, again,
+                runs({leave, advances(A, v2)}));
+            row("end-render-pass" + suffix + "-after-" + what, end, "renderpass", plain,
+                {beginsPass(A, v2), advances(A, v2)}, runs({leave, beginsAgain(A), beginsPass(A, v2), advances(A, v2)}),
+                runs({leave, [=](Stream& s) { encodeEndRenderPass(s, A, v2); }}));
+            // The recording that follows is served from its first command to its last.
+            checks.push_back(controls(keep("record-a-render-pass-after-" + what + suffix), plain,
+                scene({beginsPass(A, v2), advances(A, v2)}),
+                runs({leave, beginsAgain(A), beginsPass(A, v2), advances(A, v2),
+                    [=](Stream& s) { encodeEndRenderPass(s, A, v2); }, beginsPass(A, v2)})));
+        }
+        // A pool that is reset resets all of its command buffers, and a secondary one that continued the pass is
+        // outside of it as well.
+        const std::vector<Step> allBegun = {beginsPass(A, v2), beginsPass(B, v2), continuesPass(firstSecondary),
+            continuesPass(otherSecondaryCommandBufferId)};
+        const Call poolAgain = runs({resetsPool(), beginsAgain(A), beginsAgain(B), beginsPass(A, v2), beginsPass(B, v2)});
+        row("next-subpass" + suffix + "-of-the-second-command-buffer-after-the-pool-was-reset", next, "renderpass", plain,
+            allBegun, poolAgain, runs({resetsPool(), advances(B, v2)}));
+        row("next-subpass" + suffix + "-of-a-secondary-command-buffer-after-the-pool-was-reset", next, "renderpass", plain,
+            allBegun, poolAgain, runs({resetsPool(), advances(firstSecondary, v2)}));
+        row("next-subpass" + suffix + "-of-the-other-secondary-command-buffer-after-the-pool-was-reset", next, "renderpass",
+            plain, allBegun, poolAgain, runs({resetsPool(), advances(otherSecondaryCommandBufferId, v2)}));
+        row("next-subpass" + suffix + "-of-a-secondary-command-buffer-after-it-was-reset", next, "renderpass", plain,
+            {beginsPass(A, v2), continuesPass(firstSecondary)}, nextOf(A),
+            runs({resetsBuffer(firstSecondary), advances(firstSecondary, v2)}));
     }
 
     // vkCmdBeginRendering and vkCmdEndRendering against the scope of the command buffer.
@@ -4886,6 +5288,74 @@ std::vector<Check> subpassChecks()
     renderingRow("end-rendering-in-a-secondary-command-buffer-that-continues-a-rendering", "vkCmdEndRendering",
         "VUID-vkCmdEndRendering-commandBuffer-06162", {beginsRendering(A), continuesRendering(firstSecondary)},
         endRendering(A), endRendering(firstSecondary));
+    // vkCmdEndRendering2KHR ends a rendering as vkCmdEndRendering does, under the rules of its own.
+    const DeviceExtras maintenance10 = maintenance10Device();
+    const auto endRendering2 = [](std::uint64_t commandBuffer) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeEndRendering2(s, commandBuffer); };
+    };
+    const auto rendering2Row = [&](const char* name, const char* rule, std::vector<Step> steps, Call valid, Call invalid) {
+        checks.push_back(recordingCheck(name, "vkCmdEndRendering2KHR", rule, maintenance10, sceneOf(std::move(steps)),
+            std::move(valid), std::move(invalid)));
+    };
+    rendering2Row("end-rendering-2-outside-a-rendering", "VUID-vkCmdEndRendering2KHR-renderpass", {beginsRendering(A)},
+        endRendering2(A), endRendering2(B));
+    rendering2Row("end-rendering-2-inside-a-render-pass", "VUID-vkCmdEndRendering2KHR-None-10610",
+        {beginsRendering(A), beginsPass(B, false)}, endRendering2(A), endRendering2(B));
+    rendering2Row("end-rendering-2-in-a-secondary-command-buffer-that-continues-a-render-pass",
+        "VUID-vkCmdEndRendering2KHR-commandBuffer-10611", {beginsRendering(A), continuesPass(firstSecondary)},
+        endRendering2(A), endRendering2(firstSecondary));
+    rendering2Row("end-rendering-2-in-a-secondary-command-buffer-that-continues-a-rendering",
+        "VUID-vkCmdEndRendering2KHR-commandBuffer-10611", {beginsRendering(A), continuesRendering(firstSecondary)},
+        endRendering2(A), endRendering2(firstSecondary));
+    // The rendering that it ends is the one of vkCmdBeginRendering, which another begins after it.
+    checks.push_back(recordingCheck("begin-rendering-after-end-rendering-2", "vkCmdBeginRendering",
+        "VUID-vkCmdBeginRendering-renderpass", maintenance10, sceneOf({}),
+        [](Stream& s, const Limits&, bool) {
+            RenderingSpec spec;
+            spec.view = viewId;
+            encodeBeginRendering(s, commandBufferId, spec);
+            encodeEndRendering2(s, commandBufferId);
+            encodeBeginRendering(s, commandBufferId, spec);
+        },
+        beginRendering(A)));
+    checks.push_back(recordingCheck("begin-render-pass-after-end-rendering-2", "vkCmdBeginRenderPass",
+        "VUID-vkCmdBeginRenderPass-renderpass", maintenance10, sceneOf({beginsRendering(A)}),
+        [](Stream& s, const Limits&, bool) {
+            encodeEndRendering2(s, commandBufferId);
+            encodeBeginPass(s, commandBufferId, false, renderPassId, framebufferId);
+        },
+        [](Stream& s, const Limits&, bool) { encodeBeginPass(s, commandBufferId, false, renderPassId, framebufferId); }));
+    checks.push_back(recordingCheck("end-rendering-2-after-it-ended-the-rendering", "vkCmdEndRendering2KHR",
+        "VUID-vkCmdEndRendering2KHR-renderpass", maintenance10, sceneOf({beginsRendering(A)}), endRendering2(A),
+        endRendering2(A)));
+
+    // A command buffer that is reset, or whose recording ends, or whose pool is reset, is outside of the rendering it
+    // was in until it begins one again.
+    const std::vector<std::pair<std::string, Step>> renderingLeaves = {
+        {"the-command-buffer-was-reset", resetsBuffer(A)},
+        {"the-recording-ended", endsRecording(A)},
+        {"the-pool-was-reset", resetsPool()}};
+    for (const auto& [what, leave] : renderingLeaves) {
+        const std::string suffix = "-after-" + what;
+        const Step beginsRenderingAgain = [](Stream& s) {
+            RenderingSpec spec;
+            spec.view = viewId;
+            encodeBeginRendering(s, commandBufferId, spec);
+        };
+        renderingRow(keep("end-rendering" + suffix), "vkCmdEndRendering", "VUID-vkCmdEndRendering-renderpass",
+            {beginsRendering(A)}, runs({leave, beginsAgain(A), beginsRenderingAgain}), runs({leave, [](Stream& s) {
+                encodeEndRendering(s, commandBufferId);
+            }}));
+        checks.push_back(recordingCheck(keep("end-rendering-2" + suffix), "vkCmdEndRendering2KHR",
+            "VUID-vkCmdEndRendering2KHR-renderpass", maintenance10, sceneOf({beginsRendering(A)}),
+            runs({leave, beginsAgain(A), beginsRenderingAgain}), runs({leave, [](Stream& s) {
+                encodeEndRendering2(s, commandBufferId);
+            }})));
+        // The recording that follows is served from its first command to its last.
+        checks.push_back(controls(keep("record-a-rendering" + suffix), rendering, sceneOf({beginsRendering(A)}),
+            runs({leave, beginsAgain(A), beginsRenderingAgain, [](Stream& s) { encodeEndRendering(s, commandBufferId); },
+                beginsRenderingAgain})));
+    }
     // Where the pass or the rendering has ended the buffer is outside of any, and begins another.
     checks.push_back(recordingCheck("begin-rendering-after-the-end-of-a-render-pass", "vkCmdBeginRendering",
         "VUID-vkCmdBeginRendering-renderpass", rendering, sceneOf({beginsPass(A, false), advances(A, false)}),
@@ -4917,6 +5387,34 @@ std::vector<Check> inheritedSubpassChecks()
         };
     };
     const Fixture target = all({renderPassOnly(), unbegun()});
+    // A secondary command buffer begins with the inheritance info that names what it inherits, whether or not it
+    // continues a render pass.
+    const auto beginWithoutInheritance = [](std::uint64_t commandBuffer, std::uint32_t flags) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            BeginSpec spec;
+            spec.flags = flags;
+            encodeBeginCommandBuffer(s, commandBuffer, spec);
+        };
+    };
+    // A command pool that is the null handle has no command buffers to reset.
+    {
+        Check noPool = recordingCheck("reset-command-pool-of-the-null-handle", "vkResetCommandPool", "", plainDevice(),
+            recording(),
+            [](Stream& s, const Limits&, bool) { encodeResetCommandPool(s, deviceId, poolId); },
+            [](Stream& s, const Limits&, bool) { encodeResetCommandPool(s, deviceId, 0); });
+        noPool.said = "vkr_dispatch_vkResetCommandPool: pool is the null handle";
+        checks.push_back(noPool);
+    }
+    checks.push_back(recordingCheck("begin-secondary-command-buffer-with-no-inheritance-info", "vkBeginCommandBuffer",
+        "VUID-vkBeginCommandBuffer-commandBuffer-00051", plainDevice(), target, begin(secondaryCommandBufferId, 0),
+        beginWithoutInheritance(otherSecondaryCommandBufferId, 0)));
+    checks.push_back(recordingCheck("begin-secondary-command-buffer-with-no-inheritance-info-for-the-render-pass-it-continues",
+        "vkBeginCommandBuffer", "VUID-vkBeginCommandBuffer-commandBuffer-00051", plainDevice(), target,
+        begin(secondaryCommandBufferId, 0),
+        beginWithoutInheritance(otherSecondaryCommandBufferId, VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT)));
+    // A primary command buffer names none, and is served.
+    checks.push_back(controls("begin-primary-command-buffer-with-no-inheritance-info-is-served", plainDevice(), target,
+        beginWithoutInheritance(commandBufferId, 0)));
     checks.push_back(recordingCheck("begin-secondary-command-buffer-in-a-subpass-past-the-last", "vkBeginCommandBuffer",
         "VUID-VkCommandBufferBeginInfo-flags-06001", plainDevice(), target, begin(secondaryCommandBufferId, 0),
         begin(otherSecondaryCommandBufferId, 1)));
@@ -5162,6 +5660,10 @@ const std::vector<Row>& rows()
         table.push_back(ringRefusalRow());
         for (Row& row : descriptorLifetimeRows())
             table.push_back(std::move(row));
+        // The child of a row is found by its name: two rows of one name would run the first twice.
+        std::set<std::string> names;
+        for (const Row& row : table)
+            uml::testing::require(names.insert(std::string(row.name)).second, "two rows have the same name");
         return table;
     }();
     return all;

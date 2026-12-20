@@ -1102,6 +1102,12 @@ struct WriteSpec {
     // of four), with the data absent when `inlineAbsent` says so.
     std::optional<std::uint32_t> inlineBytes;
     bool inlineAbsent = false;
+    // The inline structure of the chain, twice.
+    bool inlineRepeated = false;
+    // A VkWriteDescriptorSetAccelerationStructureKHR naming these structures,
+    // twice when `structuresRepeated` says so.
+    std::optional<std::vector<std::uint64_t>> structures;
+    bool structuresRepeated = false;
 };
 
 inline bool isImageDescriptor(VkDescriptorType type)
@@ -1128,6 +1134,17 @@ inline void encodeWriteDescriptorSet(Stream& s, const WriteSpec& write)
             f.blob(data.data(), data.size());
         }});
     }
+    if (write.structures) {
+        const std::vector<std::uint64_t> structures = *write.structures;
+        chain.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, [structures](Stream& f) {
+            f.u32(static_cast<std::uint32_t>(structures.size()));
+            f.arraySize(structures.size());
+            for (const std::uint64_t structure : structures)
+                f.u64(structure);
+        }});
+    }
+    if (write.inlineRepeated || write.structuresRepeated)
+        chain = repeatedLast(chain, true);
     encodeHead(s, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, chain);
     s.u64(write.set);
     s.u32(write.binding); s.u32(write.element);
@@ -1642,17 +1659,25 @@ inline void encodeCopyQueryPoolResults(Stream& s, std::uint64_t commandBuffer, s
     s.u32(flags);
 }
 
+// The range of device addresses the results go to, and how they are written.
+struct ToMemorySpec {
+    std::uint64_t address = 0x1000;
+    std::uint64_t size = 0x10000;
+    std::uint64_t stride = 8;
+    VkQueryResultFlags flags = VK_QUERY_RESULT_64_BIT;
+};
+
 // vkCmdCopyQueryPoolResultsToMemoryKHR of `count` queries from `first`, to a range of device addresses.
 inline void encodeCopyQueryPoolResultsToMemory(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool,
-    std::uint32_t first, std::uint32_t count)
+    std::uint32_t first, std::uint32_t count, const ToMemorySpec& range = {})
 {
     s.command(cmdCopyQueryPoolResultsToMemoryKHR);
     s.u64(commandBuffer); s.u64(pool);
     s.u32(first); s.u32(count);
     s.ptr(true);
-    s.u64(0x1000); s.u64(0x10000); s.u64(8);    // address, size, stride
+    s.u64(range.address); s.u64(range.size); s.u64(range.stride);
     s.u32(0);                                   // the address flags
-    s.u32(VK_QUERY_RESULT_64_BIT);
+    s.u32(range.flags);
 }
 
 // vkCmdWriteAccelerationStructuresPropertiesKHR of `count` structures, each the one handle given.
@@ -1701,6 +1726,53 @@ inline void encodeEndRendering(Stream& s, std::uint64_t commandBuffer)
 {
     s.command(cmdEndRendering);
     s.u64(commandBuffer);
+}
+
+// vkCmdEndRendering2KHR, with the end info the extension's command takes.
+inline void encodeEndRendering2(Stream& s, std::uint64_t commandBuffer)
+{
+    s.command(cmdEndRendering2KHR);
+    s.u64(commandBuffer);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_RENDERING_END_INFO_KHR);
+}
+
+// vkResetCommandBuffer, vkEndCommandBuffer and vkResetCommandPool.
+inline void encodeResetCommandBuffer(Stream& s, std::uint64_t commandBuffer)
+{
+    s.command(resetCommandBuffer);
+    s.u64(commandBuffer);
+    s.u32(0);
+}
+
+inline void encodeEndCommandBuffer(Stream& s, std::uint64_t commandBuffer)
+{
+    s.command(endCommandBuffer);
+    s.u64(commandBuffer);
+}
+
+inline void encodeResetCommandPool(Stream& s, std::uint64_t device, std::uint64_t pool)
+{
+    s.command(resetCommandPool);
+    s.u64(device);
+    s.u64(pool);
+    s.u32(0);
+}
+
+// An acceleration structure of the buffer, which the layer reads nothing of.
+inline void encodeCreateAccelerationStructure(Stream& s, std::uint64_t device, std::uint64_t buffer,
+    std::uint64_t id)
+{
+    s.command(createAccelerationStructureKHR);
+    s.u64(device);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR);
+    s.u32(0);                                   // flags
+    s.u64(buffer); s.u64(0); s.u64(256);        // buffer, offset, size
+    s.u32(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
+    s.u64(0);                                   // device address
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
 }
 
 } // namespace uml::gpu::testing::venus

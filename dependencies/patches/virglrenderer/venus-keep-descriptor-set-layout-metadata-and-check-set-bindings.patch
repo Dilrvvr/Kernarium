@@ -11,11 +11,12 @@ names more than that metadata allows, before the driver sees it:
 - vkCreateDescriptorSetLayout: a repeated binding number, a variable
   descriptor count on any binding but the highest or on a dynamic
   buffer, and for a push layout a dynamic buffer, an inline uniform
-  block, a mutable descriptor or more descriptors than the device
-  offers (VUID-VkDescriptorSetLayoutCreateInfo-binding-00279,
+  block, a mutable descriptor, a binding updated after bind or with a
+  variable count, or more descriptors than the device offers
+  (VUID-VkDescriptorSetLayoutCreateInfo-binding-00279,
   VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03004
-  and -03015, VUID-VkDescriptorSetLayoutCreateInfo-flags-00280, -02208,
-  -04591 and -00281);
+  and -03015, -flags-03003, VUID-VkDescriptorSetLayoutCreateInfo-flags-
+  00280, -02208, -04591 and -00281);
 - vkCreatePipelineLayout: dynamic buffers summed over its set layouts
   beyond the device limits, and more than one push layout
   (VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03038, -03040, -10006
@@ -36,7 +37,15 @@ names more than that metadata allows, before the driver sees it:
   array for the type is null (VUID-VkWriteDescriptorSet-dstBinding-
   00316, -descriptorType-00319, -dstArrayElement-00321, -00317, -00324,
   -02994, -02221, VUID-VkCopyDescriptorSet-srcBinding-00345 and
-  -dstBinding-00347, -00346, -00348, -02632).
+  -dstBinding-00347, -00346, -00348, -02632). A mutable binding holds
+  the types of its list: every binding a write spans takes the type
+  written or lists it, the mutable type is not one a write names, and a
+  copy goes between bindings of one type, a type that a mutable binding
+  lists, or two mutable bindings that list a type in common
+  (VUID-VkWriteDescriptorSet-dstSet-04611, VUID-VkCopyDescriptorSet-
+  dstSet-04612 and -srcSet-04613). A write whose chain holds a
+  structure type twice ends the context as well (VUID-
+  VkWriteDescriptorSet-sType-unique).
 
 The metadata is reference counted, because a set layout can be
 destroyed while a set or a pipeline layout made from it lives. Every
@@ -49,21 +58,21 @@ limits are read from its properties when the extension is offered, and
 the limit used is the largest a valid call may use, so no valid call is
 refused.
 ---
- src/venus/vkr_command_buffer.c  |  90 +++++---
+ src/venus/vkr_command_buffer.c  |  90 ++++--
  src/venus/vkr_common.c          |   2 +-
  src/venus/vkr_common.h          |   7 +
  src/venus/vkr_context.c         |  25 +-
  src/venus/vkr_context.h         |   2 +-
- src/venus/vkr_descriptor_set.c  | 189 +++++++++++++++-
- src/venus/vkr_descriptor_set.h  | 102 +++++++++
+ src/venus/vkr_descriptor_set.c  | 206 ++++++++++++-
+ src/venus/vkr_descriptor_set.h  | 159 +++++++++-
  src/venus/vkr_device.c          |   3 +-
- src/venus/vkr_physical_device.c |  81 +++++++
+ src/venus/vkr_physical_device.c |  81 ++++++
  src/venus/vkr_physical_device.h |   3 +
- src/venus/vkr_pipeline.c        |  57 ++++-
+ src/venus/vkr_pipeline.c        |  57 +++-
  src/venus/vkr_pipeline.h        |  19 ++
- src/venus/vkr_validate.c        | 390 +++++++++++++++++++++++++++++++-
- src/venus/vkr_validate.h        |  82 ++++++-
- 14 files changed, 998 insertions(+), 54 deletions(-)
+ src/venus/vkr_validate.c        | 500 +++++++++++++++++++++++++++++++-
+ src/venus/vkr_validate.h        |  82 +++++-
+ 14 files changed, 1175 insertions(+), 61 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
 index 80f98e9d0f22166f4b4b775925fa2d447b2fd452..29fe4b83db45d88642a397dda70a1ccfb906ee97 100644
@@ -299,10 +308,10 @@ index 680be8d38ec8d603b863f94acbce5554ad7f24ce..f37c62cd72f6a43a7d6cbfdf87bef510
     }
  
 diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
-index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a1833914b82adf5 100644
+index 80fa0d6e1e3c018f6af7777557070e480392ee47..ea56c163a7c87bd32a2f63774ac1b2f08712daef 100644
 --- a/src/venus/vkr_descriptor_set.c
 +++ b/src/venus/vkr_descriptor_set.c
-@@ -7,6 +7,110 @@
+@@ -7,6 +7,127 @@
  
  #include "vkr_descriptor_set_gen.h"
  
@@ -339,6 +348,16 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
 +      }
 +   }
 +
++   /* The types a mutable binding holds are the list at its index (07303 and
++    * 04597 are the validation's). */
++   const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = NULL;
++   for (const VkBaseInStructure *in = info->pNext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT) {
++         mutable_info = (const VkMutableDescriptorTypeCreateInfoEXT *)in;
++         break;
++      }
++   }
++
 +   struct vkr_dsl_meta *meta = calloc(
 +      1, sizeof(*meta) + (size_t)info->bindingCount * sizeof(meta->bindings[0]));
 +   if (!meta) {
@@ -361,6 +380,13 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
 +      out->binding = in->binding;
 +      out->count = in->descriptorCount;
 +      out->type = in->descriptorType;
++      if (in->descriptorType == VK_DESCRIPTOR_TYPE_MUTABLE_EXT && mutable_info &&
++          i < mutable_info->mutableDescriptorTypeListCount) {
++         const VkMutableDescriptorTypeListEXT *list =
++            &mutable_info->pMutableDescriptorTypeLists[i];
++         for (uint32_t t = 0; t < list->descriptorTypeCount; t++)
++            out->mutable_types |= vkr_dsl_type_bit(list->pDescriptorTypes[t]);
++      }
 +      sorted &= !i || meta->bindings[i - 1].binding < in->binding;
 +
 +      if (binding_flags && (binding_flags[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)) {
@@ -413,28 +439,27 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
  static void
  vkr_dispatch_vkGetDescriptorSetLayoutSupport(
     struct vn_dispatch_context *dispatch,
-@@ -16,9 +120,19 @@ vkr_dispatch_vkGetDescriptorSetLayoutSupport(
+@@ -16,8 +137,18 @@ vkr_dispatch_vkGetDescriptorSetLayoutSupport(
     struct vn_device_proc_table *vk = &dev->proc_table;
  
     if (!vkr_validate_descriptor_set_layout_create_info(
 -          dispatch->data, "vkGetDescriptorSetLayoutSupport", args->pCreateInfo))
 +          dispatch->data, &dev->limits, "vkGetDescriptorSetLayoutSupport",
 +          args->pCreateInfo))
-       return;
- 
++      return;
++
 +   /* The layout is described by the same bindings as a created one, and each
 +    * binding number names one (00279): the table that a creation keeps is
 +    * built here to find a number named twice, and not kept. */
 +   struct vkr_dsl_meta *meta = vkr_dsl_meta_create(
 +      dispatch->data, "vkGetDescriptorSetLayoutSupport", args->pCreateInfo);
 +   if (!meta)
-+      return;
+       return;
 +   vkr_dsl_meta_unref(meta);
-+
+ 
     vn_replace_vkGetDescriptorSetLayoutSupport_args_handle(args);
     vk->GetDescriptorSetLayoutSupport(args->device, args->pCreateInfo, args->pSupport);
- }
-@@ -28,11 +142,29 @@ vkr_dispatch_vkCreateDescriptorSetLayout(
+@@ -28,11 +159,29 @@ vkr_dispatch_vkCreateDescriptorSetLayout(
     struct vn_dispatch_context *dispatch,
     struct vn_command_vkCreateDescriptorSetLayout *args)
  {
@@ -444,9 +469,8 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
     if (!vkr_validate_descriptor_set_layout_create_info(
 -          dispatch->data, "vkCreateDescriptorSetLayout", args->pCreateInfo))
 +          ctx, &dev->limits, "vkCreateDescriptorSetLayout", args->pCreateInfo))
-       return;
- 
--   vkr_descriptor_set_layout_create_and_add(dispatch->data, args);
++      return;
++
 +   struct vkr_dsl_meta *meta =
 +      vkr_dsl_meta_create(ctx, "vkCreateDescriptorSetLayout", args->pCreateInfo);
 +   if (!meta)
@@ -458,15 +482,16 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
 +      vkr_descriptor_set_layout_create(ctx, args);
 +   if (!layout) {
 +      vkr_dsl_meta_unref(meta);
-+      return;
+       return;
 +   }
-+
+ 
+-   vkr_descriptor_set_layout_create_and_add(dispatch->data, args);
 +   layout->meta = meta;
 +   vkr_device_add_object(ctx, dev, &layout->base);
  }
  
  static void
-@@ -98,6 +230,35 @@ vkr_dispatch_vkResetDescriptorPool(struct vn_dispatch_context *dispatch,
+@@ -98,6 +247,35 @@ vkr_dispatch_vkResetDescriptorPool(struct vn_dispatch_context *dispatch,
     list_inithead(&pool->descriptor_sets);
  }
  
@@ -502,7 +527,7 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
  static void
  vkr_dispatch_vkAllocateDescriptorSets(struct vn_dispatch_context *dispatch,
                                        struct vn_command_vkAllocateDescriptorSets *args)
-@@ -117,7 +278,22 @@ vkr_dispatch_vkAllocateDescriptorSets(struct vn_dispatch_context *dispatch,
+@@ -117,7 +295,22 @@ vkr_dispatch_vkAllocateDescriptorSets(struct vn_dispatch_context *dispatch,
     if (!vkr_validate_descriptor_set_allocate_info(ctx, args->pAllocateInfo))
        return;
  
@@ -526,7 +551,7 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
     if (result != VK_SUCCESS) {
        if (!(pool->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT))
           vkr_log("Warning: vkAllocateDescriptorSets failed(%u)", result);
-@@ -158,7 +334,10 @@ vkr_dispatch_vkUpdateDescriptorSets(struct vn_dispatch_context *dispatch,
+@@ -158,7 +351,10 @@ vkr_dispatch_vkUpdateDescriptorSets(struct vn_dispatch_context *dispatch,
  
     if (vkr_context_refuse_incomplete_writes(dispatch->data, "vkUpdateDescriptorSets",
                                              args->descriptorWriteCount,
@@ -539,13 +564,15 @@ index 80fa0d6e1e3c018f6af7777557070e480392ee47..7dee05fdf6053bd9ba4d98579a183391
  
     vn_replace_vkUpdateDescriptorSets_args_handle(args);
 diff --git a/src/venus/vkr_descriptor_set.h b/src/venus/vkr_descriptor_set.h
-index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..b02d4dc71014bc08ec40a957346f8dd8347c44bd 100644
+index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..f1dc219e1e418f1c1ea59596eea303d2297bdd42 100644
 --- a/src/venus/vkr_descriptor_set.h
 +++ b/src/venus/vkr_descriptor_set.h
-@@ -10,8 +10,55 @@
+@@ -9,9 +9,97 @@
+ #include "vkr_common.h"
  
  #include "vkr_context.h"
- 
++#include "vkr_validate.h"
++
 +/* What the checks of a descriptor set layout need to know of it: the guest's
 + * own create info, as the layer read it.  A layout can be destroyed while the
 + * pipeline layouts and the sets made from it live, so each of them holds a
@@ -564,7 +591,47 @@ index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..b02d4dc71014bc08ec40a957346f8dd8
 +   /* descriptorCount of the binding: the bytes of an inline uniform block */
 +   uint32_t count;
 +   VkDescriptorType type;
++   /* The types a mutable binding can hold, as `vkr_dsl_type_bit` makes them:
++    * those of its list in the create info.  Zero for any other binding. */
++   uint32_t mutable_types;
 +};
++
++/* One bit for each descriptor type a mutable list can name.  The types of the
++ * core set have a bit each, as have the few extension types that go in a
++ * list; any other type shares one bit, so that the check can only accept more
++ * than the list holds, never refuse a valid call.  The mutable type has a bit
++ * no list sets (VUID-VkMutableDescriptorTypeListEXT-pDescriptorTypes-04600). */
++static inline uint32_t
++vkr_dsl_type_bit(VkDescriptorType type)
++{
++   switch ((int32_t)type) {
++   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
++      return 1u << 11;
++   case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
++      return 1u << 12;
++   case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_NV:
++      return 1u << 13;
++   case VK_DESCRIPTOR_TYPE_SAMPLE_WEIGHT_IMAGE_QCOM:
++      return 1u << 14;
++   case VK_DESCRIPTOR_TYPE_BLOCK_MATCH_IMAGE_QCOM:
++      return 1u << 15;
++   case VK_DESCRIPTOR_TYPE_MUTABLE_EXT:
++      return 1u << 16;
++   default:
++      return (uint32_t)type <= VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ? 1u << (uint32_t)type
++                                                                    : 1u << 17;
++   }
++}
++
++/* A write of `type` to the binding is one the layout allows: the binding's own
++ * type, or for a mutable binding a type of its list. */
++static inline bool
++vkr_dsl_binding_holds(const struct vkr_dsl_binding *binding, VkDescriptorType type)
++{
++   if (binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
++      return binding->mutable_types & vkr_dsl_type_bit(type);
++   return binding->type == type;
++}
 +
 +struct vkr_dsl_meta {
 +   atomic_uint refcount;
@@ -590,7 +657,7 @@ index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..b02d4dc71014bc08ec40a957346f8dd8
 +   bool dense;
 +   struct vkr_dsl_binding bindings[];
 +};
-+
+ 
  struct vkr_descriptor_set_layout {
     struct vkr_object base;
 +
@@ -598,7 +665,7 @@ index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..b02d4dc71014bc08ec40a957346f8dd8
  };
  VKR_DEFINE_OBJECT_CAST(descriptor_set_layout,
                         VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
-@@ -29,7 +76,14 @@ VKR_DEFINE_OBJECT_CAST(descriptor_pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, VkDescri
+@@ -29,7 +117,14 @@ VKR_DEFINE_OBJECT_CAST(descriptor_pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, VkDescri
  struct vkr_descriptor_set {
     struct vkr_object base;
  
@@ -613,7 +680,7 @@ index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..b02d4dc71014bc08ec40a957346f8dd8
  };
  VKR_DEFINE_OBJECT_CAST(descriptor_set, VK_OBJECT_TYPE_DESCRIPTOR_SET, VkDescriptorSet)
  
-@@ -40,6 +94,54 @@ VKR_DEFINE_OBJECT_CAST(descriptor_update_template,
+@@ -40,6 +135,54 @@ VKR_DEFINE_OBJECT_CAST(descriptor_update_template,
                         VK_OBJECT_TYPE_DESCRIPTOR_UPDATE_TEMPLATE,
                         VkDescriptorUpdateTemplate)
  
@@ -668,6 +735,30 @@ index 7e6d669eda8237c99ccd70f2e4a3fde39eb3a74a..b02d4dc71014bc08ec40a957346f8dd8
  void
  vkr_context_init_descriptor_set_layout_dispatch(struct vkr_context *ctx);
  
+@@ -80,14 +223,16 @@ vkr_context_refuse_incomplete_writes(struct vkr_context *ctx,
+           !write->descriptorCount)
+          continue;
+ 
+-      const VkWriteDescriptorSetAccelerationStructureKHR *as = NULL;
+-      for (const VkBaseInStructure *in = write->pNext; in; in = in->pNext) {
+-         if (in->sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR) {
+-            as = (const VkWriteDescriptorSetAccelerationStructureKHR *)in;
+-            break;
+-         }
+-      }
++      /* The driver reads the whole chain, so a structure of the type twice
++       * has its second unchecked. */
++      struct vkr_validate_pnext_slot slots[] = {
++         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, NULL },
++      };
++      if (!vkr_validate_pnext(ctx, command, "VUID-VkWriteDescriptorSet-sType-unique",
++                              write->pNext, slots, ARRAY_SIZE(slots)))
++         return true;
+ 
++      const VkWriteDescriptorSetAccelerationStructureKHR *as = slots[0].found;
+       if (!as || !as->pAccelerationStructures ||
+           as->accelerationStructureCount < write->descriptorCount) {
+          vkr_log("%s: a write of acceleration structures names too few of them",
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
 index 5a90acd31622d227d79001933f49bcff292dd7a3..006f9e828921ec1fb90fa77650b06a7ad35e6584 100644
 --- a/src/venus/vkr_device.c
@@ -925,7 +1016,7 @@ index 9dbebf93ac4b7a1f691ba3de916dc731b8094ea9..cd4b6c4e62c54a70520223d70ff40be9
  vkr_context_init_shader_module_dispatch(struct vkr_context *ctx);
  
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e137dd2633 100644
+index ab32d22771dbe3c5b23bc76e14663220399485e0..497429f00f82633e6d7ce2cc255d24bb17c6c4eb 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -6,12 +6,15 @@
@@ -1005,14 +1096,15 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
                                                 const char *command,
                                                 const VkDescriptorSetLayoutCreateInfo *info)
  {
-@@ -309,6 +353,48 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
+@@ -309,6 +353,59 @@ vkr_validate_descriptor_set_layout_create_info(struct vkr_context *ctx,
            "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-bindingCount-03002"))
        return false;
  
 +   /* The binding that takes a variable descriptor count is the one with the
 +    * highest number (03004), and is not a dynamic one (03015).  A layout of
 +    * push descriptors has none of the kinds a push cannot carry (00280, 02208,
-+    * 04591), and no more descriptors than a push holds (00281). */
++    * 04591), none of the binding flags that need an allocated set (03003), and
++    * no more descriptors than a push holds (00281). */
 +   const bool push = info->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
 +   const bool counted = flags && flags->bindingCount && flags->pBindingFlags;
 +   uint32_t highest = 0;
@@ -1037,7 +1129,17 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +
 +      if (!push)
 +         continue;
-+      if (!VKR_VALIDATE(ctx, !dynamic, command,
++      /* The set of a push is not allocated, so no binding is updated after
++       * bind or takes a variable count. */
++      if (!VKR_VALIDATE(
++             ctx,
++             !counted ||
++                !(flags->pBindingFlags[i] &
++                  (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
++                   VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
++                   VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)),
++             command, "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-flags-03003") ||
++          !VKR_VALIDATE(ctx, !dynamic, command,
 +                        "VUID-VkDescriptorSetLayoutCreateInfo-flags-00280") ||
 +          !VKR_VALIDATE(ctx,
 +                        binding->descriptorType != VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK,
@@ -1054,7 +1156,7 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
     const VkMutableDescriptorTypeCreateInfoEXT *mutable_info = slots[1].found;
     for (uint32_t i = 0; i < info->bindingCount; i++) {
        if (info->pBindings[i].descriptorType != VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
-@@ -1023,13 +1109,35 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+@@ -1023,13 +1120,35 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
        return false;
  
     const VkDescriptorSetVariableDescriptorCountAllocateInfo *variable = slot.found;
@@ -1097,7 +1199,7 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
  }
  
  bool
-@@ -1073,3 +1181,269 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
+@@ -1073,3 +1192,368 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
  
     return true;
  }
@@ -1145,37 +1247,54 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +enum vkr_validate_range_result {
 +   VKR_VALIDATE_RANGE_FITS,
 +   VKR_VALIDATE_RANGE_TOO_LONG,
++   /* a binding of the range has another type than the write (00317) */
 +   VKR_VALIDATE_RANGE_TYPES,
++   /* a mutable binding of the range does not list the type written (04611) */
++   VKR_VALIDATE_RANGE_LIST,
 +};
++
++/* The descriptors a binding holds in a set: as many of the variable binding
++ * as the set was allocated with. */
++static inline uint64_t
++vkr_validate_binding_capacity(const struct vkr_dsl_meta *meta,
++                              uint32_t variable_count,
++                              const struct vkr_dsl_binding *binding)
++{
++   return meta->has_variable && binding->binding == meta->variable_binding
++             ? variable_count
++             : binding->count;
++}
 +
 +/* `count` descriptors from element `element` of the binding at `index` of the
 + * table are held by that binding and, where it holds fewer, by the bindings
 + * that follow it: a range goes on to the binding of the next number, and a
-+ * number the layout holds no descriptors of is not in the table.  The bindings
-+ * of the range have the type of the first when `same_type` says so. */
++ * number the layout holds no descriptors of is not in the table.  When
++ * `write_type` is given, the range is that of a write of the type: each binding
++ * it writes (not one it starts past) has that type, or is mutable and lists
++ * it. */
 +static enum vkr_validate_range_result
 +vkr_validate_descriptor_range(const struct vkr_dsl_meta *meta,
 +                              uint32_t variable_count,
 +                              uint32_t index,
 +                              uint32_t element,
 +                              uint32_t count,
-+                              bool same_type)
++                              const VkDescriptorType *write_type)
 +{
-+   const VkDescriptorType type = meta->bindings[index].type;
 +   uint64_t need = (uint64_t)element + count;
++   uint64_t skip = element;
 +
-+   same_type &= type != VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
 +   for (;;) {
 +      const struct vkr_dsl_binding *binding = &meta->bindings[index];
-+      /* a set holds as many descriptors of the variable binding as it was
-+       * allocated with */
-+      const uint64_t capacity =
-+         meta->has_variable && binding->binding == meta->variable_binding
-+            ? variable_count
-+            : binding->count;
++      const uint64_t capacity = vkr_validate_binding_capacity(meta, variable_count, binding);
 +
-+      if (same_type && binding->type != type)
-+         return VKR_VALIDATE_RANGE_TYPES;
++      if (write_type && count && skip < capacity) {
++         if (binding->type != *write_type &&
++             binding->type != VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
++            return VKR_VALIDATE_RANGE_TYPES;
++         if (!vkr_dsl_binding_holds(binding, *write_type))
++            return VKR_VALIDATE_RANGE_LIST;
++      }
++      skip -= MIN2(skip, capacity);
 +      if (need <= capacity)
 +         return VKR_VALIDATE_RANGE_FITS;
 +
@@ -1218,15 +1337,20 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +       !VKR_VALIDATE(ctx,
 +                     binding->type == write->descriptorType ||
 +                        binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT,
-+                     command, "VUID-VkWriteDescriptorSet-descriptorType-00319"))
++                     command, "VUID-VkWriteDescriptorSet-descriptorType-00319") ||
++       !VKR_VALIDATE(ctx, vkr_dsl_binding_holds(binding, write->descriptorType), command,
++                     "VUID-VkWriteDescriptorSet-dstSet-04611"))
 +      return false;
 +
-+   const enum vkr_validate_range_result range = vkr_validate_descriptor_range(
-+      meta, variable_count, index, write->dstArrayElement, write->descriptorCount, true);
++   const enum vkr_validate_range_result range =
++      vkr_validate_descriptor_range(meta, variable_count, index, write->dstArrayElement,
++                                    write->descriptorCount, &write->descriptorType);
 +   if (!VKR_VALIDATE(ctx, range != VKR_VALIDATE_RANGE_TOO_LONG, command,
 +                     "VUID-VkWriteDescriptorSet-dstArrayElement-00321") ||
 +       !VKR_VALIDATE(ctx, range != VKR_VALIDATE_RANGE_TYPES, command,
-+                     "VUID-VkWriteDescriptorSet-descriptorCount-00317"))
++                     "VUID-VkWriteDescriptorSet-descriptorCount-00317") ||
++       !VKR_VALIDATE(ctx, range != VKR_VALIDATE_RANGE_LIST, command,
++                     "VUID-VkWriteDescriptorSet-dstSet-04611"))
 +      return false;
 +
 +   if (!write->descriptorCount)
@@ -1250,13 +1374,14 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK: {
 +      /* The bytes are those of the structure that comes with the write, and
 +       * the driver reads as many as the write's own count. */
-+      const VkWriteDescriptorSetInlineUniformBlock *block = NULL;
-+      for (const VkBaseInStructure *in = write->pNext; in; in = in->pNext) {
-+         if (in->sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK) {
-+            block = (const VkWriteDescriptorSetInlineUniformBlock *)in;
-+            break;
-+         }
-+      }
++      struct vkr_validate_pnext_slot slots[] = {
++         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, NULL },
++      };
++      if (!vkr_validate_pnext(ctx, command, "VUID-VkWriteDescriptorSet-sType-unique",
++                              write->pNext, slots, ARRAY_SIZE(slots)))
++         return false;
++
++      const VkWriteDescriptorSetInlineUniformBlock *block = slots[0].found;
 +      return VKR_VALIDATE(ctx,
 +                          block && block->pData && block->dataSize == write->descriptorCount,
 +                          command, "VUID-VkWriteDescriptorSet-descriptorType-02221");
@@ -1294,6 +1419,89 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +   return true;
 +}
 +
++/* The rule that a copy of one descriptor from a binding to another breaks, or
++ * NULL.  A mutable binding holds the types of its list: a binding of one type
++ * copies to one of the same type (02632), a binding of another type copies to
++ * a mutable one that lists its type (04612), a mutable binding copies to one
++ * of another type only when it can hold that type (04613), and two mutable
++ * bindings only when their lists share a type (04612).  Which type a mutable
++ * descriptor holds at a time is the driver's, so a pair that can be right is
++ * one this accepts. */
++static const char *
++vkr_validate_copy_pair(const struct vkr_dsl_binding *src, const struct vkr_dsl_binding *dst)
++{
++   const bool src_mutable = src->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
++   const bool dst_mutable = dst->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
++
++   if (!src_mutable && !dst_mutable)
++      return src->type == dst->type ? NULL : "VUID-VkCopyDescriptorSet-dstBinding-02632";
++   if (!src_mutable)
++      return vkr_dsl_binding_holds(dst, src->type)
++                ? NULL
++                : "VUID-VkCopyDescriptorSet-dstSet-04612";
++   if (!dst_mutable)
++      return vkr_dsl_binding_holds(src, dst->type)
++                ? NULL
++                : "VUID-VkCopyDescriptorSet-srcSet-04613";
++   return src->mutable_types & dst->mutable_types
++             ? NULL
++             : "VUID-VkCopyDescriptorSet-dstSet-04612";
++}
++
++/* The rule that the copy breaks for the pair of bindings that each of its
++ * descriptors goes between, or NULL.  The ranges fit (00346, 00348).  The two
++ * ranges run on through their bindings at their own pace, so the walk takes
++ * the pairs in turn, each as long as both bindings hold the descriptors. */
++static const char *
++vkr_validate_copy_types(const struct vkr_descriptor_set *src,
++                        uint32_t src_index,
++                        const struct vkr_descriptor_set *dst,
++                        uint32_t dst_index,
++                        const VkCopyDescriptorSet *copy)
++{
++   const char *rule = vkr_validate_copy_pair(&src->meta->bindings[src_index],
++                                             &dst->meta->bindings[dst_index]);
++   if (rule)
++      return rule;
++
++   uint64_t src_skip = copy->srcArrayElement, dst_skip = copy->dstArrayElement;
++   uint64_t left = copy->descriptorCount;
++   while (left) {
++      const struct vkr_dsl_binding *sb = &src->meta->bindings[src_index];
++      const struct vkr_dsl_binding *db = &dst->meta->bindings[dst_index];
++      const uint64_t src_capacity =
++         vkr_validate_binding_capacity(src->meta, src->variable_count, sb);
++      const uint64_t dst_capacity =
++         vkr_validate_binding_capacity(dst->meta, dst->variable_count, db);
++
++      /* an element past the binding is one of the next */
++      if (src_skip >= src_capacity) {
++         if (++src_index >= src->meta->binding_count)
++            break;
++         src_skip -= src_capacity;
++         continue;
++      }
++      if (dst_skip >= dst_capacity) {
++         if (++dst_index >= dst->meta->binding_count)
++            break;
++         dst_skip -= dst_capacity;
++         continue;
++      }
++
++      rule = vkr_validate_copy_pair(sb, db);
++      if (rule)
++         return rule;
++
++      const uint64_t step =
++         MIN3(src_capacity - src_skip, dst_capacity - dst_skip, left);
++      left -= step;
++      src_skip += step;
++      dst_skip += step;
++   }
++
++   return NULL;
++}
++
 +static bool
 +vkr_validate_copy(struct vkr_context *ctx, const VkCopyDescriptorSet *copy)
 +{
@@ -1318,22 +1526,18 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +                     vkr_validate_descriptor_range(src->meta, src->variable_count, src_index,
 +                                                   copy->srcArrayElement,
 +                                                   copy->descriptorCount,
-+                                                   false) == VKR_VALIDATE_RANGE_FITS,
++                                                   NULL) == VKR_VALIDATE_RANGE_FITS,
 +                     command, "VUID-VkCopyDescriptorSet-srcArrayElement-00346") ||
 +       !VKR_VALIDATE(ctx,
 +                     vkr_validate_descriptor_range(dst->meta, dst->variable_count, dst_index,
 +                                                   copy->dstArrayElement,
 +                                                   copy->descriptorCount,
-+                                                   false) == VKR_VALIDATE_RANGE_FITS,
-+                     command, "VUID-VkCopyDescriptorSet-dstArrayElement-00348") ||
-+       !VKR_VALIDATE(ctx,
-+                     src_binding->type == dst_binding->type ||
-+                        src_binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT ||
-+                        dst_binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT,
-+                     command, "VUID-VkCopyDescriptorSet-dstBinding-02632"))
++                                                   NULL) == VKR_VALIDATE_RANGE_FITS,
++                     command, "VUID-VkCopyDescriptorSet-dstArrayElement-00348"))
 +      return false;
 +
-+   return true;
++   const char *rule = vkr_validate_copy_types(src, src_index, dst, dst_index, copy);
++   return VKR_VALIDATE(ctx, rule == NULL, command, rule);
 +}
 +
 +bool
@@ -1357,9 +1561,6 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..434a342e5aa1edd9d97d24f0e387f4e1
 +         return false;
 +   }
 +
-+   if (!VKR_VALIDATE(ctx, !copy_count || copies != NULL, rules.command,
-+                     "VUID-vkUpdateDescriptorSets-pDescriptorCopies-parameter"))
-+      return false;
 +   for (uint32_t i = 0; i < copy_count; i++) {
 +      if (!vkr_validate_copy(ctx, &copies[i]))
 +         return false;
