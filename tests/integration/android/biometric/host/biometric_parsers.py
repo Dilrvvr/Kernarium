@@ -47,6 +47,23 @@ def sigill_lines(text: str) -> list[str]:
     return [line.strip()[:240] for line in text.splitlines() if SIGILL.search(line)]
 
 
+#: A line the guest kernel wrote to its console: printk's time stamp and, with CONFIG_PRINTK_CALLER, its caller.
+KERNEL_CONSOLE_LINE = re.compile(r"^\[\s*\d+\.\d+\](?:\[\s*[TC]\d+\])? ")
+#: The kernel's first line, which marks a console that was logged from the start.
+KERNEL_BANNER = re.compile(r"^\[\s*\d+\.\d+\](?:\[\s*[TC]\d+\])? Linux version ")
+
+
+def kernel_console(text: str) -> str | None:
+    """The kernel's own lines of a launcher's log: the guest console (`console=ttyS0`) goes to the launcher's output,
+    beside the launcher's own lines. This is how the runner reads the kernel on a user build, whose shell may read
+    neither `dmesg` nor a kernel buffer. None when the log holds no kernel banner: a console that was not logged, or
+    not from its start, says nothing of the kernel, so it is not read as an empty one."""
+    lines = [line for line in text.splitlines() if KERNEL_CONSOLE_LINE.match(line)]
+    if not any(KERNEL_BANNER.match(line) for line in lines):
+        return None
+    return "\n".join(lines)
+
+
 def normalize_log_line(line: str) -> str:
     """A logcat line without its time, process and thread numbers and with its digit runs folded: what two boots of the
     same image say the same way, whatever their pids and times."""

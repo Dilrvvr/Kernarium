@@ -125,6 +125,49 @@ class Parsers(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(len(parsers.sigill_lines(f"ok\n{line}\nok")), 1)
 
+    def test_the_kernels_lines_are_the_launcher_logs_lines_that_carry_printks_time(self) -> None:
+        log = (
+            "Android: made the installation's identity\n"
+            "[    0.000000][    T0] Linux version 6.18.67 (kernarium@kernarium)\n"
+            "Darwin host alarm: taken on a host thread which owns no virtual CPU\n"
+            "[   12.250000][    T1] init: starting service 'vendor.fingerprint-andarium'\n"
+            "[   13.5][ C2] a line with a caller context\n"
+            "[ 14.000001] a line without a caller\n"
+            "vsock forward 127.0.0.1:62730 -> guest port 706\n"
+        )
+        console = parsers.kernel_console(log)
+        assert console is not None
+        self.assertEqual(
+            console.splitlines(),
+            [
+                "[    0.000000][    T0] Linux version 6.18.67 (kernarium@kernarium)",
+                "[   12.250000][    T1] init: starting service 'vendor.fingerprint-andarium'",
+                "[   13.5][ C2] a line with a caller context",
+                "[ 14.000001] a line without a caller",
+            ],
+        )
+
+    def test_a_launcher_log_without_the_kernels_banner_is_no_reading_of_the_kernel(self) -> None:
+        # A console that was not logged, or not from its start, must not pass as a kernel that said nothing.
+        self.assertIsNone(parsers.kernel_console(""))
+        self.assertIsNone(
+            parsers.kernel_console("Darwin: ELF exit(130) called from 0x600000202df8\n")
+        )
+        self.assertIsNone(
+            parsers.kernel_console("[   12.250000][    T1] init: no banner before this\n")
+        )
+
+    def test_an_illegal_instruction_planted_in_the_kernels_lines_is_found_there_only(self) -> None:
+        banner = "[    0.000000][    T0] Linux version 6.18.67 (sample)\n"
+        planted = "[   42.123456][  T512] x[512]: unhandled exception: Illegal instruction at 0x1"
+        console = parsers.kernel_console(banner + "host line\n" + planted + "\n")
+        assert console is not None
+        self.assertEqual(parsers.sigill_lines(console), [planted])
+        # The same words on a host line are not the kernel's: the launcher-log scan reports those.
+        host_only = parsers.kernel_console(banner + "host: Illegal instruction at 0x1\n")
+        assert host_only is not None
+        self.assertEqual(parsers.sigill_lines(host_only), [])
+
     def test_other_lines_are_not_a_sigill(self) -> None:
         text = "signal 11 (SIGSEGV)\nsignal 40\nFatal signal 44\nillegal argument\nSIGKILL"
         self.assertEqual(parsers.sigill_lines(text), [])
@@ -1042,6 +1085,72 @@ class GuestRules(unittest.TestCase):
             guest.alive()
             guest.log = Path(directory) / "missing"
             guest.alive()
+
+
+class KernelLines(unittest.TestCase):
+    """The sigill stage reads the kernel on the host, from the launcher's log, so that a user build's shell needs
+    no readable dmesg."""
+
+    BANNER = "[    0.000000][    T0] Linux version 6.18.67 (sample)\n"
+    PLANTED = "[   42.123456][  T512] x[512]: unhandled exception: Illegal instruction at 0x1\n"
+
+    def session(self, directory: str, launcher_log: str):
+        private = Path(directory)
+        log = private / "boot1-launcher.log"
+        log.write_text(launcher_log)
+        session = guests.Session(argparse.Namespace(instance=None), "adb", private)
+        guest = guests.Guest("adb", "s", types.SimpleNamespace(poll=lambda: None), log, 1, "none")
+        # A user build's shell: the guest is never asked for dmesg, and its logcat is clean.
+        guest.adb_run = mock.Mock(
+            side_effect=AssertionError("the guest was asked for its kernel log")
+        )
+        guest.logcat = lambda: "I SystemServer: clean\n"
+        session.guest = guest
+        session.launcher_logs.append(log)
+        return session
+
+    def sigill(self, session) -> tuple[str, str]:
+        checks = stages.Checks()
+        stages.stage_sigill(session, checks)
+        return checks.verdict()
+
+    def test_a_clean_console_and_logcat_pass_the_stage_without_asking_the_guest(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, "host\n" + self.BANNER + "[ 1.0][ T1] init: up\n")
+            status, detail = self.sigill(session)
+            self.assertEqual(status, stages.PASS, detail)
+            self.assertEqual(session.log_notes, [])
+            kept = (Path(directory) / "sigill-kernel.txt").read_text()
+            self.assertIn("Linux version", kept)
+            self.assertNotIn("host", kept)
+
+    def test_an_illegal_instruction_the_kernel_logged_ends_the_stage_with_that_line(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, self.BANNER + self.PLANTED)
+            with self.assertRaises(guests.SigillFound) as caught:
+                self.sigill(session)
+            self.assertIn("Illegal instruction at 0x1", str(caught.exception))
+
+    def test_a_launcher_log_without_a_kernel_blocks_the_stage_as_an_unreadable_kernel(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, "Darwin: ELF exit(130) called from 0x1\n")
+            status, detail = self.sigill(session)
+            self.assertEqual(status, stages.BLOCKED)
+            self.assertIn("kernel unreadable or empty", detail)
+
+    def test_the_launchers_own_lines_are_still_scanned_for_an_illegal_instruction(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, self.BANNER + "host: Illegal instruction at 0x1\n")
+            with self.assertRaises(guests.SigillFound):
+                self.sigill(session)
+
+    def test_a_missing_launcher_log_blocks_the_stage(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, self.BANNER)
+            session.guest.log = Path(directory) / "missing"
+            status, detail = self.sigill(session)
+            self.assertEqual(status, stages.BLOCKED)
+            self.assertIn("kernel unreadable or empty", detail)
 
 
 class ResponderHandleTests(unittest.TestCase):
