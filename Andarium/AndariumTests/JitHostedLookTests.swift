@@ -149,14 +149,36 @@ struct JitHostedLookTests {
         return JitShape(memoryMiB: fresh.memoryMiB, processorCount: fresh.cores)
     }
 
+    private static var stikDebug: StikDebugLink {
+        StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.host" },
+            processIdentifier: { 4242 })
+    }
+
+    /// A device model at Home with no debugger attached and `link` as the way
+    /// to StikDebug, the attachment read as Home's row reads it, which is when
+    /// the call's availability is known.
+    @MainActor
+    private func homeModel(
+        _ hosting: JitHosting, policy: JitLaunchPolicy = .automatic, link: StikDebugLink?
+    ) -> (AppModel, StubDriver) {
+        let (model, driver) = model()
+        driver.debuggerAttached = false
+        model.jit = JitStatus(available: true, policy: policy)
+        model.stikDebug = link
+        model.jitHosting = hosting
+        model.refreshJit()
+        return (model, driver)
+    }
+
     /// An application starts as an ordinary install; where it finds itself
     /// hosted it states so once, and Home's look follows from the status.
     @MainActor
     @Test func theModelWordsItsStatusByWhereItRuns() async {
-        let (model, _) = model()
-        model.jit.debuggerAttached = false
+        let (model, _) = homeModel(.installed, link: Self.stikDebug)
         #expect(model.jitHosting == .installed)
         #expect(model.jitStatus.state == .off)
+        #expect(model.jitTurnOnOffered)
         #expect(model.jitLook.step == Self.ordinary[.off])
         model.jitHosting = Self.named
         #expect(model.jitLook.step == "Tap Turn on JIT, then confirm in StikDebug.")
@@ -164,6 +186,56 @@ struct JitHostedLookTests {
         #expect(model.jitLook.step == "Tap Turn on JIT, then confirm in StikDebug.")
         model.jitHosting = .installed
         #expect(model.jitLook.step == Self.ordinary[.off])
+    }
+
+    /// A launch that states the gadgets (`ANDARIUM_JIT=0`, or the runtime's
+    /// own engine setting) is offered no call to StikDebug, so a hosted run
+    /// reads the ordinary hint there: no sentence names a button that is not
+    /// on Home.
+    @MainActor
+    @Test func aLaunchThatKeepsTheGadgetsIsNotToldToTapAButtonThatIsNotThere() async {
+        for hosting in [Self.named, Self.unnamed] {
+            let (model, _) = homeModel(hosting, policy: .forceGadgets, link: Self.stikDebug)
+            #expect(model.jitStatus.state == .off)
+            #expect(!model.jitTurnOnOffered)
+            #expect(model.jitLook == JitStatus.State.off.look)
+            #expect(model.jitLook.step == Self.ordinary[.off])
+        }
+        // The same launch with the gadgets not stated is offered the call and words it as a hosted run does.
+        let (offered, _) = homeModel(Self.named, link: Self.stikDebug)
+        #expect(offered.jitTurnOnOffered)
+        #expect(offered.jitLook == JitStatus.State.off.look(hosting: Self.named))
+    }
+
+    /// A build whose gate counts no attached debugger as serving (Debug
+    /// without `ANDARIUM_JIT_DEBUGGER=1`, or a Release build under Xcode) has
+    /// no link to StikDebug and is offered no call, so a hosted run reads the
+    /// ordinary hint there too.
+    @MainActor
+    @Test func aBuildThatCountsNoAttachedDebuggerIsNotToldToTapAButtonThatIsNotThere() async {
+        let notServing: [([String: String], Bool)] = [
+            ([:], true), (["ANDARIUM_JIT_DEBUGGER": "0"], true), (["ANDARIUM_JIT_DEBUGGER": "0"], false),
+        ]
+        for (environment, debugBuild) in notServing {
+            let link = JitDebugger.offering(Self.stikDebug, in: environment, debugBuild: debugBuild)
+            #expect(link == nil)
+            for hosting in [Self.named, Self.unnamed] {
+                let (model, _) = homeModel(hosting, link: link)
+                #expect(model.jitStatus.state == .off)
+                #expect(!model.jitTurnOnOffered)
+                #expect(model.jitLook == JitStatus.State.off.look)
+                #expect(model.jitLook.step == Self.ordinary[.off])
+            }
+        }
+        // A build whose gate counts it serving has the link, and the call.
+        let serving: [([String: String], Bool)] = [(["ANDARIUM_JIT_DEBUGGER": "1"], true), ([:], false)]
+        for (environment, debugBuild) in serving {
+            let link = JitDebugger.offering(Self.stikDebug, in: environment, debugBuild: debugBuild)
+            #expect(link != nil)
+            let (model, _) = homeModel(Self.named, link: link)
+            #expect(model.jitTurnOnOffered)
+            #expect(model.jitLook == JitStatus.State.off.look(hosting: Self.named))
+        }
     }
 
     @MainActor
