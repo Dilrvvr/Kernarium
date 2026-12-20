@@ -24,7 +24,6 @@ and every break must fail the run.
 from __future__ import annotations
 
 import concurrent.futures
-import re
 import shutil
 import subprocess
 import sys
@@ -392,16 +391,20 @@ class Sources:
             if functions is not None
             else "\n".join(
                 [
-                    whole_function(marked(patch, BASE + "kk_image.c"), "kk_image_subresource_valid"),
+                    whole_function(
+                        marked(patch, BASE + "kk_image.c"), "kk_image_subresource_valid"
+                    ),
                     whole_function(marked(patch, BASE + "kk_cmd_clear.c"), "clear_ranges_valid"),
                 ]
             )
         )
 
-    def mutate(self, where: str, old: str, new: str) -> "Sources":
+    def mutate(self, where: str, old: str, new: str) -> Sources:
         text = self.header if where == "header" else self.functions
         if text.count(old) != 1:
-            raise AssertionError(f"the mutant text occurs {text.count(old)} times in the {where}: {old!r}")
+            raise AssertionError(
+                f"the mutant text occurs {text.count(old)} times in the {where}: {old!r}"
+            )
         text = text.replace(old, new)
         return Sources(
             self.patch,
@@ -448,7 +451,9 @@ def run_model(sources: Sources) -> subprocess.CompletedProcess[str]:
         if build.returncode != 0:
             # A break that does not compile is not noticed by the model: report it as a build error.
             raise AssertionError("the harness does not compile:\n" + build.stderr)
-        return subprocess.run([str(binary)], text=True, capture_output=True, check=False, timeout=120)
+        return subprocess.run(
+            [str(binary)], text=True, capture_output=True, check=False, timeout=120
+        )
 
 
 def run_pure(sources: Sources) -> subprocess.CompletedProcess[str]:
@@ -467,18 +472,35 @@ def run_pure(sources: Sources) -> subprocess.CompletedProcess[str]:
         )
         if build.returncode != 0:
             raise AssertionError("the pure test does not compile:\n" + build.stderr)
-        return subprocess.run([str(binary)], text=True, capture_output=True, check=False, timeout=60)
+        return subprocess.run(
+            [str(binary)], text=True, capture_output=True, check=False, timeout=60
+        )
 
 
 # Breaks of the header, each of which the pure test of the header must notice.
 HEADER_MUTANTS: dict[str, tuple[str, str]] = {
     "a base past the end is inside": ("   if (base >= limit)\n      return false;\n\n", ""),
-    "an empty range is a range": ("if (n == 0 || n > (uint64_t)limit - base)", "if (n > (uint64_t)limit - base)"),
-    "one entry past the end is inside": ("n > (uint64_t)limit - base)", "n > (uint64_t)limit - base + 1)"),
+    "an empty range is a range": (
+        "if (n == 0 || n > (uint64_t)limit - base)",
+        "if (n > (uint64_t)limit - base)",
+    ),
+    "one entry past the end is inside": (
+        "n > (uint64_t)limit - base)",
+        "n > (uint64_t)limit - base + 1)",
+    ),
     "a sum that wraps": ("n > (uint64_t)limit - base)", "(uint32_t)(n + base) > limit)"),
-    "all the rest counted from the limit": ("n = (uint64_t)remaining_of - base;", "n = (uint64_t)limit - base;"),
-    "no aspect is an aspect": ("return aspects != 0 && (aspects & ~image_aspects) == 0;", "return (aspects & ~image_aspects) == 0;"),
-    "an aspect the image has not": ("return aspects != 0 && (aspects & ~image_aspects) == 0;", "return aspects != 0;"),
+    "all the rest counted from the limit": (
+        "n = (uint64_t)remaining_of - base;",
+        "n = (uint64_t)limit - base;",
+    ),
+    "no aspect is an aspect": (
+        "return aspects != 0 && (aspects & ~image_aspects) == 0;",
+        "return (aspects & ~image_aspects) == 0;",
+    ),
+    "an aspect the image has not": (
+        "return aspects != 0 && (aspects & ~image_aspects) == 0;",
+        "return aspects != 0;",
+    ),
 }
 
 # Breaks of the check and of the clear, each of which the model must notice.
@@ -504,62 +526,81 @@ MODEL_MUTANTS: dict[str, tuple[str, str]] = {
         "kk_image_range_resolve(vk->array_layers, vk->array_layers,\n                               range->baseMipLevel",
     ),
     "all the rest of the levels from the layers": (
-        "kk_image_range_resolve(vk->mip_levels, vk->mip_levels,", "kk_image_range_resolve(vk->mip_levels, vk->array_layers,"
+        "kk_image_range_resolve(vk->mip_levels, vk->mip_levels,",
+        "kk_image_range_resolve(vk->mip_levels, vk->array_layers,",
     ),
     "the layers are not held to the image": (
         "   return kk_image_range_resolve(layers, layers_remaining,\n                                 range->baseArrayLayer, range->layerCount,\n                                 NULL);",
         "   return true;",
     ),
     "the slices of a 3D image are not its layers": (
-        "      layers = vk_image_mip_level_extent(vk, range->baseMipLevel).depth;\n", "      layers = vk->array_layers;\n"
+        "      layers = vk_image_mip_level_extent(vk, range->baseMipLevel).depth;\n",
+        "      layers = vk->array_layers;\n",
     ),
     "the slices are counted at the first level": (
-        "layers = vk_image_mip_level_extent(vk, range->baseMipLevel).depth;", "layers = vk->extent.depth;"
+        "layers = vk_image_mip_level_extent(vk, range->baseMipLevel).depth;",
+        "layers = vk->extent.depth;",
     ),
     "the slices are taken before the level is held to the image": (
         "   if (!kk_image_range_resolve(vk->mip_levels, vk->mip_levels,\n                               range->baseMipLevel, range->levelCount, NULL))\n      return false;\n\n   uint32_t layers = vk->array_layers;\n   uint32_t layers_remaining = vk->array_layers;\n   if (vk->image_type == VK_IMAGE_TYPE_3D) {\n      layers = vk_image_mip_level_extent(vk, range->baseMipLevel).depth;\n      if (view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)\n         layers_remaining = layers;\n   }\n",
         "   uint32_t layers = vk->array_layers;\n   uint32_t layers_remaining = vk->array_layers;\n   if (vk->image_type == VK_IMAGE_TYPE_3D) {\n      layers = vk_image_mip_level_extent(vk, range->baseMipLevel).depth;\n      if (view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)\n         layers_remaining = layers;\n   }\n   if (!kk_image_range_resolve(vk->mip_levels, vk->mip_levels,\n                               range->baseMipLevel, range->levelCount, NULL))\n      return false;\n",
     ),
     "a 2D view of a 3D image counts the rest as one layer": (
-        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)", "view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)"
+        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)",
+        "view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)",
     ),
     "a 2D array view of a 3D image counts the rest as one layer": (
-        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)", "view_type == VK_IMAGE_VIEW_TYPE_2D)"
+        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)",
+        "view_type == VK_IMAGE_VIEW_TYPE_2D)",
     ),
     "every view of a 3D image counts the rest in slices": (
-        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)", "true)"
+        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)",
+        "true)",
     ),
     "no view of a 3D image counts the rest in slices": (
-        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)", "false)"
+        "view_type == VK_IMAGE_VIEW_TYPE_2D ||\n          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)",
+        "false)",
     ),
     "the clear does not hold the aspects to the command": (
-        "(ranges[r].aspectMask & ~clears) ||\n          !kk_image_subresource_valid", "!kk_image_subresource_valid"
+        "(ranges[r].aspectMask & ~clears) ||\n          !kk_image_subresource_valid",
+        "!kk_image_subresource_valid",
     ),
     "the clear takes the aspects the command does not": (
-        "(ranges[r].aspectMask & ~clears) ||", "(ranges[r].aspectMask & clears) ||"
+        "(ranges[r].aspectMask & ~clears) ||",
+        "(ranges[r].aspectMask & clears) ||",
     ),
     "the clear does not hold the ranges to the image": (
         "(ranges[r].aspectMask & ~clears) ||\n          !kk_image_subresource_valid(image, VK_IMAGE_VIEW_TYPE_MAX_ENUM,\n                                      &ranges[r])",
         "(ranges[r].aspectMask & ~clears)",
     ),
     "the clear holds the first range only": (
-        "for (uint32_t r = 0; r < range_count; r++) {\n      if ((ranges[r]", "for (uint32_t r = 0; r < (range_count ? 1 : 0); r++) {\n      if ((ranges[r]"
+        "for (uint32_t r = 0; r < range_count; r++) {\n      if ((ranges[r]",
+        "for (uint32_t r = 0; r < (range_count ? 1 : 0); r++) {\n      if ((ranges[r]",
     ),
     "the clear holds all but the last range": (
-        "for (uint32_t r = 0; r < range_count; r++) {\n      if ((ranges[r]", "for (uint32_t r = 0; r + 1 < range_count; r++) {\n      if ((ranges[r]"
+        "for (uint32_t r = 0; r < range_count; r++) {\n      if ((ranges[r]",
+        "for (uint32_t r = 0; r + 1 < range_count; r++) {\n      if ((ranges[r]",
     ),
     "the clear asks for a view of a 3D image": (
-        "kk_image_subresource_valid(image, VK_IMAGE_VIEW_TYPE_MAX_ENUM,", "kk_image_subresource_valid(image, VK_IMAGE_VIEW_TYPE_2D,"
+        "kk_image_subresource_valid(image, VK_IMAGE_VIEW_TYPE_MAX_ENUM,",
+        "kk_image_subresource_valid(image, VK_IMAGE_VIEW_TYPE_2D,",
     ),
     "the clear fails nothing": (
         "vk_command_buffer_set_error(&cmd->vk,\n                                     VK_ERROR_VALIDATION_FAILED_EXT);\n         return false;",
         "return false;",
     ),
-    "the clear fails with another error": ("VK_ERROR_VALIDATION_FAILED_EXT);\n         return false;", "-1);\n         return false;"),
-    "the clear goes on after a wrong range": (
-        "VK_ERROR_VALIDATION_FAILED_EXT);\n         return false;", "VK_ERROR_VALIDATION_FAILED_EXT);\n         continue;"
+    "the clear fails with another error": (
+        "VK_ERROR_VALIDATION_FAILED_EXT);\n         return false;",
+        "-1);\n         return false;",
     ),
-    "the clear refuses nothing": ("         return false;\n      }\n   }\n   return true;", "         return true;\n      }\n   }\n   return true;"),
+    "the clear goes on after a wrong range": (
+        "VK_ERROR_VALIDATION_FAILED_EXT);\n         return false;",
+        "VK_ERROR_VALIDATION_FAILED_EXT);\n         continue;",
+    ),
+    "the clear refuses nothing": (
+        "         return false;\n      }\n   }\n   return true;",
+        "         return true;\n      }\n   }\n   return true;",
+    ),
 }
 
 
@@ -582,29 +623,54 @@ def placement_problems(view: str, clear: str) -> list[str]:
     loop = "for (uint32_t r = 0; r < range_count; r++) {"
     if entry < 0 or check not in clear[entry:]:
         problems.append("a clear does not hold its ranges")
-    elif clear[entry:].index(check) > clear[entry:].index(loop, clear[entry:].index(check)) or loop in clear[entry : entry + clear[entry:].index(check)]:
+    elif (
+        clear[entry:].index(check) > clear[entry:].index(loop, clear[entry:].index(check))
+        or loop in clear[entry : entry + clear[entry:].index(check)]
+    ):
         problems.append("a loop of a clear comes before the check")
     if "VK_IMAGE_ASPECT_COLOR_BIT, rangeCount, pRanges);" not in clear:
         problems.append("a colour clear does not say it clears colour")
-    if "VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,\n               rangeCount, pRanges);" not in clear:
+    if (
+        "VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,\n               rangeCount, pRanges);"
+        not in clear
+    ):
         problems.append("a depth and stencil clear does not say it clears depth and stencil")
     return problems
 
 
-def PLACEMENT_MUTANTS(view: str, clear: str, init: str, block: str, check: str) -> dict[str, tuple[str, str]]:
+def PLACEMENT_MUTANTS(
+    view: str, clear: str, init: str, block: str, check: str
+) -> dict[str, tuple[str, str]]:
     return {
         "the image view holds no range": (view.replace(block, "", 1), clear),
-        "the image view holds its range after the runtime": (view.replace(block, "", 1).replace(init, init + "\n" + block, 1), clear),
-        "the image view fails with another error": (view.replace("VK_ERROR_VALIDATION_FAILED_EXT,", "VK_ERROR_FORMAT_NOT_SUPPORTED,", 1), clear),
+        "the image view holds its range after the runtime": (
+            view.replace(block, "", 1).replace(init, init + "\n" + block, 1),
+            clear,
+        ),
+        "the image view fails with another error": (
+            view.replace("VK_ERROR_VALIDATION_FAILED_EXT,", "VK_ERROR_FORMAT_NOT_SUPPORTED,", 1),
+            clear,
+        ),
         "the clear holds no range": (view, clear.replace(check, "", 1)),
         "the clear walks a loop before it": (
             view,
             clear.replace(check, "for (uint32_t r = 0; r < range_count; r++) {}\n   " + check, 1),
         ),
-        "a colour clear clears depth": (view, clear.replace("VK_IMAGE_ASPECT_COLOR_BIT, rangeCount, pRanges);", "VK_IMAGE_ASPECT_DEPTH_BIT, rangeCount, pRanges);", 1)),
+        "a colour clear clears depth": (
+            view,
+            clear.replace(
+                "VK_IMAGE_ASPECT_COLOR_BIT, rangeCount, pRanges);",
+                "VK_IMAGE_ASPECT_DEPTH_BIT, rangeCount, pRanges);",
+                1,
+            ),
+        ),
         "a depth clear clears colour": (
             view,
-            clear.replace("VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,\n               rangeCount, pRanges);", "VK_IMAGE_ASPECT_COLOR_BIT,\n               rangeCount, pRanges);", 1),
+            clear.replace(
+                "VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,\n               rangeCount, pRanges);",
+                "VK_IMAGE_ASPECT_COLOR_BIT,\n               rangeCount, pRanges);",
+                1,
+            ),
         ),
     }
 
@@ -635,7 +701,9 @@ class ImageRangeTests(unittest.TestCase):
         init = "vk_image_view_init(&dev->vk, &view->vk, pCreateInfo);"
         start = view.index("   if (!kk_image_subresource_valid(image, pCreateInfo->viewType,")
         block = view[start : view.index(init)]
-        check = "   if (!clear_ranges_valid(cmd, image, clears, range_count, ranges))\n      return;\n"
+        check = (
+            "   if (!clear_ranges_valid(cmd, image, clears, range_count, ranges))\n      return;\n"
+        )
         for name, (a, b) in PLACEMENT_MUTANTS(view, clear, init, block, check).items():
             with self.subTest(mutant=name):
                 self.assertNotEqual(placement_problems(a, b), [], f"{name} was not detected")
@@ -657,7 +725,9 @@ class ImageRangeTests(unittest.TestCase):
     def test_every_break_of_the_check_is_noticed(self) -> None:
         for name, (old, _new) in MODEL_MUTANTS.items():
             with self.subTest(mutant=name):
-                self.assertEqual(self.sources.functions.count(old), 1, f"the mutant does not apply: {old!r}")
+                self.assertEqual(
+                    self.sources.functions.count(old), 1, f"the mutant does not apply: {old!r}"
+                )
 
         def run(item):
             name, (old, new) = item
@@ -669,7 +739,9 @@ class ImageRangeTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for name, result in pool.map(run, MODEL_MUTANTS.items()):
                 with self.subTest(mutant=name):
-                    self.assertNotIsInstance(result, AssertionError, f"{name} does not build: {result}")
+                    self.assertNotIsInstance(
+                        result, AssertionError, f"{name} does not build: {result}"
+                    )
                     self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
 
 

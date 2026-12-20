@@ -99,18 +99,24 @@ def file_image(path: str) -> str:
                     out.append(line[1:])
                 elif line.startswith("-"):
                     if at >= len(lines) or lines[at] != line[1:]:
-                        raise AssertionError(f"{patch.name} does not apply to {path} at line {at + 1}")
+                        raise AssertionError(
+                            f"{patch.name} does not apply to {path} at line {at + 1}"
+                        )
                     at += 1
                 elif line.startswith(" "):
                     if at >= len(lines) or lines[at] != line[1:]:
-                        raise AssertionError(f"{patch.name} does not apply to {path} at line {at + 1}")
+                        raise AssertionError(
+                            f"{patch.name} does not apply to {path} at line {at + 1}"
+                        )
                     out.append(line[1:])
                     at += 1
                 elif line == "" and i == len(body) - 1:
                     pass
                 elif line == "":
                     if at >= len(lines) or lines[at] != "":
-                        raise AssertionError(f"{patch.name} does not apply to {path} at line {at + 1}")
+                        raise AssertionError(
+                            f"{patch.name} does not apply to {path} at line {at + 1}"
+                        )
                     out.append("")
                     at += 1
                 else:
@@ -138,12 +144,18 @@ def msl_source(c_file: str) -> str:
             j = i + 1
             while c_file[j] != '"':
                 j += 2 if c_file[j] == "\\" else 1
-            out.append(re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), c_file[i + 1 : j]))
+            out.append(
+                re.sub(
+                    r"\\(.)",
+                    lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)),
+                    c_file[i + 1 : j],
+                )
+            )
             i = j + 1
         elif c_file[i] == ";":
             return "".join(out)
         else:
-            raise AssertionError(f"unexpected text in kk_rt_msl: {c_file[i:i + 40]!r}")
+            raise AssertionError(f"unexpected text in kk_rt_msl: {c_file[i : i + 40]!r}")
 
 
 def whole(text: str, name: str) -> str:
@@ -152,7 +164,9 @@ def whole(text: str, name: str) -> str:
 
 def vulkan_names(*texts: str) -> tuple[list[str], list[str]]:
     joined = "\n".join(texts)
-    return sorted(set(re.findall(r"VK_FORMAT_\w+", joined))), sorted(set(re.findall(r"MTL_VERTEX_FORMAT_\w+", joined)))
+    return sorted(set(re.findall(r"VK_FORMAT_\w+", joined))), sorted(
+        set(re.findall(r"MTL_VERTEX_FORMAT_\w+", joined))
+    )
 
 
 class Sources:
@@ -217,7 +231,7 @@ class Sources:
             + " };\n"
         )
 
-    def mutate(self, where: str, old: str, new: str) -> "Sources":
+    def mutate(self, where: str, old: str, new: str) -> Sources:
         copy = Sources.__new__(Sources)
         copy.__dict__.update(self.__dict__)
         copy.files = dict(self.files)
@@ -242,7 +256,9 @@ class Sources:
     def _once(text: str, old: str, where: str) -> None:
         count = text.count(old)
         if count != 1:
-            raise AssertionError(f"the mutant text is in {where} {count} times, not once: {old[:60]!r}")
+            raise AssertionError(
+                f"the mutant text is in {where} {count} times, not once: {old[:60]!r}"
+            )
 
 
 HARNESS = r"""
@@ -1712,7 +1728,9 @@ def run_model(sources: Sources, builds: int = 60000) -> subprocess.CompletedProc
             check=True,
         )
         try:
-            return subprocess.run([str(binary)], capture_output=True, text=True, check=False, timeout=120)
+            return subprocess.run(
+                [str(binary)], capture_output=True, text=True, check=False, timeout=120
+            )
         except subprocess.TimeoutExpired as expired:
             return subprocess.CompletedProcess(expired.cmd, -9, "", "the model did not end")
 
@@ -1731,12 +1749,26 @@ def run_kernel(msl: str) -> subprocess.CompletedProcess[str]:
         binary = Path(directory) / "kernel"
         path.write_text(program)
         subprocess.run(
-            [compiler(), "-std=gnu11", "-O1", "-g", "-fsanitize=undefined", "-fno-sanitize-recover=undefined", "-Wall",
-             "-Wno-unused-function", "-Werror", str(path), "-o", str(binary)],
+            [
+                compiler(),
+                "-std=gnu11",
+                "-O1",
+                "-g",
+                "-fsanitize=undefined",
+                "-fno-sanitize-recover=undefined",
+                "-Wall",
+                "-Wno-unused-function",
+                "-Werror",
+                str(path),
+                "-o",
+                str(binary),
+            ],
             check=True,
         )
         try:
-            return subprocess.run([str(binary)], capture_output=True, text=True, check=False, timeout=60)
+            return subprocess.run(
+                [str(binary)], capture_output=True, text=True, check=False, timeout=60
+            )
         except subprocess.TimeoutExpired as expired:
             return subprocess.CompletedProcess(expired.cmd, -9, "", "the kernel did not end")
 
@@ -1753,11 +1785,26 @@ def run_pure(sources: Sources) -> subprocess.CompletedProcess[str]:
         (root / "test.c").write_text(test)
         binary = root / "test"
         subprocess.run(
-            [compiler(), "-std=gnu11", "-O1", "-g", "-fsanitize=undefined", "-fno-sanitize-recover=undefined", "-Wall",
-             "-Werror", f"-I{root}", f"-I{headers}", str(root / "test.c"), "-o", str(binary)],
+            [
+                compiler(),
+                "-std=gnu11",
+                "-O1",
+                "-g",
+                "-fsanitize=undefined",
+                "-fno-sanitize-recover=undefined",
+                "-Wall",
+                "-Werror",
+                f"-I{root}",
+                f"-I{headers}",
+                str(root / "test.c"),
+                "-o",
+                str(binary),
+            ],
             check=True,
         )
-        return subprocess.run([str(binary)], capture_output=True, text=True, check=False, timeout=60)
+        return subprocess.run(
+            [str(binary)], capture_output=True, text=True, check=False, timeout=60
+        )
 
 
 def mutant(old: str, new: str, where: str = "functions") -> tuple[str, str, str]:
@@ -1766,102 +1813,319 @@ def mutant(old: str, new: str, where: str = "functions") -> tuple[str, str, str]
 
 MUTANTS: dict[str, tuple[str, str, str]] = {
     # the ranges of a bottom-level build
-    "the vertices are not looked up": mutant("if (!kk_as_reads_memory(cmd, g->vertex_addr, vertices_B, error) ||", "if (false ||"),
+    "the vertices are not looked up": mutant(
+        "if (!kk_as_reads_memory(cmd, g->vertex_addr, vertices_B, error) ||", "if (false ||"
+    ),
     "the transform is not looked up": mutant(
         "(t->transformData.deviceAddress != 0 &&\n        !kk_as_reads_memory(cmd, g->transform_addr, KK_AS_TRANSFORM_SIZE_B,\n                            error)))",
         "false)",
     ),
-    "the transform is looked up for fewer bytes": mutant("#define KK_AS_TRANSFORM_SIZE_B 48u", "#define KK_AS_TRANSFORM_SIZE_B 47u", "kk_as_ranges.h"),
-    "the indices are not looked up": mutant("   if (!kk_as_reads_memory(cmd, index_source, indices_B, error))\n      return false;\n", ""),
-    "the boxes are not looked up": mutant("         if (!kk_as_reads_memory(cmd, source, boxes_B, error))\n            return false;\n", ""),
-    "the highest vertex is not looked at": mutant("kk_as_vertex_read_B(indexed, *count, t->maxVertex,", "kk_as_vertex_read_B(indexed, *count, 0,"),
-    "the vertex past the highest is read": mutant("indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count * 3u;", "indexed ? (uint64_t)max_vertex + 2u : (uint64_t)count * 3u;", "kk_as_ranges.h"),
-    "the vertices of an indexed build are those of its triangles": mutant("indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count * 3u;", "(uint64_t)count * 3u;", "kk_as_ranges.h"),
-    "the vertices of a build with no index are one a triangle": mutant("indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count * 3u;", "indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count;", "kk_as_ranges.h"),
-    "the indices are two to a triangle": mutant("return (uint64_t)count * 3u * index_B;", "return (uint64_t)count * 2u * index_B;", "kk_as_ranges.h"),
-    "the read of a record is a whole stride": mutant("kk_checked_mul_u64(records - 1u, stride, &span)", "kk_checked_mul_u64(records, stride, &span)", "kk_as_ranges.h"),
-    "the boxes are of another size": mutant("return kk_as_strided_bytes(count, stride, KK_AS_BOX_SIZE_B, out);", "return kk_as_strided_bytes(count, stride, KK_AS_BOX_SIZE_B + 8u, out);", "kk_as_ranges.h"),
-    "the address of the data wraps": mutant("kk_checked_add_u64(base, offset, out) &&", "(*out = base + offset, true) &&"),
-    "the sum of the address wraps": mutant("kk_checked_add_u64(*out, span, out);\n}", "(*out += span, true);\n}"),
-    "the boxes begin one byte late": mutant("!kk_as_data_address(a->data.deviceAddress, range->primitiveOffset,\n                                 0, 0, &source)", "!kk_as_data_address(a->data.deviceAddress, range->primitiveOffset + 1,\n                                 0, 0, &source)"),
-    "no box is of a stride": mutant("!kk_as_box_read_B(count, a->stride, &boxes_B)", "!kk_as_box_read_B(count, 0, &boxes_B)"),
+    "the transform is looked up for fewer bytes": mutant(
+        "#define KK_AS_TRANSFORM_SIZE_B 48u", "#define KK_AS_TRANSFORM_SIZE_B 47u", "kk_as_ranges.h"
+    ),
+    "the indices are not looked up": mutant(
+        "   if (!kk_as_reads_memory(cmd, index_source, indices_B, error))\n      return false;\n",
+        "",
+    ),
+    "the boxes are not looked up": mutant(
+        "         if (!kk_as_reads_memory(cmd, source, boxes_B, error))\n            return false;\n",
+        "",
+    ),
+    "the highest vertex is not looked at": mutant(
+        "kk_as_vertex_read_B(indexed, *count, t->maxVertex,",
+        "kk_as_vertex_read_B(indexed, *count, 0,",
+    ),
+    "the vertex past the highest is read": mutant(
+        "indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count * 3u;",
+        "indexed ? (uint64_t)max_vertex + 2u : (uint64_t)count * 3u;",
+        "kk_as_ranges.h",
+    ),
+    "the vertices of an indexed build are those of its triangles": mutant(
+        "indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count * 3u;",
+        "(uint64_t)count * 3u;",
+        "kk_as_ranges.h",
+    ),
+    "the vertices of a build with no index are one a triangle": mutant(
+        "indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count * 3u;",
+        "indexed ? (uint64_t)max_vertex + 1u : (uint64_t)count;",
+        "kk_as_ranges.h",
+    ),
+    "the indices are two to a triangle": mutant(
+        "return (uint64_t)count * 3u * index_B;",
+        "return (uint64_t)count * 2u * index_B;",
+        "kk_as_ranges.h",
+    ),
+    "the read of a record is a whole stride": mutant(
+        "kk_checked_mul_u64(records - 1u, stride, &span)",
+        "kk_checked_mul_u64(records, stride, &span)",
+        "kk_as_ranges.h",
+    ),
+    "the boxes are of another size": mutant(
+        "return kk_as_strided_bytes(count, stride, KK_AS_BOX_SIZE_B, out);",
+        "return kk_as_strided_bytes(count, stride, KK_AS_BOX_SIZE_B + 8u, out);",
+        "kk_as_ranges.h",
+    ),
+    "the address of the data wraps": mutant(
+        "kk_checked_add_u64(base, offset, out) &&", "(*out = base + offset, true) &&"
+    ),
+    "the sum of the address wraps": mutant(
+        "kk_checked_add_u64(*out, span, out);\n}", "(*out += span, true);\n}"
+    ),
+    "the boxes begin one byte late": mutant(
+        "!kk_as_data_address(a->data.deviceAddress, range->primitiveOffset,\n                                 0, 0, &source)",
+        "!kk_as_data_address(a->data.deviceAddress, range->primitiveOffset + 1,\n                                 0, 0, &source)",
+    ),
+    "no box is of a stride": mutant(
+        "!kk_as_box_read_B(count, a->stride, &boxes_B)", "!kk_as_box_read_B(count, 0, &boxes_B)"
+    ),
     # the copies of the indices
     "the indices are not clamped": mutant(".kind = KK_COPY_INDICES,", ".kind = KK_COPY_BOXES,"),
-    "the indices are clamped to one vertex too far": mutant(".max_vertex = t->maxVertex,", ".max_vertex = t->maxVertex + 1u,"),
-    "the indices are clamped to the wrong vertex": mutant(".max_vertex = t->maxVertex,", ".max_vertex = range->firstVertex,"),
-    "the clamp reads indices of the wrong width": mutant(".wide = pass->stride == 4u,", ".wide = pass->stride == 2u,"),
+    "the indices are clamped to one vertex too far": mutant(
+        ".max_vertex = t->maxVertex,", ".max_vertex = t->maxVertex + 1u,"
+    ),
+    "the indices are clamped to the wrong vertex": mutant(
+        ".max_vertex = t->maxVertex,", ".max_vertex = range->firstVertex,"
+    ),
+    "the clamp reads indices of the wrong width": mutant(
+        ".wide = pass->stride == 4u,", ".wide = pass->stride == 2u,"
+    ),
     "the clamp is of the wrong count": mutant(".count = *count * 3u,", ".count = *count,"),
-    "the clamp copies in place": mutant(".source = index_source,\n      .destination = destination,", ".source = index_source,\n      .destination = index_source,"),
-    "the clamp is not made": mutant("   *pass_made = true;\n   return true;\n}", "   *pass_made = false;\n   return true;\n}"),
-    "Metal reads the indices where they were": mutant("   g->index_addr = destination;\n", "   g->index_addr = index_source;\n"),
-    "Metal is told of the whole of the vertices": mutant("g->vertex_len = kk_as_vertex_room_B(t->maxVertex, t->vertexStride);", "g->vertex_len = UINT64_MAX;"),
-    "Metal is told of one vertex fewer": mutant("return ((uint64_t)max_vertex + 1u) * stride;", "return (uint64_t)max_vertex * stride;", "kk_as_ranges.h"),
-    "the copy of the indices is of too few bytes": mutant("kk_as_copy_region_B(indices_B),\n                           copies_B)", "kk_as_copy_region_B(indices_B) / 2,\n                           copies_B)"),
-    "the copy of the boxes is of too few bytes": mutant("uint64_t region_B = kk_as_copy_region_B((uint64_t)count * KK_AS_BOX_SIZE_B);", "uint64_t region_B = kk_as_copy_region_B((uint64_t)count * KK_AS_BOX_SIZE_B) / 2;"),
-    "the copies are not aligned": mutant("return (bytes + KK_AS_COPY_ALIGNMENT - 1u) & ~(uint64_t)(KK_AS_COPY_ALIGNMENT - 1u);", "return bytes;", "kk_as_ranges.h"),
-    "no box is copied for none": mutant("      if (count > 0) {\n         uint64_t source, boxes_B;", "      if (true) {\n         uint64_t source, boxes_B;"),
-    "no index is clamped of an empty geometry": mutant("   g->index_addr = index_source;\n   if (*count == 0)\n      return true;\n", "   g->index_addr = index_source;\n"),
+    "the clamp copies in place": mutant(
+        ".source = index_source,\n      .destination = destination,",
+        ".source = index_source,\n      .destination = index_source,",
+    ),
+    "the clamp is not made": mutant(
+        "   *pass_made = true;\n   return true;\n}", "   *pass_made = false;\n   return true;\n}"
+    ),
+    "Metal reads the indices where they were": mutant(
+        "   g->index_addr = destination;\n", "   g->index_addr = index_source;\n"
+    ),
+    "Metal is told of the whole of the vertices": mutant(
+        "g->vertex_len = kk_as_vertex_room_B(t->maxVertex, t->vertexStride);",
+        "g->vertex_len = UINT64_MAX;",
+    ),
+    "Metal is told of one vertex fewer": mutant(
+        "return ((uint64_t)max_vertex + 1u) * stride;",
+        "return (uint64_t)max_vertex * stride;",
+        "kk_as_ranges.h",
+    ),
+    "the copy of the indices is of too few bytes": mutant(
+        "kk_as_copy_region_B(indices_B),\n                           copies_B)",
+        "kk_as_copy_region_B(indices_B) / 2,\n                           copies_B)",
+    ),
+    "the copy of the boxes is of too few bytes": mutant(
+        "uint64_t region_B = kk_as_copy_region_B((uint64_t)count * KK_AS_BOX_SIZE_B);",
+        "uint64_t region_B = kk_as_copy_region_B((uint64_t)count * KK_AS_BOX_SIZE_B) / 2;",
+    ),
+    "the copies are not aligned": mutant(
+        "return (bytes + KK_AS_COPY_ALIGNMENT - 1u) & ~(uint64_t)(KK_AS_COPY_ALIGNMENT - 1u);",
+        "return bytes;",
+        "kk_as_ranges.h",
+    ),
+    "no box is copied for none": mutant(
+        "      if (count > 0) {\n         uint64_t source, boxes_B;",
+        "      if (true) {\n         uint64_t source, boxes_B;",
+    ),
+    "no index is clamped of an empty geometry": mutant(
+        "   g->index_addr = index_source;\n   if (*count == 0)\n      return true;\n",
+        "   g->index_addr = index_source;\n",
+    ),
     # the scratch
-    "the scratch alignment is not looked at": mutant("   if (!kk_as_scratch_aligned(scratch)) {", "   if (false) {"),
-    "the scratch is not looked up": mutant("   return kk_cmd_range_is_memory(cmd, scratch, size_B);", "   return true;"),
-    "the scratch is looked up for its copies only": mutant("kk_as_scratch_B(copies_B,", "kk_as_scratch_B(0,"),
-    "the scratch of instances is looked up for Metal's only": mutant("kk_as_scratch_B(convert_B,", "kk_as_scratch_B(0,"),
-    "the scratch of copies is not rounded up": mutant("return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);", "return kk_checked_add_u64(copies_B, metal_B, out);", "kk_as_ranges.h"),
-    "the copies are rounded up to a sixteenth": mutant("return (copies_B + KK_AS_SCRATCH_ALIGNMENT - 1u) &\n          ~(uint64_t)(KK_AS_SCRATCH_ALIGNMENT - 1u);", "return (copies_B + 15u) & ~(uint64_t)15u;", "kk_as_ranges.h"),
-    "a scratch at 128 is aligned": mutant("return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) == 0u;", "return (address & 127u) == 0u;", "kk_as_ranges.h"),
-    "the structure is not looked at": mutant("   if (sizes.as_size_B > dst->mtl_size_B) {\n      mtl_release(descriptor);\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;", "   if (false) {\n      mtl_release(descriptor);\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;"),
+    "the scratch alignment is not looked at": mutant(
+        "   if (!kk_as_scratch_aligned(scratch)) {", "   if (false) {"
+    ),
+    "the scratch is not looked up": mutant(
+        "   return kk_cmd_range_is_memory(cmd, scratch, size_B);", "   return true;"
+    ),
+    "the scratch is looked up for its copies only": mutant(
+        "kk_as_scratch_B(copies_B,", "kk_as_scratch_B(0,"
+    ),
+    "the scratch of instances is looked up for Metal's only": mutant(
+        "kk_as_scratch_B(convert_B,", "kk_as_scratch_B(0,"
+    ),
+    "the scratch of copies is not rounded up": mutant(
+        "return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);",
+        "return kk_checked_add_u64(copies_B, metal_B, out);",
+        "kk_as_ranges.h",
+    ),
+    "the copies are rounded up to a sixteenth": mutant(
+        "return (copies_B + KK_AS_SCRATCH_ALIGNMENT - 1u) &\n          ~(uint64_t)(KK_AS_SCRATCH_ALIGNMENT - 1u);",
+        "return (copies_B + 15u) & ~(uint64_t)15u;",
+        "kk_as_ranges.h",
+    ),
+    "a scratch at 128 is aligned": mutant(
+        "return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) == 0u;",
+        "return (address & 127u) == 0u;",
+        "kk_as_ranges.h",
+    ),
+    "the structure is not looked at": mutant(
+        "   if (sizes.as_size_B > dst->mtl_size_B) {\n      mtl_release(descriptor);\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;",
+        "   if (false) {\n      mtl_release(descriptor);\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;",
+    ),
     # the counts
-    "the count of primitives is not limited": mutant("      if (count > KK_AS_MAX_PRIMITIVE_COUNT) {", "      if (false) {"),
-    "the primitives of all are not limited": mutant("      if (total > KK_AS_MAX_PRIMITIVE_COUNT) {", "      if (false) {"),
+    "the count of primitives is not limited": mutant(
+        "      if (count > KK_AS_MAX_PRIMITIVE_COUNT) {", "      if (false) {"
+    ),
+    "the primitives of all are not limited": mutant(
+        "      if (total > KK_AS_MAX_PRIMITIVE_COUNT) {", "      if (false) {"
+    ),
     "a build with no stride has triangles": mutant("   if (degenerate)\n      *count = 0;\n", ""),
     # the instances
-    "the instances are not looked up": mutant("kk_cmd_range_is_memory(\n             cmd, *source, kk_as_instance_read_B(range->primitiveCount, false));", "true;"),
-    "the instances are of pointers": mutant("kk_cmd_range_is_memory(\n             cmd, *source, kk_as_instance_read_B(range->primitiveCount, false));", "kk_cmd_range_is_memory(\n             cmd, *source, kk_as_instance_read_B(range->primitiveCount, true));"),
-    "an instance is of 72 bytes": mutant("return (uint64_t)count * (pointers ? KK_AS_INSTANCE_POINTER_SIZE_B\n                                      : KK_AS_INSTANCE_SIZE_B);", "return (uint64_t)count * (pointers ? KK_AS_INSTANCE_POINTER_SIZE_B\n                                      : 72u);", "kk_as_ranges.h"),
-    "instances at no address are not tolerated": mutant("   return *source == 0 ||\n          kk_cmd_range_is_memory(", "   return kk_cmd_range_is_memory("),
-    "an array of pointers is built": mutant("   if (data->arrayOfPointers != VK_FALSE) {", "   if (false) {"),
-    "an array of pointers is refused without saying": mutant("      kk_rt_note_pointer_array_refused(kk_cmd_buffer_device(cmd));\n", ""),
-    "the instances begin one byte late": mutant("kk_as_data_address(data->data.deviceAddress, range->primitiveOffset, 0, 0,\n                           source)", "kk_as_data_address(data->data.deviceAddress, range->primitiveOffset + 1, 0, 0,\n                           source)"),
-    "the conversion is made before the instances are looked up": mutant("   if (instances > 0 && !kk_as_top_level_reads(cmd, data, &ranges[0], &source))\n      return;\n", "   if (instances > 0)\n      kk_as_top_level_reads(cmd, data, &ranges[0], &source);\n"),
+    "the instances are not looked up": mutant(
+        "kk_cmd_range_is_memory(\n             cmd, *source, kk_as_instance_read_B(range->primitiveCount, false));",
+        "true;",
+    ),
+    "the instances are of pointers": mutant(
+        "kk_cmd_range_is_memory(\n             cmd, *source, kk_as_instance_read_B(range->primitiveCount, false));",
+        "kk_cmd_range_is_memory(\n             cmd, *source, kk_as_instance_read_B(range->primitiveCount, true));",
+    ),
+    "an instance is of 72 bytes": mutant(
+        "return (uint64_t)count * (pointers ? KK_AS_INSTANCE_POINTER_SIZE_B\n                                      : KK_AS_INSTANCE_SIZE_B);",
+        "return (uint64_t)count * (pointers ? KK_AS_INSTANCE_POINTER_SIZE_B\n                                      : 72u);",
+        "kk_as_ranges.h",
+    ),
+    "instances at no address are not tolerated": mutant(
+        "   return *source == 0 ||\n          kk_cmd_range_is_memory(",
+        "   return kk_cmd_range_is_memory(",
+    ),
+    "an array of pointers is built": mutant(
+        "   if (data->arrayOfPointers != VK_FALSE) {", "   if (false) {"
+    ),
+    "an array of pointers is refused without saying": mutant(
+        "      kk_rt_note_pointer_array_refused(kk_cmd_buffer_device(cmd));\n", ""
+    ),
+    "the instances begin one byte late": mutant(
+        "kk_as_data_address(data->data.deviceAddress, range->primitiveOffset, 0, 0,\n                           source)",
+        "kk_as_data_address(data->data.deviceAddress, range->primitiveOffset + 1, 0, 0,\n                           source)",
+    ),
+    "the conversion is made before the instances are looked up": mutant(
+        "   if (instances > 0 && !kk_as_top_level_reads(cmd, data, &ranges[0], &source))\n      return;\n",
+        "   if (instances > 0)\n      kk_as_top_level_reads(cmd, data, &ranges[0], &source);\n",
+    ),
     # the sizes
-    "the size query leaves out the copies": mutant("convert_B = kk_as_copy_scratch_B(copies_B);", "convert_B = 0;"),
-    "the size query counts 16-bit indices": mutant("kk_as_index_copy_growth_B(*count, index_B),", "kk_as_index_copy_growth_B(*count, 2u),"),
-    "the size query leaves out the copy of the indices": mutant("      if (indexed && *count > 0 &&\n          !kk_checked_add_u64(", "      if (false && *count > 0 &&\n          !kk_checked_add_u64("),
-    "a copy that no buffer holds has a size": mutant("if (kk_as_copies_fit(copies_B, pdev->info.max_buffer_size))", "if (true)"),
-    "a copy that fills a buffer has no size": mutant("return kk_as_copy_scratch_B(copies_B) <= max_buffer_B;", "return kk_as_copy_scratch_B(copies_B) < max_buffer_B;", "kk_as_ranges.h"),
-    "the size query looks at memory": mutant("   *pass_made = false;\n   g->type = MTL_AS_GEOMETRY_TRIANGLES;", "   *pass_made = false;\n   kk_cmd_range_is_memory(cmd, 0x1000, 1);\n   g->type = MTL_AS_GEOMETRY_TRIANGLES;"),
+    "the size query leaves out the copies": mutant(
+        "convert_B = kk_as_copy_scratch_B(copies_B);", "convert_B = 0;"
+    ),
+    "the size query counts 16-bit indices": mutant(
+        "kk_as_index_copy_growth_B(*count, index_B),", "kk_as_index_copy_growth_B(*count, 2u),"
+    ),
+    "the size query leaves out the copy of the indices": mutant(
+        "      if (indexed && *count > 0 &&\n          !kk_checked_add_u64(",
+        "      if (false && *count > 0 &&\n          !kk_checked_add_u64(",
+    ),
+    "a copy that no buffer holds has a size": mutant(
+        "if (kk_as_copies_fit(copies_B, pdev->info.max_buffer_size))", "if (true)"
+    ),
+    "a copy that fills a buffer has no size": mutant(
+        "return kk_as_copy_scratch_B(copies_B) <= max_buffer_B;",
+        "return kk_as_copy_scratch_B(copies_B) < max_buffer_B;",
+        "kk_as_ranges.h",
+    ),
+    "the size query looks at memory": mutant(
+        "   *pass_made = false;\n   g->type = MTL_AS_GEOMETRY_TRIANGLES;",
+        "   *pass_made = false;\n   kk_cmd_range_is_memory(cmd, 0x1000, 1);\n   g->type = MTL_AS_GEOMETRY_TRIANGLES;",
+    ),
     # the log
-    "the device says every time": mutant("p_atomic_xchg(&rt->pointer_array_said, 1u) != 0u", "p_atomic_xchg(&rt->pointer_array_said, 0u) != 0u", "note"),
-    "the device never says": mutant("rt == NULL || p_atomic_xchg(&rt->pointer_array_said, 1u) != 0u", "true", "note"),
+    "the device says every time": mutant(
+        "p_atomic_xchg(&rt->pointer_array_said, 1u) != 0u",
+        "p_atomic_xchg(&rt->pointer_array_said, 0u) != 0u",
+        "note",
+    ),
+    "the device never says": mutant(
+        "rt == NULL || p_atomic_xchg(&rt->pointer_array_said, 1u) != 0u", "true", "note"
+    ),
     "the device says with no state": mutant("rt == NULL || p_atomic_xchg", "p_atomic_xchg", "note"),
 }
 
 # What the pure test of the header must notice: the sums and products that wrap, which the driver's own
 # numbers are too small to reach, and the edges of every length.
 PURE_MUTANTS: dict[str, tuple[str, str, str]] = {
-    "the read of records wraps": mutant("kk_checked_mul_u64(records - 1u, stride, &span) &&\n          kk_checked_add_u64(span, record_B, out);", "(span = (records - 1u) * stride, true) &&\n          kk_checked_add_u64(span, record_B, out);", "kk_as_ranges.h"),
-    "the end of a read wraps": mutant("kk_checked_add_u64(span, record_B, out);\n}", "(*out = span + record_B, true);\n}", "kk_as_ranges.h"),
-    "a read of one record takes a stride": mutant("kk_checked_mul_u64(records - 1u, stride, &span)", "kk_checked_mul_u64(records, stride, &span)", "kk_as_ranges.h"),
-    "a read of none takes a record": mutant("   if (records == 0u) {\n      *out = 0u;\n      return true;\n   }\n", "", "kk_as_ranges.h"),
-    "an index is not clamped": mutant("return index < max_vertex ? index : max_vertex;", "return index;", "kk_as_ranges.h"),
-    "an index is clamped one too far": mutant("return index < max_vertex ? index : max_vertex;", "return index <= max_vertex ? index : max_vertex + 1u;", "kk_as_ranges.h"),
-    "the copies of the indices of the most triangles are of 16 bits": mutant("return kk_as_copy_region_B(kk_as_index_read_B(count, index_B));", "return kk_as_copy_region_B(kk_as_index_read_B(count, 2u));", "kk_as_ranges.h"),
-    "the scratch sum wraps": mutant("return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);", "return (*out = kk_as_copy_scratch_B(copies_B) + metal_B, true);", "kk_as_ranges.h"),
-    "the highest vertex of 32 bits wraps": mutant("return ((uint64_t)max_vertex + 1u) * stride;", "return (uint64_t)(max_vertex + 1u) * stride;", "kk_as_ranges.h"),
-    "a count of 32 bits wraps in the indices": mutant("return (uint64_t)count * 3u * index_B;", "return (uint64_t)(count * 3u) * index_B;", "kk_as_ranges.h"),
-    "a stride of zero is a scratch": mutant("return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) == 0u;", "return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) <= 1u;", "kk_as_ranges.h"),
+    "the read of records wraps": mutant(
+        "kk_checked_mul_u64(records - 1u, stride, &span) &&\n          kk_checked_add_u64(span, record_B, out);",
+        "(span = (records - 1u) * stride, true) &&\n          kk_checked_add_u64(span, record_B, out);",
+        "kk_as_ranges.h",
+    ),
+    "the end of a read wraps": mutant(
+        "kk_checked_add_u64(span, record_B, out);\n}",
+        "(*out = span + record_B, true);\n}",
+        "kk_as_ranges.h",
+    ),
+    "a read of one record takes a stride": mutant(
+        "kk_checked_mul_u64(records - 1u, stride, &span)",
+        "kk_checked_mul_u64(records, stride, &span)",
+        "kk_as_ranges.h",
+    ),
+    "a read of none takes a record": mutant(
+        "   if (records == 0u) {\n      *out = 0u;\n      return true;\n   }\n",
+        "",
+        "kk_as_ranges.h",
+    ),
+    "an index is not clamped": mutant(
+        "return index < max_vertex ? index : max_vertex;", "return index;", "kk_as_ranges.h"
+    ),
+    "an index is clamped one too far": mutant(
+        "return index < max_vertex ? index : max_vertex;",
+        "return index <= max_vertex ? index : max_vertex + 1u;",
+        "kk_as_ranges.h",
+    ),
+    "the copies of the indices of the most triangles are of 16 bits": mutant(
+        "return kk_as_copy_region_B(kk_as_index_read_B(count, index_B));",
+        "return kk_as_copy_region_B(kk_as_index_read_B(count, 2u));",
+        "kk_as_ranges.h",
+    ),
+    "the scratch sum wraps": mutant(
+        "return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);",
+        "return (*out = kk_as_copy_scratch_B(copies_B) + metal_B, true);",
+        "kk_as_ranges.h",
+    ),
+    "the highest vertex of 32 bits wraps": mutant(
+        "return ((uint64_t)max_vertex + 1u) * stride;",
+        "return (uint64_t)(max_vertex + 1u) * stride;",
+        "kk_as_ranges.h",
+    ),
+    "a count of 32 bits wraps in the indices": mutant(
+        "return (uint64_t)count * 3u * index_B;",
+        "return (uint64_t)(count * 3u) * index_B;",
+        "kk_as_ranges.h",
+    ),
+    "a stride of zero is a scratch": mutant(
+        "return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) == 0u;",
+        "return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) <= 1u;",
+        "kk_as_ranges.h",
+    ),
 }
 
 # The pass that clamps the indices of a geometry, which the Metal compiler runs on the GPU.
 KERNEL_MUTANTS: dict[str, tuple[str, str]] = {
     "the indices are not clamped": ("   v = min(v, args->max_vertex);\n", ""),
-    "the indices are clamped to one past": ("   v = min(v, args->max_vertex);\n", "   v = min(v, args->max_vertex + 1u);\n"),
-    "the threads past the count work": ("   if (gid >= args->count)\n      return;\n   uint wide", "   uint wide"),
-    "the width is of 16 bits for none": ("uint wide = args->wide != 0u ? 4u : 2u;", "uint wide = args->wide != 0u ? 2u : 4u;"),
-    "the high bytes are not read": ("   if (wide == 4u)\n      v |= ((uint)s[2] << 16) | ((uint)s[3] << 24);\n", ""),
-    "the high bytes are not written": ("   if (wide == 4u) {\n      d[2] = (uchar)(v >> 16);\n      d[3] = (uchar)(v >> 24);\n   }\n", ""),
-    "the copy goes to the wrong index": ("(args->destination + (ulong)gid * (ulong)wide)", "(args->destination + (ulong)gid * 4ul)"),
-    "the source is read at the wrong index": ("(args->source + (ulong)gid * (ulong)wide)", "(args->source + (ulong)gid * 4ul)"),
+    "the indices are clamped to one past": (
+        "   v = min(v, args->max_vertex);\n",
+        "   v = min(v, args->max_vertex + 1u);\n",
+    ),
+    "the threads past the count work": (
+        "   if (gid >= args->count)\n      return;\n   uint wide",
+        "   uint wide",
+    ),
+    "the width is of 16 bits for none": (
+        "uint wide = args->wide != 0u ? 4u : 2u;",
+        "uint wide = args->wide != 0u ? 2u : 4u;",
+    ),
+    "the high bytes are not read": (
+        "   if (wide == 4u)\n      v |= ((uint)s[2] << 16) | ((uint)s[3] << 24);\n",
+        "",
+    ),
+    "the high bytes are not written": (
+        "   if (wide == 4u) {\n      d[2] = (uchar)(v >> 16);\n      d[3] = (uchar)(v >> 24);\n   }\n",
+        "",
+    ),
+    "the copy goes to the wrong index": (
+        "(args->destination + (ulong)gid * (ulong)wide)",
+        "(args->destination + (ulong)gid * 4ul)",
+    ),
+    "the source is read at the wrong index": (
+        "(args->source + (ulong)gid * (ulong)wide)",
+        "(args->source + (ulong)gid * 4ul)",
+    ),
 }
 
 

@@ -783,8 +783,14 @@ IMAGE_MUTANTS = {
     "a negative x is not looked at": ("offset->x < 0 || ", ""),
     "a negative y is not looked at": ("offset->y < 0 || ", ""),
     "a negative z is not looked at": ("offset->z < 0 ||\n       ", "offset->z < 0 &&\n       "),
-    "the sum of x wraps": ("(uint64_t)offset->x + extent->width > room_x", "offset->x + extent->width > room_x"),
-    "the sum of y wraps": ("(uint64_t)offset->y + extent->height > room_y", "offset->y + extent->height > room_y"),
+    "the sum of x wraps": (
+        "(uint64_t)offset->x + extent->width > room_x",
+        "offset->x + extent->width > room_x",
+    ),
+    "the sum of y wraps": (
+        "(uint64_t)offset->y + extent->height > room_y",
+        "offset->y + extent->height > room_y",
+    ),
     "the sum of z wraps": ("(uint64_t)offset->z + extent->depth", "offset->z + extent->depth"),
     "the texels up to the width are out": ("extent->width > room_x", "extent->width >= room_x"),
     "the texels up to the height are out": ("extent->height > room_y", "extent->height >= room_y"),
